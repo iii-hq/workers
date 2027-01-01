@@ -351,6 +351,14 @@ export function useOnboarding(
     await refresh()
   }, [refresh])
 
+  /**
+   * Look at the machine again and hold every rejected sign-in: what an
+   * install changed is the CLI, not what its provider turned down.
+   */
+  const reread = useCallback(async () => {
+    await refresh()
+  }, [refresh])
+
   /** Read Chromium again (after installing it by hand), nothing else. */
   const checkChromium = useCallback(async () => {
     const browser = await settle(readChromiumState())
@@ -687,6 +695,7 @@ export function useOnboarding(
     latest,
     scanning,
     refresh: rescan,
+    reread,
     activity,
     running,
     run,

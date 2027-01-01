@@ -35,6 +35,7 @@ pub mod run;
 pub mod screenshot;
 pub mod sessions;
 pub mod snapshot;
+pub mod steps;
 pub mod stream;
 pub mod styles;
 mod turn;
@@ -69,8 +70,10 @@ use crate::config::{WorkerConfig, origin_label, origin_policy_config_key_for, or
 use crate::events::{EventKind, SessionStartedEvent};
 use crate::field::By;
 use crate::holder::{Deed, How, words};
+use crate::session::steps::Act;
 use crate::session::{OpenRequest, Session, Sessions, Tab, now_ms};
-use turn::{ACTS, ALL, GOES, LOOKS, RESIZES, TYPES, Told, on_page};
+use crate::steps::{Doing, Element};
+use turn::{ACTS, ALL, GOES, LOOKS, READS, RESIZES, TYPES, Told, on_page};
 
 pub const SESSIONS_START_ID: &str = "browser::sessions::start";
 pub const SESSIONS_START_DESC: &str = "Open a browser tab (a session) and return its session_id. Tabs share one browser \
@@ -96,6 +99,12 @@ pub const SESSIONS_TAKE_DESC: &str = "Internal: the person who watches takes a t
 pub const SESSIONS_GIVE_BACK_ID: &str = "browser::sessions::give_back";
 pub const SESSIONS_GIVE_BACK_DESC: &str = "Internal: the person who took a tab's page gives it back to the agents, from any screen. \
      Not an agent function.";
+pub const STEPS_READ_ID: &str = "browser::steps::read";
+pub const STEPS_READ_DESC: &str = "What agents did in a tab lately, for the person who watches: the last 50 steps, newest \
+     first, each in a few words (`Wrote in “Postcode”`, `Couldn't press “Place order”`), and \
+     which is under way. Never what was typed, chosen or uploaded, an address's query, or a \
+     script. browser::on-step tells each one as it begins and as it ends. Doesn't wake a \
+     sleeping tab; a worker that starts again begins with none.";
 pub const SESSIONS_ATTACH_ID: &str = "browser::sessions::attach";
 pub const SESSIONS_ATTACH_DESC: &str = "Attach a session to an already-running browser over CDP. Opens a fresh tab the session \
      owns, or adopts a user tab by URL substring and releases it untouched on stop. Reaches \
@@ -487,6 +496,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             SESSIONS_GIVE_BACK_ID,
             SESSIONS_GIVE_BACK_DESC,
         ),
+        spec::<steps::StepsReadInput, steps::StepsReadOutput>(STEPS_READ_ID, STEPS_READ_DESC),
         spec::<attach::AttachInput, attach::AttachOutput>(SESSIONS_ATTACH_ID, SESSIONS_ATTACH_DESC),
         spec::<attach::TabsListInput, attach::TabsListOutput>(TABS_LIST_ID, TABS_LIST_DESC),
         spec::<doctor::DoctorInput, doctor::DoctorOutput>(DOCTOR_ID, DOCTOR_DESC),
@@ -664,6 +674,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_sessions_list(iii, sessions);
     register_sessions_stop(iii, sessions);
     register_sessions_take(iii, sessions);
+    register_steps_read(iii, sessions);
     register_sessions_attach(iii, sessions);
     register_tabs_list(iii, sessions);
     register_doctor(iii, sessions);
@@ -856,6 +867,21 @@ fn ensure_origin_permission(
     check_origin_permission(config, url, permission).map_err(handler_err)
 }
 
+fn register_steps_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sx = sessions.clone();
+    iii.register_function(
+        STEPS_READ_ID,
+        RegisterFunction::new_async(move |req: steps::StepsReadInput| {
+            let sx = sx.clone();
+            async move {
+                let steps = get_tab(&sx, &req.session_id)?.all_steps();
+                Ok::<_, Error>(steps::StepsReadOutput { steps })
+            }
+        })
+        .description(STEPS_READ_DESC),
+    );
+}
+
 fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
@@ -1012,8 +1038,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     let id = tab.conversation_id.as_deref();
                     tab.conversation = id.map(|id| sx.names().of(id));
                     tab.holder = sx.holder(&tab.session_id);
-                    let live = sx.get(&tab.session_id);
-                    tab.asks = live.map_or(0, |session| session.asks().count());
+                    tab.asks = sx.asks(&tab.session_id);
                 }
                 Ok::<_, Error>(sessions::ListOutput { sessions: out })
             }
@@ -1199,6 +1224,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
                 let _navigation = session.navigation_lock.lock().await;
                 turn::may_still_act().await?;
+                turn::begins(Doing::Navigate(req.url.clone()));
                 session.clear_navigation_error();
 
                 let allow_http = cfg.allowed_schemes.iter().any(|s| s == "http");
@@ -1285,6 +1311,7 @@ fn register_snapshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     &session.tab.ref_counter,
                 );
                 session.append_refs(result.refs);
+                session.knows(result.elements);
 
                 // Swap in this snapshot's keys as the next diff baseline,
                 // taking the previous baseline out in the same lock.
@@ -1505,20 +1532,28 @@ async fn ref_backend_id(session: &Session, r: &str) -> Result<i64, Error> {
     let group = object_group();
     let described = async {
         let object = ref_object(session, r, &group).await?;
-        let node = session
-            .page
-            .execute(
-                cdp_dom::DescribeNodeParams::builder()
-                    .object_id(object)
-                    .build(),
-            )
-            .await
-            .map_err(|e| handler_err(format!("describe node failed: {e}")))?;
-        Ok::<_, Error>(*node.node.backend_node_id.inner())
+        let node = node_of_object(session, object).await?;
+        Ok::<_, Error>(*node.inner())
     }
     .await;
     release_group(session, &group).await;
     described
+}
+
+async fn node_of_object(
+    session: &Session,
+    object: cdp_rt::RemoteObjectId,
+) -> Result<cdp_dom::BackendNodeId, Error> {
+    let node = session
+        .page
+        .execute(
+            cdp_dom::DescribeNodeParams::builder()
+                .object_id(object)
+                .build(),
+        )
+        .await
+        .map_err(|e| handler_err(format!("describe node failed: {e}")))?;
+    Ok(node.node.backend_node_id)
 }
 
 /// Run `elements::GUARD_FN` on the element; `{error}` becomes a refusal.
@@ -1600,6 +1635,7 @@ async fn observe(session: &Session) -> Result<elements::ElementsOutput, Error> {
     let mut out: elements::ElementsOutput = serde_json::from_value(value)
         .map_err(|e| handler_err(format!("elements returned an unexpected shape: {e}")))?;
     out.generation = session.generation();
+    session.knows_listed(&out.elements);
     Ok(out)
 }
 
@@ -1637,20 +1673,23 @@ async fn action_point(
     }
 }
 
+fn mouse_button(name: &str) -> Result<input::MouseButton, Error> {
+    match name {
+        "left" => Ok(input::MouseButton::Left),
+        "right" => Ok(input::MouseButton::Right),
+        "middle" => Ok(input::MouseButton::Middle),
+        other => Err(handler_err(format!("unknown button '{other}'"))),
+    }
+}
+
 async fn dispatch_click(
     session: &Session,
     x: f64,
     y: f64,
-    button: &str,
+    button: input::MouseButton,
     click_count: i64,
 ) -> Result<(), Error> {
-    use input::{DispatchMouseEventParams, DispatchMouseEventType, MouseButton};
-    let button = match button {
-        "left" => MouseButton::Left,
-        "right" => MouseButton::Right,
-        "middle" => MouseButton::Middle,
-        other => return Err(handler_err(format!("unknown button '{other}'"))),
-    };
+    use input::{DispatchMouseEventParams, DispatchMouseEventType};
     let moved = DispatchMouseEventParams::builder()
         .r#type(DispatchMouseEventType::MouseMoved)
         .x(x)
@@ -1860,8 +1899,10 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         opened: Vec::new(),
                     });
                 }
+                let step = steps::doing(&session, &req).and_then(turn::begins);
                 let (acted, by) = (session.clone(), turn::by());
-                let mut act = tokio::spawn(async move { perform(&acted, &req, by).await });
+                let mut act =
+                    tokio::spawn(async move { perform(&acted, &req, by, step.as_ref()).await });
                 let detail = tokio::select! {
                     done = &mut act => done.map_err(|error| handler_err(error.to_string()))??,
                     // The rest of it comes to the page after the answer.
@@ -1894,11 +1935,43 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 }
 
 /// One `browser::act` action; shared with `browser::run`. Page handles the
-/// action takes are released before it returns.
-async fn perform(session: &Session, req: &act::ActInput, by: By) -> Result<String, Error> {
+/// action takes are released before it returns. `step`: an agent's, which has
+/// its name by then, or is told without one. That is asked for once the act is
+/// done, and the answer waits for it: a few milliseconds (`steps::NAME`).
+async fn perform(
+    session: &Session,
+    req: &act::ActInput,
+    by: By,
+    step: Option<&Act>,
+) -> Result<String, Error> {
     session.fields.acted(by);
+    let at_a_place = matches!(req.action.as_str(), "click" | "hover" | "scroll" | "drag");
+    let acting = match at_a_place {
+        true => Some(session.act_at_a_place().await),
+        false => None,
+    };
+    // What is there is looked up as the page stands for the act, too.
+    let pointed = match step {
+        Some(_) => steps::pointed_at(session, req).await,
+        None => None,
+    };
     let group = object_group();
-    let done = perform_in(session, req, &group).await;
+    let done = perform_in(session, req, by, &group).await;
+    // A picture of the page waits for the act alone, not for what follows.
+    drop(acting);
+    let acts = matches!(req.action.as_str(), "click" | "type" | "select" | "press");
+    let settles = acts && done.is_ok();
+    let settled = async {
+        if settles {
+            settle(session, req.action == "type").await;
+        }
+    };
+    let named = async {
+        if let (Some(step), Some(pointed)) = (step, pointed) {
+            steps::name(session, pointed, step, settles).await;
+        }
+    };
+    tokio::join!(settled, named);
     if req.r#ref.is_some() {
         release_group(session, &group).await;
     }
@@ -1940,17 +2013,19 @@ async fn press_key(session: &Session, name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Result<String, Error> {
-    let at_a_place = matches!(req.action.as_str(), "click" | "hover" | "scroll" | "drag");
-    let acting = match at_a_place {
-        true => Some(session.act_at_a_place().await),
-        false => None,
-    };
+async fn perform_in(
+    session: &Session,
+    req: &act::ActInput,
+    by: By,
+    group: &str,
+) -> Result<String, Error> {
     let detail = match req.action.as_str() {
         "click" => {
             let (x, y) = action_point(session, req, group).await?;
             let button = req.button.as_deref().unwrap_or("left");
+            let pressed = mouse_button(button)?;
             let clicks = req.clicks();
+            session.is_pressed(by, x, y);
             // A phone has no mouse: its left click is a tap. Lightpanda and
             // Obscura answer touch events without dispatching them, so their
             // phone mode (a viewport resize only) keeps the mouse.
@@ -1959,10 +2034,8 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
             if tap && !over_other_site(session, x, y).await {
                 dispatch_tap(session, x, y, clicks).await?;
             } else {
-                dispatch_click(session, x, y, button, clicks).await?;
+                dispatch_click(session, x, y, pressed, clicks).await?;
             }
-            drop(acting);
-            settle(session, false).await;
             if tap {
                 format!("tapped x{clicks} at ({x:.0}, {y:.0})")
             } else {
@@ -2000,7 +2073,6 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
                 // Inserting nothing leaves the old value selected: delete it.
                 press_key(session, "Backspace").await?;
             }
-            settle(session, true).await;
             let verb = if replaced {
                 "replaced the value with"
             } else {
@@ -2019,7 +2091,6 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
                 .ok_or_else(|| handler_err("select needs option (a value or label)"))?;
             let object = ref_object(session, r, group).await?;
             let chosen = guard(session, &object, r, "select", Some(option)).await?;
-            settle(session, false).await;
             format!(
                 "selected '{}'",
                 chosen["selected"].as_str().unwrap_or(option)
@@ -2031,7 +2102,6 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
                 .clone()
                 .ok_or_else(|| handler_err("press needs key"))?;
             press_key(session, &name).await?;
-            settle(session, false).await;
             format!("pressed {name}")
         }
         "scroll" => {
@@ -2313,10 +2383,12 @@ async fn drive(
         }
         let acted_ms = now_ms();
         let outcome = if act.action.is_empty() {
+            turn::begins(Doing::Wait);
             tokio::time::sleep(Duration::from_millis(150)).await;
             Ok(String::new())
         } else {
-            perform(session, &act, turn::by()).await
+            let step = steps::doing(session, &act).and_then(turn::begins);
+            perform(session, &act, turn::by(), step.as_ref()).await
         };
         // Read the page only once what the action started has finished: a
         // submit shows "Signing in…" until its request answers, and a DONE
@@ -2331,6 +2403,7 @@ async fn drive(
             }
             _ => true,
         };
+        turn::ends(outcome.is_ok());
         let mut next = observe_settled(session).await?;
         next.busy |= !settled;
         steps.push(run::RunStep {
@@ -2373,6 +2446,7 @@ fn register_evaluate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let cfg = sx.config.load();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
 
+                turn::begins(Doing::Script);
                 let evaluated = timeout(wait, session.page.evaluate(req.expression.as_str())).await;
                 let output = match evaluated {
                     Err(_) => evaluate::EvaluateOutput {
@@ -2430,6 +2504,7 @@ fn register_execute(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .build()
                     .map_err(handler_err)?;
 
+                turn::begins(Doing::Script);
                 let evaluated = timeout(wait, session.page.execute(params)).await;
                 if let Some(error) = session.take_navigation_error() {
                     return Err(handler_err(error));
@@ -3256,7 +3331,7 @@ fn register_cookies_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
         COOKIES_LIST_ID,
-        on_page(sessions, LOOKS, move |req: cookies::CookiesListInput| {
+        on_page(sessions, READS, move |req: cookies::CookiesListInput| {
             let sx = sx.clone();
             async move {
                 let urls = cookies::check_urls(&sx.config.load(), req.urls).map_err(handler_err)?;
@@ -3759,6 +3834,7 @@ fn register_upload(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .iter()
                     .map(|path| path.to_string_lossy().to_string())
                     .collect();
+                let step = turn::begins(Doing::Upload(Element::unknown()));
                 session
                     .page
                     .execute(
@@ -3770,6 +3846,10 @@ fn register_upload(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     )
                     .await
                     .map_err(|error| handler_err(format!("attach upload files failed: {error}")))?;
+                if let Some(step) = step {
+                    let input = steps::Pointed::Node(described.node.backend_node_id);
+                    steps::name(&session, input, &step, false).await;
+                }
                 session.touch();
                 Ok::<_, Error>(upload::UploadOutput {
                     ok: true,
@@ -3833,6 +3913,15 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let stays = || session.asks().until_it_stays(from);
                 let mut stayed = false;
                 let mut sent = None;
+                let doing = match req.action.as_str() {
+                    "back" => Some(Doing::Back),
+                    "forward" => Some(Doing::Forward),
+                    "reload" => Some(Doing::Reload),
+                    _ => None,
+                };
+                if let Some(doing) = doing {
+                    turn::begins(doing);
+                }
 
                 // Set for a move within Chromium's own history: see the wait
                 // below.
@@ -4611,7 +4700,7 @@ fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
         ASK_GET_ID,
-        on_page(sessions, LOOKS, move |req: ask::AskGetInput| {
+        on_page(sessions, READS, move |req: ask::AskGetInput| {
             let sx = sx.clone();
             async move {
                 get_tab(&sx, &req.session_id)?;

@@ -1,0 +1,69 @@
+{
+  "function_id": "harness::outside::judge",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "arguments": {
+        "default": null,
+        "description": "What the call is given, or the `args` of what is observed."
+      },
+      "filters": {
+        "default": null,
+        "description": "The filters of what is observed."
+      },
+      "function_id": {
+        "type": "string"
+      },
+      "observe": {
+        "default": false,
+        "description": "Judge observing the function, not calling it.",
+        "type": "boolean"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "function_id",
+      "session_id"
+    ],
+    "title": "JudgeRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Decision": {
+        "enum": [
+          "allow",
+          "ask",
+          "deny"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "code": {
+        "description": "`deny`: the codes of `harness::outside::call`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "decision": {
+        "$ref": "#/definitions/Decision"
+      },
+      "reason": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "decision"
+    ],
+    "title": "JudgeResponse",
+    "type": "object"
+  }
+}
