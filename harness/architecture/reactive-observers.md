@@ -32,7 +32,7 @@ calls one plain function. Outside a turn, a direct call names the session in
 }
 ```
 
-Response: `{ observer_id, once, note? }`. `once` is the **effective** value
+Response: `{ observer_id, once, now, ends_at?, note? }`. `once` is the **effective** value
 after the per-function default — trust the echo. `note` is advisory: the
 observer was created, and the note says what applied by default (the 10-minute
 deadline of an observer that notifies) or what looks suspicious in its wiring (a key someone
