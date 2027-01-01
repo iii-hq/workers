@@ -77,8 +77,10 @@ pub const LIST_DESC: &str = "The accounts the Chat's agent harnesses run on, by 
      (claude-code, codex, antigravity, ...): { contract: 1, harnesses: [{ id, name, owner, state, runs, multi, \
      sign_in, can, default, revision, accounts: [{ id, name, color, builtin, email?, plan?, state: \
      ok | signed_out | needs_sign_in | at_limit, usage, used_by: { conversations, windows } }], \
-     sign_ins, switch?, rules?, suggestion?, error? }] }. Takes { harness? } for one family. \
-     `default` is the default account's id. Never a sign-in link, code or key.";
+     sign_ins, switch?, rules?, suggestion?, error? }], chat? }. Takes { harness? } for one family. \
+     `default` is the default account's id. With { session_id? }, chat is the account that chat \
+     runs on, { family, account_id }, or null when it runs on none or that can't be told now. \
+     Never a sign-in link, code or key.";
 pub const USAGE_READ_DESC: &str = "How much of each account's usage windows is used: { harnesses: \
      [{ id, accounts: [{ id, usage: { as_of_ms, windows: [{ kind: five_hour | week, model?, \
      used_percent, resets_at_ms }], extra?, credits?, error? } | null }] }] }. Takes { harness?, \
@@ -537,6 +539,20 @@ pub(crate) async fn owner_family(
             None => Ok(Some(listed)),
         },
         Err(error) => Err(handlers::told(&error).1),
+    }
+}
+
+/// [`owner_family`] of the family a worker's own `provider` runs on; `None`
+/// for a provider without accounts, and for Claude Code's, which tmux holds.
+pub(crate) async fn provider_family(
+    deps: &Deps,
+    provider: &str,
+) -> Result<Option<wire::Family>, String> {
+    let owned = owners::owned(deps).await;
+    let runs = |owned: &&owners::Owned| owned.info.runs.iter().any(|id| id == provider);
+    match owned.iter().find(runs) {
+        Some(owned) => owner_family(deps, &owned.info.id).await,
+        None => Ok(None),
     }
 }
 

@@ -1388,6 +1388,135 @@ async fn an_old_side_chat_lock_takes_the_conversations_resolution_and_keeps_it()
     assert_eq!(shown["account"], "personal");
 }
 
+fn on(id: &str) -> Option<(String, String)> {
+    Some(("claude-code".to_string(), id.to_string()))
+}
+
+// Prevents: a client showing the limits of another account than the one the
+// chat's next turn takes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_runs_on_the_account_its_next_turn_would_take() {
+    let fake = Fake::new().await;
+    // Nobody knows the session, or what its next turn runs on.
+    assert_eq!(chat_account(&fake.deps, S).await, None);
+    let fake = Fake::with_accounts(json!({})).await;
+    assert_eq!(chat_account(&fake.deps, S).await, None);
+
+    let project = fake
+        .project(json!({ "mode": "pinned", "account_id": "personal" }))
+        .await;
+    let model = "claude-code::claude-code/claude-opus-4-8";
+    let cases = [
+        (json!({ "model": model }), on("work")),
+        (
+            json!({ "model": model, "project_id": project }),
+            on("personal"),
+        ),
+        (
+            json!({ "model": model, "project_id": project, "claude_account": "global" }),
+            on("work"),
+        ),
+        (
+            json!({ "model": model, "claude_account": "personal" }),
+            on("personal"),
+        ),
+        // Pinned to one that is gone: the turn fails, it takes no other.
+        (json!({ "model": model, "claude_account": "removed" }), None),
+        // An API key, and Codex with no worker that holds its accounts.
+        (
+            json!({ "model": "anthropic::claude-opus-4-8", "claude_account": "personal" }),
+            None,
+        ),
+        (json!({ "model": "openai-codex::codex/gpt-6.1" }), None),
+    ];
+    for (metadata, expected) in cases {
+        fake.session(S, metadata.clone());
+        assert_eq!(chat_account(&fake.deps, S).await, expected, "{metadata}");
+    }
+
+    // A session that names no model runs on its last turn's.
+    fake.session(S, json!({ "claude_account": "personal" }));
+    crate::state::put_turn(&fake.deps.iii, &claude_turn(), TIMEOUT)
+        .await
+        .unwrap();
+    assert_eq!(chat_account(&fake.deps, S).await, on("personal"));
+    // A provider that stands only in the model's name: a turn takes that one
+    // for no model of Claude Code, and gives it no account.
+    let mut unnamed = claude_turn();
+    unnamed.options.provider = None;
+    unnamed.options.model = model.into();
+    crate::state::put_turn(&fake.deps.iii, &unnamed, TIMEOUT)
+        .await
+        .unwrap();
+    fake.session(S, json!({ "model": model, "claude_account": "personal" }));
+    assert_eq!(chat_account(&fake.deps, S).await, None);
+    crate::state::put_turn(&fake.deps.iii, &claude_turn(), TIMEOUT)
+        .await
+        .unwrap();
+    assert_eq!(chat_account(&fake.deps, S).await, on("personal"));
+    // Nobody can say now.
+    fake.tmux_fails(true);
+    assert_eq!(chat_account(&fake.deps, S).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_and_a_side_chat_are_asked_about_without_a_change() {
+    let fake = Fake::with_accounts(json!({ "claude_account": "work" })).await;
+    fake.session("s_child", json!({ "claude_account": "work" }));
+    let parent = parent_turn(Some(turn_account("personal", AccountSource::Session, None)));
+    let child = child_of(&parent, "work");
+    for record in [&parent, &child] {
+        crate::state::put_turn(&fake.deps.iii, record, TIMEOUT)
+            .await
+            .unwrap();
+    }
+    assert_eq!(chat_account(&fake.deps, "s_child").await, on("personal"));
+
+    fake.session("s_side", json!({ "side_chat_of": S }));
+    let locked = turn_account("personal", AccountSource::Session, None);
+    save_side_lock(&fake, &side_lock(Some(locked))).await;
+    assert_eq!(chat_account(&fake.deps, "s_side").await, on("personal"));
+    // An old lock names none: its conversation's, and the lock stays as it is.
+    save_side_lock(&fake, &side_lock(None)).await;
+    fake.data.lock().unwrap().calls.clear();
+    assert_eq!(chat_account(&fake.deps, "s_side").await, on("work"));
+    let calls = fake.data.lock().unwrap().calls.clone();
+    let writes = calls.iter().filter(|(function, _)| {
+        function.ends_with("::set") || function.contains("patch") || function.contains("append")
+    });
+    assert_eq!(writes.count(), 0, "{calls:?}");
+
+    // Forked before there were locks: the next send makes one of the
+    // conversation's last turn, and this says its account without making it.
+    fake.session("s_old", json!({ "side_chat_of": "s_parent" }));
+    assert_eq!(chat_account(&fake.deps, "s_old").await, on("personal"));
+    let lock = crate::side_chat::load_lock(&fake.deps, "s_old").await;
+    assert!(lock.unwrap().is_none());
+
+    // One that consults: the model chosen for it, not the last reply's.
+    let claude = json!({ "model": "claude-code/claude-opus-4-8", "provider": "claude-code" });
+    for (side, chosen, expected) in [
+        ("s_consults", Value::Null, None),
+        ("s_consults_claude", claude, on("work")),
+    ] {
+        fake.session(side, json!({ "side_chat_of": S }));
+        let mut last = claude_turn();
+        last.session_id = side.into();
+        crate::state::put_turn(&fake.deps.iii, &last, TIMEOUT)
+            .await
+            .unwrap();
+        let record = json!({
+            "session_id": side, "conversation_id": S, "harness": "claude-code",
+            "name": "Claude Code", "model": chosen, "created_at_ms": 1
+        });
+        let scope = crate::side_chat::consult::SCOPE;
+        crate::state::state_set(&fake.deps.iii, scope, side, record, TIMEOUT)
+            .await
+            .unwrap();
+        assert_eq!(chat_account(&fake.deps, side).await, expected, "{side}");
+    }
+}
+
 fn failed_turn(partial: bool) -> TurnRecord {
     let mut record = claude_turn();
     record.turn_id = "t_failed".into();

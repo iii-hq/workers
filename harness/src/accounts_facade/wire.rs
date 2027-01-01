@@ -11,6 +11,37 @@ use schemars::schema::Schema;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+/// `{ harness?, session_id? }`: one family, or all of them, and the account a
+/// chat runs on. What an owner is asked has no chat: the pins are ours.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    /// A chat: answer as `chat` the account it runs on, whatever `harness`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// The account a chat's next turn runs on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ChatAccount {
+    /// The family's id.
+    pub family: String,
+    pub account_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ListResponse {
+    /// `1`.
+    pub contract: u32,
+    pub harnesses: Vec<Family>,
+    /// Only with `session_id`: `null` when the chat runs on no account, when
+    /// the one it is pinned to is gone, and when that can't be told now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ChatAccount>")]
+    pub chat: Option<Option<ChatAccount>>,
+}
+
 /// One of `conversation`, `project` or `window`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PinTarget {

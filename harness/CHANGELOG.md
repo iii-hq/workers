@@ -120,6 +120,11 @@
 - **Agents link the chats they name.** The default prompt says to write
   `@session(id="…")` for a chat, never a bare id, also without the `judge`
   worker, whose `<mention_providers>` block was the only thing that named it.
+- **`harness::accounts::list { session_id }` says which account a chat runs
+  on.** `chat: { family, account_id }` is the account a turn that starts now
+  would take, by the turn's own resolution, for iii's loop and for every other
+  harness; `null` when it runs on none, or that can't be told now. A client no
+  longer has to work it out from pins, projects and defaults.
 - **The Auto-compact size reaches Claude Code conversations.** A `claude-code` turn
   carries `auto_compact`: the size of the conversation, its project or the global
   setting, as iii's own conversations follow it. Where none applies,

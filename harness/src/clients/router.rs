@@ -1055,6 +1055,15 @@ impl RouterClient {
         serde_json::from_value::<Model>(model).ok()
     }
 
+    /// The provider a call for `model` that names none goes to, by the
+    /// router's own choice. `None` when it makes none, or can't be asked.
+    pub async fn route(&self, model: &str) -> Option<String> {
+        let resp = self
+            .catalog_call("router::route", json!({ "model": model }))
+            .await?;
+        Some(resp.get("provider")?.as_str()?.to_string())
+    }
+
     /// Whether the router catalog lists this model: `Some(false)` only when
     /// the router answered that it is not registered, `None` when the lookup
     /// itself failed and the answer is unknown.

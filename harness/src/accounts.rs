@@ -7,6 +7,8 @@
 //!   account tmux makes global now. Always a concrete id, written into
 //!   `provider_options["claude-code"].account` after every other writer of
 //!   the options; a client's own `account` never reaches the provider.
+//! - **A chat's account ([`chat`]).** The same decision for a client that
+//!   shows it (`harness::accounts::list { session_id }`), for every harness.
 //! - **`harness::retry` (D142).** Re-runs a session's failed last turn from
 //!   its transcript, on a newly resolved account.
 //! - **The usage ledger (D133).** `claude-code` models carry no prices, so
@@ -19,6 +21,8 @@
 //! tmux owns the accounts (`tmux::accounts::list`, `tmux::usage::read`,
 //! `tmux::usage::claude_outside`). With no tmux worker on the engine, no
 //! account is set and the provider keeps its own single sign-in.
+
+mod chat;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -35,6 +39,8 @@ use crate::error::HarnessError;
 use crate::projects::Project;
 use crate::types::message::{AgentMessage, AssistantMessage};
 use crate::types::turn::{ParentLink, TurnOptions, TurnRecord, TurnStatus};
+
+pub(crate) use chat::chat_account;
 
 /// The provider whose turns run on a tmux account.
 pub const PROVIDER: &str = "claude-code";
@@ -541,6 +547,26 @@ async fn side_chat_account(
     parent: &str,
     metadata: &Map<String, Value>,
 ) -> Result<Resolved, HarnessError> {
+    let lock = crate::side_chat::load_lock(deps, session_id).await?;
+    let (resolved, unset) =
+        side_chat_choice(deps, session, session_id, parent, metadata, lock).await?;
+    if let (Resolved::Account(account), Some(mut lock)) = (&resolved, unset) {
+        lock.account = Some(account.clone());
+        set_account_option(&mut lock.provider_options, &account.id);
+        crate::side_chat::relock(deps, &lock).await?;
+    }
+    Ok(resolved)
+}
+
+/// The account of a side chat with `lock`, and that lock when it names none yet.
+async fn side_chat_choice(
+    deps: &Deps,
+    session: &SessionClient,
+    session_id: &str,
+    parent: &str,
+    metadata: &Map<String, Value>,
+    lock: Option<crate::side_chat::SideChatLock>,
+) -> Result<(Resolved, Option<crate::side_chat::SideChatLock>), HarnessError> {
     if crate::side_chat::consult::record(deps, session_id)
         .await?
         .is_some()
@@ -548,11 +574,11 @@ async fn side_chat_account(
         // It runs on the account of the conversation's next message, read
         // again for each reply; one in progress keeps the one it began on.
         let parent = session.metadata_of(parent).await?.unwrap_or_default();
-        return Ok(resolve_session(deps, &parent).await);
+        return Ok((resolve_session(deps, &parent).await, None));
     }
-    let Some(mut lock) = crate::side_chat::load_lock(deps, session_id).await? else {
+    let Some(lock) = lock else {
         // Unlocked (its conversation had no turn), it runs as a conversation.
-        return Ok(resolve_session(deps, metadata).await);
+        return Ok((resolve_session(deps, metadata).await, None));
     };
     let locked = lock.account.clone().or_else(|| {
         lock.account_id().map(|id| TurnAccount {
@@ -565,16 +591,11 @@ async fn side_chat_account(
         })
     });
     if let Some(account) = locked {
-        return Ok(settled(tmux_accounts(deps).await, account, session_id));
+        let settled = settled(tmux_accounts(deps).await, account, session_id);
+        return Ok((settled, None));
     }
     let parent_metadata = session.metadata_of(parent).await?.unwrap_or_default();
-    let resolved = resolve_session(deps, &parent_metadata).await;
-    if let Resolved::Account(account) = &resolved {
-        lock.account = Some(account.clone());
-        set_account_option(&mut lock.provider_options, &account.id);
-        crate::side_chat::relock(deps, &lock).await?;
-    }
-    Ok(resolved)
+    Ok((resolve_session(deps, &parent_metadata).await, Some(lock)))
 }
 
 async fn session_metadata(

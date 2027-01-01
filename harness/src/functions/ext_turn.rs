@@ -378,7 +378,7 @@ impl TurnEnd {
 /// The family a foreign turn resolves its account in: the one its harness
 /// declares, Claude Code's for one that declares `accounts` (records of
 /// before harness-hub W8 have only that), else none.
-fn family_of(target: &ForeignTarget) -> Option<&str> {
+pub(crate) fn family_of(target: &ForeignTarget) -> Option<&str> {
     let declared = target.account_family.as_deref();
     declared.or(target.accounts.then_some(crate::accounts::PROVIDER))
 }

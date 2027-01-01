@@ -2418,7 +2418,7 @@ the worker they came from: it is `owner_unavailable`, and the client reads
 
 | Function | Request | Response |
 |---|---|---|
-| `harness::accounts::list` | `{ harness? }` | `{ contract: 1, harnesses }` |
+| `harness::accounts::list` | `{ harness?, session_id? }` | `{ contract: 1, harnesses, chat? }` |
 | `harness::accounts::usage::read` | `{ harness?, account?, refresh? }` | `{ harnesses: [{ id, accounts: [{ id, usage }] }] }` |
 | `harness::accounts::pins` | `{ harness? }` | `{ pins: [{ harness, target, account }] }` |
 | `harness::accounts::sign_in::start` | `{ harness, account?, name?, color?, shape?, browser?, make_default?, client_ref? }` | a sign-in |
@@ -2468,6 +2468,18 @@ account. With no tmux worker
 Claude Code's state is `install`, and `list` of `codex` alone fails with
 `owner_unavailable`. A tmux worker too old to sign in leaves `sign_in` empty
 and `can.add` false.
+
+With `session_id`, `list` also answers `chat`, the account that chat runs on:
+`{ family, account_id }`, whichever `harness` was asked for. It is the one a
+turn that starts now would take, resolved by the same code (the chat's choice,
+its project's pin, the default; a sub-agent's is its parent's, a side chat's
+its lock's), for iii's own loop and for every other harness. iii's own loop
+names an account for Claude Code alone, so its chats on another provider run
+on that family's default account. `chat` is `null` when the chat runs on no
+account (an API key, a harness without `account_family`, such as a person's
+own `codex` agent), when the account it is pinned to is gone, and when it
+can't be told now. A client shows that account's `usage` and works out
+nothing itself; from an older harness `chat` is absent.
 
 **Signing in.** `start` with `account` signs that account in again. Without
 it, a new account is made at once (`Account <n>` and the next free colour,
