@@ -216,9 +216,10 @@ async fn a_note_has_no_private_value_in_it_and_holds_up_no_turn() {
     let started = Instant::now();
     assert!(asks().await.is_none());
     assert!(started.elapsed() < Duration::from_secs(1));
-    let mut data = stack.data.lock().unwrap();
-    (data.silent_scrub, data.fail_scrub) = (false, true);
-    drop(data);
+    {
+        let mut data = stack.data.lock().unwrap();
+        (data.silent_scrub, data.fail_scrub) = (false, true);
+    }
     assert!(asks().await.is_none());
     assert_eq!(stack.calls(MEMORY).len(), 4);
 }
