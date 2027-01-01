@@ -156,8 +156,6 @@ export interface AskEntry {
   question_id: string
   turn_id: string
   asked_by?: string
-  /** While open: the sub-agent's parent agent is asked first, not the person. */
-  waits_on?: 'agent'
   questions: AskQuestion[]
   about: AskAbout
   asked_at: number

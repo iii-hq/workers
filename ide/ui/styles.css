@@ -117,14 +117,6 @@
     padding: 6px 12px;
     background: var(--color-panel-raised);
   }
-  .shui-secret {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    padding: 4px 0;
-    color: var(--color-ink-faint);
-  }
   .shui-running { padding: 12px; color: var(--color-ink-faint); font-style: italic; }
   .shui-slab {
     display: flex;

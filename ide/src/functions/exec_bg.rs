@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use uuid::Uuid;
@@ -10,14 +9,11 @@ use crate::exec::error::ExecError;
 use crate::exec::host::{build_command, parse_argv};
 use crate::exec::policy::{ExecOverrides, build_overrides, scope_root_for_target};
 use crate::exec::sandbox::{SandboxExecResponse, is_engine_timeout};
-use crate::exec::scrub::{Active, ScrubStream};
-use crate::exec::secret_env::{Call, STOPPED, SecretEnv};
 use crate::functions::types::{ExecBgRequest, ExecBgResponse};
 use crate::jobs::{self, JobHandle, JobRecord, JobStatus, StoppedBy};
 use crate::target::Target;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 use tokio::sync::Mutex;
 
 /// How long a host job outlives its command, and then a kill, while something
@@ -85,17 +81,6 @@ fn resolve_job_id(job_id: Option<String>) -> Result<String, String> {
 pub async fn handle(
     cfg: Arc<ShellConfig>,
     iii: iii_sdk::IIIClient,
-    req: ExecBgRequest,
-) -> Result<ExecBgResponse, String> {
-    let secrets = IiiCallFwd::new(iii.clone());
-    handle_with(cfg, iii, &secrets, req).await
-}
-
-/// [`handle`] with the way to the `secrets` worker as an argument.
-pub async fn handle_with(
-    cfg: Arc<ShellConfig>,
-    iii: iii_sdk::IIIClient,
-    secrets: &dyn CallFwd,
     mut req: ExecBgRequest,
 ) -> Result<ExecBgResponse, String> {
     // Field-level type errors (wrong-type `command`, non-string `args[i]`,
@@ -126,34 +111,10 @@ pub async fn handle_with(
         crate::fs::scope_boundary(req.fs_scope.as_ref()),
         &cfg,
     )
-    .map_err(coded)?;
+    .map_err(|e| format!("{}: {}", e.code, e.message))?;
     let owner = owner_of(&mut req);
     // stdin needs no gating (opaque input bytes); host-only via is_empty().
     overrides.stdin = req.stdin;
-    let secret_env = SecretEnv::check(
-        req.secret_env,
-        Call {
-            target: &req.target,
-            command: &req.command,
-            args: req.args.as_deref(),
-            cwd: req.cwd.as_deref(),
-            env: req.env.as_ref(),
-            has_stdin: overrides.stdin.is_some(),
-        },
-    )
-    .map_err(coded)?;
-    if let Some(secret_env) = secret_env {
-        return spawn_secret_job(
-            owner,
-            req.job_id,
-            cfg,
-            argv,
-            overrides,
-            &secret_env,
-            secrets,
-        )
-        .await;
-    }
 
     match req.target {
         Target::Host => spawn_host_job(owner, req.job_id, cfg, argv, overrides).await,
@@ -179,14 +140,6 @@ pub async fn handle_with(
             spawn_sandbox_job(owner, req.job_id, cfg, fwd, sandbox_id, argv, resolved).await
         }
     }
-}
-
-/// What a call returns whose job was stopped before its command started.
-const STOPPED_EARLY: &str = "the call was stopped before the command started, so nothing ran.";
-
-/// `exec_bg` returns its failures as plain strings, with the S-code in front.
-fn coded(error: ExecError) -> String {
-    format!("{}: {}", error.code, error.message)
 }
 
 /// The session the call names, and what the person's Chat may show of the job.
@@ -223,73 +176,7 @@ pub(crate) async fn spawn_host_job(
 ) -> Result<ExecBgResponse, String> {
     let chosen = job_id.is_some();
     let id = resolve_job_id(job_id)?;
-    let cmd = build_command(&argv, &cfg, &overrides)?;
-    let session = owner.as_ref().map(|owner| owner.session_id.clone());
-    let slot = jobs::reserve(id, cfg.max_concurrent_jobs, session, STOPPED_EARLY).await?;
-    let program = Program {
-        argv,
-        cmd,
-        stdin: overrides.stdin,
-        active: None,
-    };
-    start_host_job(owner, chosen, slot, cfg, program).await
-}
-
-/// [`spawn_host_job`] with the values of `secret_env` in the program's
-/// environment and out of the job's record.
-async fn spawn_secret_job(
-    owner: Option<Owner>,
-    job_id: Option<String>,
-    cfg: Arc<ShellConfig>,
-    argv: Vec<String>,
-    overrides: ExecOverrides,
-    secret_env: &SecretEnv,
-    secrets: &dyn CallFwd,
-) -> Result<ExecBgResponse, String> {
-    let chosen = job_id.is_some();
-    let id = resolve_job_id(job_id)?;
     let mut cmd = build_command(&argv, &cfg, &overrides)?;
-    // Reserved before the read: a job without a slot must not use up a secret.
-    let session = owner.as_ref().map(|owner| owner.session_id.clone());
-    let slot = jobs::reserve(id, cfg.max_concurrent_jobs, session, STOPPED).await?;
-    // The read can take a while, and a stop that comes meanwhile has to count.
-    let values = secret_env
-        .resolve(secrets, &|| slot.stopped().is_some())
-        .await
-        .map_err(|error| slot.stopped().map_or_else(|| coded(error), Into::into))?;
-    let active = Some(values.give_to(&mut cmd));
-    let program = Program {
-        argv,
-        cmd,
-        stdin: overrides.stdin,
-        active,
-    };
-    start_host_job(owner, chosen, slot, cfg, program).await
-}
-
-/// A host job's process, ready to start.
-struct Program {
-    argv: Vec<String>,
-    cmd: Command,
-    stdin: Option<String>,
-    /// The values of `secret_env` in its environment.
-    active: Option<Active>,
-}
-
-async fn start_host_job(
-    owner: Option<Owner>,
-    chosen: bool,
-    slot: jobs::Reservation,
-    cfg: Arc<ShellConfig>,
-    program: Program,
-) -> Result<ExecBgResponse, String> {
-    let Program {
-        argv,
-        mut cmd,
-        stdin,
-        active,
-    } = program;
-    let id = slot.id().to_string();
     let record = JobRecord {
         id: id.clone(),
         argv: argv.clone(),
@@ -304,11 +191,11 @@ async fn start_host_job(
         stopped_by: None,
     };
     let background = background_of(owner, chosen, &record);
-    // The ID and the slot are reserved: a rejected duplicate never executes the
-    // command, even briefly. The registry lock covers spawn and insert.
-    let (_, running_guard) = jobs::create(slot, || {
+    // Reserve before spawning: a rejected duplicate must never execute the
+    // command, even briefly. The registry lock covers check, spawn and insert.
+    let (_, running_guard) = jobs::try_create(&id, cfg.max_concurrent_jobs, || {
         let mut child = cmd.spawn().map_err(|e| format!("spawn: {e}"))?;
-        crate::exec::host::pump_stdin(&mut child, &stdin);
+        crate::exec::host::pump_stdin(&mut child, &overrides.stdin);
         let host_pid = child.id();
         Ok(JobHandle {
             record,
@@ -356,7 +243,6 @@ async fn start_host_job(
         // Take the child and pipes together before starting the drains. The
         // finalize task owns the process without holding its handle lock.
         let mut child = handle.lock().await.child.take();
-        let leader = child.as_ref().and_then(|child| child.id());
         let stdout_pipe = child.as_mut().and_then(|child| child.stdout.take());
         let stderr_pipe = child.as_mut().and_then(|child| child.stderr.take());
 
@@ -364,14 +250,11 @@ async fn start_host_job(
         // once the child fills one pipe's ~64 KiB buffer before closing
         // the other. Each drain publishes into the record as output arrives, so
         // shell::status shows a running job's output so far.
-        let own = active.as_ref().map(Active::own);
-        let scrub = || ScrubStream::new(own.clone());
         let mut stdout_task = stdout_pipe.map(|mut out| {
             let job = handle.clone();
-            let scrub = scrub();
             let writer = StreamWriter::new(background.clone());
             tokio::spawn(async move {
-                drain_to_record(&mut out, limit, scrub, &job, writer, |r| {
+                drain_to_record(&mut out, limit, &job, writer, |r| {
                     (&mut r.stdout, &mut r.stdout_truncated)
                 })
                 .await
@@ -379,10 +262,9 @@ async fn start_host_job(
         });
         let mut stderr_task = stderr_pipe.map(|mut err| {
             let job = handle.clone();
-            let scrub = scrub();
             let writer = StreamWriter::new(background.clone());
             tokio::spawn(async move {
-                drain_to_record(&mut err, limit, scrub, &job, writer, |r| {
+                drain_to_record(&mut err, limit, &job, writer, |r| {
                     (&mut r.stderr, &mut r.stderr_truncated)
                 })
                 .await
@@ -476,8 +358,6 @@ async fn start_host_job(
             take_drained(&mut stdout_task, left.is_some()),
             take_drained(&mut stderr_task, left.is_some())
         );
-        // Also while something the command left behind runs on.
-        crate::exec::host::release_after_group(active, leader);
 
         // Single finalize critical section: status, exit_code, output and
         // finished_at_ms are published together, after the drains' last write. Only
@@ -948,13 +828,11 @@ fn live_tail(bytes: &[u8]) -> &[u8] {
 /// Read one stream to its end and return its first `limit` bytes. The job's record
 /// holds the newest bytes as they arrive, past `limit` too so a long job's view
 /// keeps moving. The kept bytes wait for the job's end because a stream can close
-/// long before it, and a running job's status must stay small. `scrub` takes the
-/// values of `secret_env` out before anything is cut or stored. `field` picks the
+/// long before it, and a running job's status must stay small. `field` picks the
 /// stream's text and flag.
 async fn drain_to_record<R: AsyncReadExt + Unpin>(
     reader: &mut R,
     limit: usize,
-    mut scrub: ScrubStream,
     job: &Mutex<JobHandle>,
     mut writer: StreamWriter,
     field: fn(&mut JobRecord) -> (&mut String, &mut bool),
@@ -964,40 +842,28 @@ async fn drain_to_record<R: AsyncReadExt + Unpin>(
     let mut truncated = false;
     let mut chunk = [0u8; 8192];
     loop {
-        // 0 at the end, and an error ends the stream too.
-        let read = reader.read(&mut chunk).await.unwrap_or(0);
-        let bytes = if read > 0 {
-            scrub.push(&chunk[..read])
-        } else {
-            Cow::Owned(scrub.finish())
-        };
-        if read > 0 || !bytes.is_empty() {
-            // Before the wait below, where an abort may land. The person's Chat
-            // gets what the record does: never a value of `secret_env`.
-            writer.write(&bytes);
-            let take = bytes.len().min(limit.saturating_sub(buf.len()));
-            buf.extend_from_slice(&bytes[..take]);
-            truncated |= take < bytes.len();
-            newest.extend_from_slice(&bytes);
-            if newest.len() > 2 * LIVE_OUTPUT_BYTES {
-                newest.drain(..newest.len() - LIVE_OUTPUT_BYTES);
-            }
-            // Only for the view: what becomes of it is decided later.
-            let undecided = scrub.undecided();
-            newest.extend_from_slice(&undecided);
-            let live = live_tail(&newest);
-            let mut h = job.lock().await;
-            // Final: what comes now is of what the job left running.
-            if !h.finalized {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                // Before the wait below, where an abort may land.
+                writer.write(&chunk[..n]);
+                let take = n.min(limit.saturating_sub(buf.len()));
+                buf.extend_from_slice(&chunk[..take]);
+                truncated |= take < n;
+                newest.extend_from_slice(&chunk[..n]);
+                if newest.len() > 2 * LIVE_OUTPUT_BYTES {
+                    newest.drain(..newest.len() - LIVE_OUTPUT_BYTES);
+                }
+                let live = live_tail(&newest);
+                let mut h = job.lock().await;
+                // Final: what comes now is of what the job left running.
+                if h.finalized {
+                    continue;
+                }
                 let (text, flag) = field(&mut h.record);
                 *text = String::from_utf8_lossy(live).into_owned();
-                *flag = truncated || live.len() < buf.len() + undecided.len();
+                *flag = truncated || live.len() < buf.len();
             }
-            drop(h);
-            newest.truncate(newest.len() - undecided.len());
-        }
-        if read == 0 {
-            break;
         }
     }
     (String::from_utf8_lossy(&buf).into_owned(), truncated)

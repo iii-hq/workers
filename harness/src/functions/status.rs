@@ -368,13 +368,6 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         .as_ref()
         .is_none_or(|observers| !observers.is_empty())
         || (record.status.is_terminal() && record.continues);
-    let open_asks = crate::ask_store::open_count(deps, &record.session_id).await?;
-    // Nor is a sub-agent's turn that ended on its question: the answer goes on with it.
-    let observing = observing
-        || (open_asks > 0
-            && record.status == TurnStatus::Completed
-            && !record.exchange_finished
-            && crate::child_report::report_parent(&record).is_some());
     let observers = req
         .verbose
         .then(|| active.unwrap_or_default())
@@ -418,7 +411,7 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         failure: record.failure.clone(),
         observing,
         expects_wake: observing,
-        open_asks,
+        open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,
         armed_wakes: observers.clone(),
         observers,
         context,

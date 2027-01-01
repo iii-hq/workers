@@ -176,6 +176,9 @@ async fn main() -> Result<()> {
     // what they answer at boot and on each engine worker change. Before
     // harness::turn, as the turns it releases may start some.
     harness::background::register(&deps);
+    // Whether this engine has `secrets`, for the same reason: a turn that has to
+    // ask holds up its first message.
+    harness::private_form::at_start(&deps).await;
     functions::register_all(&iii, &deps);
     // iii's model list is llm-router's: announce its changes as
     // `harness::harnesses::on-models-changed`.
@@ -205,7 +208,6 @@ async fn main() -> Result<()> {
     let handles = Arc::new(LifecycleObservers::new(
         configuration::observe_sweep(&iii, &cfg),
         configuration::observe_session_deleted(&iii),
-        configuration::observe_session_archived(&iii),
     ));
 
     // LAST: observe configuration changes.
@@ -284,6 +286,9 @@ async fn main() -> Result<()> {
     // approval-gate's held calls in the Needs-you index: its events, and its
     // list at boot and on each engine worker change.
     harness::needs_you::approvals::register(&deps);
+    // The private forms agents ask a person to fill in: what became of them,
+    // and the conversations deleted while `secrets` was away.
+    harness::private_form::register(&deps);
     tokio::signal::ctrl_c().await?;
     tracing::info!("harness shutting down");
     iii.shutdown_async().await;

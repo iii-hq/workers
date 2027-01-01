@@ -1,33 +1,26 @@
-/**
- * Keys pasted into a chat's draft, kept in this page's memory and nowhere
- * else: not in the saved draft, not in storage, not with a worker. A reload
- * forgets them, and the secret card then asks for the value as it always does.
- */
-
 import { useCallback, useSyncExternalStore } from 'react'
 import type { PastedLine } from './detect'
 
-export interface PastedKey extends PastedLine {
+export interface KeyChip {
   readonly id: number
+  readonly name: string
 }
 
-interface Kept {
-  readonly value: string
-  readonly until: number
+export interface PastedKey extends KeyChip {
+  readonly ending: string
 }
 
 interface Chat {
-  /** Chips above the draft: nobody has said yet what becomes of them. */
   readonly pending: readonly PastedKey[]
-  /** Kept out of the chat, by name, until a card is saved with them. */
-  readonly kept: ReadonlyMap<string, Kept>
+  readonly kept: readonly KeyChip[]
 }
 
-/** As long as a value saved on a card is good for. */
 export const KEPT_MS = 60 * 60 * 1000
-
-const EMPTY: Chat = { pending: [], kept: new Map() }
+const EMPTY: Chat = { pending: [], kept: [] }
 const chats = new Map<string, Chat>()
+// Only the chips go into React snapshots. Removing a chip releases its value.
+type StoredKey = { value: string } & ({ text: string } | { until: number })
+const values = new Map<number, StoredKey>()
 const listeners = new Set<() => void>()
 let lastId = 0
 let sweep: ReturnType<typeof setTimeout> | undefined
@@ -41,27 +34,6 @@ function chatOf(sessionId: string): Chat {
   return chats.get(sessionId) ?? EMPTY
 }
 
-function change(sessionId: string, next: Partial<Chat>) {
-  const chat = { ...chatOf(sessionId), ...next }
-  if (chat.pending.length === 0 && chat.kept.size === 0) {
-    chats.delete(sessionId)
-  } else chats.set(sessionId, chat)
-  for (const listener of [...listeners]) listener()
-}
-
-/** Forgets what has been kept for an hour, and comes back for the rest. */
-function sweepKept() {
-  clearTimeout(sweep)
-  const now = Date.now()
-  let next = Number.POSITIVE_INFINITY
-  for (const [sessionId, { kept }] of [...chats]) {
-    const left = [...kept].filter(([, { until }]) => until > now)
-    if (left.length < kept.size) change(sessionId, { kept: new Map(left) })
-    for (const [, { until }] of left) next = Math.min(next, until)
-  }
-  if (next < Number.POSITIVE_INFINITY) sweep = setTimeout(sweepKept, next - now)
-}
-
 export function usePastedKeys(sessionId: string): Chat {
   return useSyncExternalStore(
     subscribe,
@@ -70,25 +42,72 @@ export function usePastedKeys(sessionId: string): Chat {
   )
 }
 
+function remember(name: string, key: StoredKey): KeyChip {
+  const id = ++lastId
+  values.set(id, key)
+  return { id, name }
+}
+
+function change(sessionId: string, next: Partial<Chat>) {
+  const previous = chatOf(sessionId)
+  const chat = { ...previous, ...next }
+  const ids = new Set([...chat.pending, ...chat.kept].map((key) => key.id))
+  for (const { id } of [...previous.pending, ...previous.kept]) {
+    if (!ids.has(id)) values.delete(id)
+  }
+  if (ids.size === 0) chats.delete(sessionId)
+  else chats.set(sessionId, chat)
+  for (const listener of [...listeners]) listener()
+}
+
+function sweepKeys() {
+  clearTimeout(sweep)
+  const now = Date.now()
+  let next = Number.POSITIVE_INFINITY
+  function current({ id }: KeyChip) {
+    const key = values.get(id)
+    if (!key || !('until' in key) || key.until <= now) return false
+    next = Math.min(next, key.until)
+    return true
+  }
+  for (const [sessionId, chat] of chats) {
+    const kept = chat.kept.filter(current)
+    if (kept.length !== chat.kept.length) change(sessionId, { kept })
+  }
+  if (Number.isFinite(next)) sweep = setTimeout(sweepKeys, next - now)
+}
+
 export function addPastedKeys(sessionId: string, keys: readonly PastedLine[]) {
   const pending = [...chatOf(sessionId).pending]
   for (const key of keys) {
-    // Pasted twice, it is still one key. One key under two names is two: both
-    // names have been taken out of the text.
     const named = key.text.trim() !== key.value
     const twice = pending.some(
-      ({ name, value }) => value === key.value && (!named || name === key.name),
+      ({ name, id }) =>
+        values.get(id)?.value === key.value && (!named || name === key.name),
     )
     if (twice) continue
-    lastId += 1
-    pending.push({ ...key, id: lastId })
+    pending.push({
+      ...remember(key.name, { value: key.value, text: key.text }),
+      ending: key.value.slice(-4),
+    })
   }
   change(sessionId, { pending })
 }
 
+export function takePastedText(sessionId: string, id: number) {
+  if (!chatOf(sessionId).pending.some((key) => key.id === id)) return
+  const key = values.get(id)
+  if (!key || !('text' in key)) return
+  removePastedKey(sessionId, id)
+  return key.text
+}
+
 export function removePastedKey(sessionId: string, id: number) {
-  const { pending } = chatOf(sessionId)
-  change(sessionId, { pending: pending.filter((key) => key.id !== id) })
+  const { pending, kept } = chatOf(sessionId)
+  change(sessionId, {
+    pending: pending.filter((key) => key.id !== id),
+    kept: kept.filter((key) => key.id !== id),
+  })
 }
 
 export function renamePastedKey(sessionId: string, id: number, name: string) {
@@ -98,74 +117,67 @@ export function renamePastedKey(sessionId: string, id: number, name: string) {
   })
 }
 
-/** The key with this id stands for its name; an earlier one of it goes. */
 export function replaceWithPastedKey(sessionId: string, id: number) {
   const { pending, kept } = chatOf(sessionId)
   const name = pending.find((key) => key.id === id)?.name
   if (name === undefined) return
-  const left = new Map(kept)
-  left.delete(name)
   change(sessionId, {
     pending: pending.filter((key) => key.id === id || key.name !== name),
-    kept: left,
+    kept: kept.filter((key) => key.name !== name),
   })
 }
 
-/** Names that stand for more than one key: nobody could tell which is meant. */
 export function doubledNames({ pending, kept }: Chat): ReadonlySet<string> {
-  const seen = new Map([...kept].map(([name, { value }]) => [name, value]))
+  const seen = new Map<string, string>()
   const doubled = new Set<string>()
-  for (const { name, value } of pending) {
+  for (const { name, id } of [...kept, ...pending]) {
+    const value = values.get(id)?.value
+    if (value === undefined) continue
     if (seen.has(name) && seen.get(name) !== value) doubled.add(name)
     seen.set(name, value)
   }
   return doubled
 }
 
-/**
- * Keeps every pending key out of the chat; answers their names. The caller
- * asks first which of two is meant (`doubledNames`).
- */
 export function keepPastedKeys(sessionId: string): string[] {
+  sweepKeys()
   const chat = chatOf(sessionId)
-  const kept = new Map(chat.kept)
+  if (doubledNames(chat).size > 0) return []
+  const kept = new Map(chat.kept.map((key) => [key.name, key]))
   const until = Date.now() + KEPT_MS
-  for (const { name, value } of chat.pending) kept.set(name, { value, until })
-  change(sessionId, { pending: [], kept })
-  sweepKept()
+  for (const { name, id } of chat.pending) {
+    const key = values.get(id)
+    if (!key) continue
+    values.set(id, { value: key.value, until })
+    kept.set(name, { name, id })
+  }
+  change(sessionId, { pending: [], kept: [...kept.values()] })
+  sweepKeys()
   return chat.pending.map(({ name }) => name)
 }
 
-/** Keeps one secret that was entered for it, not pasted into the draft. */
 export function keepSecret(sessionId: string, name: string, value: string) {
-  const kept = new Map(chatOf(sessionId).kept)
-  kept.set(name, { value, until: Date.now() + KEPT_MS })
-  change(sessionId, { kept })
-  sweepKept()
+  const kept = chatOf(sessionId).kept.filter((key) => key.name !== name)
+  const key = remember(name, { value, until: Date.now() + KEPT_MS })
+  change(sessionId, { kept: [...kept, key] })
+  sweepKeys()
 }
 
-/** The kept keys among `names`, by name. */
-export function keptValues(
+export function fillKeptKey(
   sessionId: string,
-  names: readonly string[],
-): Record<string, string> {
-  sweepKept()
-  const { kept } = chatOf(sessionId)
-  return Object.fromEntries(
-    names.flatMap((name) => {
-      const key = kept.get(name)
-      return key ? [[name, key.value]] : []
-    }),
-  )
+  id: number,
+  fill: (value: string) => boolean,
+): boolean {
+  sweepKeys()
+  if (!chatOf(sessionId).kept.some((key) => key.id === id)) return false
+  const key = values.get(id)
+  if (!key || !fill(key.value)) return false
+  removePastedKey(sessionId, id)
+  return true
 }
 
-export function forgetKept(sessionId: string, names: readonly string[]) {
-  const { kept } = chatOf(sessionId)
-  const left = [...kept].filter(([name]) => !names.includes(name))
-  if (left.length < kept.size) change(sessionId, { kept: new Map(left) })
-}
-
-/** What the message carries in place of a key. */
 export function keptReference(name: string): string {
-  return `${name} (a secret kept out of this chat: when a command needs it, ask with harness::ask::secret and name the field ${name})`
+  return `${name} (a secret kept out of this chat: when it is needed, ask for it with secrets::form::ask and label the field ${name})`
 }
+
+export const joinsReference = (text: string) => /[A-Za-z0-9_]$/.test(text)

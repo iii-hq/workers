@@ -2,19 +2,6 @@
 
 ## Unreleased
 
-### Added
-
-- **A pasted API key stays out of the message.** A key pasted into the draft, alone or as
-  `NAME=value`, one per line, becomes a chip above it. "Keep out of the chat" puts only its name into
-  the message. When the agent asks for that secret with `harness::ask::secret`, the card shows the
-  command and has the key filled in; Save stays the person's. The key is only in the memory of that
-  browser tab: a chip until you decide, a kept key for up to an hour. A reload forgets both, and the
-  card then asks for it. "Paste as is" and ⌘⇧V / Ctrl+Shift+V put the key into the draft as before. For chats with iii's own agent,
-  where the harness has `harness::ask::secret` and `secrets` has `secrets::once::set`.
-- **Add a secret to a message on purpose.** `/secret` in the message box opens a dialog for a value of
-  any kind and its name. It goes the way of a pasted key: only the name is in the message, and the
-  card of `harness::ask::secret` has the value filled in.
-
 ### Changed
 
 - **A story preview has an origin of its own**, as has every page a worker serves under `/ui-files`.
@@ -92,10 +79,6 @@
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
   bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
   ADE's own settings work as before.
-- **A key is no longer stored while the console can't read who may use it.** It wrote the key for the
-  asking worker alone then, and the others lost it without a word. Now it writes nothing and says why.
-- The `/ws` proxy adds the same token to `secrets::once::set`, which saves a value one worker may
-  read once.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 - **A closed call shows its command without the passwords and tokens in it.** Its row reads
@@ -106,22 +89,17 @@
 
 ### Added
 
-- **The private card a person opened has its row in the chat** (`secret_card`), and
-  a worker's call renderer can put something under a call's row, folded or open
-  (`metadata.display: 'beside'`).
-- **Every open console says when a saved secret went to a worker for one command**, until
-  somebody dismisses it, also after a reload (`secrets::once::on-handed-out` and
-  `secrets::once::handed-out`). A provider's key says when that last was.
-- **A chat that waits for a secret says so.** The harness's private card for a key or a password
-  (`harness::ask::secret`) counts as a question: the chat reads "waiting for your answer", the
-  notice above the composer names it and jumps to it, and the card stays open while you scroll, with
-  what you typed in it. Once its time is up it no longer counts.
 - **A Claude Code session that starts in a terminal can go on in the chat.** Above the usage at the
   end of the chat list, the ADE says that Claude Code is open in a terminal, with what the session is
   about, and asks once: **Continue here** opens it as a chat, **Not now** leaves it. With the list
   hidden, a marked button under New chat has the same question. The notice's menu stops the
   question, and Settings › Chat › New Claude Code sessions brings it back. Needs a
   `provider-claude-code` with `claude-code::terminals::list`.
+- **Keep a key out of the chat.** A recognized API key pasted on its own line becomes a chip
+  above the draft. Pick `/secret` for other values. Only the name goes in the message.
+  Choose **Use in the form** to fill a private form from iii’s agent. You still press **Save**.
+- **Answer a private form in the chat.** See who gets the value, fill in the form or put it
+  off, and see what the agent heard. If the form changed, review it before saving.
 - **A Claude Code history continues in Claude Code.** Import conversations offers **Continue in
   Claude Code**, on by default, when `provider-claude-code` can take a session over. The chat opens
   with the history, reasoning and sub-agents included (not its pictures, nor what `/rewind` took
@@ -134,8 +112,6 @@
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
-- **A chat whose agent goes on beside its question reads as working.** A card with
-  `keep_working` no longer makes it say "waiting for your answer" while the agent works.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,

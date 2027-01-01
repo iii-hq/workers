@@ -253,8 +253,6 @@ Register focused renderers before general family renderers. `display` is honored
 
 When `tryRenderDisplay` is present, the host uses that compact surface in the feed and keeps `tryRender` as its detail body. Set `metadata.displayAction: 'expand'` to make one continuous collapsible card: the display surface remains mounted as the card header while `tryRender` expands underneath it, followed by the host-owned raw JSON tab. The display surface must not render its own outer card or interactive controls in this mode; the host owns the surface, focus target, padding, and transition. Leave `displayAction` unset when the compact surface owns another action, such as opening a child session.
 
-`metadata: { display: 'beside' }` is for one more thing to do about a call, such as a button: `tryRenderDisplay` stands under the row whether it is folded or open, and the row opens to `tryRender` as without it. A call whose content isn't loaded isn't fetched for it.
-
 For artifacts that have a deeper worker-owned view, make a focused area a
 real button and open the registered page through the host:
 

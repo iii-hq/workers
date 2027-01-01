@@ -95,20 +95,6 @@ pub fn assistant_entry_id(turn_id: &str, step: u64) -> String {
     format!("e_{turn_id}_{step}_assistant")
 }
 
-/// The row of a card for a secret that the person opened.
-pub fn secret_card_entry_id(question_id: &str) -> String {
-    format!("e_{}", sanitize(question_id))
-}
-
-/// The turn of an [`assistant_entry_id`], `None` for any other id.
-pub fn turn_of_assistant_entry(entry_id: &str) -> Option<&str> {
-    let (turn_id, step) = entry_id
-        .strip_prefix("e_")?
-        .strip_suffix("_assistant")?
-        .rsplit_once('_')?;
-    (!turn_id.is_empty() && step.parse::<u64>().is_ok()).then_some(turn_id)
-}
-
 /// A function_result entry: `e_<turn_id>_<function_call_id>`. Used by both a
 /// direct call and a later `harness::function::resolve` so duplicates hit
 /// the same id.

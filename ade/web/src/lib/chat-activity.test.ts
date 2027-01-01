@@ -71,32 +71,6 @@ describe('waiting on the person’s answer', () => {
     expect(endsOnQuestion([user, accepted, closing])).toBe(true)
   })
 
-  it('a transcript that ends on a card for a secret does too', () => {
-    const secret = {
-      ...accepted,
-      functionId: 'harness::ask::secret',
-    } as Message
-    expect(endsOnQuestion([user, secret, closing])).toBe(true)
-  })
-
-  it('a question the agent goes on beside does not', () => {
-    const besides = ask({
-      content: [{ type: 'text', text: 'asked' }],
-      details: {
-        status: 'awaiting_answer',
-        question_id: 'q2',
-        keep_working: true,
-      },
-    })
-    expect(endsOnQuestion([user, besides])).toBe(false)
-    expect(endsOnQuestion([user, besides, closing])).toBe(false)
-    const conversation = {
-      status: 'working',
-      messages: [user, besides, closing],
-    } as Pick<Conversation, 'status' | 'statusReason' | 'messages'>
-    expect(isWaitingOnAnswer(conversation, true)).toBe(false)
-  })
-
   it('anything the person said after it, a refused or running ask, or another call does not', () => {
     expect(endsOnQuestion([accepted, { ...user, id: 'u2' }])).toBe(false)
     expect(endsOnQuestion([user, ask({ error: { kind: 'refused' } })])).toBe(
@@ -161,6 +135,36 @@ describe('question cards in the transcript', () => {
     details: { status: 'awaiting_answer', question_id: questionId },
   })
 
+  it('finds a private form by its result and counts it while the turn ends', () => {
+    const form = (sessionId: string, formId: string) =>
+      call(
+        'fc_form',
+        {
+          content: [],
+          details: {
+            status: 'awaiting_answer',
+            session_id: 's1',
+            question_id: 'f1',
+            form: { v: 1, form_id: formId, title: 'Connect Quay' },
+          },
+        },
+        { functionId: 'secrets::form::ask', sessionId },
+      )
+    const shown = form('s1', 'f1')
+    expect(endsOnQuestion([shown])).toBe(true)
+    expect(
+      questionCardsIn([shown, form('copy', 'f1'), form('s1', 'f2')]),
+    ).toEqual([
+      {
+        messageId: 'fc_form',
+        index: 0,
+        questionId: 'f1',
+        title: 'Connect Quay',
+        questionCount: 1,
+      },
+    ])
+  })
+
   it('lists every accepted card, oldest first, with its question id', () => {
     const messages = [
       call('fc_1', card('q1')),
@@ -184,29 +188,6 @@ describe('question cards in the transcript', () => {
         questionCount: 1,
       },
     ])
-  })
-
-  it('lists a card for a secret by its label', () => {
-    const [secret] = questionCardsIn([
-      call(
-        'fc_1',
-        {
-          content: [],
-          details: {
-            status: 'awaiting_answer',
-            question_id: 'q1',
-            secret: { label: 'npm token', reader: 'shell' },
-          },
-        },
-        { functionId: 'harness::ask::secret' } as Partial<Message>,
-      ),
-    ])
-    expect(secret).toMatchObject({
-      questionId: 'q1',
-      header: 'Secret',
-      title: 'npm token',
-      questionCount: 1,
-    })
   })
 
   it('skips running, failed, rejected and other functions’ calls', () => {

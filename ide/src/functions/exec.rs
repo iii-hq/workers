@@ -1,30 +1,14 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::calls::{CallFwd, IiiCallFwd};
 use crate::config::ShellConfig;
-use crate::exec::host::{has_variable, parse_argv, run_with_secret_env};
-use crate::exec::missing_secret;
+use crate::exec::host::parse_argv;
 use crate::exec::policy::{build_overrides, scope_root_for_target};
-use crate::exec::secret_env::{Call, SecretEnv};
 use crate::exec_dispatch::pick_exec_backend;
 use crate::functions::types::{ExecRequest, ExecResponse};
-use crate::target::Target;
 
 pub async fn handle(
     cfg: Arc<ShellConfig>,
     iii: iii_sdk::IIIClient,
-    req: ExecRequest,
-) -> Result<ExecResponse, iii_sdk::errors::Error> {
-    let secrets = IiiCallFwd::new(iii.clone());
-    handle_with(cfg, iii, &secrets, req).await
-}
-
-/// [`handle`] with the way to the `secrets` worker as an argument.
-pub async fn handle_with(
-    cfg: Arc<ShellConfig>,
-    iii: iii_sdk::IIIClient,
-    secrets: &dyn CallFwd,
     req: ExecRequest,
 ) -> Result<ExecResponse, iii_sdk::errors::Error> {
     // Field-level type errors (wrong-type `command`, non-string `args[i]`,
@@ -68,72 +52,30 @@ pub async fn handle_with(
     // the sandbox backend's is_empty() rejection of any populated override.
     overrides.stdin = req.stdin;
 
-    // The last check: everything that can refuse the call does so before a
-    // secret is read.
-    let secret_env = SecretEnv::check(
-        req.secret_env,
-        Call {
-            target: &req.target,
-            command: &req.command,
-            args: req.args.as_deref(),
-            cwd: req.cwd.as_deref(),
-            env: req.env.as_ref(),
-            has_stdin: overrides.stdin.is_some(),
-        },
-    )
-    .map_err(iii_sdk::errors::Error::from)?;
-
     let timeout = cfg.resolve_timeout(req.timeout_ms);
     // `resolve_timeout` clamps a longer request down silently. Remember what
     // was asked for so a kill can say why it happened (see `timeout_note`).
     let requested = req.timeout_ms;
-    // Only the harness stamps `fs_scope`, on what an agent calls; other callers
-    // can't ask anybody. A card's call has no `env` and no `stdin`.
-    let may_ask = req.fs_scope.is_some()
-        && matches!(req.target, Target::Host)
-        && secret_env.is_none()
-        && req.env.as_ref().is_none_or(|env| env.is_empty())
-        && overrides.stdin.is_none();
 
-    let ran_with = cfg.clone();
-    let ran = match &secret_env {
-        Some(secret_env) => {
-            run_with_secret_env(&argv, &cfg, timeout, &overrides, secret_env, secrets).await
-        }
-        None => {
-            let backend = pick_exec_backend(req.target, cfg, iii);
-            backend.run(&argv, timeout, &overrides).await
-        }
-    };
-    let mut out = ran.map_err(iii_sdk::errors::Error::from)?;
+    let backend = pick_exec_backend(req.target, cfg, iii);
 
-    let mut missing_secrets = None;
+    let mut out = backend
+        .run(&argv, timeout, &overrides)
+        .await
+        .map_err(iii_sdk::errors::Error::from)?;
+
     if out.timed_out {
-        append_note(&mut out.stderr, &timeout_note(requested, timeout));
-    } else if may_ask
-        && let Some(cwd) = req
-            .cwd
-            .map(PathBuf::from)
-            .filter(|cwd| cwd.is_absolute())
-            .or_else(|| overrides.cwd.clone())
-    {
-        missing_secrets = missing_secret::find(&argv, &cwd, &out, |name| {
-            has_variable(&argv, &ran_with, &overrides, name)
-        });
+        let note = timeout_note(requested, timeout);
+        // Append; never discard what the command printed before it was killed.
+        if out.stderr.is_empty() {
+            out.stderr = note;
+        } else {
+            out.stderr.push('\n');
+            out.stderr.push_str(&note);
+        }
     }
 
-    Ok(ExecResponse {
-        missing_secrets,
-        ..ExecResponse::from(out)
-    })
-}
-
-/// Adds a note; never discards what the command printed.
-fn append_note(stderr: &mut String, note: &str) {
-    if !stderr.is_empty() && !stderr.ends_with('\n') {
-        stderr.push('\n');
-    }
-    stderr.push_str(note);
+    Ok(ExecResponse::from(out))
 }
 
 /// Why the command was killed, and what to reach for instead.

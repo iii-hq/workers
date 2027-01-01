@@ -3,8 +3,6 @@
 //! that keeps a value is never asked while the lock is held. The env
 //! store's operations take the same lock: its grants live in the vault, its
 //! values in `.env`.
-mod once;
-mod saved;
 mod values;
 
 use std::collections::HashMap;
@@ -29,8 +27,7 @@ use crate::error::{SecretsError, codes};
 use crate::events::{ChangeAction, ChangedEvent};
 use crate::fsutil;
 use crate::keys::{self, EnvKey, KeyRequest};
-use crate::names::{self, check_new_name, mask, normalize_consumers, validate_name};
-use crate::once::file::ONCE_FILE;
+use crate::names::{self, mask, normalize_consumers, validate_name};
 use crate::secret::SecretString;
 use crate::vault::{EnvGrant, RemoteValue, SecretRecord, VAULT_FILE, Vault};
 use values::{Placed, Remotes, Values};
@@ -76,10 +73,6 @@ impl StorePaths {
         self.data_dir.join(VAULT_FILE)
     }
 
-    pub fn once_path(&self) -> PathBuf {
-        self.data_dir.join(ONCE_FILE)
-    }
-
     pub fn key_path(&self, vault_id: &str) -> Option<PathBuf> {
         keys::key_file_path(self.key_file.as_deref(), self.key_dir.as_deref(), vault_id)
     }
@@ -102,9 +95,6 @@ pub struct Store {
     /// compare-and-set's first wait for the lock is bounded even with no
     /// worker configured. Kept by [`State`].
     worker_held: std::sync::Arc<AtomicBool>,
-    /// Wakes [`Store::erase_on_time`]: one-use values were saved, or the
-    /// store looks at another file now.
-    once_changed: tokio::sync::Notify,
     /// The background drops started so far, for tests to wait on.
     #[cfg(test)]
     drops: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -172,19 +162,17 @@ impl State {
     /// sealed a value. The first key used is pinned in the header: at once
     /// for a vault that already holds values, with the first record for one
     /// that does not (see [`State::commit`]), so a write that fails first
-    /// pins nothing. A one-use value pins nothing either: it is gone within a
-    /// day. While one waits, no other key file is made.
+    /// pins nothing.
     fn key(&mut self, env: &EnvKey, create: bool) -> Result<&MasterKey, SecretsError> {
         if self.key.is_none() {
             let vault = self.vault()?.clone();
-            let sealed = !vault.secrets.is_empty() || self.once_waits();
             let file = self.paths.key_path(&vault.vault_id);
             let loaded = keys::load_master_key(KeyRequest {
                 env,
                 file: file.as_deref(),
                 key_check: vault.key_check.as_deref(),
                 create: create && vault.secrets.is_empty(),
-                sealed,
+                sealed: !vault.secrets.is_empty(),
                 project_dir: self.paths.project_dir.as_deref(),
                 tighten: true,
             })?;
@@ -338,7 +326,6 @@ fn commit_write(
                 updated_at: at.clone(),
                 last_resolved_at: None,
                 last_resolved_by: None,
-                handed_out: Vec::new(),
                 created_by: created_by.map(str::to_owned),
                 hint: mask(value.expose()),
                 fingerprint,
@@ -529,7 +516,6 @@ impl Store {
             caller: None,
             budget_ms: AtomicU64::new(0),
             worker_held,
-            once_changed: tokio::sync::Notify::new(),
             #[cfg(test)]
             drops: std::sync::Mutex::default(),
         }
@@ -690,6 +676,27 @@ impl Store {
         Ok(count)
     }
 
+    /// The folder the vault lives in.
+    pub async fn data_dir(&self) -> PathBuf {
+        self.state.lock().await.paths.data_dir.clone()
+    }
+
+    /// The master key, for what a person typed in a private form
+    /// ([`crate::form`]), which is sealed beside the vault. `create` is for
+    /// a write: it may make the first key, and pins it in the vault's
+    /// header, so that a key lost later is reported and never replaced,
+    /// even while the vault itself holds nothing.
+    pub async fn private_key(&self, create: bool) -> Result<MasterKey, SecretsError> {
+        let mut state = self.state.lock().await;
+        let key = state.key(&self.env_key, create)?.clone();
+        if create && state.vault()?.key_check.is_none() {
+            let mut next = state.vault()?.clone();
+            next.key_check = Some(key.key_check());
+            state.commit(next)?;
+        }
+        Ok(key)
+    }
+
     pub async fn vault_path(&self) -> PathBuf {
         self.state.lock().await.paths.vault_path()
     }
@@ -700,7 +707,7 @@ impl Store {
     pub async fn reconfigure(&self, paths: StorePaths) -> bool {
         let mut state = self.state.lock().await;
         let backend = state.backend.clone();
-        self.repoint(&mut state, paths, backend)
+        Self::repoint(&mut state, paths, backend)
     }
 
     /// Apply a configuration: the locations, as [`Store::reconfigure`], and
@@ -712,10 +719,10 @@ impl Store {
     pub async fn apply_config(&self, paths: StorePaths, backend: Option<Target>) -> bool {
         let mut state = self.state.lock().await;
         self.note_budget(backend.as_ref());
-        self.repoint(&mut state, paths, backend)
+        Self::repoint(&mut state, paths, backend)
     }
 
-    fn repoint(&self, state: &mut State, paths: StorePaths, backend: Option<Target>) -> bool {
+    fn repoint(state: &mut State, paths: StorePaths, backend: Option<Target>) -> bool {
         if state.paths == paths {
             state.backend = backend;
             return false;
@@ -729,8 +736,6 @@ impl Store {
         if let Err(error) = state.vault() {
             tracing::warn!(error = %error, "re-configured vault is not usable yet");
         }
-        once::open(&state.paths.once_path());
-        self.once_changed.notify_one();
         true
     }
 
@@ -780,7 +785,6 @@ impl Store {
             check(guard.vault()?.secrets.get(name))?;
             let configured = guard.backend.clone();
             let current = guard.vault()?.secrets.get(name).cloned();
-            check_new_name(name, current.is_some())?;
             let values = Values::at(current.as_ref(), self.remotes(&configured));
             if let Values::File = values {
                 return self.finish_write(guard, write, Placed::Sealed);
@@ -860,7 +864,6 @@ impl Store {
             let configured = guard.backend.clone();
             let remotes = self.remotes(&configured);
             let current = guard.vault()?.secrets.get(name).cloned();
-            check_new_name(name, current.is_some())?;
             let grants = swap_grants(current.as_ref(), consumers.as_deref());
             if !is_authorized(grants, caller) {
                 return Err(forbidden(StoreKind::Vault, name, caller, grants.is_empty()));
@@ -1014,7 +1017,6 @@ impl Store {
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
         let mut next = state.vault()?.clone();
-        check_new_name(name, next.secrets.contains_key(name))?;
         let record = next
             .secrets
             .get_mut(name)
@@ -1348,7 +1350,6 @@ impl Store {
                 !vault.secrets.is_empty(),
             )
         };
-        let sealed = sealed || state.once_waits();
         let file = state.paths.key_path(&vault_id);
         let outcome = if state.key.is_some() {
             Ok(())
@@ -1420,7 +1421,6 @@ impl Store {
         let source = self.env_source(state);
         let before = source.read_one(name).map(|found| digest(&found.value));
         let mut next = state.vault()?.clone();
-        check_new_name(name, next.env.contains_key(name))?;
         if let Some(value) = value {
             source.write(name, value)?;
         }
@@ -1436,7 +1436,6 @@ impl Store {
             updated_at: at.clone(),
             last_resolved_at: None,
             last_resolved_by: None,
-            handed_out: Vec::new(),
         });
         if let Some(consumers) = consumers {
             grant.consumers = consumers;
@@ -4761,55 +4760,6 @@ mod tests {
             stand_in.items.lock().unwrap().is_empty()
         })
         .await;
-    }
-
-    #[tokio::test]
-    async fn a_name_kept_for_one_use_values_is_refused_unless_it_was_there() {
-        let fx = fixture();
-        let store = Store::new(fx.paths.clone(), EnvKey::default());
-        let name = "once.0123456789abcdef0123456789abcdef";
-        let value = SecretString::from(VALUE);
-        let grants = Some(vec!["w".to_owned()]);
-        let refused = [
-            store.set(name, &value, None, None).await.err(),
-            store
-                .compare_and_set(
-                    name,
-                    None,
-                    &value,
-                    grants.clone(),
-                    Some("w"),
-                    Instant::now(),
-                )
-                .await
-                .err(),
-            store.access(name, vec!["w".into()]).await.err(),
-            store.set_env(name, Some(&value), None, None).await.err(),
-            store.set_env(name, None, grants.clone(), None).await.err(),
-        ];
-        for error in refused {
-            assert_eq!(error.expect("refused").code, codes::INVALID_REQUEST);
-        }
-        assert!(store.list_all().await.unwrap().is_empty());
-        assert!(!dotenv(&fx).exists());
-
-        // One from before is an ordinary secret: rotated, shared, resolved.
-        store.set("A", &value, grants, None).await.unwrap();
-        {
-            let mut state = store.state.lock().await;
-            let mut vault = state.vault().unwrap().clone();
-            let mut record = vault.secrets.remove("A").unwrap();
-            record.name = name.into();
-            vault.secrets.insert(name.into(), record);
-            state.commit(vault).unwrap();
-        }
-        let next = SecretString::from("x-rotated-value-1");
-        store.set(name, &next, None, None).await.unwrap();
-        store.access(name, vec!["v".into()]).await.unwrap();
-        let read = store.resolve(name, Some("v")).await.unwrap();
-        assert_eq!(read.expose(), next.expose());
-        store.delete(name).await.unwrap().unwrap();
-        assert!(store.set(name, &next, None, None).await.is_err());
     }
 
     #[tokio::test]

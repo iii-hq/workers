@@ -15,6 +15,7 @@ use secrets::access::CallerDirectory;
 use secrets::api::ids;
 use secrets::crypto::MasterKey;
 use secrets::detect::Detector;
+use secrets::form::forms::Forms;
 use secrets::keys::EnvKey;
 use secrets::manager::ManagerToken;
 use secrets::{Ctx, Store, StorePaths};
@@ -74,6 +75,10 @@ async fn console_stores_router_resolves_others_are_refused() {
     ));
     let ctx = Arc::new(Ctx {
         iii: worker.clone(),
+        forms: Forms::new(
+            store.clone(),
+            Arc::new(secrets::backend::EngineCaller(worker.clone())),
+        ),
         store,
         callers: CallerDirectory::new(worker.clone()),
         manager: ManagerToken::new(Some(TOKEN.into()), None),
@@ -85,7 +90,7 @@ async fn console_stores_router_resolves_others_are_refused() {
         },
         env_watch: Default::default(),
     });
-    secrets::register(&ctx);
+    secrets::register(&ctx).await;
 
     let console = connect(&engine.url, "ade").await;
     let router = connect(&engine.url, "llm-router").await;
@@ -194,45 +199,6 @@ async fn console_stores_router_resolves_others_are_refused() {
             .unwrap_err();
         assert_eq!(remote_code(refused), "NOT_OBSERVABLE", "{id}");
     }
-
-    // A one-use value: saved for the person, read by the worker it is for,
-    // with what it is for, once.
-    let request = json!({
-        "request_id":"engine-request-0001", "reader":"llm-router",
-        "fields":[{"name":"token","value":VALUE,"for":{"command":"npm"}}]
-    });
-    let refused = invoke(&router, ids::ONCE_SET, request.clone())
-        .await
-        .unwrap_err();
-    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
-    let saved = manage(&console, ids::ONCE_SET, request).await.unwrap();
-    let reference = saved["refs"]["token"].clone();
-    for (iii, purpose) in [
-        (&intruder, json!({"command":"npm"})),
-        (&router, json!({"command":"npx"})),
-        (&router, Value::Null),
-    ] {
-        let refused = invoke(iii, ids::RESOLVE, json!({"ref":reference,"for":purpose}))
-            .await
-            .unwrap_err();
-        assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
-    }
-    let read = json!({"ref":reference,"for":{"command":"npm"}});
-    let resolved = invoke(&router, ids::RESOLVE, read.clone()).await.unwrap();
-    assert_eq!(resolved["value"], VALUE);
-    assert_eq!(resolved["once"], true);
-    let used = invoke(&router, ids::RESOLVE, read).await.unwrap_err();
-    assert_eq!(remote_code(used), "SECRET_USED");
-    let request = json!({"request_id":"engine-request-0001"});
-    let status = invoke(&console, ids::ONCE_STATUS, request.clone())
-        .await
-        .unwrap();
-    assert_eq!(status["state"], "used");
-    let forgotten = invoke(&intruder, ids::ONCE_FORGET, request).await.unwrap();
-    assert_eq!(forgotten, json!({"forgotten":false}));
-    // Nothing of it is in the vault's list.
-    let listed = invoke(&console, ids::LIST, json!({})).await.unwrap();
-    assert_eq!(listed["secrets"].as_array().unwrap().len(), 1);
 
     // Rotation reaches the observer and the next resolve.
     manage(
@@ -503,6 +469,10 @@ async fn env_variables_are_shared_written_and_followed() {
     store.open().await.unwrap();
     let ctx = Arc::new(Ctx {
         iii: worker.clone(),
+        forms: Forms::new(
+            store.clone(),
+            Arc::new(secrets::backend::EngineCaller(worker.clone())),
+        ),
         store,
         callers: CallerDirectory::new(worker.clone()),
         manager: ManagerToken::new(Some(TOKEN.into()), None),
@@ -514,7 +484,7 @@ async fn env_variables_are_shared_written_and_followed() {
         },
         env_watch: Default::default(),
     });
-    secrets::register(&ctx);
+    secrets::register(&ctx).await;
     assert!(secrets::envwatch::follow(&ctx).await, "the OS watches .env");
 
     let console = connect(&engine.url, "ade").await;
@@ -736,6 +706,10 @@ async fn status_key_and_the_reason_reach_the_console() {
     ));
     let ctx = Arc::new(Ctx {
         iii: worker.clone(),
+        forms: Forms::new(
+            store.clone(),
+            Arc::new(secrets::backend::EngineCaller(worker.clone())),
+        ),
         store,
         callers: CallerDirectory::new(worker.clone()),
         manager: ManagerToken::new(Some(TOKEN.into()), None),
@@ -747,7 +721,7 @@ async fn status_key_and_the_reason_reach_the_console() {
         },
         env_watch: Default::default(),
     });
-    secrets::register(&ctx);
+    secrets::register(&ctx).await;
 
     let console = connect(&engine.url, "ade").await;
     wait_for(&console, ids::STATUS).await;
@@ -837,6 +811,10 @@ async fn a_value_another_worker_keeps_resolves_through_the_same_functions() {
         .await;
     let ctx = Arc::new(Ctx {
         iii: worker.clone(),
+        forms: Forms::new(
+            store.clone(),
+            Arc::new(secrets::backend::EngineCaller(worker.clone())),
+        ),
         store,
         callers: CallerDirectory::new(worker.clone()),
         manager: ManagerToken::new(Some(TOKEN.into()), None),
@@ -848,7 +826,7 @@ async fn a_value_another_worker_keeps_resolves_through_the_same_functions() {
         },
         env_watch: Default::default(),
     });
-    secrets::register(&ctx);
+    secrets::register(&ctx).await;
 
     let console = connect(&engine.url, "ade").await;
     let router = connect(&engine.url, "llm-router").await;
@@ -1063,6 +1041,10 @@ async fn a_nameless_connection_serving_the_backend_gets_nothing() {
         .await;
     let ctx = Arc::new(Ctx {
         iii: worker.clone(),
+        forms: Forms::new(
+            store.clone(),
+            Arc::new(secrets::backend::EngineCaller(worker.clone())),
+        ),
         store,
         callers: CallerDirectory::new(worker.clone()),
         manager: ManagerToken::new(Some(TOKEN.into()), None),
@@ -1074,7 +1056,7 @@ async fn a_nameless_connection_serving_the_backend_gets_nothing() {
         },
         env_watch: Default::default(),
     });
-    secrets::register(&ctx);
+    secrets::register(&ctx).await;
     let console = connect(&engine.url, "ade").await;
     for id in ids::ALL_FUNCTIONS {
         wait_for(&console, id).await;

@@ -67,15 +67,6 @@ impl SessionLocks {
         }
     }
 
-    /// How many hold the lock for `session_id` or wait for it.
-    #[cfg(test)]
-    pub fn users(&self, session_id: &str) -> usize {
-        let map = self.map.lock().unwrap_or_else(|p| p.into_inner());
-        // One is the map's own.
-        map.get(session_id)
-            .map_or(0, |lock| Arc::strong_count(lock) - 1)
-    }
-
     /// [`Self::guard`] without waiting: `None` while someone holds the lock.
     pub fn try_guard(&self, session_id: &str) -> Option<LockGuard> {
         let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());

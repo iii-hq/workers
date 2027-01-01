@@ -15,7 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::api::StoreKind;
-use crate::api::ids::{ON_CHANGED, ONCE_ON_HANDED_OUT};
+use crate::api::ids::ON_CHANGED;
 use crate::names::{reference_for, split_reference};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -67,33 +67,6 @@ impl ChangedEvent {
     }
 }
 
-/// A `secrets::once::on-handed-out` event: the person let a worker have a saved
-/// secret once, and it has read it. Not a [`ChangedEvent`]: the secret is the
-/// same as before, and whoever uses it has nothing to load again.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct HandedOutEvent {
-    pub name: String,
-    /// `secret://NAME` or `env://NAME`.
-    #[serde(rename = "ref")]
-    pub reference: String,
-    /// The worker that read it.
-    pub worker: String,
-    pub at: String,
-}
-
-impl HandedOutEvent {
-    pub fn new(store: StoreKind, name: &str, worker: &str, at: &str) -> Self {
-        Self {
-            name: name.to_owned(),
-            reference: reference_for(store, name),
-            worker: worker.to_owned(),
-            at: at.to_owned(),
-        }
-    }
-}
-
-pub const ON_HANDED_OUT_DESCRIPTION: &str = "Called after a worker read a saved secret that the person let it have once; returns the event: name, ref, worker and at, never the value or what it was for. Only the secrets worker calls it.";
-
 pub const ON_CHANGED_DESCRIPTION: &str = "Called after a secret is created, rotated, deleted or its consumers change, and after an edit to .env changes a shared variable; returns the event: name, ref, action and updated_at, never the value. Observe it with filters on input.name (both stores) or input.ref (secret://NAME, env://NAME). Only the secrets worker calls it.";
 
 /// Registers `secrets::on-changed`: private (only this worker calls it) and
@@ -105,29 +78,12 @@ pub fn register(iii: &IIIClient) {
             .description(ON_CHANGED_DESCRIPTION)
             .private(),
     );
-    iii.register_function(
-        ONCE_ON_HANDED_OUT,
-        RegisterFunction::new(|event: HandedOutEvent| Ok::<_, Error>(event))
-            .description(ON_HANDED_OUT_DESCRIPTION)
-            // Kept off the traces page. The engine still tells whoever asks it.
-            .metadata(serde_json::json!({"trace_hidden": true}))
-            .private(),
-    );
 }
 
 /// Calls `secrets::on-changed` with `event`, fire-and-forget, when anything
 /// observes it.
 pub fn emit(iii: &Arc<IIIClient>, event: &ChangedEvent) {
-    call_observed(iii, ON_CHANGED, event);
-}
-
-/// The same for `secrets::once::on-handed-out`.
-pub fn emit_handed_out(iii: &Arc<IIIClient>, event: &HandedOutEvent) {
-    call_observed(iii, ONCE_ON_HANDED_OUT, event);
-}
-
-fn call_observed(iii: &Arc<IIIClient>, id: &'static str, event: &impl Serialize) {
-    if !iii.is_observed(id) {
+    if !iii.is_observed(ON_CHANGED) {
         return;
     }
     let payload = match serde_json::to_value(event) {
@@ -138,10 +94,10 @@ fn call_observed(iii: &Arc<IIIClient>, id: &'static str, event: &impl Serialize)
     tokio::spawn(async move {
         let request = CallRequest {
             action: Some(CallAction::Void),
-            ..CallRequest::new(id, payload)
+            ..CallRequest::new(ON_CHANGED, payload)
         };
         if let Err(error) = iii.call(request).await {
-            tracing::warn!(function = id, error = %error, "event call failed");
+            tracing::warn!(error = %error, "secrets::on-changed call failed");
         }
     });
 }

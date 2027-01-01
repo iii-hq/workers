@@ -354,10 +354,6 @@ harness::ask::dismiss  asks
 harness::ask::list  asks
 harness::ask::open  asks
 harness::ask::relay  asks
-harness::ask::reply-to-child  asks
-harness::ask::secret  asks
-harness::ask::secret-card  asks
-harness::ask::secret-for  asks
 harness::ask::withdraw  asks
 harness::autocompact::log  asks
 harness::autocompact::models  asks

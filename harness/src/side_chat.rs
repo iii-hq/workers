@@ -460,7 +460,6 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.transient_resumes_total = 0;
     record.length_cuts = 0;
     record.ask_step = None;
-    record.ask_of_agent = false;
     record.ask_seen_step = None;
     record.created_at = now;
     record.updated_at = now;
@@ -613,6 +612,7 @@ async fn last_spoken_entry(
         .into_iter()
         .flatten()
         .rev()
+        .filter(|item| !crate::clients::session::is_person_only(item))
         .filter(|item| item["entry_id"].as_str() != streaming)
         .find(|item| matches!(item["message"]["role"].as_str(), Some("user" | "assistant")))
         .and_then(|item| item["entry_id"].as_str())

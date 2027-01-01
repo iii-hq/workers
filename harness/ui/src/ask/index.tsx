@@ -1,4 +1,4 @@
-/** The card of a `harness::ask`. `harness::ask::answer` takes one answer per question and refuses the rest. */
+/** Durable asks use the harness reservation; only absent entries use the legacy composer. */
 
 import {
   Badge,
@@ -11,31 +11,136 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check } from '@iii-workers/icons'
-import { type FocusEvent, type FormEvent, Fragment, useId, useRef, useState } from 'react'
+import { type FocusEvent, type FormEvent, Fragment, useCallback, useEffect, useId, useRef, useState } from 'react'
 import {
   askCardState,
   DETAIL_FOLD_CHARS,
+  dismissText,
   detailLines,
   type AskEntry,
   mayDismiss,
+  readAskEntry,
   recommendedSelection,
   structuredAnswers,
   type AskOutcome,
   type AskQuestionView,
   type AskSelection,
   type AskView,
+  type CurrentTurn,
   formatAnswer,
   parseAsk,
+  sendLanded,
   type SendPhase,
+  settlementsOf,
   splitQuestion,
+  turnPositionOf,
+  watchAskSession,
 } from '../lib/ask'
-import { parseSecretView, SECRET_ASK_ID } from '../lib/secret-ask'
-import { SecretRequestCard } from './secret/SecretRequestCard'
-import { useAskWatch, useSettlement } from './use-settlement'
 
 const ASK_ID = 'harness::ask'
-/** A lost reply gives the card back after this; the harness knows if the answer counted. */
-const ANSWER_TIMEOUT_MS = 30_000
+const STATUS_ID = 'harness::status'
+const SETTLEMENTS_ID = 'harness::ask::settlements'
+const SETTLE_ID = 'harness::ask::settle'
+const CALL_TIMEOUT_MS = 5000
+
+/** Session re-reads after a Send, in ms after it: bounded, not polling. */
+const CONFIRM_READS_MS = [500, 1500, 3000] as const
+
+function useSettlement(host: Host, sessionId: string, questionId: string) {
+  const [settlement, setSettlement] = useState<AskOutcome | undefined>(undefined)
+  const [entry, setEntry] = useState<AskEntry | null | undefined>(undefined)
+  const [readFailed, setReadFailed] = useState(false)
+  const latest = useRef(0)
+
+  const read = useCallback(async () => {
+    const request = ++latest.current
+    try {
+      const next = await readAskEntry(host.iii, sessionId, questionId)
+      const legacy =
+        next === null
+          ? settlementsOf(
+              await host.iii.call(SETTLEMENTS_ID, { session_id: sessionId }, { timeoutMs: CALL_TIMEOUT_MS }),
+            )
+          : undefined
+      if (request !== latest.current) return
+      setEntry((previous) => next ?? previous ?? null)
+      setReadFailed(false)
+      if (legacy?.has(questionId)) setSettlement(legacy.get(questionId))
+    } catch {
+      if (request === latest.current) setReadFailed(true)
+    }
+  }, [host, sessionId, questionId])
+
+  const acceptEntry = useCallback((next: AskEntry) => {
+    latest.current += 1
+    setEntry(next)
+    setReadFailed(false)
+  }, [])
+
+  const markSettled = useCallback(
+    (outcome: AskOutcome) => {
+      setSettlement(outcome)
+      host.iii
+        .call(SETTLE_ID, { session_id: sessionId, question_id: questionId, outcome }, { timeoutMs: CALL_TIMEOUT_MS })
+        .catch(() => undefined)
+    },
+    [host, sessionId, questionId],
+  )
+
+  useEffect(() => {
+    void read()
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void read()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      latest.current += 1
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [read])
+
+  return { settlement, entry, readFailed, read, markSettled, acceptEntry }
+}
+
+/**
+ * Where the session stands (a verbose `harness::status` read) and a function
+ * to re-read it, which resolves with the position just read. A newer read
+ * always wins over an older one still in flight, and nothing lands after
+ * unmount. The position only informs: it tells the card when the chat moved
+ * on, and it is the "before" a send is confirmed against.
+ */
+function useTurnPosition(host: Host, sessionId: string) {
+  const [turn, setTurn] = useState<CurrentTurn>(undefined)
+  const known = useRef<CurrentTurn>(undefined)
+  const latest = useRef(0)
+
+  const read = useCallback((): Promise<CurrentTurn> => {
+    const request = ++latest.current
+    return host.iii
+      .call(STATUS_ID, { session_id: sessionId, verbose: true }, { timeoutMs: CALL_TIMEOUT_MS })
+      .then(turnPositionOf, () => undefined)
+      .then((position) => {
+        if (request !== latest.current) return undefined
+        known.current = position
+        setTurn(position)
+        return position
+      })
+  }, [host, sessionId])
+
+  useEffect(() => {
+    void read()
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void read()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      latest.current += 1
+    }
+  }, [read])
+
+  return [turn, known, read] as const
+}
 
 /**
  * Where a question starts: "Question 2 of 3 · Header · kind" over the
@@ -379,62 +484,116 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
     entry,
     readFailed,
     read: recheckSettlement,
+    markSettled,
     acceptEntry,
   } = useSettlement(host, view.sessionId, view.questionId)
+  const [, knownTurn, rereadTurn] = useTurnPosition(host, view.sessionId)
   const [selections, setSelections] = useState<AskSelection[]>(() => view.questions.map(recommendedSelection))
   const [phase, setPhase] = useState<SendPhase>('idle')
-  // What this card sent last, whatever is ticked since.
-  const [sent, setSent] = useState<{ outcome: AskOutcome; text: string | null }>()
+  const [intent, setIntent] = useState<AskOutcome>('answered')
   const [sendError, setSendError] = useState('')
   const hintId = useId()
-  // Held while a Send is on its way: two submits in one task both run before
-  // React re-renders the disabled button.
+  const confirmation = useRef(0)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  // Held from a Send until its reads run out: two submits in one task both
+  // run before React re-renders the disabled button.
   const pending = useRef(false)
 
+  useEffect(
+    () => () => {
+      confirmation.current += 1
+      clearTimeout(timer.current)
+    },
+    [],
+  )
+
+  const canCompose = typeof host.chat?.compose === 'function'
   const state = askCardState(entry === null ? settlement : undefined, phase, entry)
   const settled = state === 'answered' || state === 'dismissed' || state === 'withdrawn'
   const sending = state === 'sending'
-  const interactive = !settled
+  const interactive = !settled && (entry !== null || canCompose)
   const loading = entry === undefined
   const about = entry?.about ?? view.about
   const allowDismiss = mayDismiss({ ...view, about })
   // `scope` is the default class and says nothing to the person; the others
   // (security, publish, external cost, data) are worth a word above the question.
   const kind = about?.class && about.class !== 'scope' ? about.class.replaceAll('_', ' ') : undefined
+  // This card's own send is what settled it, so the summary can show what
+  // was chosen.
+  const sentHere = settled && phase === 'sending'
   const text = formatAnswer(view, selections)
   const answeredSelections =
     entry?.answers?.map((answer) => ({
       picked: answer.choices ?? (answer.choice ? [answer.choice] : []),
       other: answer.other,
       skipped: answer.skipped,
-    }))
+    })) ?? (sentHere ? selections : undefined)
 
-  useAskWatch(host, view, !settled, recheckSettlement)
+  // While the card is open, every change to its session re-reads it: a
+  // settlement written anywhere (another tab answered) closes the card, and
+  // a turn starting or ending shows the "moved on" note as it happens. One
+  // scope per mounted card, so the same card in two panes keeps two handlers.
+  const [watchScope] = useState(() => `${view.questionId}-${Math.random().toString(36).slice(2, 10)}`)
+  useEffect(() => {
+    if (settled) return
+    return watchAskSession(host.iii, view.sessionId, watchScope, (change) => {
+      void recheckSettlement()
+      if (change === 'turn') void rereadTurn()
+    })
+  }, [host, view.sessionId, watchScope, settled, recheckSettlement, rereadTurn])
 
   const update = (index: number, next: AskSelection) =>
     setSelections((previous) => previous.map((entry, i) => (i === index ? next : entry)))
 
-  const send = async (outcome: AskOutcome) => {
+  // Re-read the session after a send until it landed or the reads run out;
+  // nothing lands after unmount or after a newer send.
+  const confirmSend = async (before: CurrentTurn, sent: string, outcome: AskOutcome) => {
+    const run = ++confirmation.current
+    const started = Date.now()
+    for (const at of CONFIRM_READS_MS) {
+      await new Promise<void>((resolve) => {
+        timer.current = setTimeout(resolve, Math.max(0, at - (Date.now() - started)))
+      })
+      if (run !== confirmation.current) return
+      const after = await rereadTurn()
+      if (run !== confirmation.current) return
+      if (sendLanded(before, after, sent)) {
+        pending.current = false
+        markSettled(outcome)
+        return
+      }
+    }
+    pending.current = false
+    setPhase('unconfirmed')
+  }
+
+  const send = async (sent: string, outcome: AskOutcome) => {
     if (!interactive || sending || pending.current || loading) return
     pending.current = true
-    setSent({ outcome, text })
+    setIntent(outcome)
     setSendError('')
     setPhase('sending')
     try {
-      // The harness takes the first answer and refuses any other.
-      const answered = await host.iii.call(
-        'harness::ask::answer',
-        {
+      // Re-read before sending: a stale tab must never choose the legacy path.
+      const current = await readAskEntry(host.iii, view.sessionId, view.questionId)
+      if (current !== null || entry) {
+        if (current !== null) acceptEntry(current)
+        const answered = await host.iii.call('harness::ask::answer', {
           session_id: view.sessionId,
           question_id: view.questionId,
-          turn_id: view.turnId,
           ...(outcome === 'dismissed' ? { dismissed: true } : { answers: structuredAnswers(view, selections) }),
           by: { channel: 'chat' },
-        },
-        { timeoutMs: ANSWER_TIMEOUT_MS },
-      )
-      acceptEntry(answered as AskEntry)
-      pending.current = false
+        })
+        acceptEntry(answered as AskEntry)
+        pending.current = false
+        return
+      }
+      const before = knownTurn.current
+      const result = host.chat?.compose?.({ text: sent, submit: true, sessionId: view.sessionId })
+      if (!canCompose || result === 'unavailable' || result === 'ambiguous') {
+        throw new Error('The chat composer is unavailable.')
+      }
+      void confirmSend(before, sent, outcome)
     } catch (error) {
       pending.current = false
       setPhase('failed')
@@ -446,32 +605,29 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (text === null) return
-    void send('answered')
+    void send(text, 'answered')
   }
 
   // Focus arriving from outside an open card re-reads the session, so a
-  // card settled elsewhere closes before a second send.
+  // card settled elsewhere closes before a second send, and a send is
+  // confirmed against a fresh position.
   const onFocus = (event: FocusEvent<HTMLFormElement>) => {
     if (!interactive) return
     const from = event.relatedTarget
     if (from instanceof Node && event.currentTarget.contains(from)) return
     void recheckSettlement()
+    void rereadTurn()
   }
 
-  // A click whose reply was lost may still have counted: the entry then holds
-  // what was sent. A question cleared without telling the agent holds no text.
-  const delivered = entry?.answer_text
-  const counted =
-    state === sent?.outcome && (state === 'dismissed' ? Boolean(delivered) : delivered === sent.text)
-  const cameTooLate = phase === 'failed' && settled && !counted
   const canSkip = view.questions.length > 1 || !allowDismiss
   let note: string
   if (state === 'withdrawn') note = 'Withdrawn by the agent.'
-  else if (cameTooLate) note = 'Already settled. Your last choice was not sent.'
-  else if (state === 'answered') note = entry?.by ? answeredBy(entry.by) : ''
+  else if (state === 'answered') note = entry?.by ? answeredBy(entry.by) : sentHere ? 'Sent as your reply.' : ''
   else if (state === 'dismissed') note = 'Dismissed without answering.'
   else if (loading) note = readFailed ? 'Could not load this question. Retry to answer.' : 'Loading question…'
-  else if (state === 'sending') note = sent?.outcome === 'dismissed' ? 'Dismissing…' : 'Sending your answer…'
+  else if (entry === null && !canCompose) note = 'Type your answer in the chat to reply.'
+  else if (state === 'sending') note = intent === 'dismissed' ? 'Dismissing…' : 'Sending your answer…'
+  else if (state === 'not-sent') note = 'Not sent yet. Check the chat composer.'
   else if (state === 'failed') note = sendError || 'Could not send. Try again.'
   else if (entry?.state === 'expired') note = 'The deadline passed. You can still answer.'
   else if (text === null) note = canSkip ? 'Answer or skip each question to send.' : 'Pick an answer to send.'
@@ -540,7 +696,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
                 size="sm"
                 disabled={sending || loading}
                 aria-describedby={hintId}
-                onClick={() => void send('dismissed')}
+                onClick={() => void send(dismissText(view), 'dismissed')}
               >
                 Let the agent decide
               </Button>
@@ -571,8 +727,6 @@ function answeredBy(by: { channel: string; user?: string }): string {
       return 'Answered from Needs you.'
     case 'kanban':
       return 'Answered from the board.'
-    case 'agent':
-      return 'Answered by the agent that started it.'
     case 'expiry':
       return 'The deadline passed, so its default was used.'
     default:
@@ -582,14 +736,12 @@ function answeredBy(by: { channel: string; user?: string }): string {
 
 export function createAskRenderer(host: Host): FunctionCallRenderer {
   const render = (message: FunctionCallMessage) => {
-    const secret = parseSecretView(message)
-    if (secret) return <SecretRequestCard key={`${secret.sessionId}/${secret.questionId}`} host={host} view={secret} />
     const view = parseAsk(message)
     return view ? <AskCard key={`${view.sessionId}/${view.questionId}`} host={host} view={view} /> : null
   }
   return {
     id: 'harness/page.js#ask',
-    isMatch: (functionId) => functionId === ASK_ID || functionId === SECRET_ASK_ID,
+    isMatch: (functionId) => functionId === ASK_ID,
     metadata: { display: true },
     tryRender: render,
     tryRenderDisplay: render,

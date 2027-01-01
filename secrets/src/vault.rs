@@ -43,17 +43,6 @@ pub struct Vault {
     pub env: BTreeMap<String, EnvGrant>,
 }
 
-/// How many hand-outs each secret remembers: a later one must not hide one
-/// that nobody has seen yet.
-pub const HANDED_OUT_KEPT: usize = 10;
-
-/// One time a saved secret went to a worker, once.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HandedOut {
-    pub at: String,
-    pub to: String,
-}
-
 /// Who may resolve one environment variable through `env://NAME`. The value
 /// stays in `.env` or the worker's environment.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -69,11 +58,6 @@ pub struct EnvGrant {
     pub last_resolved_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_resolved_by: Option<String>,
-    /// When, and to which worker, the person had it handed out once: the last
-    /// [`HANDED_OUT_KEPT`], the newest first. Not in the metadata, which agents
-    /// may read: only `secrets::once::handed-out` says it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub handed_out: Vec<HandedOut>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -89,11 +73,6 @@ pub struct SecretRecord {
     pub last_resolved_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_resolved_by: Option<String>,
-    /// When, and to which worker, the person had it handed out once: the last
-    /// [`HANDED_OUT_KEPT`], the newest first. Not in the metadata, which agents
-    /// may read: only `secrets::once::handed-out` says it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub handed_out: Vec<HandedOut>,
     /// The worker that created it with `secrets::compare-and-set`; absent
     /// for its own use; absent when it was created for the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]

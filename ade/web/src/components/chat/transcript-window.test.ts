@@ -140,12 +140,13 @@ describe('isLiveRow', () => {
     expect(liveOf(groupRow('g', [call('done'), call('c', extra)]))).toBe(true)
   })
 
-  it('pins a batch holding an ask card, answered or not', () => {
-    for (const functionId of ['harness::ask', 'harness::ask::secret']) {
+  it.each(['harness::ask', 'secrets::form::ask'])(
+    'pins a batch holding a %s card, answered or not',
+    (functionId) => {
       const ask = call('c', { functionId })
       expect(liveOf(groupRow('g', [call('done'), ask]))).toBe(true)
-    }
-  })
+    },
+  )
 
   it('lets a settled batch and settled prose leave the window', () => {
     expect(liveOf(groupRow('g', [call('c1'), call('c2')]))).toBe(false)

@@ -25,7 +25,6 @@ import { EngineHost } from '@/components/engine/EngineHost'
 import { OnboardingWizardHost } from '@/components/onboarding/OnboardingWizard'
 import { PaletteHost, type PaletteWorkspace } from '@/components/PaletteHost'
 import { ShortcutsDialog } from '@/components/ShortcutsDialog'
-import { HandedOutNotice } from '@/components/secrets/HandedOutNotice'
 import {
   Dialog,
   DialogContent,
@@ -676,7 +675,6 @@ export function App({
         <ExtOverlays />
         <EngineDisconnectOverlay />
         <EngineHost />
-        <HandedOutNotice />
         <ConfirmDialog
           open={discardPrompt !== null}
           onOpenChange={(open) => {

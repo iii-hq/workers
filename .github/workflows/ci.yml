@@ -512,10 +512,9 @@ jobs:
         run: cargo test --locked --test e2e_saved
 
       # tailscale: a new key's value handed to the real `secrets` worker over a
-      # real engine. ide: a command's secret read from it. Without both the
-      # suite above skips them.
-      - name: Install pinned iii engine and build secrets (tailscale, ide)
-        if: matrix.worker == 'tailscale' || matrix.worker == 'ide'
+      # real engine. Without both the suite above skips it.
+      - name: Install pinned iii engine and build secrets (tailscale)
+        if: matrix.worker == 'tailscale'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -534,8 +533,8 @@ jobs:
             echo "III_SECRETS_BIN=$secrets_bin"
           } >> "$GITHUB_ENV"
 
-      - name: With the real secrets worker end to end (tailscale, ide)
-        if: matrix.worker == 'tailscale' || matrix.worker == 'ide'
+      - name: New keys end to end (tailscale)
+        if: matrix.worker == 'tailscale'
         env:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e_secrets

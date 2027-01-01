@@ -279,24 +279,17 @@ export async function getSecret(
   store: KeyStore = 'vault',
 ): Promise<SecretMeta | null | undefined> {
   if (!(await functionRegistered('secrets::get'))) return undefined
+  const client = await getIiiClient()
   try {
-    return await readSecret(name, store)
+    return await client.call<SecretMeta | null>(
+      'secrets::get',
+      store === 'env' ? { name, store } : { name },
+      { timeoutMs: 10_000 },
+    )
   } catch (error) {
     if (isMissingFunction(error)) return undefined
     throw error
   }
-}
-
-async function readSecret(
-  name: string,
-  store: KeyStore,
-): Promise<SecretMeta | null> {
-  const client = await getIiiClient()
-  return client.call<SecretMeta | null>(
-    'secrets::get',
-    store === 'env' ? { name, store } : { name },
-    { timeoutMs: 10_000 },
-  )
 }
 
 /**
@@ -304,11 +297,6 @@ async function readSecret(
  * (merged with whoever could already read it, so storing for the router
  * never revokes another worker's access). `stored` only widens access to the
  * vault's key; `env` only shares the variable as it is.
- *
- * The write replaces the whole list of consumers, so nothing is written when
- * the list cannot be read: any error of that read is this call's error. It
- * asks the worker itself, since the cached catalog can still miss one that
- * has just started again.
  */
 export async function storeKey(
   name: string,
@@ -318,7 +306,7 @@ export async function storeKey(
 ): Promise<SecretMeta> {
   const client = await getIiiClient()
   const store = keyStore(input)
-  const existing = await readSecret(name, store)
+  const existing = await getSecret(name, store).catch(() => null)
   const merged = mergeConsumers(existing?.consumers, consumers)
   if (input.mode === 'env' || store === 'env') {
     if (input.mode === 'env') {
@@ -358,37 +346,4 @@ export async function storeKey(
       : { name, value: input.value, consumers: merged, description },
     { timeoutMs: 20_000 },
   )
-}
-
-/** A saved secret that a worker read once, because the person chose it. */
-export interface HandedOut {
-  name: string
-  ref: string
-  worker: string
-  /** ISO time, always of the same form, so text order is time order. */
-  at: string
-}
-
-export function readHandedOut(value: unknown): HandedOut | null {
-  const { name, ref, worker, at } = (value ?? {}) as Record<string, unknown>
-  return typeof name === 'string' &&
-    typeof ref === 'string' &&
-    typeof worker === 'string' &&
-    typeof at === 'string'
-    ? { name, ref, worker, at }
-    : null
-}
-
-/** For each saved secret, the last ten times it went to a worker once, the newest
- *  first. Rejects
- *  where the secrets worker is away or from before it could do that. */
-export async function handedOutSecrets(): Promise<HandedOut[]> {
-  const client = await getIiiClient()
-  const reply = await client.call<{ handed_out?: unknown[] }>(
-    'secrets::once::handed-out',
-    {},
-  )
-  return (reply.handed_out ?? [])
-    .map(readHandedOut)
-    .filter((each) => each !== null)
 }

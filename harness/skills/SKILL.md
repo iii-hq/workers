@@ -110,6 +110,15 @@ Consumer-facing:
   call that names `harness` is refused (`delegation_outside_turn`). The task is
   typed as a message: it cannot start with `!`, `/`, `&` or `#`, nor hold a
   control character.
+- `harness::tell` — write to the agent of another chat, in any harness and
+  account, to coordinate work done side by side. Give `to` (a chat's id, or up to
+  8) and `message`; iii fills in which chat writes.
+  The answer says what happened to each: `started`, `read_next`, `queued`,
+  `waiting_for_person` or `refused`. A reply comes as a message, so never poll.
+  Chats of one project write freely; between two projects, and to a chat that
+  runs without asking, the user is asked the first time.
+- `harness::peers` — the chats `harness::tell` can reach, those of your project
+  first of all; `all: true` lists the others too.
 - `harness::observe` / `harness::unobserve` — the agent's observe functions,
   intercepted by the turn loop for the calling session (see Agent observers).
   Called directly (outside a turn) they need `session_id`, the session to act
@@ -122,16 +131,8 @@ Consumer-facing:
   through `agent_call`) and answered by the turn loop itself: the turn ends
   on the question and the answer arrives as the user's next message, one
   `Header: answer` line per question (`(skipped)` for a question the user
-  passed on; a dismissed card sends a notice instead). With `keep_working:
-  true` the turn goes on, and the answer joins it or starts a new one. Refused in
-  structured-output turns, and for a second ask in one step.
-- `harness::ask::secret` — ask the user for a password, a key or a token that
-  one `shell::exec` call needs, instead of asking in the chat.
-- `harness::ask::reply-to-child` — reply to a question one of your own
-  sub-agents asked, which reached you as a message: `answers`, or `ask_user:
-  true` to show it to the user. Model-facing and answered by the turn loop, so
-  a direct call fails. Questions of the classes `security`, `publish`,
-  `external_cost` and `data` never come to you.
+  passed on; a dismissed card sends a notice instead). Refused in
+  sub-agents, structured-output turns, and for a second ask in one step.
 - `harness::set-description` — keep the conversation's one-line description
   (and, once, its name) up to date. Offered as a function of its own in every turn
   while the Chat setting `descriptions.agent_writes` is on; answered by the

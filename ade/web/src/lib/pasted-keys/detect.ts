@@ -175,7 +175,7 @@ export function detectPastedSecret(text: string): PastedSecret | null {
 }
 
 export interface PastedLine extends PastedSecret {
-  /** The line as it was pasted, for pasting it as it is after all. */
+  /** The original line, which may give the key a name. */
   readonly text: string
 }
 
@@ -224,10 +224,10 @@ export function splitAssignment(
     : null
 }
 
-/** What a secret card takes as a field, which is the variable's name too. */
+/** Names used in the message. */
 const FIELD_NAME = /^[A-Z_][A-Z0-9_]{0,31}$/
 
-/** The paste's own name where a card can take it, else the kind of key. */
+/** Use the kind of key for longer names. */
 function fieldName({ name, value }: PastedSecret): string {
   const upper = name.toUpperCase()
   return FIELD_NAME.test(upper) ? upper : (matchPastedKey(value) ?? 'API_KEY')

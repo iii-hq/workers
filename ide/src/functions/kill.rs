@@ -6,22 +6,6 @@ use crate::jobs::{self, JobStatus, StoppedBy};
 
 /// `shell::kill`: the agent's.
 pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
-    // A job that is about to start has no record yet. Looked for
-    // first: it can only move on into the registry, not back.
-    if let Some(killed) = jobs::stop_waiting(&req.job_id).await {
-        let reason = if killed {
-            "stopped before it started"
-        } else {
-            "not running"
-        };
-        return Ok(KillResponse {
-            job_id: req.job_id,
-            killed,
-            status: JobStatus::Killed,
-            reason: Some(reason.into()),
-        });
-    }
-
     kill(req, StoppedBy::Agent).await
 }
 
@@ -130,11 +114,10 @@ async fn kill(req: KillRequest, by: StoppedBy) -> Result<KillResponse, ExecError
 }
 
 /// `shell::kill-session-jobs`: kill every running job the given harness
-/// sessions own, through the same per-job paths as `shell::kill`, and those
-/// that still wait to start. The harness calls it when the person stops a
-/// conversation, so the stop is theirs.
+/// sessions own, through the same per-job paths as `shell::kill`. The harness
+/// calls it when the person stops a conversation, so the stop is theirs.
 pub async fn handle_session(req: KillSessionJobsRequest) -> KillSessionJobsResponse {
-    let mut killed = jobs::stop_waiting_owned_by(&req.session_ids).await;
+    let mut killed = Vec::new();
     for job_id in jobs::running_owned_by(&req.session_ids).await {
         // A job that finished or was pruned since the scan has nothing to kill.
         if let Ok(resp) = kill(KillRequest { job_id }, StoppedBy::User).await

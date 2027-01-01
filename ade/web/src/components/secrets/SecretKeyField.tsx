@@ -24,8 +24,6 @@ import {
   envRefName,
   getSecret,
   getSecretsStatus,
-  type HandedOut,
-  handedOutSecrets,
   type KeyDetection,
   type KeyInput,
   type KeyStore,
@@ -94,15 +92,6 @@ function updatedLabel(at: string): string {
     : `updated ${relative} ago`
 }
 
-/** Set when a worker read this key once because a person chose it on a card. */
-function handedOutLabel(went: HandedOut | undefined): string | null {
-  if (!went) return null
-  const relative = formatRelative(went.at)
-  return `given to ${went.worker} once, ${
-    relative === 'just now' ? relative : `${relative} ago`
-  }`
-}
-
 /** `secrets::get`'s `location` for the env store, in words. */
 function envLocationLabel(location: string | null | undefined): string {
   return location && /[\\/]/.test(location)
@@ -143,7 +132,6 @@ export function SecretKeyField({
 
   // undefined: still loading · null: nothing kept under that name
   const [meta, setMeta] = useState<SecretMeta | null | undefined>(undefined)
-  const [went, setWent] = useState<HandedOut | undefined>(undefined)
   // undefined: still loading · false: the secrets worker is not running
   const [secretsUp, setSecretsUp] = useState<boolean | undefined>(undefined)
   const [detection, setDetection] = useState<KeyDetection | null>(null)
@@ -159,7 +147,6 @@ export function SecretKeyField({
   useEffect(() => {
     let cancelled = false
     setMeta(undefined)
-    setWent(undefined)
     void (async () => {
       try {
         const [current, found, status] = await Promise.all([
@@ -172,8 +159,6 @@ export function SecretKeyField({
         setMeta(current ?? null)
         setDetection(found?.[0] ?? null)
         setEnvFile(envFileName(status?.env_file))
-        const all = current ? await handedOutSecrets().catch(() => []) : []
-        if (!cancelled) setWent(all.find(({ ref }) => ref === current?.ref))
       } catch (cause) {
         if (cancelled) return
         setSecretsUp(true)
@@ -462,7 +447,6 @@ export function SecretKeyField({
                   'Encrypted',
                   meta.hint,
                   meta.updated_at ? updatedLabel(meta.updated_at) : null,
-                  handedOutLabel(went),
                 ]
                   .filter(Boolean)
                   .join(' · ')
@@ -483,14 +467,7 @@ export function SecretKeyField({
             : meta === null
               ? `Not shared with ${consumers.join(', ')} yet`
               : meta.hint
-                ? [
-                    'Environment variable',
-                    meta.hint,
-                    `from ${envLocationLabel(meta.location)}`,
-                    handedOutLabel(went),
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
+                ? `Environment variable · ${meta.hint} · from ${envLocationLabel(meta.location)}`
                 : `Not set in this project's ${envFile} or the secrets worker's environment`}
         </span>
       </span>

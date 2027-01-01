@@ -586,18 +586,6 @@ async fn seed_child(
     let session = deps.session().await;
     if let Some(id) = req.session_id.as_deref() {
         crate::functions::delete_session_tree::ensure_live(deps, id).await?;
-        // As for a child in another harness (`ext_turn`).
-        if crate::ask_store::holds_child(deps, id).await? {
-            return Err(HarnessError::rejected(
-                "child_waits_on_person",
-                format!(
-                    "Session {id} waits for the answer to its question. If the question came to \
-                     you, reply with `harness::ask::reply-to-child`. Its end notifies you: spawn \
-                     into it again after that."
-                ),
-                json!({ "session_id": id }),
-            ));
-        }
     }
     if let Some(id) = parent
         .map(|p| p.session_id.as_str())
@@ -1003,6 +991,13 @@ async fn seed_child(
     } else {
         None
     };
+    // No turn starts it, and the parent it names is only the word of who calls: a worker for a
+    // conversation, or nobody that can be named.
+    if parent.is_none() && previous_child.is_none() {
+        let by = send::sent_for();
+        let by = by.as_deref().unwrap_or(crate::private_form::NOBODY);
+        crate::private_form::opened(deps, &child_session_id, by).await?;
+    }
     // A re-tasked child keeps its own working directory (it may have moved
     // into a worktree it created): `send` inherits it from the child's turn.
     if keeps_own_root(explicit_root, previous_child.as_ref()) {
@@ -1689,7 +1684,6 @@ mod tests {
             length_cuts: 0,
             native_json_refused: false,
             ask_step: None,
-            ask_of_agent: false,
             ask_seen_step: None,
             kept_reply: None,
             created_at: 1,

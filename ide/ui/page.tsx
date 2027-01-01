@@ -21,7 +21,6 @@ import type { Host, PageRenderProps } from '@iii-dev/console-ui'
 import { createShellCallRenderer } from './src/function-call'
 import { createAgentRunRenderer } from './src/function-call/AgentRunView'
 import { createFileChangesRenderer } from './src/function-call/FileChangesView'
-import { createMissingSecretRenderer } from './src/function-call/MissingSecret'
 import { createScaffoldRenderer } from './src/function-call/ScaffoldView'
 import { ShellExplorerPage } from './src/page'
 import { createBranchPicker } from './src/page/BranchPicker'
@@ -51,7 +50,6 @@ export default function setup(host: Host) {
   host.functionCalls.register(createAgentRunRenderer(host))
   host.functionCalls.register(createFileChangesRenderer(host))
   host.functionCalls.register(createScaffoldRenderer(host))
-  host.functionCalls.register(createMissingSecretRenderer(host))
   host.functionCalls.register(createShellCallRenderer(host))
 
   host.chat?.registerTurnSummary?.({

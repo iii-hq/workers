@@ -85,15 +85,22 @@ rules:
   - '!secrets::delete'
   - '!secrets::access'
   - '!secrets::import'
-  # One-use values: the console saves them and the harness follows them; an
-  # agent only ever gets a reference.
-  - '!secrets::once::set'
-  - '!secrets::once::status'
-  - '!secrets::once::forget'
-  - '!secrets::once::handed-out'
-  - '!secrets::once::on-handed-out'
   - '!secrets::on-config-change'
   - '!secrets::on-changed'
+  # A private form: the agent asks (secrets::form::ask, answered inside the
+  # turn) and may look for the workers that read private values. The person
+  # fills it, and the harness closes it, cleans results and forgets it.
+  - '!secrets::form::fill'
+  - '!secrets::form::add'
+  - '!secrets::form::not-now'
+  - '!secrets::form::remove'
+  - '!secrets::form::get'
+  - '!secrets::form::list'
+  - '!secrets::form::scrub'
+  - '!secrets::form::forget'
+  - '!secrets::form::on-changed'
+  - secrets::form::ask
+  - secrets::form::readers
   # chat-client: who may read a person's private messages (machines, keys, the
   # recovery code, the team) is that person's to say; the worker refuses an
   # agent's call by itself, too. Reading and writing messages has no rule, so it
@@ -283,6 +290,11 @@ rules:
   - '!database::deleteConnection'
   - '!database::getConnection'
   - '!database::testConnection'
+  # The secrets worker tries what a person typed in a private form; an agent
+  # adds the connection by its reference (database::addPrivateConnection).
+  - '!database::findPrivateConnection'
+  - '!database::checkPrivateConnection'
+  - database::addPrivateConnection
   - '!database::mention::search'
   - '!database::mention::get'
   # The message of the Chat, for the iii app alone.
@@ -346,11 +358,6 @@ rules:
   - '!harness::on-config-change'
   - '!harness::sweep-pending'
   - '!harness::on-session-deleted'
-  - '!harness::on-session-archived'
-  # The console asks it for an open card for a secret.
-  - '!harness::ask::secret-card'
-  # The person opens a card for a failed command from its row in the chat.
-  - '!harness::ask::secret-for'
   # The target of every agent-created observer: iii delivers to it, agents
   # never call it. Agents name their real target in harness::observe's
   # `target`, which is checked against their own policy when they observe.
@@ -754,6 +761,12 @@ rules:
   - harness::set-description
   - harness::todo
   - harness::projects::list
+  # Writing to another chat's agent, and which chats there are. The harness asks
+  # the person itself before the first message between two projects, and before
+  # one to a chat that runs without asking (harness/README.md, "Agents that write
+  # to each other"). harness::send stays denied.
+  - harness::peers
+  - harness::tell
   # Every harness's accounts, their usage and what is pinned to them: reads,
   # with no token, sign-in link or code (harness-hub D105).
   - harness::accounts::list

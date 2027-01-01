@@ -29,10 +29,6 @@ use crate::types::turn::{TurnRecord, TurnStatus};
 /// sidebar and the tab row.
 pub const AWAITING_ANSWER_REASON: &str = "awaiting answer";
 
-/// The `done` reason of a sub-agent's turn whose question its parent agent is
-/// asked first: nothing waits on the person.
-pub const AWAITING_AGENT_REASON: &str = "waiting for its parent agent";
-
 /// The session status a turn status projects to, or `None` while the turn is
 /// live (the loop owns those phases). `ended_on_ask` is a completed turn whose
 /// last step showed a `harness::ask` card.
@@ -54,9 +50,6 @@ pub fn projection(record: &TurnRecord) -> Option<(&'static str, Option<&str>)> {
     // The ask step is the last step only when the turn ended on its card; a
     // turn that went on (steering, parked calls) stepped past it.
     let ended_on_ask = record.ask_step == Some(record.step);
-    if ended_on_ask && record.ask_of_agent && record.status == TurnStatus::Completed {
-        return Some(("done", Some(AWAITING_AGENT_REASON)));
-    }
     projection_for(record.status, record.result_error.as_deref(), ended_on_ask)
 }
 

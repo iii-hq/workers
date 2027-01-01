@@ -400,24 +400,6 @@ async fn an_open_card_refuses_the_switch() {
     untouched(&stack);
 }
 
-// Prevents: the reference to a secret, entered on a card the person opened,
-// sent to the agent that runs the chat by then.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_card_no_agent_waits_for_refuses_the_switch_too() {
-    let stack = switch_stack().await;
-    let turn = finished_turn(&stack).await;
-    crate::ask_store::tests::secret::store_users_card(&stack.deps, "s1", &turn).await;
-    assert_eq!(
-        crate::ask_store::open_count(&stack.deps, "s1")
-            .await
-            .unwrap(),
-        0
-    );
-    let refusal = refusal(&stack, "acp-two").await.to_string();
-    assert!(refusal.contains("open_card"), "{refusal}");
-    untouched(&stack);
-}
-
 // Prevents: an observer created for the old agent firing into the new one unnoticed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn observers_refuse_and_the_first_three_are_named() {

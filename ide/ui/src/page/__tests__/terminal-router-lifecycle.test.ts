@@ -14,9 +14,6 @@ vi.mock('../../function-call/AgentRunView', () => ({
 vi.mock('../../function-call/FileChangesView', () => ({
   createFileChangesRenderer: () => ({}),
 }))
-vi.mock('../../function-call/MissingSecret', () => ({
-  createMissingSecretRenderer: () => ({}),
-}))
 vi.mock('../../function-call/ScaffoldView', () => ({
   createScaffoldRenderer: () => ({}),
 }))

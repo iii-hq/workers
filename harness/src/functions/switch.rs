@@ -283,7 +283,7 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             ),
         ));
     }
-    if crate::ask_store::any_open(deps, id).await? {
+    if crate::ask_store::open_count(deps, id).await? > 0 {
         return Err(refuse(
             "open_card",
             "This chat has a question or permission card waiting for an answer. Answer or dismiss it, then switch.".into(),

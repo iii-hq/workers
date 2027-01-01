@@ -53,4 +53,8 @@ web/src/lib/pasted-keys/detect.ts and
 web/src/components/chat/pasted-keys/PastedKeys.tsx and AddSecretDialog.tsx come
 from T3 Code too, under the license above: how a pasted key is recognized, its
 chip, and the dialog that adds a secret on purpose. Changed for the
-console's components and for the names a secret card takes.
+console's components and private forms.
+
+web/src/components/chat/private-form/Field.tsx and index.tsx adapt the
+secret card from T3 Code under the same MIT license for the console's
+private forms.

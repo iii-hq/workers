@@ -8,27 +8,28 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
-  useEffect,
   useRef,
   useState,
 } from 'react'
-import { readPromptClipboard } from '@/lib/attachments/prompt-clipboard'
-import { onSecretCard, tellSecretCards } from '@/lib/pasted-keys/card'
+import {
+  readPromptClipboard,
+  writePromptClipboard,
+} from '@/lib/attachments/prompt-clipboard'
 import { detectPastedSecrets } from '@/lib/pasted-keys/detect'
 import {
   addPastedKeys,
   doubledNames,
-  forgetKept,
   keepPastedKeys,
   keepSecret,
   keptReference,
-  keptValues,
   removePastedKey,
   renamePastedKey,
   replaceWithPastedKey,
+  takePastedText,
   usePastedKeys,
 } from '@/lib/pasted-keys/store'
 import { AddSecretDialog } from './AddSecretDialog'
+import { KeptKeys } from './KeptKeys'
 import { PastedKeys } from './PastedKeys'
 
 /** How long after its keys a "paste as text" may arrive. */
@@ -42,7 +43,7 @@ interface Options {
   readonly shell: RefObject<HTMLElement | null>
   /** The chat; none = nothing is caught. */
   readonly sessionId: string | undefined
-  /** Whether the agent here can ask for a secret by name; `null` = not known yet. */
+  /** Whether the agent here can open a private form; `null` = not known yet. */
   readonly enabled: boolean | null
   /** Writes at the end of the draft, set off by a space. */
   readonly append: (text: string) => void
@@ -57,6 +58,14 @@ interface Options {
 function pasteOf(data: DataTransfer, text: string): ClipboardEvent {
   const rest = new DataTransfer()
   rest.setData('text/plain', text)
+  const prompt = readPromptClipboard(data)
+  if (prompt) {
+    // The words changed. Let the composer place the attachments at the caret.
+    writePromptClipboard(rest, {
+      ...prompt,
+      attachments: prompt.attachments.map(({ offset: _, ...file }) => file),
+    })
+  }
   for (const file of Array.from(data.files)) rest.items.add(file)
   const event = new ClipboardEvent('paste', {
     bubbles: true,
@@ -95,22 +104,8 @@ export function usePastedKeysInDraft({
   /** The chat a secret is being added to. */
   const [adding, setAdding] = useState<string | null>(null)
   // It doesn't come back by itself when the agent changes again.
-  if (adding !== null && enabled === false) setAdding(null)
+  if (adding !== null && (!enabled || adding !== sessionId)) setAdding(null)
   const asTextUntil = useRef(0)
-
-  useEffect(() => {
-    const pane = shell.current?.closest('[data-chat-session-id]')
-    if (!pane || sessionId === '') return
-    const stop = onSecretCard(pane, (card) => {
-      if (card.sessionId !== sessionId) return
-      if (card.state === 'saved') return forgetKept(sessionId, card.names)
-      const values = keptValues(sessionId, card.names)
-      if (Object.keys(values).length > 0) card.fill(values)
-    })
-    // One may have asked before this composer was here.
-    tellSecretCards(pane)
-    return stop
-  }, [shell, sessionId])
 
   const onKeyDownCapture = (event: ReactKeyboardEvent) => {
     if (
@@ -126,33 +121,36 @@ export function usePastedKeysInDraft({
     const asText = Date.now() < asTextUntil.current
     asTextUntil.current = 0
     const { target } = event
-    if (!enabled || sessionId === '' || asText) return
+    // Not known yet counts as yes: once in the draft, the key is saved with it.
+    if (enabled === false || sessionId === '' || asText) return
     // Also hears what is pasted into its menus, which are drawn elsewhere.
     if (!(target instanceof Element) || !shell.current?.contains(target)) return
     const editor = target.closest('[contenteditable="true"]')
-    // A copied message brings its files' places in its words: it stays whole.
-    if (!editor || readPromptClipboard(event.clipboardData)) return
+    if (!editor) return
     const paste = detectPastedSecrets(event.clipboardData.getData('text/plain'))
     if (!paste) return
     event.preventDefault()
     event.stopPropagation()
     addPastedKeys(sessionId, paste.secrets)
     onCaught?.()
-    if (paste.text !== '' || event.clipboardData.files.length > 0) {
+    if (
+      paste.text !== '' ||
+      event.clipboardData.files.length > 0 ||
+      readPromptClipboard(event.clipboardData)
+    ) {
       target.dispatchEvent(pasteOf(event.clipboardData, paste.text))
     }
   }
 
-  /** Names kept secrets in the message, and tells an open card of them. */
+  /** Write each name once. */
   const refer = (names: readonly string[], write = append) => {
     const text = draft()
     const references = names
       .map(keptReference)
       .filter((reference) => !text.includes(reference))
     if (references.length > 0) write(references.join('\n'))
-    tellSecretCards(shell.current?.closest('[data-chat-session-id]'))
   }
-  const keptNames = [...kept.keys()]
+  const keptNames = kept.map(({ name }) => name)
   const pendingNames = pending.map(({ name }) => name)
 
   const chips =
@@ -172,10 +170,8 @@ export function usePastedKeysInDraft({
         onKeep={() => refer(keepPastedKeys(sessionId))}
         onRemove={(id) => removePastedKey(sessionId, id)}
         onPlain={(id) => {
-          const key = pending.find((item) => item.id === id)
-          if (!key) return
-          removePastedKey(sessionId, id)
-          append(key.text)
+          const text = takePastedText(sessionId, id)
+          if (text !== undefined) append(text)
         }}
         onRename={(id, name) => renamePastedKey(sessionId, id, name)}
         onReplace={(id) => replaceWithPastedKey(sessionId, id)}
@@ -185,7 +181,15 @@ export function usePastedKeysInDraft({
   const strip = (
     <>
       {chips}
-      {adding === sessionId && enabled !== false ? (
+      {kept.length > 0 ? (
+        <KeptKeys
+          key={sessionId}
+          sessionId={sessionId}
+          items={kept}
+          enabled={enabled === true}
+        />
+      ) : null}
+      {adding === sessionId && enabled ? (
         <AddSecretDialog
           takenNames={pendingNames}
           keptNames={keptNames}

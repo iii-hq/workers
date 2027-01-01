@@ -159,9 +159,6 @@ export function isHiddenFunctionId(functionId: string | undefined): boolean {
   return functionId !== undefined && HIDDEN_FUNCTION_IDS.has(functionId)
 }
 
-/** Written by the harness where the person opened a private card. */
-const SECRET_CARD_CUSTOM_TYPE = 'secret_card'
-
 /**
  * Map one typed custom record (however it arrived — `item.custom` on events,
  * a `role: 'custom'` message on `session::messages` read-backs) to its UI
@@ -186,8 +183,6 @@ function customSegments(
       return harnessSwitchDivider(entryId, data, timestamp)
     case COMMAND_CUSTOM_TYPE:
       return commandRow(entryId, data, timestamp)
-    case SECRET_CARD_CUSTOM_TYPE:
-      return secretCardRow(entryId, data, timestamp)
     // Harness failure/notice records: without these the turn can end in an
     // error the chat never shows (the session flips to "error" silently).
     case ERROR_CUSTOM_TYPE:
@@ -228,39 +223,6 @@ function commandRow(
           ? d.timestamp
           : timestamp,
       command: true,
-    },
-  ]
-}
-
-/** A private card the person opened for a command that failed: the same row as
- * one the agent asked for. It says which card stands here and nothing else;
- * the harness's page draws the card from what the harness keeps. */
-function secretCardRow(
-  entryId: string,
-  data: unknown,
-  timestamp: number,
-): FunctionCallMessage[] {
-  const { session_id, question_id } = (data ?? {}) as Record<string, unknown>
-  if (typeof session_id !== 'string' || typeof question_id !== 'string')
-    return []
-  return [
-    {
-      id: entryId,
-      role: 'function-call',
-      functionId: 'harness::ask::secret',
-      description: 'Enter a secret for a command that failed',
-      input: {},
-      output: {
-        content: [],
-        // No turn ended on it: the person opened it.
-        details: {
-          status: 'awaiting_answer',
-          keep_working: true,
-          session_id,
-          question_id,
-        },
-      },
-      createdAt: timestamp,
     },
   ]
 }

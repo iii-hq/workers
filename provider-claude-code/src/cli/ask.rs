@@ -17,9 +17,6 @@ const MAX_QUESTIONS: usize = 4;
 const MAX_OPTIONS: usize = 4;
 const MAX_LABEL: usize = 80;
 const MAX_HEADER: usize = 40;
-/// The harness's `MAX_PREVIEW_CHARS`. Counted here in UTF-16 units, never
-/// fewer than characters, so a preview cut to it always fits.
-const MAX_PREVIEW: usize = 4_000;
 
 /// A question card and, per question, each label it shows with the label Claude wrote.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,27 +27,14 @@ pub struct Card {
     pub labels: Vec<Vec<(String, String)>>,
 }
 
-/// At most `max` characters, cut before a trailing space.
-fn cut(text: &str, max: usize) -> String {
-    if js::utf16_len(text) > max {
-        format!("{}…", js::trim_end(js::utf16_prefix(text, max - 1)))
-    } else {
-        text.to_string()
-    }
-}
-
 /// One line, at most `max` characters, cut before a trailing space.
 fn one_line(text: &str, max: usize) -> String {
-    cut(&js::one_line(text), max)
-}
-
-/// An option's preview as Claude wrote it (markdown, so its lines stay), cut
-/// to what a card takes; None when there is nothing to show. A harness from
-/// before previews ignores the field.
-fn option_preview(option: &Value) -> Option<String> {
-    let preview = js::trim_end(option.get("preview")?.as_str()?);
-    // The harness's own idea of blank, which is wider than JavaScript's.
-    (!preview.trim().is_empty()).then(|| cut(preview, MAX_PREVIEW))
+    let line = js::one_line(text);
+    if js::utf16_len(&line) > max {
+        format!("{}…", js::trim_end(js::utf16_prefix(&line, max - 1)))
+    } else {
+        line
+    }
 }
 
 /// Labels on one line, at most 80 characters and unique within the question.
@@ -133,9 +117,6 @@ pub fn question_card(questions: &Value) -> Option<Card> {
                 if !js::trim(&description).is_empty() {
                     option["description"] = Value::String(one_line(&description, 300));
                 }
-                if let Some(preview) = option_preview(o) {
-                    option["preview"] = Value::String(preview);
-                }
                 option
             })
             .collect();
@@ -147,9 +128,7 @@ pub fn question_card(questions: &Value) -> Option<Card> {
         }));
     }
     Some(Card {
-        request: json!({
-            "questions": card_questions, "about": { "class": "scope" }, "takes_files": true,
-        }),
+        request: json!({ "questions": card_questions, "about": { "class": "scope" } }),
         labels,
     })
 }
@@ -175,8 +154,7 @@ fn item_for<'a>(answer: &'a Value, card: &Card, index: usize) -> Option<&'a Valu
 
 /// AskUserQuestion's `answers` (question text → answer) for the card's answer.
 /// Several choices are joined with ", ", as Claude Code joins them; a free-text
-/// answer is passed as written. A skipped question is left out. An item's
-/// `attached` (its files, saved, as text) follows its answer.
+/// answer is passed as written. A skipped question is left out.
 pub fn claude_answers(questions: &Value, card: &Card, answer: &Value) -> Map<String, Value> {
     let mut out = Map::new();
     let list = js::array(Some(questions));
@@ -221,16 +199,8 @@ pub fn claude_answers(questions: &Value, card: &Card, answer: &Value) -> Map<Str
         if !js::trim(&other).is_empty() {
             picked.push(js::trim(&other).to_string());
         }
-        let mut said = picked.join(", ");
-        let attached = js::or_empty(item.get("attached"));
-        if !attached.is_empty() {
-            if !said.is_empty() {
-                said.push_str("\n\n");
-            }
-            said.push_str(&attached);
-        }
-        if !said.is_empty() {
-            out.insert(key(q), Value::String(said));
+        if !picked.is_empty() {
+            out.insert(key(q), Value::String(picked.join(", ")));
         }
     }
     // A one-question card answered only in words.
@@ -585,48 +555,6 @@ mod tests {
             .as_str()
             .unwrap();
         assert_eq!(description, format!("{}…", "d ".repeat(150).trim_end()));
-    }
-
-    // Prevents: a file in an answer reaching Claude Code glued to a pick, or
-    // not at all when it is the whole answer.
-    #[test]
-    fn an_answers_files_follow_its_words() {
-        let questions = three();
-        let card = question_card(&questions).unwrap();
-        assert_eq!(card.request["takes_files"], true);
-        let files = "Attachments sent from the Chat (open them with Read):\n- /tmp/a.pdf";
-        let headers: Vec<&Value> = (0..2)
-            .map(|n| &card.request["questions"][n]["header"])
-            .collect();
-        let answer = json!({ "answers": [
-            { "header": headers[0], "choice": "SQLite", "attached": files },
-            { "header": headers[1], "attached": files },
-            { "skipped": true },
-        ] });
-        let out = claude_answers(&questions, &card, &answer);
-        let said = |n: usize| &out[questions[n]["question"].as_str().unwrap()];
-        assert_eq!(*said(0), json!(format!("SQLite\n\n{files}")));
-        assert_eq!(*said(1), json!(files));
-        assert_eq!(out.len(), 2);
-    }
-
-    #[test]
-    fn an_options_preview_goes_on_the_card() {
-        let markdown = "  let a = 1;\n\n```sql\nselect 1;\n```";
-        let card = question_card(&json!([{ "question": "Q", "options": [
-            { "label": "a", "preview": format!("{markdown}\n") },
-            { "label": "b", "preview": "é😀".repeat(2_000) },
-            { "label": "c", "preview": " \n " },
-            { "label": "d", "preview": 7 },
-        ] }]))
-        .unwrap();
-        let options = card.request["questions"][0]["options"].as_array().unwrap();
-        // Lines and the first line's indent stay.
-        assert_eq!(options[0]["preview"], markdown);
-        let cut = options[1]["preview"].as_str().unwrap();
-        assert!(cut.ends_with('…') && cut.starts_with("é😀"), "{cut}");
-        assert!(js::utf16_len(cut) <= MAX_PREVIEW);
-        assert!(options[2].get("preview").is_none() && options[3].get("preview").is_none());
     }
 
     #[test]

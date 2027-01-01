@@ -22,13 +22,7 @@
  * SOFTWARE.
  */
 
-import {
-  ChevronDown,
-  Eye,
-  EyeOff,
-  KeyRound,
-  TriangleAlert,
-} from '@iii-workers/icons'
+import { ChevronDown, KeyRound, TriangleAlert } from '@iii-workers/icons'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Input } from '@/components/shadcn/input'
@@ -37,13 +31,12 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/shadcn/popover'
-import { IconButton } from '@/components/ui/IconButton'
 import { pastedNameProblem } from '@/lib/pasted-keys/detect'
 import type { PastedKey } from '@/lib/pasted-keys/store'
 
 interface PastedKeysProps {
   readonly items: readonly PastedKey[]
-  /** The agent here can ask for a secret by name; `null` = not known yet. */
+  /** The agent here can open a private form; `null` = not known yet. */
   readonly canKeep: boolean | null
   /** Names that stand for more than one key. */
   readonly doubled: ReadonlySet<string>
@@ -79,14 +72,14 @@ export function PastedKeys(props: PastedKeysProps) {
               render={
                 <Button type="button" size="sm" variant="secondary">
                   {doubled.has(item.name) ? (
-                    <TriangleAlert aria-hidden className="text-warn" />
+                    <TriangleAlert aria-hidden className="size-4 text-warn" />
                   ) : (
-                    <KeyRound aria-hidden className="text-ink-faint" />
+                    <KeyRound aria-hidden className="size-4 text-ink-faint" />
                   )}
                   <span className="max-w-[min(55vw,14rem)] truncate">
                     {item.name}
                   </span>
-                  <ChevronDown aria-hidden className="text-ink-faint" />
+                  <ChevronDown aria-hidden className="size-4 text-ink-faint" />
                 </Button>
               }
             />
@@ -115,8 +108,8 @@ export function PastedKeys(props: PastedKeysProps) {
       </div>
       {canKeep === false ? (
         <p className="text-ink-faint">
-          This agent can't ask for a secret, so a key can't be kept out of the
-          chat here.
+          This agent can't ask for a secret. Paste the key as it is or remove
+          it.
         </p>
       ) : doubled.size > 0 ? (
         <p className="text-ink-faint">
@@ -140,7 +133,6 @@ function KeyDetails(
   },
 ) {
   const { item, doubled } = props
-  const [revealed, setRevealed] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [name, setName] = useState(item.name)
   const wanted = name.trim().toUpperCase()
@@ -209,19 +201,7 @@ function KeyDetails(
             : 'Up to 32 letters, digits and underscores, not starting with a digit.'}
         </p>
       )}
-      <div className="flex items-center justify-between gap-2">
-        <code className="min-w-0 break-all text-xs">
-          {revealed ? item.value : `•••• •••• ${item.value.slice(-4)}`}
-        </code>
-        <IconButton
-          label={revealed ? 'Hide the key' : 'Show the key'}
-          tooltip={false}
-          size="sm"
-          onClick={() => setRevealed(!revealed)}
-        >
-          {revealed ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
-        </IconButton>
-      </div>
+      <code className="text-xs">•••• •••• {item.ending}</code>
       {doubled ? (
         <div className="flex flex-wrap items-center justify-between gap-1">
           <span>Another key here has this name.</span>
@@ -237,9 +217,8 @@ function KeyDetails(
       ) : null}
       {props.canKeep !== false ? (
         <p className="text-ink-faint">
-          Kept out of the chat, it waits in this browser tab for up to an hour.
-          The agent reads only the name. When it asks for the secret, the card
-          shows the command and has the key filled in.
+          Keep the key out of the chat to put only its name in the message. Kept
+          keys stay in this tab for up to an hour.
         </p>
       ) : null}
       <div className="flex flex-wrap justify-between gap-1">

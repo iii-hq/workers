@@ -5,11 +5,8 @@ pub mod backend;
 pub mod confine;
 pub mod error;
 pub mod host;
-pub mod missing_secret;
 pub mod policy;
 pub mod sandbox;
-pub mod scrub;
-pub mod secret_env;
 
 pub use backend::{ExecBackend, ExecCallResult, ExecOutcome};
 // Per-call cwd/env gating surface. `ExecOverrides` is the validated bundle

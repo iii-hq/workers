@@ -54,7 +54,7 @@ function secretIn(typed: string, whole: boolean) {
   if (known && !whole) {
     return { ...known, split: true, comment: split?.comment ?? false }
   }
-  // Spaces at its ends stay: a password may have them, and the card asks.
+  // Spaces at its ends stay: a password may have them.
   return split
     ? { ...split, split: true }
     : { name: '', value: typed, split: false, comment: false }
@@ -127,9 +127,8 @@ export function AddSecretDialog(props: {
           <DialogHeader>
             <DialogTitle>Add a secret</DialogTitle>
             <DialogDescription>
-              The agent reads only the name. The value waits in this browser tab
-              for up to an hour. When the agent asks for it, a card shows the
-              command and has the value filled in.
+              Only the name goes into the message. The value stays in this tab
+              for up to an hour.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-1.5">
@@ -160,8 +159,7 @@ export function AddSecretDialog(props: {
             />
             {lines ? (
               <p id={`${ids}-lines`} role="alert" className="text-sm text-ink">
-                This one has several lines. Tell the agent what you have, and
-                enter it on the card it opens.
+                This has several lines. Ask the agent for a private form.
               </p>
             ) : null}
             {part ? (

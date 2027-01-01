@@ -204,13 +204,26 @@ fn default_prompt_teaches_asking_the_user() {
         "{name} never says where the answer to harness::ask arrives"
     );
     assert!(
-        normalized.contains("your turn ends (unless `keep_working` is set)"),
-        "{name} never says when an ask ends the turn and when it does not"
-    );
-    assert!(
         normalized.contains("do not also write the question in text"),
         "{name} lets the model repeat the question in text"
     );
+}
+
+#[test]
+fn default_prompt_asks_for_private_values_with_a_form_only() {
+    // Nothing else stands against an agent that asks for a password in words:
+    // what a person types in the conversation is in the conversation.
+    let path = repo_root().join("harness/prompts/default.txt");
+    let body = std::fs::read_to_string(&path).expect("prompt is readable");
+    let normalized = body.replace('\n', " ");
+    for said in [
+        "Always ask for a key, a password, a token or a postal address with a private form",
+        "never in the conversation and never with `harness::ask`",
+        "call `secrets::form::ask {",
+        "never the value itself",
+    ] {
+        assert!(normalized.contains(said), "the prompt does not say: {said}");
+    }
 }
 
 #[test]

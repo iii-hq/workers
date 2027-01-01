@@ -278,116 +278,20 @@ pub async fn try_reserve_and_insert(
     Ok(insert_reserved(&mut guard, handle))
 }
 
-/// How a job that has not started yet can be stopped.
-struct Stop {
-    owner_session_id: Option<String>,
-    /// What its call returns when it was.
-    answer: &'static str,
-    stopped: bool,
-}
-
-/// IDs taken by jobs that are about to start. Each counts as a running job.
-/// Changed only for a moment at a time, never held across an `.await`.
-static RESERVED: Lazy<std::sync::Mutex<HashMap<String, Stop>>> =
-    Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
-
-fn reserved() -> std::sync::MutexGuard<'static, HashMap<String, Stop>> {
-    RESERVED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// The ID and the slot of a job that is about to start, free again when
-/// dropped. The job is not listed yet.
-#[derive(Debug)]
-pub(crate) struct Reservation(String);
-
-impl Reservation {
-    pub(crate) fn id(&self) -> &str {
-        &self.0
-    }
-
-    /// The answer of a job that was stopped.
-    pub(crate) fn stopped(&self) -> Option<&'static str> {
-        let reserved = reserved();
-        let stop = reserved.get(&self.0)?;
-        stop.stopped.then_some(stop.answer)
-    }
-}
-
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        reserved().remove(&self.0);
-    }
-}
-
-/// Check ID and capacity before a host process starts, and hold both. The
-/// registry lock covers the check and the reservation, so another caller
-/// cannot take the same ID or the last slot in between. From here on
-/// `shell::kill` and `shell::kill-session-jobs` can stop the job: [`create`]
-/// then starts nothing and returns `answer`.
-pub(crate) async fn reserve(
-    id: String,
+/// Check ID and capacity before starting a host process. The synchronous
+/// factory runs under the registry lock, so another caller cannot reserve
+/// the same ID between the check and insertion. A spawn error inserts
+/// nothing and leaves the running gauge unchanged.
+pub(crate) async fn try_create(
+    id: &str,
     max: usize,
-    owner_session_id: Option<String>,
-    answer: &'static str,
-) -> Result<Reservation, String> {
-    let guard = JOBS.map.lock().await;
-    check_available(&guard, &id, max)?;
-    let stop = Stop {
-        owner_session_id,
-        answer,
-        stopped: false,
-    };
-    reserved().insert(id.clone(), stop);
-    Ok(Reservation(id))
-}
-
-/// Start the process a [`Reservation`] is for and insert its job. The
-/// synchronous factory runs under the registry lock, and so does the look at
-/// whether the job was stopped. That and a spawn error insert nothing and leave
-/// the running gauge unchanged.
-pub(crate) async fn create(
-    reservation: Reservation,
-    start: impl FnOnce() -> Result<JobHandle, String>,
+    create: impl FnOnce() -> Result<JobHandle, String>,
 ) -> Result<(String, RunningJobGuard), String> {
     let mut guard = JOBS.map.lock().await;
-    if let Some(answer) = reservation.stopped() {
-        return Err(answer.into());
-    }
-    let handle = start()?;
-    debug_assert_eq!(handle.record.id, reservation.id());
-    // Before the lock is released, so the job never counts twice.
-    drop(reservation);
+    check_available(&guard, id, max)?;
+    let handle = create()?;
+    debug_assert_eq!(handle.record.id, id);
     Ok(insert_reserved(&mut guard, handle))
-}
-
-/// Stop job `id` if it still waits to start: whether this call did it, `None`
-/// when no such job waits. The registry lock keeps [`create`] out, so a job not
-/// found here is in the registry already or never comes there.
-pub(crate) async fn stop_waiting(id: &str) -> Option<bool> {
-    let _registry = JOBS.map.lock().await;
-    let mut reserved = reserved();
-    let stop = reserved.get_mut(id)?;
-    Some(!std::mem::replace(&mut stop.stopped, true))
-}
-
-/// [`stop_waiting`] for every job of `session_ids`; the IDs it stopped.
-pub(crate) async fn stop_waiting_owned_by(session_ids: &[String]) -> Vec<String> {
-    let _registry = JOBS.map.lock().await;
-    let mut stopped = Vec::new();
-    for (id, stop) in reserved().iter_mut() {
-        if !stop.stopped
-            && stop
-                .owner_session_id
-                .as_ref()
-                .is_some_and(|owner| session_ids.contains(owner))
-        {
-            stop.stopped = true;
-            stopped.push(id.clone());
-        }
-    }
-    stopped
 }
 
 fn check_available(
@@ -395,11 +299,10 @@ fn check_available(
     id: &str,
     max: usize,
 ) -> Result<(), String> {
-    let starting = reserved();
-    if registry.contains_key(id) || starting.contains_key(id) {
+    if registry.contains_key(id) {
         return Err(format!("job_id '{id}' already exists"));
     }
-    let mut running = starting.len();
+    let mut running = 0usize;
     for h in registry.values() {
         match h.try_lock() {
             Ok(g) => {
@@ -634,53 +537,6 @@ mod tests {
             before_reject,
             "a rejected reserve must leave the running gauge unchanged"
         );
-    }
-
-    /// A reservation holds the ID and a slot, and gives both back when the job
-    /// does not come to be.
-    #[tokio::test]
-    async fn a_reservation_holds_the_id_and_a_slot_until_it_is_dropped() {
-        let _gate = GAUGE_TEST_GUARD.lock().await;
-        let id = format!("reserved-{}", uuid::Uuid::new_v4());
-        let take = |id: String, max| reserve(id, max, None, "made-up answer");
-        let held = take(id.clone(), usize::MAX).await.unwrap();
-        let error = take(id.clone(), usize::MAX).await.unwrap_err();
-        assert!(error.contains("already exists"), "{error}");
-        // It alone fills a cap of one.
-        let error = take(format!("{id}-other"), 1).await.unwrap_err();
-        assert!(error.contains("max concurrent jobs"), "{error}");
-        assert!(get(&id).await.is_none(), "not listed before it starts");
-
-        let error = create(held, || Err("spawn: made up".into()))
-            .await
-            .unwrap_err();
-        assert_eq!(error, "spawn: made up");
-        let again = take(id.clone(), usize::MAX).await.unwrap();
-        let (created, _guard) = create(again, || Ok(make_handle(&id, JobStatus::Running)))
-            .await
-            .unwrap();
-        assert_eq!(created, id);
-        assert!(!reserved().contains_key(&id), "the job itself holds it now");
-        JOBS.map.lock().await.remove(&id);
-    }
-
-    #[tokio::test]
-    async fn only_a_job_that_waits_can_be_stopped_before_it_starts() {
-        let _gate = GAUGE_TEST_GUARD.lock().await;
-        let id = format!("waiting-{}", uuid::Uuid::new_v4());
-        assert_eq!(stop_waiting(&id).await, None);
-        // From the moment its ID is taken, so whoever hears that it exists can stop it.
-        let slot = reserve(id.clone(), usize::MAX, None, "made-up answer")
-            .await
-            .unwrap();
-        assert_eq!(slot.stopped(), None);
-        assert_eq!(stop_waiting(&id).await, Some(true));
-        assert_eq!(stop_waiting(&id).await, Some(false), "once is enough");
-        let error = create(slot, || panic!("a stopped job must not start"))
-            .await
-            .unwrap_err();
-        assert_eq!(error, "made-up answer");
-        assert_eq!(stop_waiting(&id).await, None);
     }
 
     fn make_handle(id: &str, status: JobStatus) -> JobHandle {

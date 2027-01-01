@@ -183,7 +183,7 @@ import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
-import { canAskForSecrets } from '@/lib/pasted-keys/card'
+import { canAskForSecrets } from '@/lib/pasted-keys/available'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
@@ -670,9 +670,11 @@ export function ChatView({
     : DEFAULT_HARNESS_ID
   const harness = harnessEntry(harnessCatalog, harnessId)
   const keepsKeysOut = canAskForSecrets({
-    ownHarness: harnessId === DEFAULT_HARNESS_ID,
+    ownHarness: (conversation.harness ?? harnessId) === DEFAULT_HARNESS_ID,
     side: Boolean(side),
-    onlyReads: conversation.sessionMetadata?.held_to_reads === conversation.id,
+    onlyReads:
+      readOnly ||
+      conversation.sessionMetadata?.held_to_reads === conversation.id,
     functions: functionEntries,
   })
   const harnessControls = harnessUi

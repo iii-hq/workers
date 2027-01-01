@@ -640,7 +640,7 @@
         "type": "string"
       },
       "DeliveryChannel": {
-        "description": "How a message reached a session: `direct` from a person (or a client acting as one), `notification` from an observer or the system, `invoked-agent` as a sub-agent's opening task or its parent agent's answer.",
+        "description": "How a message reached a session: `direct` from a person (or a client acting as one), `notification` from an observer or the system, `invoked-agent` as a sub-agent's opening task.",
         "enum": [
           "direct",
           "invoked-agent",
@@ -922,7 +922,7 @@
                 "type": "null"
               }
             ],
-            "description": "How the message reached the session: `direct` is a person (or a client acting as one), `notification` an observer or system notice, `invoked-agent` a sub-agent's opening task or its parent agent's answer. Absent on rows parked by a harness that predates the field. The console hides every row that is not `direct` from the person's queued-messages strip."
+            "description": "How the message reached the session: `direct` is a person (or a client acting as one), `notification` an observer or system notice, `invoked-agent` a sub-agent's opening task. Absent on rows parked by a harness that predates the field. The console hides every row that is not `direct` from the person's queued-messages strip."
           },
           "entry_id": {
             "description": "Deterministic transcript entry id the drain appends under, so a redelivered drain is a no-op.",

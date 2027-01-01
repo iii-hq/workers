@@ -182,7 +182,8 @@ impl Worker {
     }
 
     /// Every open card of the conversation `id` (`harness::ask::list`, all
-    /// its pages), as `{"entries": [...]}`. An error when a page fails, or
+    /// its pages), as `{"entries": [...]}`, but for another conversation's
+    /// message that waits there: Claude Code asked nothing with that one. An error when a page fails, or
     /// when there are more than [`OPEN_PAGES`] pages: what was read is not
     /// all there is.
     pub async fn open_asks(&self, id: &str) -> anyhow::Result<Value> {
@@ -194,7 +195,12 @@ impl Worker {
                 payload["cursor"] = json!(cursor);
             }
             let page = self.call("harness::ask::list", payload, 10_000).await?;
-            entries.extend(page["entries"].as_array().cloned().unwrap_or_default());
+            let cards = page["entries"].as_array().cloned().unwrap_or_default();
+            entries.extend(
+                cards
+                    .into_iter()
+                    .filter(|e| e["deliver_to"] != "harness::tell"),
+            );
             match page["cursor"].as_str().filter(|c| !c.is_empty()) {
                 Some(next) if Some(next) != cursor.as_deref() => cursor = Some(next.to_string()),
                 _ => return Ok(json!({ "entries": entries })),
@@ -962,7 +968,8 @@ impl Worker {
                 let _ = tokio::time::timeout(STOP_READ, read).await;
             }
             let answer = self.gate(&id, &event);
-            return self.limits_gate(&id, &event, answer).await;
+            let answer = self.limits_gate(&id, &event, answer).await;
+            return answer.or_else(|| self.tell_gate(&id, &event));
         }
         // In flight from its arrival: a resumed worker does not withdraw the
         // card a hook comes back for.
@@ -1004,20 +1011,6 @@ impl Worker {
         }
     }
 
-    /// Saves the files of each answer where Claude Code reads them, as a
-    /// message's are, and names them in the item's `attached`. Here and not in
-    /// `on_answer`, which has seconds to say that it took the answer.
-    async fn save_answer_files(self: &Arc<Self>, id: &str, answers: &mut Value) {
-        for item in answers.as_array_mut().into_iter().flatten() {
-            let files = item["attachments"].as_array().cloned().unwrap_or_default();
-            if files.is_empty() {
-                continue;
-            }
-            let text = self.message_text(id, &json!({ "content": files })).await;
-            item["attached"] = Value::String(text.attached);
-        }
-    }
-
     /// AskUserQuestion: the questions as a card; the answer goes back as the tool's `answers`.
     async fn ask_questions(
         self: &Arc<Self>,
@@ -1037,7 +1030,7 @@ impl Worker {
                 .as_str()
                 .or_else(|| event[crate::cli::hooks::REQUEST_ID].as_str()),
         );
-        let mut answer = self
+        let answer = self
             .open_card(id, &question, card.request.clone(), abort)
             .await?;
         if answer.cancelled || answer.dismissed {
@@ -1054,7 +1047,6 @@ impl Worker {
                 },
             }));
         }
-        self.save_answer_files(id, &mut answer.answers).await;
         let answers =
             crate::cli::ask::claude_answers(&input["questions"], &card, &card_answer_json(&answer));
         tracing::info!(count = answers.len(), "question card answered in the Chat");
@@ -1519,59 +1511,6 @@ mod tests {
         );
     }
 
-    // Prevents: a file of an answer that never gets to Claude Code, or a path
-    // to it with nothing there.
-    #[tokio::test]
-    async fn the_files_of_an_answer_are_saved_and_named() {
-        let root = tempfile::tempdir().unwrap();
-        let w = worker(root.path());
-        tests_support::reply(&w, "session::get-attachment", |p| {
-            // "plan" and "shot"
-            let data = if p["attachment_id"] == "a1" {
-                "cGxhbg=="
-            } else {
-                "c2hvdA=="
-            };
-            json!({ "data": data, "attachment": {} })
-        });
-        let options = json!([{ "label": "Yes" }, { "label": "No" }]);
-        let event = json!({
-            "hook_event_name": "PreToolUse",
-            "tool_name": "AskUserQuestion",
-            "tool_use_id": "toolu_1",
-            "session_id": "u1",
-            "cwd": w.with("c1", |s| s.cwd.clone()).unwrap(),
-            "tool_input": { "questions": [
-                { "question": "Is this it?", "header": "Plan", "options": options },
-                { "question": "How does it look?", "header": "Look", "options": options },
-            ] },
-        });
-        let hook = asked(&w, event).await;
-        let answer = w
-            .on_answer(json!({
-                "session_id": "c1", "question_id": "cc_q_toolu_1",
-                "answers": [
-                    { "header": "Plan", "choice": "Yes", "attachments": [
-                        { "type": "file", "attachment_id": "a1", "name": "plan.md", "mime": "text/markdown" }] },
-                    { "header": "Look", "attachments": [
-                        { "type": "image", "attachment_id": "a2", "mime": "image/png" }] },
-                ],
-            }))
-            .await;
-        assert_eq!(answer, json!({ "delivered": true }));
-        let output = hook.await.unwrap().unwrap();
-        let answers = &output["hookSpecificOutput"]["updatedInput"]["answers"];
-        let plan = answers["Is this it?"].as_str().unwrap();
-        assert!(plan.starts_with("Yes\n\n"), "{plan}");
-        for (said, bytes) in [
-            (plan, "plan"),
-            (answers["How does it look?"].as_str().unwrap(), "shot"),
-        ] {
-            let path = said.trim_end().rsplit("\n- ").next().unwrap();
-            assert_eq!(std::fs::read_to_string(path).unwrap(), bytes, "{said}");
-        }
-    }
-
     // Prevents: a deny's note lost, or Stop while the card waits letting
     // Claude Code go on (contract §4: deny with interrupt).
     #[tokio::test]
@@ -1964,7 +1903,12 @@ mod tests {
             None => {
                 json!({ "entries": [{ "question_id": "cc_p_a", "state": "open" }], "cursor": "c1/cc_p_a" })
             }
-            Some(_) => json!({ "entries": [{ "question_id": "cc_term_b", "state": "open" }] }),
+            // Another conversation's message that waits here is no card of
+            // Claude Code's: with one of its own, a reply still has one card.
+            Some(_) => json!({ "entries": [
+                { "question_id": "cc_term_b", "state": "open" },
+                { "question_id": "am_1", "state": "open", "deliver_to": "harness::tell" },
+            ] }),
         });
         let open = w.open_asks("c1").await.unwrap();
         let ids: Vec<&str> = open["entries"]

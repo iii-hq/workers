@@ -530,25 +530,6 @@ fn a_huge_call_title_does_not_push_out_the_older_items() {
     assert!(line("question: ") <= INPUT_CAP + 16);
 }
 
-// Prevents: the next agent reading that a card for a secret is still shown.
-#[test]
-fn a_card_for_a_secret_says_what_became_of_it() {
-    let asked = assistant(
-        "e2",
-        "p",
-        json!([{"type": "function_call", "id": "q1", "function_id": crate::ask_secret::ID,
-        "arguments": {"label": "npm token", "reason": "To publish.",
-            "command": {"command": "npm", "args": ["publish"], "cwd": "/w"},
-            "fields": [{"name": "NPM_TOKEN", "label": "Token"}]}}]),
-    );
-    let entries = [person("e1", "first"), asked, person("e3", "now")];
-    let told = "The user declined to enter the secret.".to_string();
-    let answers = HashMap::from([("q1".to_string(), told)]);
-    let rendered = render_entries(&entries, "e3", &answers, BUDGET).unwrap();
-    let card = "[card p] e2\nasked for a secret: npm token\nanswer: The user declined";
-    assert!(rendered.text.contains(card), "{}", rendered.text);
-}
-
 // Budget 64_000: a text limit of 16_000 bytes. Prevents: one long answer or
 // notice stopping the selection and dropping the items around it.
 #[test]

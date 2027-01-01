@@ -6,13 +6,6 @@
       "Answer": {
         "additionalProperties": false,
         "properties": {
-          "attachments": {
-            "description": "Files for this question, as a user message carries them. An answer of only files is an answer; a question with `free_text: false` takes none.",
-            "items": {
-              "$ref": "#/definitions/AnswerAttachment"
-            },
-            "type": "array"
-          },
           "choice": {
             "type": [
               "string",
@@ -48,74 +41,6 @@
           "header"
         ],
         "type": "object"
-      },
-      "AnswerAttachment": {
-        "description": "A file in an answer: the `image` and `file` blocks of a user message, and no other block.",
-        "oneOf": [
-          {
-            "description": "An inline picture. A closed entry keeps it without its `data`.",
-            "properties": {
-              "attachment_id": {
-                "description": "The stored original (`session::get-attachment`).",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "data": {
-                "type": "string"
-              },
-              "mime": {
-                "type": "string"
-              },
-              "type": {
-                "enum": [
-                  "image"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "data",
-              "mime",
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "description": "A file stored in the asking session (`session::put-attachment`).",
-            "properties": {
-              "attachment_id": {
-                "type": "string"
-              },
-              "mime": {
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              },
-              "size": {
-                "format": "uint64",
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              "type": {
-                "enum": [
-                  "file"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "attachment_id",
-              "mime",
-              "name",
-              "size",
-              "type"
-            ],
-            "type": "object"
-          }
-        ]
       },
       "AnswerBy": {
         "properties": {
@@ -141,24 +66,9 @@
           "kanban",
           "expiry",
           "notification",
-          "agent",
           "message"
         ],
         "type": "string"
-      },
-      "SecretAnswer": {
-        "additionalProperties": false,
-        "description": "How the card was answered. The harness asks the `secrets` worker what is saved, so nothing about the value belongs here.",
-        "properties": {
-          "saved": {
-            "description": "`true`: it was saved under the card's `request_id`.",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "saved"
-        ],
-        "type": "object"
       }
     },
     "properties": {
@@ -181,28 +91,8 @@
       "question_id": {
         "type": "string"
       },
-      "secret": {
-        "anyOf": [
-          {
-            "$ref": "#/definitions/SecretAnswer"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "description": "The answer to a card of `harness::ask::secret`, with no `answers`: where the client saved what the person typed."
-      },
       "session_id": {
         "type": "string"
-      },
-      "turn_id": {
-        "default": null,
-        "description": "The turn that asked (the card's `turn_id`). Needed only for a question asked before entries were stored: it finds the question in the conversation.",
-        "type": [
-          "string",
-          "null"
-        ]
       }
     },
     "required": [
@@ -219,13 +109,6 @@
       "Answer": {
         "additionalProperties": false,
         "properties": {
-          "attachments": {
-            "description": "Files for this question, as a user message carries them. An answer of only files is an answer; a question with `free_text: false` takes none.",
-            "items": {
-              "$ref": "#/definitions/AnswerAttachment"
-            },
-            "type": "array"
-          },
           "choice": {
             "type": [
               "string",
@@ -261,74 +144,6 @@
           "header"
         ],
         "type": "object"
-      },
-      "AnswerAttachment": {
-        "description": "A file in an answer: the `image` and `file` blocks of a user message, and no other block.",
-        "oneOf": [
-          {
-            "description": "An inline picture. A closed entry keeps it without its `data`.",
-            "properties": {
-              "attachment_id": {
-                "description": "The stored original (`session::get-attachment`).",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "data": {
-                "type": "string"
-              },
-              "mime": {
-                "type": "string"
-              },
-              "type": {
-                "enum": [
-                  "image"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "data",
-              "mime",
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "description": "A file stored in the asking session (`session::put-attachment`).",
-            "properties": {
-              "attachment_id": {
-                "type": "string"
-              },
-              "mime": {
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              },
-              "size": {
-                "format": "uint64",
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              "type": {
-                "enum": [
-                  "file"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "attachment_id",
-              "mime",
-              "name",
-              "size",
-              "type"
-            ],
-            "type": "object"
-          }
-        ]
       },
       "AnswerBy": {
         "properties": {
@@ -363,7 +178,7 @@
               }
             ],
             "default": "scope",
-            "description": "Classify the decision as `security` for credentials or permissions, `publish` for a release or deployment, `external_cost` for paid spend, or `data` for data access, migration, or deletion. Defaults to `scope` for other questions. As a sub-agent always name it: a question without one goes to the user, not to the agent that started you."
+            "description": "Classify the decision as `security` for credentials or permissions, `publish` for a release or deployment, `external_cost` for paid spend, or `data` for data access, migration, or deletion. Defaults to `scope` for other questions."
           },
           "ticket": {
             "description": "The card this question concerns.",
@@ -433,15 +248,6 @@
             "minLength": 1,
             "type": "string"
           },
-          "preview": {
-            "description": "Optional markdown, up to 4000 characters, that a client may show under the option: what choosing it looks like, such as a code snippet or a text mockup. Not every client shows it: label and description must be enough to choose by.",
-            "maxLength": 4000,
-            "minLength": 1,
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "recommended": {
             "description": "Marks the agent's preferred choice. At most one option per question.",
             "type": "boolean"
@@ -504,7 +310,6 @@
           "kanban",
           "expiry",
           "notification",
-          "agent",
           "message"
         ],
         "type": "string"
@@ -584,105 +389,6 @@
           }
         ]
       },
-      "SecretCard": {
-        "description": "The card as its entry carries it.",
-        "properties": {
-          "expires_at": {
-            "description": "When the card closes unanswered (epoch ms).",
-            "format": "int64",
-            "type": "integer"
-          },
-          "fields": {
-            "items": {
-              "$ref": "#/definitions/SecretField"
-            },
-            "type": "array"
-          },
-          "for_call": {
-            "description": "The failed call the person opened the card for (`harness::ask::secret-for`). The agent didn't ask then, and hears of the card only when it is saved.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "label": {
-            "type": "string"
-          },
-          "reader": {
-            "description": "The worker that may fetch it, as the engine names its connection: the one that ran `shell::exec` when the card was opened.",
-            "type": "string"
-          },
-          "reason": {
-            "type": "string"
-          },
-          "refs": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "description": "The reference of each saved field, only until the agent is told.",
-            "type": "object"
-          },
-          "url": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "expires_at",
-          "fields",
-          "label",
-          "reader",
-          "reason"
-        ],
-        "type": "object"
-      },
-      "SecretField": {
-        "additionalProperties": false,
-        "description": "One value the card asks for.",
-        "properties": {
-          "label": {
-            "description": "What the user reads above it, 1-80 characters.",
-            "maxLength": 80,
-            "minLength": 1,
-            "type": "string"
-          },
-          "name": {
-            "description": "The variable of the command the value goes into, such as `NPM_TOKEN`: a capital or `_`, then capitals, digits or `_`, at most 32 characters.",
-            "type": "string"
-          },
-          "optional": {
-            "default": false,
-            "description": "The user may leave it empty.",
-            "type": "boolean"
-          },
-          "placeholder": {
-            "description": "An example shown while it is empty. Never a real value.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "secret": {
-            "default": true,
-            "description": "Hide what is typed. `false` for a user name or an address.",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "label",
-          "name"
-        ],
-        "type": "object"
-      },
-      "WaitsOn": {
-        "description": "Who an open question waits for, when it is not the person.",
-        "enum": [
-          "agent"
-        ],
-        "type": "string"
-      },
       "WithdrawReason": {
         "description": "Why a worker withdrew its card (permission-requests §6.2).",
         "oneOf": [
@@ -758,14 +464,6 @@
           "null"
         ]
       },
-      "answered_at": {
-        "description": "When its answer was given (epoch ms): before it is delivered, which a failure can delay.",
-        "format": "int64",
-        "type": [
-          "integer",
-          "null"
-        ]
-      },
       "answers": {
         "items": {
           "$ref": "#/definitions/Answer"
@@ -818,6 +516,14 @@
           "null"
         ]
       },
+      "form": {
+        "additionalProperties": true,
+        "description": "Private form card: `{v: 1, form_id, title, for, name, state}`, for a form the harness's own agent asked a person to fill in. The rest of it, never a value, is `secrets::form::get`'s; `state` is `waiting`, then what became of it (`filled`, `refused`, `not_now`, `withdrawn`, `gone`). Only the harness itself opens one ([`crate::private_form`]).",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
       "held_message": {
         "additionalProperties": true,
         "description": "Held message card: `{v: 1, sender, body, complete, lines_total, chars_total, reason, reason_text, expires_ms, choices, asked_ms, truncated?}`, for a message another session sent that the agent holds until the person delivers or declines it. The question's option labels are its choices' labels.",
@@ -825,10 +531,6 @@
           "object",
           "null"
         ]
-      },
-      "keep_working": {
-        "description": "The agent went on while the question was open; absent when its turn ended on it.",
-        "type": "boolean"
       },
       "on_expiry": {
         "$ref": "#/definitions/AskExpiry"
@@ -841,13 +543,6 @@
           {
             "type": "null"
           }
-        ]
-      },
-      "parent_session_id": {
-        "description": "The session of the agent that started the asking sub-agent; absent for a conversation of the person's own.",
-        "type": [
-          "string",
-          "null"
         ]
       },
       "permission": {
@@ -878,17 +573,6 @@
         ],
         "description": "How the answer is reaching the worker's agent (`harness::ask::relay`)."
       },
-      "secret": {
-        "anyOf": [
-          {
-            "$ref": "#/definitions/SecretCard"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "description": "The card of `harness::ask::secret`: what is asked for, never a value."
-      },
       "session_id": {
         "type": "string"
       },
@@ -901,10 +585,6 @@
       },
       "state": {
         "$ref": "#/definitions/AskState"
-      },
-      "takes_files": {
-        "description": "An answer may carry files; absent when it may not (a worker whose agent takes none, and an entry from before files).",
-        "type": "boolean"
       },
       "terminal": {
         "additionalProperties": true,
@@ -924,17 +604,6 @@
       },
       "turn_id": {
         "type": "string"
-      },
-      "waits_on": {
-        "anyOf": [
-          {
-            "$ref": "#/definitions/WaitsOn"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "description": "While the question is open: `agent` when the agent in `parent_session_id` is asked first; absent when the person is."
       },
       "withdraw": {
         "anyOf": [

@@ -1485,26 +1485,6 @@ describe('entrySegments', () => {
     })
   })
 
-  it('puts a card the person opened where its record stands, by its ids alone', () => {
-    const row = (data: unknown) =>
-      entrySegments({
-        entry_id: 'e_card',
-        custom: { custom_type: 'secret_card', data },
-      })
-    const ids = { session_id: 's1', question_id: 'q1' }
-    const [card] = row({ ...ids, secret: { label: 'made up' } })
-    expect(card).toMatchObject({
-      id: 'e_card',
-      functionId: 'harness::ask::secret',
-      output: {
-        details: { status: 'awaiting_answer', keep_working: true, ...ids },
-      },
-    })
-    expect(JSON.stringify(card)).not.toContain('made up')
-    expect(row({ question_id: 'q1' })).toEqual([])
-    expect(row(null)).toEqual([])
-  })
-
   it('lets a notice raise its own tone (a failed compaction warns)', () => {
     const [failed] = entrySegments({
       entry_id: 'e_cmp_1_outcome',

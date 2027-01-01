@@ -43,7 +43,7 @@ pub async fn handle_call(deps: &Deps, req: StopRequest) -> Result<StopResponse, 
     // Before anything is awaited: what a person sends from here on is not what
     // was stopped.
     let asked_at = deps.cancels.tick(None);
-    let by = crate::calling_chat::current(deps).await;
+    let by = crate::calling_chat::current(deps, Some(&req.session_id)).await;
     // Boxed: a stop's future is deep.
     boxed(|| handle_by(deps, req, asked_at, by.as_ref())).await
 }
@@ -114,8 +114,6 @@ async fn handle_by(
         asked.push((asked_at, found));
     }
     let session_ids: Vec<String> = tree.sessions.iter().map(|n| n.session_id.clone()).collect();
-    // The time each turn is stopped by, where it could be read.
-    let stops: Vec<i64> = asked.iter().map(|(asked_at, _)| *asked_at).collect();
     let noted_at = asked_at;
     for (node, (asked_at, found)) in tree.sessions.into_iter().zip(asked) {
         // A sub-agent another harness runs (chat-harnesses H32): its worker
@@ -176,89 +174,11 @@ async fn handle_by(
     for (session_id, reports) in &dropped {
         crate::child_report::close_parked(deps, session_id, reports).await;
     }
-    // A sub-agent that waits for an answer has no running turn to cancel: its
-    // question closes and it ends as stopped, so no answer revives it.
-    for session_id in &session_ids {
-        end_waiting_child(deps, session_id, noted_at, req.quiet_deadlines).await;
-    }
-    // Nobody waits for a secret any more. An ordinary question stays open.
-    for (session_id, asked_at) in session_ids.iter().zip(stops) {
-        let stopped = crate::ask_store::secret::Closing::Stopped { asked_at };
-        crate::ask_store::secret::close_later(deps, session_id, stopped);
-    }
     kill_session_jobs(deps, session_ids).await;
     if !errors.is_empty() {
         return Err(HarnessError::Dependency(errors.join("; ")));
     }
     Ok(StopResponse { stopping })
-}
-
-/// End sub-agent `session_id`, stopped at `asked_at` while its finished turn
-/// waited for the answer to its question; any other session, and a turn that
-/// answers what the person sent after that, is left alone. The Stop goes on
-/// the turn record before anything closes, so a crash in between leaves the
-/// rest to the orphan redrive. One that also waits on an observer of its own
-/// loses only its question without `quiet_deadlines`: like any parked session
-/// it ends on that observer's next notification.
-async fn end_waiting_child(deps: &Deps, session_id: &str, asked_at: i64, quiet_deadlines: bool) {
-    // Looked at first without the lock, which a step holds while its calls run.
-    match waiting_child(deps, session_id).await {
-        Ok(Some(_)) => {}
-        Ok(None) => return,
-        Err(error) => {
-            tracing::warn!(session_id, %error, "could not read whether a stopped sub-agent waits for an answer");
-            return;
-        }
-    }
-    let guard = deps.locks.guard(session_id).await;
-    let Ok(Some(mut record)) = waiting_child(deps, session_id).await else {
-        return;
-    };
-    let asked_at = deps.cancels.later_than(asked_at, record.written_at);
-    if record.began_after(asked_at) {
-        return;
-    }
-    if !quiet_deadlines && crate::bindings::session_observing(deps, &record).await {
-        let withdrawn = crate::ask_store::withdraw_all(deps, session_id, Some(asked_at)).await;
-        // The release takes the lock itself.
-        drop(guard);
-        let released = match withdrawn {
-            Ok(()) => crate::ask_store::release_awaiting(deps, session_id, None).await,
-            Err(error) => Err(error),
-        };
-        if let Err(error) = released {
-            tracing::warn!(session_id, %error, "could not withdraw the question of a stopped sub-agent");
-        }
-        return;
-    }
-    record.abort = true;
-    record.stopped_at = record.stopped_at.max(Some(asked_at));
-    record.owes_completion = true;
-    let timeout_ms = deps.cfg().await.session_timeout_ms;
-    if let Err(error) = crate::state::put_turn(&deps.iii, &record, timeout_ms).await {
-        tracing::warn!(session_id, %error, "could not note the stop of a sub-agent that waits for an answer");
-    }
-    // The closer takes the lock itself, and its turn_id filter guards the gap.
-    drop(guard);
-    crate::turn_loop::finish_stopped_exchange(deps, session_id, &record.turn_id).await;
-}
-
-/// The turn of `session_id` when it is a sub-agent's finished one that an
-/// answer would go on with.
-async fn waiting_child(
-    deps: &Deps,
-    session_id: &str,
-) -> Result<Option<crate::types::turn::TurnRecord>, HarnessError> {
-    let timeout_ms = deps.cfg().await.session_timeout_ms;
-    let record = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms).await?;
-    let Some(record) = record.filter(|record| {
-        record.status.is_terminal() && !record.exchange_finished && !record.continues
-    }) else {
-        return Ok(None);
-    };
-    let waits = boxed(|| crate::turn_loop::child_awaits_answer(deps, &record)).await;
-    // Unread counts as waiting: a stopped sub-agent ends either way.
-    Ok((!matches!(waits, Ok(false))).then_some(record))
 }
 
 /// Background jobs (`shell::exec_bg`) outlive the turn that started them, and

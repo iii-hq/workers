@@ -26,6 +26,7 @@ pub const SWITCH_ENTRY: &str = "harness_switch";
 pub const KEPT_CUSTOM_TYPES: [&str; 3] = ["notice", "error", SWITCH_ENTRY];
 
 const ESCAPED_CLOSE_TAG: &str = "<\\/earlier_conversation>";
+const ASK_FUNCTION: &str = "harness::ask";
 /// The most bytes of a call's compact JSON input, its title or a card
 /// question that are rendered.
 const INPUT_CAP: usize = 1024;
@@ -264,6 +265,7 @@ fn items(
             (Some(AgentMessage::User(user)), _) => {
                 let kind = match &entry.origin {
                     None => "person",
+                    Some(origin) if origin["peer_message"].is_object() => "teammate message",
                     Some(origin) if origin["notification"] == Value::Bool(true) => "notification",
                     Some(_) => "teammate message",
                 };
@@ -297,7 +299,7 @@ fn items(
                     else {
                         continue;
                     };
-                    let text = if crate::ask::shows_card(function_id) {
+                    let text = if function_id == ASK_FUNCTION {
                         card(provider, id, call_id, arguments, answers, limits)
                     } else {
                         let result = results.get(call_id.as_str()).copied();
@@ -351,9 +353,6 @@ fn card(
     for question in arguments["questions"].as_array().into_iter().flatten() {
         let question = question["question"].as_str().unwrap_or_default();
         lines.push(format!("question: {}", capped(question)));
-    }
-    if let Some(label) = arguments["label"].as_str() {
-        lines.push(format!("asked for a secret: {}", capped(label)));
     }
     let answer = answers
         .get(call_id)

@@ -309,28 +309,3 @@ describe('SecretKeyField', () => {
     expect(container.textContent).toContain('not found in the secrets worker')
   })
 })
-
-it('says when the key last went to a worker, once', async () => {
-  secretsWorker({ stored: META })
-  const worker = call.getMockImplementation()
-  let went: unknown[] = [
-    {
-      name: META.name,
-      ref: META.ref,
-      worker: 'ide',
-      at: new Date(Date.now() - 3 * 60_000).toISOString(),
-    },
-  ]
-  call.mockImplementation(async (fn: string, payload: object) =>
-    fn === 'secrets::once::handed-out'
-      ? { handed_out: went }
-      : worker?.(fn, payload),
-  )
-  await render({ value: 'secret://ANTHROPIC_API_KEY' })
-  expect(container.textContent).toContain('given to ide once, 3m ago')
-  went = [{ ...(went[0] as object), ref: 'env://ANTHROPIC_API_KEY' }]
-  await act(async () => root.render(null))
-  await render({ value: 'secret://ANTHROPIC_API_KEY' })
-  expect(container.textContent).toContain('sk-ant…9f2c')
-  expect(container.textContent).not.toContain('given to')
-})

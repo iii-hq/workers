@@ -104,10 +104,7 @@ case-insensitive. Provider keys reuse their environment variable name:
 `secret://OPENAI_API_KEY`, `env://TYPESAFE_API_KEY`. `secrets::resolve` also
 accepts the bare `NAME`, as a vault secret. The two stores are separate: the
 same `NAME` can be in the vault and in `.env`, and each reference reads its
-own. `III_SECRETS_KEY` is reserved and cannot be stored, and no secret can be
-made under a name that starts with `once.`, which [one-use
-values](#one-use-values) have; one that was stored under such a name before
-stays an ordinary secret.
+own. `III_SECRETS_KEY` is reserved and cannot be stored.
 
 ## Where values and the key live
 
@@ -115,7 +112,6 @@ stays an ordinary secret.
 |---|---|---|
 | Encrypted values | `<data_dir>/vault.json`, default `data/secrets/vault.json` in the project | `data/` is gitignored by the project template; even if copied, every value is XChaCha20-Poly1305 ciphertext |
 | Master key | `III_SECRETS_KEY` (base64, 32 bytes) when set; otherwise `${XDG_CONFIG_HOME:-~/.config}/iii/secrets/<vault_id>.key` | It never lives in the project. A `key_file` inside the project directory is refused |
-| One-use values | `<data_dir>/once.json`, never `vault.json` and never another worker ([One-use values](#one-use-values)) | Beside the vault, and sealed with the same master key |
 | Values another worker keeps | That worker's own store, when `backend` names one ([Worker backends](#worker-backends)); the vault keeps the record, not the value | The record holds the worker's name and its id for the value, nothing more |
 | Env store values | The configured `env_file` (default `<III_COMPOSE_DIR>/.env`), else this worker's environment | `.env` is gitignored by the project template. It is plain text: the vault records only who may read each variable |
 | References and settings | `./config/<entry>.yaml` | Paths and `secret://` / `env://` references only |
@@ -192,12 +188,7 @@ atomically and left owner-only (`0600`).
 | `secrets::import` | Store a value from `process_env`, `dotenv` or `login_shell`, re-read by the worker. With `store: "env"`, a value already in `.env` or the worker's environment is shared as it is, and one from the login shell is copied into `.env`. Takes `manager_token` | denied |
 | `secrets::access` | Replace a secret's `consumers`; `[]` revokes everyone. With `store: "env"`, shares the variable, whether or not it is set yet. Takes `manager_token` | denied |
 | `secrets::delete` | Delete a secret and revoke all access. With `store: "env"`, stops sharing the variable; it stays in `.env`. Takes `manager_token`, except from the only consumer of a vault secret | denied |
-| `secrets::resolve` | Return `{name, value}` for `secret://NAME` or `env://NAME` to a listed consumer, or for `secret://once.<id>` once to its reader, with the same `for` | denied |
-| `secrets::once::set` | Save one-use values `{request_id, reader, expires_in_s?, fields: [{name, value or from, for?, open?}]}`; returns `{refs, expires_at}`. Takes `manager_token` | denied |
-| `secrets::once::status` | What became of a `{request_id}`: `{state, refs?, expires_at?}`, never a value | denied |
-| `secrets::once::forget` | Remove the values of a `{request_id}` that nobody has read, or refuse them if they arrive later; returns `{forgotten}`, whether that changed anything | denied |
-| `secrets::once::handed-out` | Which saved secrets went to a worker once: `{handed_out: [{name, ref, worker, at}]}`, for each the last ten times, the newest first | denied |
-| `secrets::once::on-handed-out` | Private: the worker calls it with `{name, ref, worker, at}` after a worker read a saved secret that the person let it have once | denied |
+| `secrets::resolve` | Return `{name, value}` for `secret://NAME` or `env://NAME` to a listed consumer | denied |
 | `secrets::backend-references` | Current item references for the configured backend worker alone | denied |
 | `secrets::get` / `secrets::list` | Metadata: `ref`, `store`, masked `hint`, `location` (env), `consumers`, timestamps, last resolver, `created_by` for a secret a worker created for itself. `get` takes `store` too | allowed |
 | `secrets::status` | Vault path, key source (`env` or `file`) and key path, count, vault format version, the `.env` the env store uses and how many variables it shares, and the master key's health as `key {ok, reason, key_file, env_var, fix}` (below), and where the manager token is as `manager {token_source, token_file}` | allowed |
@@ -207,22 +198,211 @@ atomically and left owner-only (`0600`).
 `secrets::resolve` errors with `INVALID_REFERENCE`, `SECRET_NOT_FOUND` or
 `SECRET_FORBIDDEN`. For `env://NAME`, a variable shared with nobody (or not
 with the caller) is `SECRET_FORBIDDEN`, and one that is shared but not set is
-`SECRET_NOT_FOUND`. A one-use value adds `SECRET_USED` and `SECRET_EXPIRED`,
-and saving one `ONCE_EXISTS` and `ONCE_FULL`. Other codes are
-`INVALID_REQUEST`, `SOURCE_NOT_FOUND`
+`SECRET_NOT_FOUND`. Other codes are `INVALID_REQUEST`, `SOURCE_NOT_FOUND`
 (import), `KEY_UNAVAILABLE`, `KEY_MISMATCH`, `VAULT_ERROR`, `DECRYPT_FAILED`,
 `CALLER_LOOKUP_FAILED`, and with a worker backend `SECRET_BACKEND_UNAVAILABLE`,
 `BACKEND_AUTH_FAILED` and `BACKEND_ERROR`. No error message contains a value. Schemas are
 available through `iii call <function> --help`.
 
-Every function above except `secrets::on-changed` and
-`secrets::once::on-handed-out` is registered with `observable: false`: observing one fails with
-`NOT_OBSERVABLE`. An observer would get a copy of each input and output, a value
-or a key pasted into any other field.
+Every function above except `secrets::on-changed` is registered with
+`observable: false`: observing one fails with `NOT_OBSERVABLE`. An observer
+would get a copy of each input and output, a value or a key pasted into any
+other field.
 
 The "Agents" column is the default in
 [`iii-permissions.yaml`](https://github.com/iii-hq/workers/blob/main/secrets/iii-permissions.yaml).
 The Console calls these functions on the person's behalf.
+
+## Private forms
+
+An agent of iii's own harness asks a person for a key, a password or an
+address with a form in the web console or the iii app. What the person types goes straight
+to this worker and to the one worker that uses it. The conversation, the
+model, the engine's traces and the logs have the form's name and never what
+was typed.
+
+```json
+{ "title": "Connect Quay", "why": "to take payments", "for": "payments", "name": "quay",
+  "fields": [{ "id": "key", "label": "Secret key", "kind": "secret", "hint": "Starts with qy_live",
+               "where": "https://quay.example/keys" }],
+  "keep": "until-removed" }
+```
+
+`secrets::form::ask` opens it. `for` is one worker and `name` is what the
+agent calls the value: `secret://quay`. `why` is drawn between quotation marks,
+as the agent's own words. A field's `kind` is `secret`, `text`, `email`,
+`phone` or `address`; one whose label names a key or a password has to be a
+`secret`. A `suggested` text is allowed for all but `secret`, and drawn as the
+agent's. When the worker declares its own fields the form has those, in the
+worker's words, and `fields` only carries `{ id, suggested }`, or is left out.
+
+`keep` is `until-removed`, `conversation` (erased when it is deleted) or
+`once` (erased when its worker reads it; one that tries the values first has
+seen them that time too), and the person may choose another one that the worker
+allows. A form never changes after it is asked, so what the person saw is what
+is stored: another worker, name or field takes another form. A name that is in
+use is refused (`NAME_TAKEN`), unless it is the same worker's: then the new
+value takes the place of the old one, in whatever conversation that was given,
+and the form (`replaces`) and the agent's answer say so.
+
+A form belongs to the connections its worker had when it was asked. When
+another one takes that name the form closes (`lapsed`), nothing typed in it is
+sent, and the agent may ask again. `newcomer` says when a worker connected
+that no form was filled for before, or that came after the conversation began:
+the app shows it.
+
+| Function | Purpose | Who |
+|---|---|---|
+| `secrets::form::ask` | Open a form, from a turn of the harness | the harness, for its agent |
+| `secrets::form::readers` | The workers that read private values, and how long each can keep one | anyone |
+| `secrets::form::get` / `list` | What to draw: the words, the state, whether it is kept, when it was used, and `told`, what the agent is told word for word. Never a value or a part of one | apps |
+| `secrets::form::fill` | The person's answer. The worker's check runs first; nothing is stored when it refuses, and `refused` has its words. On a form that is kept, replaces the values; one that was put off, or whose values were removed, can still be filled | manager token |
+| `secrets::form::not-now` | Put it off | manager token, or the harness |
+| `secrets::form::remove` | Erase the values | manager token |
+| `secrets::form::add` | A form that no agent asked for, from Settings | manager token |
+| `secrets::form::scrub` / `forget` | Cut the private values out of what a worker answered; erase those of deleted conversations | the harness |
+| `secrets::form::on-changed` | Private: a form changed (`{form_id, session_id?, name, state, kept}`). Read it again with `get`; events may arrive in any order | observed |
+
+`secrets::resolve` hands a form's values to its worker, and to nobody else:
+`{ name, value, fields }`, where `value` is the first `secret` field's (or the
+first field's) and `fields` has them all by id. The forms and the sealed
+values are in `forms.json`, beside the vault and under its key; they are not
+in `secrets::list`. A value of kind `secret` has at least 4 characters.
+
+This worker registers `secrets::form::on-changed` first, and its other functions
+when the engine says that those who observe it are active. By that the harness
+hears that this worker is there before anybody has a value from it: by
+`secrets::resolve`, by the check of a form that is filled, or, when another worker
+keeps the vault, by `secrets::set`, `compare-and-set` and `import`. An observer that
+waits for something else (its target, or whoever placed it) is not waited for. After
+two seconds the functions are registered all the same, with a warning in the log.
+
+### A worker that reads private values
+
+A person can only be asked for a value for a worker that says it reads them.
+Saying so is a promise: the value stays out of its traces, its logs and its
+error texts, which nobody else can keep for it. It puts `private_values` in
+the metadata of the functions that take a `secret://NAME`, and may offer one
+that tries the values before they are stored. An agent can name another
+function as the `check` only if it declares `check: true` too:
+
+- `private_values: true` on a function that takes a reference;
+- `private_values: { check: true, keep: [...] }` on the function that tries
+  them. It gets `{ name, values: { <field>: "…" } }` and answers `{ ok: true }`,
+  or `{ ok: false, message, field? }` with a short `message` for the person. It
+  has 30 seconds. `keep` lists how long the worker can live with a value
+  (absent: any). `fields`, `{ id, label, kind, hint?, where? }` each, are the
+  fields of every form of this worker. Declare them when you can: otherwise the
+  agent words them. When the secret goes to a server that one of them names,
+  give that field `destination: true`: the form then says "The password goes to
+  db.example.com" beside the button, whoever wrote it there.
+- `private_values: { bound: true }` on the function that says what a name
+  already stands for, when the worker has something of its own under it, as a
+  connection has a server. It gets `{ name }` before anybody types and answers
+  `{}`, or `{ by, fields: { <field>: "…" } }`: what the form cannot change, and
+  whose it is. The form draws those as text and says "This is the password of
+  “shop”, so it goes to db.example.com". An ask that suggests another one is
+  refused (`NAME_TAKEN`), and so is an answer with another one. `{ refused }`
+  says, in one line, why no form can have the name. The worker is the one that
+  sends the value, so it holds to it as well: `database` never uses a password
+  for another server than the one it was typed for.
+
+A function that says it and can be observed does not count
+(`READER_NOT_READY`).
+
+Node (SDK 0.28.2 or later):
+
+```typescript
+import { registerWorker } from 'iii-sdk'
+
+const iii = registerWorker(process.env.III_URL, { workerName: 'payments' })
+// No observer gets a copy, and no trace keeps what goes in and out.
+const quiet = { observable: false, tracePayloads: false }
+
+iii.registerFunction(
+  'payments::check',
+  async ({ values }) => {
+    const ok = await quayAccepts(values.key)
+    return ok ? { ok } : { ok, field: 'key', message: 'Quay refused this key.' }
+  },
+  { ...quiet, metadata: { private_values: { check: true, keep: ['until-removed', 'conversation'] } } },
+)
+
+iii.registerFunction(
+  'payments::charge',
+  async ({ key, amount }) => {
+    const { value } = await iii.call({ function_id: 'secrets::resolve', payload: { ref: key } })
+    return chargeWithQuay(value, amount)
+  },
+  { ...quiet, metadata: { private_values: true } },
+)
+```
+
+Python (SDK 0.28.2 or later):
+
+```python
+import os
+
+from iii import InitOptions, register_worker
+
+iii = register_worker(os.environ["III_URL"], InitOptions(worker_name="payments"))
+# No observer gets a copy, and no trace keeps what goes in and out.
+quiet = {"observable": False, "trace_payloads": False}
+
+
+async def check(data):
+    if await quay_accepts(data["values"]["key"]):
+        return {"ok": True}
+    return {"ok": False, "field": "key", "message": "Quay refused this key."}
+
+
+async def charge(data):
+    read = await iii.call_async({"function_id": "secrets::resolve", "payload": {"ref": data["key"]}})
+    return await charge_with_quay(read["value"], data["amount"])
+
+
+keep = ["until-removed", "conversation"]
+iii.register_function("payments::check", check, metadata={"private_values": {"check": True, "keep": keep}}, **quiet)
+iii.register_function("payments::charge", charge, metadata={"private_values": True}, **quiet)
+```
+
+Rust: [`crates/private-values`](https://github.com/iii-hq/workers/tree/main/crates/private-values)
+has the metadata (`reads()`, `checks(&["conversation"])`, `binds()`) and
+`quiet_traces`.
+
+### What a form does not promise
+
+- The worker the form names has the value. What it does with it, and what its
+  own service keeps, is its own.
+- An agent that can run commands on the computer runs them as you do, so it
+  could look for the vault and its key there. The form says so when it may.
+- A worker is its name on this engine, here as for every secret in the vault. A
+  program that takes the name of a connected or absent worker after the person
+  gave a value can read it. While a form waits it cannot, and the form says
+  when a worker is new.
+- `scrub` recognises a value as it is and in the spellings programs give it
+  (another case, base64, hex, URL, HTML and JSON escapes, also two of them, a
+  list of its bytes, broken by a new line). One that was cut in pieces, turned
+  around, compressed or encrypted is not recognised, and neither is one under
+  4 characters or a common word (`postgres`, `password`).
+- **A short number or a word is not protected from an agent that sets out to
+  find it.** What is cut is missing, and an agent that has its guesses repeated
+  can see that. An answer where one stands among many like it comes back marked
+  `many`, and the harness holds the whole of it back. An answer that is held
+  back says something too, so such a list is marked `list` with the value in it
+  or without, and after the first one held back a conversation gets none. That
+  is for the agent that comes upon a list. One that tries spreads its guesses
+  over answers that are no lists, or has a worker keep them for it, and counting
+  does not stop that. A long random key is safe from it: nobody comes upon one
+  by guessing. So the form says when what is typed is short, and nothing here is
+  a reason to choose a short password.
+- Cutting takes a processor, so a few answers are cut at a time. One with more
+  than 64 KB of text is a long one: when it gets no place within ten seconds
+  because others that long are being cut, it is not checked, and the harness
+  holds it back. Shorter ones have places of their own.
+- The marks of erased values are in memory and go when this worker restarts;
+  those of kept ones come back.
+- A person who types a key in the conversation itself has put it there.
 
 ## Access scope
 
@@ -237,91 +417,13 @@ the payload is ignored, a request that is not a JSON object is
 registered in another namespace never matches, even with the same name. Each successful resolution records
 `last_resolved_at` and `last_resolved_by`.
 
-## One-use values
-
-For a value one worker needs once, such as a token for a single command.
-`secrets::once::set` saves it and answers with a reference, the reader
-resolves that reference, and the value is gone:
-
-```json
-{"request_id": "b3b1c0de-6d1f-4c1e-9a57-0f6f2f8f4a10", "reader": "ide",
- "expires_in_s": 3600,
- "fields": [{"name": "token", "value": "…",
-   "for": {"command": "npm", "args": ["publish"], "cwd": "/home/me/project"}}]}
-```
-
-```json
-{"refs": {"token": "secret://once.5f0c1e9a7b3d4c2e8a6f1b0d9c7e5a31"},
- "expires_at": "2026-12-24T19:04:11.532Z"}
-```
-
-- **One reader, one purpose.** Only the worker named in `reader` gets the
-  value, and only when `secrets::resolve` brings the same `for` as its field,
-  compared as JSON; left out (or `null`) when saving, it must be left out there
-  too. Anything else is `SECRET_FORBIDDEN` and does not use the value up. For
-  any other secret, `secrets::resolve` ignores `for`.
-- **Once.** The file is saved without the value before the value is handed
-  out; if it cannot be written, the call fails and the value stays. If it was
-  written but the folder cannot be synced, the call fails too and the value is
-  gone. Of two calls at once, one gets the value and the other `SECRET_USED`.
-  A reader that loses the answer cannot ask again.
-- **Open text.** A field with `open: true` holds something that is not secret,
-  such as a user name: `secrets::resolve` answers `open: true` with it, and
-  leaves `open` out for everything else. With every one-use value it answers
-  `once: true`, so that a reader knows that it can't read it again.
-- **A saved secret.** In place of `value`, a field can have
-  `from: {name, store?}`: a secret that `secrets::list` has. The reader gets its
-  value once, as it is when it reads it, and becomes no consumer. It needs a
-  `for`: without one, whatever the reader runs would get it. Who the
-  consumers are makes no difference: the person's choice counts. Only the name is
-  kept until then, so there is no copy. A secret that a worker made for itself is
-  refused, where `created_by` says so; one from before 0.2.7 doesn't. If the
-  secret was deleted meanwhile, or a variable is no longer shared, the answer is
-  `SECRET_NOT_FOUND`, also when there is a new one under the name. To take a
-  choice back, use `secrets::once::forget`. If the worker that keeps the value
-  can't be reached, the answer is `VAULT_ERROR`, the log says why, and the
-  reference stays good. When and to which worker a secret
-  went is written down before the value is handed out, the last ten times;
-  `secrets::once::handed-out` says it, and `secrets::once::on-handed-out` is
-  called. Neither the reader's answer nor the metadata says that a value was a
-  saved one.
-- **For a time.** `expires_in_s` is 1 to 86400 seconds, 3600 by default. After
-  that the answer is `SECRET_EXPIRED` and the value is erased, at the next
-  start if the worker was off.
-- **`request_id`** (`^[A-Za-z0-9_-]{16,128}$`) is chosen by the caller and
-  works once, also after its values were read or forgotten: a second save is
-  `ONCE_EXISTS`. Make it at random: any worker that knows it can ask what became
-  of the request and forget it. After a lost answer, `secrets::once::status` says whether the
-  first one arrived: `saved`, `used`, `expired`, `forgotten` or `unknown`. A
-  request is known until a day after its time is up.
-- **Forgotten first.** `secrets::once::forget` for a `request_id` nothing was
-  saved under yet marks it as `forgotten` for 24 hours, so a save that lands
-  after it is `ONCE_EXISTS`. At most 1024 such marks are kept; one more drops
-  the oldest. They take no room from requests.
-- **Limits.** 1 to 8 `fields` (names `^[A-Za-z_][A-Za-z0-9_]{0,31}$`), each
-  value 1 byte to 64 KB and kept as typed, each `for` at most 16 KB, and 256
-  requests whose time is not up (`ONCE_FULL`).
-
-The values and their `for` are sealed in `<data_dir>/once.json` with the
-vault's master key, each bound to its id. A typed value has no hint and no
-fingerprint, is in no list, calls no `secrets::on-changed`, and is never sent
-to a [worker backend](#worker-backends); of a saved secret only the name is
-there. While one waits to be read, a missing
-key file is reported and no other one is made. If the file as a whole can't be
-read, every call that needs it fails with `VAULT_ERROR` and the file is left as
-it is; move it aside to start with an empty one. If a single value is damaged,
-only reading that one fails (`DECRYPT_FAILED` or `VAULT_ERROR`): leave the file,
-the others still work. The vault is not affected. Pointing `data_dir` elsewhere
-leaves the values in the old folder, as it does the vault: they are erased when
-the worker uses that folder again.
-
 ## Who may change a secret
 
 A worker writes only its own secrets, with `secrets::compare-and-set`: it
 creates one with itself as the only consumer, and may delete a vault secret it
 is the only consumer of. Any other change takes the **manager token** in
-`manager_token`: storing, importing or sharing a secret, deleting one,
-creating one for other workers, and saving a one-use value. Without it the answer is `SECRET_FORBIDDEN`,
+`manager_token`: storing, importing or sharing a secret, deleting one, and
+creating one for other workers. Without it the answer is `SECRET_FORBIDDEN`,
 so a worker cannot add itself to a secret's consumers and then resolve it, nor
 give another worker a value of its choosing.
 
@@ -365,10 +467,9 @@ hints leave the worker. Login-shell detection is Unix-only.
 | Function | Args | Delivery | Called when |
 |---|---|---|---|
 | `secrets::on-changed` | none; filter on `input.name` or `input.ref` | iii delivers each call to every observer whose filters match, fire-and-forget | A secret is created, rotated, deleted or its consumers change; for the env store, also when an edit to `.env` sets, changes or removes a shared variable |
-| `secrets::once::on-handed-out` | none; filter on `input.name` or `input.ref` | the same | A worker read a saved secret that the person let it have once. The secret is the same as before, so its consumers have nothing to load again |
 
-Both are private: only this worker calls them, and any worker may observe them.
-Their handlers return the event they are called with, for `secrets::on-changed`:
+The function is private: only this worker calls it, and any worker may observe
+it. Its handler returns the event it is called with:
 
 ```json
 { "name": "ANTHROPIC_API_KEY", "ref": "secret://ANTHROPIC_API_KEY",
@@ -419,26 +520,36 @@ and for an observable function:
   them.
 
 So a `myapp::connect-stripe { api_key }` that passes the key on to
-`secrets::set` leaks it, even though `secrets::set` itself does not. A
-non-observable function's span carries no payload events.
+`secrets::set` leaks it, even though `secrets::set` itself does not.
 
-Register every function whose input or output can hold a credential with
-observable off:
+These are two switches. `observable: false` refuses observers and leaves the
+trace as it is: the span still carries the payload events. The payloads are
+the SDK's, which every worker records of its own functions. Turn both off for
+every function whose input or output can hold a credential:
+
+```typescript
+iii.registerFunction('myapp::connect-stripe', handler, { observable: false, tracePayloads: false })
+```
+
+```python
+iii.register_function("myapp::connect-stripe", handler, observable=False, trace_payloads=False)
+```
+
+`tracePayloads` came with SDK 0.28.2. Before it, `III_DISABLE_TRACE_PAYLOADS=1`
+in the worker's environment turns payloads off for the whole process, and a
+Rust worker can use [`crates/private-values`](https://github.com/iii-hq/workers/tree/main/crates/private-values):
 
 ```rust
 iii.register_function(
     "myapp::connect-stripe",
     RegisterFunction::new_async(handler).observable(false),
 );
+// Once the engine has answered a first call:
+iii_private_values::quiet_traces(&["myapp::connect-stripe"]);
 ```
 
-```typescript
-iii.registerFunction('myapp::connect-stripe', handler, { observable: false })
-```
-
-```python
-iii.register_function("myapp::connect-stripe", handler, observable=False)
-```
+The text of an error a handler returns is recorded on its span whatever these
+say, so it must never quote the value.
 
 Better still, keep the value out of your function entirely:
 
@@ -450,6 +561,8 @@ Better still, keep the value out of your function entirely:
   needs the value.
 - Do not echo the value in an error message or a returned object. Return the
   reference, or the masked `hint` that `secrets::set` returns.
+- When an agent needs a key from a person, it asks with a
+  [private form](#private-forms), not with a function that takes the key.
 
 ## How llm-router uses it
 
@@ -677,22 +790,16 @@ This first version is a local protected store, not a hardware-backed vault.
   one that reads your files, opens the ADE's own address, or runs in the
   Console's page. Any consumer of a shared secret can still rotate it for all
   of them with `secrets::compare-and-set`.
-- A one-use value is handed out once from the file as it is. Putting an older
-  copy of `once.json` back brings back what it held, until its time is up, and
-  so can a power cut where the platform cannot sync a directory (Windows).
-- One-use values need one `secrets` process per folder: run no second one on
-  the same `data_dir`.
-- The time of a one-use value goes by the computer's clock. If the clock is set
-  back before the time is up, a value nobody has read waits that much longer.
 - `backend` and the paths are settings: whoever can call `configuration::set`
   on the engine can point new values at another worker or folder.
+- Private forms: see [what a form does not promise](#what-a-form-does-not-promise).
 - `III_SECRETS_KEY` stays readable in the process table entry for the
   worker (`/proc/<pid>/environ`) by the same user, even after the worker
   removes it from its environment.
 - A resolved value is plaintext in the consumer's memory and crosses the
   local engine connection. This worker turns off the SDK's payload capture in
   traces for its own handlers, and every `secrets::*` function but
-  `secrets::on-changed` and `secrets::once::on-handed-out` refuses observers (`NOT_OBSERVABLE`), which would get
+  `secrets::on-changed` refuses observers (`NOT_OBSERVABLE`), which would get
   a copy of each input and output: a value, or a key pasted into another
   field. Follow changes by observing `secrets::on-changed`, whose events never
   carry a value. Each consumer is responsible for not logging

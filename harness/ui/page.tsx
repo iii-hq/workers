@@ -12,8 +12,7 @@
  *   published Host type, so it is feature-detected: an older console simply
  *   gets no chip.
  * - src/function-call-message/    — how `harness::metrics` calls render.
- * - src/ask/                      — the clickable `harness::ask` card, and the
- *   private card of `harness::ask::secret`.
+ * - src/ask/                      — the clickable `harness::ask` card.
  *
  * Registrations go through `host` so the loader disposes them on hot
  * reload / worker disconnect.

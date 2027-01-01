@@ -1034,7 +1034,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 16] = [
+const PRIVATE_SCOPES: [&str; 19] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1061,6 +1061,11 @@ const PRIVATE_SCOPES: [&str; 16] = [
     crate::said::SCOPE,
     // Command lines, which `shell::list` keeps from agents.
     crate::background::SCOPE,
+    // An agent that took its conversation out would have guesses repeated.
+    crate::private_form::LISTS_SCOPE,
+    crate::private_form::AWAY_SCOPE,
+    // Messages no agent may read before the person allows them.
+    crate::tell::held::SCOPE,
 ];
 
 pub(crate) fn is_binding_scope(scope: &str) -> bool {
@@ -1082,6 +1087,9 @@ fn is_written_whole(scope: &str) -> bool {
                 | crate::limits::SCOPE
                 | crate::said::SCOPE
                 | crate::background::SCOPE
+                | crate::private_form::LISTS_SCOPE
+                | crate::private_form::AWAY_SCOPE
+                | crate::tell::held::SCOPE
         )
 }
 
@@ -1174,10 +1182,9 @@ pub struct QueuedMessage {
     pub sender: Option<crate::calling_chat::Sender>,
     /// How the message reached the session: `direct` is a person (or a
     /// client acting as one), `notification` an observer or system notice,
-    /// `invoked-agent` a sub-agent's opening task or its parent agent's
-    /// answer. Absent on rows parked by a harness that predates the field. The
-    /// console hides every row that is not `direct` from the person's
-    /// queued-messages strip.
+    /// `invoked-agent` a sub-agent's opening task. Absent on rows parked by
+    /// a harness that predates the field. The console hides every row that
+    /// is not `direct` from the person's queued-messages strip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<crate::functions::send::DeliveryChannel>,
     /// When a person's own message was queued, in ms; absent on any other row.
@@ -1965,6 +1972,9 @@ mod tests {
             crate::limits::SCOPE,
             crate::said::SCOPE,
             crate::background::SCOPE,
+            crate::private_form::LISTS_SCOPE,
+            crate::private_form::AWAY_SCOPE,
+            crate::tell::held::SCOPE,
         ] {
             assert!(
                 is_binding_scope(scope),

@@ -10,14 +10,10 @@
 //! prints `[REDACTED]`. A request is a JSON object. Its
 //! `_caller_worker_id` is set by this worker from the caller the engine
 //! names, never taken from the sender.
-use std::collections::BTreeMap;
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::detect::SourceKind;
-use crate::events::HandedOutEvent;
-use crate::once::BoundTo;
 use crate::secret::SecretString;
 
 /// Fully qualified ids.
@@ -33,15 +29,9 @@ pub mod ids {
     pub const IMPORT: &str = "secrets::import";
     pub const STATUS: &str = "secrets::status";
     pub const BACKEND_REFERENCES: &str = "secrets::backend-references";
-    pub const ONCE_SET: &str = "secrets::once::set";
-    pub const ONCE_STATUS: &str = "secrets::once::status";
-    pub const ONCE_FORGET: &str = "secrets::once::forget";
     /// Private and observable: called with every change event.
     pub const ON_CHANGED: &str = "secrets::on-changed";
-    pub const ONCE_HANDED_OUT: &str = "secrets::once::handed-out";
-    /// Private and observable: called when a saved secret went to a worker once.
-    pub const ONCE_ON_HANDED_OUT: &str = "secrets::once::on-handed-out";
-    pub const ALL_FUNCTIONS: [&str; 15] = [
+    pub const ALL_FUNCTIONS: [&str; 11] = [
         SET,
         COMPARE_AND_SET,
         ACCESS,
@@ -53,10 +43,6 @@ pub mod ids {
         IMPORT,
         STATUS,
         BACKEND_REFERENCES,
-        ONCE_SET,
-        ONCE_STATUS,
-        ONCE_FORGET,
-        ONCE_HANDED_OUT,
     ];
 }
 
@@ -221,118 +207,10 @@ pub struct ResolveRequest {
     /// `secret://NAME`, `env://NAME`, or a bare `NAME` (the vault).
     #[serde(rename = "ref")]
     pub reference: String,
-    /// For a one-use value: what it is used for, equal to the `for` it was
-    /// saved with. Any other secret ignores it.
-    #[serde(rename = "for", default, skip_serializing)]
-    pub bound_to: Option<BoundTo>,
     /// Id of the calling connection as the engine names it; any client value is dropped.
     #[serde(rename = "_caller_worker_id", default)]
     #[schemars(skip)]
     pub caller_worker_id: Option<String>,
-}
-
-/// Values to hand out once each, to one worker.
-// An unknown field is refused, here and in a field: a `for` that is misspelt or
-// in the wrong place would leave a value unbound.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct OnceSetRequest {
-    /// `^[A-Za-z0-9_-]{16,128}$`, chosen by the caller and never used twice.
-    pub request_id: String,
-    /// The name of the one worker that may resolve the values.
-    pub reader: String,
-    /// Seconds until a value nobody read is gone: 1 to 86400, default 3600.
-    #[serde(default)]
-    pub expires_in_s: Option<u32>,
-    /// 1 to 8 values, each with a name of its own. All are saved, or none.
-    pub fields: Vec<OnceField>,
-    /// Proves the call acts for the person: `III_SECRETS_MANAGER_TOKEN`, or the
-    /// content of the file `secrets::status` names in `manager`.
-    #[serde(default, skip_serializing)]
-    pub manager_token: Option<SecretString>,
-    /// Id of the calling connection as the engine names it; any client value is dropped.
-    #[serde(rename = "_caller_worker_id", default)]
-    #[schemars(skip)]
-    pub caller_worker_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct OnceField {
-    /// `^[A-Za-z_][A-Za-z0-9_]{0,31}$`.
-    pub name: String,
-    /// 1 byte to 64 KB, kept as it is, spaces and line breaks included.
-    #[serde(default, skip_serializing)]
-    pub value: Option<SecretString>,
-    /// In place of `value`: a saved secret whose value the reader gets, as it
-    /// is when it reads it. Its consumers don't change. It needs a `for`.
-    #[serde(default)]
-    pub from: Option<SavedSecret>,
-    /// What the value is for, any JSON up to 16 KB: `secrets::resolve` must
-    /// bring the same. Left out (or null), it must bring none.
-    #[serde(rename = "for", default, skip_serializing)]
-    pub bound_to: Option<BoundTo>,
-    /// The text is not secret, like a user name: `secrets::resolve` says so
-    /// to the reader. Nothing else treats it differently.
-    #[serde(default)]
-    pub open: bool,
-}
-
-/// A secret the person has saved, by its name.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SavedSecret {
-    pub name: String,
-    /// `vault` (default) or `env`.
-    #[serde(default)]
-    pub store: StoreKind,
-}
-
-/// The request of `secrets::once::status` and `secrets::once::forget`.
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct OnceRequest {
-    /// The `request_id` the values were saved with.
-    pub request_id: String,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
-pub struct OnceSetResponse {
-    /// `secret://once.<id>` for each field.
-    pub refs: BTreeMap<String, String>,
-    pub expires_at: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum OnceState {
-    /// No such request, or its time was up long ago.
-    Unknown,
-    /// At least one value waits for its reader.
-    Saved,
-    /// Every value was handed out.
-    Used,
-    /// The time was up before every value was read.
-    Expired,
-    /// `secrets::once::forget` removed what nobody had read, or came before
-    /// anything was saved: a save under this id is refused.
-    Forgotten,
-}
-
-/// What became of a request, never a value.
-#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
-pub struct OnceStatusResponse {
-    pub state: OnceState,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub refs: Option<BTreeMap<String, String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<String>,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct OnceForgetResponse {
-    /// Whether this call changed anything: it removed a value, or made sure
-    /// that none is saved under a `request_id` that was unknown so far.
-    pub forgotten: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -374,30 +252,17 @@ pub struct DeleteResponse {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ListResponse {
     pub secrets: Vec<SecretMeta>,
-    /// `true`: `secrets::once::set` takes one of these as `from`. A worker
-    /// from before that leaves it out.
-    pub once_from: bool,
-}
-
-/// The answer of `secrets::once::handed-out`.
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct OnceHandedOutResponse {
-    /// For each saved secret, the last ten times it went to a worker once; the
-    /// newest first.
-    pub handed_out: Vec<HandedOutEvent>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ResolveResponse {
     pub name: String,
+    /// For what a person typed in a private form with several fields: the
+    /// only `secret` one, else all of them as JSON text.
     pub value: SecretString,
-    /// `true` for a value that can be read once; left out for a reference that
-    /// can be read again.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub once: bool,
-    /// `true` for a one-use value saved as `open`; left out for any other.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub open: bool,
+    /// What a person typed in a private form, by field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<std::collections::BTreeMap<String, SecretString>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -550,38 +415,6 @@ mod tests {
         assert!(!required.contains(&json!("expected")), "{required:?}");
     }
 
-    /// The same for a one-use value, and for what it is used for: a command
-    /// line can be private too.
-    #[test]
-    fn a_one_use_request_marks_and_redacts_its_values_and_purpose() {
-        let schema = serde_json::to_value(schemars::schema_for!(OnceSetRequest)).unwrap();
-        assert!(schema["properties"].get("for").is_none());
-        let field = &schema["definitions"]["OnceField"]["properties"];
-        assert_eq!(field["value"]["writeOnly"], json!(true));
-        assert_eq!(field["for"]["writeOnly"], json!(true));
-        assert!(field.get("from").is_some());
-        assert!(schema["properties"].get("_caller_worker_id").is_none());
-        let resolve = serde_json::to_value(schemars::schema_for!(ResolveRequest)).unwrap();
-        assert_eq!(resolve["properties"]["for"]["writeOnly"], json!(true));
-        assert_eq!(resolve["required"], json!(["ref"]));
-
-        let request: OnceSetRequest = serde_json::from_value(json!({
-            "request_id": "request-0000000001", "reader": "ide",
-            "fields": [{
-                "name": "token", "value": "made-up-value", "for": {"command": "made-up-command"}
-            }],
-            "manager_token": "made-up-token", "_caller_worker_id": "w-1"
-        }))
-        .unwrap();
-        let printed = format!("{request:?} {request:#?}");
-        assert!(!printed.contains("made-up"), "{printed}");
-        let resolve: ResolveRequest = serde_json::from_value(
-            json!({"ref": "secret://A", "for": {"command": "made-up-command"}}),
-        )
-        .unwrap();
-        assert!(!format!("{resolve:?}").contains("made-up"));
-    }
-
     #[test]
     fn compare_and_set_redacts_both_values_and_hides_caller() {
         let request: CompareAndSetRequest = serde_json::from_value(json!({
@@ -658,8 +491,7 @@ mod tests {
         let resolved = ResolveResponse {
             name: "A".into(),
             value: "sk-very-secret-value-1234".into(),
-            once: false,
-            open: false,
+            fields: None,
         };
         for printed in [format!("{set:?}"), format!("{resolved:#?}")] {
             assert!(!printed.contains("very-secret"), "{printed}");
@@ -669,30 +501,6 @@ mod tests {
             serde_json::to_value(&resolved).unwrap()["value"],
             "sk-very-secret-value-1234"
         );
-    }
-
-    #[test]
-    fn a_value_is_answered_with_once_and_open_only_where_it_is() {
-        let answer = |once, open| {
-            serde_json::to_value(ResolveResponse {
-                name: "A".into(),
-                value: "v".into(),
-                once,
-                open,
-            })
-            .unwrap()
-        };
-        assert_eq!(answer(false, false), json!({"name": "A", "value": "v"}));
-        assert_eq!(
-            answer(true, false),
-            json!({"name": "A", "value": "v", "once": true})
-        );
-        assert_eq!(
-            answer(true, true),
-            json!({"name": "A", "value": "v", "once": true, "open": true})
-        );
-        let schema = serde_json::to_value(schemars::schema_for!(ResolveResponse)).unwrap();
-        assert_eq!(schema["required"], json!(["name", "value"]));
     }
 
     #[test]

@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Claude Code is told how to write to another conversation's agent**
+  (`harness::tell`, `harness::peers`), whatever account or harness that one runs
+  in. In the modes that ask you about commands it does so without a permission
+  card: the harness has its own rule for who may write to whom, and asks you
+  itself. Only that one call, alone in its command, in the conversation's own name
+  and to this engine; your own `deny` and `ask` rules still win. Needs a harness
+  that has them.
+
 - **A Claude Code session from a terminal goes on in the Chat.** The new
   `claude-code::harness::adopt` (internal, called by the ADE's import) opens a
   conversation with the session's earlier messages, drawn as the Chat's own, and
@@ -66,13 +74,6 @@
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
   asking which folder it is in. A conversation that already has the note keeps
   the old one until it is compacted or you start a new one.
-- **Files in an answer reach Claude.** A question's answer with files is given
-  to Claude Code with the files saved in its scratchpad and named after the
-  answer, as a card answered by a message with files already was. A permission
-  card takes none.
-- **A question's option previews reach its card.** What Claude writes as an
-  option's `preview` in AskUserQuestion goes on the card as markdown, cut to
-  4,000 characters. An older harness opens the card without it.
 - **Claude Code links the chats it names.** The note on iii says to write
   `@session(id="…")` for another chat, which the console draws as its title and
   opens on a click. A conversation that already runs keeps the note it began

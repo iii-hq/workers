@@ -2,8 +2,7 @@
 //!
 //! Boot: before any thread exists, turn off SDK payload tracing and take
 //! `III_SECRETS_KEY` out of the environment; connect; register the `secrets`
-//! configuration entry and read it; open the vault; erase the one-use values
-//! whose time ran out, now and from then on; register
+//! configuration entry and read it; open the vault; register
 //! `secrets::on-changed` and the `secrets::*` functions; follow
 //! configuration changes and edits to `.env`; sleep until SIGINT/SIGTERM.
 use std::sync::Arc;
@@ -12,11 +11,10 @@ use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 use tracing_subscriber::EnvFilter;
-use tracing_subscriber::filter::filter_fn;
-use tracing_subscriber::prelude::*;
 
 use secrets::access::CallerDirectory;
 use secrets::detect::Detector;
+use secrets::form::forms::Forms;
 use secrets::keys::EnvKey;
 use secrets::manager::ManagerToken;
 use secrets::{Ctx, Store, StorePaths, configuration};
@@ -32,19 +30,6 @@ struct Cli {
     url: String,
 }
 
-/// Logs what `filter` asks for, without the websocket library's own lines,
-/// which stay off whatever it says.
-fn log_subscriber(filter: EnvFilter) -> impl tracing::Subscriber + Send + Sync {
-    let no_websocket = filter_fn(|meta| {
-        let library = meta.target().split("::").next();
-        !matches!(library, Some("tungstenite" | "tokio_tungstenite"))
-    });
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .finish()
-        .with(no_websocket)
-}
-
 fn main() -> anyhow::Result<()> {
     // SAFETY: these are the first actions in synchronous main, before this
     // binary constructs its runtime or starts any threads.
@@ -53,8 +38,11 @@ fn main() -> anyhow::Result<()> {
         (EnvKey::take_from_process(), ManagerToken::take_env())
     };
     let cli = Cli::parse();
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    log_subscriber(filter).init();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
@@ -103,17 +91,19 @@ async fn run(cli: Cli, env_key: EnvKey, env_token: Option<String>) -> anyhow::Re
         // and the file is never overwritten in the meantime.
         Err(error) => tracing::error!(error = %error, "vault is not usable"),
     }
-    // Before any function is there to call.
-    store.erase_on_time().await;
     let ctx = Arc::new(Ctx {
         iii: iii.clone(),
+        forms: Forms::new(
+            store.clone(),
+            Arc::new(secrets::backend::EngineCaller(iii.clone())),
+        ),
         store: store.clone(),
         callers: CallerDirectory::new(iii.clone()),
         manager,
         detector: Detector::from_env(),
         env_watch: Default::default(),
     });
-    secrets::register(&ctx);
+    secrets::register(&ctx).await;
     secrets::envwatch::follow(&ctx).await;
     configuration::bind_reload(&iii, ctx.clone()).run().await;
     let result = wait_for_shutdown().await;
@@ -144,24 +134,4 @@ async fn wait_for_shutdown() -> anyhow::Result<()> {
     tokio::signal::ctrl_c().await?;
     tracing::info!("secrets shutting down");
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{EnvFilter, log_subscriber};
-    use tracing::Level;
-
-    #[test]
-    fn the_websocket_librarys_lines_stay_off() {
-        let filter = EnvFilter::new(
-            "trace,tungstenite=trace,tungstenite::protocol=trace,tokio_tungstenite=trace",
-        );
-        tracing::subscriber::with_default(log_subscriber(filter), || {
-            assert!(!tracing::enabled!(target: "tungstenite", Level::ERROR));
-            assert!(!tracing::enabled!(target: "tungstenite::protocol", Level::TRACE));
-            assert!(!tracing::enabled!(target: "tungstenite::protocol::frame", Level::TRACE));
-            assert!(!tracing::enabled!(target: "tokio_tungstenite", Level::DEBUG));
-            assert!(tracing::enabled!(target: "secrets", Level::TRACE));
-        });
-    }
 }

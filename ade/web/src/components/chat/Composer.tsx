@@ -1,5 +1,4 @@
 import { Loader2, Plus, Square, TriangleAlert, X } from '@iii-workers/icons'
-import { $isCodeNode } from '@lexical/code-core'
 import {
   $createParagraphNode,
   $createTextNode,
@@ -8,9 +7,7 @@ import {
   $getSelection,
   $isElementNode,
   $isNodeSelection,
-  $isParagraphNode,
   $isRangeSelection,
-  $isTextNode,
   COMMAND_PRIORITY_CRITICAL,
   COPY_COMMAND,
   CUT_COMMAND,
@@ -104,6 +101,7 @@ import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
+import { writeReference } from './pasted-keys/draft'
 import { usePastedKeysInDraft } from './pasted-keys/use-pasted-keys'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
@@ -456,9 +454,7 @@ interface ComposerProps {
   /** The session the draft's chips are stored under (their `attachmentId`):
       a copy names it so the chips can be fetched again in another tab. */
   attachmentSessionId?: string
-  /** The agent here can ask for a secret by name, so a key pasted into the
-      draft becomes a chip beside it instead of text. `null` while that isn't
-      known yet. */
+  /** Catch pasted keys while the private form catalog loads (null). */
   keepsKeysOut?: boolean | null
   /** Shown at the top of the card, above attachments: a side chat's quote. */
   header?: ReactNode
@@ -981,49 +977,13 @@ export function Composer({
   )
 
   const shell = useRef<HTMLDivElement>(null)
-  const appendToDraft = (text: string) => {
-    const editor = lexicalEditorRef.current
-    editor?.update(() => {
-      const root = $getRoot()
-      // Not into a code block or a list the draft ends with.
-      if (!$isParagraphNode(root.getLastChild())) {
-        root.append($createParagraphNode())
-      }
-      const words = root.getLastChild()?.getTextContent() ?? ''
-      const gap = words === '' || /\s$/.test(words) ? '' : ' '
-      root.selectEnd().insertRawText(`${gap}${text} `)
-    })
-    editor?.focus()
-  }
   const pastedKeys = usePastedKeysInDraft({
     shell,
     sessionId,
     enabled: keepsKeysOut,
     draft: () => textRef.current,
-    append: appendToDraft,
-    insert: (text) => {
-      const editor = lexicalEditorRef.current
-      let written = false
-      editor?.update(
-        () => {
-          const caret = $getSelection()
-          if (!$isRangeSelection(caret) || !caret.isCollapsed()) return
-          const { anchor } = caret
-          const node = anchor.getNode()
-          // Not into a code block.
-          if ($isCodeNode(node.getTopLevelElement())) return
-          const words = $isTextNode(node) ? node.getTextContent() : ''
-          const before = words.slice(0, anchor.offset)
-          const after = words.slice(anchor.offset)
-          const gap = before === '' || /\s$/.test(before) ? '' : ' '
-          caret.insertRawText(`${gap}${text}${/^\s/.test(after) ? '' : ' '}`)
-          written = true
-        },
-        { discrete: true },
-      )
-      if (written) editor?.focus()
-      else appendToDraft(text)
-    },
+    append: (text) => writeReference(lexicalEditorRef.current, text),
+    insert: (text) => writeReference(lexicalEditorRef.current, text, true),
     // Like any other change: a send that waited is theirs to send again.
     onCaught: () => setPending(null),
   })

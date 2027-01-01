@@ -20,11 +20,6 @@ const CONSOLE: &str = "11111111-1111-1111-1111-111111111111";
 const ROUTER: &str = "22222222-2222-2222-2222-222222222222";
 const INTRUDER: &str = "33333333-3333-3333-3333-333333333333";
 const FOREIGN_ROUTER: &str = "44444444-4444-4444-4444-444444444444";
-/// Saved for one use; it must show up nowhere.
-const ONCE_VALUE: &str = "made-up-one-use-value-7731";
-const ONCE_ID: &str = "boot-request-0001";
-/// A request in `once.json` whose time ran out while the worker was off.
-const EXPIRED_ID: &str = "boot-request-0000";
 /// What the test puts in `manager.token`, as an earlier start left it.
 const TOKEN: &str = "boot-test-manager-token-0123456789";
 
@@ -61,11 +56,10 @@ fn steps() -> Vec<Value> {
             CONSOLE,
         ),
         invocation(2, "secrets::list", json!({}), CONSOLE),
-        // Only a one-use value looks at `for`.
         invocation(
             3,
             "secrets::resolve",
-            json!({"ref":"secret://ANTHROPIC_API_KEY","for":{"command":"npm"}}),
+            json!({"ref":"secret://ANTHROPIC_API_KEY"}),
             ROUTER,
         ),
         invocation(
@@ -148,30 +142,6 @@ fn steps() -> Vec<Value> {
             json!({"name":"ANTHROPIC_API_KEY","consumers":["harness"]}),
             CONSOLE,
         ),
-        invocation(
-            17,
-            "secrets::once::status",
-            json!({"request_id":EXPIRED_ID}),
-            CONSOLE,
-        ),
-        invocation(
-            18,
-            "secrets::once::set",
-            json!({"request_id":ONCE_ID,"reader":"llm-router","fields":[{"name":"token","value":ONCE_VALUE}]}),
-            CONSOLE,
-        ),
-        invocation(
-            19,
-            "secrets::once::set",
-            json!({"request_id":ONCE_ID,"reader":"llm-router","fields":[{"name":"token","value":ONCE_VALUE}],"manager_token":TOKEN}),
-            CONSOLE,
-        ),
-        invocation(
-            20,
-            "secrets::once::status",
-            json!({"request_id":ONCE_ID}),
-            INTRUDER,
-        ),
     ]
 }
 
@@ -209,16 +179,6 @@ async fn check(signal: Option<&str>) {
         format!("# provider keys\nexport OPENAI_API_KEY=\"{DOTENV_VALUE}\"\n"),
     )
     .unwrap();
-    let once_file = project.join("data/secrets/once.json");
-    std::fs::create_dir_all(once_file.parent().unwrap()).unwrap();
-    let left = json!({"version":1,"requests":{EXPIRED_ID:{
-        "reader":"llm-router","expires_at":chrono::Utc::now().timestamp_millis() - 1,
-        "fields":{"token":{
-            "id":"once.0123456789abcdef0123456789abcdef",
-            "sealed":{"nonce":"AAAA","ciphertext":"b2xkLXNlYWxlZC12YWx1ZQ=="}
-        }}
-    }}});
-    std::fs::write(&once_file, left.to_string()).unwrap();
     let xdg = root.path().join("xdg");
     let token_file = xdg.join("iii/secrets/manager.token");
     std::fs::create_dir_all(token_file.parent().unwrap()).unwrap();
@@ -242,6 +202,7 @@ async fn check(signal: Option<&str>) {
                         {"id":INTRUDER,"name":"harness","namespace":"default"},
                         {"id":FOREIGN_ROUTER,"name":"llm-router","namespace":"someone-else"}
                     ]}),
+                    "engine::observers::list" => json!({"observers":[]}),
                     _ => json!({}),
                 };
                 replies.push(reply(&frame, result));
@@ -334,9 +295,10 @@ async fn check(signal: Option<&str>) {
         .filter_map(|f| f["id"].as_str())
         .collect();
     let mut expected: BTreeSet<&str> = secrets::api::ids::ALL_FUNCTIONS.into_iter().collect();
+    expected.extend(secrets::form::ids::ALL_FUNCTIONS);
     expected.insert("secrets::on-config-change");
     expected.insert("secrets::on-changed");
-    expected.insert("secrets::once::on-handed-out");
+    expected.insert(secrets::form::ids::ON_CHANGED);
     assert_eq!(functions, expected);
     let registration = |id: &str| {
         frames
@@ -376,17 +338,16 @@ async fn check(signal: Option<&str>) {
     assert!(on_changed.get("args_format").is_none());
     assert!(on_changed["response_format"]["properties"]["action"].is_object());
     assert!(on_changed["request_format"]["properties"]["ref"].is_object());
-    let handed_out = registration("secrets::once::on-handed-out");
-    assert_eq!(handed_out["private"], true);
-    for id in ["secrets::once::on-handed-out", "secrets::once::handed-out"] {
-        assert_eq!(registration(id)["metadata"]["trace_hidden"], true, "{id}");
-    }
-    assert!(handed_out["response_format"]["properties"]["worker"].is_object());
     // Every secrets::* function refuses observers: an observer gets the
     // input, and a key can be pasted into any field, not only `value`.
-    for id in secrets::api::ids::ALL_FUNCTIONS {
+    let forms = secrets::form::ids::ALL_FUNCTIONS;
+    for id in secrets::api::ids::ALL_FUNCTIONS.into_iter().chain(forms) {
         assert_eq!(registration(id)["observable"], false, "{id}");
     }
+    assert_eq!(
+        registration(secrets::form::ids::ON_CHANGED)["private"],
+        true
+    );
     let references = registration("secrets::backend-references");
     assert_eq!(references["metadata"]["internal"], true);
     assert!(
@@ -468,26 +429,6 @@ async fn check(signal: Option<&str>) {
         status["manager"],
         json!({"token_source":"file","token_file":token_file.display().to_string()})
     );
-    // Erased at the start, still known as expired.
-    assert_eq!(result(17)["state"], "expired");
-    let once = std::fs::read_to_string(&once_file).unwrap();
-    assert!(!once.contains("b2xkLXNlYWxlZC12YWx1ZQ=="), "{once}");
-    // Saved with the token alone, and then only the reference is shown.
-    assert_eq!(error(18)["code"], "SECRET_FORBIDDEN");
-    let saved = result(19);
-    assert!(
-        saved["refs"]["token"]
-            .as_str()
-            .unwrap()
-            .starts_with("secret://once."),
-        "{saved}"
-    );
-    assert_eq!(
-        result(20),
-        json!({"state":"saved","refs":saved["refs"],"expires_at":saved["expires_at"]})
-    );
-    assert!(!once.contains(ONCE_VALUE));
-    assert!(!frames.iter().any(|f| f.to_string().contains(ONCE_VALUE)));
     // Nothing the worker says carries the token.
     assert!(!frames.iter().any(|f| f.to_string().contains(TOKEN)));
     // Nor a value's fingerprint: not in a reply, the event or a schema. Quoted,
@@ -569,7 +510,7 @@ async fn check(signal: Option<&str>) {
     let logs = logs.join().unwrap();
     assert!(logs.contains("secrets ready"), "{logs}");
     assert!(
-        !logs.contains(VALUE) && !logs.contains(DOTENV_VALUE) && !logs.contains(ONCE_VALUE),
+        !logs.contains(VALUE) && !logs.contains(DOTENV_VALUE),
         "{logs}"
     );
 }

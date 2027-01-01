@@ -1,11 +1,5 @@
-import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import {
-  canAskForSecrets,
-  isSecretCardDetail,
-  KEPT_KEYS_EVENT,
-  SECRET_CARD_EVENT,
-} from './card'
+import { canAskForSecrets } from './available'
 import {
   detectPastedSecret,
   detectPastedSecrets,
@@ -13,21 +7,32 @@ import {
   splitAssignment,
 } from './detect'
 
-/** What the harness worker's card is tested against too. */
-const AGREED: {
-  events: { card: string; kept: string }
-  taken: Record<string, unknown>[]
-  refused: Record<string, unknown>[]
-  keys: [string, string | null][]
-} = JSON.parse(
-  readFileSync(
-    new URL(
-      '../../../../../harness/ui/src/ask/secret/kept-keys.json',
-      import.meta.url,
-    ),
-    'utf8',
-  ),
-)
+const shapes: [string, string | null][] = [
+  ['sk-or-v1-{hex:64}', 'OPENROUTER_API_KEY'],
+  ['sk-ant-api03-{alnum:93}AA', 'ANTHROPIC_API_KEY'],
+  ['sk-ant-oat01-{alnum:95}', 'CLAUDE_CODE_OAUTH_TOKEN'],
+  ['sk-proj-{alnum:74}T3BlbkFJ{alnum:74}', 'OPENAI_API_KEY'],
+  ['sk-{alnum:20}T3BlbkFJ{alnum:20}', 'OPENAI_API_KEY'],
+  ['ghp_{alnum:36}', 'GITHUB_TOKEN'],
+  ['github_pat_{alnum:22}_{alnum:59}', 'GITHUB_TOKEN'],
+  ['AIza{alnum:35}', 'GOOGLE_API_KEY'],
+  ['gsk_{alnum:52}', 'GROQ_API_KEY'],
+  ['xai-{alnum:80}', 'XAI_API_KEY'],
+  ['hf_{letters:34}', 'HF_TOKEN'],
+  ['pplx-{alnum:48}', 'PERPLEXITY_API_KEY'],
+  ['r8_{alnum:37}', 'REPLICATE_API_TOKEN'],
+  ['sk_live_{alnum:24}', 'STRIPE_SECRET_KEY'],
+  ['npm_{alnum:36}', 'NPM_TOKEN'],
+  ['lin_api_{alnum:40}', 'LINEAR_API_KEY'],
+  ['SG.{alnum:22}.{alnum:43}', 'SENDGRID_API_KEY'],
+  ['xoxb-{digits:12}-{digits:12}-{alnum:24}', 'SLACK_TOKEN'],
+  ['export MY_KEY="npm_{alnum:36}" # ci', 'MY_KEY'],
+  ['VITE_KEY=npm_{alnum:36}', null],
+  ['see npm_{alnum:36}', null],
+  ['ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', null],
+  ['npm publish', null],
+]
+
 /** Made up, in the shape of the real thing. */
 const RANDOM = 'aB3dEF5gH7jK9mN1pQ2rS4tU6vW8xY0zAbCd'
 const GITHUB = `ghp_${RANDOM}`
@@ -46,7 +51,7 @@ const made = (text: string) =>
   )
 
 describe('detectPastedSecret', () => {
-  it.each(AGREED.keys.map(([text, name]) => [made(text), name]))(
+  it.each(shapes.map(([text, name]) => [made(text), name]))(
     '%s',
     (text, name) => {
       expect(detectPastedSecret(text ?? '')?.name ?? null).toBe(name)
@@ -71,7 +76,7 @@ describe('detectPastedSecrets', () => {
     expect(detectPastedSecrets('one\ntwo')).toBeNull()
   })
 
-  it('names a key by its kind when a card could not take its own name', () => {
+  it('names a key by its kind when its own name is too long', () => {
     const long = 'A'.repeat(33)
     expect(detectPastedSecrets(`${long}=${NPM}`)?.secrets[0].name).toBe(
       'NPM_TOKEN',
@@ -87,27 +92,13 @@ it('says why a name does not work', () => {
   }
 })
 
-it('meets the card of the harness as agreed', () => {
-  expect(SECRET_CARD_EVENT).toBe(AGREED.events.card)
-  expect(KEPT_KEYS_EVENT).toBe(AGREED.events.kept)
-  const sent = (detail: Record<string, unknown>) =>
-    detail.fill === 'function' ? { ...detail, fill: () => {} } : detail
-  expect(AGREED.taken.map(sent).filter(isSecretCardDetail)).toHaveLength(
-    AGREED.taken.length,
-  )
-  expect(AGREED.refused.map(sent).filter(isSecretCardDetail)).toEqual([])
-})
-
 it('knows which chats can ask for a secret, and when that is not known yet', () => {
-  const functions = [
-    { id: 'harness::ask::secret' },
-    { id: 'secrets::once::set' },
-  ]
+  const functions = [{ id: 'secrets::form::ask' }]
   const chat = { ownHarness: true, side: false, onlyReads: false, functions }
   expect(canAskForSecrets(chat)).toBe(true)
-  for (const one of functions) {
-    expect(canAskForSecrets({ ...chat, functions: [one] })).toBe(false)
-  }
+  expect(
+    canAskForSecrets({ ...chat, functions: [{ id: 'secrets::form::get' }] }),
+  ).toBe(false)
   expect(canAskForSecrets({ ...chat, functions: [] })).toBeNull()
   for (const not of [
     { ownHarness: false },
