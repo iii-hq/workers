@@ -1,0 +1,22 @@
+{
+  "schema": "iii.fx/1",
+  "worker": "calendar",
+  "source": {
+    "iii.worker.yaml": "sha256:cb026073dab8a9730b2384f2c009675745d06699e9928df8f4a96f7944f695d4",
+    "src/calendar.iii": "sha256:7912ba6e8a37231e99a4f58522d77631ce825b76b2b8c6a42a60714f3aba2d28",
+    "src/main.iii": "sha256:76c1606b88caabfe9bcc2498ef1aa1bfb2dddb00a99448a12e5b27090bcf76b6",
+    "src/says.iii": "sha256:11b84a0a87672913a78d2a34786053c33ca88223e8b5ebb52940f7e7c5873f36"
+  },
+  "functions": [],
+  "places": [
+    {
+      "name": "calendar:Cases",
+      "place": {
+        "folder": null,
+        "env": "CASES",
+        "default": "/tmp/cases"
+      },
+      "access": "read"
+    }
+  ]
+}

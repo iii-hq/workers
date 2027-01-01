@@ -1,0 +1,52 @@
+# The tests of the Rust worker, as they are, against the worker in iii. `src/lib.rs` has what they use of the crate
+# `iii_cron`, and its `boot::start` starts the built program.
+[workspace]
+
+[package]
+name = "iii-cron-tests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "iii_cron"
+path = "src/lib.rs"
+
+[dependencies]
+real = { package = "iii-cron", path = "../../.." }
+iii-sdk = "=0.28.1-alpha.3"
+iii-helpers = "=0.28.1-alpha.3"
+anyhow = "1"
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono-tz = "0.10"
+tokio = { version = "1", features = ["full"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+iii-function-titles = { path = "../../../../crates/function-titles" }
+serial_test = "3"
+
+[[bin]]
+name = "cron"
+path = "src/bin/cron.rs"
+
+[[test]]
+name = "e2e_on_tick"
+path = "../../../tests/e2e_on_tick.rs"
+
+[[test]]
+name = "e2e_saved"
+path = "../../../tests/e2e_saved.rs"
+
+[[test]]
+name = "e2e_schedule"
+path = "../../../tests/e2e_schedule.rs"
+
+[[test]]
+name = "e2e_schedules"
+path = "../../../tests/e2e_schedules.rs"
+
+[[test]]
+name = "app_requests"
+path = "../../../tests/app_requests.rs"

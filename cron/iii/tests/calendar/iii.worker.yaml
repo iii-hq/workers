@@ -1,0 +1,4 @@
+iii: v1
+name: calendar
+language: iii
+description: Compares what the calendar of cron says with what the Rust worker says, `CASES/cases` from `examples/calendar.rs`.

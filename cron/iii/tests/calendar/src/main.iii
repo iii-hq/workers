@@ -1,0 +1,45 @@
+// Each line of the file is one case of the Rust worker. What this one says has to be the same, to the last byte.
+resource Cases = folder(env "CASES", "/tmp/cases") read
+
+type Case = { expression: String, zone: String, viewer: String, after: Int, out: Json }
+type Said = { next: Int?[], to: Int, most: Int, count: Int, fires: Json, n: Int, nth: Int?, says: Json, day: Int }
+
+fn shown(f: Fires): Json = f ?> {
+  Each(all) => { each: all }
+  Many(b) => { count: b.count, every: gap(b), spans: b.spans.map(s => [s.first, s.last]) }
+}
+/// What is not the same.
+fn wrong(k: Case): String? {
+  const c = cadence_of(k.expression, k.zone) ?> {
+    Ok(c) => c
+    Err(NotCron { why }) => { return if k.out == ({ error: why }) { None } else { Some("refused: ${why}") } }
+  }
+  const s = k.out.read<Said>() ?> { Some(s) => s, None => { return Some("was not refused") } }
+  let at = k.after
+  for f in s.next {
+    const mine = next(c, at)
+    if mine != f { return Some("next after ${at.iso()}: ${mine.or(0).iso()}") }
+    at = f ?> { Some(f) => f, None => break }
+  }
+  if per_day(c.fields) != s.day { return Some("a day has ${per_day(c.fields)}") }
+  const n = count(c, k.after, s.to)
+  if n != s.count { return Some("count: ${n}") }
+  const all = shown(fires(c, k.after, s.to, s.most))
+  if all != s.fires { return Some("fires: ${all}") }
+  const nth_ = nth(c, s.n, k.after)
+  if nth_ != s.nth { return Some("nth: ${nth_.or(0)}") }
+  const says: Json = describe(c, k.viewer, k.after)
+  if says != s.says { return Some("says: ${says}") }
+  return None
+}
+fn main() {
+  let n = 0
+  let bad = 0
+  const began = uptime()
+  for line in Cases.at("cases").read_text() ?> { Ok(t) => t.lines(), Err(_) => [] } {
+    const k = line.json().or(null).read<Case>() ?> { Some(k) => k, None => continue }
+    n += 1
+    wrong(k) ?> { Some(why) => { bad += 1; if bad < 12 { print("${why}\n  ${line}") } }, None => {} }
+  }
+  print("${n - bad} of ${n} the same, in ${uptime() - began} ms")
+}
