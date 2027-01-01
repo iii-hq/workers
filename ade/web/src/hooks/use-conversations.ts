@@ -81,6 +81,7 @@ import {
   buildDetailsPatch,
   type ConversationDetailsDraft,
 } from '@/lib/conversation-details'
+import type { KeptDraft } from '@/lib/draft-after-break'
 import { draftReplaced } from '@/lib/draft-replaced'
 import { isConnectionGone, notConnectedError } from '@/lib/engine-return'
 import { errText, isFunctionNotFound } from '@/lib/errors'
@@ -2759,6 +2760,7 @@ export function useConversations(
       draftUploadChainRef.current.has(id)
     )
       return true
+    if (keptDraftsRef.current.has(id)) return false
     const saved = lastSavedDraftRef.current.get(id)
     const files = draftAttachmentsRef.current.get(id)
     if (files) {
@@ -2777,7 +2779,10 @@ export function useConversations(
   /** The chats a person wrote in here. What is unsent in any other is only a
       copy of what the session held when it was read. */
   const writtenHereRef = useRef(new Set<string>())
+  /** Drafts that stayed after a break, until somebody writes on here. */
+  const keptDraftsRef = useRef(new Map<string, KeptDraft>())
   const noteWritten = useCallback((id: string) => {
+    keptDraftsRef.current.delete(id)
     const isEmpty =
       !draftTextsRef.current.get(id)?.trim() &&
       !draftAttachmentsRef.current.get(id)?.length
@@ -2828,6 +2833,7 @@ export function useConversations(
           }, SENT_LOOK_AGAIN_MS)
         return
       }
+      keptDraftsRef.current.delete(id)
       catchUpRef.current?.emptied(id)
       draftTextsRef.current.set(id, '')
       draftAttachmentsRef.current.delete(id)
@@ -2862,10 +2868,13 @@ export function useConversations(
         text: draftFromMeta(meta).draftText ?? '',
         files: (meta.draft_attachments ?? []).map((a) => a.attachment_id),
       }
+      const isKept = keptDraftsRef.current.has(id)
+      if (isKept && !there.text.trim() && there.files.length === 0) return
       if (writtenHereRef.current.has(id)) {
         // Still as it was saved from here.
         if (here.text === there.text && sameIds(here.files, there.files)) return
         if (!isDraftIn(here, there)) {
+          if (isKept) return
           const tail = await fetchTranscriptTail(id, { limit: SENT_READ_LIMIT })
           const sent = sentMessages(tail.items)
           // Written on here meanwhile, or not sent yet: it stays.
@@ -2878,6 +2887,7 @@ export function useConversations(
       loadedDraftFilesRef.current.delete(id)
       lastSavedDraftRef.current.delete(id)
       writtenHereRef.current.delete(id)
+      keptDraftsRef.current.delete(id)
       publishLiveDraft(id, undefined)
       patchConversation(id, (c) => withServerDraft(c, meta))
     },
@@ -4762,6 +4772,7 @@ export function useConversations(
         draftAttemptsRef.current.delete(deletedId)
         draftSaveRunRef.current.delete(deletedId)
         writtenHereRef.current.delete(deletedId)
+        keptDraftsRef.current.delete(deletedId)
         loadedDraftFilesRef.current.delete(deletedId)
         if (pendingDraftRef.current?.id === deletedId)
           pendingDraftRef.current = null
@@ -5361,6 +5372,7 @@ export function useConversations(
       back to back and must land in ONE `set-draft` that empties both. */
   const queueDraftSave = useCallback(
     (id: string, patch: { text?: string; attachmentIds?: string[] }) => {
+      keptDraftsRef.current.delete(id)
       const pending = pendingDraftRef.current
       if (pending && pending.id !== id) flushDraft()
       const carried = pending?.id === id ? pending : undefined
@@ -5588,6 +5600,7 @@ export function useConversations(
     draftAttachmentsRef,
     loadedDraftFilesRef,
     writtenHereRef,
+    keptDraftsRef,
     lastSavedDraftRef,
     // After a break it is compared there first (`useDraftAfterBreak`).
     isSaving: (id) => draftBreakRef.current?.holds(id) || savesDraft(id),
@@ -5635,7 +5648,14 @@ export function useConversations(
       const { items, page } = await fetchHydrationPage(id, options)
       return { items, hasMore: page.hasMore }
     },
-    settle: (id, draft, confirmed, { isOwn, showsAnother }) => {
+    kept: (id) => keptDraftsRef.current.get(id),
+    settle: (id, draft, confirmed, { isOwn, isKept, showsAnother }) => {
+      if (isKept)
+        keptDraftsRef.current.set(
+          id,
+          writtenHereRef.current.has(id) ? 'own' : 'copy',
+        )
+      else keptDraftsRef.current.delete(id)
       // An old save that never ends must not hold up the next one, and what
       // waits behind it must not go out over it.
       draftSaveChainRef.current.delete(id)

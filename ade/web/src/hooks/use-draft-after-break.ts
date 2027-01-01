@@ -15,6 +15,7 @@ import {
   isEmptyDraft,
   isSameDraft,
   joinTexts,
+  type KeptDraft,
 } from '@/lib/draft-after-break'
 import { draftReplaced, setDraftUnclear } from '@/lib/draft-replaced'
 import { readQueued } from '@/lib/queued-messages'
@@ -90,6 +91,8 @@ export function useDraftAfterBreak(drafts: {
   entries: (id: string) => Iterable<string>
   confirmed: (id: string) => DraftContent
   attempts: (id: string) => readonly DraftContent[]
+  /** Whether it stayed after an earlier break, and how it came here. */
+  kept: (id: string) => KeptDraft | undefined
   /** Resolves when no save or upload of the chat is on its way. */
   idle: (id: string) => Promise<unknown>
   /** The chat's newest messages. */
@@ -105,6 +108,8 @@ export function useDraftAfterBreak(drafts: {
     how: {
       /** Something in it is only here. */
       isOwn: boolean
+      /** The session has none any more, and nobody sent it. */
+      isKept: boolean
       /** The composer shows another one, and has to start over. */
       showsAnother: boolean
     },
@@ -242,6 +247,7 @@ export function useDraftAfterBreak(drafts: {
           confirmed: since.confirmed,
           attempts: attempts(id),
           there,
+          kept: latest.current.kept(id),
         }
         const isAsked =
           news && (isSameDraft(news.asked, there) || round > ROUNDS_MOST)
@@ -297,6 +303,7 @@ export function useDraftAfterBreak(drafts: {
         filled.current.set(id, draft)
         latest.current.settle(id, draft, there, {
           isOwn: step !== 'done' && step !== 'take',
+          isKept: step === 'keep',
           showsAnother,
         })
         // Only now: a send that waited must not take the old composer's words.

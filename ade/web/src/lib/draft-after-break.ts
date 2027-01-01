@@ -103,6 +103,13 @@ export function isDraftSent(
   })
 }
 
+/**
+ * A draft that stayed here after a break though the session has none any more
+ * and nobody sent it. Nothing of it is saved until somebody writes on here.
+ * A `copy` was only read here, `own` words were written here.
+ */
+export type KeptDraft = 'copy' | 'own'
+
 export interface DraftFacts {
   /** What this tab holds unsent now. */
   here: DraftContent
@@ -112,6 +119,8 @@ export interface DraftFacts {
   attempts: readonly DraftContent[]
   /** What the session holds now. */
   there: DraftContent
+  /** What is here stayed after an earlier break, and nobody wrote on. */
+  kept?: KeptDraft
 }
 
 /** A draft the session had is not there any more, and another one may be: was
@@ -121,7 +130,9 @@ export function asksIfSent({
   confirmed,
   attempts,
   there,
+  kept,
 }: DraftFacts): boolean {
+  if (kept) return !isEmptyDraft(here) && isEmptyDraft(there)
   const had = [confirmed, ...attempts]
   if (isEmptyDraft(here) || had.every(isEmptyDraft)) return false
   if (isEmptyDraft(there)) return true
@@ -150,15 +161,16 @@ export function draftAfterBreak(
   facts: DraftFacts,
   sent: boolean,
 ): 'done' | 'take' | 'save' | 'join' | 'keep' {
-  const { here, confirmed, attempts, there } = facts
+  const { here, confirmed, attempts, there, kept } = facts
   if (isSameDraft(here, there)) return 'done'
   if (asksIfSent(facts)) {
     if (sent) return 'take'
     if (isEmptyDraft(there)) {
-      if (!isSameDraft(here, confirmed)) return 'save'
+      if (!kept && !isSameDraft(here, confirmed)) return 'save'
       return 'keep'
     }
   }
+  if (kept) return kept === 'copy' ? 'take' : 'join'
   if ([confirmed, ...attempts].some((draft) => isSameDraft(draft, there)))
     return 'save'
   if (isSameDraft(here, confirmed) || isEmptyDraft(here)) return 'take'

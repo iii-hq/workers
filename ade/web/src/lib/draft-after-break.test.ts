@@ -75,6 +75,21 @@ describe('both changed', () => {
     expect(step({ ...facts, there: words('', 'photo') })).toBe('join')
   })
 
+  it('saves nothing that stayed after an earlier break', () => {
+    for (const kept of ['copy', 'own'] as const) {
+      const facts = { here: beds, confirmed: none, attempts: [], kept }
+      const gone = { ...facts, there: none }
+      expect(asksIfSent(gone)).toBe(true)
+      expect(draftAfterBreak(gone, false)).toBe('keep')
+      expect(draftAfterBreak(gone, true)).toBe('take')
+      const newer = { ...facts, there: { text: 'cut the hedge', files: [] } }
+      expect(asksIfSent(newer)).toBe(false)
+      expect(draftAfterBreak(newer, false)).toBe(
+        kept === 'copy' ? 'take' : 'join',
+      )
+    }
+  })
+
   it('lets go of what arrived after all, and was sent', () => {
     const facts = { here: beds, confirmed: none, attempts: [beds], there: none }
     expect(step(facts, true)).toBe('take')

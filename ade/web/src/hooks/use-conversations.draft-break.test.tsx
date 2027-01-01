@@ -14,6 +14,7 @@ import {
   listSessions,
   setSessionDraft,
 } from '@/lib/sessions/api'
+import { subscribeSessionDirectory } from '@/lib/sessions/events'
 import type { SessionMeta } from '@/lib/sessions/types'
 import { type ConversationsApi, useConversations } from './use-conversations'
 
@@ -483,6 +484,148 @@ it('keeps words when so much came in that nobody can tell', async () => {
     messages.push({ id: `agent-${n}`, text: 'Done.' })
   await comes()
   expect(text()).toBe('water the beds')
+})
+
+/** The chat is left and opened again: its composer says what it shows. */
+const reopen = async () => {
+  await act(async () => close())
+  await wait(1_000)
+  await open()
+  await act(async () => api.setDraftText('s_1', text()))
+  await wait(4_000)
+}
+
+it('never saves a copy it kept over what another device wrote since', async () => {
+  draft = 'water the'
+  await start()
+  await goes()
+  // Over there it became another text, and that was sent.
+  sendElsewhere('only the roses')
+  await comes()
+  expect(text()).toBe('water the')
+  draft = 'cut the hedge'
+  await reopen()
+  expect(draft).toBe('cut the hedge')
+  expect(text()).toBe('cut the hedge')
+  expect(setSessionDraft).not.toHaveBeenCalled()
+})
+
+it('nor after the next break', async () => {
+  draft = 'water the'
+  await start()
+  await goes()
+  draft = ''
+  await comes()
+  expect(text()).toBe('water the')
+  await goes()
+  draft = 'cut the hedge'
+  await comes()
+  expect(draft).toBe('cut the hedge')
+  expect(text()).toBe('cut the hedge')
+  expect(setSessionDraft).not.toHaveBeenCalled()
+})
+
+it('empties a copy it kept once it hears that it was sent', async () => {
+  draft = 'water the beds'
+  await start()
+  await goes()
+  draft = ''
+  await comes()
+  expect(text()).toBe('water the beds')
+  sendElsewhere('water the beds')
+  await act(async () => void window.dispatchEvent(new Event('focus')))
+  await wait(4_000)
+  expect(text()).toBe('')
+})
+
+it('has both when words written here were kept and another device wrote more', async () => {
+  await start()
+  await type('water the beds')
+  await goes()
+  draft = ''
+  await comes()
+  expect(text()).toBe('water the beds')
+  draft = 'cut the hedge'
+  await reopen()
+  for (const words of ['water the beds', 'cut the hedge']) {
+    expect(text()).toContain(words)
+    expect(draft).toContain(words)
+  }
+})
+
+it('does not save words it kept when the window loses the focus', async () => {
+  await start()
+  await type('water the beds')
+  await goes()
+  draft = ''
+  await comes()
+  await reopen()
+  expect(text()).toBe('water the beds')
+  expect(draft).toBe('')
+  draft = 'cut the hedge'
+  await act(async () => void window.dispatchEvent(new Event('blur')))
+  await act(async () => void window.dispatchEvent(new Event('pagehide')))
+  await wait(4_000)
+  expect(draft).toBe('cut the hedge')
+})
+
+it('keeps such words in a closed chat, also when an older message has them', async () => {
+  messages.push({ id: 'older', text: 'continue' })
+  await start()
+  await type('continue')
+  await goes()
+  draft = ''
+  await comes()
+  await act(async () => close())
+  await act(async () =>
+    vi
+      .mocked(subscribeSessionDirectory)
+      .mock.calls.at(-1)?.[1]
+      .onMetaUpdated?.({
+        session_id: 's_1',
+        title: 'Garden',
+        description: '',
+        metadata: {},
+        timestamp: 5,
+      } as never),
+  )
+  await wait(4_000)
+  expect(text()).toBe('continue')
+})
+
+it('does not save them after the next break when they were sent meanwhile', async () => {
+  await start()
+  await type('water the beds')
+  await goes()
+  draft = ''
+  await comes()
+  await goes()
+  sendElsewhere('water the beds')
+  await comes()
+  expect(text()).toBe('')
+  expect(draft).toBe('')
+})
+
+it('saves a copy it kept once somebody wrote in it, whatever they changed', async () => {
+  draft = 'water the beds'
+  await start()
+  await goes()
+  draft = ''
+  await comes()
+  await act(async () => api.setDraftText('s_1', 'water the beds!'))
+  await type('water the beds')
+  expect(draft).toBe('water the beds')
+})
+
+it('saves words it kept when somebody writes on', async () => {
+  await start()
+  await type('water the beds')
+  await goes()
+  draft = ''
+  await comes()
+  expect(draft).toBe('')
+  await type('water the beds today')
+  expect(draft).toBe('water the beds today')
 })
 
 it('keeps words that only repeat an older message', async () => {
