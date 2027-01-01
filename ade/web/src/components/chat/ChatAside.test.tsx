@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 
-import { act } from 'react'
+import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { type SideChatQuote, sideChatsMadeHere } from '@/lib/chat-aside'
+import { ChatWindows } from '@/lib/chat-windows'
+import { noDrafts } from '@/lib/chat-windows.testkit'
+import { ChatWindowsProvider } from '@/lib/chat-windows-context'
 import { resetFoldedGroups } from '@/lib/context-groups'
 import type { Conversation } from '@/types/chat'
 import type { AsideRequest } from './ChatAside'
@@ -133,6 +136,31 @@ let pendingQuote: SideChatQuote | null = null
 let phone = false
 let extra: Partial<Parameters<typeof ChatAside>[0]> = {}
 
+/** Set: the other windows, as this page knows them. */
+let windows: ChatWindows | null = null
+/** From then on `id` is in a window of its own, once the answer is called. */
+function inWindow(id: string): () => void {
+  const channel = { postMessage: () => {}, close: () => {} } as {
+    onmessage?: (event: { data: unknown }) => void
+  }
+  windows = new ChatWindows({
+    own: null,
+    window,
+    openChannel: () => channel as unknown as BroadcastChannel,
+    become: () => {},
+  })
+  return () => channel.onmessage?.({ data: { type: 'start', id, from: 'w2' } })
+}
+function Windows({ children }: { children: ReactNode }) {
+  return windows ? (
+    <ChatWindowsProvider windows={windows} store={noDrafts as never}>
+      {children}
+    </ChatWindowsProvider>
+  ) : (
+    children
+  )
+}
+
 function render(
   request: AsideRequest | null = null,
   conversation: Conversation = main,
@@ -146,21 +174,23 @@ function render(
   act(() =>
     root?.render(
       <TooltipProvider delay={0}>
-        <ChatAside
-          conversation={conversation}
-          side="right"
-          phone={phone}
-          sheetOpen={phone}
-          onSheetOpenChange={() => {}}
-          request={request}
-          observers={[]}
-          onDisposeObserver={() => {}}
-          pendingQuote={pendingQuote}
-          onPendingQuoteChange={pending}
-          onJumpToMessage={() => {}}
-          onAskAgent={onAskAgent}
-          {...extra}
-        />
+        <Windows>
+          <ChatAside
+            conversation={conversation}
+            side="right"
+            phone={phone}
+            sheetOpen={phone}
+            onSheetOpenChange={() => {}}
+            request={request}
+            observers={[]}
+            onDisposeObserver={() => {}}
+            pendingQuote={pendingQuote}
+            onPendingQuoteChange={pending}
+            onJumpToMessage={() => {}}
+            onAskAgent={onAskAgent}
+            {...extra}
+          />
+        </Windows>
       </TooltipProvider>,
     ),
   )
@@ -226,6 +256,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  windows = null
   act(() => root?.unmount())
   container?.remove()
   root = null
@@ -730,4 +761,15 @@ describe('ChatAside auto-fix rounds', () => {
     expect(ask).not.toHaveBeenCalled()
     expect(mocks.call).not.toHaveBeenCalled()
   })
+})
+
+it('has no composer for a side chat that is in its own window', async () => {
+  mocks.ctx = makeCtx([main, fork])
+  const seen = inWindow('fork-1')
+  render({ seq: 1, tab: 'side-chat' })
+  await settle()
+  expect(document.querySelector('[data-side-chat]')).not.toBeNull()
+  act(seen)
+  expect(document.querySelector('[data-side-chat]')).toBeNull()
+  expect(document.body.textContent).toContain('This chat is in its own window')
 })

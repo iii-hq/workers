@@ -47,6 +47,11 @@ import { hasWorkingConversation } from '@/lib/chat-activity'
 import { SIDE_CHAT_KEEP_KEY, SIDE_CHAT_QUESTION_KEY } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { requestChatShown } from '@/lib/chat-requests'
+import { chatWindowSession } from '@/lib/chat-window-identity'
+import { saveDraftsWith } from '@/lib/chat-window-leaving'
+import type { ChatWindowTarget } from '@/lib/chat-window-target'
+import type { ChatWindows } from '@/lib/chat-windows'
+import { ChatWindowsProvider } from '@/lib/chat-windows-context'
 import { requestComposerFocus } from '@/lib/composer-insert'
 import { composerModelFor } from '@/lib/composer-model'
 import { startDecisionSideChatLifetime } from '@/lib/decision-side-chat-lifetime'
@@ -63,6 +68,7 @@ import {
   retryXaiModels,
 } from '@/lib/models-catalog'
 import { loadLastModel } from '@/lib/storage'
+import { takeChatMessage } from '@/lib/trace-links'
 import { type ConversationAdapter, startUiLoader } from '@/lib/ui-loader'
 import type { ModelOption } from '@/types/chat'
 import type { ConsoleApi } from '@/types/injectable-ui'
@@ -104,6 +110,8 @@ interface ConversationsContextValue extends ConversationsApi {
    * than calling a function nobody hosts. Only meaningful on the real backend.
    */
   approvalGateAvailable: boolean
+  /** `false`: this engine keeps no sessions, so nobody can look a chat up. */
+  sessionsAvailable: boolean
   /**
    * Whether the optional `shell` worker is connected. Gates the chat
    * working-directory picker + status banner: the picker browses via the
@@ -159,6 +167,10 @@ interface ConversationsProviderProps {
   onConversationRequested?: (sessionId: string) => void
   /** Called when chat UI requests a dedicated, session-pinned panel. */
   onConversationPanelRequested?: (sessionId: string) => void
+  /** The chats in windows of their own (`lib/chat-windows.ts`). */
+  chatWindows?: ChatWindows
+  /** Another window sent something other than a chat to show here. */
+  onShowTarget?: (target: Exclude<ChatWindowTarget, { kind: 'chat' }>) => void
 }
 
 /**
@@ -172,6 +184,8 @@ export function ConversationsProvider({
   injectableUiRuntime,
   onConversationRequested,
   onConversationPanelRequested,
+  chatWindows,
+  onShowTarget,
 }: ConversationsProviderProps) {
   const harnessStatus = useHarnessStatus(backend.id === 'real')
   const harnessAvailable = isHarnessAvailable(harnessStatus)
@@ -331,6 +345,8 @@ export function ConversationsProvider({
   conversationRequestedRef.current = onConversationRequested
   const conversationPanelRequestedRef = useRef(onConversationPanelRequested)
   conversationPanelRequestedRef.current = onConversationPanelRequested
+  /** Chats started in this page: no other window has them before a message. */
+  const startedHereRef = useRef(new Set<string>())
   const openConversationInPanel = useCallback((sessionId: string) => {
     const id = sessionId.trim()
     if (!id) return
@@ -350,6 +366,18 @@ export function ConversationsProvider({
       selectConversation(sessionId) {
         const id = sessionId.trim()
         if (!id) return
+        // A chat's own window shows that chat, and one started from it beside
+        // it. Any other opens elsewhere.
+        const own = chatWindowSession()
+        if (own !== null) {
+          if (id === own || startedHereRef.current.has(id))
+            openConversationInPanel(id)
+          else {
+            const entryId = takeChatMessage(id)
+            void chatWindows?.goTo({ kind: 'chat', id, entryId })
+          }
+          return
+        }
         selectConversationRef.current(id)
         // Selecting is only half of it: a page that started a turn wants the
         // operator to see it, and the chat pane may not be on screen at all.
@@ -362,6 +390,7 @@ export function ConversationsProvider({
         const id = createNewRef.current(
           options?.show === false ? { ...draft, placed: true } : draft,
         )
+        startedHereRef.current.add(id)
         // `show: false`: the caller places the draft itself (a side chat beside its page), so the main chat
         // keeps the conversation it was showing.
         if (options?.show === false) {
@@ -369,8 +398,11 @@ export function ConversationsProvider({
             selectConversationRef.current(previous)
           return id
         }
-        requestChatShown(id)
-        conversationRequestedRef.current?.(id)
+        if (chatWindowSession() !== null) openConversationInPanel(id)
+        else {
+          requestChatShown(id)
+          conversationRequestedRef.current?.(id)
+        }
         window.requestAnimationFrame(requestComposerFocus)
         return id
       },
@@ -401,7 +433,11 @@ export function ConversationsProvider({
   // prompts use it; a ref, so the adapter above (made once) sees the latest.
   const promptChatApiRef = useRef<PromptChatApi | null>(null)
   promptChatApiRef.current = {
-    createNew: api.createNew,
+    createNew: (draft) => {
+      const id = api.createNew(draft)
+      startedHereRef.current.add(id)
+      return id
+    },
     prefillWorkingDir: api.prefillWorkingDir,
     setAgentProfile: api.setAgentProfile,
     setModel: api.setModel,
@@ -436,6 +472,9 @@ export function ConversationsProvider({
       conversationAdapterRef.current?.selectConversation(sessionId),
     openInPanel: openConversationInPanel,
   })
+  // A chat's own window becomes another one by a reload: not before these are
+  // saved.
+  useEffect(() => saveDraftsWith(api.saveDrafts), [api.saveDrafts])
   // A `@session(id=…)` pill anywhere in the tab opens its chat through this.
   useEffect(() => setMentionSessionOpener(openConversation), [openConversation])
   // Those pills show the chat's title as it is now, so a rename reaches them.
@@ -461,6 +500,7 @@ export function ConversationsProvider({
     newChatModel: () => startingModelRef.current(),
     harnessStatus,
     approvalGateAvailable,
+    sessionsAvailable: sessionManagerAvailable,
     shellAvailable,
     shellLoading: shellStatus.loading,
     worktreeAvailable,
@@ -472,7 +512,17 @@ export function ConversationsProvider({
 
   return (
     <ConversationsContext.Provider value={value}>
-      {children}
+      {chatWindows ? (
+        <ChatWindowsProvider
+          windows={chatWindows}
+          store={value}
+          onShow={onShowTarget}
+        >
+          {children}
+        </ChatWindowsProvider>
+      ) : (
+        children
+      )}
     </ConversationsContext.Provider>
   )
 }

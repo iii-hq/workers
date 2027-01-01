@@ -32,9 +32,14 @@
 - **Update `ide` together with the ADE.** The chat's side panel asks the `ide` worker which repository
   on GitHub a folder belongs to (`shell::scm::repository`) and no longer reads the remote's address
   itself. Beside an `ide` up to 0.13.24 it shows no repository and no pull requests for the folder.
+- **The copy button of your own message stands under the bubble.** It lay over the upper edge of
+  the bubble, and on a message of one line it covered the last words. It still shows on hover.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
+- **The browser's tab says which chat is open.** Its name stands first, then "iii ADE", so tabs and
+  the list of windows can be told apart. Without a chat on screen, or before it has a
+  name, it is "iii ADE" as before.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
@@ -104,6 +109,13 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **A chat in its own browser window.** "Open in its own window" is in a chat row's menu, the chat's
+  header menu and the command palette. Meanwhile the main window shows "This chat is in its own
+  window" with **Bring back here** and **Show window**. What was typed and attached but not sent
+  goes along in both directions, and a message still on its way out is waited for. A draft written in
+  one window of the browser shows in the others that have the same chat open. Links to other
+  chats, a new chat and pages open in the main window, or in this one when there is no main window.
+  It opens at 1080 × 800 or the last size used. Not offered on a phone.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
@@ -112,15 +124,31 @@
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
   or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
   next key saved that over the newer text.
+- **A chat has an address of its own.** `#/chat/<session id>` opens the ADE around that one chat:
+  no chat list and no workspace tabs, the chat's name as the page's title. It survives a reload and
+  works as a bookmark. Files, terminals and side chats open beside the chat there and never touch
+  the shared workspace layout. A link to another chat goes to that chat's address, and Back returns.
+  "Return to main window" is in the chat's header menu. The page changes only once a message on its
+  way out, a file and the draft have arrived, and says so when they don't.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **Copy a link to a chat or to one message.** "Copy link" is in a chat's menu in the sidebar, in
+  the palette and by key ("Copy link to this chat", Alt+Shift+K, on a Mac ⌃⌘K), beside the copy
+  button of a message you sent (with a mouse; a phone shows no buttons there; both now stand under
+  the message and cover no words) and in the menu under a reply. A link to a message opens the chat
+  there and marks it for a moment, also when the message is far up and not loaded yet. The link
+  opens on the engine the new tab is on, and gives nobody access.
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
   words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
   The X on its row discards it, with five seconds to undo.
 - **A chat with something unsent in its composer says so in the list,** with a pen and a light
   yellow tint. The open chat isn't marked.
+- **A file that is not in the saved draft says so.** When a file could not be stored, or the session
+  has lost its copy and the page no longer has the bytes, its chip in the composer reads "not saved"
+  or "attach it again", with the reason on hover. A page that is about to change waits until such a
+  file is removed. Before, the draft went on without it and the chip looked as if it were there.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -149,6 +177,10 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **A link to a chat shows the chat.** In a reply or a message, an address of this console for a
+  chat or one of its messages is drawn like an `@session` mention: the chat's name, its state as
+  the colour, a preview on hover, and one click goes there. A link with words of its own keeps
+  them, and opens here instead of in a new tab.
 - **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
@@ -282,6 +314,10 @@
   It asks for those alone.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
+- **A jump to a message ends at the message.** Going to one far up, from a trace or a link, could end
+  several messages beside it: the rows around it get their real height only once they are drawn, and
+  an older page may land above. The list now holds the message in the middle until that is done, or
+  until you scroll.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
   `Host` is not an IP address, `localhost`, a name under `localhost`, or the host of an origin in
   the new `allowed_origins` setting (seed file or stored `console.allowed_origins`, which applies

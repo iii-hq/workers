@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AskInSideChatContext } from '@/lib/chat-aside'
+import { LinkedChatContext } from '@/lib/chat-link'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
 import { ScopedExtension } from '@/lib/ui-loader'
 import { registerExtMessageBlockRenderer } from '@/lib/ui-slots'
@@ -251,6 +252,46 @@ describe('Message in a chat with a side panel', () => {
   it('marks a reply the side chat holds a quote of', () => {
     expect(render(['reply'])).toContain('In side chat')
     expect(render([])).not.toContain('In side chat')
+  })
+})
+
+describe('the link to a message', () => {
+  const labels = (message: UserMessage, chat: string | null = 's_1') =>
+    renderToStaticMarkup(
+      <LinkedChatContext.Provider value={chat}>
+        <Message message={message} sessionId="s_1" />
+      </LinkedChatContext.Provider>,
+    )
+  const sent: UserMessage = {
+    id: 'e_idem_1',
+    role: 'user',
+    content: 'Hello',
+    createdAt: 0,
+  }
+
+  it('is beside the copy button of what the person sent', () => {
+    expect(labels(sent)).toContain('aria-label="copy link to message"')
+  })
+
+  // Prevents: "Copy message" on the keyboard, which presses the row's `copy`,
+  // putting the link on the clipboard.
+  it('is another action than the copy of the message', () => {
+    const copies = labels(sent).match(
+      /<button[^>]*data-message-action="copy"[^>]*>/g,
+    )
+    expect(copies).toEqual([
+      expect.stringContaining('aria-label="copy message"'),
+    ])
+  })
+
+  it('is not there in a side chat', () => {
+    expect(labels(sent, null)).not.toContain('copy link to message')
+  })
+
+  it('comes once the transcript has the message', () => {
+    expect(labels({ ...sent, id: 'msg-1' })).not.toContain(
+      'copy link to message',
+    )
   })
 })
 

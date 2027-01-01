@@ -5,6 +5,7 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { Pressable } from '@/components/ui/Pressable'
+import { openLinkedChat } from '@/lib/chat-link'
 import { useMentionProviders } from '@/lib/mentions/providers'
 import { useMentionView } from '@/lib/mentions/views'
 import { cn } from '@/lib/utils'
@@ -25,6 +26,8 @@ interface WorkerMentionPillProps {
    * leaves this off: there a click selects the pill.
    */
   openOnClick?: boolean
+  /** A message of the mentioned chat: the pill says so and opens there. */
+  entryId?: string
   /** Hovering shows the preview card (default). Off inside another control. */
   hoverCard?: boolean
 }
@@ -45,6 +48,7 @@ export function WorkerMentionPill({
   selected,
   pillRef,
   openOnClick,
+  entryId,
   hoverCard = true,
 }: WorkerMentionPillProps) {
   const state = useMentionView(name, id)
@@ -91,6 +95,11 @@ export function WorkerMentionPill({
           <span className="min-w-0 truncate font-sans font-medium leading-none">
             {view.label}
           </span>
+          {entryId ? (
+            <span className="shrink-0 font-sans text-xs leading-none text-ink-faint">
+              message
+            </span>
+          ) : null}
         </>
       ) : (
         <span
@@ -115,7 +124,8 @@ export function WorkerMentionPill({
       title={title}
       onClick={(event) => {
         event.preventDefault()
-        open(view?.open)
+        if (entryId) openLinkedChat({ sessionId: id, entryId })
+        else open(view?.open)
       }}
       className={pillClass}
     >
@@ -135,7 +145,7 @@ export function WorkerMentionPill({
 
   if (!view || !hoverCard) return pill
   return (
-    <MentionHoverCard name={name} id={id}>
+    <MentionHoverCard name={name} id={id} entryId={entryId}>
       {pill}
     </MentionHoverCard>
   )
@@ -145,10 +155,12 @@ export function WorkerMentionPill({
 export function MentionHoverCard({
   name,
   id,
+  entryId,
   children,
 }: {
   name: string
   id: string
+  entryId?: string
   children: ReactElement
 }) {
   return (
@@ -161,7 +173,7 @@ export function MentionHoverCard({
         onClick={(event) => event.stopPropagation()}
         className="w-[22rem] max-w-[calc(100vw-1rem)] bg-transparent p-0 shadow-none *:data-[slot=tooltip-arrow]:hidden"
       >
-        <MentionPreviewCard name={name} id={id} />
+        <MentionPreviewCard name={name} id={id} entryId={entryId} />
       </TooltipContent>
     </Tooltip>
   )

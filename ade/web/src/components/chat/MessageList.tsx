@@ -999,9 +999,14 @@ export function MessageList({
   /**
    * Center a mounted row. A far or upward landing jumps: the smooth path would
    * cross rows mounting above it, each one correcting the offset and cancelling
-   * the glide.
+   * the glide. `settling` only places the row: a jump alone starts a hold.
    */
-  const landingRowRef = useRef<HTMLElement | null>(null)
+  const landingRef = useRef<{
+    node: HTMLElement
+    until: number
+    /** An older page is on its way: it lands above the row. */
+    pageComes: boolean
+  } | null>(null)
   const scrollRowToCenter = useCallback(
     (container: HTMLElement, node: HTMLElement, settling = false) => {
       const containerRect = container.getBoundingClientRect()
@@ -1021,22 +1026,25 @@ export function MessageList({
         target < container.scrollTop ||
         target - container.scrollTop > container.clientHeight * 2
       if (!jump) {
+        landingRef.current = null
         container.scrollTo({ top: target, behavior: 'smooth' })
-      } else if (writeScrollTop(container, target) && !settling) {
-        landingRowRef.current = node
+        return
+      }
+      const from = container.scrollTop
+      writeScrollTop(container, target)
+      const until = performance.now() + JUMP_LANDING_MS
+      const landing = landingRef.current
+      if (!settling) {
+        landingRef.current = { node, until, pageComes: false }
+      } else if (landing?.node !== node) {
+        // Another row is being placed: two would pull at the list.
+        landingRef.current = null
+      } else if (Math.abs(container.scrollTop - from) >= 1) {
+        landing.until = until
       }
     },
     [writeScrollTop],
   )
-  // The rows around a jump mount in the next commit, and a tall one above the
-  // target pushes it down without counting as above the viewport.
-  useLayoutEffect(() => {
-    const node = landingRowRef.current
-    const container = containerRef.current
-    landingRowRef.current = null
-    if (node && container) scrollRowToCenter(container, node, true)
-  })
-
   /**
    * One retargetable animation follows the live tail. ResizeObserver callbacks
    * only ask for this loop; they never create competing smooth-scroll jobs.
@@ -1117,6 +1125,39 @@ export function MessageList({
     animationFrameRef.current = requestAnimationFrame(step)
   }, [cancelTailAnimation, writeScrollTop])
 
+  // The landed row carries `data-flash="true"` for as long as it flashes:
+  // a mark the reduced-motion case, tests and reviewers can see.
+  const flashRef = useRef<{ node: HTMLElement; timer: number } | null>(null)
+  const endFlash = useCallback(() => {
+    const flash = flashRef.current
+    if (!flash) return
+    flashRef.current = null
+    window.clearTimeout(flash.timer)
+    delete flash.node.dataset.flash
+  }, [])
+  useEffect(() => endFlash, [endFlash])
+  const flashRow = useCallback(
+    (node: HTMLElement) => {
+      endFlash()
+      node.dataset.flash = 'true'
+      flashRef.current = {
+        node,
+        timer: window.setTimeout(endFlash, JUMP_FLASH_MS),
+      }
+      if (typeof node.animate !== 'function') return
+      node.animate(
+        [
+          {
+            backgroundColor: 'color-mix(in srgb, currentColor 5%, transparent)',
+          },
+          { backgroundColor: 'transparent' },
+        ],
+        // 1.2 s: the landing of a jump (chat-projects §1.3.6).
+        { duration: JUMP_FLASH_MS, easing: 'ease-out' },
+      )
+    },
+    [endFlash],
+  )
   /* Opening veil. From mount until the first page has landed AND its layout
  has gone quiet, the list is laid out and scrolled to the tail behind a
      `visibility: hidden` veil with a loading line in front. The loaded state
@@ -1140,7 +1181,9 @@ export function MessageList({
       openQuietTimerRef.current = null
     }
     setOpening(false)
-  }, [])
+    // Landed behind the veil: the flash starts where it can be seen.
+    if (flashRef.current) flashRow(flashRef.current.node)
+  }, [flashRow])
   /* Every layout change while opening re-arms the quiet timer; the open ends
  when it fires. Before hydration there is nothing to settle yet. */
   const noteOpeningLayout = useCallback(() => {
@@ -1371,6 +1414,26 @@ export function MessageList({
     }
     recordScrollMetrics(container)
   }, [rawMessages, recordScrollMetrics, writeScrollTop])
+  // The rows around a jump mount in the next commits, each with a guess for its
+  // height until then, and one in view above the target moves it. So the row is
+  // held where it landed until nothing moved it for a moment, or the reader
+  // scrolls (`handleScroll`). After the restoration above: a page that lands in
+  // the same commit would push the row away once more.
+  useLayoutEffect(() => {
+    const landing = landingRef.current
+    const container = containerRef.current
+    if (!landing || !container) return
+    if (
+      tailStateRef.current !== 'paused' ||
+      !landing.node.isConnected ||
+      (performance.now() > landing.until && !landing.pageComes)
+    ) {
+      landingRef.current = null
+      return
+    }
+    scrollRowToCenter(container, landing.node, true)
+    landing.pageComes = loadingOlder
+  })
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return
     const container = containerRef.current
@@ -1399,6 +1462,10 @@ export function MessageList({
     (event: UIEvent<HTMLElement>) => {
       const container = event.currentTarget
       const currentScrollTop = container.scrollTop
+      // Every write of ours is recorded: this one is the reader's.
+      if (currentScrollTop !== lastScrollTopRef.current) {
+        landingRef.current = null
+      }
       const nextState = tailStateAfterScroll(
         tailStateRef.current,
         lastScrollTopRef.current,
@@ -1608,17 +1675,6 @@ export function MessageList({
  gives the jump a visible landmark. Gated on hydration so it never
  centers against a partial history. */
   const focusAppliedRef = useRef<string | null>(null)
-  // The landed row carries `data-flash="true"` for as long as it flashes:
-  // a mark the reduced-motion case, tests and reviewers can see.
-  const flashRef = useRef<{ node: HTMLElement; timer: number } | null>(null)
-  const endFlash = useCallback(() => {
-    const flash = flashRef.current
-    if (!flash) return
-    flashRef.current = null
-    window.clearTimeout(flash.timer)
-    delete flash.node.dataset.flash
-  }, [])
-  useEffect(() => endFlash, [endFlash])
   // biome-ignore lint/correctness/useExhaustiveDependencies: message arrival is the retry trigger while the target row hasn't rendered yet.
   useEffect(() => {
     if (!focusMessageId) {
@@ -1647,24 +1703,7 @@ export function MessageList({
     // The request is handed back below; the row must outlive it to be landed on.
     pinRow(topLevelRowKey(node))
     scrollRowToCenter(container, node)
-    endFlash()
-    node.dataset.flash = 'true'
-    flashRef.current = {
-      node,
-      timer: window.setTimeout(endFlash, JUMP_FLASH_MS),
-    }
-    if (typeof node.animate === 'function') {
-      node.animate(
-        [
-          {
-            backgroundColor: 'color-mix(in srgb, currentColor 5%, transparent)',
-          },
-          { backgroundColor: 'transparent' },
-        ],
-        // 1.2 s: the landing of a jump (chat-projects §1.3.6).
-        { duration: JUMP_FLASH_MS, easing: 'ease-out' },
-      )
-    }
+    flashRow(node)
     onFocusMessageHandled?.()
   }, [
     focusMessageId,
@@ -1673,7 +1712,7 @@ export function MessageList({
     messages,
     onFocusMessageHandled,
     cancelTailAnimation,
-    endFlash,
+    flashRow,
     pinRow,
     scrollRowToCenter,
     transitionTailState,

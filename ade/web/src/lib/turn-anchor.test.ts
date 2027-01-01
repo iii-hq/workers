@@ -14,6 +14,22 @@ function notice(id: string): Message {
   return { id, role: 'system', content: 'note', createdAt: 2 }
 }
 
+describe('an entry with a thought and words', () => {
+  it('lands on the words', () => {
+    const thought: Message = {
+      id: 'e_1:0',
+      role: 'thought',
+      content: 'hm',
+      createdAt: 1,
+      durationMs: 1,
+    }
+    expect(entryAnchorMessageId([thought, assistant('e_1:1')], 'e_1')).toBe(
+      'e_1:1',
+    )
+    expect(entryAnchorMessageId([thought], 'e_1')).toBe('e_1:0')
+  })
+})
+
 describe('turnAnchorMessageId', () => {
   it('lands on the user row that started the turn', () => {
     const messages = [

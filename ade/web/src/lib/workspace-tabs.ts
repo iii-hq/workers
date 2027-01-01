@@ -14,6 +14,7 @@
  */
 
 import {
+  chatWindowFromHash,
   routeFromHash,
   standaloneRouteFromHash,
   type View,
@@ -610,13 +611,15 @@ export function screenForView(view: View): TabScreen | null {
 /**
  * The screen a deep link names (`#/workers`), or `null` for the bare hash,
  * settings, the standalone routes (`#/traces`, `#/worker/…` — those boot
- * their own shell, main.tsx) and anything unknown. A deep link is a one-shot
+ * their own shell, main.tsx), a chat's own window (`#/chat/<id>`) and
+ * anything unknown. A deep link is a one-shot
  * command — App opens the screen and drops the hash — never state: the tab
  * store is the only memory of what is open.
  */
 export function deepLinkScreen(hash: string): TabScreen | null {
   if (hash === '' || hash === '#' || hash === '#/') return null
   if (standaloneRouteFromHash(hash) !== null) return null
+  if (chatWindowFromHash(hash) !== null) return null
   const view = routeFromHash(hash)
   return view === null ? null : screenForView(view)
 }

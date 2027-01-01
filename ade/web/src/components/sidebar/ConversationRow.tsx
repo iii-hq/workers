@@ -1,8 +1,10 @@
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
+  AppWindow,
   ChevronRight,
   Ellipsis,
   FolderInput,
+  Link,
   Pencil,
   PenLine,
   Pin,
@@ -37,11 +39,14 @@ import { Pressable } from '@/components/ui/Pressable'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
 import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
+import { chatLink } from '@/lib/chat-link'
 import {
   isAttentionActivity,
   rowActivity,
   rowActivityLabel,
 } from '@/lib/chat-row-activity'
+import { useChatWindowEntry } from '@/lib/chat-windows-context'
+import { copyTextToClipboard } from '@/lib/clipboard'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
 import {
@@ -148,6 +153,23 @@ function useHarnessMark(
     if ((parent?.harness ?? DEFAULT_HARNESS_ID) === id) return null
   }
   return harnessEntry(catalog, id)
+}
+
+/** "Open in its own window", where this browser can. */
+function ChatWindowItem({ conversation }: { conversation: Conversation }) {
+  const entry = useChatWindowEntry(conversation)
+  if (!entry) return null
+  return (
+    <ChatMenuItem disabled={entry.disabled} onClick={entry.run}>
+      <AppWindow aria-hidden />
+      <span className="flex min-w-0 flex-col">
+        {entry.label}
+        {entry.hint ? (
+          <span className="text-xs text-ink-faint">{entry.hint}</span>
+        ) : null}
+      </span>
+    </ChatMenuItem>
+  )
 }
 
 /** Conversation tree row: title, quiet metadata, and a row menu on hover. */
@@ -399,6 +421,16 @@ export function ConversationRow({
                   <Pencil aria-hidden />
                   Conversation details
                 </ChatMenuItem>
+                {conversation.draft ? null : (
+                  <ChatMenuItem
+                    onClick={() =>
+                      void copyTextToClipboard(chatLink(conversation.id))
+                    }
+                  >
+                    <Link aria-hidden />
+                    Copy link
+                  </ChatMenuItem>
+                )}
                 {projects && onMoveToProject && depth === 0 ? (
                   <DropdownMenuSub>
                     <ChatMenuSubTrigger>
@@ -440,6 +472,7 @@ export function ConversationRow({
                   <PinIcon aria-hidden />
                   {pinned ? 'Unpin' : 'Pin'}
                 </ChatMenuItem>
+                <ChatWindowItem conversation={conversation} />
                 <ArrangeMenuItems
                   move={reorder}
                   archived={archived}

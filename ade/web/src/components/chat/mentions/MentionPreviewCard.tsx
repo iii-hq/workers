@@ -6,6 +6,7 @@ import {
   factValueClassName,
 } from '@/components/ui/FactCard'
 import { Pressable } from '@/components/ui/Pressable'
+import { openLinkedChat } from '@/lib/chat-link'
 import { useMentionProviders } from '@/lib/mentions/providers'
 import type { MentionProvider, MentionView } from '@/lib/mentions/types'
 import { useMentionView } from '@/lib/mentions/views'
@@ -23,6 +24,8 @@ import { useOpenMention } from './open-mention'
 interface MentionPreviewCardProps {
   name: string
   id: string
+  /** A message of the mentioned chat, where the card opens it. */
+  entryId?: string
 }
 
 const cardShell =
@@ -34,7 +37,11 @@ const cardShell =
  * the generic card otherwise — and the generic card again if that renderer
  * throws.
  */
-export function MentionPreviewCard({ name, id }: MentionPreviewCardProps) {
+export function MentionPreviewCard({
+  name,
+  id,
+  entryId,
+}: MentionPreviewCardProps) {
   const state = useMentionView(name, id)
   const provider = useMentionProviders().byName.get(name)
   const renderer = useExtMentionRenderer(name)
@@ -67,7 +74,8 @@ export function MentionPreviewCard({ name, id }: MentionPreviewCardProps) {
 
   const view = state.view
   const onOpen = () => {
-    open(view.open)
+    if (entryId) openLinkedChat({ sessionId: id, entryId })
+    else open(view.open)
   }
   const generic = (
     <GenericMentionCard

@@ -3,6 +3,7 @@ import type { LexicalEditor } from 'lexical'
 import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { chatsSending, type HeldSend } from '@/lib/chat-sends'
 import { insertIntoComposer } from '@/lib/composer-insert'
 import { Composer } from './Composer'
 import { loadEditorText } from './LexicalShell'
@@ -33,6 +34,8 @@ async function render(
     | 'submitBlocked'
     | 'holdSubmit'
     | 'insertsWait'
+    | 'heldSends'
+    | 'sessionId'
     | 'dropHeld'
     | 'onHeldDropped'
     | 'queuedForEdit'
@@ -330,7 +333,9 @@ describe('an Enter while the chat cannot send yet', () => {
 
   it('an insert goes before the message that was sent after it', async () => {
     const onSubmit = vi.fn()
-    await render(onSubmit, { ...loading, insertsWait: true })
+    const heldSends = { current: [] as HeldSend[] }
+    const host = { heldSends, sessionId: 'held-order' }
+    await render(onSubmit, { ...loading, insertsWait: true, ...host })
     await edit('')
     const insert = (text: string) =>
       act(async () => insertIntoComposer(text, { submit: true }))
@@ -338,12 +343,17 @@ describe('an Enter while the chat cannot send yet', () => {
     await edit('mine')
     await pressEnter()
     await insert('two')
-    await render(onSubmit)
+    expect(chatsSending()).toContain('held-order')
+    await render(onSubmit, host)
     expect(onSubmit.mock.calls.map(([sent]) => sent.text)).toEqual([
       'one',
       'mine',
       'two',
     ])
+    expect(heldSends.current).toEqual([])
+    expect(chatsSending()).not.toContain('held-order')
+    await render(onSubmit, host)
+    expect(onSubmit).toHaveBeenCalledTimes(3)
   })
 
   it('an insert that sends itself goes when the chat has loaded', async () => {
