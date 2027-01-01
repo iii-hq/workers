@@ -21,8 +21,11 @@ pub(crate) struct Data {
     /// The stored `harness` `session::ensure` answers; unset, `harness`.
     pub(crate) ensured_harness: Value,
     /// `acp-fake::harness::turn`, and the turn of a harness a test
-    /// describes, answer an error.
+    /// describes, answer the engine's error for a worker that is away.
     pub(crate) fail_turn: bool,
+    /// The turn of a harness a test describes answers this, `Err` for an error
+    /// of the worker's own.
+    pub(crate) refuse_turn: Option<Result<Value, String>>,
     /// `session::get` answers an error.
     pub(crate) fail_session_get: bool,
     /// The ids `engine::functions::list` answers.
@@ -377,7 +380,8 @@ impl Data {
                 if self.fail_turn {
                     Err("no agent here".into())
                 } else {
-                    Ok(json!({"accepted":true}))
+                    let refused = self.refuse_turn.clone();
+                    refused.unwrap_or_else(|| Ok(json!({"accepted":true})))
                 }
             }
             _ => Err(format!("unexpected isolated foreign-turn RPC {function}")),
@@ -473,10 +477,10 @@ impl Stack {
                     match result {
                         Ok(value) => reply["result"] = value,
                         Err(error) => {
-                            let code = if error == "not_found" {
-                                "not_found"
-                            } else {
-                                "offline_denied"
+                            let code = match error.as_str() {
+                                "not_found" => "not_found",
+                                "no agent here" => "function_not_found",
+                                _ => "offline_denied",
                             };
                             reply["error"] = json!({"code":code,"message":error})
                         }
@@ -1114,6 +1118,8 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         limits: None,
         person: false,
         carry_on: false,
+        news: false,
+        refused: false,
     };
     assert!(
         swap_record(&stack.deps, None, Some(&finished))
@@ -1177,6 +1183,7 @@ async fn a_finished_turn_starts_each_queued_message_until_one_runs() {
         phase: None,
         detail: None,
         undelivered: false,
+        refused: false,
     };
     let _guard = stack.deps.locks.guard("s1").await;
     assert!(
@@ -1254,6 +1261,8 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         limits: None,
         person: false,
         carry_on: false,
+        news: false,
+        refused: false,
     };
     let snapshot = foreign_snapshot(&record).unwrap();
     assert_eq!(
@@ -2085,6 +2094,8 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         limits: None,
         person: false,
         carry_on: false,
+        news: false,
+        refused: false,
     }
 }
 
@@ -2574,6 +2585,7 @@ fn only_a_gone_worker_withdraws_with_hook_gone() {
         phase: None,
         detail: None,
         undelivered: false,
+        refused: false,
     };
     assert_eq!(
         withdraw_reason(&end(TurnStatus::Failed, Some("harness_worker_gone"))),

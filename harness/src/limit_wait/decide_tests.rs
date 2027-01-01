@@ -22,6 +22,7 @@ fn ended(how: How) -> Ended {
         account: Some("work".into()),
         can_carry_on: true,
         asked_by_send: false,
+        by_news: false,
         parent: None,
         why: None,
         worked: false,
@@ -429,12 +430,15 @@ fn only_a_send_can_ask_for_more_than_a_limit() {
 #[test]
 fn a_no_during_a_try_holds_when_that_try_fails() {
     for how in [How::Unclear, How::SignedOut, at_limit(Some(NOW + HOUR))] {
-        let wait = next(None, &sent(How::Unclear), false, NOW).unwrap();
-        let mut tried = tried_by(wait, Trier::Harness);
-        end_wait(&mut tried, WaitState::Off);
-        tried.person_said_no = true;
-        let after = next(Some(&tried), &sent(how), true, NOW);
-        assert!(after.is_none_or(|wait| wait.shown.state == WaitState::Off));
+        for by in [Trier::Harness, Trier::Person] {
+            let wait = next(None, &sent(How::Unclear), false, NOW).unwrap();
+            let mut tried = tried_by(wait, by);
+            end_wait(&mut tried, WaitState::Off);
+            (tried.person_said_no, tried.said_no_meanwhile) = (true, true);
+            let after = next(Some(&tried), &sent(how.clone()), true, NOW);
+            let off = after.is_none_or(|wait| wait.shown.state == WaitState::Off);
+            assert!(off, "{how:?}, {by:?}");
+        }
     }
 }
 
@@ -708,4 +712,68 @@ fn a_parent_hears_once_for_each_limit() {
     let tried = tried_by(dropped, Trier::Harness);
     let again = next(Some(&tried), &far(9), true, NOW).unwrap();
     assert_eq!(to_tell(&again, NOW), Some("above"));
+}
+
+// Prevents: a chat that waits for years, because a provider named a time in seconds as
+// milliseconds, or none that makes sense.
+#[test]
+fn a_time_more_than_a_month_ahead_is_none() {
+    let day = 24 * HOUR;
+    for (ahead, holds) in [(31 * day, true), (32 * day, true), (33 * day, false)] {
+        let at = Some(NOW + ahead);
+        let wait = next(None, &ended(at_limit(at)), true, NOW).unwrap();
+        let steps = (WaitState::Waiting, Some(NOW + STEPS_MS[0]), Some(0));
+        let expected = match holds {
+            true => (WaitState::Waiting, at, None),
+            false => steps,
+        };
+        assert_eq!(stands(&wait), expected, "{ahead}");
+        assert_eq!(wait.shown.resets_at_ms, at.filter(|_| holds));
+
+        let mut held = ended(at_limit(at));
+        held.known_since = Some(NOW - HOUR);
+        let wait = next(None, &held, true, NOW).unwrap();
+        assert_eq!(wait.shown.due_at_ms == at, holds, "known: {ahead}");
+    }
+}
+
+/// The turn that news started: it is carried on, though no send asked for it.
+fn by_news(how: How) -> Ended {
+    Ended {
+        asked_by_send: true,
+        by_news: true,
+        ..ended(how)
+    }
+}
+
+// Prevents: a wait that the setting or a person started, and that outlasts the setting
+// or another account, because news came in between.
+#[test]
+fn news_changes_nothing_of_why_a_chat_waits() {
+    let (at, later) = (Some(NOW + HOUR), Some(NOW + 2 * HOUR));
+    for by in [AskedBy::Setting, AskedBy::Person] {
+        let mut wait = waiting(at);
+        wait.shown.by = by;
+        let trying = tried_by(wait.clone(), Trier::Person);
+        for carry_on in [true, false] {
+            let next = |how| next(Some(&trying), &by_news(how), carry_on, NOW).unwrap();
+            let met = next(at_limit(later));
+            assert_eq!((met.shown.by, met.shown.state), (by, WaitState::Waiting));
+            assert_eq!(met.shown.due_at_ms, later);
+            for how in [How::Unreached, How::Unclear, How::Unexplained] {
+                let after = next(how);
+                assert_eq!((after.shown.by, stands(&after)), (by, stands(&wait)));
+                assert_eq!((after.shown.trying, after.refused), (None, wait.refused));
+            }
+        }
+    }
+    // One that nobody waits in, and one whose send asked.
+    let idle = next(None, &by_news(at_limit(at)), false, NOW).unwrap();
+    assert_eq!(stands(&idle), (WaitState::Waiting, at, None));
+    assert_eq!(idle.shown.by, AskedBy::Send);
+    let after = next(Some(&idle), &by_news(at_limit(later)), false, NOW).unwrap();
+    assert_eq!(
+        (after.shown.by, after.shown.due_at_ms),
+        (AskedBy::Send, later)
+    );
 }

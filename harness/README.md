@@ -2439,7 +2439,8 @@ would find out that it is back: `met_at_ms` with `ready: true` is only of limits
   runs a failed turn again: no second message, and what was written stays. `by`
   says who asked for it: the Chat setting `limits.carry_on`, or a `person`
   (`carry-on`), or the `send` of the message (`options.carry_on`). The last two
-  outlast the setting being switched off.
+  outlast the setting being switched off. News that comes while the chat waits
+  changes nothing of that.
 - **`off`**: it starts only when a person starts it. So does every chat while
   the setting is off, one the person told not to wait (`dont-wait`, or
   `harness::stop`), one whose harness declares no `retry`, and a side chat that
@@ -2448,7 +2449,8 @@ would find out that it is back: `met_at_ms` with `ready: true` is only of limits
 - **`gave_up`**: the limit held at the last of its tries.
 - **`late`**: it could not start within 24 hours of its time.
 
-A time the provider names (`resets_at_ms`) counts from two minutes ahead. With
+A time the provider names (`resets_at_ms`) counts from two minutes ahead, and up
+to 32 days: no plan's limit lasts longer than a month. With
 none, or refused at it, the chat tries after 2, 5 and 15 minutes (`step` 0, 1,
 2) and then gives up; a new time named meanwhile counts instead, up to 20
 refusals in a row. A turn that wrote something and ran 15 minutes or more
@@ -2469,7 +2471,10 @@ except one refused at the limit, which then counts as a refusal however long it
 ran. One that wrote nothing and failed for a passing reason (no connection, a
 busy provider, another harness's agent that says so or whose worker didn't
 answer in time) may have reached the provider, and an expired sign-in can look
-the same: that uses up a `step`, and after the last one the failure stands. The
+the same: that uses up a `step`, and after the last one the failure stands. So
+does one that another harness's worker refuses, though it is there. A `/name` or
+`!` command that another harness's agent carries out ends the wait: the chat's
+last turn is then no failed one, and there is nothing left to run again. The
 harness also looks again every minute, and starts nothing, while the chat or a
 conversation above it is archived (a sub-agent that a person told to `carry-on`
 goes by its own archive alone) or a question, a permission or a held call is
@@ -2565,7 +2570,9 @@ there again or could read its models. A new sign-in is a person's to do, so tell
 
 News that starts a turn of its own (an observer's notification, a sub-agent's end)
 counts as such a message too, and nobody needs to say so. News that joins the turn of a
-message goes by that message.
+message goes by that message. In a chat that waits already because of the setting or a
+person, news that meets the limit too leaves the wait as it was, `by` included: switching
+the setting off, or picking another account, ends it as before.
 
 Where a usage limit is known, such a message isn't sent into it. This chat or another one
 met it on the same model, harness and account (a limit of five hours: on any model there),
@@ -3391,7 +3398,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-session-tree-deletion` | none | `input.session_id`, `input.operation_id` | `{ operation_id, attempt, session_id, status, deleted_session_ids, error? }`: a subtree deletion changed status; terminal statuses are `completed` and `failed`. |
 | `harness::projects::on-changed` | none | `input.project_id`, `input.change` | `{ revision, project_id, change }`: a chat project was `created`, `updated` or `deleted`; refetch `harness::projects::list { version: 2 }`. |
 | `harness::chat-settings::on-changed` | none | — | `{ settings }`: the Chat settings changed, from a device or the configuration entry. |
-| `harness::usage-limits::on-changed` | none | `input.session_id` | `{ session_id, wait }`: a chat hit its [usage limit](#at-a-usage-limit), waits, tries again or stops waiting; `wait` is `null` once it stands at none. |
+| `harness::usage-limits::on-changed` | none | `input.session_id` | `{ session_id, wait, provider_wait? }`: a chat hit its [usage limit](#at-a-usage-limit), waits, tries again or stops waiting; `wait` is `null` once it stands at none. `provider_wait` is what else [a message nobody sits in front of](#a-message-nobody-sits-in-front-of) waits for, a provider that is away or a sign-in, and then `wait` is `null` too. |
 | `iii::background::on-changed` | none | `input.session_id`, `input.transcript_session_id` | a command an agent of iii left running was added, wrote (at most 4 times a second) or changed state: see [Background commands](#background-commands). |
 | `harness::harnesses::on-models-changed` | none | `input.harness` | `{ harness, provider? }`: a harness's model list changed (for `iii`, llm-router's models or providers); read `harness::harnesses::models { harness }` again. |
 | `harness::on-timer` | `{ at }` (epoch ms) | — | `{ scheduled_at, actual_at }`: called once at `at`; an observer receives the call for its own `at`. `at` more than 7 days out is refused (`CONFIG_ERROR`). An `at` already past (an observer added again after the harness was down) is called once, as soon as the observers of that instant added together are active. |

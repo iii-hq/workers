@@ -815,6 +815,7 @@ async fn seed_child(
         // inherited, so a child's runtime context has no Composer line.
         composer_args: None,
         carry_on: false,
+        news: false,
         max_validation_retries: req
             .options
             .as_ref()
@@ -1643,6 +1644,7 @@ mod tests {
                 response_language: None,
                 composer_args: None,
                 carry_on: false,
+                news: false,
             },
             calls: Default::default(),
             parent: None,
