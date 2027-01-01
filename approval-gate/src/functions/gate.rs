@@ -494,6 +494,7 @@ mod tests {
             .await;
             for target in [
                 "approval::set-mode",
+                "approval::confirmed-move",
                 "approval::clear-grants",
                 "approval::resolve",
             ] {
@@ -503,6 +504,32 @@ mod tests {
                     panic!("expected deny for {target}");
                 };
                 assert!(reason.contains("human_only_function"), "{reason}");
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_agent_cannot_confirm_a_move_in_any_mode() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            for mode in [
+                PermissionMode::Manual,
+                PermissionMode::Auto,
+                PermissionMode::Full,
+            ] {
+                let settings = ApprovalSettings {
+                    mode,
+                    ..Default::default()
+                };
+                seed_settings(&stack.iii, "s_1", &settings).await;
+                let input = hook_input("approval::confirm-move");
+                let out = handle(&stack.deps, input).await.unwrap();
+                assert!(matches!(
+                    out,
+                    HookOutput::Deny { reason } if reason.contains("human_only_function")
+                ));
+                let pending = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+                assert!(pending.is_null());
             }
         })
         .await;

@@ -34,6 +34,7 @@ pub async fn handle(
     deps: &Deps,
     event: SessionDeletedEvent,
 ) -> Result<EventAck, crate::error::ApprovalError> {
+    deps.moves.end(&event.session_id);
     if let Err(e) = settings::clear(deps.iii.as_ref(), &event.session_id).await {
         tracing::warn!(session_id = %event.session_id, error = %e, "settings purge failed");
     }

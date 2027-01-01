@@ -8,6 +8,7 @@ use crate::settings;
 use crate::types::{ApprovalSettings, SetModeRequest, SettingsResponse};
 
 pub async fn handle(deps: &Deps, req: SetModeRequest) -> Result<SettingsResponse, ApprovalError> {
+    deps.moves.end(&req.session_id);
     let cfg = deps.config().await;
     let settings =
         settings::materialize_and(deps.iii.as_ref(), &req.session_id, &cfg, |base, now| {

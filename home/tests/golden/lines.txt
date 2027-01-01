@@ -27,6 +27,8 @@ approval::add-always-allow  never
 approval::approve-always  never
 approval::clear-grants  never
 approval::clear-settings  never
+approval::confirm-move  never
+approval::confirmed-move  never
 approval::evaluate  never
 approval::filesystem-access-watch  never
 approval::gate  never

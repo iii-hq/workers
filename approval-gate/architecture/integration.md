@@ -18,6 +18,8 @@ operational contract).
 | `approval::list-pending` | console / notification workers | The inbox: filters `session_id?`, `metadata?` (subset-equality tenancy match), `limit?` (default 50), opaque `cursor?`; ordered by `pending_at` asc. |
 | `approval::get-pending` | console | One record or `null`. |
 | `approval::set-mode` | console (human-only) | `manual` / `auto` / `full`. |
+| `approval::confirm-move` | console (human-only) | `{ session_id, title, created_at, from, to, question_id, sentence, mode, until }` → `{ confirmed_at, until }`. Send the target harness id and the exact id, sentence and mode in `needs_yes`. Set `until` to now plus `needs_yes.valid_for_ms`. |
+| `approval::confirmed-move` | harness | `{ session_id, to, end? }` → `{ question_id, sentence, mode, confirmed_at, until }` or `{}`. Read when picking and moving. Take once with `end: true` just before release. |
 | `approval::add-always-allow` / `remove-always-allow` | console (human-only) | Curate the auto-mode trust list (idempotent add / no-op remove). `namespace?` is the namespace the entry covers (absent = the implicit namespace); add and remove match the exact `(namespace, function_id)` pair, so a remove without it leaves a namespaced entry in place. |
 | `approval::approve-always` | console (human-only) | Per-session grant honoured in **every** mode; for an "Approve always" button, call it after a `resolve { decision: "allow" }` that returned `resolved: true`, so a late answer leaves no grant. Pass the pending record's `namespace`: the grant's `namespace` and `function_id` are compared exactly (a `*` in the id is a plain character, not a glob); one sent without `namespace` covers only the implicit namespace, not the namespace the prompt showed. |
 | `approval::let-through` | console, apps (human-only) | Say that the session's own limits (the harness's `functions.ask`) do the asking in it: `{ session_id, limits }`. It answers only the hold of a call that `never`, `always_ask`, the mode, the `rules` and the `policy` left undecided, while the harness says that the session has limits. |
@@ -26,8 +28,26 @@ operational contract).
 | `approval::clear-settings` | console | Drop the stored record; revert to deployment defaults. |
 | `approval::on-config-change` / `on-session-deleted` / `on-turn-completed` | targets of this worker's observers of `configuration::on-updated`, `session::on-deleted`, `harness::on-turn-completed` | Internal — never call directly. |
 
+At confirmation, read `session::get` for `meta.title`, `meta.created_at` (epoch
+milliseconds) and `from` (`meta.harness`, else `meta.metadata.agent`, else
+`iii`). The gate checks them against its own read within 500 ms. A different
+chat, title or harness gives `approval/move_changed`. An unreadable or
+incomplete record gives `approval/chat_unread`. Both functions refuse
+unknown fields.
+
+The gate holds one move confirmation per chat in memory. The last one counts.
+`confirmed_at` and `until` are epoch milliseconds. The gate refuses a deadline
+in the past, at the current time or more than 24 hours away
+(`approval/invalid_payload`). A mode different from the chat's effective mode
+gives `approval/move_changed`. Ask for the question again. The gate checks
+the mode on reads too, including a mode set by default. A read for another
+target leaves the confirmation in place. It ends when taken, at the deadline,
+on a different effective mode, on restart, on session deletion or on any
+`approval::set-mode`, `approval::clear-settings` or `approval::clear-grants`
+for that chat.
+
 Errors use `code: message` with codes `approval/invalid_payload`,
-`approval/state_unavailable`, `approval/harness_unavailable`. An unknown
+`approval/move_changed`, `approval/chat_unread`, `approval/state_unavailable`, `approval/harness_unavailable`. An unknown
 `{ session_id, function_call_id }` on `resolve` is **not** an error — it
 returns `{ resolved: false }` (duplicate decisions race benignly), and so does
 a `pending_at` that is not the held record's, or one whose call the harness no

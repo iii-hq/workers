@@ -22,10 +22,11 @@ For maintainers changing this worker. The integration contract lives in
 | `config.rs` | The single `WorkerConfig` (Path B): serde + schemars schema, `from_yaml`/`from_json` (parse, then the checks serde cannot express)/`to_json`/`json_schema` and `permissions()` (compiles the inline `rules`). |
 | `configuration.rs` | `configuration` worker integration: `register_config` / `fetch_config`, the `ConfigCell` snapshot, `reloadable`, the typed, re-fetching `approval::on-config-change` handler and its observer of `configuration::on-updated`, and the fixed observers of the harness hook functions. |
 | `events.rs` | The two event functions (private, handler returns the event), the `EventSink` trait + `Emitter` (Void-action calls, made only while observed). |
-| `functions/` | One file per `approval::*` function; `mod.rs` holds `Deps` and the typed registration helper. |
+| `functions/` | The `approval::*` handlers. `mod.rs` holds `Deps` and the typed registration helper. |
+| `functions/moves.rs` | Move confirmations live in memory. One lock covers reading and taking the confirmation. |
 | `main.rs` | Boot order: register+fetch config (fatal) → event functions → functions → hook/session observers → `observe_config_changes` (last). |
 
-Every handler takes `Deps { iii, sink, config }` — a `ConfigCell` it snapshots
+Every handler takes `Deps { iii, sink, config, moves }` — a `ConfigCell` it snapshots
 once per call via `deps.config().await` — and reaches siblings
 through the thin wrapper modules. Pure-logic modules are unit-tested with no
 engine; the `approval::*` handlers are driven against a real spawned engine

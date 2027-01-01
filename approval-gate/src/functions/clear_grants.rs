@@ -13,6 +13,7 @@ pub async fn handle(
     req: ClearGrantsRequest,
 ) -> Result<SettingsResponse, ApprovalError> {
     validate_id("session_id", &req.session_id)?;
+    deps.moves.end(&req.session_id);
     let cfg = deps.config().await;
     let stored = settings::read_strict(deps.iii.as_ref(), &req.session_id).await?;
     // Nothing to end: no record is made, so the session goes on following the

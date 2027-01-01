@@ -13,6 +13,7 @@ pub mod get_pending;
 pub mod get_settings;
 pub mod let_through;
 pub mod list_pending;
+pub mod moves;
 pub mod on_session_deleted;
 pub mod on_turn_completed;
 pub mod purge;
@@ -60,6 +61,14 @@ pub const SET_MODE_ID: &str = "approval::set-mode";
 pub const SET_MODE_DESC: &str =
     "Set the session's permission mode (manual / auto / full). Human/console-only.";
 
+pub const CONFIRM_MOVE_ID: &str = "approval::confirm-move";
+pub const CONFIRM_MOVE_DESC: &str =
+    "Confirm a move to an agent that may ask less. Human/console-only.";
+
+pub const CONFIRMED_MOVE_ID: &str = "approval::confirmed-move";
+pub const CONFIRMED_MOVE_DESC: &str =
+    "Read the confirmation for this chat and harness. With end set to true, take it once.";
+
 pub const ADD_ALWAYS_ALLOW_ID: &str = "approval::add-always-allow";
 pub const ADD_ALWAYS_ALLOW_DESC: &str =
     "Add a function to the session's auto-mode trust list (idempotent). Human/console-only.";
@@ -99,6 +108,7 @@ pub const ON_TURN_COMPLETED_DESC: &str =
 pub struct Deps {
     pub iii: Arc<IIIClient>,
     pub sink: Arc<dyn EventSink>,
+    pub moves: moves::Moves,
     /// Hot-swappable config snapshot, sourced from the `configuration`
     /// worker and reloaded live (see [`crate::configuration`]).
     pub config: ConfigCell,
@@ -215,6 +225,20 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register(
         iii,
         deps,
+        CONFIRM_MOVE_ID,
+        CONFIRM_MOVE_DESC,
+        |d, r| async move { moves::confirm(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        CONFIRMED_MOVE_ID,
+        CONFIRMED_MOVE_DESC,
+        |d, r| async move { moves::confirmed(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
         ADD_ALWAYS_ALLOW_ID,
         ADD_ALWAYS_ALLOW_DESC,
         |d, r| async move { add_always_allow::handle(&d, r).await },
@@ -321,7 +345,8 @@ where
 pub fn catalog() -> Vec<FunctionSpec> {
     use crate::types::{
         AlwaysAllowMutationRequest, ApproveAlwaysRequest, ClearGrantsRequest, ClearSettingsRequest,
-        ClearSettingsResponse, EvaluateRequest, EvaluateResponse, EventAck, GetPendingRequest,
+        ClearSettingsResponse, ConfirmMoveRequest, ConfirmMoveResponse, ConfirmedMoveRequest,
+        ConfirmedMoveResponse, EvaluateRequest, EvaluateResponse, EventAck, GetPendingRequest,
         GetPendingResponse, GetSettingsRequest, GetSettingsResponse, HookInput, HookOutput,
         LetThroughRequest, ListPendingRequest, ListPendingResponse, ResolveRequest,
         ResolveResponse, SetModeRequest, SettingsResponse,
@@ -337,6 +362,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ListPendingRequest, ListPendingResponse>(LIST_PENDING_ID, LIST_PENDING_DESC),
         spec::<GetPendingRequest, Option<GetPendingResponse>>(GET_PENDING_ID, GET_PENDING_DESC),
         spec::<SetModeRequest, SettingsResponse>(SET_MODE_ID, SET_MODE_DESC),
+        spec::<ConfirmMoveRequest, ConfirmMoveResponse>(CONFIRM_MOVE_ID, CONFIRM_MOVE_DESC),
+        spec::<ConfirmedMoveRequest, ConfirmedMoveResponse>(CONFIRMED_MOVE_ID, CONFIRMED_MOVE_DESC),
         spec::<AlwaysAllowMutationRequest, SettingsResponse>(
             ADD_ALWAYS_ALLOW_ID,
             ADD_ALWAYS_ALLOW_DESC,

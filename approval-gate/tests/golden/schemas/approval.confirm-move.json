@@ -1,0 +1,90 @@
+{
+  "description": "Confirm a move to an agent that may ask less. Human/console-only.",
+  "function_id": "approval::confirm-move",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "PermissionMode": {
+        "enum": [
+          "manual",
+          "auto",
+          "full"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "created_at": {
+        "description": "The chat's creation time in epoch milliseconds.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "from": {
+        "description": "The id of the harness the chat runs in.",
+        "type": "string"
+      },
+      "mode": {
+        "$ref": "#/definitions/PermissionMode"
+      },
+      "question_id": {
+        "description": "The id in needs_yes.",
+        "type": "string"
+      },
+      "sentence": {
+        "description": "The sentence in needs_yes that the person read.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "title": {
+        "description": "The chat's title at confirmation.",
+        "type": "string"
+      },
+      "to": {
+        "description": "The id of the harness the chat goes to.",
+        "type": "string"
+      },
+      "until": {
+        "description": "Expiry in epoch milliseconds, at most 24 hours from now.",
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "created_at",
+      "from",
+      "mode",
+      "question_id",
+      "sentence",
+      "session_id",
+      "title",
+      "to",
+      "until"
+    ],
+    "title": "ConfirmMoveRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "confirmed_at": {
+        "description": "Epoch milliseconds.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "until": {
+        "description": "Expiry in epoch milliseconds.",
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "confirmed_at",
+      "until"
+    ],
+    "title": "ConfirmMoveResponse",
+    "type": "object"
+  }
+}
