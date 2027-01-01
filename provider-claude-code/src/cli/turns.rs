@@ -2234,6 +2234,7 @@ impl Worker {
             expected
         };
         let mut dropped = false;
+        let mut unheard = false;
         let Some((turn, asks, failure, model)) = self
             .with(id, |s| {
                 if expected.is_some_and(|e| s.turn.as_ref().is_none_or(|t| t.id != e)) {
@@ -2245,6 +2246,12 @@ impl Worker {
                 }
                 dropped =
                     status != "cancelled" && !keep_cards && crate::cli::behind::put_back(s, &turn);
+                // Its message never got there: what it said of its device is
+                // not the next one's.
+                unheard = turn.untyped && !turn.borrowed && status != "completed" && !keep_cards;
+                if unheard {
+                    forget_device(s);
+                }
                 s.last_end = Some(LastEnd {
                     at: now_ms(),
                     wake: turn.wake,
@@ -2263,7 +2270,7 @@ impl Worker {
         else {
             return;
         };
-        if turn.waited.is_some() {
+        if turn.waited.is_some() || unheard {
             // Stopped or dropped, it is not typed by the next worker.
             self.save_state();
         }
@@ -4303,6 +4310,30 @@ mod tests {
         std::fs::set_permissions(&iii, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(iii_on_path(&path, dir.path()));
         assert!(iii_on_path("bin", dir.path()));
+    }
+
+    // Prevents: the device of a message that never reached Claude Code (its
+    // start failed) told with the next one.
+    #[tokio::test]
+    async fn a_turn_that_ends_untyped_takes_its_device_along() {
+        use crate::cli::worker::tests_support::{record_calls, worker};
+        let said = format!("Said aloud: hi\n{SENT_FROM}Mac.]");
+        for (untyped, left) in [(true, "Said aloud: hi"), (false, said.as_str())] {
+            let dir = tempfile::tempdir().unwrap();
+            let w = worker(dir.path());
+            record_calls(&w);
+            let mut s = crate::cli::sess::Sess::new("c1", "/w");
+            let mut turn = Turn::new("t1", now_ms());
+            turn.untyped = untyped;
+            s.turn = Some(turn);
+            s.said = Some(said.clone());
+            w.world().sessions.insert("c1".into(), s);
+            w.end_turn("c1", "failed", json!({ "reason": "no start" }), false)
+                .await;
+            let kept = w.with("c1", |s| s.said.clone()).flatten();
+            assert_eq!(kept.as_deref(), Some(left));
+            w.stop();
+        }
     }
 
     // Prevents: a message sent as the worker starts failing after 10 s. The

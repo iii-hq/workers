@@ -368,6 +368,36 @@ fn what_is_kept_out_of_the_middle_says_its_device() {
     assert_eq!(text.matches(HEAD).count(), 1, "{text}");
 }
 
+/// Prevents: the person's last message, the newest of all and kept, named in
+/// the note as one among those left out.
+#[test]
+fn the_newest_message_is_in_no_range_left_out() {
+    let sized = |id: &str| {
+        let mut sized = entry(id, Some(mac()));
+        sized.message = Some(AgentMessage::user_text("x".repeat(150)));
+        sized
+    };
+    let long = |id: &str| {
+        let mut long = reply(id);
+        let mut said = empty_assistant("m", "p");
+        said.content = vec![ContentBlock::text("x".repeat(150))];
+        long.message = Some(AgentMessage::Assistant(said));
+        long
+    };
+    let entries = [
+        entry("u1", Some(mac())),
+        long("a1"),
+        long("a2"),
+        sized("u2"),
+    ];
+    for budget in [600, 650, 700, 750] {
+        let handed = crate::handoff::render_entries(&entries, "u9", &HashMap::new(), budget);
+        let text = handed.unwrap().text;
+        assert!(text.contains("[person] u2\n"), "{budget}: {text}");
+        assert!(!text.contains("except"), "{budget}: {text}");
+    }
+}
+
 /// Prevents: memory, mentions and other hooks reading the line as the
 /// person's words.
 #[test]

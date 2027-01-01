@@ -177,7 +177,8 @@ pub fn render_entries(
         .position(|item| item.person)
         .map_or(0, |i| i + 1);
     let mut total: usize = items[..head].iter().map(cost).sum();
-    // Room for a device's line put on a message, once for each place it can go.
+    // Room for a device's line put on a message: at most one gets it, as what
+    // follows `asked` outside the tail is never the person's.
     let line = |item: &Item| item.device.as_ref().map_or(0, |line| line.len() + 1);
     let room = items.iter().map(line).max().unwrap_or(0);
     let mut kept_head = head;
@@ -192,7 +193,7 @@ pub fn render_entries(
             .iter()
             .rposition(|item| item.person)
             .filter(|&i| i >= head && total + room + cost(&items[i]) <= budget);
-        total += asked.map_or(0, |i| room + cost(&items[i]));
+        total += asked.map_or(0, |i| cost(&items[i]));
         while tail > head {
             let more = match asked == Some(tail - 1) {
                 true => 0,
