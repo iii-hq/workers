@@ -938,6 +938,67 @@ async fn a_first_message_nothing_was_started_for_is_for_the_next_worker() {
     again.stop();
 }
 
+// Prevents: a message that runs without permission questions because they were
+// off when it was sent, though the person turned them on again meanwhile.
+#[tokio::test]
+async fn an_unsent_message_runs_with_questions_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    let message = json!({ "role": "user", "content": [{ "type": "text", "text": "late" }] });
+    let want = Want {
+        model: Some("sonnet".into()),
+        skip_permissions: Some(true),
+        ..Want::default()
+    };
+    let mut turn = Turn::new("t1", 0);
+    turn.want = Some(want);
+    turn.untyped = true;
+    w.with("c1", |s| {
+        (s.started, s.way, s.bg) = (false, Way::Background, None);
+        s.claude_session_id = None;
+        (s.turn, s.unsent) = (Some(turn), Some(message));
+    });
+    stopped(w).await;
+
+    let again = worker_again(&root).await;
+    still_runs(&again, "t1");
+    again.resume_turns().await;
+    again.mark_resumed();
+    assert_eq!(end_of(&again, "t1").await["status"], "completed");
+    let flags = &starts(&root)[0];
+    assert!(flags.contains("--model sonnet"), "{flags}");
+    assert!(!flags.contains(crate::cli::skip::FLAG), "{flags}");
+    again.stop();
+}
+
+// The same, for a message that waits behind a card.
+#[tokio::test]
+async fn a_message_behind_a_card_runs_with_questions_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    w.with("c1", |s| {
+        s.way = Way::Stream;
+        s.behind.push(crate::cli::behind::Behind {
+            message: json!({ "role": "user", "content": "late" }),
+            entry: None,
+            want: Want {
+                effort: Some("high".into()),
+                skip_permissions: Some(true),
+                ..Want::default()
+            },
+            tries: 0,
+        });
+    });
+    stopped(w).await;
+    let again = worker_again(&root).await;
+    let want = again.with("c1", |s| s.behind[0].want.clone()).unwrap();
+    assert_eq!(want.skip_permissions, Some(false));
+    assert_eq!(want.effort.as_deref(), Some("high"));
+    again.stop();
+}
+
 /// Waits until Claude Code was started `times` times.
 async fn started(root: &Path, times: usize) {
     for _ in 0..200 {

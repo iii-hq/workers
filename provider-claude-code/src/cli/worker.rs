@@ -203,6 +203,7 @@ impl Worker {
             s.claude_session_id = saved.claude_session_id;
             s.way = saved.way;
             s.began = saved.began.map(|mut began| {
+                began.want.after_restart();
                 for uuid in &began.lines {
                     self.links.said.note(uuid, &began.turn);
                 }
@@ -238,6 +239,9 @@ impl Worker {
             s.in_use = saved.in_use;
             s.switch_to = saved.switch_to;
             s.behind = saved.behind;
+            if s.way == crate::cli::link::way::Way::Stream {
+                s.behind.iter_mut().for_each(|b| b.want.after_restart());
+            }
             s.held = saved.held;
             s.let_through = saved.let_through;
             s.prompt = saved.prompt;
