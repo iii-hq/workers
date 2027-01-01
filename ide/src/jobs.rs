@@ -1,3 +1,4 @@
+use iii_processes::start_token;
 use once_cell::sync::Lazy;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -6,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::process::Child;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::background::Background;
 
@@ -23,9 +24,9 @@ pub enum JobStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum StoppedBy {
-    /// The person, from the Chat.
+    /// The person, from the Chat or with `shell::servers::stop`.
     User,
-    /// `shell::kill`.
+    /// `shell::kill`, or an agent's `shell::servers::stop-own`.
     Agent,
     /// The host's hard cap, or a sandbox call's timeout.
     Timeout,
@@ -96,6 +97,21 @@ pub struct JobHandle {
     /// workers) never matches. Internal only: not on `JobRecord`, so
     /// `shell::list` stays caller-neutral.
     pub background: Option<Arc<Background>>,
+    pub origin: Origin,
+}
+
+/// What `shell::servers` needs to know of a host job beside its owner. Internal
+/// only, like that one.
+#[derive(Debug, Clone, Default)]
+pub struct Origin {
+    /// `iii_processes::start_token` of its process, if that could be read: tells
+    /// it from a later one with its number.
+    pub start: Option<u64>,
+    /// The chat a page started it for ([`ExecOverrides::started_for`]). Not its
+    /// owner: `harness::stop` leaves it running.
+    ///
+    /// [`ExecOverrides::started_for`]: crate::exec::policy::ExecOverrides::started_for
+    pub started_for: Option<String>,
 }
 
 impl JobHandle {
@@ -407,6 +423,62 @@ pub async fn running_owned_by(session_ids: &[String]) -> Vec<String> {
     out
 }
 
+/// A host job of which something runs.
+#[derive(Debug)]
+pub struct HostJob {
+    /// It leads, or led, a session and a group of its own. The number stays its own
+    /// until the job's task has waited for it; a moment later it can be another
+    /// process's, so compare the start ([`still_stands_for`]).
+    pub pid: u32,
+    pub id: String,
+    /// The session that owns it.
+    pub session_id: Option<String>,
+    pub origin: Origin,
+}
+
+/// The host jobs that run, or left something running.
+pub async fn running_on_host() -> Vec<HostJob> {
+    let mut out = Vec::new();
+    for (id, handle) in snapshot().await {
+        let h = handle.lock().await;
+        if h.runs()
+            && let Some(pid) = h.host_pid
+        {
+            out.push(HostJob {
+                pid,
+                id,
+                session_id: h.background.as_ref().map(|b| b.session_id().to_string()),
+                origin: h.origin.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// Whether the number of a job's process that started at `start` still stands for
+/// the job, when the process that has it now started at `now`: it is that process,
+/// or nobody has the number. Then the group may still have what the process left
+/// behind, since no other one gets the number before the group is empty. Without a
+/// start to compare, the number alone counts.
+pub fn still_stands_for(start: Option<u64>, now: Option<u64>) -> bool {
+    match (start, now) {
+        (Some(its), Some(now)) => its == now,
+        _ => true,
+    }
+}
+
+/// Job `id` while it runs, or something it left, in process group `group`. Its
+/// record can't be finished while this is held. The id alone doesn't say that it is
+/// the job somebody read about: a caller may choose one, and it is free again once
+/// its record is pruned.
+pub async fn running_in_group(id: &str, group: u32) -> Option<OwnedMutexGuard<JobHandle>> {
+    let held = get(id).await?.lock_owned().await;
+    let is_it = held.runs()
+        && held.host_pid == Some(group)
+        && still_stands_for(held.origin.start, start_token(group));
+    is_it.then_some(held)
+}
+
 /// Best-effort terminate every still-running host-backed job. Called on shutdown
 /// so the worker does not leave orphaned OS processes behind.
 ///
@@ -474,6 +546,17 @@ pub async fn running_count() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_number_stands_for_the_job_unless_another_process_is_known_to_have_it() {
+        assert!(still_stands_for(Some(7), Some(7)));
+        assert!(!still_stands_for(Some(7), Some(8)));
+        assert!(
+            still_stands_for(None, Some(8)),
+            "its start couldn't be read"
+        );
+        assert!(still_stands_for(Some(7), None), "nobody has the number");
+    }
 
     #[tokio::test]
     async fn test_insert_and_get() {
@@ -562,6 +645,7 @@ mod tests {
             child: None,
             host_pid: None,
             background: None,
+            origin: Origin::default(),
         }
     }
 
@@ -605,6 +689,7 @@ mod tests {
             child: None,
             host_pid: None,
             background: None,
+            origin: Origin::default(),
         };
         try_reserve_and_insert(handle, usize::MAX)
             .await

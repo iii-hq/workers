@@ -19,6 +19,7 @@ path = "src/main.rs"
 iii-sdk = "=0.27.0"
 iii-console-ui = { path = "../crates/console-ui" }
 iii-config-client = { path = "../crates/config-client" }
+iii-processes = { path = "../crates/processes" }
 # Keeps what is typed in a terminal and a sign-in's code out of the errors and off the traces.
 iii-quiet-traces = { path = "../crates/quiet-traces" }
 arc-swap = "1"

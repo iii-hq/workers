@@ -132,6 +132,8 @@ const FORBIDDEN: &[&str] = &[
     "shell::background::on-changed",
     "shell::kill-session-jobs",
     "laptop::shell::kill-session-jobs",
+    "shell::servers::stop",
+    "laptop::shell::servers::stop",
     "acp-x::harness::options::get",
     "acp-x::harness::options::set",
     "acp-x::harness::options::reset",

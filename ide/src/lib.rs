@@ -3,6 +3,7 @@
 //! share source files via Cargo's two-target compile.
 
 pub mod background;
+mod calling;
 pub mod calls;
 pub mod code;
 pub mod config;
@@ -15,6 +16,7 @@ pub mod fs;
 pub mod functions;
 pub mod git_events;
 pub mod job_events;
+pub mod job_guard;
 pub mod jobs;
 mod kept_secrets;
 pub mod observed;
@@ -22,6 +24,7 @@ pub mod path;
 pub mod pty;
 mod quiet_git;
 pub mod scode;
+pub mod servers;
 pub mod target;
 pub mod telemetry;
 pub mod turn_events;

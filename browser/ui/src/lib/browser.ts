@@ -1,6 +1,7 @@
 import { formatRelative } from '@iii-dev/console-ui/format'
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { z } from 'zod'
+import { noteBrowserLocalhost } from './running-servers'
 
 /**
  * Control plane for the `browser` worker's own injected UI: typed wrappers
@@ -74,6 +75,9 @@ export type BrowserHandoff = z.infer<typeof handoffSchema>
 
 export const sessionInfoSchema = z.object({
   session_id: z.string(),
+  /** The chat it was opened from; absent when none did. Says where the tab is
+   * shown, never what may be done with it. */
+  conversation_id: z.string().optional(),
   url: z.string(),
   title: z.string().optional(),
   /** The page's icon as a `data:` URL. Older workers may send its address. */
@@ -90,6 +94,17 @@ export const sessionInfoSchema = z.object({
   ttl_ms: z.number().optional(),
   /** What the tab waits for a person to do, oldest first. */
   handoffs: z.array(handoffSchema).optional(),
+  /** When the page on show was loaded. */
+  loaded_ms: z.number().optional(),
+  /** It is an error page: `url` did not load. */
+  unreachable: z.boolean().optional(),
+  /** `localhost` in this tab may be another machine's. */
+  other_localhost: z.boolean().optional(),
+  /** The dev server it was told to open and that isn't up: the worker opens
+   * it as soon as it is, while `trying`. */
+  awaited: z
+    .object({ url: z.string(), trying: z.boolean(), form_sent: z.boolean().optional() })
+    .optional(),
 })
 export type BrowserSessionInfo = z.infer<typeof sessionInfoSchema>
 
@@ -122,6 +137,8 @@ export type BrowserHistoryResult = z.infer<typeof historySchema>
 
 const sessionListSchema = z.object({
   sessions: z.array(z.unknown()).optional(),
+  /** Which `localhost` the worker's own tabs see (`running-servers.ts`). */
+  localhost: z.string().nullish(),
 })
 
 export const sessionStartSchema = z.object({
@@ -474,6 +491,7 @@ export async function listBrowserSessions(
   const res = await iii.call<unknown>(BROWSER_SESSIONS_LIST_FUNCTION_ID, {})
   const parsed = sessionListSchema.safeParse(res)
   if (!parsed.success) return []
+  noteBrowserLocalhost(parsed.data.localhost ?? null)
   return (parsed.data.sessions ?? [])
     .map((raw) => {
       const session = sessionInfoSchema.safeParse(raw)
@@ -484,7 +502,13 @@ export async function listBrowserSessions(
 
 export async function startBrowserSession(
   iii: ExtensionIii,
-  options: { url?: string; incognito?: boolean; preview?: boolean } = {},
+  options: {
+    url?: string
+    incognito?: boolean
+    preview?: boolean
+    /** The chat the tab is opened for. */
+    conversationId?: string | null
+  } = {},
 ): Promise<BrowserSessionStart | null> {
   const res = await asPerson<unknown>(iii, BROWSER_SESSIONS_START_FUNCTION_ID, {
     ...(options.url ? { url: options.url } : {}),
@@ -492,6 +516,7 @@ export async function startBrowserSession(
     // A tab a surface opens on purpose (the page's new-tab button, "Open
     // in browser") is shown by that surface: no console pops a preview.
     ...(options.preview === false ? { preview: false } : {}),
+    ...(options.conversationId ? { conversation_id: options.conversationId } : {}),
   })
   const parsed = sessionStartSchema.safeParse(res)
   return parsed.success ? parsed.data : null

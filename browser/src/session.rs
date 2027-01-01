@@ -50,6 +50,7 @@ use crate::functions::{doctor, resize};
 use crate::holder::{Deed, Kept, Now};
 use crate::html_render::Renderer;
 use crate::live::CallError;
+use crate::local_server::{self, AwaitedServers, DocumentRequest};
 use crate::pdf_render::{RenderGuard, RenderSlots};
 use crate::preview::{Casts, Previews};
 use crate::pull::Pulls;
@@ -620,6 +621,11 @@ pub struct Tab {
     /// `created_ms`. None = lives until closed.
     pub ttl_ms: Option<u64>,
     last_used_ms: AtomicU64,
+    /// When the page on show was loaded, 0 before the first. A move within
+    /// the page (a `#fragment`, pushState) is no load.
+    loaded_ms: AtomicU64,
+    /// The page on show is Chromium's error page, for an address that failed.
+    unreachable: AtomicBool,
     /// Notified whenever the tab's inactivity deadline may have moved: it
     /// was used, a viewer left, or `inactive_after_ms` changed. The live
     /// page's idle timer (see `spawn_idle_timer`) re-arms on it.
@@ -748,6 +754,8 @@ impl Tab {
             created_ms: now_ms(),
             ttl_ms: request.ttl_ms,
             last_used_ms: AtomicU64::new(now_ms() as u64),
+            loaded_ms: AtomicU64::new(0),
+            unreachable: AtomicBool::new(false),
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
             start: tokio::sync::Mutex::default(),
@@ -794,6 +802,15 @@ impl Tab {
 
     pub fn last_used_ms(&self) -> i64 {
         self.last_used_ms.load(Ordering::Relaxed) as i64
+    }
+
+    /// The address on show failed to load.
+    pub fn unreachable(&self) -> bool {
+        self.unreachable.load(Ordering::Relaxed)
+    }
+
+    pub fn loaded_ms(&self) -> i64 {
+        self.loaded_ms.load(Ordering::Relaxed) as i64
     }
 
     fn address(&self) -> std::sync::MutexGuard<'_, Address> {
@@ -896,6 +913,18 @@ impl Tab {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .commit(url);
+    }
+
+    /// Whether `localhost` in this tab is this worker's. Not in a browser it
+    /// attached to, which may run anywhere, nor behind a proxy that takes
+    /// loopback addresses too.
+    pub fn shares_localhost(&self) -> bool {
+        let proxied = self
+            .proxy
+            .as_ref()
+            .and_then(|proxy| proxy.bypass.as_deref())
+            .is_some_and(|bypass| bypass.contains("<-loopback>"));
+        !self.attached && !proxied
     }
 
     /// Whether this tab is written to `tabs.json`.
@@ -1643,6 +1672,22 @@ impl Session {
         let resized = self.emulation.lock();
         let _ = tokio::time::timeout(std::time::Duration::from_millis(500), resized).await;
         self.viewport()
+    }
+
+    /// Where the page is: on Chromium's own error page the address that
+    /// failed, as the page's events have it too. `None` when nobody can tell.
+    pub async fn address(&self) -> Option<String> {
+        let url = self.page.url().await.ok().flatten()?;
+        if !url.starts_with("chrome-error:") {
+            return Some(url);
+        }
+        let tree = self
+            .page
+            .execute(cdp_page::GetFrameTreeParams::default())
+            .await
+            .ok()?;
+        let frame = &tree.result.frame_tree.frame;
+        frame.unreachable_url.clone().filter(|url| !url.is_empty())
     }
 
     /// `Page.navigate` the way a browser does it: Chromium commits its own
@@ -2598,6 +2643,8 @@ pub struct Sessions {
     /// exclusive: a tab in this set cannot be adopted again until its
     /// session stops.
     adopted_targets: Mutex<std::collections::HashSet<String>>,
+    /// Dev servers that weren't up when their tab was told to open them.
+    pub awaited: AwaitedServers,
     /// Who has each page.
     holding: holds::Holding,
     steps_to_tell: steps::ToTell,
@@ -2632,6 +2679,7 @@ impl Sessions {
             browser: tokio::sync::Mutex::new(None),
             activate_lock: tokio::sync::Mutex::new(()),
             adopted_targets: Mutex::new(std::collections::HashSet::new()),
+            awaited: AwaitedServers::default(),
             holding: holds::Holding::default(),
             saving: Mutex::new(()),
             steps_to_tell: steps::teller(emitter.clone()),
@@ -2765,6 +2813,8 @@ impl Sessions {
                 created_ms: record.created_ms,
                 ttl_ms: record.ttl_ms,
                 last_used_ms: AtomicU64::new(now_ms() as u64),
+                loaded_ms: AtomicU64::new(0),
+                unreachable: AtomicBool::new(false),
                 activity: tokio::sync::Notify::new(),
                 expiry: Mutex::new(None),
                 start: tokio::sync::Mutex::default(),
@@ -2925,6 +2975,7 @@ impl Sessions {
             session.clear_navigation_error();
             // Before the navigation: the page that opens reports its own address.
             tab.set_location(url, None);
+            self.await_server(&tab, url, !request.by_agent);
             let cfg = self.config.load_full();
             let allow_http = cfg.allowed_schemes.iter().any(|s| s == "http");
             let budget = std::time::Duration::from_millis(cfg.default_timeout_ms);
@@ -3003,6 +3054,7 @@ impl Sessions {
         // with a fragment, the page is there already and loads nothing.
         // The load goes on by itself: who only watches does not wait for it.
         if let Some(turn) = turn {
+            self.await_server(&tab, &url, false);
             let opened = session.clone();
             tokio::spawn(async move {
                 opened.clear_navigation_error();
@@ -3456,6 +3508,7 @@ impl Sessions {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(&session.id);
+            self.awaited.stop(&session.id);
             session.detach().await;
             // A window on its way to be a tab: nobody knows of it.
             if self.tab(&session.id).is_none() {
@@ -3600,6 +3653,7 @@ impl Sessions {
             }
             tabs.remove(index)
         };
+        self.awaited.forget(id);
         self.tab_gone(id);
         if let Some(expiry) = tab.expiry.lock().unwrap_or_else(|p| p.into_inner()).take() {
             expiry.abort();
@@ -3634,6 +3688,7 @@ impl Sessions {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(id);
+        self.awaited.stop(id);
         if reason == "idle" {
             self.previews.keep(self, &session, cleared).await;
         }
@@ -3719,6 +3774,8 @@ impl Sessions {
             created_ms: now,
             ttl_ms: None,
             last_used_ms: AtomicU64::new(now as u64),
+            loaded_ms: AtomicU64::new(0),
+            unreachable: AtomicBool::new(false),
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
             start: tokio::sync::Mutex::default(),
@@ -6524,24 +6581,68 @@ async fn spawn_event_pumps(
     let (noted, mut to_note) = tokio::sync::mpsc::channel::<String>(256);
 
     // committed navigations: drop stale element refs
-    if let Ok(mut events) = page.event_listener::<cdp_page::EventFrameNavigated>().await {
+    // The request for the page comes along: why it failed isn't in the error
+    // page's own event. One task takes all three, requests first (`biased`),
+    // as Chromium sends them.
+    let started = page
+        .event_listener::<cdp_network::EventRequestWillBeSent>()
+        .await;
+    let failed = page
+        .event_listener::<cdp_network::EventLoadingFailed>()
+        .await;
+    if let Ok(mut navigated) = page.event_listener::<cdp_page::EventFrameNavigated>().await {
+        // A missing network stream disables retries, never the frame checks.
+        let mut started = futures::stream::iter(started.ok()).flatten();
+        let mut failed = futures::stream::iter(failed.ok()).flatten();
         let s = session.clone();
         let sx = sessions.clone();
         let noted = noted.clone();
+        let top = main_frame.clone();
         // One waiting restart is enough, it serves every navigation before it.
         let (recast, mut to_recast) = tokio::sync::mpsc::channel::<()>(1);
         tasks.push(tokio::spawn(async move {
-            while let Some(event) = events.next().await {
+            let mut request = DocumentRequest::default();
+            loop {
+                let event = tokio::select! {
+                    biased;
+                    Some(event) = started.next() => {
+                        if event.r#type == Some(cdp_network::ResourceType::Document)
+                            && event.frame_id == top
+                        {
+                            request.started(event.request_id.inner(), &event.request.method);
+                        }
+                        continue;
+                    }
+                    Some(event) = failed.next() => {
+                        request.failed(event.request_id.inner(), &event.error_text);
+                        continue;
+                    }
+                    Some(event) = navigated.next() => event,
+                    else => break,
+                };
                 if event.frame.parent_id.is_some() {
                     continue; // subframes don't invalidate top-document refs
                 }
                 s.clear_refs();
+                s.tab.loaded_ms.store(now_ms() as u64, Ordering::Relaxed);
+                // On Chromium's error page the tab is at the address that
+                // failed, not at the error page's own.
+                let unreachable = event.frame.unreachable_url.as_deref();
+                let failed = unreachable.filter(|url| !url.is_empty());
+                s.tab.unreachable.store(failed.is_some(), Ordering::Relaxed);
                 // Chromium reports the `#fragment` apart from the url.
                 let fragment = event.frame.url_fragment.as_deref().unwrap_or_default();
-                let url = format!("{}{fragment}", event.frame.url);
+                let own = format!("{}{fragment}", event.frame.url);
+                let url = failed.map_or_else(|| own.clone(), str::to_string);
                 s.tab.arrive(&url);
+                let refusal = failed.and_then(|_| request.refusal(event.frame.loader_id.inner()));
+                if let Some(turn) = sx.awaited.arrived(&s.id, &url, refusal) {
+                    tokio::spawn(local_server::wait_for(sx.clone(), s.clone(), turn));
+                }
                 let _ = recast.try_send(());
-                sx.check_window(&s, &url);
+                // By what the page is: an address refused before it loaded brought
+                // no page, and leaves the window open.
+                sx.check_window(&s, &own);
                 let _ = noted.try_send(url);
             }
         }));
@@ -7568,6 +7669,8 @@ mod tests {
             created_ms: 1,
             ttl_ms: None,
             last_used_ms: AtomicU64::new(1),
+            loaded_ms: AtomicU64::new(0),
+            unreachable: AtomicBool::new(false),
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
             start: tokio::sync::Mutex::default(),
@@ -7591,6 +7694,24 @@ mod tests {
             window: None,
             conversation_id: None,
         }
+    }
+
+    #[test]
+    fn a_tab_that_may_see_another_localhost_says_so() {
+        let at = |attached: bool, bypass: Option<&str>| Tab {
+            attached,
+            proxy: Some(TabProxy {
+                server: "http://proxy.test:3128".to_string(),
+                bypass: bypass.map(str::to_string),
+            }),
+            ..tab("http://localhost:5173/", "")
+        };
+        assert!(tab("http://localhost:5173/", "").shares_localhost());
+        // Chromium sends loopback addresses past a proxy unless told not to.
+        assert!(at(false, None).shares_localhost());
+        assert!(at(false, Some("*.internal.test")).shares_localhost());
+        assert!(!at(false, Some("*.internal.test;<-loopback>")).shares_localhost());
+        assert!(!at(true, None).shares_localhost());
     }
 
     #[test]

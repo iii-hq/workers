@@ -607,6 +607,11 @@ impl Holds {
         self.times
     }
 
+    /// Holds on this page alone, for an automatic retry that may have to wait.
+    pub(crate) fn times_for(&self, tab: &str) -> u64 {
+        self.pages.get(tab).map_or(0, |page| page.times)
+    }
+
     /// Whether a person took the page, or was asked for something there, since it
     /// had `times` holds. None: any page. It may be over again.
     pub fn came_since(&self, tab: Option<&str>, times: u64) -> bool {

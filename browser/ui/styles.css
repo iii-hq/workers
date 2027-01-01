@@ -39,7 +39,8 @@
   min-width: 0;
 }
 
-[data-iii-ui="browser"] .br-ui-handoff {
+[data-iii-ui="browser"] .br-ui-handoff,
+[data-iii-ui="browser"] .br-ui-server {
   overflow-wrap: anywhere;
 }
 /* the words on the button are the caller's: long ones wrap */
@@ -176,6 +177,11 @@
 [data-iii-ui="browser"] .br-ui-tab.is-waiting .br-ui-tab-icon {
   color: var(--color-warn);
 }
+[data-iii-ui="browser"] .br-ui-tab-part {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--color-ink-faint);
+}
 [data-iii-ui="browser"] .br-ui-tab-title {
   flex: 1;
   min-width: 0;
@@ -213,6 +219,20 @@
 [data-iii-ui="browser"] .br-ui-tab.is-asleep .br-ui-tab-icon,
 [data-iii-ui="browser"] .br-ui-tab.is-asleep .br-ui-tab-title {
   opacity: 0.55;
+}
+/* the tab on screen is not this chat's */
+[data-iii-ui="browser"] .br-ui-elsewhere {
+  flex-shrink: 0;
+  padding: 8px 12px;
+}
+/* where "All tabs" leaves the chat's own tabs */
+[data-iii-ui="browser"] .br-ui-tab:not(.is-elsewhere) + .br-ui-tab.is-elsewhere {
+  margin-left: 16px;
+}
+[data-iii-ui="browser"] .br-ui-all-tabs {
+  flex-shrink: 0;
+  height: 28px;
+  margin: 0 0 3px 6px;
 }
 [data-iii-ui="browser"] .br-ui-tab-new {
   flex-shrink: 0;
@@ -603,11 +623,26 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   gap: 20px;
   padding: 24px;
   background: var(--color-panel);
   text-align: center;
+}
+/* a machine with many servers scrolls, from the top */
+[data-iii-ui="browser"] .br-ui-ntp,
+[data-iii-ui="browser"] .br-ui-hero {
+  justify-content: safe center;
+  min-height: 0;
+  overflow-y: auto;
+}
+[data-iii-ui="browser"] .br-ui-ntp > *,
+[data-iii-ui="browser"] .br-ui-hero > * {
+  flex-shrink: 0;
+}
+/* the servers that run, on an empty tab */
+[data-iii-ui="browser"] .br-ui-servers {
+  width: min(640px, 100%);
+  text-align: left;
 }
 [data-iii-ui="browser"] .br-ui-ntp-title {
   margin: 0;
@@ -912,7 +947,6 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   gap: 8px;
   padding: 48px 24px;
   text-align: center;
@@ -2005,6 +2039,13 @@
 }
 [data-iii-ui="browser"] .br-ui-pip-card[data-ready="true"] .br-ui-pip-surface img {
   opacity: 1;
+}
+/* a card of another chat says so, over its page */
+[data-iii-ui="browser"] .br-ui-pip-chat {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  pointer-events: none;
 }
 [data-iii-ui="browser"] .br-ui-pip-controls {
   position: absolute;

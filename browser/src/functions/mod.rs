@@ -920,13 +920,7 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     })
                     .await
                     .map_err(handler_err)?;
-                let url = session
-                    .page
-                    .url()
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| "about:blank".to_string());
+                let url = session.address().await.unwrap_or_else(|| session.tab.url());
                 sx.emitter
                     .emit(
                         EventKind::SessionStarted,
@@ -983,10 +977,10 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                 // keeps its recorded title instead of
                                 // holding up the whole list.
                                 let (url, title) = futures::join!(
-                                    session.page.url(),
+                                    session.address(),
                                     timeout(Duration::from_secs(2), session.page.get_title())
                                 );
-                                let url = url.ok().flatten().unwrap_or_default();
+                                let url = url.unwrap_or_default();
                                 let title = title.ok().and_then(|t| t.ok()).flatten();
                                 if !tab.attached || !url.is_empty() {
                                     tab.set_location(&url, title.as_deref());
@@ -1019,9 +1013,13 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             ttl_ms: tab.ttl_ms,
                             created_ms: tab.created_ms,
                             last_used_ms: tab.last_used_ms(),
+                            loaded_ms: tab.loaded_ms(),
+                            unreachable: live.is_some() && tab.unreachable(),
                             console_entries,
                             wrong,
                             handoffs: Vec::new(),
+                            other_localhost: !tab.shares_localhost(),
+                            awaited: None,
                             conversation_id: tab.conversation_id.clone(),
                             conversation: None,
                             holder: None,
@@ -1032,15 +1030,19 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 .await;
                 sx.name_conversations(&sx.list_tabs()).await;
                 // Read last: a slow tab holds the answer up, and what waits
-                // for a human must be as of the answer.
+                // for a human or a server must be as of the answer.
                 for tab in &mut out {
                     tab.handoffs = sx.waiting_handoffs(&tab.session_id);
+                    tab.awaited = sx.awaited.of(&tab.session_id);
                     let id = tab.conversation_id.as_deref();
                     tab.conversation = id.map(|id| sx.names().of(id));
                     tab.holder = sx.holder(&tab.session_id);
                     tab.asks = sx.asks(&tab.session_id);
                 }
-                Ok::<_, Error>(sessions::ListOutput { sessions: out })
+                Ok::<_, Error>(sessions::ListOutput {
+                    sessions: out,
+                    localhost: iii_processes::localhost_key().map(str::to_string),
+                })
             }
         })
         .description(SESSIONS_LIST_DESC),
@@ -1225,6 +1227,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let _navigation = session.navigation_lock.lock().await;
                 turn::may_still_act().await?;
                 turn::begins(Doing::Navigate(req.url.clone()));
+                sx.await_server(&session.tab, &req.url, turn::is_by_person());
                 session.clear_navigation_error();
 
                 let allow_http = cfg.allowed_schemes.iter().any(|s| s == "http");
@@ -1264,9 +1267,13 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
                 // After the title: a page busy past its load answers it only
                 // once done, and may have left (pushState) by then.
-                let url = session.page.url().await.ok().flatten().unwrap_or(req.url);
+                let address = session.address().await;
                 if !downloaded {
-                    session.tab.commit_location(&url, title.as_deref());
+                    // Unknown, it is noted as the page arrives, and not as it
+                    // was typed: that would be a second visit.
+                    if let Some(address) = &address {
+                        session.tab.commit_location(address, title.as_deref());
+                    }
                     if session.tab.persists() {
                         sx.persist();
                     }
@@ -1274,7 +1281,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 session.touch();
                 Ok::<_, Error>(navigate::NavigateOutput {
                     ok: error.is_none(),
-                    url,
+                    url: address.unwrap_or(req.url),
                     title,
                     timed_out,
                     error,
@@ -3928,6 +3935,8 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let mut committed = None;
                 let moved = match req.action.as_str() {
                     "reload" => {
+                        turn::may_still_act().await?;
+                        sx.await_server(&session.tab, &session.tab.url(), turn::is_by_person());
                         sent = Some(session.leave_document().await);
                         session
                             .page
@@ -3995,6 +4004,8 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                 if let (Some(frames), Some(within)) = (frames, within) {
                                     committed = Some((frames, within, main));
                                 }
+                                turn::may_still_act().await?;
+                                sx.await_server(&session.tab, &entry.url, turn::is_by_person());
                                 sent = Some(session.leave_document().await);
                                 session
                                     .page
@@ -4013,6 +4024,8 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                         .lock()
                                         .unwrap_or_else(|p| p.into_inner())
                                         .set_pending(index);
+                                    turn::may_still_act().await?;
+                                    sx.await_server(&session.tab, &url, turn::is_by_person());
                                     // It ends with the load, which a page
                                     // that asks meanwhile holds up.
                                     tokio::select! {
@@ -4072,13 +4085,17 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 } else {
                     None
                 };
-                let url = session.page.url().await.ok().flatten().unwrap_or_default();
+                let address = session.address().await;
                 if moved {
-                    session.tab.commit_location(&url, title.as_deref());
+                    // Unknown, it is noted as the page arrives.
+                    if let Some(address) = &address {
+                        session.tab.commit_location(address, title.as_deref());
+                    }
                     if session.tab.persists() {
                         sx.persist();
                     }
                 }
+                let url = address.unwrap_or_else(|| session.tab.url());
                 session.touch();
                 Ok::<_, Error>(history::HistoryOutput {
                     ok: true,

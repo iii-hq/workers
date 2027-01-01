@@ -222,6 +222,7 @@ dependencies = [
  "iii-config-client",
  "iii-console-ui",
  "iii-native-ui",
+ "iii-processes",
  "iii-quiet-traces",
  "iii-sdk",
  "iii-worker-paths",
@@ -1179,6 +1180,17 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "iii-processes"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "schemars",
+ "serde",
+ "sysinfo",
  "tracing",
 ]
 

@@ -41,6 +41,13 @@ composer as an actionable ref:
   <img src="https://raw.githubusercontent.com/iii-hq/workers/main/browser/assets/pick.png" alt="pick mode highlighting an element and inserting it into the chat composer" width="100%" />
 </a>
 
+An empty tab lists the programs that listen on this machine's ports, those
+started from this chat first, and one click opens one. The list comes from the
+[`ide`](../ide) worker (`shell::servers::list`) and is only there while both
+workers see the same `localhost`. Over a page from such a server a line says
+when the server isn't up yet, has gone, or is back; a page that is there is
+never reloaded for you.
+
 ## In the iii app
 
 The worker also publishes a native app, `browser::native-ui`: a bundle
@@ -103,6 +110,21 @@ visited pages, back/forward stack) and come back after a worker restart.
   the optional `ttl_ms` it was opened with elapses: not while a person has it
   or was asked for something there, nor in the two minutes after. The console
   opens tabs with no lifetime.
+- **Whose tab it is.** Beside a chat the console page shows the tabs that were
+  opened for that chat (`conversation_id`) and keeps the others, with a count,
+  under **All tabs**. It never lands on another chat's tab by itself. A tab of a
+  sub-agent or a side chat is theirs: the chat they are part of shows it among
+  its own, marked, and beside the sub-agent only its own tabs show. While the
+  page can't find out what a chat is part of, it says so and asks again. Grouping
+  changes only what the page shows. [Who has a page](#who-has-a-page)
+  still determines when an agent may act.
+- **Which `localhost`.** A page on `localhost` comes from the machine the worker
+  runs on. `localhost` in the answer of `sessions::list` names it, with the key
+  of [`iii_processes::localhost_key`](../crates/processes/src/localhost.rs): a
+  worker with the same key means the same programs, one on another machine or
+  in a container with a network of its own has another key. A tab with
+  `other_localhost: true` (attached, or behind a proxy that takes loopback
+  addresses) may be somewhere else.
 - **Sleep.** A tab nobody watches (no console viewer, no recording) or calls
   for `inactive_after_ms` (30 minutes by default) goes to sleep: its page is
   closed, the tab is kept and still listed (`active: false`). Any call on it,
@@ -161,6 +183,17 @@ visited pages, back/forward stack) and come back after a worker restart.
   host needs one Chromium trusts. When a person chooses to proceed on
   Chromium's warning page, the profile remembers it for that host. Pages see
   a plain Chrome user agent, never `HeadlessChrome`.
+- **A dev server that isn't up yet.** A tab that is told to open an address on
+  localhost (`sessions::start`, `navigate`, `history`, or when a sleeping tab reopens) where
+  nothing listens opens it by itself as soon as something does, for 5 minutes.
+  Meanwhile `sessions::list` has `awaited: { url, trying, form_sent }` on it;
+  `trying` is `false` once it gave up. The worker looks twice a second whether
+  that one port is open, sends it no request, and stops when the tab goes
+  elsewhere, sleeps or closes. A wait an agent began also ends when a person
+  takes the page or is asked for something there. Only a refused connection is
+  waited on: any other end of a load ends the wait too. A page that was sent a form
+  (`form_sent`) is not opened by itself. A tab with `other_localhost` never
+  waits.
 - **Live view.** Every tab renders in its own headless window (a window
   shows only its active tab, so tabs sharing one would freeze), and the
   console gets frames at up to 30 fps, latest frame first, whatever the bus
@@ -1350,7 +1383,7 @@ with `iii.observe`:
 |---|---|---|---|
 | `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do), `conversation_id` when it was opened for a conversation. One that a site opened has `opener` and `by` too (see [Windows that a site opens](#windows-that-a-site-opens)) |
 | `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed" \| "closed", timestamp }` — `closed`: a window of a site's, by its own page or by a rule of the operator's |
-| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), its live page's title changed (`active: true`), its `holder` did ([Who has a page](#who-has-a-page)), its `asks` ([What a page asks](#what-a-page-asks)), or how many things are wrong on it ([What went wrong on a page](#what-went-wrong-on-a-page); at most once a second for that) | `{ session_id, active, url, title, holder, asks, wrong, timestamp }` |
+| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), it started or stopped waiting for a dev server, its live page's title changed (`active: true`), its `holder` did ([Who has a page](#who-has-a-page)), its `asks` ([What a page asks](#what-a-page-asks)), or how many things are wrong on it ([What went wrong on a page](#what-went-wrong-on-a-page); at most once a second for that) | `{ session_id, active, url, title, holder, asks, wrong, timestamp }` |
 | `browser::on-step` | none; filter on `input.session_id` | An agent began something in a tab, ended it, or its words changed ([What agents do](#what-agents-do)) | `{ session_id, step }` |
 | `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp }` |
 | `browser::on-console-event` | none; filter on `input.session_id` | A console/log/exception entry was captured | `{ session_id, entry }` |

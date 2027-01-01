@@ -10,6 +10,7 @@ use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::prelude::*;
 
 mod background;
+mod calling;
 mod calls;
 mod code;
 mod config;
@@ -22,6 +23,7 @@ mod fs;
 mod functions;
 mod git_events;
 mod job_events;
+mod job_guard;
 mod jobs;
 mod kept_secrets;
 mod observed;
@@ -29,6 +31,7 @@ mod path;
 mod pty;
 mod quiet_git;
 mod scode;
+mod servers;
 mod target;
 mod telemetry;
 mod turn_events;
@@ -200,8 +203,16 @@ fn log_subscriber(filter: EnvFilter) -> impl tracing::Subscriber + Send + Sync {
         .with(no_websocket)
 }
 
+fn main() -> Result<()> {
+    if job_guard::requested() {
+        job_guard::run();
+        return Ok(());
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn serve() -> Result<()> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     log_subscriber(filter).init();
 
@@ -209,6 +220,8 @@ async fn main() -> Result<()> {
     raise_nofile_limit();
 
     let cli = Cli::parse();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    job_guard::start();
     tracing::info!(url = %cli.url, seed_config = %cli.config, "connecting to IIIClient engine");
     probe_engine_reachable(&cli.url);
 
@@ -501,6 +514,11 @@ async fn main() -> Result<()> {
 
     let pty_manager = pty::PtyManager::new(iii.clone(), watch_resolver.clone());
     pty::register(&iii, pty_manager.clone());
+    // The programs that listen on a port, by the chat they were started from.
+    servers::register(
+        &iii,
+        servers::Servers::new(Some(iii.clone()), Some(pty_manager.clone())),
+    );
     register_workspace(&iii, &state);
     register_scm(&iii, &state);
 

@@ -14,6 +14,13 @@
       "sessions"
     ],
     "properties": {
+      "localhost": {
+        "description": "Names the `localhost` that pages in the worker's own browser reach: the machine, and in it the network a container may have to itself. Only good for comparing with the key another worker gives, such as `shell::servers::list`. Absent where the system doesn't tell it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "sessions": {
         "type": "array",
         "items": {
@@ -39,6 +46,29 @@
             "type": "string"
           },
           "instructions": {
+            "type": "string"
+          }
+        }
+      },
+      "AwaitedServer": {
+        "description": "The server a tab waits for, as `browser::sessions::list` shows it.",
+        "type": "object",
+        "required": [
+          "form_sent",
+          "trying",
+          "url"
+        ],
+        "properties": {
+          "form_sent": {
+            "description": "The page was sent a form. It is not opened by itself: that would load it without the form, or send the form twice.",
+            "type": "boolean"
+          },
+          "trying": {
+            "description": "True while the tab opens it by itself as soon as something listens there; false once it has given up, after 5 minutes, and with `form_sent`.",
+            "type": "boolean"
+          },
+          "url": {
+            "description": "The address that didn't answer.",
             "type": "string"
           }
         }
@@ -157,8 +187,11 @@
           "headless",
           "incognito",
           "last_used_ms",
+          "loaded_ms",
+          "other_localhost",
           "read_only",
           "session_id",
+          "unreachable",
           "url",
           "wrong"
         ],
@@ -172,6 +205,17 @@
             "type": "integer",
             "format": "uint32",
             "minimum": 0.0
+          },
+          "awaited": {
+            "description": "The dev server this tab was told to open and that wasn't up. Absent when the tab waits for none.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AwaitedServer"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "console_entries": {
             "description": "Console entries captured since the page opened; 0 while asleep.",
@@ -237,12 +281,21 @@
             "type": "integer",
             "format": "int64"
           },
+          "loaded_ms": {
+            "description": "When the page on show was loaded, 0 before the first. It stays while the page only changes its own address, as single-page apps do.",
+            "type": "integer",
+            "format": "int64"
+          },
           "opener": {
             "description": "Of a window that a site opened: the tab whose page opened it, while that is there.",
             "type": [
               "string",
               "null"
             ]
+          },
+          "other_localhost": {
+            "description": "True when `localhost` in this tab may not be the answer's `localhost`: it is in a browser the worker attached to, which can run on another machine, or its proxy takes loopback addresses too.",
+            "type": "boolean"
           },
           "read_only": {
             "type": "boolean"
@@ -264,6 +317,10 @@
             ],
             "format": "uint64",
             "minimum": 0.0
+          },
+          "unreachable": {
+            "description": "The page on show is an error page: `url` did not load.",
+            "type": "boolean"
           },
           "url": {
             "type": "string"

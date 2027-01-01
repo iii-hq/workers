@@ -7,10 +7,13 @@ use crate::calls::{CallFwd, IiiCallFwd};
 use crate::config::ShellConfig;
 use crate::exec::error::ExecError;
 use crate::exec::host::{build_command, parse_argv};
-use crate::exec::policy::{ExecOverrides, build_overrides, scope_root_for_target};
+use crate::exec::policy::{
+    ExecOverrides, build_overrides, scope_root_for_target, started_from_value,
+};
 use crate::exec::sandbox::{SandboxExecResponse, is_engine_timeout};
 use crate::functions::types::{ExecBgRequest, ExecBgResponse};
-use crate::jobs::{self, JobHandle, JobRecord, JobStatus, StoppedBy};
+use crate::job_guard;
+use crate::jobs::{self, JobHandle, JobRecord, JobStatus, Origin, StoppedBy};
 use crate::target::Target;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
@@ -115,6 +118,17 @@ pub async fn handle(
     let owner = owner_of(&mut req);
     // stdin needs no gating (opaque input bytes); host-only via is_empty().
     overrides.stdin = req.stdin;
+    // The chat, for what the command leaves running (`shell::servers`). It makes
+    // nobody the job's owner: a script a person started is not the agent's.
+    let session = owner.as_ref().map(|owner| owner.session_id.as_str());
+    match crate::calling::caller(session) {
+        Some(chat) => overrides.started_from = Some(chat),
+        None => {
+            overrides.started_for =
+                started_from_value(req.started_for.as_deref()).map(str::to_string);
+            overrides.started_from = overrides.started_for.clone();
+        }
+    }
 
     match req.target {
         Target::Host => spawn_host_job(owner, req.job_id, cfg, argv, overrides).await,
@@ -167,6 +181,17 @@ pub fn vouched(mut req: ExecBgRequest, metadata: Option<&serde_json::Value>) -> 
     req
 }
 
+/// Ends the process group of a command whose task is dropped before the job is
+/// over, as when the connection to the engine ends for good. The child alone is its
+/// shell.
+struct EndsGroup(Option<u32>);
+
+impl Drop for EndsGroup {
+    fn drop(&mut self) {
+        crate::exec::host::kill_process_group(self.0);
+    }
+}
+
 pub(crate) async fn spawn_host_job(
     owner: Option<Owner>,
     job_id: Option<String>,
@@ -197,12 +222,22 @@ pub(crate) async fn spawn_host_job(
         let mut child = cmd.spawn().map_err(|e| format!("spawn: {e}"))?;
         crate::exec::host::pump_stdin(&mut child, &overrides.stdin);
         let host_pid = child.id();
+        let start = host_pid.and_then(iii_processes::start_token);
+        if let Some((pid, start)) = host_pid.zip(start) {
+            job_guard::name(pid, start);
+            // The guard has only the number to say which job it ended.
+            tracing::info!(job_id = ?id, pid, "background job started");
+        }
         Ok(JobHandle {
             record,
             finalized: false,
             child: Some(child),
             host_pid,
             background: background.clone(),
+            origin: Origin {
+                start,
+                started_for: overrides.started_for.clone(),
+            },
         })
     })
     .await?;
@@ -288,6 +323,8 @@ pub(crate) async fn spawn_host_job(
         let mut stopped_by: Option<StoppedBy> = None;
         let (exit_status, left) = if let Some(mut ch) = child {
             let pid = ch.id();
+            // Below the child, so it goes first when this task is dropped.
+            let unfinished = EndsGroup(pid);
             // cap_ms == 0 → unbounded: a future that never resolves, so the cap
             // arm never fires and only natural exit / shell::kill ends the job.
             let cap = async move {
@@ -345,11 +382,15 @@ pub(crate) async fn spawn_host_job(
                 exited_at = exited_at.map(|_| Instant::now());
             }
             let killed = kill_reason.is_some() || killed_by_request;
-            if cfg!(unix) && !killed && background.is_some() && group_runs(pid).await {
+            let left = cfg!(unix) && !killed && background.is_some() && group_runs(pid).await;
+            let ended = if left {
                 (pid.and_then(crate::exec::host::exit_status), Some(ch))
             } else {
                 (ch.wait().await.ok(), None)
-            }
+            };
+            // The job is over, and what it left running stays.
+            std::mem::forget(unfinished);
+            ended
         } else {
             (None, None)
         };
@@ -518,6 +559,7 @@ pub(crate) async fn spawn_sandbox_job(
             child: None,
             host_pid: None,
             background: background.clone(),
+            origin: Origin::default(),
         },
         cfg.max_concurrent_jobs,
     )
@@ -915,6 +957,51 @@ mod host_path_tests {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    /// The connection to the engine can end for good while the worker still runs, and
+    /// takes the tasks with it.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_job_whose_task_is_dropped_ends_with_its_group() {
+        let _gauge_gate = jobs::GAUGE_TEST_GUARD.blocking_lock();
+        let _guard = jobs::HOST_SWEEP_TEST_GUARD.blocking_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("member");
+        let script = format!("sleep 30 & echo $! > '{}'; wait", file.display());
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (id, group, member) = runtime.block_on(async {
+            let argv = vec!["sh".into(), "-c".into(), script];
+            let job = spawn_host_job(None, None, cfg(0, 16), argv, ExecOverrides::default());
+            let id = job.await.unwrap().job_id;
+            let job = jobs::get(&id).await.unwrap();
+            for _ in 0..1_000 {
+                let member = std::fs::read_to_string(&file).unwrap_or_default();
+                let job = job.lock().await;
+                // Its task has the child now, and waits for it.
+                if job.child.is_none() && member.ends_with('\n') {
+                    return (id, job.host_pid.unwrap(), member.trim().parse().unwrap());
+                }
+                drop(job);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("the job doesn't start");
+        });
+        assert!(iii_processes::group_members(group).contains(&member));
+        // The task gets to its loop, one step after it took the child.
+        std::thread::sleep(Duration::from_millis(100));
+        drop(runtime);
+        let ended = (0..500).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            iii_processes::group_members(group).is_empty()
+        });
+        if !ended {
+            crate::exec::host::kill_process_group(Some(group));
+        }
+        // Nobody finishes its record any more.
+        jobs::unregister_kill_signal(&id);
+        jobs::JOBS.map.blocking_lock().remove(&id);
+        assert!(ended, "what the job's shell had started ends with it");
     }
 
     #[tokio::test]

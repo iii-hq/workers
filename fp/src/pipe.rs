@@ -510,11 +510,13 @@ fn forbidden_unprefixed_step(
     // NOT session functions: config-status is agent-policy hard-denied (it can
     // surface operator paths), kill-session-jobs is the harness::stop sweep
     // (it reaps any session's jobs), background::* reads and stops any
-    // session's jobs for the person's Chat and workspace::* is console picker
+    // session's jobs for the person's Chat, servers::stop is the person's click
+    // (it ends any chat's server) and workspace::* is console picker
     // plumbing — all ignore fs_scope, so the stamp gate below would admit them.
     if function_id == "shell::config-status"
         || function_id == "shell::kill-session-jobs"
         || function_id.starts_with("shell::background::")
+        || function_id == "shell::servers::stop"
         || function_id.starts_with("shell::workspace::")
     {
         return Some(
@@ -1635,6 +1637,7 @@ pub(crate) mod tests {
             ("shell::background::list", "control-plane"),
             ("shell::background::stop", "control-plane"),
             ("iii::background::list", "bus-internal"),
+            ("shell::servers::stop", "control-plane"),
             ("shell::workspace::roots", "control-plane"),
             ("fp::pipe", "nest"),
             ("engine::observers::dispose", "observer control"),

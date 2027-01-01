@@ -134,7 +134,8 @@ impl EventKind {
             }
             EventKind::SessionUpdated => {
                 "A browser tab woke up (page open again), went to sleep (page closed, tab kept), \
-                 its page's title changed, somebody else has the page now (`holder`), more or fewer \
+                 it started or stopped waiting for a dev server, its page's title changed, \
+                 somebody else has the page now (`holder`), more or fewer \
                  of its questions wait for whoever watches it (`asks`; observing this function \
                  doesn't count as watching), or the number of things wrong on it changed (`wrong`). Returns the SessionUpdatedEvent it is called with. \
                  No args; filter on input.session_id. Private: only the browser worker calls it."

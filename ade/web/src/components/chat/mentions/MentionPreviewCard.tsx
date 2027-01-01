@@ -9,6 +9,7 @@ import { Pressable } from '@/components/ui/Pressable'
 import { useMentionProviders } from '@/lib/mentions/providers'
 import type { MentionProvider, MentionView } from '@/lib/mentions/types'
 import { useMentionView } from '@/lib/mentions/views'
+import type { LinkClick } from '@/lib/open-link'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
 import { useExtMentionRenderer } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
@@ -66,8 +67,8 @@ export function MentionPreviewCard({ name, id }: MentionPreviewCardProps) {
   }
 
   const view = state.view
-  const onOpen = () => {
-    open(view.open)
+  const onOpen = (click?: LinkClick) => {
+    open(view.open, click)
   }
   const generic = (
     <GenericMentionCard
@@ -83,7 +84,7 @@ export function MentionPreviewCard({ name, id }: MentionPreviewCardProps) {
     <ExtensionScopeProvider scope={renderer.scope}>
       <div data-iii-ui={renderer.scope} style={{ display: 'contents' }}>
         <ErrorBoundary fallback={() => generic}>
-          <Preview provider={name} view={view} open={onOpen} />
+          <Preview provider={name} view={view} open={() => onOpen()} />
         </ErrorBoundary>
       </div>
     </ExtensionScopeProvider>
@@ -94,7 +95,7 @@ interface GenericMentionCardProps {
   provider?: MentionProvider
   name: string
   view: MentionView
-  onOpen?: () => void
+  onOpen?: (click?: LinkClick) => void
 }
 
 /** Fields the generic card shows at most. */

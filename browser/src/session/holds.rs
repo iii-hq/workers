@@ -665,6 +665,26 @@ mod tests {
         (sessions, heard)
     }
 
+    #[tokio::test]
+    async fn an_agents_server_wait_ends_even_if_the_page_is_back_already() {
+        let dir = Dir::new();
+        let sessions = registry(&dir);
+        let tab = open(&sessions, OpenRequest::default());
+        let url = "http://localhost:5173/";
+        sessions.await_server(&tab, url, false);
+        assert!(sessions.may_retry(&tab.id));
+        assert!(sessions.take(&tab, "viewer"));
+        assert!(!sessions.may_retry(&tab.id));
+        assert!(sessions.give_back(&tab.id));
+        assert!(!sessions.may_retry(&tab.id));
+        sessions.await_server(&tab, url, false);
+        assert!(sessions.may_retry(&tab.id));
+        sessions.ask_person(&tab, &None, "Sign in", "Done").unwrap();
+        assert!(!sessions.may_retry(&tab.id));
+        sessions.await_server(&tab, url, true);
+        assert!(sessions.may_retry(&tab.id));
+    }
+
     // Prevents: a tab goes to sleep with a question of its page's, which is told
     // with that, and the next one is taken for the one that was told before.
     #[tokio::test]

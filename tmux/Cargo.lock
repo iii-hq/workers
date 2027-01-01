@@ -777,6 +777,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-processes"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "schemars",
+ "serde",
+ "sysinfo",
+ "tracing",
+]
+
+[[package]]
 name = "iii-quiet-traces"
 version = "0.1.0"
 dependencies = [
@@ -1769,6 +1780,7 @@ dependencies = [
  "icu_normalizer",
  "iii-config-client",
  "iii-console-ui",
+ "iii-processes",
  "iii-quiet-traces",
  "iii-sdk",
  "libc",

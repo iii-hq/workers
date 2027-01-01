@@ -1,16 +1,17 @@
-import type { ReactElement, RefObject } from 'react'
+import type { MouseEvent, ReactElement, RefObject } from 'react'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { Pressable } from '@/components/ui/Pressable'
+import { useWebLink } from '@/hooks/use-web-link'
 import { useMentionProviders } from '@/lib/mentions/providers'
 import { useMentionView } from '@/lib/mentions/views'
 import { cn } from '@/lib/utils'
 import { MentionGlyph, mentionColor, mentionIcon } from './appearance'
 import { MentionPreviewCard } from './MentionPreviewCard'
-import { useOpenMention } from './open-mention'
+import { mentionUrl, useOpenMention } from './open-mention'
 
 interface WorkerMentionPillProps {
   /** Provider token name (`kanban`). */
@@ -57,6 +58,8 @@ export function WorkerMentionPill({
     state.status === 'missing' || state.status === 'unknown-provider'
   const lastLabel = state.status === 'missing' ? state.label : undefined
   const clickable = Boolean(openOnClick && view?.open)
+  const url = mentionUrl(view?.open)
+  const link = useWebLink(url ?? '')
 
   const title =
     state.status === 'unknown-provider'
@@ -113,10 +116,14 @@ export function WorkerMentionPill({
     <Pressable
       {...pillData}
       title={title}
-      onClick={(event) => {
-        event.preventDefault()
-        open(view?.open)
-      }}
+      {...(url === null
+        ? {
+            onClick: (event: MouseEvent) => {
+              event.preventDefault()
+              open(view?.open)
+            },
+          }
+        : link.handlers)}
       className={pillClass}
     >
       {content}
@@ -133,11 +140,17 @@ export function WorkerMentionPill({
     </span>
   )
 
-  if (!view || !hoverCard) return pill
   return (
-    <MentionHoverCard name={name} id={id}>
-      {pill}
-    </MentionHoverCard>
+    <>
+      {view && hoverCard ? (
+        <MentionHoverCard name={name} id={id}>
+          {pill}
+        </MentionHoverCard>
+      ) : (
+        pill
+      )}
+      {link.menu}
+    </>
   )
 }
 

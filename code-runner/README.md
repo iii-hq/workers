@@ -225,7 +225,8 @@ another harness with its own permissions:
 `harness::turn::report`, `harness::switch`,
 `harness::handoff::*`, `kanban::question::answer`, `acp-client::*` and
 `ade::conversations::*` (an import that continues a session, and an attach,
-call the agent's `adopt`); and a `harness::send` to a
+call the agent's `adopt`); `shell::servers::stop`, the person's click that ends
+any chat's running server; and a `harness::send` to a
 conversation another harness runs (the request's `harness`, else the session's
 stored one), or one whose payload is no object. A guest gives no yes in the
 person's place either: refused are `approval::*`, its reads and events included,

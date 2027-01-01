@@ -162,7 +162,7 @@ rather than inlining them.
 
 ## Observable functions
 
-The worker hosts four private event functions: observe them, never call
+The worker hosts private event functions: observe them, never call
 them. An agent observes through `harness::observe`
 (`{ function_id, args?, filters?, once? }`); a worker uses `iii.observe`.
 
