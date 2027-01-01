@@ -22,7 +22,7 @@ pub const DISABLE_AUTO_ID: &str = "github::pr::disable-auto-merge";
 pub const DISABLE_AUTO_DESC: &str = "Take back auto-merge: GitHub no longer merges the pull request by itself when its requirements pass.";
 
 pub const REVERT_ID: &str = "github::pr::revert";
-pub const REVERT_DESC: &str = "Open a pull request that undoes a merged one. Nothing changes in the base branch until that one is merged. Returns its URL.";
+pub const REVERT_DESC: &str = "Open a pull request that undoes a merged one. Nothing changes in the base branch until that one is merged. Returns the new pull request URL in output.";
 
 pub const VIEWED_ID: &str = "github::pr::viewed";
 pub const VIEWED_DESC: &str =
