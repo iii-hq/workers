@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::common::live::{Live, call, call_as_agent};
+use crate::common::live::{Live, call, call_as_agent, defaults_of};
 use cockpit::dashboard::bus::{Bus, EngineBus, Event};
 use cockpit::dashboard::model::Board;
 use iii_sdk::errors::Error;
@@ -664,6 +664,40 @@ async fn the_person_is_only_who_is_known_to_be_one_of_their_apps() {
     let named = json!({ "change_id": "tmux" });
     let undone = live.cli(false, "cockpit::dashboard::undo", &named).unwrap();
     assert_eq!(undone["change"]["ops"][0]["id"], "tmux");
+}
+
+/// The harness of an agent's shell fills in the conversation for each function
+/// that says its field is the caller's. What was answered without it still is.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_conversation_that_is_filled_in_refuses_nothing() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let phone = live.connect_to_home("ide-android-1").await;
+    let brought = call(&phone, "cockpit::dashboard::import", today(&["chat"])).await;
+    brought.unwrap();
+    let here = json!({ "device": mac(), "view": null, "visible": true });
+    call(&phone, "cockpit::dashboard::here", here)
+        .await
+        .unwrap();
+    let defaults = defaults_of(&phone, "s-2").await;
+    // A client gave its conversation an id that is none here.
+    let odd = defaults_of(&phone, "the shop of Ana").await;
+    let shown = observe(&phone, "cockpit::dashboard::on-show").await;
+    let show = json!({ "view": "Today" });
+    for id in ["cockpit::dashboard::show", "home::show"] {
+        assert_eq!(defaults["default"][id], json!({ "session_id": "s-2" }));
+        live.cli(true, id, &show).unwrap();
+        live.cli_with(Some(&defaults), true, id, &show).unwrap();
+        live.cli_with(Some(&odd), true, id, &show).unwrap();
+    }
+    live.until("each is told", async || shown.lock().unwrap().len() == 6)
+        .await;
+    let shown = shown.lock().unwrap();
+    let says: Vec<_> = shown.iter().map(|told| &told["by"]["session_id"]).collect();
+    let (none, mine) = (&Value::Null, &json!("s-2"));
+    assert_eq!(says, [none, mine, none, none, mine, none]);
 }
 
 /// A page that an agent made, on the Dashboard: the person puts it there, and

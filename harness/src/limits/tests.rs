@@ -2210,6 +2210,16 @@ async fn no_widget_rides_another_call() {
         checked.function_id.as_deref(),
         Some("cockpit::widgets::write")
     );
+    // Of the Dashboard it is asked of none: what its shell fills in may be all it says.
+    for name in ["apply", "undo", "show"] {
+        for id in [
+            format!("cockpit::dashboard::{name}"),
+            format!("home::{name}"),
+        ] {
+            let checked = said(format!("iii call {id} --json '{{}}'")).await;
+            assert_ne!(checked.decision, check::Decision::Deny, "{checked:?}");
+        }
+    }
     let open = format!("iii call cockpit::open address=iii://app/settings session_id={MAIN}");
     let checked = said(open).await;
     assert_eq!(checked.decision, check::Decision::Ask, "{checked:?}");

@@ -287,7 +287,9 @@ under its own name.
 `by.kind` is `person`, `agent` (with its `session_id`, when it is known) or `worker`. The harness marks the calls it
 makes for an agent, and the rest go by the name the caller has on the engine: the person is only who has the name of one
 of the person's apps, and `iii call` is an agent's. A client chooses its name, so read `by` as a courtesy to the person
-and not as a permission.
+and not as a permission. An agent with a shell of its own says its conversation in `session_id`. For `cockpit::open` and
+`cockpit::dashboard::show` its harness fills that in (`caller_session_field`), and one that is no conversation's id
+counts as not said.
 
 ## Agents
 

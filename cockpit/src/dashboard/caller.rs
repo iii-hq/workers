@@ -56,14 +56,11 @@ pub struct Caller {
 }
 
 impl Caller {
-    /// An agent by its mark, or because it says its chat. `None`: neither.
+    /// An agent by its mark, or because it says its chat. `None`: neither. What
+    /// is no chat's id only says that it is one: the harness of its shell may
+    /// have filled it in, so a refusal would leave the agent without the call.
     fn marked(metadata: Option<&Value>, said: Option<&str>) -> Result<Option<Self>, Refusal> {
         let said = said.map(str::trim).filter(|said| !said.is_empty());
-        if said.is_some_and(|said| {
-            said.chars().count() > MAX_SESSION || said.contains(char::is_whitespace)
-        }) {
-            return Err(bad_op("session_id is no chat's id"));
-        }
         let stamp = metadata.map_or(&Value::Null, |metadata| &metadata[STAMP]);
         if let (Some(stamped), Some(said)) = (stamp.as_str(), said)
             && stamped != said
@@ -74,7 +71,10 @@ impl Caller {
         }
         Ok((!stamp.is_null() || said.is_some()).then(|| Self {
             who: Who::Agent,
-            session: stamp.as_str().or(said).map(str::to_string),
+            session: stamp
+                .as_str()
+                .or(said.filter(|said| is_id(said)))
+                .map(str::to_string),
             worker: None,
         }))
     }
@@ -117,6 +117,10 @@ impl Caller {
         let session = self.session.as_ref().map_or(json!(true), |id| json!(id));
         (self.who == Who::Agent).then(|| json!({ STAMP: session }))
     }
+}
+
+fn is_id(said: &str) -> bool {
+    said.chars().count() <= MAX_SESSION && !said.contains(char::is_whitespace)
 }
 
 fn forbidden(instead: &str) -> Refusal {
@@ -296,8 +300,10 @@ mod tests {
         for nothing in [None, Some(""), Some(" ")] {
             assert_eq!(marked(json!({}), nothing).unwrap(), None);
         }
-        for wrong in ["two words".to_string(), "x".repeat(201)] {
-            assert!(marked(json!({}), Some(&wrong)).is_err());
+        for odd in ["two words".to_string(), "x".repeat(201)] {
+            let said = marked(json!({}), Some(&odd)).unwrap().unwrap();
+            assert_eq!((said.who, said.session), (Who::Agent, None));
+            assert!(marked(json!({ "__harness_session": "s-1" }), Some(&odd)).is_err());
         }
     }
 
