@@ -3282,7 +3282,9 @@ chat stays. The pending pick and the transcript say when the mode changes.
 
 The person has to confirm a move when the new agent may ask less.
 
-- On Manual or Auto, this includes any agent that goes by its own settings.
+- On Manual or Auto, this includes any agent that goes by its own settings, and
+  each move away from iii: an agent that follows the mode asks there too, but not
+  about everything iii asks about.
 - On Auto or Full, it includes a move where nobody can say whether the old agent
   asked for more. An agent that follows the mode and has no `options::get`, such as
   Claude Code, says so at release (`asks`): nothing is asked before, and the

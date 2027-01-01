@@ -56,6 +56,26 @@ async fn move_to(stack: &Stack, to: &str, yes: Value) -> Result<(), Value> {
         })
 }
 
+/// With the person's yes, where there is a question.
+async fn leave_iii(stack: &Stack, to: &str) {
+    if let Err(refused) = move_to(stack, to, Value::Null).await {
+        move_to(stack, to, question(Err(refused))).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leaving_iii_says_that_the_next_agent_asks_about_less() {
+    for (mode, says) in [("manual", "Manual"), ("auto", "Auto")] {
+        let stack = chat(III, mode).await;
+        let refused = move_to(&stack, CLAUDE, Value::Null).await.unwrap_err();
+        assert_eq!(
+            refused["needs_yes"]["sentence"],
+            format!("Claude Code asks you on {says} too, but not about everything iii asks about.")
+        );
+        assert_eq!(stack.data.lock().unwrap().harness, III);
+    }
+}
+
 fn question(answer: Result<(), Value>) -> Value {
     let refused = answer.unwrap_err();
     assert_eq!(refused["reason"], "needs_yes", "{refused}");
@@ -69,8 +89,8 @@ async fn each_move_asks_only_when_the_new_agent_may_ask_less() {
     // Whether the switch needs a yes on Manual, Auto and Full. Claude Code tells
     // at release what it asked, and nobody is asked before it has.
     for (from, to, answers) in [
-        (III, CLAUDE, [false, false, false]),
-        (III, FOLLOWS, [false, false, false]),
+        (III, CLAUDE, [true, true, false]),
+        (III, FOLLOWS, [true, true, false]),
         (III, OWN, [true, true, false]),
         (CLAUDE, III, [false, false, false]),
         (CLAUDE, FOLLOWS, [false, false, false]),
@@ -122,7 +142,7 @@ async fn a_project_set_to_ask_keeps_asking_when_the_chat_leaves_claude_code() {
             crate::configuration::apply_config(&stack.deps.config, cfg).await;
             let project = project_with(&stack, "demo", "off").await;
             stack.data.lock().unwrap().metadata["project_id"] = json!(project);
-            move_to(&stack, CLAUDE, Value::Null).await.unwrap();
+            leave_iii(&stack, CLAUDE).await;
             finished_turn(&stack).await;
             let turns = stack.calls("claude-code::harness::turn");
             assert_eq!(
@@ -204,7 +224,7 @@ async fn a_worker_that_says_nothing_about_what_it_asked_needs_a_yes_on_full() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_of_any_name_that_follows_the_mode_hears_it_in_copies_too() {
     let stack = chat(III, "manual").await;
-    move_to(&stack, "other", Value::Null).await.unwrap();
+    leave_iii(&stack, "other").await;
     {
         let mut data = stack.data.lock().unwrap();
         let copy = json!({"session_id":"copy", "forked_from":"s1", "harness":"other",
@@ -228,8 +248,8 @@ async fn a_pick_checks_the_destination_again_when_the_message_comes() {
         let answer = switch(&stack.deps, serde_json::from_value(pick).unwrap())
             .await
             .unwrap();
-        let pending = answer.pending.unwrap();
-        assert!(pending.permissions.is_none() && pending.needs_yes.is_none());
+        let asked = answer.pending.unwrap().needs_yes;
+        assert_eq!(asked.is_some(), mode != "full");
         two_goes_its_own_way(&stack);
         let message = request(json!({"session_id":"s1", "message":"go on", "idempotency_key":"k"}));
         let answer = send(&stack.deps, message).await;
@@ -239,6 +259,8 @@ async fn a_pick_checks_the_destination_again_when_the_message_comes() {
         } else {
             let body: Value = serde_json::from_str(&answer.unwrap_err().to_string()).unwrap();
             assert_eq!(body["reason"], "needs_yes");
+            // Another agent than the one that was picked then: a question of its own.
+            assert_ne!(body["needs_yes"]["id"], asked.unwrap().id);
             assert_eq!(stack.data.lock().unwrap().harness, III);
         }
     }

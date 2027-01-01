@@ -6,8 +6,9 @@
 //!
 //! - An old agent that asked for more than the mode says takes the chat to
 //!   Manual with it ([`Rights::set_manual`]).
-//! - A new agent that does not follow the mode may ask less than the chat did,
-//!   and so may any without a gate, or on Auto or Full when nobody knows what
+//! - iii's own agent asks about more on Manual and on Auto than another one that
+//!   follows the mode, and a new agent that does not follow it may ask less than
+//!   the chat did. So may any without a gate, or on Auto or Full when nobody knows what
 //!   the old one asked. Then the person has to say yes first ([`Rights::question`]).
 //!
 //! The old agent can also say at release that it asked for more. One that
@@ -194,6 +195,18 @@ impl Rights {
             (Mode::Auto, Asks::Unknown) if self.follows => {
                 return Some(format!(
                     "Nobody can say whether {from} asked for more than this chat's Auto. {to} follows the chat's mode, and on Auto it may act without asking."
+                ));
+            }
+            // The gate holds every call of iii's own agent. Another one has tools of its
+            // own, and says itself which of them ask.
+            (Mode::Manual | Mode::Auto, _) if self.follows && self.from == III => {
+                let mode = if self.mode == Mode::Manual {
+                    "Manual"
+                } else {
+                    "Auto"
+                };
+                return Some(format!(
+                    "{to} asks you on {mode} too, but not about everything {from} asks about."
                 ));
             }
             _ if self.follows => return None,

@@ -149,7 +149,7 @@
   mode holds from the first turn on. A profile, instructions and skills it had in
   iii before do not come back, and the chat's line says which.
 - **A yes to a switch counts for the question shown.** On Manual and Auto,
-  a chat leaving iii for an agent that uses its own settings needs a yes.
+  a chat leaving iii needs a yes: no other agent asks about everything iii does.
   A stopped gate also needs a yes. Send the `id` in `needs_yes { id, sentence }`
   as `confirmed` from one of the person's apps (`yes_not_from_person`).
   For a pick, send the pick again with that `confirmed`. The message waits
