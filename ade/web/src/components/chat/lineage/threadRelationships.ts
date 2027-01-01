@@ -31,6 +31,10 @@ export interface ThreadShell {
   readonly name?: string
   /** A side chat's own messages. */
   readonly messageCount?: number | null
+  /** A question, distinct from a pending call. */
+  readonly needsAnswer?: boolean
+  /** The spawn link a fork may have inherited. */
+  readonly spawnedBy?: string
   /** What this tab holds of it; absent for a chat only the engine lists. */
   readonly conversation?: Conversation
 }

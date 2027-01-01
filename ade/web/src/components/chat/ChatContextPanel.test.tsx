@@ -346,13 +346,17 @@ describe('ChatContextPanel', () => {
       )?.textContent
     }
     expect(await header(chat('a', asks))).toContain('1 needs you')
+    const done = chat('done', { parentId: 'main', status: 'done' })
+    expect(await header(done)).toContain('1 done')
     const both = await header(
+      done,
       chat('a', asks),
       chat('b', asks),
       chat('c', { parentId: 'main', status: 'working' }),
     )
     expect(both).toContain('2 need you')
     expect(both).toContain('1 running')
+    expect(both).toContain('1 done')
   })
 
   it('lists the parent, a fork and a sub-agent in one section', async () => {

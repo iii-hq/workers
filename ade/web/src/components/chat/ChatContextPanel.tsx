@@ -932,6 +932,7 @@ export function ChatContextPanel({
         connectionState,
         sideChats: sideChatRows,
         engineSubagents: items?.subagents,
+        nestedSubagents: items?.nested_subagents,
         turns: items?.subagent_turns,
       }),
     [conversation, conversations, connectionState, sideChatRows, items],
@@ -1756,7 +1757,9 @@ export function ChatContextPanel({
           label="Related chats"
           count={related.total || undefined}
           extra={
-            relatedNow.needYou > 0 || relatedNow.running > 0 ? (
+            relatedNow.needYou > 0 ||
+            relatedNow.running > 0 ||
+            relatedNow.done > 0 ? (
               <span className="flex shrink-0 items-center gap-1.5 text-meta font-normal whitespace-nowrap text-ink">
                 {relatedNow.needYou > 0 ? (
                   <>
@@ -1775,6 +1778,19 @@ export function ChatContextPanel({
                   >
                     <StatusDot tone="accent" pulse />
                     {relatedNow.running} running
+                  </span>
+                ) : null}
+                {relatedNow.done > 0 ? (
+                  <span
+                    className={cn(
+                      'text-ink-faint',
+                      relatedNow.needYou > 0 && relatedNow.running > 0
+                        ? '@max-lg/context:hidden'
+                        : (relatedNow.needYou > 0 || relatedNow.running > 0) &&
+                            '@max-md/context:hidden',
+                    )}
+                  >
+                    {relatedNow.done} done
                   </span>
                 ) : null}
               </span>

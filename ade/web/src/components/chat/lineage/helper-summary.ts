@@ -1,4 +1,3 @@
-import { isWaitingOnAnswer } from '@/lib/chat-activity'
 import { agentRows, type Lineage } from './lineage-tree'
 import {
   type ThreadRelationshipTreeRow,
@@ -24,28 +23,18 @@ function needsPerson(
   lineage: Lineage,
   { threadId }: ThreadRelationshipTreeRow,
 ): boolean {
-  const conversation = lineage.graph.nodes.get(threadId)?.thread?.conversation
-  return (
-    conversation !== undefined &&
-    // A chat nobody has open keeps old messages: only its status counts then.
-    isWaitingOnAnswer(
-      conversation,
-      conversation.status === 'working' && conversation.hydrated === true,
-    )
-  )
+  return lineage.graph.nodes.get(threadId)?.thread?.needsAnswer === true
 }
 
-/** What the section's header says: how many of this chat's helpers, at any depth,
- * wait for the person, and how many other chats in it run. */
-export function headerSummary(lineage: Lineage): {
-  needYou: number
-  running: number
-} {
-  const waiting = agentRows(lineage.rows).filter((row) =>
-    needsPerson(lineage, row),
-  )
-  const both = waiting.filter(({ edge }) => edge.status === 'running').length
-  return { needYou: waiting.length, running: lineage.running - both }
+/** Only this chat's helpers, including folded ones at every depth. */
+export function headerSummary(lineage: Lineage) {
+  let needYou = 0
+  let done = 0
+  for (const row of agentRows(lineage.rows)) {
+    if (needsPerson(lineage, row)) needYou++
+    else if (row.edge.status === 'completed') done++
+  }
+  return { needYou, running: lineage.running, done }
 }
 
 /** All this chat's helpers, including folded rows and deeper descendants.

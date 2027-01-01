@@ -23,10 +23,17 @@ export interface ContextSubagentItem {
   session_id: string
   title: string
   status: string
+  awaiting_answer?: boolean
+  phase?: 'stopped' | 'queued' | 'waiting'
+  forked_from?: string
   display?: string
   started_at_ms: number
   ended_at_ms?: number
   descendants: number
+}
+
+export interface NestedSubagentItem extends ContextSubagentItem {
+  parent_session_id: string
 }
 
 /** The last turn of a sub-agent at any depth; without an end while it runs. */
@@ -98,6 +105,7 @@ export interface ContextItems {
   message_count: number
   generated_at_ms: number
   subagents: ContextSubagentItem[]
+  nested_subagents?: NestedSubagentItem[]
   /** Empty from a harness that predates it. */
   subagent_turns: SubagentTurn[]
   pull_requests: ContextPullRequestItem[]
@@ -132,6 +140,23 @@ function oneOf<T extends string>(
   return options.includes(value as T) ? (value as T) : undefined
 }
 
+function subagent(s: Record<string, unknown>): ContextSubagentItem | null {
+  const id = str(s.session_id)
+  if (!id) return null
+  return {
+    session_id: id,
+    title: str(s.title) ?? id,
+    status: str(s.status) ?? 'unknown',
+    awaiting_answer: s.awaiting_answer === true,
+    phase: oneOf(s.phase, ['stopped', 'queued', 'waiting'] as const),
+    forked_from: str(s.forked_from),
+    display: str(s.display),
+    started_at_ms: num(s.started_at_ms) ?? 0,
+    ended_at_ms: num(s.ended_at_ms),
+    descendants: num(s.descendants) ?? 0,
+  }
+}
+
 /** The response, defensively: unknown fields dropped, rows without ids skipped. */
 export function parseContextItems(raw: unknown): ContextItems {
   const r = record(raw)
@@ -139,20 +164,13 @@ export function parseContextItems(raw: unknown): ContextItems {
     session_id: str(r.session_id) ?? '',
     message_count: num(r.message_count) ?? 0,
     generated_at_ms: num(r.generated_at_ms) ?? 0,
-    subagents: list(r.subagents).flatMap((s) => {
-      const id = str(s.session_id)
-      if (!id) return []
-      return [
-        {
-          session_id: id,
-          title: str(s.title) ?? id,
-          status: str(s.status) ?? 'unknown',
-          display: str(s.display),
-          started_at_ms: num(s.started_at_ms) ?? 0,
-          ended_at_ms: num(s.ended_at_ms),
-          descendants: num(s.descendants) ?? 0,
-        },
-      ]
+    subagents: list(r.subagents).flatMap((s) => subagent(s) ?? []),
+    nested_subagents: list(r.nested_subagents).flatMap((s) => {
+      const item = subagent(s)
+      const parent = str(s.parent_session_id)
+      return item && parent && parent !== item.session_id
+        ? [{ ...item, parent_session_id: parent }]
+        : []
     }),
     subagent_turns: list(r.subagent_turns).flatMap((t) => {
       const id = str(t.session_id)

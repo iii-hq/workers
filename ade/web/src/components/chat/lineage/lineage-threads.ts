@@ -4,8 +4,16 @@
  * sub-agent's last turn.
  */
 
-import type { SubagentTurn } from '@/lib/backend/context-items'
-import { isAwaitingAnswer, isWaitingOnObserver } from '@/lib/chat-activity'
+import type {
+  ContextSubagentItem,
+  NestedSubagentItem,
+  SubagentTurn,
+} from '@/lib/backend/context-items'
+import {
+  isAwaitingAnswer,
+  isWaitingOnAnswer,
+  isWaitingOnObserver,
+} from '@/lib/chat-activity'
 import {
   isSideChat,
   SIDE_CHAT_QUESTION_KEY,
@@ -22,15 +30,11 @@ import {
 import type { ThreadShell } from './threadRelationships'
 
 /** A sub-agent as `harness::context-items` lists it. */
-export interface EngineSubagent {
-  session_id: string
-  title: string
-  status: string
-  display?: string
-  started_at_ms: number
-  ended_at_ms?: number
-  /** The sub-agents under it, at any depth. */
+export interface EngineSubagent
+  extends Omit<ContextSubagentItem, 'descendants'> {
+  /** Older engines omitted this count. */
   descendants?: number
+  parent_session_id?: string
 }
 
 export interface LineageThreadsInput {
@@ -43,6 +47,7 @@ export interface LineageThreadsInput {
    */
   sideChats?: readonly SideChatRow[]
   engineSubagents?: readonly EngineSubagent[]
+  nestedSubagents?: readonly NestedSubagentItem[]
   /** The last turn of each sub-agent, as the engine read them. */
   turns?: readonly SubagentTurn[]
 }
@@ -70,6 +75,7 @@ export function lineageThreads({
   connectionState,
   sideChats,
   engineSubagents = [],
+  nestedSubagents = [],
   turns = [],
 }: LineageThreadsInput): ThreadShell[] {
   const threads = [conversationThread(current, connectionState)]
@@ -115,33 +121,38 @@ export function lineageThreads({
 
   // Sub-agents this tab has not loaded, and the fork of a deleted one, which
   // the engine still counts here: it stays reachable under this chat.
-  const listed = new Set(engineSubagents.map(({ session_id }) => session_id))
-  for (const item of engineSubagents) {
+  const listed = new Map<string, EngineSubagent>()
+  for (const item of [...engineSubagents, ...nestedSubagents]) {
+    if (!listed.has(item.session_id)) listed.set(item.session_id, item)
+  }
+  const known = (id: string) => held.has(id) || listed.has(id)
+  for (const item of listed.values()) {
+    const parent = item.parent_session_id ?? current.id
     const conversation = held.get(item.session_id)
+    const source = item.forked_from
+    const from = source && known(source) ? source : parent
     if (!conversation) {
-      threads.push(engineThread(item, current.id))
+      threads.push(engineThread(item, from, parent))
       continue
     }
     const { parentThreadId, relationshipToParent } = lineageOf(conversation)
-    if (
-      isSideChat(conversation) ||
-      (parentThreadId &&
-        (held.has(parentThreadId) || listed.has(parentThreadId)))
-    )
+    if (isSideChat(conversation) || (parentThreadId && known(parentThreadId)))
       continue
     const index = threads.findIndex(({ id }) => id === conversation.id)
-    const thread = threads[index]
-    if (!thread) continue
+    if (index < 0) continue
     if (!parentThreadId) {
-      // A chat that was just created says who started it only with its
-      // metadata. The engine knows until then.
-      if (conversation.hierarchyResolved !== true)
-        threads[index] = engineThread(item, current.id)
-    } else
-      threads[index] = {
-        ...thread,
-        lineage: { parentThreadId: current.id, relationshipToParent },
+      if (conversation.hierarchyResolved === true) continue
+      // A new placeholder has neither a spawn link nor a turn yet.
+      if (conversation.status === 'idle' && !conversation.hydrated) {
+        threads[index] = engineThread(item, from, parent)
+        continue
       }
+    }
+    threads[index] = conversationThread(conversation, connectionState, {
+      parentThreadId: from,
+      relationshipToParent:
+        relationshipToParent ?? (source ? 'fork' : 'subagent'),
+    })
   }
   const turnOf = new Map(turns.map((turn) => [turn.session_id, turn]))
   return threads.map((thread) => ({
@@ -172,12 +183,21 @@ function turnTimes(
 function conversationThread(
   conversation: Conversation,
   connectionState: IIIConnectionState,
+  lineage = lineageOf(conversation),
 ): ThreadShell {
   const { id, title } = conversation
-  const lineage = lineageOf(conversation)
   const isSubagent = lineage.relationshipToParent === 'subagent'
+  // Only a live transcript can reveal a question before the turn ends.
+  const needsAnswer =
+    isSubagent &&
+    isWaitingOnAnswer(
+      conversation,
+      conversation.status === 'working' && conversation.hydrated === true,
+    )
   const status = isSubagent
-    ? subagentStatus(conversation, connectionState)
+    ? needsAnswer
+      ? 'waiting'
+      : subagentStatus(conversation, connectionState)
     : chatStatus(conversation, connectionState)
   const name = isSubagent ? subagentName(conversation) : null
   return {
@@ -191,19 +211,32 @@ function conversationThread(
     lineage,
     ...(name && name !== title ? { name } : {}),
     conversation,
+    needsAnswer,
+    spawnedBy:
+      conversation.parentId ??
+      (isSubagent ? (lineage.parentThreadId ?? undefined) : undefined),
   }
 }
 
-function engineThread(item: EngineSubagent, parentId: string): ThreadShell {
+function engineThread(
+  item: EngineSubagent,
+  parentId: string,
+  spawnedBy: string,
+): ThreadShell {
   return {
     id: item.session_id,
     title: item.title,
-    status: engineStatus(item.status),
+    status: item.awaiting_answer ? 'waiting' : engineStatus(item),
+    needsAnswer: item.awaiting_answer,
+    spawnedBy,
     createdAt: item.started_at_ms || null,
     updatedAt: item.ended_at_ms ?? null,
     startedAt: null,
     completedAt: null,
-    lineage: { parentThreadId: parentId, relationshipToParent: 'subagent' },
+    lineage: {
+      parentThreadId: parentId,
+      relationshipToParent: item.forked_from ? 'fork' : 'subagent',
+    },
     ...(item.display && item.display !== item.title
       ? { name: item.display }
       : {}),
@@ -227,9 +260,7 @@ function subagentStatus(
   conversation: Conversation,
   connectionState: IIIConnectionState,
 ): string {
-  // A question nobody answered is not finished, whatever the turn says.
-  if (isAwaitingAnswer(conversation) || isWaitingOnObserver(conversation))
-    return 'waiting'
+  if (isWaitingOnObserver(conversation)) return 'waiting'
   const status = deriveSubagentVisualStatus(conversation, connectionState)
   if (conversation.status === 'working') {
     // "waiting for <model>" is the phase of every reply being written, and
@@ -254,7 +285,10 @@ function chatStatus(
 }
 
 /** `running`, `done` or `failed`; older engines also said `cancelled`. */
-function engineStatus(status: string): string {
+function engineStatus({ status, phase }: EngineSubagent): string {
+  if (phase === 'stopped') return 'interrupted'
+  if (phase === 'waiting') return 'waiting'
+  if (phase === 'queued') return 'pending'
   if (/cancel|stop/.test(status)) return 'interrupted'
   if (/fail|error/.test(status)) return 'failed'
   return /running|working|queued|waiting|started/.test(status)

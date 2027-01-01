@@ -113,7 +113,9 @@ export function ThreadRelationshipRow({
     ? 'Deleted'
     : status === null && !thread
       ? null
-      : threadRelationshipStatusLabel(status)
+      : kind === 'subagent' && thread?.needsAnswer
+        ? 'Needs you'
+        : threadRelationshipStatusLabel(status)
   const count = thread?.messageCount
   const facts = (
     <SubagentTooltipContent

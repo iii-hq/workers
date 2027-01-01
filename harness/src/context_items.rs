@@ -84,6 +84,18 @@ pub struct SubagentItem {
     pub title: String,
     /// `running`, `done` or `failed`.
     pub status: String,
+    /// The subagent asked a question the person has yet to answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_answer: bool,
+    /// A more specific state when the status alone would mislead: `stopped`, `queued` or `waiting`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// Who started it, for nested subagents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    /// A fork inherits its source's spawn link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<String>,
     /// The `subagent_display` label (for example "Explore").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<String>,
@@ -226,6 +238,9 @@ pub struct ContextItemsResponse {
     pub message_count: u64,
     pub generated_at_ms: i64,
     pub subagents: Vec<SubagentItem>,
+    /// Helpers below the direct ones, newest activity first. Up to 200, always keeping questions and their parents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested_subagents: Vec<SubagentItem>,
     /// The last turn of each subagent, at any depth, of the 200 most
     /// recently active. One that never ran a turn, or whose record can't be
     /// read in time, is left out.
@@ -1441,6 +1456,11 @@ pub fn subagent_status(status: Option<&str>) -> &'static str {
     }
 }
 
+fn awaiting_answer(child: &SessionSummary) -> bool {
+    child.status.as_deref() == Some("done")
+        && child.status_reason.as_deref() == Some(crate::session_status::AWAITING_ANSWER_REASON)
+}
+
 fn subagent_item(child: &SessionSummary, descendants: u64) -> SubagentItem {
     let display = child
         .metadata
@@ -1458,11 +1478,79 @@ fn subagent_item(child: &SessionSummary, descendants: u64) -> SubagentItem {
             child.title.clone()
         },
         status: status.into(),
+        awaiting_answer: awaiting_answer(child),
+        phase: match (child.status.as_deref(), child.status_reason.as_deref()) {
+            (Some("done"), Some("stopped")) => Some("stopped".into()),
+            (Some("working"), Some(crate::session_status::PARKED_PHASE)) => Some("waiting".into()),
+            (Some("idle"), _) if child.message_count == 0 => Some("queued".into()),
+            (Some("idle"), _) => Some("waiting".into()),
+            _ => None,
+        },
+        parent_session_id: None,
+        forked_from: child.forked_from.clone(),
         display,
         started_at_ms: child.created_at,
         ended_at_ms: (status != "running").then_some(child.updated_at),
         descendants,
     }
+}
+
+/// The walk lists parents before their children. Count from the leaves up
+/// before limiting the rows, so a parent still knows about omitted helpers.
+fn nested_subagents(root: &str, descendants: &[Descendant]) -> Vec<SubagentItem> {
+    let mut counts = HashMap::<&str, u64>::new();
+    let mut parents = HashMap::new();
+    let mut nested = Vec::new();
+    for child in descendants.iter().rev().map(|d| &d.summary) {
+        let Some(parent) = child.meta_str("parent_session_id") else {
+            continue;
+        };
+        if parent == root {
+            continue;
+        }
+        let id = child.session_id.as_str();
+        let below = counts.get(id).copied().unwrap_or_default();
+        *counts.entry(parent).or_default() += 1 + below;
+        parents.insert(id, parent);
+        nested.push(child);
+    }
+    nested.sort_by_key(|child| std::cmp::Reverse(child.updated_at));
+
+    // Reserve complete paths for questions first. A recent helper without
+    // its older parent would be unreachable from the conversation.
+    let mut keep = HashSet::<&str>::new();
+    for child in nested
+        .iter()
+        .filter(|child| awaiting_answer(child))
+        .chain(&nested)
+    {
+        let asking = awaiting_answer(child);
+        if !asking && keep.len() >= turns::AGENTS {
+            break;
+        }
+        let mut path = Vec::new();
+        let mut id = child.session_id.as_str();
+        while let Some(&parent) = parents.get(id) {
+            if keep.contains(id) {
+                break;
+            }
+            path.push(id);
+            id = parent;
+        }
+        if asking || keep.len() + path.len() <= turns::AGENTS {
+            keep.extend(path);
+        }
+    }
+    nested
+        .into_iter()
+        .filter(|child| keep.contains(child.session_id.as_str()))
+        .map(|child| {
+            let id = child.session_id.as_str();
+            let mut item = subagent_item(child, counts.get(id).copied().unwrap_or_default());
+            item.parent_session_id = Some(parents[id].to_owned());
+            item
+        })
+        .collect()
 }
 
 async fn children(
@@ -1508,11 +1596,13 @@ async fn subagents(
     use futures_util::stream::{self, StreamExt, TryStreamExt};
 
     let mut direct = children(session, session_id).await?;
+    let mut listed = HashSet::from([session_id.to_owned()]);
+    direct.retain(|child| listed.insert(child.session_id.clone()));
     direct.sort_by_key(|child| std::cmp::Reverse(child.created_at));
     // Per direct subagent: its spawn's entry here, what was seen below it,
     // its descendants in breadth-first order.
     let links: Vec<Option<String>> = direct.iter().map(spawn_entry_id).collect();
-    let mut seen: Vec<HashSet<String>> = vec![HashSet::new(); direct.len()];
+    let mut expanded = vec![0; direct.len()];
     let mut below: Vec<Vec<Descendant>> = vec![Vec::new(); direct.len()];
     let mut level: Vec<(usize, String)> = direct
         .iter()
@@ -1522,8 +1612,9 @@ async fn subagents(
     while !level.is_empty() {
         let expand: Vec<(usize, String)> = level
             .into_iter()
-            .filter(|(top, id)| {
-                seen[*top].insert(id.clone()) && seen[*top].len() <= DESCENDANTS_CAP
+            .filter(|(top, _)| {
+                expanded[*top] += 1;
+                expanded[*top] <= DESCENDANTS_CAP
             })
             .collect();
         let found: Vec<(usize, Vec<SessionSummary>)> = stream::iter(expand)
@@ -1534,6 +1625,9 @@ async fn subagents(
         level = Vec::new();
         for (top, kids) in found {
             for grandchild in kids {
+                if !listed.insert(grandchild.session_id.clone()) {
+                    continue;
+                }
                 level.push((top, grandchild.session_id.clone()));
                 below[top].push(Descendant {
                     by: files::FileBy {
@@ -1930,6 +2024,7 @@ pub async fn handle(
         tracing::warn!(session_id = id, %error, "could not list the subagents");
         (Vec::new(), Vec::new())
     });
+    let nested_subagents = nested_subagents(id, &descendants);
     let agents = turns::recent(descendants.iter().map(|d| &d.summary));
     let ((files, files_left, child_links), subagent_turns) = tokio::join!(
         files_of(deps, &session, &summary, &index, descendants),
@@ -1950,6 +2045,7 @@ pub async fn handle(
         message_count: summary.message_count,
         generated_at_ms: crate::types::message::AgentMessage::now_ms(),
         subagents,
+        nested_subagents,
         subagent_turns,
         pull_requests,
         links,

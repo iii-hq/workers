@@ -388,6 +388,10 @@
       },
       "SubagentItem": {
         "properties": {
+          "awaiting_answer": {
+            "description": "The subagent asked a question the person has yet to answer.",
+            "type": "boolean"
+          },
           "descendants": {
             "description": "Sessions below this one (its own subagents and theirs).",
             "format": "uint64",
@@ -405,6 +409,27 @@
             "format": "int64",
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "forked_from": {
+            "description": "A fork inherits its source's spawn link.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent_session_id": {
+            "description": "Who started it, for nested subagents.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "phase": {
+            "description": "A more specific state when the status alone would mislead: `stopped`, `queued` or `waiting`.",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -524,6 +549,13 @@
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"
+      },
+      "nested_subagents": {
+        "description": "Helpers below the direct ones, newest activity first. Up to 200, always keeping questions and their parents.",
+        "items": {
+          "$ref": "#/definitions/SubagentItem"
+        },
+        "type": "array"
       },
       "pull_requests": {
         "items": {

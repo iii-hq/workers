@@ -104,6 +104,40 @@ describe('harness::context-items parsing (§1.2.4)', () => {
     expect(items.links[1]).not.toHaveProperty('session_id')
   })
 
+  it('reads questions at both depths and accepts an older harness', () => {
+    const items = parseContextItems({
+      subagents: [{ session_id: 'a', awaiting_answer: true }],
+      nested_subagents: [
+        {
+          session_id: 'b',
+          parent_session_id: 'a',
+          awaiting_answer: true,
+          status: 'done',
+        },
+        {
+          session_id: 'c',
+          parent_session_id: 'a',
+          awaiting_answer: 'false',
+          phase: 'waiting',
+        },
+        { session_id: 'orphan' },
+        { parent_session_id: 'a' },
+      ],
+    })
+    expect(items.subagents[0]?.awaiting_answer).toBe(true)
+    expect(items.nested_subagents).toMatchObject([
+      {
+        session_id: 'b',
+        parent_session_id: 'a',
+        awaiting_answer: true,
+        status: 'done',
+      },
+      { session_id: 'c', awaiting_answer: false, phase: 'waiting' },
+    ])
+    expect(parseContextItems(wire).nested_subagents).toEqual([])
+    expect(parseContextItems(wire).subagents[0]?.awaiting_answer).toBe(false)
+  })
+
   it('reads the last turns, and none from an older harness', () => {
     const { subagent_turns } = parseContextItems({
       subagent_turns: [

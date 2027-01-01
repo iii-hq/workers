@@ -18,7 +18,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 
 /// Subagents whose last turn is told (the most recently active).
-const AGENTS: usize = 200;
+pub(super) const AGENTS: usize = 200;
 /// Subagents read at once.
 const CONCURRENCY: usize = 8;
 /// The most one call waits for all of them.

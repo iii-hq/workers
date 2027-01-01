@@ -410,6 +410,73 @@ fn subagents_read_their_status_and_label() {
     assert_eq!(subagent_status(Some("done")), "done");
 }
 
+#[test]
+fn a_question_is_present_only_until_the_helper_resumes() {
+    let mut child: SessionSummary = serde_json::from_value(json!({
+        "session_id": "child", "status": "done", "status_reason": "awaiting answer"
+    }))
+    .unwrap();
+    assert!(subagent_item(&child, 0).awaiting_answer);
+    child.status = Some("working".into());
+    child.status_reason = Some(crate::session_status::PARKED_PHASE.into());
+    let item = subagent_item(&child, 0);
+    assert_eq!(item.phase.as_deref(), Some("waiting"));
+    assert!(json!(item).get("awaiting_answer").is_none());
+    child.status = Some("done".into());
+    child.status_reason = Some("stopped".into());
+    assert_eq!(subagent_item(&child, 0).phase.as_deref(), Some("stopped"));
+    child.status_reason = None;
+    let done = subagent_item(&child, 0);
+    assert!(!done.awaiting_answer);
+    assert_eq!(done.phase, None);
+}
+
+fn helper(id: &str, parent: &str, updated: i64, asks: bool) -> Descendant {
+    let mut child = descendant(id, 1, updated, "done");
+    child.summary.metadata = json!({ "parent_session_id": parent }).as_object().cloned();
+    child.summary.status_reason =
+        asks.then(|| crate::session_status::AWAITING_ANSWER_REASON.into());
+    child
+}
+
+#[test]
+fn nested_questions_keep_their_parents_even_when_they_are_old() {
+    let mut tree = vec![
+        helper("direct", "main", 0, false),
+        helper("middle", "direct", 1, false),
+    ];
+    for i in 1..=turns::AGENTS {
+        tree.push(helper(
+            &format!("recent{i}"),
+            "direct",
+            10 + i as i64,
+            false,
+        ));
+    }
+    tree.push(helper("question", "middle", 2, true));
+    let rows = nested_subagents("main", &tree);
+    assert_eq!(rows.len(), turns::AGENTS);
+    assert_eq!(rows[0].session_id, "recent200");
+    assert!(!rows.iter().any(|row| row.session_id == "direct"));
+    let question = &rows[rows.len() - 2];
+    assert_eq!(question.parent_session_id.as_deref(), Some("middle"));
+    assert!(question.awaiting_answer);
+    let middle = rows.last().unwrap();
+    assert_eq!(middle.session_id, "middle");
+    assert_eq!(middle.parent_session_id.as_deref(), Some("direct"));
+    assert_eq!(middle.descendants, 1);
+}
+
+#[test]
+fn questions_alone_can_exceed_the_limit() {
+    let tree: Vec<_> = (0..=turns::AGENTS)
+        .map(|i| helper(&format!("child{i}"), "direct", i as i64, true))
+        .collect();
+    let rows = nested_subagents("main", &tree);
+    assert_eq!(rows.len(), tree.len());
+    assert!(rows.iter().all(|row| row.awaiting_answer));
+}
+
 /// The index scans only what was added since, plus the last entry again (it
 /// may have been streaming): the result equals one full scan.
 #[test]

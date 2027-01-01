@@ -40,8 +40,14 @@ export function lineageRowKind(
 export function deriveLineage(
   input: LineageThreadsInput,
   {
-    maxRows = DEFAULT_MAX_SUBAGENT_DESCENDANTS,
-    maxDepth = DEFAULT_MAX_SUBAGENT_DEPTH,
+    // Leave room for the paths the harness kept, including old questions.
+    maxRows = DEFAULT_MAX_SUBAGENT_DESCENDANTS +
+      (input.engineSubagents?.length ?? 0) +
+      (input.nestedSubagents?.length ?? 0),
+    maxDepth = Math.max(
+      DEFAULT_MAX_SUBAGENT_DEPTH,
+      1 + (input.nestedSubagents?.length ?? 0),
+    ),
   } = {},
 ): Lineage {
   const currentThreadId = input.conversation.id
@@ -52,7 +58,7 @@ export function deriveLineage(
     maxRows,
     maxDepth,
   })
-  const unloaded = unloadedAgents(graph, tree.rows, input.engineSubagents)
+  const unloaded = unloadedAgents(graph, tree.rows, input)
   const parents = tree.rows.filter(({ edge }) =>
     isParentThreadRelationship(edge, currentThreadId),
   ).length
@@ -65,36 +71,36 @@ export function deriveLineage(
       tree.total - parents,
     ),
     unloaded,
-    running: lineageRows(tree.rows).filter(
-      ({ threadId, edge }) =>
-        threadId === edge.targetThreadId && edge.status === 'running',
+    running: agentRows(tree.rows).filter(
+      ({ edge }) => edge.status === 'running',
     ).length,
   }
 }
 
 /**
- * The engine counts the agents under each one, the list holds the loaded. Both
- * by who started them: a fork is listed under its source but keeps that link.
+ * Count from the leaves up. A missing helper belongs to the nearest listed
+ * ancestor and already contributes to every count above it. A fork is shown
+ * under its source but the harness counts it by its inherited spawn link.
  */
 function unloadedAgents(
   graph: ThreadRelationshipGraph,
   rows: readonly ThreadRelationshipTreeRow[],
-  engineSubagents: LineageThreadsInput['engineSubagents'],
+  { engineSubagents = [], nestedSubagents = [] }: LineageThreadsInput,
 ): ReadonlyMap<string, number> {
   const unloaded = new Map<string, number>()
-  for (const { session_id, descendants = 0 } of engineSubagents ?? []) {
-    const row = lineageRows(rows).find(
-      ({ threadId }) => threadId === session_id,
-    )
-    if (!row) continue
-    const family = new Set([session_id])
-    for (const { threadId } of lineageRows(row.children)) {
-      const startedBy =
-        graph.nodes.get(threadId)?.thread?.conversation?.parentId
-      if (startedBy && family.has(startedBy)) family.add(threadId)
-    }
-    const missing = descendants - (family.size - 1)
-    if (missing > 0) unloaded.set(session_id, missing)
+  if (!engineSubagents.length) return unloaded
+  const expected = new Map<string, number>()
+  for (const item of [...engineSubagents, ...nestedSubagents]) {
+    if (item.descendants) expected.set(item.session_id, item.descendants)
+  }
+  const counted = new Map<string, number>()
+  for (const { threadId } of lineageRows(rows).reverse()) {
+    const below = counted.get(threadId) ?? 0
+    const missing = Math.max(0, (expected.get(threadId) ?? 0) - below)
+    if (missing) unloaded.set(threadId, missing)
+    const parent = graph.nodes.get(threadId)?.thread?.spawnedBy
+    if (parent)
+      counted.set(parent, (counted.get(parent) ?? 0) + 1 + below + missing)
   }
   return unloaded
 }

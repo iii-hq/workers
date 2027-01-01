@@ -3,12 +3,14 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { parseContextItems } from '@/lib/backend/context-items'
 import {
   chatMentionViews,
   publishLiveMentionViews,
 } from '@/lib/mentions/live-views'
 import { mentionDeleted } from '@/lib/mentions/views'
 import type { Conversation } from '@/types/chat'
+import { headerSummary, helperSummary } from './helper-summary'
 import type { EngineSubagent } from './lineage-threads'
 import { deriveLineage } from './lineage-tree'
 import { ThreadRelationshipsPanel } from './ThreadRelationshipsControl'
@@ -59,6 +61,50 @@ describe('agents under an agent that this tab has not loaded', () => {
       connectionState: 'connected',
       engineSubagents: agents,
     })
+
+  it('opens an unseen question under its parent and clears it after an answer', () => {
+    const items = (asking: boolean) =>
+      parseContextItems({
+        subagents: [{ ...agent('parent', 2), status: 'done' }],
+        nested_subagents: [
+          {
+            ...agent('child', 0),
+            status: 'done',
+            parent_session_id: 'parent',
+            awaiting_answer: asking,
+          },
+        ],
+      })
+    const family = (asking: boolean) =>
+      deriveLineage({
+        conversation: main,
+        conversations: [],
+        connectionState: 'connected',
+        engineSubagents: items(asking).subagents,
+        nestedSubagents: items(asking).nested_subagents,
+      })
+    const waiting = family(true)
+    expect(waiting.total).toBe(3)
+    expect(headerSummary(waiting)).toEqual({ needYou: 1, running: 0, done: 1 })
+    expect(helperSummary(waiting)).toBe(
+      '3 helpers: 1 needs you, 1 done, 1 not loaded',
+    )
+    const open = vi.fn()
+    const host = draw(
+      <ThreadRelationshipsPanel lineage={waiting} onOpenConversation={open} />,
+    )
+    const row = host.querySelector<HTMLButtonElement>(
+      '[data-lineage-row="child"] button',
+    )
+    expect(row?.textContent).toContain('Needs you')
+    act(() => row?.click())
+    expect(open).toHaveBeenCalledWith('child')
+    expect(headerSummary(family(false))).toEqual({
+      needYou: 0,
+      running: 0,
+      done: 2,
+    })
+  })
 
   it('are counted, and named under the one they belong to', () => {
     const under = chat('under', { parentId: 'held' })
@@ -142,6 +188,21 @@ describe('agents under an agent that this tab has not loaded', () => {
 })
 
 describe('the count on the tab', () => {
+  it('counts a loaded grandchild and its engine rows just once', () => {
+    const items = parseContextItems({
+      subagents: [agent('parent', 2)],
+      nested_subagents: [
+        { ...agent('middle', 1), parent_session_id: 'parent' },
+        { ...agent('child', 0), parent_session_id: 'middle' },
+      ],
+    })
+    function Count() {
+      const child = chat('child', { parentId: 'middle' })
+      return <>{useRelatedChatCount(main, [main, child], items, false)}</>
+    }
+    expect(draw(<Count />).textContent).toBe('3')
+  })
+
   it('knows the loaded chats before the engine has answered', () => {
     function Count() {
       const fork = chat('f', { forkedFrom: 'main' })

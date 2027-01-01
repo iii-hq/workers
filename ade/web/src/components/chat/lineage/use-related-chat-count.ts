@@ -38,6 +38,7 @@ export function useRelatedChatCount(
           ? sideChatRows(items?.side_chats, conversations, conversation.id)
           : undefined,
         engineSubagents: items?.subagents,
+        nestedSubagents: items?.nested_subagents,
       }).total,
     [conversation, conversations, items, sideChats],
   )
