@@ -187,6 +187,9 @@
 - **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
+- **A text button is readable in the dark theme.** "Retry" on a function call that
+  didn't load and "Try again" in the cloud panel were in the blue of a filled button, too dark to read
+  there. They have the accent's text colour now, as a glyph or an id has. The light theme stays as it was.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
   pane the group of controls on the left shrank under its own buttons, and the harness picker
   and the model sat on top of them. That group now keeps the width of its buttons, the harness

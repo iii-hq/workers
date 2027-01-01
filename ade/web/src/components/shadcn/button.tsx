@@ -15,7 +15,8 @@ import { cn } from '@/lib/utils'
  *          quiet        toolbar chrome resting in the faint ink
  *          hairline     an outline on no fill, faint ink (search pills, prompts)
  *          muted        a soft surface fill (chips on the canvas)
- *          link         inline text action
+ *          link         inline text action, in the accent's text colour:
+ *                       the fill's is too dark to read on a dark page
  * size     xs sm default lg touch           text buttons
  *          icon-xs icon-sm icon icon-lg     square icon buttons
  *          icon-touch                       an icon under a finger
@@ -60,7 +61,7 @@ const buttonVariants = cva(
           'bg-muted text-foreground hover:bg-surface-active aria-expanded:bg-surface-selected',
         quiet:
           'text-ink-faint hover:bg-surface-hover hover:text-ink aria-expanded:bg-surface-selected aria-expanded:text-ink aria-pressed:bg-surface-selected aria-pressed:text-ink',
-        link: 'text-primary underline-offset-4 hover:underline',
+        link: 'text-accent-ink underline-offset-4 hover:underline',
       },
       size: {
         default:
