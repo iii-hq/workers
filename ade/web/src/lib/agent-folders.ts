@@ -233,11 +233,12 @@ class Trail {
       // A line may end behind a `|` or `&&`: the next one goes on.
       if (by === '\n' && words.length === 0 && /[|&]$/.test(last)) return
       last = by === '&' ? '' : by
-      const open = groups.at(-1)
-      if (open && /^(?:then|do)$/.test(words[0])) {
-        open.body = at
-        open.starts = this.starts.length
+      if (words[0] === 'function') {
+        defines = true
+        words = words.slice(2)
       }
+      const open = groups.at(-1)
+      if (open && words[0] === 'then') open.body = at
       if (open && /^(?:else|elif)$/.test(words[0])) {
         open.moved ||= at !== open.body
         at = open.body === open.at ? open.at : PAST
@@ -311,7 +312,7 @@ class Trail {
       if (index === skipped) continue
       if (/^\d*<<$/.test(token.replace('&', ''))) {
         // Text for a program follows, and only the shell sees where it ends.
-        if (/\b(?:cd|pushd|git)\b/.test(script.slice(index)))
+        if (/\b(?:cd|pushd|git|env|sudo)\b/.test(script.slice(index)))
           this.complete = false
         break
       }
@@ -353,7 +354,15 @@ class Trail {
       else if (!token.startsWith('#')) {
         if (!token.startsWith("'") && WITHIN.test(token)) this.complete = false
         words.push(unquoted(token))
-        if (token === 'in' && words.includes('case')) pattern = true
+        // `case "$x" in`, or what is left of it after a `$(…)`.
+        if (token === 'in') {
+          const before = words.slice(0, -3)
+          pattern =
+            words.length === 1
+              ? groups.at(-1)?.word === 'case'
+              : words.at(-3) === 'case' &&
+                before.every((word) => OPENS.test(word) || BEFORE.test(word))
+        }
         if (token === 'esac') pattern = false
       }
     }

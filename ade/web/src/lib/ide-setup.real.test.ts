@@ -111,8 +111,9 @@ describe.runIf(III_BIN && III_IDE_BIN)('the IDE, with a real Compose', () => {
         ),
       { timeout: 60_000, interval: 300 },
     )
-    // Somebody else's engine could have taken the port: then this one is gone.
-    expect(engine.exitCode).toBeNull()
+    // Somebody else's engine could have taken the port: then this one goes.
+    await new Promise((resolve) => setTimeout(resolve, 1_000))
+    expect([engine.exitCode, engine.signalCode]).toEqual([null, null])
     start('compose', '--engine', url, '--up', '-f', at('worker-compose.yaml'))
 
     __setIiiClientDepsForTests({
@@ -154,13 +155,14 @@ describe.runIf(III_BIN && III_IDE_BIN)('the IDE, with a real Compose', () => {
     await disposeIiiClient().catch(() => {})
     __resetIiiClientForTests()
     for (const child of started.reverse()) {
-      if (child.exitCode !== null || child.signalCode !== null) continue
-      const gone = new Promise((resolve) => child.once('exit', resolve))
-      child.kill()
-      // Compose stops its workers first, each in up to 10 seconds.
-      const late = setTimeout(() => child.kill('SIGKILL'), 25_000)
-      await gone
-      clearTimeout(late)
+      if (child.exitCode === null && child.signalCode === null) {
+        const gone = new Promise((resolve) => child.once('exit', resolve))
+        child.kill()
+        // Compose stops its workers first, each in up to 10 seconds.
+        const late = setTimeout(() => child.kill('SIGKILL'), 25_000)
+        await gone
+        clearTimeout(late)
+      }
       try {
         // Whatever it left behind.
         if (child.pid) process.kill(-child.pid, 'SIGKILL')

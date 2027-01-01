@@ -120,6 +120,11 @@ describe('foldersOfCall', () => {
       { command: 'for x in 1 2; do cd /b && cd src; done', cwd: '/a' },
       ['/a', '/b', '/b/src'],
     ],
+    [{ command: 'echo case in x; (cd /b)', cwd: '/a' }, ['/a', '/b']],
+    [
+      { command: 'case $(uname) in L) cd /b;; *) cd src;; esac', cwd: '/a' },
+      ['/a', '/b', '/a/src'],
+    ],
     // Below the chat's own folder, or one that counts already.
     [{ command: 'cd api && ls; cd -' }, []],
     [
@@ -224,7 +229,13 @@ describe('foldersOfCall', () => {
       { command: 'false && cd /b || true && cd src', cwd: '/a' },
       ['/a', '/b'],
     ],
+    [{ command: 'function f { cd /b; }; f; cd src', cwd: '/a' }, ['/a', '/b', '/b/src']],
+    [{ command: 'cat <<E\ntext\nE\nenv -C /b pwd', cwd: '/a' }, ['/a']],
     // The second round begins in `src`.
+    [
+      { command: 'while cd src; do [ -e x ] && break; done', cwd: '/a' },
+      ['/a', '/a/src'],
+    ],
     [{ command: 'for x in 1 2; do cd src; done', cwd: '/a' }, ['/a', '/a/src']],
     // Where a shell is after these, not every shell agrees on.
     [{ command: 'ls | cd /b; cd src', cwd: '/a' }, ['/a', '/b', '/a/src']],
