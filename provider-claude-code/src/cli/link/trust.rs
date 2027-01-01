@@ -4,7 +4,9 @@
 //! above it (seen on 2.1.357). Anything that cannot be read is a no.
 
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Component, Path, PathBuf};
 
 /// `state` is the `.claude.json` of the account the conversation runs on.
 pub fn trusted(state: &Path, folder: &Path) -> bool {
@@ -18,7 +20,9 @@ pub fn trusted(state: &Path, folder: &Path) -> bool {
     let Ok(folder) = folder.canonicalize() else {
         return false;
     };
-    let project = folder.ancestors().find(|dir| dir.join(".git").exists());
+    let project = folder
+        .ancestors()
+        .find(|dir| dir.join(".git").symlink_metadata().is_ok());
     let main = project.and_then(main_project);
     let above = folder.ancestors().skip(1).filter(|_| project.is_none());
     [Some(folder.as_path()), project, main.as_deref()]
@@ -33,15 +37,49 @@ pub fn trusted(state: &Path, folder: &Path) -> bool {
 /// name `tree` as well.
 fn main_project(tree: &Path) -> Option<PathBuf> {
     let link = tree.join(".git");
-    let text = std::fs::read_to_string(&link).ok()?;
-    let record = tree.join(text.strip_prefix("gitdir:")?.trim());
-    let back = std::fs::read_to_string(record.join("gitdir")).ok()?;
-    if record.join(back.trim()).canonicalize().ok()? != link.canonicalize().ok()? {
+    let text = record_text(&link)?;
+    let record = resolve(&tree.join(text.strip_prefix("gitdir:")?.trim()))?;
+    let common = record_text(&record.join("commondir"))?;
+    let git = resolve(&record.join(common.trim()))?;
+    if git.file_name()? != ".git" || record.parent()? != git.join("worktrees") {
         return None;
     }
-    let common = std::fs::read_to_string(record.join("commondir")).ok()?;
-    let git = record.join(common.trim()).canonicalize().ok()?;
-    (git.file_name()? == ".git").then(|| git.parent().map(Path::to_path_buf))?
+    let back = record_text(&record.join("gitdir"))?;
+    (resolve(&record.join(back.trim()))? == link).then(|| git.parent().map(Path::to_path_buf))?
+}
+
+/// Git may write relative paths. Check each step, including before a `..`.
+fn resolve(path: &Path) -> Option<PathBuf> {
+    let mut resolved = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::CurDir => {}
+            _ => {
+                resolved.push(part);
+                if resolved.symlink_metadata().ok()?.is_symlink() {
+                    return None;
+                }
+            }
+        }
+    }
+    (path.canonicalize().ok()? == resolved).then_some(resolved)
+}
+
+fn record_text(path: &Path) -> Option<String> {
+    let file = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(8193).read_to_string(&mut text).ok()?;
+    (text.len() <= 8192).then_some(text)
 }
 
 #[cfg(test)]
@@ -106,6 +144,64 @@ mod tests {
         }
         assert!(trusted(&state, &root.join("tree")));
         assert!(!trusted(&state, &root.join("stranger")));
+    }
+
+    #[test]
+    fn a_folder_cannot_lend_itself_another_projects_trust() {
+        let (_dir, root, state) = home(&["main"]);
+        let git = root.join("main/.git");
+        let tree = root.join("other");
+        fs::create_dir_all(&git).unwrap();
+        fs::create_dir_all(&tree).unwrap();
+        for place in [
+            "other/worktrees/own",
+            "main/.git/own",
+            "main/.git/worktrees/a/b",
+        ] {
+            let record = root.join(place);
+            fs::create_dir_all(&record).unwrap();
+            fs::write(record.join("commondir"), git.to_str().unwrap()).unwrap();
+            fs::write(record.join("gitdir"), tree.join(".git").to_str().unwrap()).unwrap();
+            fs::write(tree.join(".git"), format!("gitdir: {}", record.display())).unwrap();
+            assert!(!trusted(&state, &tree), "{place}");
+        }
+    }
+
+    #[test]
+    fn neither_direction_of_a_worktree_record_can_use_a_link() {
+        use std::os::unix::fs::symlink;
+        let (_dir, root, state) = home(&["main"]);
+        let record = root.join("main/.git/worktrees/t");
+        let tree = root.join("tree");
+        fs::create_dir_all(&record).unwrap();
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join(".git"), "gitdir: ../main/.git/worktrees/t").unwrap();
+        fs::write(record.join("commondir"), "../..").unwrap();
+        fs::write(record.join("gitdir"), "../../../../tree/.git").unwrap();
+        assert!(trusted(&state, &tree));
+        for name in [
+            "tree/.git",
+            "main/.git/worktrees/t/gitdir",
+            "main/.git/worktrees/t/commondir",
+            "main/.git/worktrees/t",
+            "main/.git/worktrees",
+            "main/.git",
+        ] {
+            let path = root.join(name);
+            let saved = root.join("saved");
+            fs::rename(&path, &saved).unwrap();
+            symlink(&saved, &path).unwrap();
+            assert!(!trusted(&state, &tree), "{name}");
+            fs::remove_file(&path).unwrap();
+            fs::rename(saved, path).unwrap();
+        }
+        symlink(&tree, root.join("alias")).unwrap();
+        fs::write(record.join("gitdir"), "../../../../alias/.git").unwrap();
+        assert!(!trusted(&state, &tree));
+        fs::write(record.join("gitdir"), "../../../../tree/.git").unwrap();
+        symlink(&record, root.join("alias-record")).unwrap();
+        fs::write(tree.join(".git"), "gitdir: ../alias-record").unwrap();
+        assert!(!trusted(&state, &tree));
     }
 
     #[test]
