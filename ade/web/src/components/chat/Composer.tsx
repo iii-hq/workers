@@ -139,6 +139,7 @@ import {
   queuedTargetFor,
 } from './queue-history'
 import { TOGGLE_FAST_BINDING, toggledSpeed } from './SpeedControl'
+import { isForSend, sendClicked } from './send-clicked'
 import { useFileDrop } from './use-file-drop'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -1515,7 +1516,9 @@ export function Composer({
               whileTap={reduceMotion ? undefined : 'pressed'}
               variants={actionPressVariants}
               transition={actionPressSpring}
-              onClick={onStop}
+              onClick={(event) => {
+                if (!isForSend(event, sessionId)) onStop?.()
+              }}
               disabled={stopping}
               aria-label={stopping ? 'stopping' : 'stop generating'}
               className={cn(actionButtonClass, actionReadyClass)}
@@ -1543,7 +1546,10 @@ export function Composer({
               whileTap={reduceMotion ? undefined : 'pressed'}
               variants={actionPressVariants}
               transition={actionPressSpring}
-              onClick={handleSubmit}
+              onClick={(event) => {
+                sendClicked(event, sessionId)
+                handleSubmit()
+              }}
               disabled={inputDisabled || (submitBlocked && !holdSubmit)}
               aria-busy={waits || undefined}
               aria-label={

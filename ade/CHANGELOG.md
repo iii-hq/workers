@@ -230,6 +230,9 @@
   storage link is one too.
 - **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
   applied to it, so it looked like one that can be used.
+- **A double click on Send no longer stops the agent it has just started.** Stop takes Send's place
+  as soon as the message is out, and got the second click. For half a second after a click on Send it
+  now ignores the mouse; a key always stops.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
