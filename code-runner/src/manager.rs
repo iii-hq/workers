@@ -828,23 +828,24 @@ fn declares_worker(compose: &str, file: &Path, name: &str) -> Result<bool, Strin
 }
 
 /// The name of the folder a path leads to, also when it ends in `.` or `..`.
-/// By the path alone: no link in it is followed. None where a `..` stands after a
-/// variable: where that leads is not known, so neither is the folder above it.
+/// By the path alone: no link in it is followed. None where it ends in a `..` after
+/// a variable: where that leads is not known, so neither is the folder above it.
 fn folder_name(path: &Path) -> Option<String> {
-    let mut parts = Vec::new();
+    // None is a folder not known by name. What is written below it still is.
+    let mut parts: Vec<Option<&OsStr>> = Vec::new();
     for part in path.components() {
         match part {
-            Component::Normal(name) => parts.push(name),
+            Component::Normal(name) => parts.push(Some(name)),
             Component::ParentDir => {
-                let written_with_variable = |part: &OsStr| part.to_string_lossy().contains('$');
-                if parts.pop().is_some_and(written_with_variable) {
-                    return None;
+                let literal = |part: &OsStr| !part.to_string_lossy().contains('$');
+                if parts.pop().is_some_and(|below| !below.is_some_and(literal)) {
+                    parts.push(None);
                 }
             }
             _ => {}
         }
     }
-    Some(parts.pop()?.to_str()?.to_string())
+    Some(parts.pop()??.to_str()?.to_string())
 }
 
 fn normalize_namespace(ns: &str) -> String {
@@ -861,13 +862,18 @@ mod tests {
     fn a_folder_above_a_variable_names_no_worker() {
         let file = Path::new("/project/shop/orders/worker-compose.yaml");
         let compose = "containers:\n  bills:\n    worker: path://${WORKER_DIR}/..\n  \
-                       mail:\n    worker: path://${ROOT}/services/mailer\n";
+                       mail:\n    worker: path://${ROOT}/services/mailer\n  \
+                       post:\n    worker: path://${ROOT}/../courier\n  \
+                       far:\n    worker: path://${ROOT}/../../..\n";
         for (name, declared) in [
             ("bills", true),
             ("orders", false),
             ("shop", false),
+            ("project", false),
             ("mail", true),
             ("mailer", true),
+            // A folder written below the unknown one is still known.
+            ("courier", true),
         ] {
             let found = declares_worker(compose, file, name);
             assert_eq!(found, Ok(declared), "{name}");
