@@ -15,7 +15,7 @@ import {
  *   - `shift-enter` — Shift+Enter sends; Enter breaks the line.
  *
  * Mod+Enter sends whatever the choice, so it is never a stray newline for
- * anyone with the habit. Per browser, like the theme; Enter is the default.
+ * anyone with the habit. In a chat it goes on to the next one (`sendTo`). Per browser, like the theme; Enter is the default.
  */
 export type SendKey = 'enter' | 'mod-enter' | 'alt-enter' | 'shift-enter'
 
@@ -54,6 +54,54 @@ export function isSendEvent(
     bindingMatchesEvent(sendBinding(sendKey), event, platform) ||
     bindingMatchesEvent(SEND_CHORD, event, platform)
   )
+}
+
+/** Starts a new chat in the background, whatever the send key. */
+export const BACKGROUND_CHORD = 'Mod+Alt+Enter'
+
+/**
+ * True for an Enter that sends and opens the next new chat. In a chat that is
+ * still new ⌘↵ does it too, unless ⌘↵ is the key the person sends with.
+ */
+export function isBackgroundSendEvent(
+  sendKey: SendKey,
+  event: KeyboardEvent | React.KeyboardEvent,
+  newChat: boolean,
+  platform: Platform = shortcutPlatform(),
+): boolean {
+  return (
+    bindingMatchesEvent(BACKGROUND_CHORD, event, platform) ||
+    (newChat &&
+      sendKey !== 'mod-enter' &&
+      bindingMatchesEvent(SEND_CHORD, event, platform))
+  )
+}
+
+/** Where a send leads: nowhere, to a new chat, or to the next one in the list. */
+export type SendTo = 'here' | 'new' | 'next'
+
+/** Sends and goes to the next chat. With ⌘↵ as the send key it needs ⇧ too. */
+export function nextChatBinding(sendKey: SendKey): string {
+  return sendKey === 'mod-enter' ? 'Mod+Shift+Enter' : SEND_CHORD
+}
+
+/** What an Enter sends, or null when it doesn't. `newChat` is undefined in a
+    composer that can't lead anywhere else. */
+export function sendTo(
+  sendKey: SendKey,
+  event: KeyboardEvent | React.KeyboardEvent,
+  newChat: boolean | undefined,
+  platform: Platform = shortcutPlatform(),
+): SendTo | null {
+  if (newChat !== undefined) {
+    if (isBackgroundSendEvent(sendKey, event, newChat, platform)) return 'new'
+    if (
+      !newChat &&
+      bindingMatchesEvent(nextChatBinding(sendKey), event, platform)
+    )
+      return 'next'
+  }
+  return isSendEvent(sendKey, event, platform) ? 'here' : null
 }
 
 /**

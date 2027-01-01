@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getIiiClient } from '@/lib/iii-client'
-import { approveAlways } from './approval-settings'
+import { approveAlways, GATE_GIVES_UP_MS } from './approval-settings'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 
@@ -26,20 +26,28 @@ describe('approveAlways', () => {
       },
     })
     const s = await approveAlways('s1', 'shell::exec', 'laptop')
-    expect(call).toHaveBeenCalledWith('approval::approve-always', {
-      session_id: 's1',
-      function_id: 'shell::exec',
-      namespace: 'laptop',
-    })
+    expect(call).toHaveBeenCalledWith(
+      'approval::approve-always',
+      {
+        session_id: 's1',
+        function_id: 'shell::exec',
+        namespace: 'laptop',
+      },
+      { timeoutMs: GATE_GIVES_UP_MS },
+    )
     expect(s.approved_always[0].namespace).toBe('laptop')
   })
 
   it('omits namespace when the call has none', async () => {
     call.mockResolvedValue({ settings: {} })
     await approveAlways('s1', 'shell::exec')
-    expect(call).toHaveBeenCalledWith('approval::approve-always', {
-      session_id: 's1',
-      function_id: 'shell::exec',
-    })
+    expect(call).toHaveBeenCalledWith(
+      'approval::approve-always',
+      {
+        session_id: 's1',
+        function_id: 'shell::exec',
+      },
+      { timeoutMs: GATE_GIVES_UP_MS },
+    )
   })
 })

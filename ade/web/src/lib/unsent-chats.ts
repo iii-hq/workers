@@ -9,6 +9,7 @@
  */
 import { newSessionId } from '@/lib/session-id'
 import type { Attachment, Conversation } from '@/types/chat'
+import { goingChatOf } from './going-chats'
 import { isKept, markKept } from './unsent-files'
 
 const KEY_PREFIX = 'iii-unsent-chat:'
@@ -21,6 +22,10 @@ const CHOICES = [
   'thinkingLevel',
   'speed',
   'workingDir',
+  'workingDirPrefilled',
+  'workingDirAwaits',
+  'keepFolder',
+  'pickedWorktree',
   'noProject',
   'projectId',
   'harness',
@@ -272,13 +277,16 @@ export function forgetLegacyUnsentText(): void {
   }
 }
 
-/** Hear that another tab of this browser changed an unsent chat's record. */
+/** Hear that another tab of this browser changed an unsent chat's record, or
+ *  began or ended sending it. */
 export function subscribeUnsentChats(
   onChange: (id: string) => void,
 ): () => void {
   const onStorage = (event: StorageEvent) => {
-    if (!event.key?.startsWith(KEY_PREFIX)) return
-    onChange(event.key.slice(KEY_PREFIX.length))
+    const going = goingChatOf(event.key)
+    if (going !== null) onChange(going)
+    else if (event.key?.startsWith(KEY_PREFIX))
+      onChange(event.key.slice(KEY_PREFIX.length))
   }
   window.addEventListener('storage', onStorage)
   return () => window.removeEventListener('storage', onStorage)

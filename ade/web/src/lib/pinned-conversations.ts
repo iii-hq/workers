@@ -83,6 +83,8 @@ const togglePin = (id: string) =>
 /** Put a pin back where it was, or take it off with `null`. */
 const setPin = (id: string, at: number | null) =>
   pins.update((current) => setPinnedAt(current, id, at))
+/** Take a chat out of Pinned, whether or not the list is on screen. */
+export const unpinConversation = (id: string) => setPin(id, null)
 const movePin = (id: string, targetId: string, place: 'before' | 'after') =>
   pins.update((current) => movePinnedId(current, id, targetId, place))
 

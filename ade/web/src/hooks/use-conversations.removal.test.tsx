@@ -3,6 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beginChatStart } from '@/lib/chat-start'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   chatMentionViews,
@@ -227,6 +228,15 @@ describe('useConversations.remove', () => {
     expect(deleteSessionTree).toHaveBeenCalledWith('child2', undefined)
     expect(ids()).not.toContain('grandchild1')
     expect(ids()).toContain('child1')
+  })
+
+  it('ends the start of a chat that another client deletes', async () => {
+    const start = beginChatStart('child2')
+    await act(async () => {
+      handlers.onDeleted?.({ session_id: 'child2', timestamp: 3 })
+    })
+    expect(await start?.stopped).toBe('stopped')
+    start?.end()
   })
 
   it('passes client unmount cancellation through without optimistic cleanup', async () => {

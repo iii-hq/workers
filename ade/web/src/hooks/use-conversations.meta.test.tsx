@@ -207,6 +207,35 @@ describe('session metadata writes', () => {
     })
   })
 
+  // Prevents: a value set while another write is out, gone with that one's event.
+  it('keeps a key set while the write before it is still out', async () => {
+    let answer = () => {}
+    vi.mocked(setSessionMeta).mockImplementationOnce(async (input) => {
+      await new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      handlers.onMetaUpdated?.({
+        session_id: input.session_id,
+        title: meta.title,
+        description: '',
+        metadata: input.metadata,
+        timestamp: 10,
+      })
+      return { meta }
+    })
+    await act(async () => api.setModel(id, NEW_MODEL))
+    await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(1))
+    await act(async () =>
+      api.setSessionMetadata(id, { judge_provider: 'semif' }),
+    )
+    await act(async () => answer())
+    await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(2))
+    expect(lastMetadata()).toMatchObject({
+      model: NEW_MODEL,
+      judge_provider: 'semif',
+    })
+  })
+
   it('carries a rename and a model pick of the same tick in one write', async () => {
     await act(async () => {
       api.rename(id, '  Renamed  ')

@@ -17,6 +17,14 @@ it.each([
   ['both went on', 'one', 'one!', 'one, two', 'one, two!'],
   ['both began', '', 'pears', 'plums', 'plums\n\npears'],
   ['both rewrote it', 'one', 'three', 'two', 'two\n\nthree'],
+  // Prevents: words nobody sent that leave the box, for a space's sake.
+  [
+    'words that differ in a space only',
+    '',
+    'send now here',
+    'send nowhere',
+    'send nowhere\n\nsend now here',
+  ],
 ])('joins two texts: %s', (_, before, here, there, joined) => {
   expect(joinTexts(before, here, there)).toBe(joined)
 })

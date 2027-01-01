@@ -21,6 +21,7 @@ export type PaletteKind =
   | 'function'
   | 'page'
   | 'chat'
+  | 'project'
   | 'workspace'
   | 'command'
   | 'action'
@@ -38,8 +39,8 @@ export type PaletteGroup = PaletteKind | 'recent' | 'best'
  */
 /**
  * The empty palette is a navigator: it opens pages, workspaces and chats, and
- * jumps to a worker's view. Once the user types, commands and actions join the
- * search so the `All` filter behaves like its name. Functions and files remain
+ * jumps to a worker's view. Once the user types, projects, commands and
+ * actions join the search so the `All` filter behaves like its name. Functions and files remain
  * behind their prefix or explicit filter because their inventories are large.
  */
 export const DEFAULT_KINDS: readonly PaletteKind[] = [
@@ -51,6 +52,7 @@ export const DEFAULT_KINDS: readonly PaletteKind[] = [
 
 export const BARE_SEARCH_KINDS: readonly PaletteKind[] = [
   ...DEFAULT_KINDS,
+  'project',
   'command',
   'action',
 ]
@@ -124,6 +126,8 @@ export interface PaletteEntry {
   /** A line of the content that matched, shown under the title: the
    *  message a chat was found by. Replaces `detail` on the row. */
   snippet?: { text: string; ranges: readonly MatchRange[] }
+  /** It opens a page of the palette, which stays. */
+  keepOpen?: boolean
   run: () => void
 }
 
@@ -395,6 +399,7 @@ export const KIND_LABEL: Record<PaletteGroup, string> = {
   function: 'Functions',
   page: 'Pages',
   chat: 'Chats',
+  project: 'Projects',
   workspace: 'Workspaces',
   command: 'Commands',
   action: 'Actions',
@@ -407,6 +412,7 @@ export const KIND_ORDER: PaletteKind[] = [
   'page',
   'workspace',
   'chat',
+  'project',
   'worker',
   'file',
   'command',

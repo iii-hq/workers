@@ -14,8 +14,14 @@ describe('worktree presence probe wiring', () => {
   })
 
   it('gates on both presence and the initial probe settling', () => {
-    expect(isWorktreeAvailable({ present: true, loading: false })).toBe(true)
-    expect(isWorktreeAvailable({ present: true, loading: true })).toBe(false)
-    expect(isWorktreeAvailable({ present: false, loading: false })).toBe(false)
+    expect(
+      isWorktreeAvailable({ present: true, loading: false, answered: true }),
+    ).toBe(true)
+    expect(
+      isWorktreeAvailable({ present: true, loading: true, answered: true }),
+    ).toBe(false)
+    expect(
+      isWorktreeAvailable({ present: false, loading: false, answered: true }),
+    ).toBe(false)
   })
 })

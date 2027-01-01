@@ -25,7 +25,6 @@ import { getDefaultBackend } from '@/lib/backend'
 import { useClaudeAccounts } from '@/lib/backend/claude-accounts'
 import {
   type ChatProject,
-  createProject,
   describeProjectError,
   normalizeFolder,
   PROJECT_COLORS,
@@ -40,6 +39,20 @@ import {
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import {
+  type ProjectWorktree,
+  parseProjectWorktree,
+  sentProjectWorktree,
+} from '@/lib/chat-worktree'
+import {
+  allowScripts,
+  forgetScripts,
+  type ProjectScript,
+  parseProjectScripts,
+  projectScriptsError,
+  sentProjectScripts,
+  typedScripts,
+} from '@/lib/project-scripts'
+import {
   type ProjectSkipPermissions,
   parseProjectSkipPermissions,
   type SkipPermissionsMode,
@@ -52,7 +65,9 @@ import {
   ProjectAutocompactSection,
 } from './ProjectAutocompactSection'
 import { ProjectDot } from './ProjectDot'
+import { ProjectScriptsSection } from './ProjectScriptsSection'
 import { ProjectSkipPermissionsSection } from './ProjectSkipPermissionsSection'
+import { ProjectWorktreeSection } from './ProjectWorktreeSection'
 
 /**
  * A section the dialog can open on: the account (the Projects tab of Claude
@@ -66,8 +81,8 @@ const AUTOCOMPACT_START = 160_000
 export interface ProjectDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** The project to edit; absent for "New project". */
-  project?: ChatProject | null
+  /** The project to edit; null while the dialog is closed. */
+  project: ChatProject | null
   /** Every project on the engine (names and folders already taken). */
   projects: readonly ChatProject[]
   /** The conversations the folder rows count (roots; side chats left out). */
@@ -75,8 +90,6 @@ export interface ProjectDialogProps {
     Conversation,
     'id' | 'workingDir' | 'projectId' | 'parentId' | 'draft'
   >[]
-  /** Folders a new project starts with. */
-  initialFolders?: readonly string[]
   onSaved?: (project: ChatProject, moved: number) => void
   /** The engine call; tests and stories replace it. */
   save?: typeof saveProject
@@ -84,9 +97,9 @@ export interface ProjectDialogProps {
   initialSection?: ProjectDialogSection
 }
 
-/** Create or update, then re-read the store. */
+/** Update, then re-read the store. */
 export async function saveProject(input: {
-  id?: string
+  id: string
   name: string
   color: ProjectColor
   folders: string[]
@@ -100,7 +113,11 @@ export async function saveProject(input: {
    * section doesn't show (D8).
    */
   skipPermissions?: ProjectSkipPermissions
-  /** Edit: what changed, so the update stays a patch. */
+  /** New chats in git worktrees; left out on a harness without the setting. */
+  worktree?: ProjectWorktree
+  /** Its scripts, always the whole list; left out where `worktree` is. */
+  scripts?: ProjectScript[]
+  /** What changed, so the update stays a patch. */
   changed?: {
     name: boolean
     color: boolean
@@ -108,40 +125,33 @@ export async function saveProject(input: {
     account?: boolean
     autocompact?: boolean
     skipPermissions?: boolean
+    worktree?: boolean
+    scripts?: boolean
   }
 }): Promise<{ project: ChatProject; moved: number }> {
-  const result = input.id
-    ? await updateProject({
-        id: input.id,
-        ...(input.changed?.name !== false ? { name: input.name } : {}),
-        ...(input.changed?.color !== false ? { color: input.color } : {}),
-        ...(input.changed?.folders !== false
-          ? { folders: input.folders, bring_existing: input.bringExisting }
-          : {}),
-        ...(input.account && input.changed?.account !== false
-          ? { account: input.account }
-          : {}),
-        ...(input.autocompact && input.changed?.autocompact !== false
-          ? { autocompact: input.autocompact }
-          : {}),
-        ...(input.skipPermissions && input.changed?.skipPermissions !== false
-          ? { skip_permissions: input.skipPermissions }
-          : {}),
-      })
-    : await createProject({
-        name: input.name,
-        color: input.color,
-        folders: input.folders,
-        bring_existing: input.bringExisting,
-        ...(input.account ? { account: input.account } : {}),
-        // `inherit` is the harness's default: a new project sends a choice.
-        ...(input.autocompact && input.autocompact.mode !== 'inherit'
-          ? { autocompact: input.autocompact }
-          : {}),
-        ...(input.skipPermissions
-          ? { skip_permissions: input.skipPermissions }
-          : {}),
-      })
+  const result = await updateProject({
+    id: input.id,
+    ...(input.changed?.name !== false ? { name: input.name } : {}),
+    ...(input.changed?.color !== false ? { color: input.color } : {}),
+    ...(input.changed?.folders !== false
+      ? { folders: input.folders, bring_existing: input.bringExisting }
+      : {}),
+    ...(input.account && input.changed?.account !== false
+      ? { account: input.account }
+      : {}),
+    ...(input.autocompact && input.changed?.autocompact !== false
+      ? { autocompact: input.autocompact }
+      : {}),
+    ...(input.skipPermissions && input.changed?.skipPermissions !== false
+      ? { skip_permissions: input.skipPermissions }
+      : {}),
+    ...(input.worktree && input.changed?.worktree !== false
+      ? { worktree: input.worktree }
+      : {}),
+    ...(input.scripts && input.changed?.scripts !== false
+      ? { scripts: input.scripts }
+      : {}),
+  })
   void refreshChatProjects()
   return result
 }
@@ -160,11 +170,14 @@ interface Errors {
   account?: string
   autocompact?: string
   skipPermissions?: string
+  worktree?: string
+  scripts?: string
   form?: string
 }
 
 /**
- * "New project" and "Edit project" (chat-projects §1.3.2): the name, one of
+ * "Edit project" (chat-projects §1.3.2; a new one comes from "Add project"):
+ * the name, one of
  * six colours, the folders (each with how many conversations it holds) and,
  * when some are there already, "Bring the N conversations…". The engine's
  * JSON errors land under the field they are about.
@@ -175,12 +188,10 @@ export function ProjectDialog({
   project,
   projects,
   conversations,
-  initialFolders,
   onSaved,
   save = saveProject,
   initialSection,
 }: ProjectDialogProps) {
-  const editing = Boolean(project)
   // §4.3.6: the account section only on an engine with the whole feature.
   const accounts = useClaudeAccounts(getDefaultBackend().id === 'real' && open)
   const withAccounts = accounts.gate === 'full'
@@ -207,6 +218,13 @@ export function ProjectDialog({
   const skip = useSkipPermissions(realBackend && open)
   const withSkipPermissions = skip.visible
   const [skipMode, setSkipMode] = useState<SkipPermissionsMode>('inherit')
+  const worktrees = chatSettings.worktrees
+  const [worktree, setWorktree] = useState<ProjectWorktree>({ mode: 'inherit' })
+  const [scripts, setScripts] = useState<ProjectScript[]>([])
+  // As the dialog opened. The record can change behind it, and what somebody
+  // else put there or took away is nothing the person typed.
+  const [scriptsBefore, setScriptsBefore] = useState<ProjectScript[]>([])
+  const [foldersBefore, setFoldersBefore] = useState<string[]>([])
   const [name, setName] = useState('')
   const [color, setColor] = useState<ProjectColor>('blue')
   const [folders, setFolders] = useState<string[]>([])
@@ -220,11 +238,8 @@ export function ProjectDialog({
   useEffect(() => {
     if (!open) return
     setName(project?.name ?? '')
-    setColor(project?.color ?? firstFreeColor(projects))
-    setFolders(
-      project?.folders.map(normalizeFolder) ??
-        (initialFolders ?? []).map(normalizeFolder).filter(Boolean),
-    )
+    setColor(project?.color ?? 'blue')
+    setFolders(project?.folders.map(normalizeFolder) ?? [])
     setBring(true)
     setAccount(parseProjectAccount(project?.account))
     const autocompact = parseAutocompactSetting(project?.autocompact)
@@ -234,6 +249,10 @@ export function ProjectDialog({
     setAutocompactSeed(seed)
     setAutocompactText(formatTokens(seed))
     setSkipMode(parseProjectSkipPermissions(project?.skip_permissions).mode)
+    setWorktree(parseProjectWorktree(project?.worktree))
+    setScripts(parseProjectScripts(project?.scripts))
+    setScriptsBefore(parseProjectScripts(project?.scripts))
+    setFoldersBefore(project?.folders ?? [])
     setErrors({})
     setSaving(false)
   }, [open])
@@ -262,7 +281,7 @@ export function ProjectDialog({
   )
   const countIn = (folder: string) =>
     roots.filter((c) => projectOf(c.workingDir, [{ folders: [folder] }])).length
-  /** Folders this save adds (all of them for a new project). */
+  /** Folders this save adds. */
   const added = folders.filter(
     (folder) => !project?.folders.some((f) => normalizeFolder(f) === folder),
   )
@@ -314,6 +333,7 @@ export function ProjectDialog({
   }
 
   const submit = async () => {
+    if (!project) return
     const found = validate()
     setErrors(found)
     if (found.name) {
@@ -337,11 +357,17 @@ export function ProjectDialog({
         autocompact = { mode: autocompactMode }
       }
     }
+    const sentScripts = sentProjectScripts(scripts)
+    const scriptsError = worktrees && projectScriptsError(sentScripts)
+    if (scriptsError) {
+      setErrors({ scripts: scriptsError })
+      return
+    }
     setSaving(true)
     try {
       const trimmed = name.trim()
       const result = await save({
-        id: project?.id,
+        id: project.id,
         name: trimmed,
         color,
         folders,
@@ -349,39 +375,70 @@ export function ProjectDialog({
         ...(withAccounts ? { account } : {}),
         ...(autocompact ? { autocompact } : {}),
         ...(withSkipPermissions ? { skipPermissions: { mode: skipMode } } : {}),
-        changed: project
+        ...(worktrees
           ? {
-              name: trimmed !== project.name,
-              color: color !== project.color,
-              folders:
-                folders.join('\n') !==
-                project.folders.map(normalizeFolder).join('\n'),
-              ...(withAccounts
-                ? {
-                    account:
-                      JSON.stringify(account) !==
-                      JSON.stringify(parseProjectAccount(project.account)),
-                  }
-                : {}),
-              ...(autocompact
-                ? {
-                    autocompact: !sameSetting(
-                      autocompact,
-                      parseAutocompactSetting(project.autocompact),
-                    ),
-                  }
-                : {}),
-              ...(withSkipPermissions
-                ? {
-                    skipPermissions:
-                      skipMode !==
-                      parseProjectSkipPermissions(project.skip_permissions)
-                        .mode,
-                  }
-                : {}),
+              worktree: sentProjectWorktree(worktree, project.worktree),
+              scripts: sentScripts,
             }
-          : undefined,
+          : {}),
+        changed: {
+          name: trimmed !== project.name,
+          color: color !== project.color,
+          folders:
+            folders.join('\n') !==
+            project.folders.map(normalizeFolder).join('\n'),
+          ...(withAccounts
+            ? {
+                account:
+                  JSON.stringify(account) !==
+                  JSON.stringify(parseProjectAccount(project.account)),
+              }
+            : {}),
+          ...(autocompact
+            ? {
+                autocompact: !sameSetting(
+                  autocompact,
+                  parseAutocompactSetting(project.autocompact),
+                ),
+              }
+            : {}),
+          ...(withSkipPermissions
+            ? {
+                skipPermissions:
+                  skipMode !==
+                  parseProjectSkipPermissions(project.skip_permissions).mode,
+              }
+            : {}),
+          ...(worktrees
+            ? {
+                worktree:
+                  JSON.stringify(worktree) !==
+                  JSON.stringify(parseProjectWorktree(project.worktree)),
+                scripts:
+                  JSON.stringify(sentScripts) !== JSON.stringify(scriptsBefore),
+              }
+            : {}),
+        },
       })
+      // Typed here, so seen here: they run without another question.
+      if (worktrees) {
+        // For the project and the folders as they were here: what comes back
+        // with the answer is nothing the person saw.
+        const { id } = project
+        allowScripts(
+          { id, folders },
+          typedScripts(
+            { id, folders: foldersBefore },
+            scriptsBefore,
+            sentScripts,
+          ),
+        )
+        const sent = new Set(sentScripts.map((script) => script.id))
+        forgetScripts(
+          id,
+          scriptsBefore.filter((script) => !sent.has(script.id)),
+        )
+      }
       onSaved?.(result.project, result.moved)
       onOpenChange(false)
     } catch (err) {
@@ -395,7 +452,7 @@ export function ProjectDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open && project !== null} onOpenChange={onOpenChange}>
       <FormDialogContent
         className="w-[min(32rem,calc(100vw-2rem))] [--dialog-max-width:32rem]"
         initialFocus={
@@ -417,9 +474,7 @@ export function ProjectDialog({
           }}
         >
           <div className="flex flex-col gap-1 pr-8">
-            <FormDialogTitle>
-              {editing ? 'Edit project' : 'New project'}
-            </FormDialogTitle>
+            <FormDialogTitle>Edit project</FormDialogTitle>
             <FormDialogDescription>
               Group folders and the chats started in them.
             </FormDialogDescription>
@@ -573,6 +628,34 @@ export function ProjectDialog({
             </div>
           ) : null}
 
+          {worktrees ? (
+            <ProjectWorktreeSection
+              value={worktree}
+              onChange={(next) => {
+                setWorktree(next)
+                if (errors.worktree) {
+                  setErrors((c) => ({ ...c, worktree: undefined }))
+                }
+              }}
+              global={worktrees}
+              error={errors.worktree}
+            />
+          ) : null}
+
+          {worktrees ? (
+            <ProjectScriptsSection
+              project={project ?? undefined}
+              value={scripts}
+              onChange={(next) => {
+                setScripts(next)
+                if (errors.scripts) {
+                  setErrors((c) => ({ ...c, scripts: undefined }))
+                }
+              }}
+              error={errors.scripts}
+            />
+          ) : null}
+
           {withAccounts ? (
             <div ref={accountSectionRef}>
               <ProjectAccountSection
@@ -638,7 +721,7 @@ export function ProjectDialog({
             </p>
           ) : null}
 
-          <div className="sticky -bottom-5 -mx-5 -mb-5 mt-1 flex items-center justify-end gap-2 border-t border-border bg-dialog-surface px-5 py-4">
+          <div className="sticky -bottom-5 -mx-5 -mb-5 mt-1 flex items-center justify-end gap-2 rounded-b-xl border-t border-border bg-dialog-surface px-5 py-4">
             <Button
               size="lg"
               type="button"
@@ -648,17 +731,11 @@ export function ProjectDialog({
               Cancel
             </Button>
             <Button size="lg" type="submit" disabled={saving}>
-              {editing ? 'Save' : 'Create project'}
+              Save
             </Button>
           </div>
         </form>
       </FormDialogContent>
     </Dialog>
   )
-}
-
-/** A new project takes the first colour no project uses yet. */
-function firstFreeColor(projects: readonly ChatProject[]): ProjectColor {
-  const used = new Set(projects.map((p) => p.color))
-  return PROJECT_COLORS.find((c) => !used.has(c.value))?.value ?? 'blue'
 }

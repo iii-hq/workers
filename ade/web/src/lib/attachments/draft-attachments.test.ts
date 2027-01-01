@@ -6,10 +6,12 @@ import {
   draftAttachmentIds,
   draftAttachmentsFromMeta,
   draftFromMeta,
+  hasUnstoredDraftAttachments,
   mergeSyncedAttachments,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
   removedStoredAttachmentIds,
+  restoredDraftAttachment,
   withLateFiles,
 } from './draft-attachments'
 
@@ -157,6 +159,17 @@ describe('draftFromMeta', () => {
     })
     expect(draftText).toBe('hi')
     expect(draftAttachments?.[0].offset).toBeUndefined()
+  })
+})
+
+describe('restoredDraftAttachment', () => {
+  it('forgets the released copy, and only when it can be stored again', () => {
+    const shot = picked('shot', { attachmentId: 'a_shot' })
+    const back = restoredDraftAttachment(shot)
+    expect(back).toEqual(picked('shot', { file: shot.file }))
+    expect(hasUnstoredDraftAttachments([back])).toBe(true)
+    const bare = chip('old', { attachmentId: 'a_old' })
+    expect(restoredDraftAttachment(bare)).toBe(bare)
   })
 })
 

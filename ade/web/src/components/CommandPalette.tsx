@@ -21,6 +21,7 @@ import {
   Box,
   Circle,
   File,
+  Folder,
   MessageSquareText,
   Search,
   SquareChevronRight,
@@ -29,6 +30,7 @@ import {
   Zap,
 } from '@iii-workers/icons'
 import {
+  type ComponentProps,
   type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
@@ -103,6 +105,7 @@ const FILTERS: Array<{ id: PaletteKind | 'all'; label: string }> = [
   { id: 'function', label: 'Functions' },
   { id: 'page', label: 'Pages' },
   { id: 'chat', label: 'Chats' },
+  { id: 'project', label: 'Projects' },
   { id: 'workspace', label: 'Workspaces' },
   { id: 'command', label: 'Commands' },
   { id: 'action', label: 'Actions' },
@@ -129,6 +132,7 @@ const KIND_ACTION: Record<PaletteKind, string> = {
   function: 'Open function',
   page: 'Go to page',
   chat: 'Open chat',
+  project: 'New chat in it',
   workspace: 'Switch workspace',
   command: 'Run command',
   action: 'Run action',
@@ -169,6 +173,7 @@ const KIND_ICON = {
   function: SquareFunction,
   page: AppWindow,
   chat: MessageSquareText,
+  project: Folder,
   workspace: AppWindow,
   command: SquareChevronRight,
   action: Zap,
@@ -344,6 +349,32 @@ function statusTone(status: string): string {
   return 'bg-warn'
 }
 
+/** What the search and its pages stand in: one dialog, so going from one to
+ *  the other doesn't close it. */
+function PaletteSurface({
+  label,
+  viewportStyle,
+  ...props
+}: Pick<
+  ComponentProps<typeof DialogContent>,
+  'children' | 'initialFocus' | 'onKeyDown'
+> & {
+  label: string
+  viewportStyle: CSSProperties | undefined
+  variant?: 'palette' | 'page'
+}) {
+  return (
+    <DialogContent
+      finalFocus={false}
+      showCloseButton={false}
+      aria-label={label}
+      style={viewportStyle}
+      variant="palette"
+      {...props}
+    />
+  )
+}
+
 export interface CommandPaletteProps {
   open: boolean
   onClose: () => void
@@ -368,6 +399,9 @@ export interface CommandPaletteProps {
   /** First-party rows found on the server as you type (chats by what was
    *  said in them). Must be a stable reference. */
   liveSearch?: PaletteLiveSearch
+  /** A page in place of the search ("Add project"). The search keeps what was
+   *  typed for when it comes back. */
+  page?: { label: string; content: ReactNode; onEscape: () => void } | null
 }
 
 /** Shortest query the live search is asked for: one letter matches half
@@ -429,6 +463,7 @@ export function CommandPalette({
   conversationId = null,
   initialQuery = '',
   liveSearch,
+  page = null,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<PaletteKind | 'all'>('all')
@@ -494,6 +529,12 @@ export function CommandPalette({
       if (opener?.isConnected) opener.focus()
     }
   }, [open, initialQuery])
+
+  // Back from a page, the caret is in the search again.
+  const onPage = page !== null
+  useEffect(() => {
+    if (open && !onPage) inputRef.current?.focus()
+  }, [open, onPage])
 
   const parsed = useMemo(() => parseQuery(query, filter), [query, filter])
   // Sources answer as you type, one query at a time: a new keystroke aborts
@@ -703,7 +744,7 @@ export function CommandPalette({
     if (!entry) return
     // A source row is one answer to one query; it has no place in recents.
     if (!entry.id.startsWith('source:')) recordRecent(entry.id)
-    onClose()
+    if (!entry.keepOpen) onClose()
     trackCommand(entry)
     entry.run()
   }
@@ -806,6 +847,30 @@ export function CommandPalette({
     }
   }
 
+  if (page)
+    return (
+      <Dialog
+        open
+        onOpenChange={(next, details) => {
+          if (next) return
+          if (details.reason === 'escape-key') {
+            details.cancel()
+            page.onEscape()
+          } else onClose()
+        }}
+      >
+        <PaletteSurface
+          label={page.label}
+          viewportStyle={viewportStyle}
+          variant="page"
+          // The page's field takes the caret itself.
+          initialFocus={false}
+        >
+          {page.content}
+        </PaletteSurface>
+      </Dialog>
+    )
+
   let cursor = -1
   const lit = flat[active]
   // The chip in front of the caret is a typed prefix; a Tab filter shows in
@@ -832,12 +897,9 @@ export function CommandPalette({
         if (!next) onClose()
       }}
     >
-      <DialogContent
-        finalFocus={false}
-        showCloseButton={false}
-        aria-label="Command palette"
-        style={viewportStyle}
-        variant="palette"
+      <PaletteSurface
+        label="Command palette"
+        viewportStyle={viewportStyle}
         onKeyDown={onKeyDown}
       >
         {/* The field: a magnifier, the mode chip when a prefix is typed, the
@@ -1179,7 +1241,7 @@ export function CommandPalette({
             ) : null}
           </span>
         </div>
-      </DialogContent>
+      </PaletteSurface>
     </Dialog>
   )
 }

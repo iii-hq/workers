@@ -1,12 +1,18 @@
 // @vitest-environment jsdom
+import { $getSelection, type LexicalEditor } from 'lexical'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  attachToChat,
+  attachToComposer,
+  claimHeldFiles,
+  insertIntoComposer,
+} from '@/lib/composer-insert'
 import type { Attachment } from '@/types/chat'
 import { Composer } from './Composer'
 
-/** Text another page puts into a draft that holds only a file. */
+/** Text another page puts into a draft. */
 
 const plan: Attachment = {
   id: 'a1',
@@ -25,6 +31,8 @@ beforeEach(() => {
   for (const spy of [onSubmit, onAttachmentsChange, onTextChange]) {
     spy.mockReset()
   }
+  // jsdom has no layout, and an editor with the focus asks where its caret is.
+  Object.assign(Range.prototype, { getBoundingClientRect: () => new DOMRect() })
   root = createRoot(document.body.appendChild(document.createElement('div')))
 })
 
@@ -129,6 +137,131 @@ it('a waiting answer goes out as it was given', async () => {
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith(answer('* a\n1. b\n1. c'))
 })
 
+/** What a terminal page hands over: the line above, the output in a fence. */
+const fromTerminal = (output: string, fence = '```') =>
+  `From the terminal "dev":\n\n${fence}\n${output}\n${fence}\n`
+const SHORT = fromTerminal('$ make\nerror: no rule')
+const TRICKY = fromTerminal(
+  [
+    '$ cat notes.md',
+    '# Build',
+    '* clean',
+    '1. make',
+    '    indented',
+    '\ttabbed',
+    '```',
+    '… 1,200 more lines',
+  ].join('\n'),
+  '````',
+)
+
+const field = () =>
+  document.querySelector('[contenteditable="true"]') as HTMLElement & {
+    __lexicalEditor: LexicalEditor
+  }
+const draft = (): string => onTextChange.mock.lastCall?.[0]
+const press = (key: string, init: KeyboardEventInit = {}) =>
+  act(async () => {
+    field().dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      }),
+    )
+    await later()
+  })
+/** Where the insert left the caret. */
+const typeOn = (text: string) =>
+  act(async () => {
+    field().__lexicalEditor.update(() => $getSelection()?.insertText(text))
+    await later()
+  })
+
+describe.each([
+  ['short', SHORT],
+  ['tricky', TRICKY],
+])('%s output from a terminal', (_name, output) => {
+  it.each([
+    ['', ''],
+    ['mine', 'mine\n'],
+    ['- one', '- one\n\n'],
+  ])(
+    'goes below the draft %j and is sent as it is',
+    async (initialText, above) => {
+      await render({ initialText })
+      await insert(output)
+      expect(draft()).toBe(above + output)
+      expect(onSubmit).not.toHaveBeenCalled()
+      await press('Enter', { code: 'Enter', keyCode: 13 })
+      // A message has no line breaks around it.
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
+        answer((above + output).trimEnd()),
+      )
+    },
+  )
+
+  it('is typed on below', async () => {
+    await render()
+    await insert(output)
+    await typeOn('next')
+    expect(draft()).toBe(`${output}next`)
+  })
+
+  it('goes again with one undo and leaves the draft', async () => {
+    await render({ initialText: 'mine' })
+    await insert(output)
+    expect(draft()).toContain(output)
+    await press('z', { ctrlKey: true })
+    expect(draft()).toBe('mine')
+  })
+})
+
+it('puts a second output from a terminal below the first', async () => {
+  await render()
+  await insert(SHORT)
+  await insert(TRICKY)
+  expect(draft().slice(0, SHORT.length)).toBe(SHORT)
+  // The classic box leaves a blank line between them.
+  expect(draft().slice(SHORT.length).trimStart()).toBe(TRICKY)
+  expect(onSubmit).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['text', 'a trace', () => insertIntoComposer('a trace', { focus: false })],
+  [
+    'a file',
+    'log.txt',
+    () =>
+      attachToComposer([new File(['x'], 'log.txt', { type: 'text/plain' })]),
+  ],
+])(
+  'takes %s and leaves the caret in a window over the chat',
+  async (_kind, shown, put) => {
+    await render()
+    // The caret has been in the editor before.
+    await insert('hello')
+    const over = document.body.appendChild(document.createElement('div'))
+    over.setAttribute('role', 'dialog')
+    const field = over.appendChild(document.createElement('input'))
+    field.focus()
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    await act(async () => {
+      put()
+      await later()
+    })
+    expect(editor()).toContain(shown)
+    expect(document.activeElement).toBe(field)
+    expect(
+      document
+        .querySelector('[contenteditable="true"]')
+        ?.contains(selection?.anchorNode ?? null),
+    ).toBe(false)
+  },
+)
+
 it('tells two files of one name apart, and takes the name they are kept under', async () => {
   await render()
   const shot = () => new File(['x'], 'image.png', { type: 'image/png' })
@@ -147,4 +280,22 @@ it('tells two files of one name apart, and takes the name they are kept under', 
   const synced = { ...chips[1], attachmentId: 'a_2', name: 'image-3.png' }
   await render({ syncedAttachments: [chips[0], synced] })
   expect(editor()).toMatch(/image\.png.*image-3\.png/)
+})
+
+it('leaves files for its chat to a composer somebody sees', async () => {
+  const tab = document.body.firstElementChild as HTMLElement
+  const drop = (name: string) => attachToChat('chat-1', [new File(['x'], name)])
+  tab.setAttribute('inert', '')
+  await render({ sessionId: 'chat-1', externalInput: true })
+  expect(drop('behind.txt')).toBe(false)
+  await act(later)
+  expect(onAttachmentsChange).not.toHaveBeenCalled()
+  expect(claimHeldFiles('chat-1')).toHaveLength(1)
+  tab.removeAttribute('inert')
+  await act(async () => {
+    expect(drop('seen.txt')).toBe(true)
+    await later()
+  })
+  expect(editor()).toContain('seen.txt')
+  expect(editor()).not.toContain('behind.txt')
 })

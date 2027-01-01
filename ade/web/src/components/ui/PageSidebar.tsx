@@ -114,6 +114,12 @@ export interface PageSidebarProps
    */
   collapseRequest?: number
   /**
+   * Each new value closes the drawer when narrow and leaves a wide sidebar as
+   * it is, for something beside it that the person has to see now. The first
+   * value is the baseline and does nothing.
+   */
+  drawerCloseRequest?: number
+  /**
    * How far below its container's top the drawer opens: its panel, scrim
    * and toggle start there, so a header above it stays in reach (the chat's
    * pane button that opened the drawer also closes it). 0 by default.
@@ -235,6 +241,7 @@ export function PageSidebar({
   narrowMode = 'inline',
   expandRequest,
   collapseRequest,
+  drawerCloseRequest,
   drawerOffsetTop = 0,
   closeDrawerOnSelect = true,
   className,
@@ -604,6 +611,13 @@ export function PageSidebar({
     setDrawer,
     toggle,
   ])
+
+  const drawerCloseRequestRef = React.useRef(drawerCloseRequest)
+  React.useEffect(() => {
+    if (drawerCloseRequestRef.current === drawerCloseRequest) return
+    drawerCloseRequestRef.current = drawerCloseRequest
+    if (hostDrawer && !effectiveCollapsed) setDrawer(false)
+  }, [drawerCloseRequest, hostDrawer, effectiveCollapsed, setDrawer])
 
   // Preserve the original zero-behavior primitive for existing consumers.
   if (!managed) {
