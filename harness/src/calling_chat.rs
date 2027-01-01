@@ -117,7 +117,7 @@ pub(crate) async fn named(deps: &Deps, session_id: &str) -> Sender {
         .await
         .ok()
         .and_then(|hints| hints.title)
-        .map(|title| crate::description::one_line(&title, TITLE_MAX));
+        .map(|title| crate::text::one_line(&title, TITLE_MAX));
     Sender::session(session_id, title)
 }
 
