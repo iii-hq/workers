@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "harness"
-version = "1.29.4"
+version = "1.29.5"
 edition = "2024"
 publish = false
 
@@ -58,6 +58,8 @@ jsonschema = { version = "0.18", default-features = false }
 sha2 = "0.10"
 # The same splitter as `shell::exec` (ide): side_chat::consult::translate.
 shell-words = "1"
+# The address of an engine as the command line reads it: limits::shell.
+url = "2"
 # Pins the session's response language from the user's first message
 # (`language.rs`); regex (already in the tree via jsonschema) strips code,
 # mentions, quotes and URLs before detection.

@@ -290,6 +290,13 @@ session. These are console plumbing — flagged `internal` and `trace_hidden`,
 so their spans stay out of the default trace view; one span per keystroke
 buries the work worth reading.
 
+What is typed and what the terminal shows go to the page that opened it, and
+nowhere else. `open`, `write`, `attach` and `adopt` carry them, or the keys to
+the session: they cannot be observed (`NOT_OBSERVABLE`), their input, answer and
+error text are not in the traces, and an error does not repeat what was typed.
+The ADE registers the page's own output function so that nobody else observes it
+either.
+
 A session runs the user's login shell by default, or the program a caller
 names:
 
@@ -382,10 +389,11 @@ draft** swaps it with what you had typed before.
 - **Settings of a project or repository**: `scope` goes to `router::draft` as it is. The
   page sends `["project:<id>", "repo:<owner>/<name>"]`: the chat project whose
   folder holds the checkout (for a worktree, the main checkout) and the
-  repository of the remote `origin`. Without a harness, a project or such a remote
-  that part is left out. When it can't be read, Generate stops and says why: the
-  setting it would miss can name another model. The other ways to write don't
-  know a scope, so with `commit_messages.model` set it goes on without one.
+  repository of the remote `origin`, in small letters. Without a harness, a project
+  or such a remote that part is left out. When it can't be read, Generate stops and
+  says why: the setting it would miss can name another model. The other ways to
+  write don't know a scope, so it goes on without one when `commit_messages.model`
+  is set or the router has no `router::draft`.
 - **Protected files**: of a file `code.non_accessible_globs` protects, the page
   sends the name and not the content.
 - **Rules**: an imperative summary of at most 72 characters, an optional

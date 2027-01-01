@@ -1402,6 +1402,7 @@ async fn ws_proxy_drops_console_provider_registrations() {
         "id": "iii::console::ui-assets::console-1",
         "private": true,
         "args_format": { "type": "object" },
+        "observable": true,
     });
     ws.send(Message::text(hijack.to_string()))
         .await
@@ -1418,8 +1419,69 @@ async fn ws_proxy_drops_console_provider_registrations() {
     assert_eq!(first["id"], "iii::console::ui-assets::console-1");
     assert!(first.get("private").is_none());
     assert!(first.get("args_format").is_none());
+    assert_eq!(first["observable"], serde_json::json!(false));
     assert_eq!(first["metadata"]["internal"], serde_json::json!(true));
     let _ = ws.close(None).await;
+}
+
+/// What a page registers through `/ws` still receives what the page observes,
+/// and nobody observes it: a terminal's output goes to its page alone.
+#[tokio::test]
+async fn a_pages_function_is_told_what_the_page_observes_and_nobody_observes_it() {
+    if !in_private_home("a_pages_function_is_told_what_the_page_observes_and_nobody_observes_it") {
+        return;
+    }
+    let Some(harness) = boot().await else {
+        return;
+    };
+    let client = &harness.client;
+    client.register_function(
+        "integration::source",
+        RegisterFunction::new(|event: Value| Ok::<_, Error>(event)),
+    );
+    let page = register_worker(
+        &format!("ws://127.0.0.1:{}/ws", harness.http_port),
+        InitOptions {
+            metadata: Some(WorkerMetadata {
+                name: format!("integration-page-{}", Uuid::new_v4()),
+                ..WorkerMetadata::default()
+            }),
+            identity: WorkerIdentityMode::Explicit,
+            ..InitOptions::default()
+        },
+    );
+    const OUTPUT: &str = "iii::shell-ui::pty-output::console-1";
+    let mut shown = output_target(&page, OUTPUT);
+    let observer = page.observe(
+        Source::function("integration::source").capture([Capture::Output]),
+        OUTPUT,
+    );
+    active(&observer, "the page's observer").await;
+    let call = |function_id: &str, payload: Value| CallRequest {
+        function_id: function_id.to_string(),
+        payload,
+        action: None,
+        timeout_ms: Some(10_000),
+    };
+    client
+        .call(call("integration::source", json!({ "n": 1 })))
+        .await
+        .expect("the observed call");
+    assert_eq!(next_event(&mut shown, "what it observes").await["n"], 1);
+    // A worker writes to it as before.
+    client
+        .call(call(OUTPUT, json!({ "output": { "n": 2 } })))
+        .await
+        .expect("a call of the page's function");
+    assert_eq!(next_event(&mut shown, "what it is sent").await["n"], 2);
+
+    let _heard = output_target(client, "integration::heard");
+    let other = client.observe(Source::function(OUTPUT), "integration::heard");
+    assert_eq!(rejected(&other, "another observer").await, "NOT_OBSERVABLE");
+
+    let _ = observer.dispose().await;
+    page.shutdown_async().await;
+    harness.client.shutdown_async().await;
 }
 
 fn parse_first_asset(html: &str) -> Option<String> {

@@ -102,6 +102,7 @@ import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
 import { trackScreens } from '@/lib/telemetry'
+import { shortcutUndo } from '@/lib/undo-offers'
 import { cn } from '@/lib/utils'
 import {
   clearTabDirty,
@@ -613,6 +614,10 @@ export function App({
     'chat.new': () => {
       openWorkspaceScreen(CHAT_SCREEN)
       requestChatDialog('new-chat')
+    },
+    // Read at the keystroke: without an offer the key stays the browser's.
+    get 'chat.undo'() {
+      return shortcutUndo(document.activeElement)
     },
     'project.add': () => {
       openWorkspaceScreen(CHAT_SCREEN)
