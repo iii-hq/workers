@@ -110,10 +110,14 @@ impl AgentCache {
     /// long as the agent is the same version and still offers them. Where it
     /// is signed out or failed it says neither, so all stay for the next probe.
     pub(crate) fn keep_model_lists(&mut self, old: &AgentCache) {
-        // What this one learned itself counts; the next turn on a model tells
-        // its own again.
+        // What this one learned or measured itself counts: an update of the
+        // agent can change a model's window.
+        let measured = self.context_size.and(self.model());
+        let measured = measured.and_then(|m| m.current);
         for (model, window) in &old.windows {
-            self.windows.entry(model.clone()).or_insert(*window);
+            if Some(model) != measured.as_ref() {
+                self.windows.entry(model.clone()).or_insert(*window);
+            }
         }
         let of = old.lists_of.as_ref().or(old.agent_info.as_ref());
         if self.status != ProbeStatus::Ready {

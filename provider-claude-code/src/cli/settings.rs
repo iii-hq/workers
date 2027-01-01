@@ -236,7 +236,7 @@ impl Worker {
         if self.settings.get().is_none() {
             return;
         }
-        let own: Vec<(String, bool, Option<u64>, InFile, Option<AutoCompact>)> = {
+        let own: Vec<_> = {
             let has_file = |id: &str| self.config.conversation_settings_file(id).exists();
             let w = self.world();
             let live = w.sessions.values().filter(|s| {
