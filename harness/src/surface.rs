@@ -39,6 +39,7 @@ use crate::functions::{
     stop::{StopRequest, StopResponse},
     system_prompt::{SystemPromptPreview, SystemPromptRequest},
 };
+use crate::titles::regenerate;
 use crate::turn_loop::{TurnStepPayload, TurnStepResult};
 
 pub struct FunctionSpec {
@@ -142,9 +143,6 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ObserversListRequest, ObserversListResponse>(OBSERVERS_LIST_ID),
         spec::<ObserversDisposeRequest, ObserversDisposeResponse>(OBSERVERS_DISPOSE_ID),
         // chat-projects phase 1
-        spec::<crate::description::SetDescriptionRequest, crate::description::SetDescriptionResponse>(
-            crate::description::SET_DESCRIPTION_ID,
-        ),
         spec::<crate::agent_extend::ExtendRequest, crate::agent_extend::ExtendResponse>(
             crate::agent_extend::EXTEND_ID,
         ),
@@ -273,6 +271,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ext_turn::TurnReportRequest, ext_turn::TurnReportResponse>(ext_turn::REPORT_ID),
         spec::<ext_turn::AskOpenRequest, AskResponse>(ext_turn::ASK_OPEN_ID),
         spec::<agent_named::AgentNamedRequest, agent_named::AgentNamedResponse>(agent_named::ID),
+        spec::<regenerate::RegenerateTitleRequest, regenerate::RegenerateTitleResponse>(
+            regenerate::ID,
+        ),
         spec::<crate::handoff::HandoffRequest, Option<crate::handoff::Handoff>>(
             crate::handoff::RENDER_ID,
         ),

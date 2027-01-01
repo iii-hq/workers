@@ -21,7 +21,7 @@ const PR = 'https://github.com/acme/web/pull/7'
 const DOCS = 'https://example.com/docs/validation'
 
 test.describe('the context drawer on a phone', () => {
-  test.use({ scenario: 'console-set-description' })
+  test.use({ scenario: 'console-streamed-text' })
 
   test('chips filter the sections, and Show in conversation closes the drawer before landing', async ({
     page,

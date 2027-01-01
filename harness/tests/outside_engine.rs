@@ -3,11 +3,11 @@
 //! for a conversation while none of its turns makes it, the person's answer to
 //! what such a call asks, and what is observed meanwhile.
 //!
-//! The harness is the real one. The worker `widgets` is not: a connection of
-//! that name makes the calls that the real one makes (`widgets/src/others.rs`,
-//! `widgets/src/feed.rs`), since that one is a crate of its own, with a
-//! compiler, and this suite would have to build it. `widgets/tests/whole.rs`
-//! has the other half: the real worker, with a harness that stands in, or with
+//! The harness is the real one. The worker of the widgets, `cockpit`, is not: a
+//! connection makes the calls that the real one makes
+//! (`cockpit/src/widgets/others.rs`, `cockpit/src/widgets/feed.rs`), since that
+//! one is a crate of its own, with a compiler, and this suite would have to
+//! build it. `cockpit/tests/widgets/whole.rs` has the other half: the real worker, with a harness that stands in, or with
 //! a real one that `WIDGETS_TEST_HARNESS` names. The state and session-manager
 //! stand in here too: they hold two conversations.
 
@@ -120,7 +120,7 @@ fn photos(iii: &IIIClient, ran: &Ran) {
 }
 
 struct Stack {
-    /// The worker `widgets`.
+    /// The worker of the widgets.
     widgets: Arc<IIIClient>,
     /// The person's own app.
     app: Arc<IIIClient>,
@@ -151,14 +151,14 @@ impl Stack {
         let registered = harness.wait_until_registered(Duration::from_secs(10));
         registered.await.expect("the harness is registered");
         let sink = heard.clone();
-        let widgets = connect(&engine, "widgets", |iii| {
+        let widgets = connect(&engine, "cockpit", |iii| {
             let hears = move |observed: Value| {
                 let observer = observed["observer_id"].as_str().unwrap_or_default();
                 let event = observed["output"]["event"].clone();
                 sink.lock().unwrap().push((observer.to_string(), event));
                 Ok::<_, Error>(json!({}))
             };
-            iii.register_function("widgets::on-event", RegisterFunction::new(hears));
+            iii.register_function("cockpit::widgets::on-event", RegisterFunction::new(hears));
         });
         let widgets = widgets.await;
         Some(Self {
@@ -189,7 +189,7 @@ impl Stack {
             .args(args)
             .capture([Capture::Output]);
         let options = ObserverOptions::default().id(session);
-        let observer = (self.widgets).observe_with(source, "widgets::on-event", options);
+        let observer = (self.widgets).observe_with(source, "cockpit::widgets::on-event", options);
         observer.ready().await.unwrap();
         observer
     }

@@ -210,20 +210,12 @@ fn default_prompt_teaches_asking_the_user() {
 }
 
 #[test]
-fn default_prompt_asks_for_private_values_with_a_form_only() {
-    // Nothing else stands against an agent that asks for a password in words:
-    // what a person types in the conversation is in the conversation.
+fn default_prompt_leaves_private_forms_to_the_line() {
+    // `src/prompt/lines.rs` says it where the engine has the function, a person
+    // can answer and the policy offers it: also under other profiles.
     let path = repo_root().join("harness/prompts/default.txt");
     let body = std::fs::read_to_string(&path).expect("prompt is readable");
-    let normalized = body.replace('\n', " ");
-    for said in [
-        "Always ask for a key, a password, a token or a postal address with a private form",
-        "never in the conversation and never with `harness::ask`",
-        "call `secrets::form::ask {",
-        "never the value itself",
-    ] {
-        assert!(normalized.contains(said), "the prompt does not say: {said}");
-    }
+    assert!(!body.contains("secrets::form::"));
 }
 
 #[test]
