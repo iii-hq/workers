@@ -76,7 +76,9 @@ fn answer(body: &Value) -> (String, bool) {
     let main = body["tools"]
         .as_array()
         .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "Bash"));
-    let last = body["messages"].as_array().unwrap().last().unwrap();
+    // A system message of Claude Code's own may stand behind the person's.
+    let mut messages = body["messages"].as_array().unwrap().iter();
+    let last = messages.rfind(|m| m["role"] == "user").unwrap();
     let content = &last["content"];
     let blocks = content.as_array().into_iter().flatten();
     let result = blocks.clone().any(|b| b["type"] == "tool_result");
@@ -89,6 +91,7 @@ fn answer(body: &Value) -> (String, bool) {
         .join("\n");
     let tool = main && !result && text.contains("Bake a loaf");
     let hold = main && text.contains("Count slowly") && !text.contains("Hello");
+    let unknown = format!("Unknown request: {text}");
     let words = if !main {
         "ok"
     } else if result && text.contains(STEER) {
@@ -100,7 +103,7 @@ fn answer(body: &Value) -> (String, bool) {
     } else if text.contains("Hello") {
         "Hello back"
     } else {
-        "Unknown request"
+        &unknown
     };
 
     let id = Uuid::new_v4().simple();
@@ -132,8 +135,10 @@ fn answer(body: &Value) -> (String, bool) {
     send(json!({"type": "content_block_delta", "index": 0, "delta": delta}));
     if !hold {
         send(json!({"type": "content_block_stop", "index": 0}));
-        send(json!({"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": null},
-            "usage": {"output_tokens": 5}}));
+        send(
+            json!({"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": null},
+            "usage": {"output_tokens": 5}}),
+        );
         send(json!({"type": "message_stop"}));
     }
     (events, hold)
