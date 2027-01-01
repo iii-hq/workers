@@ -239,9 +239,7 @@ fn what_modes_mean(name: &str, manual: bool, auto: bool) -> Vec<(String, Value)>
 /// doesn't offer any more keeps nothing: the chat's mode sets it.
 pub(crate) fn kept_strict(record: &ChatRecord, option: &AgentOption) -> Option<OptionValue> {
     let given = ["workspace-write", "agent", "agent-full-access"];
-    let own = |now: &&OptionValue| {
-        matches!(now, OptionValue::Text(now) if !given.contains(&now.as_str()))
-    };
+    let own = |now: &&OptionValue| matches!(now, OptionValue::Text(now) if !given.contains(&now.as_str()));
     let now = record.values.get(&option.id).filter(own)?;
     option.offers(now).then(|| now.clone())
 }
