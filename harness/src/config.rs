@@ -163,7 +163,7 @@ pub struct WorkerConfig {
     pub default_filesystem_root: Option<String>,
 
     /// The boundary stamped on scoped `shell::*`/`coder::*` calls. `auto` →
-    /// `workspace` iff approval-gate's filesystem access watch is bound, else
+    /// `workspace` iff the project has approval-gate, here or away, else
     /// `configured_roots`; `workspace` makes `fs_scope.root` plus the
     /// session's grants the boundary without approval-gate;
     /// `configured_roots` leaves it to the worker's own roots (the root only
@@ -415,6 +415,21 @@ pub struct ClaudeCodeConfig {
     /// project's `skip_permissions` overrides it.
     #[serde(default)]
     pub skip_permissions: bool,
+    /// Where a conversation compacts when no Auto-compact size applies to it.
+    #[serde(default)]
+    pub auto_compact: ClaudeAutoCompact,
+}
+
+/// [`ClaudeCodeConfig::auto_compact`].
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaudeAutoCompact {
+    /// At 400,000 tokens on a model with a 1M window, Claude Code's own default
+    /// there, unless the person's Claude Code settings name another size.
+    #[default]
+    Default,
+    /// Only near the model's limit.
+    ModelLimit,
 }
 
 impl ClaudeCodeConfig {
@@ -674,6 +689,7 @@ fn default_functions() -> Option<FunctionPolicy> {
         allow: vec!["*".to_string()],
         deny: vec![],
         expose: Default::default(),
+        ..Default::default()
     })
 }
 fn default_side_chat_functions() -> Vec<String> {
@@ -946,7 +962,7 @@ mod tests {
         assert!(on.claude_code.skip_permissions);
         assert_eq!(
             on.to_json(),
-            serde_json::json!({ "claude_code": { "skip_permissions": true } })
+            serde_json::json!({ "claude_code": { "skip_permissions": true, "auto_compact": "default" } })
         );
         let mut applied = WorkerConfig::default();
         on.apply(&mut applied);

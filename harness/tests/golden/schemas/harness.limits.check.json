@@ -1,0 +1,73 @@
+{
+  "function_id": "harness::limits::check",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "command": {
+        "description": "The whole command, as the agent wrote it.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "command",
+      "session_id"
+    ],
+    "title": "CheckRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Decision": {
+        "enum": [
+          "allow",
+          "ask",
+          "deny"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "calls_iii": {
+        "description": "`false`: not for these limits to judge.",
+        "type": "boolean"
+      },
+      "choice": {
+        "description": "With `ask`: the choice the card may offer beside this once and no (`choices[]` of a permission card). The person's yes to it goes to `harness::limits::always`."
+      },
+      "decision": {
+        "$ref": "#/definitions/Decision"
+      },
+      "function_id": {
+        "description": "The function a plain call names.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "namespace": {
+        "description": "Its namespace, when that is not the engine's `default` one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "reason": {
+        "description": "Why, for the agent (`deny`) or the person (`ask`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "calls_iii",
+      "decision"
+    ],
+    "title": "CheckResponse",
+    "type": "object"
+  }
+}

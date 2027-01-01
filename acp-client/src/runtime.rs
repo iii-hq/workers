@@ -17,7 +17,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
@@ -105,6 +105,9 @@ pub struct SessionRow {
     /// Absent: the agent's own (`~/.codex`), as every row before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
+    /// The folder whose own Codex settings the conversation was told stay out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<String>,
 }
 
 impl SessionRow {
@@ -190,6 +193,26 @@ pub struct TurnRequest {
     /// as before.
     #[serde(default)]
     pub account: Option<TurnAccount>,
+    /// What the conversation's client tells the agent about it
+    /// (chat-harnesses Part 9, H47): the end of the iii note.
+    #[serde(default)]
+    pub instructions: Option<String>,
+    /// The conversation has limits: `harness::limits::check` says what a
+    /// command may do with iii (chat-harnesses Part 9, H56).
+    #[serde(default)]
+    pub limited: bool,
+    /// With `limited`: the person knows that a rule of theirs lets the agent
+    /// past them, and the turn runs all the same (H57).
+    #[serde(default)]
+    pub unheld: bool,
+    /// A person wrote `message`; said in a conversation with limits alone,
+    /// where any other one is never a command of the agent's.
+    #[serde(default)]
+    pub person: bool,
+    /// What was said aloud in the conversation before `message`, for the
+    /// agent to know: a block of its own, after the person's words.
+    #[serde(default)]
+    pub said: Option<String>,
 }
 
 /// `account` of a turn: as `harness::send` resolved it, frozen for the turn.
@@ -253,6 +276,9 @@ pub struct SteerRequest {
     pub message: Value,
     #[serde(default)]
     pub user_entry_id: String,
+    /// As a turn's.
+    #[serde(default)]
+    pub said: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -420,6 +446,11 @@ pub(crate) struct Live {
     pub(crate) acp_session_id: String,
     /// The iii session's id.
     pub(crate) session_id: String,
+    /// The process started in a conversation with limits that hold it.
+    pub(crate) limited: bool,
+    /// A rule of the person's lets it past its limits (`rules.rs`), or did
+    /// when it started: Codex keeps the rules it started with.
+    pub(crate) lifted: bool,
     /// What the agent last told about this session's options.
     pub(crate) values: AgentCache,
     /// The entry key the process was started with.
@@ -465,10 +496,41 @@ pub(crate) enum Phase {
 pub(crate) struct TurnHandle {
     pub(crate) turn_id: String,
     pub(crate) phase: Phase,
-    events: UnboundedSender<TurnEvent>,
+    events: TurnSender,
     task: JoinHandle<()>,
     /// The turn's process, which outlives the task when it is aborted.
     live: Arc<tokio::sync::Mutex<Option<Live>>>,
+}
+
+/// The way into a running turn. A stop is also flagged as it is sent, for a
+/// wait inside the turn that reads no events.
+#[derive(Clone)]
+pub(crate) struct TurnSender {
+    events: UnboundedSender<TurnEvent>,
+    stopping: watch::Sender<bool>,
+}
+
+impl TurnSender {
+    fn channel() -> (TurnSender, UnboundedReceiver<TurnEvent>) {
+        let (events, receiver) = mpsc::unbounded_channel();
+        let stopping = watch::Sender::new(false);
+        (TurnSender { events, stopping }, receiver)
+    }
+
+    /// False when the turn reads no more events.
+    pub(crate) fn send(&self, event: TurnEvent) -> bool {
+        if event.stops() {
+            self.stopping.send_replace(true);
+        }
+        self.events.send(event).is_ok()
+    }
+
+    /// Waits until the turn is told to stop.
+    pub(crate) async fn stopped(&self) {
+        let mut stopping = self.stopping.subscribe();
+        // `self` holds the sender, so the channel never closes here.
+        let _ = stopping.wait_for(|stop| *stop).await;
+    }
 }
 
 pub(crate) enum TurnEvent {
@@ -487,6 +549,12 @@ pub(crate) enum TurnEvent {
     Steer(Vec<Value>, Write, oneshot::Sender<Result<(), &'static str>>),
 }
 
+impl TurnEvent {
+    pub(crate) fn stops(&self) -> bool {
+        !matches!(self, TurnEvent::Answer(..) | TurnEvent::Steer(..))
+    }
+}
+
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -496,7 +564,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 fn superseded(h: TurnHandle) -> JoinHandle<()> {
     match h.phase {
         Phase::Running => {
-            let _ = h.events.send(TurnEvent::Stale);
+            h.events.send(TurnEvent::Stale);
         }
         Phase::Reporting => h.task.abort(),
     }
@@ -545,7 +613,7 @@ impl Manager {
         }
         let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
         let (conv, replaced) = self.runs.conversation(&session_id, key)?;
-        let (events, events_rx) = mpsc::unbounded_channel();
+        let (events, events_rx) = TurnSender::channel();
         // The task waits for its row, so the slot is claimed before the
         // first await and a second call cannot slip in.
         let (go, row_rx) = oneshot::channel();
@@ -664,7 +732,7 @@ impl Manager {
         }
         let content = req.message.get("content").and_then(Value::as_array);
         let blocks: Vec<&Value> = content.into_iter().flatten().collect();
-        let prompt = uploads::plain(&blocks, false);
+        let mut prompt = uploads::plain(&blocks, false);
         let blank = |b: &Value| b["text"].as_str().is_none_or(|t| t.trim().is_empty());
         if prompt.iter().all(blank) {
             return refuse("the message is empty");
@@ -672,6 +740,7 @@ impl Manager {
         if crate::turn::may_read_as_slash(&prompt) {
             return refuse("a slash command runs as a turn of its own");
         }
+        prompt.extend(crate::turn::said_block(req.said.as_deref()));
         let (reply, taken) = oneshot::channel();
         let row = Write::User {
             entry_id: req.user_entry_id.clone(),
@@ -695,7 +764,11 @@ impl Manager {
     /// Between turns, stops the session's processes, whatever agent ran it,
     /// and forgets its agent session, so another harness can take the chat.
     /// `key` is the agent asked.
-    pub async fn release(&self, key: &str, req: ReleaseRequest) -> Result<ReleaseResponse, String> {
+    pub async fn release(
+        self: &Arc<Self>,
+        key: &str,
+        req: ReleaseRequest,
+    ) -> Result<ReleaseResponse, String> {
         // One that arrives after the chat moved on would stop the next
         // agent's process and empty what the chat picked there. Asked before
         // anything is stopped: one that cannot tell leaves the agent session.
@@ -890,7 +963,7 @@ impl Manager {
             .cloned();
         conv.is_some_and(|conv| {
             lock(&conv.turn).as_ref().is_some_and(|h| {
-                h.phase == Phase::Running && h.turn_id == turn_id && h.events.send(event).is_ok()
+                h.phase == Phase::Running && h.turn_id == turn_id && h.events.send(event)
             })
         })
     }
@@ -906,7 +979,7 @@ impl Manager {
             if let Some(h) = lock(&conv.turn).as_ref()
                 && h.phase == Phase::Running
             {
-                let _ = h.events.send(TurnEvent::Remove(why.clone()));
+                h.events.send(TurnEvent::Remove(why.clone()));
             }
         }
         stop_idle(&gone).await;

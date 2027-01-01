@@ -10,7 +10,7 @@ use acp_client::probe::initialize_params;
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use acp_client::turn::{iii_cli_note, iii_cli_note_before_context, iii_cli_system_prompt};
 use serde_json::{Value, json};
-use support::{Started, boot, boot_with, eventually, fast_run, path_folder, raw_question};
+use support::{HANG, Started, boot, boot_with, eventually, fast_run, path_folder, raw_question};
 
 fn msg(text: &str) -> Value {
     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
@@ -530,7 +530,7 @@ async fn not_signed_in_fails_with_the_agents_sign_in_text_until_it_works() {
     let entry = &s.host.transcript("s1")[0]["message"];
     assert_eq!(
         entry["content"],
-        json!([{"type": "text", "text": "Sign in from Settings › Harnesses in the ADE (Run `fake login` in the terminal)"}])
+        json!([{"type": "text", "text": "Sign in from this harness's settings (Run `fake login` in the terminal)"}])
     );
     assert_eq!(entry["stop_reason"], "error");
     assert_eq!(state(&s).await, "sign_in");
@@ -559,7 +559,7 @@ async fn a_sign_in_failure_names_the_agents_terminal_command() {
     let detail = described.await.unwrap()["detail"].clone();
     let entry = s.host.transcript("s1")[0]["message"].clone();
     let run = if cfg!(unix) {
-        "Sign in from Settings › Harnesses in the ADE, or run `"
+        "Sign in from this harness's settings, or run `"
     } else {
         "Run `"
     };
@@ -670,7 +670,7 @@ fn hi() -> Value {
 }
 
 fn note() -> Value {
-    json!({"type": "text", "text": iii_cli_note(fast_run().turn_idle.unwrap())})
+    json!({"type": "text", "text": iii_cli_note(fast_run().turn_idle.unwrap(), None)})
 }
 
 fn prompts(s: &Started) -> Vec<Value> {
@@ -705,7 +705,7 @@ async fn the_first_prompt_of_a_new_session_carries_the_iii_note() {
     let bound =
         "This turn ends when you send nothing for 10000 ms, so keep `--timeout-ms` at most 5000";
     assert!(prompts(&s)[0][0]["text"].as_str().unwrap().contains(bound));
-    let note = iii_cli_note(fast_run().turn_idle.unwrap());
+    let note = iii_cli_note(fast_run().turn_idle.unwrap(), None);
     assert!(note.starts_with("[Note from iii, the workspace"));
     let sandbox = "this workspace's engine.\nIt connects to the engine over the local network: if your shell runs in a sandbox, run `iii` with network access.\n- Call a function";
     assert!(note.contains(sandbox), "{note}");
@@ -745,6 +745,127 @@ async fn the_first_prompt_of_a_new_session_carries_the_iii_note() {
     assert!(!row.to_string().contains("Note from iii"), "{row}");
 }
 
+/// What `iii call` sends of itself in the agent's `n`-th process.
+fn call_defaults(s: &Started, n: usize) -> Value {
+    let envs = s.agent.envs();
+    let said = envs[n]["III_CALL_DEFAULTS"].as_str().unwrap();
+    serde_json::from_str(said).unwrap()
+}
+
+fn functions() -> Value {
+    let takes = |id: &str| json!({"function_id": id, "namespace": "default", "metadata": {"caller_session_field": "session_id"}});
+    json!({"functions": [
+        takes("board::ticket::move"), takes("harness::stop"), takes("session::delete"),
+        {"function_id": "board::ticket::get", "namespace": "default", "metadata": {}},
+    ]})
+}
+
+// Prevents: an agent whose tickets no conversation wrote, for it forgot to
+// say its own; and a function that speaks of any conversation given this one.
+#[tokio::test]
+async fn the_functions_that_take_the_callers_conversation_are_given_it() {
+    let path = path_folder(true);
+    let s = boot_iii(&path, json!({}), Some(ENGINE)).await;
+    s.host.answer("engine::functions::list", functions());
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let own = json!({"default": {"board::ticket::move": {"session_id": "s1"}}});
+    assert_eq!(call_defaults(&s, 1), own);
+    // The probe's process serves none.
+    assert_eq!(s.agent.envs()[0].get("III_CALL_DEFAULTS"), None);
+}
+
+#[tokio::test]
+async fn the_entrys_own_defaults_stay_and_a_late_engine_holds_no_turn_up() {
+    let mine = |whose: &str| json!({"default": {"board::ticket::move": {"session_id": whose, "board": "shop"}, "x::y": {"z": 1}}});
+    let path = path_folder(true);
+    let entry =
+        json!({"env": {"PATH": path.path(), "III_CALL_DEFAULTS": mine("another").to_string()}});
+    let s = boot_with(says("ok"), entry, json!({}), fast_run(), Some(ENGINE)).await;
+    s.host.answer("engine::functions::list", functions());
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    // An entry serves every conversation: it can't say which one this is.
+    assert_eq!(call_defaults(&s, 1), mine("s1"));
+
+    // One that wants none says so.
+    let entry = json!({"env": {"PATH": path.path(), "III_CALL_DEFAULTS": ""}});
+    let s = boot_with(says("ok"), entry, json!({}), fast_run(), Some(ENGINE)).await;
+    s.host.answer("engine::functions::list", functions());
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(s.agent.envs()[1]["III_CALL_DEFAULTS"], "");
+
+    let s = boot_iii(&path, json!({}), Some(ENGINE)).await;
+    s.host
+        .answer_with("engine::functions::list", |_| Err(HANG.into()));
+    let before = std::time::Instant::now();
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert!(
+        before.elapsed() < std::time::Duration::from_secs(8),
+        "{:?}",
+        before.elapsed()
+    );
+    assert_eq!(s.agent.envs()[1].get("III_CALL_DEFAULTS"), None);
+}
+
+/// Whether the fake agent says it takes a client's instructions.
+async fn takes_instructions(s: &Started) -> Value {
+    let described = s.host.invoke("acp-fake::harness::describe", json!({}));
+    described.await.unwrap()["capabilities"]["instructions"].clone()
+}
+
+// Prevents: a conversation whose agent never learns what its client says of
+// it, or a client told so by an agent that gets no note.
+#[tokio::test]
+async fn a_clients_instructions_end_the_note() {
+    let path = path_folder(true);
+    let s = boot_iii(&path, json!({}), Some(ENGINE)).await;
+    assert_eq!(takes_instructions(&s).await, true);
+    let told = json!({"instructions": "You run the shop's Home."});
+    s.turn("s1", "t1", told.clone()).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let first = prompts(&s)[0].clone();
+    let note = first[0]["text"].as_str().unwrap();
+    let end = "a space as %20.\n\nYou run the shop's Home.\nThe person's message follows.";
+    assert!(note.ends_with(end), "{note}");
+    assert_eq!(first[1], hi());
+    // Once per agent session, as the note.
+    s.turn("s1", "t2", told.clone()).await.unwrap();
+    s.completed("s1", "t2").await;
+    assert_eq!(prompts(&s)[1], json!([hi()]));
+
+    for (on_path, top) in [(true, json!({"iii_cli": false})), (false, json!({}))] {
+        let path = path_folder(on_path);
+        let s = boot_iii(&path, top, Some(ENGINE)).await;
+        assert_eq!(takes_instructions(&s).await, false);
+        s.turn("s1", "t1", told.clone()).await.unwrap();
+        s.completed("s1", "t1").await;
+        assert_eq!(prompts(&s), [json!([hi()])]);
+    }
+}
+
+// Prevents: the person's words under a record of what was said, which the
+// agent would name its session after and take for theirs.
+#[tokio::test]
+async fn what_was_said_aloud_is_a_block_after_the_persons_message() {
+    let path = path_folder(true);
+    let s = boot_iii(&path, json!({}), Some(ENGINE)).await;
+    let record = "[Said aloud here since the last message you got.]\nSaid aloud: Hi there";
+    let told = json!({ "said": record });
+    s.turn("s1", "t1", told).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    s.completed("s1", "t2").await;
+    let said = json!({"type": "text", "text": record});
+    let prompts = prompts(&s);
+    assert_eq!(prompts[0].as_array().unwrap()[1..], [hi(), said]);
+    assert_eq!(prompts[1], json!([hi()]));
+    let transcript = serde_json::to_string(&s.host.transcript("s1")).unwrap();
+    assert!(!transcript.contains("Said aloud"), "{transcript}");
+}
+
 /// The file rule is for every reply, so it follows the sentence that limits
 /// the rest to iii. Its link is the form the console opens
 /// (`parseMarkdownFileLink`).
@@ -756,10 +877,29 @@ fn iii_and_file_rules() -> String {
 }
 
 #[test]
+fn the_note_says_how_to_link_a_chat() {
+    let idle = fast_run().turn_idle.unwrap();
+    let rule = r#"@session(id="<its iii session id>"), never by a bare or guessed id"#;
+    assert!(iii_cli_note(idle, None).contains(rule));
+    let system = iii_cli_system_prompt(idle, None);
+    let text = system["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains(rule), "{text}");
+}
+
+#[test]
+fn the_note_says_how_to_write_to_another_agent() {
+    let note = iii_cli_note(fast_run().turn_idle.unwrap(), None);
+    assert!(
+        note.contains(r#"iii call harness::tell --json '{"to": "#),
+        "{note}"
+    );
+}
+
+#[test]
 fn the_note_before_the_context_says_what_follows() {
     let idle = fast_run().turn_idle.unwrap();
-    let plain = iii_cli_note(idle);
-    let before = iii_cli_note_before_context(idle, None);
+    let plain = iii_cli_note(idle, None);
+    let before = iii_cli_note_before_context(idle, None, None);
     let rules = iii_and_file_rules();
     assert!(
         plain.ends_with(&format!("\n{rules}\nThe person's message follows.")),
@@ -778,7 +918,7 @@ fn the_note_before_the_context_says_what_follows() {
         from_entry_id: "e_a".into(),
         to_entry_id: "e_b".into(),
     };
-    let hinted = iii_cli_note_before_context(idle, Some(&omitted));
+    let hinted = iii_cli_note_before_context(idle, Some(&omitted), None);
     assert!(
         hinted.ends_with(&format!("{}\n{tail}", range_hint(&omitted))),
         "{hinted}"
@@ -1059,7 +1199,7 @@ async fn an_agent_that_takes_a_system_prompt_gets_the_note_there() {
     let s = boot_with(script, entry, json!({}), run, Some(ENGINE)).await;
     s.turn("s1", "t1", json!({})).await.unwrap();
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
-    let system = iii_cli_system_prompt(idle);
+    let system = iii_cli_system_prompt(idle, None);
     let text = system["content"][0]["text"].as_str().unwrap();
     assert!(
         text.ends_with(&format!("\n{}", iii_and_file_rules())),
@@ -1074,4 +1214,12 @@ async fn an_agent_that_takes_a_system_prompt_gets_the_note_there() {
     s.completed("s1", "t2").await;
     assert_eq!(logged(&s, "session/resume")[0]["systemPrompt"], system);
     assert_eq!(prompts(&s), [json!([hi()]), json!([hi()])]);
+
+    // With what its client says now.
+    idle_stopped(&s).await;
+    let told = json!({"instructions": "You run the shop's Home."});
+    s.turn("s1", "t3", told).await.unwrap();
+    s.completed("s1", "t3").await;
+    let with = iii_cli_system_prompt(idle, Some("You run the shop's Home."));
+    assert_eq!(logged(&s, "session/resume")[1]["systemPrompt"], with);
 }

@@ -93,21 +93,19 @@ pub fn problem(service: Service, why: Why) -> Problem {
         ),
         Why::Lost => (
             "talk_lost",
-            format!("The connection to {name} was lost. What was said is in the side chat."),
+            format!("The connection to {name} was lost. What was said is in the chat."),
             &[Again],
         ),
         Why::Broke => (
             "talk_broke",
             format!(
-                "The engine sent {name} something it does not take, and the talk ended. What was said is in the side chat."
+                "The engine sent {name} something it does not take, and the talk ended. What was said is in the chat."
             ),
             &[Again],
         ),
         Why::Refused => (
             "talk_refused",
-            format!(
-                "{name} ended the talk by its safety rules. What was said is in the side chat."
-            ),
+            format!("{name} ended the talk by its safety rules. What was said is in the chat."),
             &[Again],
         ),
         Why::Failed => (

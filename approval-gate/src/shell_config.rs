@@ -70,7 +70,7 @@ pub fn with_host_root(value: &Value, requested_root: &str) -> Value {
 
 /// Resolve the IDE instance's entry, then get -> `with_host_root` -> set.
 /// Every failure (missing `shell` config entry, transport error) is the
-/// caller's to log; this never blocks the resolve-execute it precedes.
+/// caller's to log; the release came before it.
 pub async fn add_host_root(iii: &IIIClient, requested_root: &str) -> Result<(), Error> {
     let _guard = host_root_lock().lock().await;
     let config_id = shell_config_id(iii).await?;

@@ -12,7 +12,8 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 #[cfg(unix)]
 use provider_claude_code::cli;
-use provider_claude_code::register::register_provider;
+use provider_claude_code::install::Installer;
+use provider_claude_code::register::{register_install, register_provider};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -50,6 +51,10 @@ enum Command {
         /// never waits for a worker that restarts.
         #[arg(long)]
         gate: bool,
+        /// The gate of a conversation with limits: with no worker to ask, a
+        /// shell command asks.
+        #[arg(long)]
+        limited: bool,
     },
 }
 
@@ -135,15 +140,68 @@ fn agent_engine_url(url: &str) -> Option<String> {
     plain.then(|| url.to_string())
 }
 
+/// Raises the soft open-file limit, as the ide worker does. A login on Linux
+/// usually starts processes with 1024 and one on macOS with 256. Each
+/// connection through the stream proxy takes two files, and a worker with none
+/// left cannot read its permission rules: Claude Code then asks the person
+/// about every call.
+#[cfg(unix)]
+fn raise_nofile_limit() {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit and setrlimit only read and write the owned struct.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
+        return;
+    }
+    let Some(target) = nofile_target(lim.rlim_cur, lim.rlim_max) else {
+        return;
+    };
+    let raised = libc::rlimit {
+        rlim_cur: target,
+        ..lim
+    };
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0 {
+        tracing::info!(from = lim.rlim_cur, to = target, "raised open file limit");
+    } else {
+        tracing::warn!(
+            limit = lim.rlim_cur,
+            error = %std::io::Error::last_os_error(),
+            "could not raise open file limit"
+        );
+    }
+}
+
+/// The soft limit to raise to, or `None` when it is already there. macOS caps at
+/// `OPEN_MAX` (10240), the value setrlimit(2) documents as always accepted there.
+/// Elsewhere the target stops short of the hard limit, which can be a billion in
+/// a container, because some programs loop over every possible descriptor.
+#[cfg(unix)]
+fn nofile_target(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t> {
+    let cap = if cfg!(target_os = "macos") {
+        10_240
+    } else {
+        65_536
+    };
+    let target = hard.min(cap);
+    (soft < target).then_some(target)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
-    if let Some(Command::Hook { socket, gate }) = &cli.command {
+    if let Some(Command::Hook {
+        socket,
+        gate,
+        limited,
+    }) = &cli.command
+    {
         // Nothing on stderr either: Claude Code shows a hook's stderr to the person.
         #[cfg(unix)]
-        cli::hooks::run_hook_command(socket, *gate).await;
+        cli::hooks::run_hook_command(socket, *gate, *limited).await;
         #[cfg(not(unix))]
-        let _ = (socket, gate);
+        let _ = (socket, gate, limited);
         return Ok(());
     }
 
@@ -162,6 +220,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
+
+    #[cfg(unix)]
+    raise_nofile_limit();
 
     #[cfg(unix)]
     let harness = harness_config(&cli.config, &cli.url);
@@ -205,6 +266,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     register_provider(iii.clone()).await?;
+    register_install(&iii, Installer::from_env());
     tracing::info!(url = %cli.url, "provider-claude-code registered");
 
     #[cfg(unix)]
@@ -233,6 +295,19 @@ mod tests {
     use super::{agent_engine_url, harness_config};
 
     const URL: &str = "ws://127.0.0.1:49134";
+
+    #[test]
+    fn nofile_target_raises_soft_toward_the_cap_and_never_lowers() {
+        let cap = if cfg!(target_os = "macos") {
+            10_240
+        } else {
+            65_536
+        };
+        assert_eq!(super::nofile_target(256, libc::RLIM_INFINITY), Some(cap));
+        assert_eq!(super::nofile_target(256, 1_024), Some(1_024));
+        assert_eq!(super::nofile_target(1_024, 1_024), None);
+        assert_eq!(super::nofile_target(1_048_576, libc::RLIM_INFINITY), None);
+    }
 
     #[test]
     fn a_config_that_cannot_be_read_turns_the_harness_off() {

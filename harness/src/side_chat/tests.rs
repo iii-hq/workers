@@ -10,26 +10,59 @@ use tokio_tungstenite::tungstenite::Message as Frame;
 use crate::functions::send;
 use crate::types::turn::{ParentLink, SkillContext};
 
-pub(super) const MAIN: &str = "s_main";
+pub(crate) const MAIN: &str = "s_main";
 const TIMEOUT: u64 = 2_000;
 
+/// A call of it restarts the engine.
+pub(crate) const RESTARTS: &str = "test::restarts";
+
 #[derive(Default)]
-pub(super) struct Data {
-    state: BTreeMap<(String, String), Value>,
-    pub(super) sessions: BTreeMap<String, Value>,
-    pub(super) entries: BTreeMap<String, Vec<Value>>,
-    pub(super) calls: Vec<(String, Value)>,
+pub(crate) struct Data {
+    pub(crate) state: BTreeMap<(String, String), Value>,
+    pub(crate) sessions: BTreeMap<String, Value>,
+    pub(crate) entries: BTreeMap<String, Vec<Value>>,
+    pub(crate) calls: Vec<(String, Value)>,
     clock: i64,
     forks: u64,
     /// What `router::models::get` lists, as `provider/id`.
-    pub(super) models: Vec<String>,
+    pub(crate) models: Vec<String>,
     /// `claude-code::permissions::check`'s answer by the command, path or
     /// address asked about; another one is `ask` with a card.
-    pub(super) allowed: BTreeMap<String, Value>,
+    pub(crate) allowed: BTreeMap<String, Value>,
+    /// How many reads of a turn's record fail before one answers.
+    pub(crate) unread_turns: usize,
+    /// How many `state::list` fail before one answers.
+    pub(crate) unread_lists: usize,
+    /// What approval-gate denies, whatever the conversation: a function, or
+    /// one of another namespace as `namespace/function`.
+    pub(crate) denied: std::collections::BTreeSet<String>,
+    /// What it lets every conversation call.
+    pub(crate) open: std::collections::BTreeSet<String>,
+    /// It answers what the harness can't read.
+    pub(crate) unread_verdicts: bool,
+    /// Functions that never answer.
+    pub(crate) silent: std::collections::BTreeSet<String>,
+    /// The background jobs the shell worker has; `None`: it is not there, or
+    /// too old to answer.
+    pub(crate) shell: Option<Vec<Value>>,
+    /// What `secrets` keeps.
+    pub(crate) private: Option<&'static str>,
+    /// The error `secrets` answers with instead.
+    pub(crate) scrub_fails: Option<&'static str>,
+    /// The longest call `secrets` gets to the end of in time, when there is
+    /// one it does not.
+    pub(crate) scrubs_up_to: Option<usize>,
+    /// The observer of what `secrets` says of its forms.
+    pub(crate) watch: Option<String>,
+    /// `secrets` is there, and has yet to take that observer in.
+    pub(crate) not_taken: bool,
+    /// What the engine says of that observer, next to its next answer to
+    /// `payments::reads` and ahead of it on the connection.
+    pub(crate) says: Vec<Value>,
 }
 
 impl Data {
-    pub(super) fn get(&self, scope: &str, key: &str) -> Value {
+    pub(crate) fn get(&self, scope: &str, key: &str) -> Value {
         self.state
             .get(&(scope.into(), key.into()))
             .cloned()
@@ -55,7 +88,20 @@ impl Data {
         let key = p["key"].as_str().unwrap_or_default().to_string();
         let sid = p["session_id"].as_str().unwrap_or_default().to_string();
         Ok(match function {
+            "state::get" | "harness::state::get"
+                if scope == crate::state::TURN_SCOPE && self.unread_turns > 0 =>
+            {
+                self.unread_turns -= 1;
+                return Err(("adapter_error".into(), "the store is away".into()));
+            }
             "state::get" | "harness::state::get" => self.get(&scope, &key),
+            // The state worker keeps a claimed scope from its public functions.
+            "state::set" | "state::delete" if crate::state::is_binding_scope(&scope) => {
+                return Err((
+                    "invocation_failed".into(),
+                    format!("RESERVED_SCOPE: `{scope}` is private worker bookkeeping"),
+                ));
+            }
             "state::set" | "harness::state::set" => {
                 self.state.insert((scope, key), p["value"].clone());
                 json!({})
@@ -63,6 +109,10 @@ impl Data {
             "state::delete" | "harness::state::delete" => {
                 self.state.remove(&(scope, key));
                 json!({})
+            }
+            "state::list" | "harness::state::list" if self.unread_lists > 0 => {
+                self.unread_lists -= 1;
+                return Err(("adapter_error".into(), "the store is away".into()));
             }
             "state::list" | "harness::state::list" => Value::Array(
                 self.state
@@ -87,6 +137,21 @@ impl Data {
             }
             "state::claim-namespace" => json!({ "claimed": true }),
             "engine::functions::list" => json!({ "functions": [] }),
+            "engine::functions::info" if p["function_ids"] == json!(["secrets::form::scrub"]) => {
+                let mut scrub = json!({ "function_id": "secrets::form::scrub" });
+                if self.scrub_fails == Some("function_not_found") {
+                    scrub["error"] = json!("not_found");
+                }
+                json!({ "functions": [scrub] })
+            }
+            "engine::observers::get" if self.watch.is_some() && p["id"] == json!(self.watch) => {
+                let gone = self.scrub_fails == Some("function_not_found") && !self.not_taken;
+                let reason = gone.then(|| json!({ "code": "OWNER_UNAVAILABLE", "message": "" }));
+                json!({ "id": p["id"], "state": "pending", "reason": reason })
+            }
+            "engine::observers::get" => {
+                return Err(("OBSERVER_NOT_FOUND".into(), "no such observer".into()));
+            }
             "engine::workers::register" => json!({ "success": true }),
             "session::get" => self
                 .sessions
@@ -258,9 +323,81 @@ impl Data {
                     }
                 }
             }
+            "secrets::form::scrub" => match self.scrub_fails {
+                Some(code) => return Err((code.into(), "it does not check".into())),
+                None => crate::private_form::tests::scrubbed(p, self.private),
+            },
+            "payments::reads" => json!(format!("Paid with {}.", crate::private_form::tests::KEY)),
+            // Two workers whose errors quote what they were given.
+            "payments::fails" => {
+                let said = format!(
+                    "Quay said: `{}` cannot do that",
+                    crate::private_form::tests::KEY
+                );
+                return Err(("invocation_failed".into(), said));
+            }
+            "state::barrier" => {
+                let said = format!("invalid request: unexpected event {}", p["event"]);
+                return Err(("invalid_request".into(), said));
+            }
+            shell if shell.starts_with("shell::background::") => self.shell_answers(shell, p)?,
             READ => read_as_the_ide(p)?,
+            "approval::evaluate" if self.unread_verdicts => json!({}),
+            "approval::evaluate"
+                if {
+                    let [function, namespace] =
+                        ["function_id", "namespace"].map(|field| p[field].as_str().unwrap());
+                    let there = format!("{namespace}/{function}");
+                    self.denied.contains(function) || self.denied.contains(&there)
+                } =>
+            {
+                json!({ "verdict": "deny", "reason": "Permission denied by a rule." })
+            }
+            // Its default mode, where the person left the asking to the limits.
+            "approval::evaluate"
+                if p["limited"] == true
+                    || self.open.contains(p["function_id"].as_str().unwrap()) =>
+            {
+                json!({ "verdict": "allow" })
+            }
+            "approval::evaluate" => json!({ "verdict": "needs_approval" }),
             _ => Value::Null,
         })
+    }
+}
+
+impl Data {
+    fn shell_answers(&self, function: &str, p: &Value) -> Result<Value, (String, String)> {
+        let jobs = self.shell.as_ref().ok_or((
+            "function_not_found".to_string(),
+            format!("Function {function} not found"),
+        ))?;
+        let mut asked = jobs.iter().filter(|job| {
+            let sessions = p["session_ids"].as_array().unwrap();
+            sessions.contains(&job["session_id"])
+        });
+        if function == "shell::background::list" {
+            return Ok(json!({ "jobs": asked.collect::<Vec<_>>(), "now_ms": 1 }));
+        }
+        let job = asked.find(|job| job["id"] == p["id"]).ok_or((
+            "S211".to_string(),
+            format!("no such background job: {}", p["id"]),
+        ))?;
+        let state = job["state"].as_str().unwrap();
+        match function {
+            "shell::background::read" => {
+                let from = p["after"].as_u64().unwrap_or(0);
+                Ok(
+                    json!({ "id": job["id"], "state": state, "exit_code": job["exit_code"],
+                    "rev": job["rev"], "from": from, "next": 8, "text": "one\ntwo\n",
+                    "more": false, "truncated": false }),
+                )
+            }
+            _ if ["running", "stopping"].contains(&state) => {
+                Ok(json!({ "id": job["id"], "state": "stopping", "via": "signal" }))
+            }
+            _ => Err(("S210".into(), format!("already ended ({state})"))),
+        }
     }
 }
 
@@ -279,9 +416,9 @@ fn read_as_the_ide(p: &Value) -> Result<Value, (String, String)> {
     Ok(json!({ "content": std::fs::read_to_string(path).unwrap() }))
 }
 
-pub(super) struct Fake {
-    pub(super) deps: Deps,
-    pub(super) data: Arc<Mutex<Data>>,
+pub(crate) struct Fake {
+    pub(crate) deps: Deps,
+    pub(crate) data: Arc<Mutex<Data>>,
     server: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
 }
@@ -293,11 +430,11 @@ impl Drop for Fake {
     }
 }
 
-pub(super) fn user(text: &str) -> Value {
+pub(crate) fn user(text: &str) -> Value {
     serde_json::to_value(AgentMessage::user_text(text)).unwrap()
 }
 
-pub(super) fn assistant(text: &str) -> Value {
+pub(crate) fn assistant(text: &str) -> Value {
     json!({ "role": "assistant", "content": [{ "type": "text", "text": text }],
             "stop_reason": "end", "model": "claude-opus-5-5", "provider": "anthropic",
             "timestamp": 1 })
@@ -306,7 +443,7 @@ pub(super) fn assistant(text: &str) -> Value {
 /// The conversation's last turn: a model, effort, policy, skills, folder and
 /// prompt of its own, a budget, a parent link and work in flight — what a
 /// side chat must copy and what it must not.
-pub(super) fn main_record() -> TurnRecord {
+pub(crate) fn main_record() -> TurnRecord {
     let mut record = crate::types::turn::tests::record();
     record.session_id = MAIN.into();
     record.turn_id = "t_main".into();
@@ -363,7 +500,7 @@ fn meta(id: &str, title: &str, metadata: Value, message_count: u64) -> Value {
 }
 
 impl Fake {
-    pub(super) async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data {
@@ -382,17 +519,59 @@ impl Fake {
                 .await
                 .unwrap();
             let _ = ready.send(());
+            // An engine that started again says what it is after its first answer.
+            let mut unsaid = None;
             let mut revision = 0_u64;
             while let Some(Ok(frame)) = socket.next().await {
                 let Ok(text) = frame.to_text() else { continue };
                 let Ok(request) = serde_json::from_str::<Value>(text) else {
                     continue;
                 };
-                let reply = if request["type"] == "registerfunction" {
+                if request["function_id"] == RESTARTS {
+                    _ = socket.close(None).await;
+                    let tcp = loop {
+                        let (tcp, _) = listener.accept().await.unwrap();
+                        // The SDK's traces have a connection of their own.
+                        let mut asks = [0; 9];
+                        _ = tcp.peek(&mut asks).await.unwrap();
+                        if &asks != b"GET /otel" {
+                            break tcp;
+                        }
+                    };
+                    socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                    unsaid = Some(hello.clone());
+                    continue;
+                }
+                if request["type"] == "observe"
+                    && request["source"]["function_id"] == "secrets::form::on-changed"
+                {
+                    let mut data = shared.lock().unwrap();
+                    if data.silent.contains("observe") {
+                        continue;
+                    }
+                    data.watch = request["id"].as_str().map(str::to_owned);
+                }
+                if request["function_id"] == "payments::reads" {
+                    let (says, watch) = {
+                        let mut data = shared.lock().unwrap();
+                        (std::mem::take(&mut data.says), data.watch.clone())
+                    };
+                    for mut said in says {
+                        said["type"] = json!("observerstatechanged");
+                        said["id"] = json!(watch);
+                        said["fires"] = json!(0);
+                        let said = Frame::Text(said.to_string().into());
+                        socket.send(said).await.unwrap();
+                    }
+                }
+                let reply = if request["type"] == "observe" {
+                    json!({ "type": "observeresult", "id": request["id"], "state": "pending" })
+                } else if request["type"] == "registerfunction" {
                     revision += 1;
                     // Events somebody observes, called through this engine so
                     // that it sees them.
-                    let seen = [RETURNED, NEEDS_YOU].contains(&request["id"].as_str().unwrap());
+                    let seen = [RETURNED, NEEDS_YOU, crate::background::ON_CHANGED_ID]
+                        .contains(&request["id"].as_str().unwrap());
                     let observers = seen.then(|| json!({ "id": "o_1", "target": "test::app" }));
                     let observers: Vec<_> = observers.into_iter().collect();
                     json!({ "type": "functionregistered", "id": request["id"],
@@ -405,7 +584,15 @@ impl Fake {
                             .lock()
                             .unwrap()
                             .rpc(function, &request["data"], &request["action"]);
-                    if request["invocation_id"].is_null() {
+                    let silent = {
+                        let data = shared.lock().unwrap();
+                        let long = data.scrubs_up_to.is_some_and(|most| {
+                            function == "secrets::form::scrub"
+                                && request["data"].to_string().len() > most
+                        });
+                        long || data.silent.contains(function)
+                    };
+                    if request["invocation_id"].is_null() || silent {
                         continue;
                     }
                     let mut reply = json!({ "type": "invocationresult",
@@ -426,6 +613,12 @@ impl Fake {
                     .is_err()
                 {
                     break;
+                }
+                if request["type"] == "invokefunction"
+                    && let Some(hello) = unsaid.take()
+                {
+                    let hello = Frame::Text(hello.to_string().into());
+                    socket.send(hello).await.unwrap();
                 }
             }
         });
@@ -459,7 +652,7 @@ impl Fake {
 
     /// The conversation: four messages, its turn record, a project, a name
     /// and a description the user wrote.
-    pub(super) async fn with_conversation() -> Self {
+    pub(crate) async fn with_conversation() -> Self {
         let fake = Self::new().await;
         {
             let mut data = fake.data.lock().unwrap();
@@ -490,27 +683,27 @@ impl Fake {
         fake
     }
 
-    pub(super) async fn put_turn(&self, record: &TurnRecord) {
+    pub(crate) async fn put_turn(&self, record: &TurnRecord) {
         crate::state::put_turn(&self.deps.iii, record, TIMEOUT)
             .await
             .unwrap();
     }
 
-    pub(super) async fn turn(&self, session_id: &str) -> Option<TurnRecord> {
+    pub(crate) async fn turn(&self, session_id: &str) -> Option<TurnRecord> {
         crate::state::get_turn(&self.deps.iii, session_id, TIMEOUT)
             .await
             .unwrap()
     }
 
-    pub(super) fn session(&self, id: &str) -> Value {
+    pub(crate) fn session(&self, id: &str) -> Value {
         self.data.lock().unwrap().sessions[id].clone()
     }
 
-    pub(super) fn state(&self, scope: &str, key: &str) -> Value {
+    pub(crate) fn state(&self, scope: &str, key: &str) -> Value {
         self.data.lock().unwrap().get(scope, key)
     }
 
-    pub(super) fn calls_to(&self, function: &str) -> Vec<Value> {
+    pub(crate) fn calls_to(&self, function: &str) -> Vec<Value> {
         self.data
             .lock()
             .unwrap()
@@ -521,7 +714,7 @@ impl Fake {
             .collect()
     }
 
-    pub(super) async fn open(&self) -> SideChatOpenResponse {
+    pub(crate) async fn open(&self) -> SideChatOpenResponse {
         open(
             &self.deps,
             SideChatOpenRequest {
@@ -534,7 +727,7 @@ impl Fake {
         .unwrap()
     }
 
-    pub(super) async fn send(
+    pub(crate) async fn send(
         &self,
         session_id: &str,
         req: Value,
@@ -543,10 +736,37 @@ impl Fake {
         req["session_id"] = json!(session_id);
         send::handle(&self.deps, serde_json::from_value(req).unwrap()).await
     }
+
+    /// The last answer in `sid` failed and is tried again: the new turn.
+    pub(crate) async fn tried_again(&self, sid: &str) -> TurnRecord {
+        let mut failed = self.turn(sid).await.unwrap();
+        failed.status = TurnStatus::Failed;
+        self.put_turn(&failed).await;
+        let request = serde_json::from_value(json!({ "session_id": sid })).unwrap();
+        crate::accounts::retry(&self.deps, request).await.unwrap();
+        let turn = self.turn(sid).await.unwrap();
+        assert_ne!(turn.turn_id, failed.turn_id);
+        turn
+    }
 }
 
-pub(super) fn code(error: &HarnessError) -> Option<String> {
+pub(crate) fn code(error: &HarnessError) -> Option<String> {
     error.rejected_code()
+}
+
+// Prevents: a side chat forked at a card that shows another chat's message, an
+// entry its own reads leave out: it took the whole conversation for its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn open_does_not_fork_at_what_only_the_person_sees() {
+    let fake = Fake::with_conversation().await;
+    let card = json!({ "entry_id": "e_am_1_card", "message": assistant("a card"),
+        "origin": { "person_only": true } });
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.entries.get_mut(MAIN).unwrap().push(card);
+    }
+    fake.open().await;
+    assert_eq!(fake.calls_to("session::fork")[0]["entry_id"], "e_a2");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1521,12 +1741,87 @@ async fn words_said_aloud_mark_the_turn_of_a_side_chat_and_no_other() {
     assert_eq!(mark(&turn), Value::Null);
 }
 
+/// Home's chat is spoken without a side chat: what can be given back is, and
+/// nothing else of `voice` counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn words_said_in_an_ordinary_conversation_come_back_too() {
+    use crate::needs_you::approvals::{CREATED_FN, RESOLVED_FN};
+    let fake = Fake::with_conversation().await;
+    fake.data
+        .lock()
+        .unwrap()
+        .sessions
+        .insert("s_home".into(), meta("s_home", "Home", json!({}), 0));
+    let mut first = aloud("k-0", "Refund it.");
+    first["model"] = json!("gpt-5");
+    first["provider"] = json!("openai");
+    fake.send("s_home", first).await.unwrap();
+    let mut turn = fake.turn("s_home").await.unwrap();
+    turn.status = TurnStatus::Running;
+    fake.put_turn(&turn).await;
+    fake.send("s_home", aloud("k-1", "Yes, go ahead."))
+        .await
+        .unwrap();
+    gate(&fake, CREATED_FN, "s_home").await;
+    let told = fake.told(RETURNED).await;
+    assert_eq!(told["entry_id"], "e_idem_k-1", "{told}");
+    let error = fake.send("s_home", aloud("k-2", "Yes, yes.")).await;
+    assert_eq!(
+        code(&error.unwrap_err()).as_deref(),
+        Some("waits_for_person")
+    );
+    gate(&fake, RESOLVED_FN, "s_home").await;
+
+    let mut settles = aloud("k-3", "Why not?");
+    settles["options"]["voice"]["settles"] = json!(true);
+    settles["options"]["voice"]["heard"] = json!("The wait");
+    fake.send("s_home", settles).await.unwrap();
+    crate::turn_loop::drain_queued(&fake.deps, &fake.deps.session().await, "s_home")
+        .await
+        .unwrap();
+    let entries = fake.data.lock().unwrap().entries["s_home"].clone();
+    let has = |id: &str| entries.iter().any(|entry| entry["entry_id"] == id);
+    assert!(has("e_idem_k-3") && !has("e_idem_k-1") && !has("e_idem_k-2"));
+
+    turn.status = TurnStatus::Completed;
+    fake.put_turn(&turn).await;
+    let mut settles = aloud("k-4", "Do it.");
+    settles["options"]["voice"]["settles"] = json!(true);
+    fake.send("s_home", settles).await.unwrap();
+    let turn = fake.turn("s_home").await.unwrap();
+    assert_eq!(
+        turn.options.metadata.unwrap()[voice::VOICE_KEY],
+        json!({ "entry_id": "e_idem_k-4" }),
+        "nobody would settle it"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_spoken_message_stays_a_spoken_one_in_an_ordinary_conversation() {
+    let fake = Fake::with_conversation().await;
+    fake.data
+        .lock()
+        .unwrap()
+        .sessions
+        .insert("s_home".into(), meta("s_home", "Home", json!({}), 0));
+    let mut said = aloud("k-0", "Refund it.");
+    said["model"] = json!("gpt-5");
+    said["provider"] = json!("openai");
+    fake.send("s_home", said).await.unwrap();
+    let metadata = fake.tried_again("s_home").await.options.metadata.unwrap();
+    assert_eq!(
+        metadata[voice::VOICE_KEY],
+        json!({ "entry_id": "e_idem_k-0" })
+    );
+    assert!(metadata.get(consult::SIDE_CHAT_CONSULTS).is_none());
+}
+
 const RETURNED: &str = crate::events::ON_MESSAGE_RETURNED_FN;
 const NEEDS_YOU: &str = crate::events::ON_NEEDS_YOU_FN;
 
 impl Fake {
     /// The first event of `function_id`, once it is there.
-    async fn told(&self, function_id: &str) -> Value {
+    pub(crate) async fn told(&self, function_id: &str) -> Value {
         for _ in 0..400 {
             if let Some(event) = self.calls_to(function_id).first() {
                 return event.clone();
@@ -1632,6 +1927,7 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             message: &message,
             entry_id: Some("e_idem_c_1-2"),
             origin: None,
+            sender: None,
             lineage: &send::TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -1959,6 +2255,17 @@ fn the_lock_fills_what_a_send_leaves_out_only_where_the_last_turn_differs() {
 }
 
 #[test]
+fn a_side_chat_is_titled_with_the_names_of_its_files() {
+    let message: MessageInput = serde_json::from_value(json!({ "role": "user", "timestamp": 1, "content": [
+                { "type": "text", "text": "read @attachment(id=\"a_1\") first" },
+                { "type": "file", "attachment_id": "a_1", "name": "plan.md", "mime": "text/markdown", "size": 1 }
+            ] }))
+    .unwrap();
+    let title = message_text(&message).and_then(|text| derive_title(&text));
+    assert_eq!(title.as_deref(), Some("read plan.md first"));
+}
+
+#[test]
 fn a_first_message_names_the_side_chat_like_the_clients_do() {
     assert_eq!(
         derive_title("  Why 5\n attempts?  ").as_deref(),
@@ -2261,4 +2568,17 @@ async fn context_items_reads_the_turn_log_and_ledger_once_while_nothing_changes(
         (3, 3),
         "working: read once, then served for a moment"
     );
+}
+
+/// Prevents: a side chat that says another chat stopped it before its first
+/// message, because its conversation was.
+#[test]
+fn a_side_chat_was_not_stopped_by_who_stopped_its_conversation() {
+    let mut parent = crate::types::turn::tests::record();
+    parent.status = TurnStatus::Cancelled;
+    parent.abort = true;
+    parent.stopped_by = Some(crate::calling_chat::Sender::session("s_2", None));
+    let seeded = seeded_record(&parent, "side");
+    assert_eq!(seeded.status, TurnStatus::Completed);
+    assert_eq!(seeded.stopped_by, None);
 }

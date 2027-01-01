@@ -406,9 +406,7 @@ fn message_text(message: &MessageInput) -> Option<String> {
     match message {
         MessageInput::Text(text) => Some(text.clone()),
         MessageInput::Message(message) => match message.as_ref() {
-            AgentMessage::User(user) => Some(crate::types::content::ContentBlock::join_text(
-                &user.content,
-            )),
+            AgentMessage::User(user) => Some(crate::types::attachment_names::words(&user.content)),
             _ => None,
         },
     }
@@ -432,6 +430,7 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.recall_sent = false;
     record.message_preview = None;
     record.abort = false;
+    record.stopped_by = None;
     record.exchange_finished = false;
     record.continues = false;
     record.owes_completion = false;
@@ -613,6 +612,7 @@ async fn last_spoken_entry(
         .into_iter()
         .flatten()
         .rev()
+        .filter(|item| !crate::clients::session::is_person_only(item))
         .filter(|item| item["entry_id"].as_str() != streaming)
         .find(|item| matches!(item["message"]["role"].as_str(), Some("user" | "assistant")))
         .and_then(|item| item["entry_id"].as_str())
@@ -1399,4 +1399,4 @@ async fn append_summary(session: &SessionClient, record: &TurnRecord) -> Result<
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

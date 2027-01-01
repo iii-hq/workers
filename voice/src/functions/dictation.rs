@@ -4,13 +4,12 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{AppState, agreed_to};
+use super::{AppState, agreed_to, cleanup};
 use crate::agreed::Agreed;
 use crate::audio::TARGET_SAMPLE_RATE;
 use crate::cleanup::{by_a_step, told_before_it_leaves};
 use crate::engine::Segment;
 use crate::problem::{Problem, Side};
-use crate::rewrite::FEW_WORDS;
 use crate::session::{SessionSummary, Written};
 
 pub const START_ID: &str = "voice::dictation::start";
@@ -207,58 +206,24 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
         .stop(&req.session_id, req.discard, reason)
         .await?;
     let cfg = state.cfg.read().await.clone();
-    let mut text = transcript.text;
-    let mut raw_text = None;
-    let mut cleanup_model = None;
-    let mut cleanup_error = None;
-    let mut cleanup_problem = None;
-    let cleanup = req.cleanup.unwrap_or(cfg.stt.cleanup.enabled);
-    // A few words are written as they were heard: a model has too little to go
-    // by, and one word more or less is another sentence.
-    if !req.discard && cleanup && crate::rewrite::words(&text).len() >= FEW_WORDS {
-        let hints = crate::cleanup::hints(&req.hints);
+    let text = transcript.text;
+    let cleaned = if !req.discard && req.cleanup.unwrap_or(cfg.stt.cleanup.enabled) {
         if req.agreed.is_some() {
             leave.agreed = req.agreed.into();
         }
-        leave.by_a_step.push(by_a_step(&state.steps));
-        let started = std::time::Instant::now();
-        match crate::cleanup::polish(&state.iii, &cfg, &text, &hints, &leave).await {
-            Ok(polished) => {
-                tracing::info!(
-                    session_id = %req.session_id,
-                    model = %polished.model,
-                    ms = started.elapsed().as_millis() as u64,
-                    raw_chars = text.len(),
-                    chars = polished.text.len(),
-                    "dictation cleaned up"
-                );
-                if polished.text != text {
-                    raw_text = Some(std::mem::replace(&mut text, polished.text));
-                }
-                cleanup_model = Some(polished.model);
-            }
-            Err(error) => {
-                let (error, problem) = crate::problem::told(&error);
-                tracing::warn!(
-                    session_id = %req.session_id,
-                    ms = started.elapsed().as_millis() as u64,
-                    %error,
-                    "dictation clean-up skipped; keeping the recognizer's text"
-                );
-                cleanup_error = Some(error);
-                cleanup_problem = problem;
-            }
-        }
-    }
+        cleanup::tidied(state, &cfg, text, &req.hints, leave, Some(&req.session_id)).await
+    } else {
+        cleanup::Response::as_it_was(text)
+    };
     Ok(StopResponse {
         session_id: req.session_id,
-        text,
+        text: cleaned.text,
         segments: transcript.segments,
         duration_secs: transcript.duration_secs,
-        raw_text,
-        cleanup_model,
-        cleanup_error,
-        cleanup_problem,
+        raw_text: cleaned.raw_text,
+        cleanup_model: cleaned.cleanup_model,
+        cleanup_error: cleaned.cleanup_error,
+        cleanup_problem: cleaned.cleanup_problem,
         error,
         problem,
     })

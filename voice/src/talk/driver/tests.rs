@@ -123,14 +123,14 @@ impl World for Fake {
     async fn before(&self) -> Vec<(Speaker, String)> {
         Vec::new()
     }
-    async fn send(&self, text: &str, key: &str) -> Result<String, NotSent> {
+    async fn send(&self, text: &str, key: &str) -> Result<Took, NotSent> {
         self.did(format!("send {key}: {text}"));
         if self.broken {
             tokio::time::sleep(Duration::from_millis(500)).await;
             return Err(NotSent::Failed(Box::new(look_up_failed("boom"))));
         }
         *self.busy.lock().unwrap() = true;
-        Ok("turn_1".into())
+        Ok(Took::Turn("turn_1".into()))
     }
     async fn settle(&self, key: &str) -> Result<(), String> {
         self.did(format!("settle {key}"));
@@ -198,9 +198,14 @@ const RULES: Rules = Rules {
     limit_secs: 1_800.0,
     usd_per_minute: Some(0.05),
     before_secs: 0.0,
+    own: false,
 };
 
 async fn talking(world: Fake) -> (Talking, Service) {
+    talking_by(RULES, world).await
+}
+
+async fn talking_by(rules: Rules, world: Fake) -> (Talking, Service) {
     let world = Arc::new(world);
     let before = vec![(Speaker::Person, "Before.".to_string())];
     let seen: Arc<dyn World> = world.clone();
@@ -208,7 +213,7 @@ async fn talking(world: Fake) -> (Talking, Service) {
     let (notes, inbox) = mpsc::unbounded_channel();
     let (state_tx, state) = watch::channel(TalkState::Connecting);
     let (over_tx, over) = watch::channel(None);
-    let machine = Machine::new("k_1".into(), "s_side".into(), RULES);
+    let machine = Machine::new("k_1".into(), "s_side".into(), rules);
     let run = Run::new(seen, machine, notes.clone(), before, state_tx, over_tx);
     let runs = tokio::spawn(run.run(opened, inbox));
     let talk = Talk {
@@ -311,7 +316,7 @@ async fn a_request_is_looked_up_told_and_written_and_the_bill_is_the_services() 
     *world.busy.lock().unwrap() = false;
     talking.note(Note::TurnEnded {
         turn: "turn_1".into(),
-        failed: false,
+        end: TurnEnd::Whole,
     });
     world.does(voice).await;
     talking.runs.await.unwrap();
@@ -409,6 +414,104 @@ async fn a_card_nobody_told_of_is_still_seen() {
     assert_eq!(talking.push(vec![0, 0]).await, TalkState::NeedsTap);
 }
 
+// Prevents: "That ended without an answer" over a card that still waits, and an
+// answer after the tap that nobody hears.
+#[tokio::test(start_paused = true)]
+async fn a_card_is_told_once_and_what_comes_after_the_tap_too_whoever_has_the_chat() {
+    let writes = |turn: &str, n: u8, text: &str| {
+        let message = json!({ "entry_id": format!("e_{turn}_{n}"), "origin": { "turn_id": turn },
+            "message": { "role": "assistant", "streaming": false,
+                "content": [{ "type": "text", "text": text }] } });
+        ("session::on-message-added", message)
+    };
+    let began = |turn: &str| {
+        let event = json!({ "turn_id": turn, "entry_id": "e_idem_the_answer" });
+        ("harness::on-turn-started", event)
+    };
+    let ended = |turn: &str, open_asks: u8| {
+        let event = json!({ "turn_id": turn, "status": "completed", "terminal": true,
+            "open_asks": open_asks });
+        ("harness::on-turn-completed", event)
+    };
+    let in_its_turn = vec![writes("turn_1", 1, "It is paused."), ended("turn_1", 0)];
+    let in_the_next = vec![
+        began("turn_2"),
+        writes("turn_2", 0, "It is paused."),
+        ended("turn_2", 0),
+    ];
+    let its_end = vec![ended("turn_1", 1)];
+    // What each tells as something waits, and after the tap: a yes, a no and a
+    // choice look the same from here, and so does one made on another device.
+    // With words before the card, or none.
+    for (harness, before, asks, goes_on) in [
+        ("iii, at a call", "I'll pause it.", vec![], &in_its_turn),
+        (
+            "iii, that asks",
+            "There are two.",
+            its_end.clone(),
+            &in_the_next,
+        ),
+        (
+            "Claude Code",
+            "I'll pause it.",
+            its_end.clone(),
+            &in_the_next,
+        ),
+        ("Claude Code", "", its_end, &in_the_next),
+        ("Codex", "", vec![], &in_its_turn),
+    ] {
+        let own = Rules { own: true, ..RULES };
+        let (mut talking, mut service) = talking_by(own, Fake::default()).await;
+        let world = talking.world.clone();
+        let tells = |talking: &Talking, events: Vec<(&str, Value)>| {
+            for (function_id, event) in events {
+                talking.note(read_event(function_id, &event).expect("it is heard"));
+            }
+        };
+        service.says(FromLink::Heard("Pause the backup.".into()));
+        service.says(FromLink::Asks("item_1".into()));
+        talking.silence(2).await;
+        world.does("send k_1-1: Pause the backup.").await;
+
+        tells(&talking, vec![writes("turn_1", 0, before)]);
+        world.waits.lock().unwrap().push(Approval {
+            item_id: "n1".into(),
+            ..Approval::default()
+        });
+        let look = ("harness::on-needs-you", json!({}));
+        tells(&talking, [vec![look.clone()], asks].concat());
+        talking.silence(30).await;
+        assert_eq!(*talking.talk.state.borrow(), TalkState::NeedsTap);
+        world.waits.lock().unwrap().clear();
+        tells(&talking, vec![look]);
+        talking.silence(1).await;
+        tells(&talking, goes_on.clone());
+        talking.silence(20).await;
+
+        let mut told = Vec::new();
+        while let Ok(heard) = service.hears.try_recv() {
+            if let ToLink::Tell { how, text, .. } = heard {
+                told.push((how, text));
+            }
+        }
+        let mut said = vec![
+            (How::Answer, before.to_string()),
+            (How::Answer, prompt::WAITS_FOR_TAP.into()),
+            (How::Progress, prompt::TAPPED.into()),
+            (How::Answer, "It is paused.".into()),
+        ];
+        said.retain(|(_, text)| !text.is_empty());
+        assert_eq!(told, said, "{harness}");
+        let events = world.events.lock().unwrap();
+        let steps = events.iter().filter_map(|e| Some(e.look_up.as_ref()?.step));
+        assert_eq!(
+            steps.collect::<Vec<_>>(),
+            [LookUpStep::Started, LookUpStep::Answered],
+            "{harness}"
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_app_that_goes_away_closes_the_link() {
     let (talking, mut service) = talking(Fake::default()).await;
@@ -466,14 +569,40 @@ fn the_events_of_the_side_chat_are_read() {
     let ended = json!({ "turn_id": "t_1", "status": "failed" });
     assert!(matches!(
         read_event("harness::on-turn-completed", &ended),
-        Some(Note::TurnEnded { failed: true, .. })
+        Some(Note::TurnEnded {
+            end: TurnEnd::Failed,
+            ..
+        })
     ));
     let back = json!({ "entry_id": "e_idem_k_1-1" });
     assert!(matches!(
         read_event("harness::on-message-returned", &back),
         Some(Note::Returned(entry)) if entry == "e_idem_k_1-1"
     ));
-    assert!(read_event("harness::on-turn-started", &ended).is_none());
+    let goes_on = json!({ "turn_id": "t_1", "status": "completed", "terminal": false });
+    assert!(matches!(
+        read_event("harness::on-turn-completed", &goes_on),
+        Some(Note::TurnEnded {
+            end: TurnEnd::GoesOn,
+            ..
+        })
+    ));
+    // A question open, and a turn that didn't end on it.
+    for (status, end) in [
+        ("completed", TurnEnd::Asks),
+        ("cancelled", TurnEnd::Whole),
+        ("failed", TurnEnd::Failed),
+    ] {
+        let asks = json!({ "status": status, "terminal": true, "open_asks": 1 });
+        assert_eq!(turn_end(&asks), end, "{status}");
+    }
+    let began = json!({ "turn_id": "t_2", "entry_id": "e_idem_k_1-2" });
+    assert!(matches!(
+        read_event("harness::on-turn-started", &began),
+        Some(Note::TurnBegan { turn, entry: Some(entry) })
+            if turn == "t_2" && entry == "e_idem_k_1-2"
+    ));
+    assert!(read_event("harness::on-ready", &ended).is_none());
 }
 
 #[test]

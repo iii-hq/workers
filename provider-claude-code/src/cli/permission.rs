@@ -267,6 +267,9 @@ pub struct Request {
     pub asked_ms: u64,
     /// `{session_id, name}` of the sub-agent that asks.
     pub subagent: Option<Value>,
+    /// The choice the harness gives a call of iii's in a conversation with
+    /// limits (`limited.rs`): it keeps what that one says, not Claude Code.
+    pub here: Option<Value>,
 }
 
 impl Request {
@@ -289,6 +292,7 @@ impl Request {
             tool_use_id: event["tool_use_id"].as_str().map(str::to_string),
             asked_ms,
             subagent: None,
+            here: None,
         }
     }
 
@@ -1330,6 +1334,7 @@ pub fn choices(req: &Request, place: &Place) -> Vec<Value> {
     if !project.is_empty() {
         out.push(json!({ "id": "always_project", "label": ALWAYS_PROJECT, "kind": "allow_always", "scope": "project", "rule": rule(&project) }));
     }
+    out.extend(req.here.clone());
     out.push(json!({ "id": "deny", "label": DENY, "kind": "deny" }));
     out
 }
@@ -1672,6 +1677,18 @@ pub fn decide(request: &Value, answer: &Value) -> Decision {
         }
         _ => Decision::Deny { message: note() },
     }
+}
+
+/// Whether the person chose the harness's own "always" ([`Request::here`]) on
+/// the card `request`: for Claude Code it allows the call once ([`decide`]).
+pub fn chose_here(request: &Value, answer: &Value) -> bool {
+    let chosen = crate::cli::ask::chosen(answer).filter(|_| answer["dismissed"] != true);
+    let choices = request["permission"]["choices"].as_array();
+    choices.into_iter().flatten().any(|c| {
+        c["kind"] == "allow_always"
+            && c["rule"]["updates"].is_null()
+            && c["label"].as_str() == chosen
+    })
 }
 
 /// The hook's answer for `decision` (contract §4). `extra`: entries to send

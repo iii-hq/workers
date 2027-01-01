@@ -2,11 +2,13 @@
 //! panel.
 //!
 //! The UI owns the git side: it runs `git diff`, trims it to a stat plus a
-//! unified diff and passes the text in. This module owns the prompt and the
-//! model call, so the model, reasoning effort and house rules come from the
-//! worker's LIVE configuration (`commit_messages`) instead of being baked into
-//! the page. The call goes worker-to-worker to `router::complete`, like
-//! `document::ocr` does, so it needs no permission entry of its own.
+//! unified diff and passes the text in. Who writes comes from the worker's LIVE
+//! configuration (`commit_messages`): the model the person set there, asked
+//! here through `router::complete`, or else the router's small model
+//! (`commit_draft.rs`). With a router too old for that, the chat's model is
+//! asked here.
+//! The calls go worker-to-worker, like `document::ocr`'s, so they need no
+//! permission entry of their own.
 
 use async_trait::async_trait;
 use iii_sdk::IIIClient;
@@ -16,6 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::commit_draft;
 use crate::config::{CommitMessagesConfig, CommitThinking};
 
 pub const CONFIG_FN_ID: &str = "shell::scm::commit-message-config";
@@ -28,18 +31,21 @@ const MAX_OUTPUT_TOKENS: u64 = 1024;
 /// A reasoning model over a 60k-char diff can think for a while.
 const COMPLETE_TIMEOUT_MS: u64 = 120_000;
 
-/// No model configured and none passed by the caller.
+/// No model configured and none passed by the caller, or none that can write
+/// right now.
 pub const CODE_NO_MODEL: &str = "NO_MODEL";
 /// `changes` was empty or whitespace.
 pub const CODE_EMPTY_CHANGES: &str = "EMPTY_CHANGES";
-/// `router::complete` failed, or the model's turn ended in an error.
+/// `router::complete` or `router::draft` failed, or the model's turn ended in
+/// an error.
 pub const CODE_ROUTER_FAILED: &str = "ROUTER_FAILED";
 /// The model answered with no usable text.
 pub const CODE_EMPTY_MESSAGE: &str = "EMPTY_MESSAGE";
 
-const SYSTEM_PROMPT: &str = "You write git commit messages for the change the user shows you.
-Reply with the commit message only: no preamble, no quotes, no Markdown fences.
-First line: an imperative summary of at most 72 characters.
+const PROMPT_INTRO: &str = "You write git commit messages for the change the user shows you.
+Reply with the commit message only: no preamble, no quotes, no Markdown fences.";
+/// What a good message is, whoever writes it.
+pub const MESSAGE_RULES: &str = "First line: an imperative summary of at most 72 characters.
 If the change needs explaining, add a blank line and a short body wrapped at 72 characters that says what changed and why.
 Match the style of the repository's recent subjects when they are given.";
 
@@ -67,24 +73,56 @@ pub struct CommitMessageRequest {
     /// Recent commit subjects of the repository, for style.
     #[serde(default)]
     pub recent_subjects: Option<Vec<String>>,
+    /// Where the message belongs, from general to specific, such as
+    /// `["project:prj_1", "repo:owner/name"]`: the router's `writing`
+    /// settings for these count.
+    #[serde(default)]
+    pub scope: Option<Vec<String>>,
     /// `provider::model` (or bare model id) used when
-    /// `commit_messages.model` is unset: the chat's default model.
+    /// `commit_messages.model` is unset and there is no `router::draft`: the
+    /// chat's default model.
     #[serde(default)]
     pub fallback_model: Option<String>,
+    /// A message to change instead of writing a new one.
+    #[serde(default)]
+    pub previous: Option<String>,
+    /// What to do with `previous`; ignored without one.
+    #[serde(default)]
+    pub change: Option<MessageChange>,
+}
+
+impl CommitMessageRequest {
+    /// `previous`, unless it is blank.
+    pub fn previous(&self) -> Option<&str> {
+        self.previous.as_deref().filter(|m| !m.trim().is_empty())
+    }
+}
+
+// The values of `router::draft`. Plain comments on the variants keep the
+// published schema a flat `enum`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MessageChange {
+    Shorter,
+    // Another version of the same message.
+    Again,
 }
 
 #[derive(Debug, Serialize, JsonSchema, PartialEq, Eq)]
 pub struct CommitMessageResponse {
     /// The commit message: summary line, and a body when the change needs one.
     pub message: String,
-    /// The model id actually used, as configured or passed.
+    /// The model that wrote it.
     pub model: String,
 }
 
-/// `router::complete`, behind a seam so tests run without an engine.
+/// The calls to a model, behind a seam so tests run without an engine.
 #[async_trait]
 pub trait Router: Send + Sync {
+    /// `router::complete`
     async fn complete(&self, payload: Value) -> Result<Value, Error>;
+    /// `router::draft`
+    async fn draft(&self, payload: Value) -> Result<Value, Error>;
 }
 
 pub struct IiiRouter(pub IIIClient);
@@ -101,9 +139,20 @@ impl Router for IiiRouter {
             })
             .await
     }
+
+    async fn draft(&self, payload: Value) -> Result<Value, Error> {
+        self.0
+            .call(CallRequest {
+                function_id: commit_draft::DRAFT_FN_ID.to_string(),
+                payload,
+                action: None,
+                timeout_ms: Some(commit_draft::DRAFT_TIMEOUT_MS),
+            })
+            .await
+    }
 }
 
-fn fail(code: &str, message: impl Into<String>) -> Error {
+pub(super) fn fail(code: &str, message: impl Into<String>) -> Error {
     Error::Remote {
         code: code.to_string(),
         message: message.into(),
@@ -159,12 +208,13 @@ pub fn cap_changes(changes: &str) -> String {
 }
 
 pub fn system_prompt(instructions: &str) -> String {
+    let prompt = format!("{PROMPT_INTRO}\n{MESSAGE_RULES}");
     let instructions = instructions.trim();
     if instructions.is_empty() {
-        return SYSTEM_PROMPT.to_string();
+        return prompt;
     }
     format!(
-        "{SYSTEM_PROMPT}\n\nThe repository's own instructions win over the rules above:\n{instructions}"
+        "{prompt}\n\nThe repository's own instructions win over the rules above:\n{instructions}"
     )
 }
 
@@ -186,6 +236,20 @@ pub fn user_text(recent_subjects: &[String], changes: &str) -> String {
     text.push_str("The change to describe:\n");
     text.push_str(changes);
     text
+}
+
+/// The end of the user turn when there is a message to change.
+fn previous_text(previous: &str, change: Option<MessageChange>) -> String {
+    let wish = match change {
+        Some(MessageChange::Shorter) => {
+            "Make this previous message clearly shorter and keep its most important points:"
+        }
+        Some(MessageChange::Again) => {
+            "Write another version of this previous message, with the same facts in other words:"
+        }
+        None => "Change this previous message to follow your rules and keep what is right:",
+    };
+    format!("\n\n{wish}\n{previous}")
 }
 
 /// The `router::complete` request. `thinking_level` is omitted for
@@ -260,7 +324,7 @@ fn strip_fence(text: &str) -> &str {
     }
 }
 
-fn strip_quotes(text: &str) -> &str {
+pub(super) fn strip_quotes(text: &str) -> &str {
     for (open, close) in [('"', '"'), ('\'', '\''), ('\u{201c}', '\u{201d}')] {
         if let Some(inner) = text
             .strip_prefix(open)
@@ -303,15 +367,25 @@ pub async fn commit_message(
             "changes is empty: pass the diff text of the files to commit",
         ));
     }
+    // A model set for commit messages is the person's choice: no other writes.
+    if cfg.model_id().is_none()
+        && let Some(written) = commit_draft::write(cfg, router, &req).await?
+    {
+        return Ok(written);
+    }
     let model = resolve_model(cfg, req.fallback_model.as_deref())?;
+    let mut text = user_text(
+        req.recent_subjects.as_deref().unwrap_or_default(),
+        &cap_changes(&req.changes),
+    );
+    if let Some(previous) = req.previous() {
+        text.push_str(&previous_text(previous, req.change));
+    }
     let payload = build_payload(
         &model,
         cfg.thinking,
         &system_prompt(&cfg.instructions),
-        &user_text(
-            req.recent_subjects.as_deref().unwrap_or_default(),
-            &cap_changes(&req.changes),
-        ),
+        &text,
         now_ms,
     );
 
@@ -345,449 +419,5 @@ pub async fn commit_message(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Mutex;
-
-    fn cfg(
-        model: Option<&str>,
-        thinking: CommitThinking,
-        instructions: &str,
-    ) -> CommitMessagesConfig {
-        CommitMessagesConfig {
-            model: model.map(str::to_string),
-            thinking,
-            instructions: instructions.to_string(),
-        }
-    }
-
-    fn code(err: &Error) -> &str {
-        match err {
-            Error::Remote { code, .. } => code,
-            other => panic!("expected a coded error, got {other:?}"),
-        }
-    }
-
-    fn message_of(err: &Error) -> &str {
-        match err {
-            Error::Remote { message, .. } => message,
-            other => panic!("expected a coded error, got {other:?}"),
-        }
-    }
-
-    // ── model resolution ──────────────────────────────────────────────
-
-    #[test]
-    fn configured_model_wins_over_fallback_and_is_trimmed() {
-        let c = cfg(Some("  openai::gpt-5  "), CommitThinking::Low, "");
-        assert_eq!(
-            resolve_model(&c, Some("anthropic::sonnet")).unwrap(),
-            "openai::gpt-5"
-        );
-    }
-
-    #[test]
-    fn fallback_is_used_when_config_is_unset_or_blank() {
-        for model in [None, Some(""), Some("   ")] {
-            let c = cfg(model, CommitThinking::Low, "");
-            assert_eq!(
-                resolve_model(&c, Some(" anthropic::sonnet ")).unwrap(),
-                "anthropic::sonnet"
-            );
-        }
-    }
-
-    #[test]
-    fn no_model_anywhere_is_a_coded_error() {
-        let c = cfg(None, CommitThinking::Low, "");
-        for fallback in [None, Some(""), Some("  ")] {
-            let err = resolve_model(&c, fallback).unwrap_err();
-            assert_eq!(code(&err), CODE_NO_MODEL);
-            assert!(message_of(&err).contains("no model for commit messages"));
-            assert!(message_of(&err).contains("commit_messages.model"));
-        }
-    }
-
-    #[test]
-    fn config_response_trims_model_and_maps_blank_to_null() {
-        let r = commit_message_config(&cfg(
-            Some(" a::b "),
-            CommitThinking::High,
-            "Use Conventional Commits",
-        ));
-        assert_eq!(
-            r,
-            CommitMessageConfigResponse {
-                model: Some("a::b".into()),
-                thinking: CommitThinking::High,
-                instructions: "Use Conventional Commits".into(),
-            }
-        );
-        assert_eq!(
-            commit_message_config(&cfg(Some("  "), CommitThinking::Low, "")).model,
-            None
-        );
-        let wire =
-            serde_json::to_value(commit_message_config(&CommitMessagesConfig::default())).unwrap();
-        assert_eq!(
-            wire,
-            json!({ "model": null, "thinking": "low", "instructions": "" })
-        );
-    }
-
-    // ── provider split ────────────────────────────────────────────────
-
-    #[test]
-    fn split_model_takes_the_first_double_colon() {
-        assert_eq!(
-            split_model("anthropic::claude-sonnet-4"),
-            (Some("anthropic"), "claude-sonnet-4")
-        );
-        assert_eq!(
-            split_model("openrouter::meta::llama:free"),
-            (Some("openrouter"), "meta::llama:free")
-        );
-        assert_eq!(split_model("gpt-5"), (None, "gpt-5"));
-        assert_eq!(split_model("ns:model"), (None, "ns:model"));
-        assert_eq!(split_model("::model"), (None, "::model"));
-        assert_eq!(split_model("provider::"), (None, "provider::"));
-    }
-
-    // ── changes cap ───────────────────────────────────────────────────
-
-    #[test]
-    fn short_changes_pass_through() {
-        let exact = "x".repeat(MAX_CHANGES_CHARS);
-        assert_eq!(cap_changes(&exact), exact);
-        assert_eq!(cap_changes("diff"), "diff");
-    }
-
-    #[test]
-    fn long_changes_are_cut_on_a_char_boundary_and_marked() {
-        // 3-byte chars: a byte-indexed cut at 60_000 would land mid-character.
-        let long = "€".repeat(MAX_CHANGES_CHARS + 5);
-        let capped = cap_changes(&long);
-        assert_eq!(
-            capped,
-            format!("{}\n[diff truncated]", "€".repeat(MAX_CHANGES_CHARS))
-        );
-
-        let ends_in_newline = format!("{}\nrest", "a".repeat(MAX_CHANGES_CHARS - 1));
-        assert_eq!(
-            cap_changes(&ends_in_newline),
-            format!("{}\n[diff truncated]", "a".repeat(MAX_CHANGES_CHARS - 1))
-        );
-    }
-
-    // ── prompt ────────────────────────────────────────────────────────
-
-    #[test]
-    fn system_prompt_is_verbatim_and_appends_instructions() {
-        let base = system_prompt("");
-        assert!(
-            base.starts_with("You write git commit messages for the change the user shows you.\n")
-        );
-        assert!(
-            base.ends_with(
-                "Match the style of the repository's recent subjects when they are given."
-            )
-        );
-        assert_eq!(system_prompt("  \n "), base);
-
-        let with = system_prompt("Use Conventional Commits");
-        assert_eq!(
-            with,
-            format!(
-                "{base}\n\nThe repository's own instructions win over the rules above:\nUse Conventional Commits"
-            )
-        );
-    }
-
-    #[test]
-    fn user_text_lists_subjects_then_the_change() {
-        assert_eq!(user_text(&[], "DIFF"), "The change to describe:\nDIFF");
-        assert_eq!(
-            user_text(&["feat: a".into(), " fix: b ".into(), "  ".into()], "DIFF"),
-            "Recent commit subjects in this repository:\n- feat: a\n- fix: b\n\nThe change to describe:\nDIFF"
-        );
-    }
-
-    #[test]
-    fn payload_splits_provider_and_sends_thinking_level() {
-        let p = build_payload(
-            "anthropic::sonnet",
-            CommitThinking::Medium,
-            "SYS",
-            "USER",
-            1234,
-        );
-        assert_eq!(
-            p,
-            json!({
-                "model": "sonnet",
-                "provider": "anthropic",
-                "system_prompt": "SYS",
-                "messages": [{
-                    "role": "user",
-                    "content": [{ "type": "text", "text": "USER" }],
-                    "timestamp": 1234,
-                }],
-                "max_output_tokens": 1024,
-                "thinking_level": "medium",
-            })
-        );
-    }
-
-    #[test]
-    fn payload_omits_provider_for_bare_ids_and_thinking_for_default() {
-        let p = build_payload("gpt-5", CommitThinking::Default, "SYS", "USER", 1);
-        assert_eq!(p["model"], "gpt-5");
-        assert!(p.get("provider").is_none());
-        assert!(p.get("thinking_level").is_none());
-    }
-
-    // ── response text ─────────────────────────────────────────────────
-
-    #[test]
-    fn extract_text_joins_text_blocks_and_skips_the_rest() {
-        let answer = json!({ "message": { "content": [
-            { "type": "thinking", "thinking": "hmm" },
-            { "type": "text", "text": "feat: a" },
-            { "type": "tool_call", "name": "x" },
-            { "type": "text", "text": "\n\nbody" },
-        ]}});
-        assert_eq!(extract_text(&answer), "feat: a\n\nbody");
-        assert_eq!(extract_text(&json!({})), "");
-        assert_eq!(
-            extract_text(&json!({ "message": { "content": "nope" } })),
-            ""
-        );
-    }
-
-    #[test]
-    fn clean_message_strips_fences() {
-        assert_eq!(clean_message("  feat: a\n\nbody \n"), "feat: a\n\nbody");
-        assert_eq!(clean_message("```\nfeat: a\n```"), "feat: a");
-        assert_eq!(
-            clean_message("```text\nfeat: a\n\nbody\n```\n"),
-            "feat: a\n\nbody"
-        );
-        assert_eq!(clean_message("```git-commit\nfeat: a\n```"), "feat: a");
-        // A first line with spaces is the message, not a tag.
-        assert_eq!(
-            clean_message("```fix: a thing\n\nbody\n```"),
-            "fix: a thing\n\nbody"
-        );
-        assert_eq!(clean_message("```feat: a```"), "feat: a");
-        // Two fences, or a fence that is not the whole text, stay.
-        assert_eq!(clean_message("```a``` and ```b```"), "```a``` and ```b```");
-        assert_eq!(
-            clean_message("feat: a\n\n```\ncode\n```"),
-            "feat: a\n\n```\ncode\n```"
-        );
-    }
-
-    #[test]
-    fn clean_message_strips_one_pair_of_wrapping_quotes() {
-        assert_eq!(clean_message("\"feat: a\""), "feat: a");
-        assert_eq!(clean_message("'feat: a'"), "feat: a");
-        assert_eq!(clean_message("\u{201c}feat: a\u{201d}"), "feat: a");
-        assert_eq!(clean_message("```\n\"feat: a\"\n```"), "feat: a");
-        // Interior quotes mean these were never one wrapper.
-        assert_eq!(
-            clean_message("\"fix a\" and \"fix b\""),
-            "\"fix a\" and \"fix b\""
-        );
-        assert_eq!(clean_message("fix: \"a\""), "fix: \"a\"");
-        assert_eq!(clean_message("\""), "\"");
-    }
-
-    // ── handler ───────────────────────────────────────────────────────
-
-    struct StubRouter {
-        answer: Result<Value, Error>,
-        seen: Mutex<Vec<Value>>,
-    }
-
-    impl StubRouter {
-        fn new(answer: Result<Value, Error>) -> Self {
-            Self {
-                answer,
-                seen: Mutex::new(Vec::new()),
-            }
-        }
-        fn saying(text: &str) -> Self {
-            Self::new(Ok(
-                json!({ "message": { "content": [{ "type": "text", "text": text }], "stop_reason": "end" } }),
-            ))
-        }
-    }
-
-    #[async_trait]
-    impl Router for StubRouter {
-        async fn complete(&self, payload: Value) -> Result<Value, Error> {
-            self.seen.lock().unwrap().push(payload);
-            self.answer.clone()
-        }
-    }
-
-    fn request(
-        changes: &str,
-        subjects: Option<Vec<&str>>,
-        fallback: Option<&str>,
-    ) -> CommitMessageRequest {
-        CommitMessageRequest {
-            changes: changes.to_string(),
-            recent_subjects: subjects.map(|s| s.into_iter().map(String::from).collect()),
-            fallback_model: fallback.map(String::from),
-        }
-    }
-
-    #[tokio::test]
-    async fn generates_a_message_with_the_configured_model_and_prompt() {
-        let router = StubRouter::saying("```\nfix: handle empty diff\n```");
-        let c = cfg(
-            Some("anthropic::sonnet"),
-            CommitThinking::High,
-            "Use Conventional Commits",
-        );
-        let out = commit_message(
-            &c,
-            &router,
-            request("DIFF", Some(vec!["feat: x"]), Some("other::model")),
-            99,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            out,
-            CommitMessageResponse {
-                message: "fix: handle empty diff".into(),
-                model: "anthropic::sonnet".into()
-            }
-        );
-
-        let seen = router.seen.lock().unwrap();
-        assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0]["provider"], "anthropic");
-        assert_eq!(seen[0]["model"], "sonnet");
-        assert_eq!(seen[0]["thinking_level"], "high");
-        assert_eq!(seen[0]["max_output_tokens"], 1024);
-        assert_eq!(seen[0]["messages"][0]["timestamp"], 99);
-        assert!(
-            seen[0]["system_prompt"]
-                .as_str()
-                .unwrap()
-                .ends_with("Use Conventional Commits")
-        );
-        assert_eq!(
-            seen[0]["messages"][0]["content"][0]["text"],
-            "Recent commit subjects in this repository:\n- feat: x\n\nThe change to describe:\nDIFF"
-        );
-    }
-
-    #[tokio::test]
-    async fn falls_back_to_the_callers_model_and_reports_it() {
-        let router = StubRouter::saying("feat: a");
-        let out = commit_message(
-            &CommitMessagesConfig::default(),
-            &router,
-            request("DIFF", None, Some("gpt-5")),
-            1,
-        )
-        .await
-        .unwrap();
-        assert_eq!(out.model, "gpt-5");
-        let seen = router.seen.lock().unwrap();
-        assert_eq!(seen[0]["model"], "gpt-5");
-        assert!(seen[0].get("provider").is_none());
-        assert_eq!(seen[0]["thinking_level"], "low");
-    }
-
-    #[tokio::test]
-    async fn rejects_blank_changes_before_calling_the_router() {
-        let router = StubRouter::saying("feat: a");
-        let c = cfg(Some("a::b"), CommitThinking::Low, "");
-        let err = commit_message(&c, &router, request(" \n\t", None, None), 1)
-            .await
-            .unwrap_err();
-        assert_eq!(code(&err), CODE_EMPTY_CHANGES);
-        assert!(router.seen.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn no_model_never_reaches_the_router() {
-        let router = StubRouter::saying("feat: a");
-        let err = commit_message(
-            &CommitMessagesConfig::default(),
-            &router,
-            request("DIFF", None, None),
-            1,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(code(&err), CODE_NO_MODEL);
-        assert!(router.seen.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn router_failures_name_router_complete_and_its_message() {
-        let c = cfg(Some("a::b"), CommitThinking::Low, "");
-
-        let rejected = StubRouter::new(Err(Error::Remote {
-            code: "R100".into(),
-            message: "provider a is not configured".into(),
-            stacktrace: None,
-        }));
-        let err = commit_message(&c, &rejected, request("DIFF", None, None), 1)
-            .await
-            .unwrap_err();
-        assert_eq!(code(&err), CODE_ROUTER_FAILED);
-        assert!(message_of(&err).contains("router::complete"));
-        assert!(message_of(&err).contains("provider a is not configured"));
-
-        let timed_out = StubRouter::new(Err(Error::Timeout));
-        let err = commit_message(&c, &timed_out, request("DIFF", None, None), 1)
-            .await
-            .unwrap_err();
-        assert_eq!(code(&err), CODE_ROUTER_FAILED);
-        assert!(message_of(&err).contains("timed out"));
-
-        let errored_turn = StubRouter::new(Ok(json!({ "message": {
-            "content": [], "stop_reason": "error", "error_message": "rate limited",
-        }})));
-        let err = commit_message(&c, &errored_turn, request("DIFF", None, None), 1)
-            .await
-            .unwrap_err();
-        assert_eq!(code(&err), CODE_ROUTER_FAILED);
-        assert!(message_of(&err).contains("rate limited"));
-    }
-
-    #[tokio::test]
-    async fn empty_model_text_is_an_error() {
-        let c = cfg(Some("a::b"), CommitThinking::Low, "");
-        for text in ["", "  \n", "``` ```", "\"\""] {
-            let router = StubRouter::saying(text);
-            let err = commit_message(&c, &router, request("DIFF", None, None), 1)
-                .await
-                .unwrap_err();
-            assert_eq!(code(&err), CODE_EMPTY_MESSAGE, "text {text:?}");
-        }
-    }
-
-    #[test]
-    fn request_tolerates_null_optionals_and_the_engine_injected_caller_id() {
-        let req: CommitMessageRequest = serde_json::from_value(json!({
-            "changes": "DIFF",
-            "recent_subjects": null,
-            "fallback_model": null,
-            "_caller_worker_id": "w-1",
-        }))
-        .unwrap();
-        assert_eq!(req.changes, "DIFF");
-        assert!(req.recent_subjects.is_none() && req.fallback_model.is_none());
-        serde_json::from_value::<CommitMessageRequest>(json!({})).expect_err("changes is required");
-        serde_json::from_value::<CommitMessageConfigRequest>(json!({ "_caller_worker_id": "w-1" }))
-            .unwrap();
-    }
-}
+#[path = "scm_tests.rs"]
+mod tests;

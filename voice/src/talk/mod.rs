@@ -14,6 +14,10 @@
 //! - [`prompt`] is what the model that talks is told.
 //! - [`trouble`] is what a person is told when something of it does not work.
 //!
+//! The person's own chat of a screen (Home's) is talked in too, in itself and
+//! without a side chat: [`Conversation`]. Its agent gets words only once they
+//! are whole.
+//!
 //! Nothing here approves anything: what waits for the person waits for a tap,
 //! and what they say meanwhile reaches nobody.
 
@@ -28,6 +32,26 @@ use serde::{Deserialize, Serialize};
 
 use crate::call::Approval;
 use crate::problem::Problem;
+
+/// A conversation that is talked in itself, and not in a side chat of it: whose
+/// it is gives it whole (`home::chat::talk`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Conversation {
+    /// What `harness::send` takes for a message in it, all but the message: the
+    /// conversation, its harness, model and options.
+    pub send: serde_json::Map<String, serde_json::Value>,
+    /// What the voice knows when the talk begins, 8 KB at most.
+    pub brief: String,
+    /// What `brief` tells, as the person is asked about it: "what Home shows".
+    pub about: String,
+    /// What the person calls it: "Home".
+    pub name: String,
+    /// Who does what is asked for there: "Claude Code".
+    pub harness_name: String,
+    /// It changes things without asking the person first.
+    #[serde(default)]
+    pub acts_alone: bool,
+}
 
 /// What goes on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

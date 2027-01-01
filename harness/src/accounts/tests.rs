@@ -1573,6 +1573,13 @@ async fn retry_resumes_from_partial_output_with_the_nudge() {
         .as_str()
         .unwrap();
     assert!(text.contains("Resume from the transcript"), "{text}");
+    // Nobody sent it: a compaction keeps the message the turn answers.
+    let question = json!({ "entry_id": "u1", "message": AgentMessage::user_text("go") });
+    let entries = [question, appended[0].clone()].map(|entry| {
+        serde_json::from_value::<crate::clients::session::LoadedEntry>(entry).unwrap()
+    });
+    let sent = crate::window::build(S, &entries, 0, &Default::default(), None, None).candidate;
+    assert_eq!(crate::window::notice_indices(&entries, &sent), [1]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

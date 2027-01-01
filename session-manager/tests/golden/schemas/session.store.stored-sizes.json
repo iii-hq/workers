@@ -24,7 +24,7 @@
         "description": "The disk space one session takes as stored, apart from its tree (`session::sizes` adds its sub-agents and side chats).",
         "properties": {
           "attachment_bytes": {
-            "description": "The size of every file in the session's attachment folder (data and sidecar).",
+            "description": "The size of every file in the session's attachment folder (data, sidecars and what the open uploads hold so far).",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"

@@ -206,9 +206,10 @@ middleware_function_ids: [app::mcp-auth]
 
 `app::mcp-auth` is a function of your app. It gets the request's
 `request.headers` and answers `{"action": "continue"}` for a key it issued,
-or `{"action": "respond", "response": {"status_code": 401}}`. Any other
-answer lets the request in, so return one of the two. A call that fails or
-times out is refused (500, 504). Your app issues and revokes those keys;
+or `{"action": "respond", "response": {"status_code": 401}}`. Return
+one of the two: `http` refuses the request on any other answer (500), and
+older versions let it in. A call that fails or times out is refused
+(500, 504). Your app issues and revokes those keys;
 rbac-proxy still decides what every client let in may call. A revoked key
 does not close a session stream (`GET`) that is already open.
 
@@ -291,7 +292,7 @@ first that reads the bind; after that, the next reload checks again.
 | Tool | What it does |
 |---|---|
 | `iii_call` | Call a function by id with a JSON `payload` (default `{}`). `timeout_ms`; `void: true` to fire and forget; the reply is compact JSON of at most `max_chars` (default 100000, at least 80): over it, the result's JSON text is cut so the whole reply fits, with `truncated` and `total_chars`. `mcp-server::` functions (this worker's internals) are refused, as observe sources and targets too; everything else is RBAC's decision. |
-| `iii_secret_store` | Store a credential: `name` (`secret://<name>`), `value`, `consumers` (worker names allowed to resolve it, at least one), `description`. Calls `secrets::set` and returns only `{ ref, hint, fingerprint, consumers }`. Storing an existing name rotates it. rbac-proxy must expose `secrets::set`. |
+| `iii_secret_store` | Store a credential: `name` (`secret://<name>`), `value`, `consumers` (worker names allowed to resolve it, at least one), `description`. Calls `secrets::set` and returns only `{ ref, hint, consumers }`. Storing an existing name rotates it. rbac-proxy must expose `secrets::set`. |
 | `iii_observe` | Observe a function: `function_id`, `filters`, `args`, `capture`, `namespace`, `max_observations`, `expires_in_ms`, and optionally `target_function_id`. Without a target, observations are buffered for `iii_observations_poll`. With one, the engine runs that function with each observation and nothing comes back to the session. Returns `{ observer_id, function_id, state, delivery, target_function_id? }`. Needs a session. |
 | `iii_observations_sse` | Same arguments without `target_function_id`: each observation is sent on the session's `GET` stream as a `notifications/iii/observation` message, and waits in the session while no stream is open. Needs a session. |
 | `iii_observations_poll` | Read and remove buffered observations of poll observers, oldest first, for one `observer_id` or all of them; `max` (default 50). Returns `{ observations, remaining, dropped }`. Needs a session. |

@@ -38,7 +38,8 @@ pub enum SessionError {
     #[error("session/invalid_request: {0}")]
     InvalidRequest(String),
 
-    /// An attachment exceeds the configured `max_attachment_bytes`.
+    /// An attachment exceeds the configured `max_attachment_bytes` (or, in
+    /// parts, `max_upload_bytes`), or is too large to be read whole.
     #[error("session/attachment_too_large: {0}")]
     AttachmentTooLarge(String),
 
@@ -46,6 +47,31 @@ pub enum SessionError {
     /// deleted on its own.
     #[error("session/attachment_in_use: {0}")]
     AttachmentInUse(String),
+
+    /// The session has no such upload open.
+    #[error("session/upload_not_found: {0}")]
+    UploadNotFound(String),
+
+    /// A chunk does not start where the upload stands; the message says
+    /// where that is.
+    #[error("session/upload_offset_mismatch: {0}")]
+    UploadOffsetMismatch(String),
+
+    /// The upload was finished before all of its bytes arrived.
+    #[error("session/upload_incomplete: {0}")]
+    UploadIncomplete(String),
+
+    /// The bytes received are not the file the client hashed.
+    #[error("session/upload_checksum_mismatch: {0}")]
+    UploadChecksumMismatch(String),
+
+    /// The session, or the worker, has as many open uploads as it takes.
+    #[error("session/too_many_uploads: {0}")]
+    TooManyUploads(String),
+
+    /// The main instance a bridge stores in cannot take uploads in parts.
+    #[error("session/uploads_unavailable: {0}")]
+    UploadsUnavailable(String),
 
     /// A storage backend call failed.
     #[error("session/storage: {0}")]
@@ -66,6 +92,12 @@ impl SessionError {
             SessionError::InvalidRequest(_) => "session/invalid_request",
             SessionError::AttachmentTooLarge(_) => "session/attachment_too_large",
             SessionError::AttachmentInUse(_) => "session/attachment_in_use",
+            SessionError::UploadNotFound(_) => "session/upload_not_found",
+            SessionError::UploadOffsetMismatch(_) => "session/upload_offset_mismatch",
+            SessionError::UploadIncomplete(_) => "session/upload_incomplete",
+            SessionError::UploadChecksumMismatch(_) => "session/upload_checksum_mismatch",
+            SessionError::TooManyUploads(_) => "session/too_many_uploads",
+            SessionError::UploadsUnavailable(_) => "session/uploads_unavailable",
             SessionError::Storage(_) => "session/storage",
         }
     }
@@ -104,6 +136,12 @@ mod tests {
             SessionError::InvalidRequest("m".into()),
             SessionError::AttachmentTooLarge("m".into()),
             SessionError::AttachmentInUse("m".into()),
+            SessionError::UploadNotFound("m".into()),
+            SessionError::UploadOffsetMismatch("m".into()),
+            SessionError::UploadIncomplete("m".into()),
+            SessionError::UploadChecksumMismatch("m".into()),
+            SessionError::TooManyUploads("m".into()),
+            SessionError::UploadsUnavailable("m".into()),
             SessionError::Storage("m".into()),
         ];
         for v in variants {

@@ -1,49 +1,15 @@
 /**
  * The pure rules, in Node (the flows run them in QuickJS too): the board
  * state (writes, reads, pages, partial lanes and their totals), the drop
- * index under filters, the filters, the activity threading, the card fields.
+ * index under filters, the filters, the words and the rules of a ticket.
  */
 import { describe, expect, it } from 'vitest'
-import { timeline } from '../src/activity'
-import {
-  type Activity,
-  type BoardRead,
-  boardOf,
-  type Comment,
-  changeOf,
-  type Summary,
-  type Ticket,
-  ticketOf,
-} from '../src/api'
+import { type BoardRead, boardOf, changeOf, type Summary, type Ticket, ticketOf } from '../src/api'
 import { appendPage, applyRead, applyWrite, dropIndex, type Lane, newMemo, placeMove, upsert } from '../src/board'
-import { cardRow, createCardCache } from '../src/cards'
-import { coerceFilters, EMPTY_FILTERS, facetCounts, isChangedSinceVisit, matches } from '../src/filters'
-import { ago, count, priorityRank, statusStep } from '../src/format'
-import { doneWarning, pickRefusal, subtaskDefaults } from '../src/rules'
-
-const at = (s: number) => new Date(Date.UTC(2026, 9, 1, 0, 0, s)).toISOString()
-
-function card(id: string, status: string, order: number, fields: Partial<Summary> = {}): Summary {
-  return {
-    id,
-    key: `KAN-${id.slice(1)}`,
-    title: id,
-    status,
-    priority: 'medium',
-    assignee: null,
-    labels: [],
-    pills: [],
-    order,
-    created_at: at(0),
-    updated_at: at(order),
-    deleted_at: null,
-    comment_count: 0,
-    parent_id: null,
-    project_id: null,
-    release_id: null,
-    ...fields,
-  }
-}
+import { coerceFilters, EMPTY_FILTERS, facetCounts, isChangedSinceVisit, matches, updatedSince } from '../src/filters'
+import { count, cut, listed, priorityRank, projectHue } from '../src/format'
+import { doneWarning, linesOf, mergeLines, pickRefusal, subtaskDefaults } from '../src/rules'
+import { at, card } from './pure'
 
 const lane = (id: string, rows: Summary[], total = rows.length): Lane => ({ id, label: id, rows, total })
 const ids = (l: Lane | undefined) => l?.rows.map((r) => r.id)
@@ -234,7 +200,13 @@ describe('reading worker data entry by entry', () => {
         event: 'ticket.moved',
         at: at(5),
         ticket: { id: 'a', key: 'KAN-1', status: 'done' },
-        activity: { at: at(5), changes: [{ field: 'status', from: 'todo', to: 'done' }] },
+        activity: {
+          id: 'e5',
+          seq: 5,
+          type: 'ticket.moved',
+          at: at(5),
+          changes: [{ field: 'status', from: 'todo', to: 'done' }],
+        },
       })?.from,
     ).toBe('todo')
     // An older activity entry is not this write's.
@@ -243,7 +215,13 @@ describe('reading worker data entry by entry', () => {
         event: 'ticket.moved',
         at: at(6),
         ticket: { id: 'a', key: 'KAN-1', status: 'done' },
-        activity: { at: at(5), changes: [{ field: 'status', from: 'todo', to: 'done' }] },
+        activity: {
+          id: 'e5',
+          seq: 5,
+          type: 'ticket.moved',
+          at: at(5),
+          changes: [{ field: 'status', from: 'todo', to: 'done' }],
+        },
       })?.from,
     ).toBeNull()
   })
@@ -263,6 +241,14 @@ describe('filters', () => {
     expect(q('(.*)+$')).toEqual([])
     expect(q('KAN-5')).toEqual(['own'])
   })
+  it('a title is made ready to search once, however many letters are typed', () => {
+    let looks = 0
+    const row = card('t9', 'todo', 1)
+    Object.defineProperty(row, 'title', { get: () => (++looks ? 'Rotação das chaves' : '') })
+    const found = ['r', 'ro', 'rotacao', 'chaves', 'nada'].map((q) => matches(row, { ...EMPTY_FILTERS, q }, ctx))
+    expect(found).toEqual([true, true, true, true, false])
+    expect(looks).toBe(1)
+  })
   it('counts facets and keeps own writes out of "since your last visit"', () => {
     expect([...facetCounts(rows, { ...EMPTY_FILTERS, labels: ['a'] }, ctx, 'labels')]).toEqual([
       ['a', 1],
@@ -281,156 +267,44 @@ describe('filters', () => {
   })
 })
 
-describe('the activity', () => {
-  const comment = (id: string, parent: string | null, author: string, s: number): Comment => ({
-    id,
-    parent_id: parent,
-    body: id,
-    author,
-    created_at: at(s),
-  })
-  const entry = (id: string, seq: number, type: string, fields: Partial<Activity> = {}): Activity => ({
-    id,
-    seq,
-    type,
-    actor: 'tech-lead',
-    at: at(seq),
-    changes: [],
-    comment_id: null,
-    ...fields,
-  })
-  const ticket = {
-    ...card('t1', 'todo', 1),
-    description: '',
-    created_by: 'user',
-    parent: null,
-    children: [],
-    progress: { done: 0, total: 0 },
-    activity_total: 9,
-    comments: [comment('c1', null, 'tech-lead', 2), comment('c2', null, 'user', 3), comment('r1', 'c1', 'user', 4)],
-    activity: [
-      entry('e1', 1, 'ticket.created', { changes: [{ field: 'status', from: null, to: 'todo' }] }),
-      entry('e2', 2, 'comment.created', { comment_id: 'c1' }),
-      entry('e3', 3, 'comment.created', { comment_id: 'c2' }),
-      entry('e4', 4, 'comment.created', { comment_id: 'r1' }),
-      entry('e5', 5, 'subtask.added', { changes: [{ field: 'subtask', from: null, to: 'KAN-2' }] }),
-      entry('e6', 6, 'subtask.added', { changes: [{ field: 'subtask', from: null, to: 'KAN-3' }] }),
-      entry('e7', 7, 'ticket.updated', {
-        changes: [
-          { field: 'labels', from: ['a'], to: ['a', 'b'] },
-          { field: 'assignee', from: null, to: 'tech-lead' },
-        ],
-      }),
-    ],
-  } as Ticket
-  const who = { name: (id: string) => (id === 'user' ? 'You' : 'Tech Lead'), hue: () => 'none' }
-  const columns = [{ id: 'todo', label: 'To do' }]
-  it('threads replies under their root and folds subtask additions', () => {
-    const rows = timeline(ticket, 'all', columns, who, Date.parse(at(100)), true)
-    expect(rows.map((r) => [r.kind, r.isReply, r.text])).toEqual([
-      [0, false, 'Tech Lead created this in To do'],
-      [1, false, 'c1'],
-      [1, true, 'r1'],
-      [1, false, 'c2'],
-      [0, false, 'Tech Lead added 2 subtasks KAN-2 … KAN-3'],
-      [0, false, 'Tech Lead added the label b, assigned this to Tech Lead'],
-    ])
-    expect(rows[2]).toMatchObject({ root: 'c1', comment: 'r1', who: 'You', icon: 'user' })
-    expect(timeline(ticket, 'comments', columns, who, 0, true).map((r) => r.key)).toEqual(['c:c1', 'c:r1', 'c:c2'])
-    expect(timeline(ticket, 'changes', columns, who, 0, true).every((r) => r.kind === 0)).toBe(true)
-  })
-})
-
-describe('the card cache', () => {
-  it('reuses a row while its inputs stay, and forgets the tickets no lane holds', () => {
-    const rowOf = createCardCache()
-    const ctx = {
-      match: { lastVisit: null, now: 0 },
-      agents: new Map(),
-      keys: new Map(),
-      subs: null,
-      highlight: [],
-      priorities: ['low', 'high'],
-      done: 'done',
-      selected: null,
-    }
-    const base = {}
-    const a = card('a', 'todo', 1)
-    const first = rowOf(a, ctx, base)
-    expect(rowOf(a, ctx, base)).toBe(first)
-    rowOf(card('b', 'todo', 2), ctx, base)
-    expect(rowOf.size()).toBe(2)
-    rowOf.prune(new Set(['a']))
-    expect(rowOf.size()).toBe(1)
-    expect(rowOf(a, ctx, base)).toBe(first)
-  })
-})
-
-describe('cards, steps and words', () => {
-  it('a card computes what it shows', () => {
-    const row = cardRow(
-      card('t1', 'done', 1, {
-        labels: ['x', 'y', 'z', 'w', 'x'],
-        pills: [
-          { icon: 'calendar', text: 'Fri' },
-          { icon: 'unknown-glyph', text: 'P' },
-          { icon: 'tag', text: 'third' },
-        ],
-        priority: 'urgent',
-        assignee: 'a1',
-        parent_id: 'p',
-        comment_count: 2,
-        updated_at: at(50),
-      }),
-      {
-        match: { lastVisit: at(10), now: Date.parse(at(50)) + 2 * 3_600_000 },
-        agents: new Map([['a1', { id: 'a1', name: 'A', color: 'teal' }]]),
-        keys: new Map([['p', 'KAN-9']]),
-        subs: new Map([['t1', { done: 1, total: 3 }]]),
-        highlight: ['w'],
-        priorities: ['low', 'medium', 'high', 'urgent'],
-        done: 'done',
-        selected: 'KAN-1',
-      },
-    )
-    expect(row).toMatchObject({
-      parent: 'Subtask of KAN-9',
-      l0: 'w',
-      sel0: true,
-      more: '+1',
-      p1Icon: 'tag',
-      hasP1: true,
-      priority: 'Urgent',
-      priorityVariant: 'alert',
-      changed: true,
-      changedAt: '2h',
-      subs: '1/3',
-      subsWarn: true,
-      assigneeHue: 'teal',
-      selected: true,
-    })
-  })
-  it('names steps, priorities, counts and times like the console', () => {
-    const cols = ['backlog', 'todo', 'doing', 'review', 'done', 'x'].map((id) => ({ id, label: id }))
-    expect(cols.map((c) => statusStep(cols, c.id, 'done', 'x'))).toEqual([
-      'start',
-      'ready',
-      'progress',
-      'review',
-      'done',
-      'canceled',
-    ])
+describe('words', () => {
+  it('names priorities and counts', () => {
     expect(
       ['low', 'medium', 'high', 'urgent'].map((p) => priorityRank(p, ['low', 'medium', 'high', 'urgent'])),
     ).toEqual([-1, -1, 1, 0])
     expect([count(999), count(1204), count(12_400)]).toEqual(['999', '1.2k', '12k'])
-    const now = Date.parse('2026-10-23T12:00:00Z')
-    expect([
-      ago('2026-10-23T11:59:30Z', now),
-      ago('2026-10-23T09:00:00Z', now),
-      ago('2026-10-01T00:00:00Z', now),
-      ago('x', now),
-    ]).toEqual(['now', '3h', 'Oct 1', ''])
+  })
+
+  it('counts every window back from now: a day of the script is not a day of the person', () => {
+    const now = Date.parse('2026-10-23T00:30:00Z')
+    const ctx = { lastVisit: null, now }
+    expect((['any', 'today', 'week', 'older'] as const).map((w) => updatedSince(w, ctx))).toEqual([
+      null,
+      now - 24 * 3_600_000,
+      now - 7 * 24 * 3_600_000,
+      now - 7 * 24 * 3_600_000,
+    ])
+  })
+
+  it('cuts at a word, lists with an and, and keeps amber and green for what they say', () => {
+    expect(cut('Sign every payload', 40)).toBe('Sign every payload')
+    expect(cut('Sign every payload that leaves', 20)).toBe('Sign every payload…')
+    expect(cut('x'.repeat(30), 10)).toBe(`${'x'.repeat(9)}…`)
+    // Never half of a character.
+    expect([...cut('👩‍💻'.repeat(20), 10)].length).toBeLessThanOrEqual(10)
+    expect([listed([]), listed(['a']), listed(['a', 'b']), listed(['a', 'b', 'c'])]).toEqual([
+      '',
+      'a',
+      'a and b',
+      'a, b and c',
+    ])
+    expect(['blue', 'amber', 'green', '#123456', null].map(projectHue)).toEqual([
+      'blue',
+      'none',
+      'none',
+      'none',
+      'none',
+    ])
   })
   it('the Done warning, subtask defaults and the pick rules follow the console', () => {
     const cols = [
@@ -447,7 +321,7 @@ describe('cards, steps and words', () => {
       back: cols[0],
     })
     expect(doneWarning({ status: 'review', children, deleted_at: null }, 'done', 'x', cols)).toBeNull()
-    const projects = [{ id: 'p', name: 'P', color: null, lead: null, archived: true, total: 0, done: 0 }]
+    const projects = [{ id: 'p', name: 'P', color: null, lead: null, run: false, archived: true, total: 0, done: 0 }]
     const releases = [{ id: 'r', name: 'R', target_at: null, released: false, status: 'planned', total: 0, done: 0 }]
     expect(subtaskDefaults({ key: 'KAN-1', project_id: 'p', release_id: 'r' }, projects, releases, 'backlog')).toEqual({
       parent: 'KAN-1',
@@ -462,5 +336,38 @@ describe('cards, steps and words', () => {
     )
     expect(pickRefusal(card('me', 'todo', 1), 'me', 'parent', parents, keys)).toBe('this ticket')
     expect(pickRefusal(card('ok', 'todo', 1), 'me', 'parent', parents, keys)).toBeNull()
+  })
+})
+
+describe('a list two people write at once', () => {
+  const was = ['One', 'Two', 'Three']
+
+  it('is lines as the worker keeps them: on one line each, none blank, none twice', () => {
+    expect(linesOf('  One \n\none\nTwo\t of  them\n')).toEqual(['One', 'Two of them'])
+  })
+
+  it.each([
+    ['nobody else wrote', ['One', 'New', 'Three'], was, ['One', 'New', 'Three']],
+    [
+      'one was added at the end',
+      ['One', 'Two', 'Three', 'Mine'],
+      [...was, 'Theirs'],
+      ['One', 'Two', 'Three', 'Mine', 'Theirs'],
+    ],
+    ['one was added in between', ['One', 'Three'], ['One', 'Theirs', 'Two', 'Three'], ['One', 'Theirs', 'Three']],
+    ['one was taken out by them', ['One', 'Two', 'Three', 'Mine'], ['One', 'Three'], ['One', 'Three', 'Mine']],
+    [
+      'they reworded the one I left',
+      ['One', 'Two', 'Mine'],
+      ['One', 'Two, said better', 'Three'],
+      ['One', 'Mine', 'Two, said better'],
+    ],
+    ['both added the same', ['One', 'Two', 'Three', 'same'], [...was, 'Same'], ['One', 'Two', 'Three', 'Same']],
+    ['I put them in another order', ['Three', 'One', 'Two'], [...was, 'Theirs'], ['Three', 'Theirs', 'One', 'Two']],
+    ['I took everything out', [], [...was, 'Theirs'], ['Theirs']],
+    ['they took everything out', ['One', 'Two', 'Three', 'Mine'], [], ['Mine']],
+    ['only the case of one is mine', ['ONE', 'Two', 'Three'], [...was, 'Theirs'], ['ONE', 'Two', 'Three', 'Theirs']],
+  ])('%s', (_, mine, now, out) => {
+    expect(mergeLines(was, mine, now)).toEqual(out)
   })
 })

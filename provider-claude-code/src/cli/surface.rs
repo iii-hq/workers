@@ -35,6 +35,27 @@ pub const STEER_DESC: &str = "Internal: a message sent while a Chat turn runs, t
      Code at once so its model reads it at its next step (chat-harnesses H24); refused, the \
      harness queues it for after the turn.";
 
+pub const ADOPT_ID: &str = "claude-code::harness::adopt";
+pub const ADOPT_DESC: &str = "Internal: binds a new Chat conversation to a session of Claude \
+     Code's own on this computer, which its next message resumes; until then the conversation \
+     shows what happens in it. With `history`, its earlier messages are written into the \
+     conversation first.";
+
+pub const TERMINALS_LIST_ID: &str = "claude-code::terminals::list";
+pub const TERMINALS_LIST_DESC: &str = "Internal: the Claude Code sessions open in a terminal of \
+     this computer that no conversation continues and the person was not asked about, newest \
+     first. claude-code::harness::adopt, through the ADE's import, continues one.";
+
+pub const TERMINALS_SET_ID: &str = "claude-code::terminals::set";
+pub const TERMINALS_SET_DESC: &str = "Internal: keeps what the person answered: `dismiss`, the \
+     sessions not to ask about again, and `ask`, whether to ask about new ones at all. Answers \
+     what claude-code::terminals::list does.";
+
+pub const TERMINALS_ON_CHANGED_ID: &str = "claude-code::terminals::on-changed";
+pub const TERMINALS_ON_CHANGED_DESC: &str = "Internal: what claude-code::terminals::list answers \
+     changed: read it again. Looked for every two seconds while someone observes this. Only this \
+     worker calls it.";
+
 pub const MODELS_ID: &str = "claude-code::harness::models";
 pub const MODELS_DESC: &str = "Internal: Claude Code's models and efforts for the Chat's pickers.";
 
@@ -441,6 +462,9 @@ pub struct Capabilities {
     pub model: bool,
     pub effort: bool,
     pub attachments: bool,
+    /// `@attachment(id="…")` in a message's words is read as the file's name
+    /// (`cli/attachments/named.rs`).
+    pub attachment_mentions: bool,
     pub stop: bool,
     /// `/compact` runs Claude Code's own (`harness.compact`).
     pub compact: bool,
@@ -452,6 +476,9 @@ pub struct Capabilities {
     /// A message sent while a turn runs goes into it
     /// (`claude-code::harness::steer`).
     pub steer: bool,
+    /// What was said aloud in the conversation reaches Claude Code beside the
+    /// next message, as a turn's `said`.
+    pub said: bool,
     /// The conversation's background shells and monitors
     /// (`claude-code::background::*`, H26).
     pub background: bool,
@@ -467,6 +494,13 @@ pub struct Capabilities {
     /// conversation may (`claude-code::permissions::check`, chat-harnesses
     /// H34, H38).
     pub side_chats: bool,
+    /// Claude Code is told a turn's `instructions` (chat-harnesses Part 9,
+    /// H47).
+    pub instructions: bool,
+    /// The iii functions of a conversation with limits (`limited: true` in
+    /// its turns) are held to them: `harness::limits::check` judges each
+    /// shell command that calls one (chat-harnesses Part 9, H53).
+    pub limits: bool,
 }
 
 /// One Chat turn, as the harness hands it over.
@@ -506,12 +540,31 @@ pub struct TurnRequest {
     /// person answers its cards (`delegated.rs`).
     #[serde(default)]
     pub parent_session_id: Option<String>,
+    /// What the conversation's client tells the agent about it, for the
+    /// system prompt; on every turn of it.
+    #[serde(default)]
+    pub instructions: Option<String>,
+    /// The conversation has limits: the harness judges each iii call of its
+    /// agent (`harness::limits::check`), on every turn of it (`limited.rs`).
+    #[serde(default)]
+    pub limited: bool,
+    /// A person wrote `message`; said in a conversation with limits alone,
+    /// where any other one is no command of Claude Code's and answers no card.
+    #[serde(default)]
+    pub person: bool,
+    /// What was said aloud in the conversation before `message`, for Claude
+    /// Code to know: never typed.
+    #[serde(default)]
+    pub said: Option<String>,
 }
 
 /// Whether the worker took the turn.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct TurnResponse {
     pub accepted: bool,
+    /// Why it was not taken, as the person reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// A message sent while the turn `turn_id` runs.
@@ -526,6 +579,12 @@ pub struct SteerRequest {
     /// The transcript entry the harness appends for `message` once it is
     /// taken.
     pub user_entry_id: String,
+    /// As a turn's.
+    #[serde(default)]
+    pub person: bool,
+    /// As a turn's.
+    #[serde(default)]
+    pub said: Option<String>,
 }
 
 /// Whether the message went into the turn.
@@ -574,6 +633,66 @@ pub struct AnswerResponse {
     pub delivered: bool,
 }
 
+/// The session a new conversation continues.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AdoptRequest {
+    pub session_id: String,
+    /// Claude Code's own session id.
+    pub agent_session_id: String,
+    /// The folder the session was started in, where the conversation resumes
+    /// it.
+    pub cwd: String,
+    /// Write the session's earlier messages into the conversation, when it
+    /// has no message yet.
+    #[serde(default)]
+    pub history: bool,
+}
+
+#[derive(Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AdoptResponse {
+    Adopted {
+        /// Only when `history` was asked for.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        history: Option<AdoptHistory>,
+        /// The person's and Claude's messages written, those with words.
+        messages: usize,
+        /// The results of commands and other calls written.
+        commands: usize,
+        /// The person's first message, on one line.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        first_message: Option<String>,
+    },
+    Refused {
+        reason: AdoptRefusal,
+        /// Why, for the person.
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdoptHistory {
+    Loaded,
+    /// The conversation had messages already.
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdoptRefusal {
+    /// Not a Claude Code session id.
+    InvalidId,
+    /// The folder is not there.
+    NoFolder,
+    /// Claude Code has no messages of it here.
+    CannotResume,
+    /// The conversation ran already.
+    Started,
+    /// Another conversation continues the session.
+    InUse,
+}
+
 /// `harness::harnesses::models`' rows: one provider row (`claude-code`,
 /// with the person's default model and effort) and its models.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -605,6 +724,40 @@ pub struct SessionDeleted {
     #[serde(default)]
     pub output: Option<Value>,
 }
+
+/// The sessions in terminals to ask the person about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct TerminalSessions {
+    /// Whether the person is asked about new sessions; off, none is listed.
+    pub ask: bool,
+    pub sessions: Vec<TerminalSession>,
+}
+
+/// A Claude Code session open in a terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct TerminalSession {
+    /// Claude Code's own session id.
+    pub agent_session_id: String,
+    /// Claude Code's name for it, else the start of the person's first prompt.
+    pub title: String,
+    pub cwd: String,
+    pub started_at_ms: u64,
+}
+
+/// What the person answered about the sessions in their terminals.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct TerminalsSetRequest {
+    /// Claude Code's own ids of the sessions not to ask about again.
+    #[serde(default)]
+    pub dismiss: Vec<String>,
+    /// Whether to ask about new sessions; as it is when absent.
+    #[serde(default)]
+    pub ask: Option<bool>,
+}
+
+/// The event of a change: it says only that the list changed.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalsChanged {}
 
 /// The conversations this worker runs.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -898,6 +1051,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<CancelRequest, CancelResponse>(CANCEL_ID, CANCEL_DESC),
         spec::<AnswerRequest, AnswerResponse>(ANSWER_ID, ANSWER_DESC),
         spec::<SteerRequest, SteerResponse>(STEER_ID, STEER_DESC),
+        spec::<AdoptRequest, AdoptResponse>(ADOPT_ID, ADOPT_DESC),
         spec::<NoInput, ModelList>(MODELS_ID, MODELS_DESC),
         spec::<NoInput, CommandList>(COMMANDS_ID, COMMANDS_DESC),
         spec::<SessionDeleted, ()>(ON_SESSION_DELETED_ID, ON_SESSION_DELETED_DESC),
@@ -939,6 +1093,12 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<NeedsRequest, NeedsAnswer>(TERMINAL_NEEDS_ID, TERMINAL_NEEDS_DESC),
         spec::<SwitchNowRequest, SwitchNowAnswer>(SWITCH_NOW_ID, SWITCH_NOW_DESC),
         spec::<StopHoldersRequest, StopHoldersAnswer>(STOP_HOLDERS_ID, STOP_HOLDERS_DESC),
+        spec::<NoInput, TerminalSessions>(TERMINALS_LIST_ID, TERMINALS_LIST_DESC),
+        spec::<TerminalsSetRequest, TerminalSessions>(TERMINALS_SET_ID, TERMINALS_SET_DESC),
+        spec::<TerminalsChanged, TerminalsChanged>(
+            TERMINALS_ON_CHANGED_ID,
+            TERMINALS_ON_CHANGED_DESC,
+        ),
     ]
 }
 

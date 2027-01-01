@@ -72,7 +72,8 @@ export function RulerLabels({
         nowX,
       )
       nodes.forEach((node, i) => {
-        node.style.visibility = visible[i] ? 'visible' : 'hidden'
+        // Never `visible`: that would show through where the whole tab is hidden.
+        node.style.visibility = visible[i] ? '' : 'hidden'
       })
     }
     fit()

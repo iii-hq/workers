@@ -17,6 +17,9 @@ use iii_sdk::{ObserverHandle, ObserverState};
 /// the grace period.
 pub const OBSERVER_DISCONNECTED: &str = "OBSERVER_DISCONNECTED";
 
+/// Why an observer is `pending` while no worker hosts the function it observes.
+pub const OWNER_UNAVAILABLE: &str = "OWNER_UNAVAILABLE";
+
 /// Whether the engine disposed `handle`'s observer because this worker was
 /// away past the grace period.
 pub fn disposed_while_away(handle: &ObserverHandle) -> bool {
@@ -54,6 +57,35 @@ pub fn when_disposed_while_away(handle: &ObserverHandle, again: impl FnOnce() + 
 /// [`Kept::dispose`] stops.
 pub struct Kept(Slot);
 
+/// What the engine last said of an observer that is `pending`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pending {
+    /// No worker hosts the function that it observes.
+    NoHost,
+    /// No reason. That is so until the engine answers, in its first answer, which
+    /// has none whatever it is, and while the worker that hosts the function has
+    /// yet to take the observer.
+    Unsaid,
+}
+
+impl Kept {
+    /// What the engine last said of it, while it is `pending` and not for another
+    /// reason. Read off the connection in the order things came: whoever has an
+    /// answer that came after a change of it finds the change here.
+    pub fn pending(&self) -> Option<Pending> {
+        let current = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let handle = current.as_ref()?;
+        if handle.state() != ObserverState::Pending {
+            return None;
+        }
+        match handle.reason() {
+            None => Some(Pending::Unsaid),
+            Some(reason) if reason.code == OWNER_UNAVAILABLE => Some(Pending::NoHost),
+            Some(_) => None,
+        }
+    }
+}
+
 type Slot = Arc<Mutex<Option<ObserverHandle>>>;
 type Observe = Arc<dyn Fn() -> ObserverHandle + Send + Sync>;
 
@@ -83,6 +115,12 @@ fn observe_into(slot: &Slot, observe: Observe) -> ObserverHandle {
 }
 
 impl Kept {
+    /// The current observer's id, as its deliveries say it.
+    pub fn id(&self) -> Option<String> {
+        let current = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        current.as_ref().map(|handle| handle.id().to_string())
+    }
+
     /// Stop observing again and dispose the current observer.
     pub async fn dispose(&self) -> Result<(), iii_sdk::Error> {
         let handle = self.0.lock().unwrap_or_else(|p| p.into_inner()).take();

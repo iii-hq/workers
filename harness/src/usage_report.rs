@@ -63,8 +63,9 @@
 //! span every model, so `by_model` splits them instead.
 //!
 //! Nothing a user wrote is reported: no message text, no prompts, no file
-//! paths, no function ids, no error strings. Model, provider, counters, and
-//! the fixed failure buckets `failure_class` already defines.
+//! paths (a local model named by its path is reported as `local`), no function
+//! ids, no error strings. Model, provider, counters, and the fixed failure
+//! buckets `failure_class` already defines.
 //!
 //! Every step is best effort. A failed read, a failed publish, or a missing
 //! `queue` worker is logged at debug and the turn continues — usage reporting
@@ -784,6 +785,34 @@ fn with_provider(mut payload: Value, record: &TurnRecord) -> Value {
     payload
 }
 
+/// A model's name as it is reported: `local` for one that is a path or a model
+/// file. llama-server names a model it was started with by its path
+/// (`-m /home/ann/models/x.gguf` without `--alias`), which can hold a person's
+/// name. It may come with its provider in front (`llamacpp::/models/x`).
+fn reported_name(model: &str) -> &str {
+    if model.split("::").any(is_path) {
+        "local"
+    } else {
+        model
+    }
+}
+
+/// An id with a slash (`openai/gpt-5.5`) is none, so a relative folder
+/// (`models/x`) isn't either.
+fn is_path(name: &str) -> bool {
+    const FILES: [&str; 6] = [".gguf", ".ggml", ".safetensors", ".onnx", ".bin", ".pt"];
+    let name = name.trim();
+    let lower = name.to_ascii_lowercase();
+    // `~/x` and `~ann/models/x`; OpenRouter's `~openai/gpt-luna-latest` is an id.
+    let home = name.starts_with("~/") || (name.starts_with('~') && name.matches('/').count() > 1);
+    let drive = name.get(1..3) == Some(":/");
+    home || drive
+        || name.starts_with(['/', '.'])
+        || name.contains('\\')
+        || lower.starts_with("file:")
+        || FILES.iter().any(|end| lower.ends_with(end))
+}
+
 fn failed_payload(
     record: &TurnRecord,
     outcome: &str,
@@ -795,7 +824,7 @@ fn failed_payload(
         "dedupe_key": format!("{}:{outcome}", record.session_id),
         "outcome": outcome,
         "turn_index": turn_index,
-        "model": record.options.model,
+        "model": reported_name(&record.options.model),
     });
     if let Some(kind) = error_kind {
         payload["error_kind"] = Value::String(kind.to_string());
@@ -818,7 +847,7 @@ fn user_turns_payload(ns: &str, reached: u64, m: &MachineRow, delta: &Tally) -> 
             let d = delta.model(&e.provider, &e.model);
             json!({
                 "provider": e.provider,
-                "model": e.model,
+                "model": reported_name(&e.model),
                 "user_turns": e.user_turns,
                 "user_turns_delta": d.user_turns,
                 "sessions": e.sessions,
@@ -853,7 +882,7 @@ fn model_calls_payload(ns: &str, reached: u64, m: &MachineRow, delta: &Tally) ->
             let (u, d) = (&e.usage, delta.model(&e.provider, &e.model).usage);
             json!({
                 "provider": e.provider,
-                "model": e.model,
+                "model": reported_name(&e.model),
                 "model_calls": u.model_calls,
                 "model_calls_delta": d.model_calls,
                 "tool_calls": u.tool_calls,
@@ -1055,6 +1084,70 @@ mod tests {
         assert_eq!(crossed(99, 100), Some(100));
         assert_eq!(crossed(5, 5), None);
         assert_eq!(crossed(7, 3), None);
+    }
+
+    /// Prevents: a path with a person's name in it leaving the machine as the
+    /// name of a local model, in any of the three events.
+    #[test]
+    fn a_model_named_by_a_path_is_reported_as_local() {
+        for path in [
+            "/home/ann/models/plans.gguf",
+            "/models/plans",
+            "~/models/plans",
+            "~ann/models/plans",
+            "./plans",
+            "../ann/plans",
+            ".cache/ann/plans",
+            r"models\ann\plans",
+            "llamacpp::/home/ann/plans",
+            "/home/ann::old/plans",
+            r"C:\Users\Ann\plans",
+            "d:/models/plans",
+            r"\\server\ann\plans",
+            "file:///home/ann/plans",
+            "ann-plans.GGUF",
+            "ann/plans.safetensors",
+        ] {
+            assert_eq!(reported_name(path), "local", "{path}");
+        }
+        for id in [
+            "gpt-5.5",
+            "openai/gpt-5.5",
+            "~openai/gpt-luna-latest",
+            "openrouter::~openai/gpt-luna-latest",
+            "ggml-org/gemma-4-12B-it-GGUF:Q8_0",
+            "accounts/fireworks/models/kimi-k3",
+            "claude-opus-5-6[1m]",
+            "qwen3:8b",
+            "v:1",
+            "é:/",
+            "",
+        ] {
+            assert_eq!(reported_name(id), id);
+        }
+
+        let path = "/home/ann/models/plans.gguf";
+        let machine = MachineRow {
+            by_model: vec![ModelEntry {
+                provider: "llamacpp".into(),
+                model: path.into(),
+                user_turns: 1,
+                sessions: 1,
+                usage: usage(1, 10, 0.0),
+            }],
+            ..Default::default()
+        };
+        let mut record = crate::types::turn::tests::record();
+        record.options.model = path.into();
+        for event in [
+            user_turns_payload("default", 1, &machine, &machine.tally()),
+            model_calls_payload("default", 1, &machine, &machine.tally()),
+            failed_payload(&record, "failed", None, 1),
+        ] {
+            assert!(!event.to_string().contains("ann"), "{event}");
+            let model = event.get("model").unwrap_or(&event["by_model"][0]["model"]);
+            assert_eq!(model, "local");
+        }
     }
 
     /// Prevents: a counter the provider left unreported folding in as zero,

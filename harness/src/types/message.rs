@@ -5,6 +5,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::types::attachment_names::{self, FileNames};
 use crate::types::content::ContentBlock;
 use crate::types::event::{ErrorKind, StopReason, Usage};
 
@@ -183,6 +184,15 @@ impl AgentMessage {
         }
     }
 
+    pub(crate) fn content(&self) -> &[ContentBlock] {
+        match self {
+            AgentMessage::User(m) => &m.content,
+            AgentMessage::Assistant(m) => &m.content,
+            AgentMessage::FunctionResult(m) => &m.content,
+            AgentMessage::Custom(m) => &m.content,
+        }
+    }
+
     pub(crate) fn content_mut(&mut self) -> &mut Vec<ContentBlock> {
         match self {
             AgentMessage::User(m) => &mut m.content,
@@ -196,12 +206,20 @@ impl AgentMessage {
     /// model: each `file` block becomes, in place, its `<attachment>` text
     /// block naming `session::read-attachment` for `session_id`, and `image`
     /// blocks lose their `attachment_id` link (see
-    /// [`ContentBlock::strip_files`]). Call it on the MODEL-BOUND copy only —
+    /// [`ContentBlock::strip_files`]). In a user message whose words hold the
+    /// tokens of files, their names stand there instead, and each picture has
+    /// its note right before it ([`attachment_names::place`]; `earlier`: the
+    /// files earlier messages carried). Call it on the MODEL-BOUND copy only —
     /// the persisted transcript keeps its references. A no-op (no allocation)
     /// when the message carries no reference. What a person sent also loses
     /// its blank text ([`ContentBlock::drop_blank_text`]): a session whose
     /// transcript already holds such a block goes on working.
-    pub fn strip_file_blocks(&mut self, session_id: Option<&str>) {
+    pub fn strip_file_blocks(&mut self, session_id: Option<&str>, earlier: &FileNames) {
+        if let AgentMessage::User(m) = self
+            && let Some(placed) = attachment_names::place(&m.content, session_id, earlier)
+        {
+            m.content = placed;
+        }
         let sent = matches!(self, AgentMessage::User(_) | AgentMessage::Custom(_));
         let content = self.content_mut();
         if sent {

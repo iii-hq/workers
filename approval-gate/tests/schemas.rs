@@ -57,6 +57,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "approval::add-always-allow",
             "approval::remove-always-allow",
             "approval::approve-always",
+            "approval::let-through",
             "approval::get-settings",
             "approval::clear-settings",
             "approval::on-session-deleted",

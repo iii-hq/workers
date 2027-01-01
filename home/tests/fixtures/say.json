@@ -1,0 +1,218 @@
+[
+  {
+    "name": "a value goes in as it is, and a label in the middle of a sentence begins small",
+    "say": "Show the processes using the most {sort:}.",
+    "params": [{ "key": "sort", "kind": "one", "label": "Sort by", "default": "cpu", "options": [{ "value": "cpu", "label": "CPU" }, { "value": "memory", "label": "Memory" }] }],
+    "values": { "sort": "memory" },
+    "parts": ["Show the processes using the most ", { "key": "sort", "text": "memory" }, "."]
+  },
+  {
+    "name": "a label whose second letter is a capital too stays, and a setting that was not given has its default",
+    "say": "Show the processes using the most {sort:}.",
+    "params": [{ "key": "sort", "kind": "one", "label": "Sort by", "default": "cpu", "options": [{ "value": "cpu", "label": "CPU" }, { "value": "memory", "label": "Memory" }] }],
+    "values": {},
+    "parts": ["Show the processes using the most ", { "key": "sort", "text": "CPU" }, "."]
+  },
+  {
+    "name": "without the colon a label is as it is written",
+    "say": "Show {metrics:} over the last {window}.",
+    "params": [
+      { "key": "metrics", "kind": "many", "label": "Metrics", "default": ["cpu"], "options": [{ "value": "cpu", "label": "CPU" }, { "value": "ram", "label": "Memory" }, { "value": "disk", "label": "Disk" }] },
+      { "key": "window", "kind": "one", "label": "History", "default": "Q1", "options": [{ "value": "Q1", "label": "Quarter" }] }
+    ],
+    "values": { "metrics": ["disk", "cpu", "ram"] },
+    "parts": ["Show ", { "key": "metrics", "text": "disk, CPU and memory" }, " over the last ", { "key": "window", "text": "Quarter" }, "."]
+  },
+  {
+    "name": "the default of a worker's list is words, and another of its options is a name",
+    "say": "Show the next run of {schedule:}.",
+    "params": [{ "key": "schedule", "kind": "from", "label": "Schedule", "default": "any", "fn": "cron::schedules::options" }],
+    "options": { "schedule": [{ "value": "any", "label": "Any schedule" }, { "value": "s1", "label": "Back up" }] },
+    "values": { "schedule": "s1" },
+    "parts": ["Show the next run of ", { "key": "schedule", "text": "Back up" }, "."]
+  },
+  {
+    "name": "the default of a worker's list, by its label",
+    "say": "Show {queue:}, every ten seconds.",
+    "params": [{ "key": "queue", "kind": "from", "label": "Queue", "default": "any", "fn": "queue::options" }],
+    "options": { "queue": [{ "value": "any", "label": "Where the wait is longest" }, { "value": "emails", "label": "emails" }] },
+    "values": {},
+    "parts": ["Show ", { "key": "queue", "text": "where the wait is longest" }, ", every ten seconds."]
+  },
+  {
+    "name": "a list that did not come: any is any one, by the setting's label",
+    "say": "Show the next release of {repo:}.",
+    "params": [{ "key": "repo", "kind": "from", "label": "Repository", "default": "any", "fn": "github::repo::options" }],
+    "values": {},
+    "parts": ["Show the next release of ", { "key": "repo", "text": "any repository" }, "."]
+  },
+  {
+    "name": "a value that is not in the list any more is itself",
+    "say": "Show the next release of {repo:}.",
+    "params": [{ "key": "repo", "kind": "from", "label": "Repository", "default": "any", "fn": "github::repo::options" }],
+    "options": { "repo": [{ "value": "any", "label": "Any repository" }] },
+    "values": { "repo": "acme/shop" },
+    "parts": ["Show the next release of ", { "key": "repo", "text": "acme/shop" }, "."]
+  },
+  {
+    "name": "what is empty asks which, and the sentence is a question",
+    "say": "Count {scope} by {field}.",
+    "params": [
+      { "key": "scope", "kind": "from", "label": "Scope", "default": "", "fn": "state::scope-options" },
+      { "key": "field", "kind": "text", "label": "Field", "default": "", "placeholder": "status" }
+    ],
+    "options": { "scope": [{ "value": "orders", "label": "orders" }] },
+    "values": { "scope": "orders", "field": " " },
+    "parts": ["Count ", { "key": "scope", "text": "orders" }, " by ", { "key": "field", "text": "which field", "unset": true }, "?"]
+  },
+  {
+    "name": "the quotes are for a person's words",
+    "say": "Show what a chat is told for “{question}”.",
+    "params": [{ "key": "question", "kind": "text", "label": "Question", "default": "", "placeholder": "The last one you tried" }],
+    "values": { "question": "Where is the key?" },
+    "parts": ["Show what a chat is told for “", { "key": "question", "text": "Where is the key?" }, "”."]
+  },
+  {
+    "name": "and go when there are none",
+    "say": "Show what a chat is told for “{question}”.",
+    "params": [{ "key": "question", "kind": "text", "label": "Question", "default": "", "placeholder": "The last one you tried" }],
+    "values": {},
+    "parts": ["Show what a chat is told for ", { "key": "question", "text": "which question", "unset": true }, "?"]
+  },
+  {
+    "name": "an empty value that is one of the options is that one",
+    "say": "Show the {source:} traffic[ of {interface:}][ of {disk:}].",
+    "params": [
+      { "key": "source", "kind": "one", "label": "Source", "default": "network", "options": [{ "value": "network", "label": "Network" }, { "value": "disk", "label": "Disk" }] },
+      { "key": "interface", "kind": "from", "label": "Interface", "default": "", "when": { "source": "network" }, "fn": "system::interfaces" },
+      { "key": "disk", "kind": "from", "label": "Disk", "default": "", "when": { "source": "disk" }, "fn": "system::disks" }
+    ],
+    "options": { "interface": [{ "value": "", "label": "All interfaces" }, { "value": "en0", "label": "en0" }] },
+    "values": {},
+    "parts": ["Show the ", { "key": "source", "text": "network" }, " traffic of ", { "key": "interface", "text": "all interfaces" }, "."]
+  },
+  {
+    "name": "a part is there while its settings are, and asks only then",
+    "say": "Show the {source:} traffic[ of {interface:}][ of {disk:}].",
+    "params": [
+      { "key": "source", "kind": "many", "label": "Source", "default": ["network"], "options": [{ "value": "network", "label": "Network" }, { "value": "disk", "label": "Disk" }] },
+      { "key": "interface", "kind": "from", "label": "Interface", "default": "", "when": { "source": "network" }, "fn": "system::interfaces" },
+      { "key": "disk", "kind": "from", "label": "Disk", "default": "", "when": { "source": "disk" }, "fn": "system::disks" }
+    ],
+    "values": { "source": ["network"] },
+    "parts": ["Show the ", { "key": "source", "text": "network" }, " traffic of ", { "key": "interface", "text": "which interface", "unset": true }, "?"]
+  },
+  {
+    "name": "a part of another size, and one whose setting hangs on a hidden one, are not there",
+    "say": "Show {of:}[, as {chart:}][, coloured by {colour:}].",
+    "params": [
+      { "key": "of", "kind": "one", "label": "Of", "default": "all", "options": [{ "value": "all", "label": "Every scope" }] },
+      { "key": "chart", "kind": "one", "label": "Chart", "default": "bars", "sizes": ["L", "XL"], "options": [{ "value": "bars", "label": "Bars" }] },
+      { "key": "colour", "kind": "text", "label": "Colour", "default": "", "when": { "chart": "bars" } }
+    ],
+    "size": "M",
+    "values": {},
+    "parts": ["Show ", { "key": "of", "text": "every scope" }, "."]
+  },
+  {
+    "name": "a toggle has words of its own, and an empty list asks which",
+    "say": "Show {metrics:}, {names:with their names|without names}, {limit} at most.",
+    "params": [
+      { "key": "metrics", "kind": "many", "label": "Metrics", "default": [], "options": [{ "value": "cpu", "label": "CPU" }] },
+      { "key": "names", "kind": "toggle", "label": "Names", "default": true },
+      { "key": "limit", "kind": "number", "label": "Limit", "default": 5 }
+    ],
+    "values": { "names": false },
+    "parts": ["Show ", { "key": "metrics", "text": "which metrics", "unset": true }, ", ", { "key": "names", "text": "without names" }, ", ", { "key": "limit", "text": "5" }, " at most?"]
+  },
+  {
+    "name": "words for what a setting is by itself, when it was not given",
+    "say": "Show how long a message waits now in {queue:|the queue with the longest wait}.",
+    "params": [{ "key": "queue", "kind": "from", "label": "Queue", "default": "any", "fn": "queue::options" }],
+    "options": { "queue": [{ "value": "any", "label": "Where the wait is longest" }, { "value": "emails", "label": "Emails" }] },
+    "values": {},
+    "parts": ["Show how long a message waits now in ", { "key": "queue", "text": "the queue with the longest wait" }, "."]
+  },
+  {
+    "name": "the same words when its default was given",
+    "say": "Show how long a message waits now in {queue:|the queue with the longest wait}.",
+    "params": [{ "key": "queue", "kind": "from", "label": "Queue", "default": "any", "fn": "queue::options" }],
+    "options": { "queue": [{ "value": "any", "label": "Where the wait is longest" }, { "value": "emails", "label": "Emails" }] },
+    "values": { "queue": "any" },
+    "parts": ["Show how long a message waits now in ", { "key": "queue", "text": "the queue with the longest wait" }, "."]
+  },
+  {
+    "name": "another value of that setting is itself",
+    "say": "Show how long a message waits now in {queue:|the queue with the longest wait}.",
+    "params": [{ "key": "queue", "kind": "from", "label": "Queue", "default": "any", "fn": "queue::options" }],
+    "options": { "queue": [{ "value": "any", "label": "Where the wait is longest" }, { "value": "emails", "label": "Emails" }] },
+    "values": { "queue": "emails" },
+    "parts": ["Show how long a message waits now in ", { "key": "queue", "text": "Emails" }, "."]
+  },
+  {
+    "name": "words for an empty default: nothing is missing, and the quotes go",
+    "say": "Show what a chat is told for “{question:|the last question you tried}”.",
+    "params": [{ "key": "question", "kind": "text", "label": "Question", "default": "", "placeholder": "The last one you tried" }],
+    "values": { "question": " " },
+    "parts": ["Show what a chat is told for ", { "key": "question", "text": "the last question you tried" }, "."]
+  },
+  {
+    "name": "and stay around a person's words",
+    "say": "Show what a chat is told for “{question:|the last question you tried}”.",
+    "params": [{ "key": "question", "kind": "text", "label": "Question", "default": "", "placeholder": "The last one you tried" }],
+    "values": { "question": "Where is the key?" },
+    "parts": ["Show what a chat is told for “", { "key": "question", "text": "Where is the key?" }, "”."]
+  },
+  {
+    "name": "words for a setting that is not always there, before its list came",
+    "say": "Show the {source:} traffic[ of {interface:|all interfaces}][ of {disk:|all disks}].",
+    "params": [
+      { "key": "source", "kind": "one", "label": "Source", "default": "network", "options": [{ "value": "network", "label": "Network" }, { "value": "disk", "label": "Disk" }] },
+      { "key": "interface", "kind": "from", "label": "Interface", "default": "", "when": { "source": "network" }, "fn": "system::interfaces" },
+      { "key": "disk", "kind": "from", "label": "Disk", "default": "", "when": { "source": "disk" }, "fn": "system::disks" }
+    ],
+    "values": { "source": "disk" },
+    "parts": ["Show the ", { "key": "source", "text": "disk" }, " traffic of ", { "key": "disk", "text": "all disks" }, "."]
+  },
+  {
+    "name": "two that ask, and one question mark",
+    "say": "Count {scope} by {field}.",
+    "params": [
+      { "key": "scope", "kind": "from", "label": "Scope", "default": "", "fn": "state::scope-options" },
+      { "key": "field", "kind": "text", "label": "Field", "default": "", "placeholder": "status" }
+    ],
+    "values": {},
+    "parts": ["Count ", { "key": "scope", "text": "which scope", "unset": true }, " by ", { "key": "field", "text": "which field", "unset": true }, "?"]
+  },
+  {
+    "name": "one in the middle asks, and the mark is at the end",
+    "say": "Count {scope} by {field}.",
+    "params": [
+      { "key": "scope", "kind": "from", "label": "Scope", "default": "", "fn": "state::scope-options" },
+      { "key": "field", "kind": "text", "label": "Field", "default": "", "placeholder": "status" }
+    ],
+    "values": { "field": "status" },
+    "parts": ["Count ", { "key": "scope", "text": "which scope", "unset": true }, " by ", { "key": "field", "text": "status" }, "?"]
+  },
+  {
+    "name": "a list with nothing in it asks which",
+    "say": "Show {metrics:} over the last {window}.",
+    "params": [
+      { "key": "metrics", "kind": "many", "label": "Metrics", "default": ["cpu"], "options": [{ "value": "cpu", "label": "CPU" }] },
+      { "key": "window", "kind": "one", "label": "History", "default": "15m", "options": [{ "value": "15m", "label": "15 min" }] }
+    ],
+    "values": { "metrics": [] },
+    "parts": ["Show ", { "key": "metrics", "text": "which metrics", "unset": true }, " over the last ", { "key": "window", "text": "15 min" }, "?"]
+  },
+  {
+    "name": "the general sentence is a list, without a full stop, and gets no mark",
+    "say": "Tides: {port:}, {low:with low water|without low water}, days {days:}",
+    "params": [
+      { "key": "port", "kind": "text", "label": "Port", "default": "" },
+      { "key": "low", "kind": "toggle", "label": "Low water", "default": true },
+      { "key": "days", "kind": "number", "label": "Days", "default": 3 }
+    ],
+    "values": {},
+    "parts": ["Tides: ", { "key": "port", "text": "which port", "unset": true }, ", ", { "key": "low", "text": "with low water" }, ", days ", { "key": "days", "text": "3" }]
+  }
+]

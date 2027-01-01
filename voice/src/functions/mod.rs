@@ -9,6 +9,7 @@
 pub mod call;
 pub mod catalog;
 pub mod choices;
+pub mod cleanup;
 pub mod dictation;
 pub mod doctor;
 pub mod setup;
@@ -161,6 +162,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<talk::HushRequest, talk::HushResponse>(talk::HUSH_ID, talk::HUSH_DESC),
         spec::<talk::StopRequest, talk::StopResponse>(talk::STOP_ID, talk::STOP_DESC),
         spec::<transcribe::Request, transcribe::Response>(transcribe::ID, transcribe::DESC),
+        spec::<cleanup::Request, cleanup::Response>(cleanup::ID, cleanup::DESC),
         spec::<setup::Request, setup::Response>(setup::ID, setup::DESC),
         spec::<speak::Request, speak::Response>(speak::ID, speak::DESC),
         spec::<speech_prepare::Request, speech_prepare::Response>(
@@ -311,11 +313,12 @@ const NOT_AS_A_STEP: [&str; 8] = [
     talk::START_ID,
 ];
 
-/// Functions no worker may observe: they get or answer sound, or the token
-/// that lets its holder speak in a call.
-const SEALED: [&str; 13] = [
+/// Functions no worker may observe: they get or answer sound, the token that
+/// lets its holder speak in a call, or the words of a person in another app.
+const SEALED: [&str; 14] = [
     dictation::PUSH_ID,
     transcribe::ID,
+    cleanup::ID,
     speak::ID,
     call::START_ID,
     call::PUSH_ID,
@@ -453,6 +456,14 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
         transcribe::DESC,
         transcribe::handle,
         title("Turn a recording into text")
+    );
+    register!(
+        iii,
+        state,
+        cleanup::ID,
+        cleanup::DESC,
+        cleanup::handle,
+        title("Clean up a dictated text")
     );
     register!(
         iii,
@@ -626,7 +637,7 @@ mod tests {
     #[test]
     fn every_function_id_is_namespaced_and_unique() {
         let ids: Vec<&str> = catalog().iter().map(|s| s.function_id).collect();
-        assert_eq!(ids.len(), 31);
+        assert_eq!(ids.len(), 32);
         for id in &ids {
             assert!(id.starts_with("voice::"), "{id}");
         }

@@ -142,6 +142,32 @@ describe('session metadata writes', () => {
   })
 
   // ModelPicker.selectModel: onChange(next), then onThinkingLevelChange.
+  // Prevents: "Try again" in the folder the chat has left, because the harness
+  // read the chat before its new folder was stored.
+  it('says when a new folder is stored, also when that failed', async () => {
+    let stored = (_: unknown) => {}
+    vi.mocked(setSessionMeta).mockReturnValueOnce(
+      new Promise((resolve) => {
+        stored = resolve
+      }) as never,
+    )
+    const done = vi.fn()
+    act(() => api.setWorkingDir(id, '/work/shop'))
+    const first = api.metadataStored?.(id).then(done)
+    await act(async () => {})
+    expect(lastMetadata()).toMatchObject({ fs_scope: { root: '/work/shop' } })
+    expect(done).not.toHaveBeenCalled()
+    stored({ meta })
+    await act(async () => first)
+    expect(done).toHaveBeenCalledTimes(1)
+
+    vi.mocked(setSessionMeta).mockRejectedValueOnce(new Error('refused'))
+    act(() => api.setWorkingDir(id, '/work/other'))
+    await act(async () => api.metadataStored?.(id))
+    // Nothing to wait for.
+    await api.metadataStored?.('another')
+  })
+
   it('sends a model pick and its effort as one write', async () => {
     await act(async () => {
       api.setModel(id, NEW_MODEL)

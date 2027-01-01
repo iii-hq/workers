@@ -14,7 +14,7 @@ pub struct EvaluateInput {
     pub timeout_ms: Option<u64>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct EvaluateOutput {
     pub ok: bool,
     /// JSON completion value when `ok`.

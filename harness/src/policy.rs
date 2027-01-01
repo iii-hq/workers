@@ -66,7 +66,7 @@ pub const CONTROL_PLANE_DENY: [&str; 4] = [
 /// integration scenario — was treated as a leaf and had its bindings refused.
 /// INT-016 caught it.
 pub fn is_leaf(policy: &CompiledPolicy, has_parent: bool) -> bool {
-    has_parent && !policy.allows(crate::functions::SPAWN_ID)
+    has_parent && !policy.offers(crate::functions::SPAWN_ID)
 }
 
 /// The contract-discovery pair every spawned child keeps callable. The
@@ -166,55 +166,65 @@ pub fn split_namespace_pattern(pattern: &str) -> (Option<&str>, &str) {
     }
 }
 
-/// A compiled allow/deny matcher. Fail-closed: a call is allowed only when it
-/// matches an `allow` glob and no `deny` glob; an absent or empty allow-list
-/// denies everything. A `<namespace>/<glob>` pattern holds only in that
-/// namespace; a bare glob holds in every namespace.
-#[derive(Clone)]
-pub struct CompiledPolicy {
-    allow: GlobSet,
-    deny: GlobSet,
-    /// The namespace qualifier of each glob, by its index in the set.
-    allow_ns: Vec<Option<String>>,
-    deny_ns: Vec<Option<String>>,
-    allow_empty: bool,
+/// What a policy says of one call ([`FunctionPolicy`]'s order).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Run,
+    /// The person says yes first. `each`: at every call, whatever they
+    /// always allowed.
+    Ask {
+        each: bool,
+    },
+    Refuse,
 }
 
-impl CompiledPolicy {
-    pub fn from(policy: Option<&FunctionPolicy>) -> Self {
-        match policy {
-            Some(p) => match (build_set(&p.allow), build_set(&p.deny)) {
-                (Some((allow, allow_ns)), Some((deny, deny_ns))) => CompiledPolicy {
-                    allow,
-                    deny,
-                    allow_ns,
-                    deny_ns,
-                    allow_empty: p.allow.is_empty(),
-                },
-                _ => CompiledPolicy::deny_all(),
-            },
-            None => CompiledPolicy::deny_all(),
-        }
+/// One list of a policy, compiled, with the namespace qualifier of each glob
+/// by its index in the set.
+#[derive(Clone, Default)]
+struct Globs {
+    set: GlobSet,
+    qualifiers: Vec<Option<String>>,
+}
+
+impl Globs {
+    fn build(patterns: &[String]) -> Option<Self> {
+        let (set, qualifiers) = build_set(patterns)?;
+        Some(Self { set, qualifiers })
     }
 
-    fn deny_all() -> Self {
-        CompiledPolicy {
-            allow: GlobSet::empty(),
-            deny: GlobSet::empty(),
-            allow_ns: Vec::new(),
-            deny_ns: Vec::new(),
-            allow_empty: true,
-        }
+    fn is_empty(&self) -> bool {
+        self.qualifiers.is_empty()
     }
 
-    /// Intersect allow globs with exact function ids, keeping namespace
-    /// qualifiers. The caller retains its deny globs unchanged.
-    pub(crate) fn restrict_allow(&self, function_ids: &[String]) -> Vec<String> {
+    /// Whether a glob matches `id`, its namespace qualifier (if any) naming
+    /// `namespace`.
+    fn hit(&self, namespace: &str, id: &str) -> bool {
+        self.set.matches(id).into_iter().any(|i| {
+            self.qualifiers[i]
+                .as_deref()
+                .is_none_or(|ns| ns == namespace)
+        })
+    }
+
+    /// [`Self::hit`], under any alias spelling of `id` too: for the lists that
+    /// take away.
+    fn names(&self, namespace: &str, id: &str) -> bool {
+        // Only these cross over: an allow on `sandbox::*` grants no adapter id.
+        self.hit(namespace, id)
+            || sandbox_op_aliases(id)
+                .into_iter()
+                .chain(old_mesh_spellings(namespace, id))
+                .any(|alias| self.hit(namespace, &alias))
+    }
+
+    /// These globs intersected with exact function ids, keeping namespace
+    /// qualifiers.
+    fn restrict(&self, function_ids: &[String]) -> Vec<String> {
         function_ids
             .iter()
             .flat_map(|id| {
-                self.allow.matches(id).into_iter().map(move |index| {
-                    match self.allow_ns[index].as_deref() {
+                self.set.matches(id).into_iter().map(move |index| {
+                    match self.qualifiers[index].as_deref() {
                         Some(namespace) => format!("{namespace}/{id}"),
                         None => id.clone(),
                     }
@@ -222,9 +232,73 @@ impl CompiledPolicy {
             })
             .collect()
     }
+}
 
-    /// Whether `function_id` may be dispatched in its implicit namespace
-    /// (fail-closed).
+/// A compiled policy. Fail-closed: a call runs only when it matches an
+/// `allow` glob, no `deny` glob and no `ask_each` glob; a policy that reaches
+/// nothing denies everything. A `<namespace>/<glob>` pattern holds only in
+/// that namespace; a bare glob holds in every namespace.
+#[derive(Clone, Default)]
+pub struct CompiledPolicy {
+    allow: Globs,
+    ask: Globs,
+    ask_each: Globs,
+    deny: Globs,
+    asks: bool,
+}
+
+impl CompiledPolicy {
+    pub fn from(policy: Option<&FunctionPolicy>) -> Self {
+        policy.and_then(Self::build).unwrap_or_default()
+    }
+
+    fn build(policy: &FunctionPolicy) -> Option<Self> {
+        Some(Self {
+            allow: Globs::build(&policy.allow)?,
+            ask: Globs::build(policy.asked())?,
+            ask_each: Globs::build(&policy.ask_each)?,
+            deny: Globs::build(&policy.deny)?,
+            asks: policy.asks(),
+        })
+    }
+
+    /// [`FunctionPolicy::asks`].
+    pub fn asks(&self) -> bool {
+        self.asks
+    }
+
+    /// Keep of the `allow` and `ask` globs only these exact function ids. The
+    /// caller retains the lists that take away unchanged.
+    pub(crate) fn restrict(&self, policy: &mut FunctionPolicy, function_ids: &[String]) {
+        policy.allow = self.allow.restrict(function_ids);
+        if let Some(ask) = &mut policy.ask {
+            *ask = self.ask.restrict(function_ids);
+        }
+    }
+
+    /// Whether the policy reaches no function at all.
+    fn reaches_nothing(&self) -> bool {
+        self.allow.is_empty() && self.ask.is_empty()
+    }
+
+    /// Whether a call to `function_id` in `namespace` runs, asks or is refused.
+    pub fn verdict(&self, namespace: &str, function_id: &str) -> Verdict {
+        let runs = self.allow.hit(namespace, function_id);
+        if self.deny.names(namespace, function_id)
+            || !(runs || self.ask.hit(namespace, function_id))
+        {
+            Verdict::Refuse
+        } else if self.ask_each.names(namespace, function_id) {
+            Verdict::Ask { each: true }
+        } else if runs {
+            Verdict::Run
+        } else {
+            Verdict::Ask { each: false }
+        }
+    }
+
+    /// Whether a call to `function_id` in its implicit namespace runs with
+    /// nobody asked (fail-closed).
     pub fn allows(&self, function_id: &str) -> bool {
         self.allows_in(
             &crate::clients::engine::resolve_namespace(function_id, None),
@@ -232,42 +306,44 @@ impl CompiledPolicy {
         )
     }
 
-    /// Whether `function_id` may be dispatched in `namespace` (fail-closed).
+    /// Whether a call to `function_id` in `namespace` runs with nobody asked
+    /// (fail-closed).
     pub fn allows_in(&self, namespace: &str, function_id: &str) -> bool {
-        !self.allow_empty
-            && hit(&self.allow, &self.allow_ns, namespace, function_id)
-            && !self.denied_in(namespace, function_id)
+        self.verdict(namespace, function_id) == Verdict::Run
+    }
+
+    /// Whether the agent may call `function_id` in its implicit namespace,
+    /// even if the person has to say yes to the call: what it is shown and
+    /// what passes the structural gate. The dispatch asks
+    /// ([`crate::limits`]).
+    pub fn offers(&self, function_id: &str) -> bool {
+        self.offers_in(
+            &crate::clients::engine::resolve_namespace(function_id, None),
+            function_id,
+        )
+    }
+
+    /// [`Self::offers`], in `namespace`.
+    pub fn offers_in(&self, namespace: &str, function_id: &str) -> bool {
+        self.verdict(namespace, function_id) != Verdict::Refuse
+    }
+
+    /// Whether a deny glob names `function_id` in `namespace`, whatever the
+    /// other lists say.
+    pub(crate) fn denies_in(&self, namespace: &str, function_id: &str) -> bool {
+        self.deny.names(namespace, function_id)
     }
 
     /// Whether a harness-owned tool is offered and answered: the turn may call
-    /// something (a non-empty allow) and no deny glob names the tool. The
-    /// allow list is not consulted.
+    /// something and no deny glob names the tool. The other lists are not
+    /// consulted.
     pub fn permits_own(&self, function_id: &str) -> bool {
-        !self.allow_empty
-            && !self.denied_in(
+        !self.reaches_nothing()
+            && !self.deny.names(
                 &crate::clients::engine::resolve_namespace(function_id, None),
                 function_id,
             )
     }
-
-    /// Whether a deny glob names `function_id` in `namespace`, under any of
-    /// its alias spellings too.
-    fn denied_in(&self, namespace: &str, function_id: &str) -> bool {
-        // Only deny crosses over: an allow on `sandbox::*` grants no adapter id.
-        hit(&self.deny, &self.deny_ns, namespace, function_id)
-            || sandbox_op_aliases(function_id)
-                .into_iter()
-                .chain(old_mesh_spellings(namespace, function_id))
-                .any(|alias| hit(&self.deny, &self.deny_ns, namespace, &alias))
-    }
-}
-
-/// Whether a glob in `set` matches `id`, its namespace qualifier (if any)
-/// naming `namespace`.
-fn hit(set: &GlobSet, qualifiers: &[Option<String>], namespace: &str, id: &str) -> bool {
-    set.matches(id)
-        .into_iter()
-        .any(|i| qualifiers[i].as_deref().is_none_or(|ns| ns == namespace))
 }
 
 /// Subset a child's requested policy against the parent's (harness.md §
@@ -275,12 +351,26 @@ fn hit(set: &GlobSet, qualifiers: &[Option<String>], namespace: &str, id: &str) 
 /// globs kept only where the parent's allow covers them (or the parent's allow
 /// inherited when the child requests none); deny is the union; a `None` parent
 /// policy yields `None` (deny all) so an un-empowered parent can't empower a
-/// child.
+/// child. Under a parent that asks, the child runs nothing the parent asks
+/// for: the two are met as [`clamp_to`] meets them.
 pub fn subset_policy(
     parent: Option<&FunctionPolicy>,
     requested: Option<&FunctionPolicy>,
 ) -> Option<FunctionPolicy> {
     let parent = parent?;
+    if parent.asks() || requested.is_some_and(FunctionPolicy::asks) {
+        let mut child = requested.cloned().unwrap_or_else(|| parent.clone());
+        if child.reach().is_empty() {
+            child.allow = parent.allow.clone();
+            child.ask = parent.ask.clone().or(child.ask);
+        }
+        // The person said it of this conversation's harness, not of the one that
+        // an agent picks.
+        child.unheld = false;
+        let mut child = Some(child);
+        keep_within(&mut child, Some(parent));
+        return child;
+    }
     let allow = match requested {
         Some(r) if !r.allow.is_empty() => r
             .allow
@@ -299,13 +389,15 @@ pub fn subset_policy(
         allow,
         deny,
         expose,
+        ..Default::default()
     })
 }
 
 /// Narrow `functions` to an agent profile's enforced policy (`functions_policy`):
 /// the allow-list keeps each glob one side covers on the other (by
 /// [`glob_covered`], so a pair where neither covers the other contributes
-/// nothing), and the deny lists union — deny wins at dispatch. Never grants:
+/// nothing), and the deny and `ask_each` lists union — they win at dispatch. A
+/// glob that one side runs and the other asks for is asked for. Never grants:
 /// `None` (deny all) stays `None`, an empty allow stays empty, and `expose`
 /// stays the send's, and a send policy whose globs do not compile is left as
 /// is, so it still denies every call. Idempotent, so re-applying it on a later
@@ -315,21 +407,31 @@ pub fn clamp_to(functions: &mut Option<FunctionPolicy>, ceiling: &FunctionPolicy
     let Some(p) = functions.as_mut().filter(|p| compiles(p)) else {
         return;
     };
-    let mut allow: Vec<String> = p
-        .allow
-        .iter()
-        .filter(|g| glob_covered(g, &ceiling.allow))
-        .cloned()
-        .collect();
-    for g in &ceiling.allow {
-        if glob_covered(g, &p.allow) && !allow.contains(g) {
-            allow.push(g.clone());
-        }
+    let allow = meet(&p.allow, &ceiling.allow);
+    if p.asks() || ceiling.asks() {
+        let mut ask = meet(p.asked(), &ceiling.reach());
+        add_missing(&mut ask, &meet(&p.allow, ceiling.asked()));
+        // What runs is asked by nobody: the lists say it once.
+        ask.retain(|g| !glob_covered(g, &allow));
+        p.ask = Some(ask);
     }
     p.allow = allow;
-    for g in &ceiling.deny {
-        if !p.deny.contains(g) {
-            p.deny.push(g.clone());
+    add_missing(&mut p.ask_each, &ceiling.ask_each);
+    add_missing(&mut p.deny, &ceiling.deny);
+}
+
+/// The globs of each side that the other covers.
+fn meet(a: &[String], b: &[String]) -> Vec<String> {
+    let mut both: Vec<String> = a.iter().filter(|g| glob_covered(g, b)).cloned().collect();
+    let theirs: Vec<String> = b.iter().filter(|g| glob_covered(g, a)).cloned().collect();
+    add_missing(&mut both, &theirs);
+    both
+}
+
+fn add_missing(globs: &mut Vec<String>, more: &[String]) {
+    for g in more {
+        if !globs.contains(g) {
+            globs.push(g.clone());
         }
     }
 }
@@ -347,7 +449,7 @@ pub fn keep_within(functions: &mut Option<FunctionPolicy>, prior: Option<&Functi
 /// Whether every glob of `p` compiles — [`CompiledPolicy::from`] otherwise
 /// falls back to deny-all without saying so.
 pub(crate) fn compiles(p: &FunctionPolicy) -> bool {
-    build_set(&p.allow).is_some() && build_set(&p.deny).is_some()
+    CompiledPolicy::build(p).is_some()
 }
 
 /// Is a child allow glob covered by the parent's allow set? Conservative: a
@@ -809,6 +911,7 @@ mod tests {
             allow: allow.iter().map(|s| s.to_string()).collect(),
             deny: deny.iter().map(|s| s.to_string()).collect(),
             expose: ExposeMode::AgentCall,
+            ..Default::default()
         }
     }
 
@@ -1968,5 +2071,185 @@ mod tests {
         assert!(!compiles(&policy(&["peer::laptop::shell::exec"], &[])));
         assert!(!compiles(&policy(&["*"], &["la*/shell::exec"])));
         assert!(!compiles(&policy(&["a::[b"], &[])));
+    }
+
+    fn asking(
+        allow: &[&str],
+        ask: Option<&[&str]>,
+        ask_each: &[&str],
+        deny: &[&str],
+    ) -> FunctionPolicy {
+        let owned = |globs: &[&str]| globs.iter().map(|g| g.to_string()).collect::<Vec<_>>();
+        FunctionPolicy {
+            ask: ask.map(owned),
+            ask_each: owned(ask_each),
+            ..policy(allow, deny)
+        }
+    }
+
+    fn verdict(policy: &FunctionPolicy, namespace: &str, id: &str) -> Verdict {
+        CompiledPolicy::from(Some(policy)).verdict(namespace, id)
+    }
+
+    #[test]
+    fn a_call_is_denied_then_asked_every_time_then_run_then_asked() {
+        let p = asking(
+            &["home::*", "queue::*", "laptop/state::get"],
+            Some(&["*"]),
+            &["*::purge", "shell::exec"],
+            &["home::import", "approval::*"],
+        );
+        let each = Verdict::Ask { each: true };
+        let once = Verdict::Ask { each: false };
+        for (id, expected) in [
+            ("home::look", Verdict::Run),
+            ("home::import", Verdict::Refuse),
+            ("approval::set-mode", Verdict::Refuse),
+            ("queue::purge", each),
+            ("shell::exec", each),
+            ("slack::chat::post", once),
+            ("state::get", once),
+        ] {
+            assert_eq!(verdict(&p, "default", id), expected, "{id}");
+        }
+        assert_eq!(verdict(&p, "laptop", "state::get"), Verdict::Run);
+        let compiled = CompiledPolicy::from(Some(&p));
+        // A place that knows nothing of asking takes only what runs.
+        assert!(compiled.allows("home::look") && !compiled.allows("slack::chat::post"));
+        assert!(!compiled.allows("queue::purge") && compiled.offers("queue::purge"));
+        assert!(!compiled.offers("approval::set-mode"));
+    }
+
+    #[test]
+    fn ask_each_grants_nothing_and_a_policy_that_only_asks_is_no_empty_one() {
+        let p = asking(&["home::look"], None, &["shell::exec"], &[]);
+        assert!(p.asks());
+        assert_eq!(verdict(&p, "default", "shell::exec"), Verdict::Refuse);
+        let p = asking(&[], Some(&["*"]), &[], &[]);
+        let compiled = CompiledPolicy::from(Some(&p));
+        assert!(!compiled.allows("home::look") && compiled.offers("home::look"));
+        assert!(compiled.permits_own("harness::todo"));
+        // Refused with the rest when any list does not compile.
+        for broken in [
+            asking(&["*"], Some(&["a::[b"]), &[], &[]),
+            asking(&["*"], None, &["peer::x::*"], &[]),
+        ] {
+            assert!(!compiles(&broken));
+            assert_eq!(verdict(&broken, "default", "a::b"), Verdict::Refuse);
+        }
+    }
+
+    #[test]
+    fn what_asks_every_time_does_so_under_every_name_the_function_has() {
+        let p = asking(&["*"], Some(&[]), &["sandbox::exec", "shell::exec"], &[]);
+        let each = Verdict::Ask { each: true };
+        assert_eq!(verdict(&p, "default", "sandbox-libkrun::exec"), each);
+        assert_eq!(verdict(&p, "laptop", "shell::exec"), each);
+        let old = asking(&["*"], Some(&[]), &["laptop::shell::exec"], &[]);
+        assert_eq!(verdict(&old, "laptop", "shell::exec"), each);
+    }
+
+    /// How much a verdict lets a call do.
+    fn freedom(verdict: Verdict) -> u8 {
+        match verdict {
+            Verdict::Refuse => 0,
+            Verdict::Ask { each: true } => 1,
+            Verdict::Ask { each: false } => 2,
+            Verdict::Run => 3,
+        }
+    }
+
+    // Prevents: a sub-agent, a profile's ceiling or a narrowed turn that runs
+    // what one of the two policies would have asked about or refused.
+    #[test]
+    fn two_policies_together_never_let_a_call_do_more_than_either() {
+        const IDS: [&str; 5] = ["a::x", "a::y", "b::y", "b::z", "c::z"];
+        let judged = |p: &FunctionPolicy| -> Vec<u8> {
+            let compiled = CompiledPolicy::from(Some(p));
+            let of = |namespace: &'static str| {
+                let compiled = compiled.clone();
+                IDS.map(move |id| freedom(compiled.verdict(namespace, id)))
+            };
+            [of("default"), of("laptop")].concat()
+        };
+        let none: &[&str] = &[];
+        let mut policies = vec![asking(&["*"], Some(&["*"]), &[], &["a::*"])];
+        for allow in [none, &["*"], &["a::*", "b::y"], &["laptop/a::x"]] {
+            for ask in [None, Some(none), Some(&["*"]), Some(&["a::x", "b::*"])] {
+                for each in [none, &["a::*"]] {
+                    policies.push(asking(allow, ask, each, &[]));
+                }
+            }
+        }
+        let policies: Vec<_> = policies.iter().map(|p| (p, judged(p))).collect();
+        for (one, alone) in &policies {
+            for (other, most) in &policies {
+                if !one.asks() && !other.asks() {
+                    continue;
+                }
+                let mut clamped = Some((*one).clone());
+                clamp_to(&mut clamped, other);
+                let clamped = clamped.unwrap();
+                let child = subset_policy(Some(other), Some(one)).unwrap();
+                assert!(clamped.asks() && child.asks(), "{one:?} {other:?}");
+                let (clamped, child) = (judged(&clamped), judged(&child));
+                for call in 0..most.len() {
+                    let both = most[call].min(alone[call]);
+                    assert!(clamped[call] <= both, "{one:?} {other:?} {call}");
+                    // A child that asks for nothing takes its parent's.
+                    let own = if one.reach().is_empty() {
+                        most[call]
+                    } else {
+                        both
+                    };
+                    assert!(child[call] <= own, "{one:?} {other:?} {call}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_wide_request_takes_what_an_asking_parent_runs_and_asks() {
+        let parent = asking(
+            &["home::look"],
+            Some(&["*"]),
+            &["shell::exec"],
+            &["approval::*"],
+        );
+        // That nothing holds the parent was said of the parent's harness.
+        let known = FunctionPolicy {
+            unheld: true,
+            ..parent.clone()
+        };
+        assert!(!subset_policy(Some(&known), Some(&known)).unwrap().unheld);
+        let child = subset_policy(Some(&parent), Some(&policy(&["*"], &["home::undo"]))).unwrap();
+        assert_eq!(verdict(&child, "default", "home::look"), Verdict::Run);
+        assert_eq!(
+            verdict(&child, "default", "slack::chat::post"),
+            Verdict::Ask { each: false }
+        );
+        assert_eq!(
+            verdict(&child, "default", "shell::exec"),
+            Verdict::Ask { each: true }
+        );
+        for denied in ["approval::set-mode", "home::undo"] {
+            assert_eq!(verdict(&child, "default", denied), Verdict::Refuse);
+        }
+        // Naming none, it takes the parent's, and its own denies hold.
+        let quiet = subset_policy(Some(&parent), Some(&policy(&[], &["home::look"]))).unwrap();
+        assert_eq!(verdict(&quiet, "default", "home::look"), Verdict::Refuse);
+        assert_eq!(quiet.ask, parent.ask);
+        assert_eq!(subset_policy(Some(&parent), None), Some(parent));
+    }
+
+    #[test]
+    fn ids_restrict_what_runs_and_what_asks() {
+        let mut p = asking(&["a::*"], Some(&["laptop/b::*"]), &["a::x"], &["c"]);
+        CompiledPolicy::from(Some(&p.clone()))
+            .restrict(&mut p, &["a::x".into(), "b::y".into(), "c".into()]);
+        assert_eq!(
+            p,
+            asking(&["a::x"], Some(&["laptop/b::y"]), &["a::x"], &["c"])
+        );
     }
 }

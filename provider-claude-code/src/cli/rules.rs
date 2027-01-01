@@ -773,7 +773,7 @@ fn rules_mode(ledger: &Ledger, claude_args: &[String], files: &[Option<Value>]) 
 
 /// The settings files whose `defaultMode` counts for a conversation in
 /// `cwd` run from `config`'s folder, in the order [`rules_mode`] reads them.
-fn settings_files(cwd: &str, config: &crate::cli::config::Config) -> [PathBuf; 3] {
+pub(crate) fn settings_files(cwd: &str, config: &crate::cli::config::Config) -> [PathBuf; 3] {
     [
         Path::new(cwd).join(".claude/settings.local.json"),
         Path::new(cwd).join(".claude/settings.json"),
@@ -1316,7 +1316,17 @@ impl Worker {
         let config = self.config.on(folder.as_deref());
         let files = settings_files(&cwd, &config).map(|path| read_json(&path));
         let (_, ledger) = self.session_ledger(id);
-        rules_mode(&ledger, &self.config.claude_args, &files)
+        rules_mode(&ledger, &self.mode_args(id), &files)
+    }
+
+    /// The arguments that say the permission mode of the conversation `id`:
+    /// `harness.claude_args`, or those of one with limits (`limited.rs`).
+    fn mode_args(&self, id: &str) -> Vec<String> {
+        let args = &self.config.claude_args;
+        match self.with(id, |s| s.limited) {
+            Some(true) => crate::cli::delegated::limited_args(args),
+            _ => args.clone(),
+        }
     }
 
     /// `claude-code::permissions::list`.
@@ -1412,7 +1422,7 @@ impl Worker {
                 "rules": rows(&files[2], "g", false),
             },
         ]);
-        let mode = rules_mode(&ledger, &self.config.claude_args, &files);
+        let mode = rules_mode(&ledger, &self.mode_args(&owner), &files);
         // An agent's sub-agent never runs in bypassPermissions (`delegated.rs`).
         let (delegated, launch) = self
             .with(&owner, |s| (s.delegated, s.launch.clone()))

@@ -185,7 +185,7 @@ fn terminal_sign_in(method: &Value, command: &str, args: &[String]) -> Option<St
     }
     let runs = !crate::sign_in::usable(std::slice::from_ref(method), &[]).is_empty();
     let mut text = if runs {
-        format!("Sign in from Settings › Harnesses in the ADE, or run `{line}` in a terminal")
+        format!("Sign in from this harness's settings, or run `{line}` in a terminal")
     } else {
         format!("Run `{line}` in a terminal")
     };
@@ -691,7 +691,7 @@ impl AgentCache {
                 .into_iter()
                 .find(|text| !text.is_empty())
                 .unwrap_or_default();
-            return format!("Sign in from Settings › Harnesses in the ADE ({hint})");
+            return format!("Sign in from this harness's settings ({hint})");
         }
         let first = self.auth_methods.first();
         let nonempty = |key| {
@@ -1496,7 +1496,7 @@ mod tests {
         assert_eq!(detail(json!([])), "Sign in to the agent in a terminal");
         assert_eq!(
             detail(json!([{"id": "login", "name": "Login with opencode"}])),
-            "Sign in from Settings › Harnesses in the ADE (Login with opencode)"
+            "Sign in from this harness's settings (Login with opencode)"
         );
         // A key is not asked for there, so its words are not the hint.
         let key = json!({"id": "key", "name": "API key", "description": "Use a key", "_meta": {"api-key": {}}});
@@ -1504,7 +1504,7 @@ mod tests {
             detail(
                 json!([key, {"id": "login", "name": "Log in", "description": "Use\nyour account"}])
             ),
-            "Sign in from Settings › Harnesses in the ADE (Use your account)"
+            "Sign in from this harness's settings (Use your account)"
         );
         assert_eq!(detail(json!([key])), "Use a key");
         assert_eq!(
@@ -1526,7 +1526,7 @@ mod tests {
     /// What a signed-out agent says of a terminal method that runs `line`.
     fn run(line: &str) -> String {
         if cfg!(unix) {
-            format!("Sign in from Settings › Harnesses in the ADE, or run `{line}` in a terminal")
+            format!("Sign in from this harness's settings, or run `{line}` in a terminal")
         } else {
             format!("Run `{line}` in a terminal")
         }
@@ -1592,7 +1592,7 @@ mod tests {
             let cache = with_methods(json!([first, unusable]));
             assert_eq!(
                 cache.sign_in_detail("fake", &[]),
-                "Sign in from Settings › Harnesses in the ADE (Use Console)",
+                "Sign in from this harness's settings (Use Console)",
                 "{unusable}"
             );
         }

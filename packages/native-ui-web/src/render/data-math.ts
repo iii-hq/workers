@@ -108,6 +108,25 @@ export function chartRange(data: ChartData, bars: boolean, min: number | null, m
   return [lo, hi]
 }
 
+/**
+ * Opposed bars, on one scale: the first series up from zero and every other one down, in order. `to` is where each
+ * bar ends and `from` where it starts, which is where the one before it ended.
+ */
+export function opposedStacks(data: ChartData): { from: ChartData; to: ChartData } {
+  const depth = Array<number>(data.points).fill(0)
+  const from: (number | null)[][] = []
+  const to = data.series.map((values, s) => {
+    from.push(values.map((_, i) => (s === 0 ? 0 : -depth[i])))
+    return values.map((v, i) => {
+      if (v === null) return null
+      if (s === 0) return Math.abs(v)
+      depth[i] += Math.abs(v)
+      return -depth[i]
+    })
+  })
+  return { from: { ...data, series: from }, to: { ...data, series: to } }
+}
+
 /** A sparkline's y range: the data's own (bars from 0), so its shape fills its height; a flat line sits in the middle. */
 export function sparkRange(data: ChartData, bars: boolean): [number, number] {
   if (bars) return chartRange(data, true, null, null)
@@ -286,6 +305,35 @@ export function linePath(X: readonly number[], Y: readonly number[], smooth: boo
     path += `C${r(X[i] + h)} ${r(Y[i] + m[i] * h)} ${r(X[i + 1] - h)} ${r(Y[i + 1] - m[i + 1] * h)} ${r(X[i + 1])} ${r(Y[i + 1])}`
   }
   return path
+}
+
+/**
+ * The same line in two: the first `been` of its points, and from the last of those on. The curve is one, worked out over
+ * all of them, so that it goes on as it came. `rest` is null when there is nothing after them.
+ */
+export function splitPath(
+  X: readonly number[],
+  Y: readonly number[],
+  smooth: boolean,
+  been: number,
+): { line: string; rest: string | null } {
+  if (been >= X.length) return { line: linePath(X, Y, smooth), rest: null }
+  const whole = linePath(X, Y, smooth)
+  if (been <= 1) return { line: '', rest: X.length > 1 ? whole : null }
+  // Each point after the first is one command, C or L.
+  const steps = whole.split(/(?=[CL])/)
+  const r = (v: number) => Number(v.toFixed(2))
+  return {
+    line: steps.slice(0, been).join(''),
+    rest: `M${r(X[been - 1])} ${r(Y[been - 1])}${steps.slice(been).join('')}`,
+  }
+}
+
+/** The height of a series at `x`, an index that may lie between two points: straight between them. Null out of them. */
+export function valueAt(values: readonly (number | null)[], x: number): number | null {
+  if (!(x >= 0) || x > values.length - 1) return null
+  const [a, b] = [values[Math.floor(x)], values[Math.ceil(x)]]
+  return a === null || a === undefined || b === null || b === undefined ? null : a + (b - a) * (x - Math.floor(x))
 }
 
 /** An area's fill at its line: about 52 % of the hue alone, 24 % with other series (catalog.json › Chart.kind). */

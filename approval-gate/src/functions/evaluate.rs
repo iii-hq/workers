@@ -65,6 +65,7 @@ pub async fn handle(deps: &Deps, req: EvaluateRequest) -> Result<EvaluateRespons
         namespace: req.namespace.as_deref(),
         implicit_namespace: req.implicit_namespace.as_deref(),
         arguments: &arguments,
+        limited: req.limited,
     };
     let outcome = ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), Asker::Probe).await;
     Ok(response(&req.function_id, outcome))
@@ -242,6 +243,7 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: None,
+            limited: false,
         }
     }
 
@@ -364,6 +366,7 @@ mod tests {
                 namespace: None,
                 implicit_namespace: None,
                 arguments: None,
+                limited: false,
             };
             assert!(handle(&stack.deps, bad_session).await.is_err());
         })

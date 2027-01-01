@@ -14,7 +14,8 @@ use crate::functions::{
     SEND_ID, SESSION_TREE_ID, SPAWN_ID, STATUS_ID, STOP_ID, SYSTEM_PROMPT_ID, TURN_ID,
 };
 use crate::functions::{
-    agent_named, budget, chat_settings, ext_turn, folders, harnesses, projects, switch,
+    agent_named, budget, chat_settings, ext_turn, folders, harnesses, hooks_list, outside,
+    projects, switch,
 };
 use crate::functions::{
     compact::CompactRequest,
@@ -96,7 +97,29 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::needs_you::ListRequest, crate::needs_you::ListResponse>(
             crate::needs_you::LIST_ID,
         ),
+        spec::<crate::background::ListRequest, crate::background::ListAnswer>(
+            crate::background::LIST_ID,
+        ),
+        spec::<crate::background::ReadRequest, crate::background::ReadAnswer>(
+            crate::background::READ_ID,
+        ),
+        spec::<crate::background::StopRequest, crate::background::StopAnswer>(
+            crate::background::STOP_ID,
+        ),
         spec::<LinkCardRequest, LinkCardResponse>(crate::functions::link_card::ID),
+        spec::<crate::tell::TellRequest, crate::tell::TellResponse>(crate::tell::TELL_ID),
+        spec::<crate::tell::peers::PeersRequest, crate::tell::peers::PeersResponse>(
+            crate::tell::peers::PEERS_ID,
+        ),
+        spec::<crate::chat_key::RegisterRequest, crate::chat_key::RegisterResponse>(
+            crate::chat_key::REGISTER_ID,
+        ),
+        spec::<crate::chat_key::RevokeRequest, crate::chat_key::RevokeResponse>(
+            crate::chat_key::REVOKE_ID,
+        ),
+        spec::<crate::chat_key::CheckRequest, crate::chat_key::CheckResponse>(
+            crate::chat_key::CHECK_ID,
+        ),
         spec::<DirectObserveRequest, ObserveResponse>(OBSERVE_ID),
         spec::<DirectUnobserveRequest, UnobserveResponse>(UNOBSERVE_ID),
         spec::<TurnStepPayload, TurnStepResult>(TURN_ID),
@@ -142,6 +165,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::context_items::ContextItemsRequest, crate::context_items::ContextItemsResponse>(
             crate::context_items::CONTEXT_ITEMS_ID,
         ),
+        spec::<
+            crate::context_widgets::ContextWidgetsRequest,
+            crate::context_widgets::ContextWidgetsResponse,
+        >(crate::context_widgets::LIST_ID),
         spec::<chat_settings::ChatSettingsGetRequest, chat_settings::ChatSettings>(
             chat_settings::GET_ID,
         ),
@@ -189,6 +216,24 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::side_chat::consult::talk::SpokenEntryRequest,
             crate::side_chat::consult::talk::TakeBackResponse,
         >(crate::side_chat::consult::talk::TAKE_BACK_ID),
+        // chat-harnesses Part 9
+        spec::<crate::limits::check::CheckRequest, crate::limits::check::CheckResponse>(
+            crate::limits::check::CHECK_ID,
+        ),
+        spec::<crate::limits::check::SessionRequest, crate::limits::check::GetResponse>(
+            crate::limits::check::GET_ID,
+        ),
+        spec::<crate::limits::check::SessionRequest, crate::limits::check::ForgetResponse>(
+            crate::limits::check::FORGET_ID,
+        ),
+        spec::<crate::limits::check::AlwaysRequest, crate::limits::check::GetResponse>(
+            crate::limits::check::ALWAYS_ID,
+        ),
+        // agent widgets: calls outside a turn
+        spec::<outside::CallRequest, outside::CallResponse>(outside::CALL_ID),
+        spec::<outside::JudgeRequest, outside::JudgeResponse>(outside::JUDGE_ID),
+        spec::<outside::AskedRequest, outside::AskedResponse>(outside::ASKED_ID),
+        spec::<outside::AnswerRequest, outside::AnswerResponse>(outside::ANSWER_ID),
         // chat-projects phase 4
         spec::<crate::accounts::RetryRequest, crate::accounts::RetryResponse>(
             crate::accounts::RETRY_ID,
@@ -221,6 +266,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<harnesses::HarnessCommandsRequest, harnesses::HarnessCommandsResponse>(
             harnesses::COMMANDS_ID,
         ),
+        spec::<hooks_list::HooksListRequest, hooks_list::HooksListResponse>(hooks_list::ID),
         spec::<ext_turn::TurnReportRequest, ext_turn::TurnReportResponse>(ext_turn::REPORT_ID),
         spec::<ext_turn::AskOpenRequest, AskResponse>(ext_turn::ASK_OPEN_ID),
         spec::<agent_named::AgentNamedRequest, agent_named::AgentNamedResponse>(agent_named::ID),

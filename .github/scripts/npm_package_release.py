@@ -2,29 +2,27 @@
 """Decide and record the next npm version of a workspace package.
 
 Used by publish-npm-packages.yml for the packages under packages/ that leave
-the repository (@iii-dev/console-ui, @iii-dev/native-ui). The org's npm token
-can only stage a version (`npm stage publish`); a maintainer approves it with
-2FA, and only then is it on the registry. npm is the source of truth for what
-was released: package.json and the `<name>@<version>` tag follow it once the
-approved version shows up, through the same bot commit subject
-sync-manifest-versions.yml pushes.
+the repository (@iii-dev/console-ui, @iii-dev/native-ui). npm is the source of
+truth for what was released: package.json and the `<name>@<version>` tag follow
+it, through the same bot commit subject sync-manifest-versions.yml pushes.
 
 Subcommands:
     plan --package-dir D --tarball T [--bump auto|patch|minor|major]
          [--staged-json F] [--github-output F]
         Compare the freshly packed tarball T against the registry's `latest`.
-        `sync` is the registry's latest when package.json is behind it (an
-        approved stage, or a publish whose version commit never landed), else
-        empty. `action` is one of:
-          stage     a new version: the shipped files changed (auto bump from
+        `sync` is the registry's latest when package.json is behind it (a
+        publish by hand, or one whose version commit never landed), else empty.
+        `action` is one of:
+          publish   a new version: the shipped files changed (auto bump from
                     the commits since the last version change), a hand bump in
                     package.json is ahead of the registry, the package was
                     never published, or a fixed bump was asked for
-          awaiting  a staged version still waits for approval or rejection
           none      nothing to ship
-        F for --staged-json is `npm stage list <name> --json`.
+        F for --staged-json is `npm stage list <name> --json`: npm refuses to
+        publish a version that waits there, so a bump goes past it.
     set-version --package-dir D --version V
-        Rewrite package.json's version in place, keeping its formatting.
+        Rewrite package.json's version in place, keeping its formatting, and
+        the SDK_VERSION of src/version.ts where the package has one.
     baseline --package-dir D
         Print the newest commit that changed package.json's version.
 
@@ -53,6 +51,10 @@ REGISTRY = "https://registry.npmjs.org"
 BUMPS = ("auto", "patch", "minor", "major")
 VERSION_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 VERSION_LINE_RE = re.compile(r'^(\s*"version"\s*:\s*")([^"]*)(")', re.MULTILINE)
+# The version a package's own code says (native-ui sends it to the app in
+# `ready`); a test of the package keeps it equal to package.json's.
+SOURCE_VERSION = Path("src/version.ts")
+SOURCE_VERSION_RE = re.compile(r"^(export const SDK_VERSION = ')([^']*)(')", re.MULTILINE)
 BREAKING_SUBJECT_RE = re.compile(r"^[A-Za-z]+(\([^)]*\))?!:")
 BREAKING_FOOTER_RE = re.compile(r"^BREAKING[ -]CHANGE:", re.MULTILINE)
 FEAT_SUBJECT_RE = re.compile(r"^feat(\([^)]*\))?:")
@@ -69,7 +71,7 @@ CLOSED_STAGE_STATUSES = {"rejected", "expired", "cancelled", "canceled", "withdr
 
 @dataclass(frozen=True)
 class Plan:
-    action: str  # stage | awaiting | none
+    action: str  # publish | none
     version: str
     sync: str  # the registry's latest when package.json is behind it, else ""
     reason: str
@@ -109,19 +111,16 @@ def bump_kind(messages: list[str]) -> str:
     return kind
 
 
-def pending_stages(items: list[dict], name: str, published: set[str]) -> list[str]:
+def pending_stages(items: list[dict], name: str, published: set[str]) -> set[str]:
     """Versions of `name` staged and neither published nor closed."""
-    return sorted(
-        (
-            item["version"]
-            for item in items
-            if item.get("packageName") == name
-            and item.get("version") not in published
-            and str(item.get("status", "")).lower() not in CLOSED_STAGE_STATUSES
-            and VERSION_RE.fullmatch(str(item.get("version", "")))
-        ),
-        key=parse_version,
-    )
+    return {
+        item["version"]
+        for item in items
+        if item.get("packageName") == name
+        and item.get("version") not in published
+        and str(item.get("status", "")).lower() not in CLOSED_STAGE_STATUSES
+        and VERSION_RE.fullmatch(str(item.get("version", "")))
+    }
 
 
 def read_manifest(package_dir: Path) -> dict:
@@ -138,11 +137,20 @@ def write_version(package_dir: Path, version: str) -> None:
     path.write_text(new, encoding="utf-8")
     if read_manifest(package_dir).get("version") != version:
         raise ValueError(f"{path}: the first version field is not the package's own")
+    source = package_dir / SOURCE_VERSION
+    if not source.is_file():
+        return
+    text = source.read_text(encoding="utf-8")
+    new, count = SOURCE_VERSION_RE.subn(lambda m: f"{m[1]}{version}{m[3]}", text)
+    if count != 1:
+        raise ValueError(f"{source}: expected one SDK_VERSION, found {count}")
+    source.write_text(new, encoding="utf-8")
 
 
 def tarball_contents(data: bytes) -> dict[str, bytes]:
     """Path → bytes of an npm tarball, with package.json reduced to what a
-    consumer installs (see IGNORED_MANIFEST_FIELDS)."""
+    consumer installs (see IGNORED_MANIFEST_FIELDS) and no version in
+    src/version.ts."""
     files: dict[str, bytes] = {}
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
         for member in archive.getmembers():
@@ -158,6 +166,11 @@ def tarball_contents(data: bytes) -> dict[str, bytes]:
         for key in IGNORED_MANIFEST_FIELDS:
             fields.pop(key, None)
         files["package.json"] = json.dumps(fields, sort_keys=True).encode()
+    # The version in the code is the release's too: once a stage is approved, main still has the one before.
+    source = files.get(SOURCE_VERSION.as_posix())
+    if source is not None:
+        text = SOURCE_VERSION_RE.sub(lambda m: f"{m[1]}{m[3]}", source.decode("utf-8", "replace"))
+        files[SOURCE_VERSION.as_posix()] = text.encode()
     return files
 
 
@@ -222,7 +235,7 @@ def decide(
     current: str,
     latest: str | None,
     published: set[str],
-    pending: list[str],
+    pending: set[str],
     same_as_latest: bool | None,
     messages: list[str],
     bump: str,
@@ -233,28 +246,35 @@ def decide(
         raise ValueError(f"unknown bump {bump!r}")
     behind = latest is not None and parse_version(latest) > parse_version(current)
     sync = latest if behind else ""
-    if pending:
-        return Plan(
-            "awaiting", pending[-1], sync, f"{', '.join(pending)} staged; approve or reject it before the next"
-        )
+
+    def past_stages(version: str) -> str:
+        while version in pending:
+            version = bump_version(version, "patch")
+        return version
+
     if bump != "auto":
         base = latest if behind else current
-        version = bump_version(base, bump)
+        version = past_stages(bump_version(base, bump))
         if version in published:
             raise ValueError(f"{version} is already on the registry")
-        return Plan("stage", version, sync, f"{bump} bump asked for, from {base}")
+        return Plan("publish", version, sync, f"{bump} bump asked for, from {base}")
+    if current in pending and (latest is None or parse_version(current) > parse_version(latest)):
+        raise ValueError(
+            f"package.json {current} waits in npm's staging area, and npm refuses to publish it: "
+            "approve or reject that stage, or pick another version"
+        )
     if latest is None:
-        return Plan("stage", current, sync, "first publication")
+        return Plan("publish", current, sync, "first publication")
     if parse_version(current) > parse_version(latest):
         if current in published:
             raise ValueError(
                 f"package.json {current} is published but `latest` is {latest}; fix the dist-tag first"
             )
-        return Plan("stage", current, sync, f"package.json {current} is ahead of the registry's {latest}")
+        return Plan("publish", current, sync, f"package.json {current} is ahead of the registry's {latest}")
     if same_as_latest:
         return Plan("none", latest, sync, f"the packed files match {latest}")
     kind = bump_kind(messages)
-    return Plan("stage", bump_version(latest, kind), sync, f"the packed files differ from {latest} ({kind})")
+    return Plan("publish", past_stages(bump_version(latest, kind)), sync, f"the packed files differ from {latest} ({kind})")
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
@@ -325,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_plan = sub.add_parser("plan", help="decide whether and as what to stage")
+    p_plan = sub.add_parser("plan", help="decide whether and as what to publish")
     p_plan.add_argument("--package-dir", required=True)
     p_plan.add_argument("--tarball", required=True, help="the output of `pnpm pack` for the package")
     p_plan.add_argument("--bump", choices=BUMPS, default="auto")

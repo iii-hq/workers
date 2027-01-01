@@ -53,6 +53,19 @@ fn turn() -> TurnRecord {
 }
 
 #[test]
+fn a_file_goes_into_the_title_by_its_name() {
+    let first = json!({ "entry_id": "u1", "message": { "role": "user", "timestamp": 1, "content": [
+        { "type": "text", "text": "compare @attachment(id=\"a_1\") with the plan" },
+        { "type": "file", "attachment_id": "a_1", "name": "report.pdf", "mime": "application/pdf", "size": 1 },
+    ] } });
+    let entries = entries(&[first, assistant("e_t_1_0_assistant", REPLY)]);
+    for exchange in [first_exchange, latest_exchange] {
+        let exchange = exchange(&entries, "t_1").unwrap();
+        assert_eq!(exchange.first_message, "compare report.pdf with the plan");
+    }
+}
+
+#[test]
 fn who_named_it_decides() {
     assert!(wants_title(&summary("", json!({}))));
     assert!(wants_title(&summary(
@@ -129,6 +142,25 @@ fn another_sessions_message_names_nothing() {
     );
     let alone = entries(&[peer, assistant("e_t_1_1_assistant", REPLY)]);
     assert_eq!(first_exchange(&alone, "t_1"), None);
+}
+
+// Prevents: a chat that another chat's agent started talking to losing its
+// name: that message counts, sender or not, as it always did.
+#[test]
+fn a_sender_changes_no_name() {
+    let mut first = user("e_u1", FIRST);
+    let reply = assistant("e_t_1_1_assistant", REPLY);
+    let without = entries(&[first.clone(), reply.clone()]);
+    first["sender"] = json!({ "kind": "session", "session_id": "s_2", "title": "Other" });
+    let with = entries(&[first, reply]);
+    assert!(with[0].sender.is_some());
+    let exchange = first_exchange(&with, "t_1");
+    assert!(exchange.is_some());
+    assert_eq!(exchange, first_exchange(&without, "t_1"));
+    assert_eq!(
+        latest_exchange(&with, "t_1"),
+        latest_exchange(&without, "t_1")
+    );
 }
 
 #[test]

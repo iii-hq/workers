@@ -10,6 +10,7 @@ pub mod filesystem_access_watch;
 pub mod gate;
 pub mod get_pending;
 pub mod get_settings;
+pub mod let_through;
 pub mod list_pending;
 pub mod on_session_deleted;
 pub mod on_turn_completed;
@@ -68,6 +69,9 @@ pub const REMOVE_ALWAYS_ALLOW_DESC: &str = "Remove a function from the session's
 pub const APPROVE_ALWAYS_ID: &str = "approval::approve-always";
 pub const APPROVE_ALWAYS_DESC: &str =
     "Record a per-session 'approve always' grant (honoured in every mode). Human/console-only.";
+
+pub const LET_THROUGH_ID: &str = "approval::let-through";
+pub const LET_THROUGH_DESC: &str = "Say that the session's own limits do the asking there: a call that never, always_ask, the mode, the rules and the policy all left undecided is not held, while the harness says the session has limits. Human/console-only.";
 
 pub const EVALUATE_ID: &str = "approval::evaluate";
 pub const EVALUATE_DESC: &str = "Report what approval::gate WOULD decide for a function id (allow / deny / needs_approval) without deciding it: no pending record, no writes. Called by the harness before an agent observes a function with an ordinary function as the target, since an observer's target runs outside any turn and cannot ask a human.";
@@ -228,6 +232,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register(
         iii,
         deps,
+        LET_THROUGH_ID,
+        LET_THROUGH_DESC,
+        |d, r| async move { let_through::handle(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
         GET_SETTINGS_ID,
         GET_SETTINGS_DESC,
         |d, r| async move { get_settings::handle(&d, r).await },
@@ -301,8 +312,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
         AlwaysAllowMutationRequest, ApproveAlwaysRequest, ClearSettingsRequest,
         ClearSettingsResponse, EvaluateRequest, EvaluateResponse, EventAck, GetPendingRequest,
         GetPendingResponse, GetSettingsRequest, GetSettingsResponse, HookInput, HookOutput,
-        ListPendingRequest, ListPendingResponse, ResolveRequest, ResolveResponse, SetModeRequest,
-        SettingsResponse,
+        LetThroughRequest, ListPendingRequest, ListPendingResponse, ResolveRequest,
+        ResolveResponse, SetModeRequest, SettingsResponse,
     };
     use on_session_deleted::SessionDeletedEvent;
     use on_turn_completed::TurnCompletedEvent;
@@ -324,6 +335,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             REMOVE_ALWAYS_ALLOW_DESC,
         ),
         spec::<ApproveAlwaysRequest, SettingsResponse>(APPROVE_ALWAYS_ID, APPROVE_ALWAYS_DESC),
+        spec::<LetThroughRequest, SettingsResponse>(LET_THROUGH_ID, LET_THROUGH_DESC),
         spec::<GetSettingsRequest, GetSettingsResponse>(GET_SETTINGS_ID, GET_SETTINGS_DESC),
         spec::<ClearSettingsRequest, ClearSettingsResponse>(CLEAR_SETTINGS_ID, CLEAR_SETTINGS_DESC),
         spec::<crate::observed::Delivered<SessionDeletedEvent>, EventAck>(

@@ -103,7 +103,7 @@ function Header() {
 
 function Panel(props: React.ComponentProps<typeof MemoryChipPanel>) {
   return (
-    <div className="flex w-[26rem] flex-col gap-3 rounded-xl bg-popover p-3 font-inter text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge">
+    <div className="flex w-[26rem] flex-col gap-2.5 rounded-xl bg-popover p-2.5 font-inter text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge">
       <MemoryChipPanel {...props} />
     </div>
   )
