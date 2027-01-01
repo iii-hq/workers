@@ -975,6 +975,7 @@ widgets::read  read
 widgets::remove  each time
 widgets::report  asks
 widgets::write  asks
+workflow::list-all  asks
 worktree::claim  asks
 worktree::create  asks
 worktree::get  read
