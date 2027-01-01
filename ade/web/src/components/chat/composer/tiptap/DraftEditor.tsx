@@ -55,8 +55,6 @@ export interface DraftEditorHandle {
   focus: () => void
   /** The draft as a message, with each chip's place. */
   read: () => SentDraft
-  /** Where each chip stands in the text last reported. */
-  places: () => DraftPlaces | undefined
   /** Open another draft; it starts its own undo history. */
   load: (text: string, chips?: readonly DraftChip[]) => void
   /** Text as if it were pasted, with files' chips at their places in it. */
@@ -382,7 +380,6 @@ export function DraftEditor(props: DraftEditorProps) {
       focus: () => onPage(editor)?.view.focus(),
       read: () =>
         editor ? sentDraft(editor.state.doc) : { text: '', chips: [] },
-      places: () => known.current.places,
       load: (text, placed = []) => {
         if (!onPage(editor)) return
         for (const finish of compositionWaits.current) finish()

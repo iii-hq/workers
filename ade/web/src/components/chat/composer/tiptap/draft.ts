@@ -89,7 +89,7 @@ export function copiedDraft(
 
 /**
  * Where each chip stands in `text`, what is saved for `doc`: until the person
- * changes something that can lack blank lines the document's Markdown has.
+ * changes something its blank lines and indents can be other ones.
  */
 export function placesInDraft(
   doc: ProseMirrorNode,
@@ -102,19 +102,18 @@ export function placesInDraft(
   )
 }
 
-/** The way back of `serializedMarkdownOffset`, by the same steps. */
+/** The way back of `serializedMarkdownOffset`, which only ever goes up. */
 function savedOffset(text: string, value: string, offset: number): number {
   if (text === value) return offset
-  let index = 0
-  let mapped = 0
-  let target = -1
-  while (index < text.length && mapped < value.length) {
-    if (mapped === offset) target = index
-    if (text[index] === value[mapped] || value[mapped] !== '\n') index += 1
-    mapped += 1
+  let low = 0
+  let high = text.length
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2)
+    if (serializedMarkdownOffset(text, value, middle) > offset) {
+      high = middle - 1
+    } else low = middle
   }
-  const aligned = index === text.length && mapped === value.length
-  return aligned && target >= 0 ? target : Math.min(offset, text.length)
+  return low
 }
 
 /** Where an offset in the document's own Markdown is in the document. */
