@@ -166,6 +166,9 @@ SHARED_TEST_SUPPORT = {
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),
+    # The format of <worker>::items::*: each worker that answers it runs the shared
+    # schema and vectors on its own answers.
+    "docs/sops/items-for-pages/": ("github",),
 }
 
 # Shared JS packages (packages/<dir>/) whose code ends up INSIDE a worker's

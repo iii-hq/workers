@@ -1,0 +1,325 @@
+//! What is not offered, or not now, and what is not shown as if all were well.
+//! Against `tests/fixtures/demo-gh.py`.
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::can::Action;
+use super::format::ProblemCode;
+use super::read::{ReadResponse, read};
+use super::read_tests::{PULL, action};
+use super::talk::TalkKind;
+use super::tests::later;
+use crate::reads::demo::{Day, asked, at};
+
+const ISSUE: &str = "issue:github.com/acme/shop#478";
+
+pub(super) async fn opened(day: &Day, id: &str) -> ReadResponse {
+    read(&day.cfg, &asked(json!({ "id": id }))).await.unwrap()
+}
+
+/// It becomes the day with the first question, and changes then.
+pub(super) async fn day(change: impl FnOnce(&mut Value)) -> Day {
+    let day = Day::new().await;
+    opened(&day, PULL).await;
+    day.change(change);
+    later(Duration::from_secs(60)).await;
+    day
+}
+
+fn why(action: &Action) -> Option<&str> {
+    action.blocked.as_ref().map(|blocked| blocked.why.as_str())
+}
+
+fn fields(action: &Action) -> Vec<&str> {
+    let needs = action.needs.iter().flatten();
+    needs.map(|need| need.field.as_str()).collect()
+}
+
+pub(super) fn item(state: &mut Value, number: u64) -> &mut Value {
+    let mut items = state["items"].as_array_mut().unwrap().iter_mut();
+    items.find(|item| item["number"] == number).unwrap()
+}
+
+/// A page tells the two apart by this, and not by what a field is called.
+#[tokio::test]
+async fn a_field_that_takes_something_away_says_so() {
+    let day = Day::new().await;
+    let got = opened(&day, ISSUE).await;
+    let needs = got
+        .can
+        .iter()
+        .flat_map(|action| action.needs.iter().flatten());
+    let away = needs.filter(|need| need.removes.is_some());
+    let away: Vec<_> = away.map(|n| (n.field.as_str(), n.removes)).collect();
+    let fields = ["remove_labels", "remove_assignees", "remove_milestone"];
+    assert_eq!(away, fields.map(|field| (field, Some(true))));
+}
+
+/// The function replaces all of a description, and here is only its start.
+#[tokio::test]
+async fn a_text_that_is_cut_is_not_sent_back() {
+    let day = day(|state| {
+        for number in [482, 478] {
+            item(state, number)["body"] = json!("é".repeat(30_000));
+        }
+    })
+    .await;
+    for id in [PULL, ISSUE] {
+        let got = opened(&day, id).await;
+        assert_eq!(got.body.cut, Some(true));
+        assert_eq!(fields(action(&got, "edit")), ["title"]);
+    }
+    let whole = opened(&day, "issue:github.com/acme/shop#484").await;
+    assert_eq!(fields(action(&whole, "edit")), ["title", "body"]);
+}
+
+#[tokio::test]
+async fn checks_that_github_keeps_back_did_not_fail() {
+    let day = day(|state| state["checks_hidden"] = json!(true)).await;
+    let got = opened(&day, PULL).await;
+    assert_eq!(got.checks.as_deref(), Some(&[][..]));
+    assert!(got.item.checks.is_none());
+    assert_eq!(got.unread, ["checks"]);
+    assert_eq!(got.problems[0].code, ProblemCode::Forbidden);
+}
+
+#[tokio::test]
+async fn a_hidden_answer_in_a_thread_says_so() {
+    let day = day(|state| {
+        let comments = &mut item(state, 482)["threads"][0]["comments"];
+        for (n, reason) in [(0, "off-topic"), (1, "abuse")] {
+            comments[n]["isMinimized"] = json!(true);
+            comments[n]["minimizedReason"] = json!(reason);
+        }
+    })
+    .await;
+    let got = opened(&day, PULL).await;
+    let mut threads = got.talk.iter().filter(|t| t.kind == TalkKind::Thread);
+    let thread = threads.next().unwrap();
+    assert_eq!(thread.hidden.as_deref(), Some("off-topic"));
+    let replies = thread.replies.as_ref().unwrap();
+    assert_eq!(replies[0].hidden.as_deref(), Some("abuse"));
+}
+
+#[tokio::test]
+async fn a_locked_conversation_takes_nothing_from_a_stranger() {
+    let day = day(|state| {
+        for number in [482, 478] {
+            item(state, number)["locked"] = json!(true);
+        }
+    })
+    .await;
+    // Whoever may write there still can.
+    assert_eq!(why(action(&opened(&day, PULL).await, "comment")), None);
+    day.change(|state| state["permission"] = json!("READ"));
+    later(Duration::from_secs(60)).await;
+    let got = opened(&day, PULL).await;
+    let locked = Some("Its conversation is locked.");
+    for name in ["comment", "review", "approve"] {
+        assert_eq!(why(action(&got, name)), locked, "{name}");
+    }
+    let issue = opened(&day, ISSUE).await;
+    assert_eq!(why(action(&issue, "comment")), locked);
+}
+
+#[tokio::test]
+async fn an_archived_repository_is_only_read() {
+    let day = day(|state| state["repos"]["shop"]["archived"] = json!(true)).await;
+    for id in [PULL, ISSUE] {
+        let got = opened(&day, id).await;
+        assert!(got.can.is_empty(), "{:?}", got.can);
+    }
+}
+
+#[tokio::test]
+async fn a_review_that_waits_unsent_comes_first() {
+    let day = day(|state| {
+        let talk = item(state, 482)["talk"].as_array_mut().unwrap();
+        let mut mine = talk[1].clone();
+        mine["fullDatabaseId"] = json!("77");
+        mine["state"] = json!("PENDING");
+        mine["author"] = json!("ana");
+        talk.push(mine);
+    })
+    .await;
+    let got = opened(&day, PULL).await;
+    for name in ["review", "approve"] {
+        let why = why(action(&got, name)).unwrap();
+        assert!(why.starts_with("A review of yours waits"), "{why}");
+    }
+    assert_eq!(why(action(&got, "comment")), None);
+}
+
+/// Another job of the run that failed still goes.
+#[tokio::test]
+async fn a_run_that_goes_is_not_run_again() {
+    let day = day(|state| {
+        let checks = item(state, 482)["checks"].as_array_mut().unwrap();
+        let mut other = checks[0].clone();
+        other["name"] = json!("Deploy");
+        other["seconds"] = json!(1_000_000);
+        checks.push(other);
+    })
+    .await;
+    let got = opened(&day, PULL).await;
+    let rerun = why(action(&got, "rerun"));
+    assert_eq!(rerun, Some("Other jobs of this run are not done yet."));
+    let merge = why(action(&got, "merge"));
+    let both = "1 of its checks failed. Not done yet: 1 of its checks.";
+    assert_eq!(merge, Some(both));
+}
+
+/// GitHub says for certain that a review is missing. Of a check that failed it
+/// is not known whether the branch asks for it.
+#[tokio::test]
+async fn a_merge_names_the_review_before_the_checks() {
+    let day = Day::new().await;
+    for (number, said) in [
+        ("billing#212", "A review is missing."),
+        (
+            "billing#209",
+            "A review is missing. 1 of its checks failed.",
+        ),
+        ("mailer#96", "Changes were asked for."),
+    ] {
+        let id = format!("pull_request:github.com/acme/{number}");
+        let got = opened(&day, &id).await;
+        assert_eq!(why(action(&got, "merge")), Some(said), "{number}");
+    }
+}
+
+/// Two in a row by one person are one entry of `github::item`.
+#[tokio::test]
+async fn each_commit_has_its_own_time() {
+    let day = day(|state| {
+        let talk = item(state, 482)["talk"].as_array_mut().unwrap();
+        let mut next = talk[0].clone();
+        next["createdAt"] = json!(at("14:55:00"));
+        next["commit"]["committedDate"] = json!(at("14:55:00"));
+        next["commit"]["abbreviatedOid"] = json!("5555555");
+        talk.insert(1, next);
+    })
+    .await;
+    let got = opened(&day, PULL).await;
+    let times: Vec<(&str, &str)> = got.talk[..2]
+        .iter()
+        .map(|t| (t.id.as_str(), t.at.as_str()))
+        .collect();
+    assert_eq!(
+        times,
+        [
+            ("commit:41d0e7c", &*at("14:50:00")),
+            ("commit:5555555", &*at("14:55:00")),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_list_that_is_cut_is_named() {
+    let day = day(|state| {
+        let pull = item(state, 482);
+        let labels: Vec<String> = (0..21).map(|n| format!("label {n}")).collect();
+        pull["labels"] = json!(labels);
+        pull["closes"] = json!(vec!["shop#478"; 11]);
+    })
+    .await;
+    let got = opened(&day, PULL).await;
+    assert_eq!(got.unread, ["labels", "ties"]);
+    day.change(|state| {
+        let pull = item(state, 482);
+        pull["labels"] = json!([]);
+        pull["closes"] = json!([]);
+        let of = |n: usize| json!(["leo", format!("p{n}"), at("15:00:00")]);
+        pull["asked"] = json!((0..11).map(of).collect::<Vec<_>>());
+    });
+    later(Duration::from_secs(60)).await;
+    assert_eq!(opened(&day, PULL).await.unread, ["reviewers"]);
+    day.change(|state| {
+        let talk = item(state, 482)["talk"].as_array_mut().unwrap();
+        let review = talk.iter().find(|t| t["state"] == "APPROVED").unwrap();
+        let review = review.clone();
+        talk.extend((0..10).map(|n| {
+            let mut other = review.clone();
+            other["author"] = json!(format!("p{n}"));
+            other["fullDatabaseId"] = json!(format!("{}", 70 + n));
+            other
+        }));
+    });
+    later(Duration::from_secs(60)).await;
+    let got = opened(&day, PULL).await;
+    assert_eq!(got.unread, ["reviewers", "approvals"]);
+}
+
+/// With nothing to wait for, `gh pr merge --auto` merges at once.
+#[tokio::test]
+async fn auto_merge_is_offered_while_there_is_something_to_wait_for() {
+    let day = day(|_| {}).await;
+    for (state, waits) in [
+        ("UNKNOWN", true),
+        ("BLOCKED", true),
+        ("CLEAN", false),
+        ("UNSTABLE", false),
+        ("HAS_HOOKS", false),
+    ] {
+        day.change(|all| item(all, 482)["merge_state"] = json!(state));
+        later(Duration::from_secs(60)).await;
+        let got = opened(&day, PULL).await;
+        let offered = got.can.iter().any(|a| a.action == "auto_merge");
+        assert_eq!(offered, waits, "{state}");
+        // The merge itself is there each time.
+        assert_eq!(action(&got, "merge").blocked.is_some(), waits, "{state}");
+    }
+}
+
+/// GitHub merges by itself when the last thing it waits for is there, and that
+/// is most often an approval.
+#[tokio::test]
+async fn an_approval_asks_while_auto_merge_is_on() {
+    let day = Day::new().await;
+    assert!(!action(&opened(&day, PULL).await, "approve").asks);
+    day.change(|state| item(state, 482)["auto"] = json!("SQUASH"));
+    later(Duration::from_secs(60)).await;
+    let got = opened(&day, PULL).await;
+    assert!(action(&got, "approve").asks);
+    // Asking for changes only holds it up.
+    assert!(!action(&got, "review").asks);
+}
+
+/// GitHub refuses it for one, whatever the repository allows.
+#[tokio::test]
+async fn a_draft_is_not_offered_to_merge_by_itself() {
+    let day = day(|state| item(state, 482)["draft"] = json!(true)).await;
+    let got = opened(&day, PULL).await;
+    assert!(!action(&got, "ready").asks);
+    assert!(got.can.iter().all(|a| a.action != "auto_merge"));
+}
+
+/// GitHub merges by itself when the last thing it waits for is there.
+#[tokio::test]
+async fn a_draft_asks_while_auto_merge_is_on() {
+    let day = day(|state| item(state, 482)["auto"] = json!("SQUASH")).await;
+    // A draft holds it up, and is ready with one click.
+    let got = opened(&day, PULL).await;
+    let draft = action(&got, "draft");
+    assert!(!draft.asks);
+    assert_eq!(draft.function_id, "github::pr::ready");
+    assert_eq!(draft.input["undo"], true);
+    day.change(|state| item(state, 482)["draft"] = json!(true));
+    later(Duration::from_secs(60)).await;
+    let got = opened(&day, PULL).await;
+    let ready = action(&got, "ready");
+    assert!(ready.asks && !ready.input.contains_key("undo"));
+}
+
+#[tokio::test]
+async fn a_merge_says_that_it_goes_into_the_queue() {
+    let day = day(|state| item(state, 482)["queue"] = json!(3)).await;
+    let queued = opened(&day, PULL).await;
+    assert_eq!(action(&queued, "merge").queues, Some(true));
+    // There is one day at a time.
+    drop(day);
+    let without = opened(&Day::new().await, PULL).await;
+    assert_eq!(action(&without, "merge").queues, None);
+}

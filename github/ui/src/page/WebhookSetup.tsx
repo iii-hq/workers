@@ -422,9 +422,11 @@ export function WebhookSetup({ host }: { host: Host }) {
           ? 'Enabled in configuration; restart github to apply it.'
           : status.active
             ? 'Disabled in configuration; restart github to apply it. Deliveries continue until then.'
-            : status.ready
-              ? 'Every prerequisite is ready.'
-              : 'Complete the steps above to enable PR webhooks.'
+            : status.storage_error
+              ? `Pull requests are not being watched: ${status.storage_error}.`
+              : status.ready
+                ? 'Every prerequisite is ready.'
+                : 'Complete the steps above to enable PR webhooks.'
   const badge = status.restart_required
     ? { variant: 'warn' as const, label: 'Restart pending' }
     : status.active

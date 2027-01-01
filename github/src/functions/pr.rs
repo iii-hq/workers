@@ -31,7 +31,7 @@ pub const COMMENT_ID: &str = "github::pr::comment";
 pub const COMMENT_DESC: &str = "Comment on a pull request. Returns the URL of the new comment.";
 
 pub const REVIEW_ID: &str = "github::pr::review";
-pub const REVIEW_DESC: &str = "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews. comments puts comments on lines of the diff and sends them with the review as one; with them a comment review needs no body. commit_sha is the commit that was read: an approval or a request for changes then fails with head_moved when a newer one arrived, and nothing is sent.";
+pub const REVIEW_DESC: &str = "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews. comments puts comments on lines of the diff and sends them with the review as one; with them a comment review needs no body. commit_sha is the commit that was read: an approval or a request for changes then fails with head_moved when a newer one arrived, and nothing is sent. With auto-merge on, an approval can be the last thing it waits for: GitHub merges it then.";
 
 pub const DIFF_ID: &str = "github::pr::diff";
 pub const DIFF_DESC: &str = "Read the code changes of a pull request as a unified diff. truncated is true when the diff exceeded the capture cap.";

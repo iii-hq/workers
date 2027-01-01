@@ -11,7 +11,8 @@ pub mod facts;
 pub mod files;
 pub mod gh;
 pub mod item;
-mod kept;
+pub(crate) mod kept;
+pub(crate) mod limit;
 pub mod media;
 pub mod overview;
 pub mod pending;
@@ -40,9 +41,10 @@ pub(crate) fn forget() {
     overview::KEPT_CHOICES.forget();
     item::KEPT.forget();
     files::KEPT.forget();
+    crate::items::forget();
 }
 
-fn register<Req, Resp, F, Fut>(
+pub(crate) fn register<Req, Resp, F, Fut>(
     iii: &IIIClient,
     cell: &ConfigCell,
     id: &'static str,
@@ -194,7 +196,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
 /// The GraphQL documents, for a test against GitHub's schema.
 #[doc(hidden)]
 pub fn documents() -> Vec<(&'static str, String)> {
-    vec![
+    use crate::webhooks::Topic;
+    let mut all = vec![
         ("pending", pending::about_query(2, false)),
         ("pending, nothing chosen", pending::about_query(0, true)),
         ("pending, a later page", pending::about_query(0, false)),
@@ -229,6 +232,26 @@ pub fn documents() -> Vec<(&'static str, String)> {
             "not viewed",
             crate::functions::writes::viewed_mutation(false),
         ),
+        (
+            "watched",
+            crate::webhooks::poll::read::query(&[Topic::PullRequest; 2], true),
+        ),
+        (
+            "watched, checks",
+            crate::webhooks::poll::read::query(&[Topic::PullRequest], false),
+        ),
+        (
+            "watched, with an issue",
+            crate::webhooks::poll::read::query(&[Topic::PullRequest, Topic::Issue], true),
+        ),
+        (
+            "watched, issue",
+            crate::webhooks::poll::read::query(&[Topic::Issue], true),
+        ),
+        (
+            "watched, more checks",
+            crate::webhooks::poll::read::more_checks_query(),
+        ),
         ("artifacts", artifacts::COMMITS_QUERY.into()),
         (
             "branch start",
@@ -243,13 +266,15 @@ pub fn documents() -> Vec<(&'static str, String)> {
             "commit create",
             crate::functions::commits::COMMIT_MUTATION.into(),
         ),
-    ]
+    ];
+    all.extend(crate::items::documents());
+    all
 }
 
 /// The reads and the writes against `tests/fixtures/demo-gh.py`, a gh that
 /// carries out the queries over one day of a company that does not exist.
 #[cfg(all(test, unix))]
-mod demo {
+pub(crate) mod demo {
     use std::path::PathBuf;
     use std::sync::LazyLock;
 
@@ -267,7 +292,7 @@ mod demo {
     const WRITTEN: NaiveDate = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
 
     /// A moment of the day.
-    fn at(time: &str) -> String {
+    pub(crate) fn at(time: &str) -> String {
         format!("{}T{time}Z", *YESTERDAY)
     }
 
@@ -290,15 +315,15 @@ mod demo {
     /// several.
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-    struct Day {
-        cfg: Config,
+    pub(crate) struct Day {
+        pub cfg: Config,
         state: PathBuf,
         _dir: tempfile::TempDir,
         _one: tokio::sync::MutexGuard<'static, ()>,
     }
 
     impl Day {
-        async fn new() -> Self {
+        pub async fn new() -> Self {
             let one = ONE.lock().await;
             let dir = tempfile::tempdir().unwrap();
             let state = dir.path().join("state.json");
@@ -318,16 +343,19 @@ mod demo {
             }
         }
 
+        pub fn state(&self) -> Value {
+            serde_json::from_str(&std::fs::read_to_string(&self.state).unwrap()).unwrap()
+        }
+
         /// Change the state by hand.
-        fn change(&self, with: impl FnOnce(&mut Value)) {
-            let mut state: Value =
-                serde_json::from_str(&std::fs::read_to_string(&self.state).unwrap()).unwrap();
+        pub fn change(&self, with: impl FnOnce(&mut Value)) {
+            let mut state = self.state();
             with(&mut state);
             std::fs::write(&self.state, state.to_string()).unwrap();
         }
 
         /// What it warned about, if it did.
-        async fn gh(&self, args: Vec<String>) -> String {
+        pub async fn gh(&self, args: Vec<String>) -> String {
             let out = gh::run(&self.cfg, &args, None).await.unwrap();
             assert_eq!(out.exit_code, Some(0), "{args:?}: {}", out.stderr);
             out.stderr.trim().to_string()
@@ -353,7 +381,7 @@ mod demo {
         }
     }
 
-    fn asked<T: DeserializeOwned>(v: Value) -> T {
+    pub(crate) fn asked<T: DeserializeOwned>(v: Value) -> T {
         serde_json::from_value(v).unwrap()
     }
 

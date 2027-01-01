@@ -1,0 +1,21 @@
+query($o0: String!, $n0: String!, $p0: Int!) {
+  rateLimit { limit remaining resetAt } viewer { login }
+  r0: repository(owner: $o0, name: $n0) { issue(number: $p0) { ...WatchedIssue } }
+}
+fragment WatchedIssue on Issue {
+  title url state stateReason updatedAt
+  assignees(first: 20) { nodes { login } }
+  comments(last: 50, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes {
+    fullDatabaseId url body createdAt lastEditedAt author { ...By }
+  } }
+  acts: timelineItems(last: 20, itemTypes: [ASSIGNED_EVENT, CLOSED_EVENT, REOPENED_EVENT]) { nodes {
+    __typename
+    ... on AssignedEvent { id createdAt actor { ...By } assignee { ... on User { login } ... on Bot { login } } }
+    ... on ClosedEvent { id createdAt actor { ...By } }
+    ... on ReopenedEvent { id createdAt actor { ...By } }
+  } }
+  closers: closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes {
+    number title url merged mergedAt mergedBy { ...By } repository { nameWithOwner }
+  } }
+}
+fragment By on Actor { __typename login }

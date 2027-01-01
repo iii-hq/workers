@@ -1,0 +1,95 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "AccountNotification",
+  "description": "Something new in one pull request or issue that concerns the signed-in account. It says where to read, never what stands there.",
+  "type": "object",
+  "required": [
+    "event_id",
+    "items",
+    "number",
+    "omitted_items",
+    "reason",
+    "repo",
+    "thread_id",
+    "type",
+    "updated_at"
+  ],
+  "properties": {
+    "event_id": {
+      "description": "This event, the same when it is delivered again: `thread_id` and `updated_at`.",
+      "type": "string"
+    },
+    "items": {
+      "description": "What changed, the oldest first, one entry each. Never empty.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/NotificationItem"
+      }
+    },
+    "number": {
+      "description": "The number of the pull request or issue.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0.0
+    },
+    "omitted_items": {
+      "description": "Older changes left out of `items`, which has at most 30.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0.0
+    },
+    "reason": {
+      "description": "Why it concerns the account, as GitHub says it: mention, team_mention, review_requested, assign, author, comment, state_change, manual and others. It is one reason for the whole thread, not what happened last.",
+      "type": "string"
+    },
+    "repo": {
+      "description": "\"owner/name\".",
+      "type": "string"
+    },
+    "thread_id": {
+      "description": "GitHub's id of the notification thread: one for each pull request or issue.",
+      "type": "string"
+    },
+    "type": {
+      "$ref": "#/definitions/NotificationType"
+    },
+    "updated_at": {
+      "description": "When the thread last changed.",
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "definitions": {
+    "NotificationItem": {
+      "description": "One change. Who made it and what it says is on GitHub.",
+      "type": "object",
+      "required": [
+        "at",
+        "event_id",
+        "kind"
+      ],
+      "properties": {
+        "at": {
+          "description": "When it was done; for `changed`, when the thread changed.",
+          "type": "string",
+          "format": "date-time"
+        },
+        "event_id": {
+          "description": "This change, the same in whichever event it comes: skip one you have seen.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "What somebody else did, as the timeline of GitHub's REST API calls it: commented, reviewed, closed, merged, review_requested, assigned and others; `line-commented` for a comment in a review thread that is new or was changed; `opened` for a new pull request or issue. Three can be the account's own doing: `committed`, since GitHub names nobody for a push, `line-commented`, when its own reply or push changed somebody else's comment, and `changed`, when the worker did not read what it was, as after a pause.",
+          "type": "string"
+        }
+      }
+    },
+    "NotificationType": {
+      "type": "string",
+      "enum": [
+        "pull_request",
+        "issue"
+      ]
+    }
+  }
+}

@@ -16,6 +16,7 @@ import json
 import os
 import re
 import sys
+import time
 
 UTC = dt.timezone.utc
 
@@ -34,7 +35,7 @@ PEOPLE = {
     'ana': {'__typename': 'User', 'login': 'ana', 'name': 'Ana'},
     'leo': {'__typename': 'User', 'login': 'leo', 'name': 'Leo'},
     'mira': {'__typename': 'User', 'login': 'mira', 'name': 'Mira'},
-    'acme-agent': {'__typename': 'Bot', 'login': 'acme-agent', 'name': None},
+    'acme-agent': {'__typename': 'Bot', 'login': 'acme-agent', 'name': None, 'databaseId': 1042},
 }
 AGENT = 'acme-agent'
 LABELS = {
@@ -501,7 +502,8 @@ class Graph:
         return {**LABELS, **self.s.get('labels', {})}
 
     def person(self, login):
-        return PEOPLE.get(login) or {'__typename': 'User', 'login': login, 'name': None}
+        known = PEOPLE.get(login) or {'__typename': 'User', 'login': login, 'name': None}
+        return {**known, 'avatarUrl': f'https://avatars.githubusercontent.com/{login}'}
 
     def find(self, repo, number, kind=None):
         for i in self.s['items']:
@@ -516,7 +518,7 @@ class Graph:
             end = start + dt.timedelta(seconds=c['seconds'])
             done = end <= self.now
             out.append({'__typename': 'CheckRun', 'databaseId': c['run'] * 10 + n, 'name': c['name'],
-                        'status': 'COMPLETED' if done else 'IN_PROGRESS', 'conclusion': c['conclusion'] if done else None,
+                        'status': 'COMPLETED' if done else c.get('status', 'IN_PROGRESS'), 'conclusion': c['conclusion'] if done else None,
                         'startedAt': c['startedAt'], 'completedAt': iso(end) if done else None,
                         'detailsUrl': f"https://github.com/acme/{i['repo']}/actions/runs/{c['run']}/job/{c['run'] * 10 + n}",
                         'checkSuite': {'workflowRun': {'databaseId': c['run'], 'event': 'pull_request', 'workflow': {'name': 'CI'}}}})
@@ -534,6 +536,12 @@ class Graph:
                         'closedIssueCount': m['closed'] + sum(i['state'] != 'OPEN' for i in items)}
         return None
 
+    @staticmethod
+    def comment_fields(row):
+        return {**row, 'lastEditedAt': row.get('lastEditedAt'),
+                'updatedAt': row.get('updatedAt') or row.get('createdAt'),
+                'authorAssociation': row.get('authorAssociation') or 'NONE'}
+
     def talk(self, i):
         """The conversation with its people and addresses, the oldest first."""
         out = []
@@ -546,6 +554,9 @@ class Graph:
                 author = t['commit']['author']
                 t['commit'] = {**t['commit'], 'author': {'name': author['name'], 'user': self.person(author['user']) if author['user'] else None}}
             if 'fullDatabaseId' in t:
+                t = self.comment_fields(t)
+                if t['__typename'] == 'PullRequestReview':
+                    t['comments'] = t.get('comments') or []
                 kind = 'pull' if i['kind'] == 'pr' else 'issues'
                 t['url'] = f"https://github.com/acme/{i['repo']}/{kind}/{i['number']}#issuecomment-{t['fullDatabaseId']}"
             if isinstance(t.get('closer'), str):
@@ -568,13 +579,13 @@ class Graph:
         talk = self.talk(i)
         mine = i['author'] == self.s['login']
         node = {
-            '__typename': 'PullRequest' if i['kind'] == 'pr' else 'Issue', 'number': number, 'title': i['title'],
+            '__typename': 'PullRequest' if i['kind'] == 'pr' else 'Issue', 'id': f"{'PR' if i['kind'] == 'pr' else 'I'}_{repo}_{number}", 'number': number, 'title': i['title'],
             'url': f'https://github.com/acme/{repo}/{kind}/{number}', 'state': i['state'], 'createdAt': i['createdAt'], 'updatedAt': i['updatedAt'],
             'body': i['body'], 'repository': lambda: self.repo(repo),
             'author': self.person(i['author']), 'assignees': [self.person(a) for a in i['assignees']],
             'labels': [{'name': n, 'color': self.labels().get(n, ('ededed', ''))[0]} for n in i['labels']],
             'milestone': self.milestone(repo, i['milestone']), 'comments': [t for t in talk if t['__typename'] == 'IssueComment'],
-            'timelineItems': talk, 'closedAt': i['closedAt'], 'viewerCanClose': i['state'] == 'OPEN', 'viewerCanReopen': i['state'] == 'CLOSED',
+            'timelineItems': talk, 'closedAt': i['closedAt'], 'locked': i.get('locked', False), 'viewerCanUpdate': True, 'viewerCanClose': i['state'] == 'OPEN', 'viewerCanReopen': i['state'] == 'CLOSED',
         }
         if i['kind'] == 'issue':
             ref = f'{repo}#{number}'
@@ -584,7 +595,7 @@ class Graph:
         states = {o['state'] for o in opinions}
         decision = 'CHANGES_REQUESTED' if 'CHANGES_REQUESTED' in states else 'APPROVED' if 'APPROVED' in states else 'REVIEW_REQUIRED'
         passed = all(c['conclusion'] == 'SUCCESS' for c in checks)
-        merge = 'DIRTY' if i['conflicts'] else 'DRAFT' if i['draft'] else 'CLEAN' if passed and decision == 'APPROVED' else 'BLOCKED'
+        merge = i.get('merge_state') or 'DIRTY' if i['conflicts'] or i.get('merge_state') else 'DRAFT' if i['draft'] else 'CLEAN' if passed and decision == 'APPROVED' else 'BLOCKED'
         added = sum(1 for _, _, p in i['files'] for x in p.split('\n') if x.startswith('+'))
         removed = sum(1 for _, _, p in i['files'] for x in p.split('\n') if x.startswith('-'))
         reviews = [o for o in opinions if o['author']['login'] == self.s['login']]
@@ -594,8 +605,9 @@ class Graph:
         oid = i['sha'] + '0' * (40 - len(i['sha']))
         threads = []
         for t in i['threads']:
-            comments = [{**c, 'author': self.person(c['author'])} for c in t['comments']]
-            threads.append({**t, 'comments': [{**c, 'replyTo': comments[0] if n else None} for n, c in enumerate(comments)]})
+            comments = [{'isMinimized': False, 'minimizedReason': None, **self.comment_fields(c), 'author': self.person(c['author'])} for c in t['comments']]
+            started = {'originalStartLine': t['startLine'], 'startDiffSide': t['diffSide'] if t['startLine'] else None, 'subjectType': 'LINE'}
+            threads.append({**started, **t, 'comments': [{**c, 'replyTo': comments[0] if n else None} for n, c in enumerate(comments)]})
         # GitHub works it out once somebody asks: `unsettled` more times it does not know.
         unknown = i['state'] != 'OPEN' or self.s.get('unsettled', 0) > 0
         merge = 'UNKNOWN' if self.s.get('unsettled', 0) > 0 else merge
@@ -603,18 +615,26 @@ class Graph:
             isDraft=i['draft'], additions=added + i['extra'][0], deletions=removed + i['extra'][1], changedFiles=len(i['files']) + i['extra'][2],
             mergeable='UNKNOWN' if unknown else 'CONFLICTING' if i['conflicts'] else 'MERGEABLE', mergeStateStatus=merge, reviewDecision=decision,
             autoMergeRequest={'mergeMethod': i['auto']} if i['auto'] else None, reviewRequests=[{'requestedReviewer': self.person(w)} for w in waits],
-            latestOpinionatedReviews=opinions, reviewThreads=threads, closingIssuesReferences=lambda: [self.item(self.tie(r)) for r in i['closes']],
-            commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName=i.get('base', 'main'), isCrossRepository=False, isMergeQueueEnabled=False, isInMergeQueue=False,
+            latestOpinionatedReviews=opinions, reviewThreads=threads, reviews=[t for t in talk if t['__typename'] == 'PullRequestReview'], closingIssuesReferences=lambda: [self.item(self.tie(r)) for r in i['closes']],
+            commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName=i.get('base', 'main'), isCrossRepository=False, isMergeQueueEnabled=bool(i.get('queue')), isInMergeQueue=bool(i.get('queue')),
+            mergeQueueEntry={'position': i['queue'], 'state': 'QUEUED'} if i.get('queue') else None,
             mergedAt=i['mergedAt'], mergedBy=self.person(i['mergedBy']) if i['mergedBy'] else None,
-            mergeCommit={'abbreviatedOid': i.get('mergeSha')} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED',
+            mergeCommit={'abbreviatedOid': i.get('mergeSha')} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED' or 'merge_state' in i,
+            viewerLatestReview=reviews[-1] if reviews else None, baseRefOid='1' * 40, statusCheckRollup=self.rollup(checks),
             suggestedReviewers=[{'isAuthor': wrote, 'isCommenter': read, 'reviewer': self.person(who)} for who, wrote, read in i.get('suggested', [])],
-            viewerLatestReview=reviews[-1] if reviews else None, id=f'PR_{repo}_{number}',
+            id=f'PR_{repo}_{number}',
             files=[{'path': p, 'viewerViewedState': 'VIEWED' if p in i['viewed'] else 'UNVIEWED'} for p, _, _ in i['files']])
         return node
 
+    def rollup(self, checks):
+        ended = [c['conclusion'] for c in checks]
+        state = 'FAILURE' if 'FAILURE' in ended else 'PENDING' if None in ended else 'SUCCESS'
+        # A token that may not read checks gets a null for each.
+        return {'state': state, 'contexts': [None] * len(checks) if self.s.get('checks_hidden') else checks} if checks else None
+
     def commits(self, i, checks):
         """statusCheckRollup is the last one's."""
-        rollup = {'contexts': checks} if checks else None
+        rollup = self.rollup(checks)
         found = [{'commit': {**t['commit'], 'statusCheckRollup': None}} for t in i['talk'] if t['__typename'] == 'PullRequestCommit']
         found = found or [{'commit': {'oid': i['sha'], 'abbreviatedOid': i['sha'], 'messageHeadline': i['title']}}]
         for c in found[:-1]:
@@ -628,7 +648,7 @@ class Graph:
             return None
         return {
             '__typename': 'Repository', 'id': f'R_{name}', 'nameWithOwner': f'acme/{name}', 'description': r['description'], 'url': f'https://github.com/acme/{name}',
-            'isPrivate': r['private'], 'isArchived': False, 'hasIssuesEnabled': True, 'viewerPermission': 'WRITE', 'pushedAt': r['pushed'],
+            'isPrivate': r['private'], 'isArchived': r.get('archived', False), 'hasIssuesEnabled': True, 'viewerPermission': self.s.get('permission', 'WRITE'), 'pushedAt': r['pushed'],
             'squashMergeAllowed': True, 'mergeCommitAllowed': True, 'rebaseMergeAllowed': True, 'viewerDefaultMergeMethod': 'SQUASH', 'deleteBranchOnMerge': False, 'autoMergeAllowed': True,
             'pullRequests': lambda: [self.item(i) for i in self.s['items'] if i['repo'] == name and i['kind'] == 'pr'],
             'issues': lambda: [self.item(i) for i in self.s['items'] if i['repo'] == name and i['kind'] == 'issue'],
@@ -680,12 +700,16 @@ class Graph:
         me, found = self.s['login'], []
         for i in self.s['items']:
             keep = True
-            for w in words.split():
+            for w in re.findall(r'[\w-]+:"[^"]*"|\S+', words):
                 no = w.startswith('-')
                 k, _, v = w.lstrip('-').partition(':')
-                v = v.replace('@me', me)
+                v = v.replace('@me', me).strip('"').removeprefix('app/')
+                node = self.item(i) if k in ('draft', 'review', 'status') else {}
                 hit = {
-                    'is': lambda: v == i['kind'] or v == ('open' if i['state'] == 'OPEN' else 'closed'),
+                    'is': lambda: v in (i['kind'], 'open' if i['state'] == 'OPEN' else 'closed', 'merged' if i['state'] == 'MERGED' else 'unmerged'),
+                    'draft': lambda: v == json.dumps(node.get('isDraft')),
+                    'review': lambda: v == {'REVIEW_REQUIRED': 'required'}.get(node.get('reviewDecision'), str(node.get('reviewDecision')).lower()),
+                    'status': lambda: v == str((node.get('statusCheckRollup') or {}).get('state')).lower(),
                     'repo': lambda: v == f"acme/{i['repo']}", 'author': lambda: v == i['author'], 'assignee': lambda: v in i['assignees'],
                     'mentions': lambda: any('@' + v in t.get('body', '') for t in i['talk'] + [i]), 'archived': lambda: True, 'sort': lambda: True,
                     'updated': lambda: self.item(i)['updatedAt'] <= v.removeprefix('<='),
@@ -700,7 +724,8 @@ class Graph:
         if len(repos) > 1:
             rest = re.sub(r'\s*repo:\S+', '', words)
             found = [n for r in repos for n in self.search(f'{rest} repo:acme/{r}')]
-        return sorted(found, key=lambda n: n['updatedAt'], reverse=True)
+        by = 'createdAt' if 'sort:created' in words else 'updatedAt'
+        return sorted(found, key=lambda n: n[by], reverse='sort:created-asc' not in words)
 
 
 # ---- GraphQL, as much of it as the worker writes ----
@@ -785,7 +810,36 @@ CONNECTION = {'nodes', 'edges', 'totalCount', 'pageInfo', 'issueCount', 'checkRu
 KINDS = {'Actor': {'User', 'Bot'}}
 
 
-def carry_out(graph, query, variables):
+def points(query, variables):
+    """GitHub's formula, as docs.github.com/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api
+    has it: the requests of each connection, one for every node it can be under, by a hundred."""
+    (_, root), fragments = parse(query)
+
+    def given(v):
+        return variables.get(v[1]) if isinstance(v, tuple) else v
+
+    def names(selections):
+        for s in selections:
+            yield from [s[2]] if s[0] == 'field' else names(s[2] if s[0] == 'on' else fragments[s[1]][1])
+
+    def requests(selections, under):
+        total = 0
+        for s in selections:
+            if s[0] != 'field':
+                total += requests(s[2] if s[0] == 'on' else fragments[s[1]][1], under)
+            elif s[4] is not None:
+                args, many = s[3], under
+                if 'ids' in args:
+                    many = under * len(given(args['ids']))
+                elif CONNECTION & set(names(s[4])):
+                    total += under
+                    many = under * (given(args.get('first') or args.get('last')) or 1)
+                total += requests(s[4], many)
+        return total
+    return max(1, int(requests(root, 1) / 100 + 0.5))
+
+
+def carry_out(graph, query, variables, host='github.com'):
     (word, root), fragments = parse(query)
 
     def fill(v):
@@ -810,7 +864,9 @@ def carry_out(graph, query, variables):
         if name == 'closedByPullRequestsReferences' and args.get('includeClosedPrs') is False:
             rows = [r for r in rows if r['state'] == 'OPEN']
         total, runs = len(rows), {}
-        for r in rows if name == 'contexts' else ():
+        if None in rows:
+            errors.append({'type': 'FORBIDDEN', 'path': [*trail, 'nodes', 0], 'message': 'Resource not accessible by personal access token'})
+        for r in rows if name == 'contexts' and None not in rows else ():
             state = r['conclusion'] or r['status']
             runs[state] = runs.get(state, 0) + 1
         before = 0
@@ -819,10 +875,10 @@ def carry_out(graph, query, variables):
             before = max(0, end - args['last'])
             rows = rows[before:end]
         elif 'first' in args:
-            before = int(args.get('after') or 0)
+            before = int(args['after']) + 1 if args.get('after') else 0
             rows = rows[before:before + args['first']]
-        return {'nodes': rows, 'edges': [{'cursor': str(before + n), 'node': r} for n, r in enumerate(rows)], 'totalCount': total, 'issueCount': total,
-                'pageInfo': {'hasPreviousPage': before > 0, 'startCursor': str(before), 'hasNextPage': 'first' in args and total > before + args['first'], 'endCursor': str(before + len(rows))},
+        return {'nodes': rows, 'edges': [{'cursor': str(before + n), 'node': r} for n, r in enumerate(rows)], 'totalCount': total, 'issueCount': graph.s.get('found', total),
+                'pageInfo': {'hasPreviousPage': before > 0, 'startCursor': str(before), 'hasNextPage': 'first' in args and total > before + args['first'], 'endCursor': str(before + len(rows) - 1) if rows else None},
                 'checkRunCountsByState': [{'state': k, 'count': v} for k, v in runs.items()], 'statusContextCountsByState': []}
 
     def merge(into, new):
@@ -863,6 +919,8 @@ def carry_out(graph, query, variables):
         return out
 
     def repository(owner, name):
+        # One that has another name now is found by the old one too, and the search does not know that.
+        name = graph.s.get('renamed', {}).get(name.lower(), name)
         r = graph.repo(name) if owner == 'acme' else None
         if r is None:
             errors.append({'type': 'NOT_FOUND', 'path': list(trail), 'message': f"Could not resolve to a Repository with the name '{owner}/{name}'."})
@@ -905,15 +963,17 @@ def carry_out(graph, query, variables):
         if None in rows:
             errors.append({'type': 'FORBIDDEN', 'path': list(trail), 'message': 'Resource protected by organization SAML enforcement.'})
         return rows
-
-    def merges(ids):
-        """Each time that this is asked GitHub is one step nearer to knowing."""
-        graph.s['unsettled'] = max(0, graph.s.get('unsettled', 0) - 1)
-        return [graph.item(graph.find(*(int(x) if x.isdigit() else x for x in i.split('_')[1:]))) for i in ids]
     reset = graph.now.replace(minute=0, second=0) + dt.timedelta(hours=1)
+
+    def by_id(ids):
+        """Each time that this is asked GitHub is one step nearer to knowing whether they can go in."""
+        graph.s['unsettled'] = max(0, graph.s.get('unsettled', 0) - 1)
+        parts = [i.split('_') for i in ids]
+        found = [graph.find(repo, int(number), 'pr' if kind == 'PR' else 'issue') for kind, repo, number in parts]
+        return [i and graph.item(i) for i in found]
     top = {
-        '__call__': True, 'viewer': {**PEOPLE[graph.s['login']], 'url': f"https://github.com/{graph.s['login']}", 'repositoriesContributedTo': lambda: sorted((graph.repo(r) for r in graph.s['repos']), key=lambda r: r['pushedAt'], reverse=True)},
-        'rateLimit': {**graph.s['rate'], 'resetAt': iso(reset)}, 'repository': repository, 'search': search, 'nodes': merges,
+        '__call__': True, 'viewer': {**PEOPLE[graph.s['login']], 'url': f"https://{host}/{graph.s['login']}", 'repositoriesContributedTo': lambda: sorted((graph.repo(r) for r in graph.s['repos']), key=lambda r: r['pushedAt'], reverse=True)},
+        'rateLimit': {'resetAt': iso(reset), **graph.s['rate']}, 'repository': repository, 'search': search, 'nodes': by_id,
     }
     data = select(top, root, {})
     return {'data': data, **({'errors': errors} if errors else {})}
@@ -1047,6 +1107,10 @@ def rest(state, graph, now, args, stdin):
     if path == 'user':
         print(state['login'])
         return
+    if path == 'rate_limit':
+        rate = {'resetAt': iso(now), **state['rate']}
+        print(json.dumps({'resources': {'graphql': {'limit': rate['limit'], 'remaining': rate['remaining'], 'reset': int(when(rate['resetAt']).timestamp())}}}))
+        return
     m = re.fullmatch(r'repos/acme/([\w-]+)/pulls/(\d+)/(.+)', path)
     item = m and graph.find(m[1], int(m[2]), 'pr')
     if not item:
@@ -1118,7 +1182,13 @@ def command(state, graph, now, argv, stdin):
         return
     if verb == 'api graphql':
         given = json.loads(stdin)
-        answer = carry_out(graph, given['query'], given.get('variables', {}))
+        # Without a host it goes to gh's own: `own` of the state, when its only login is there.
+        own = state.get('own') or os.environ.get('GH_HOST') or 'github.com'
+        host = args[args.index('--hostname') + 1] if '--hostname' in args else own
+        # One that is listed by another name than it gives itself.
+        host = state.get('aliases', {}).get(host, host)
+        answer = carry_out(graph, given['query'], given.get('variables', {}), host)
+        state.setdefault('points', []).append(points(given['query'], given.get('variables', {})))
         print(json.dumps(answer))
         if answer.get('errors'):
             fail('gh: ' + answer['errors'][0]['message'])
@@ -1245,6 +1315,20 @@ def main():
     if not path.startswith('/'):
         fail('To get started with GitHub CLI, please run:  gh auth login', 4)
     stdin = sys.stdin.read() if '--input' in argv else ''
+    # Without a host it goes to gh's own, which GH_HOST can name.
+    own = os.environ.get('GH_HOST') or 'github.com'
+    host = argv[argv.index('--hostname') + 1] if '--hostname' in argv else own
+    silent = f'{path}.{host}'
+    if os.path.exists(silent) and open(silent, encoding='utf-8').read() == 'out':
+        # Nobody is signed in there.
+        fail(f'no oauth token found for {host}' if argv[:2] == ['auth', 'token'] else 'To get started with GitHub CLI, please run:  gh auth login', 4)
+    if 'graphql' in argv and os.path.exists(silent):
+        # A host that does not answer. While its file says `waits`, nobody hears that it does not.
+        with open(f'{path}.tried', 'a', encoding='utf-8') as file:
+            file.write(f'{host}\n')
+        while open(silent, encoding='utf-8').read() == 'waits':
+            time.sleep(0.02)
+        fail(f'error connecting to {host}')
     with open(path, 'r+', encoding='utf-8') as file:
         fcntl.flock(file, fcntl.LOCK_EX)
         text = file.read().strip()
@@ -1259,8 +1343,10 @@ def main():
                 merge_in(state, graph, i, now)
         state['calls'] = (state['calls'] + [argv])[-200:]
         try:
-            down = state.get('fails')
-            if down:
+            only = state.get('fails_on')
+            down = state.get('fails') or (only and only in stdin and 'gh: HTTP 500')
+            # The token lies on this machine: gh asks nobody for it.
+            if down and 'rate_limit' not in argv and argv[:2] != ['auth', 'token']:
                 said = re.match(r'gh: (.*) \(HTTP (\d+)\)', down)
                 if said and argv[0] == 'api':
                     print(json.dumps({'message': said[1], 'status': said[2]}))

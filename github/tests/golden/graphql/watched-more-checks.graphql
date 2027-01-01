@@ -1,0 +1,16 @@
+query($owner: String!, $name: String!, $oid: GitObjectID!, $after: String!) {
+  repository(owner: $owner, name: $name) { object(oid: $oid) { ... on Commit {
+    statusCheckRollup { contexts(first: 100, after: $after) { ...Contexts } }
+  } } }
+}
+fragment Contexts on StatusCheckRollupContextConnection {
+  pageInfo { hasNextPage endCursor }
+  nodes {
+    __typename
+    ... on CheckRun {
+      databaseId name status conclusion startedAt completedAt url detailsUrl
+      pendingDeploymentRequest { waitTimer currentUserCanApprove }
+    }
+    ... on StatusContext { context state targetUrl createdAt updatedAt }
+  }
+}

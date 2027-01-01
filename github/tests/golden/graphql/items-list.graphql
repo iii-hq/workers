@@ -1,0 +1,17 @@
+query($first: Int!, $s0: String!, $a0: String, $s1: String!, $a1: String, $s2: String!, $a2: String) {
+  viewer { login }
+  rateLimit { limit remaining resetAt }
+  s0: search(query: $s0, type: ISSUE, first: $first, after: $a0) { issueCount pageInfo { hasNextPage } edges { cursor node { ...PullRow ... on PullRequest { statusCheckRollup { state } } } } }
+  s1: search(query: $s1, type: ISSUE, first: $first, after: $a1) { issueCount pageInfo { hasNextPage } edges { cursor node { ...PullRow ... on PullRequest { statusCheckRollup { state } } } } }
+  s2: search(query: $s2, type: ISSUE, first: $first, after: $a2) { issueCount pageInfo { hasNextPage } edges { cursor node { ...PullRow ... on PullRequest { statusCheckRollup { state } } } } }
+}
+fragment PullRow on PullRequest {
+  __typename id number title url state isDraft createdAt updatedAt
+  headRefName baseRefName headRefOid baseRefOid isCrossRepository
+  mergeable mergeStateStatus isInMergeQueue reviewDecision
+  autoMergeRequest { mergeMethod } mergeQueueEntry { position state }
+  repository { nameWithOwner isPrivate }
+  author { ...Somebody }
+  milestone { number title }
+}
+fragment Somebody on Actor { __typename login avatarUrl ... on User { name } }

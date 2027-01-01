@@ -3,9 +3,15 @@
 
 use serde_json::{Value, json};
 
-const TITLES: [(&str, &str); 77] = [
+const TITLES: [(&str, &str); 86] = [
     ("github::pending", "See what waits for you"),
     ("github::item", "Read one pull request or issue"),
+    ("github::items::sources", "See which accounts can be listed"),
+    (
+        "github::items::list",
+        "List pull requests or issues everywhere",
+    ),
+    ("github::items::read", "Read one item and what can be done"),
     ("github::info", "See which version runs here"),
     ("github::exec", "Run any gh command"),
     ("github::api", "Call any part of GitHub's API"),
@@ -70,6 +76,13 @@ const TITLES: [(&str, &str); 77] = [
     ("github::issue::close", "Close an issue"),
     ("github::issue::reopen", "Open an issue again"),
     ("github::issue::comment", "Comment on an issue"),
+    ("github::issue::watch", "Watch an issue until it is closed"),
+    ("github::issue::unwatch", "Stop watching an issue"),
+    (
+        "github::issue::watch-status",
+        "See how watching an issue is going",
+    ),
+    ("github::issue::on-event", "Something happened to an issue"),
     ("github::run::list", "List the latest workflow runs"),
     ("github::run::view", "See one run, step by step"),
     ("github::run::rerun", "Run a workflow again"),
@@ -115,7 +128,12 @@ const TITLES: [(&str, &str); 77] = [
         "github::webhooks::maintain",
         "Clean up old watches and events",
     ),
+    ("github::items::on-change", "Items in a list changed"),
     ("github::on-called", "A GitHub function ran"),
+    (
+        "github::on-notification",
+        "Something new on GitHub concerns you",
+    ),
     (
         "github::pr::on-event",
         "Something happened in a pull request",

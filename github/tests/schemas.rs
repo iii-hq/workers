@@ -91,6 +91,9 @@ fn catalog_lists_all_functions_in_registration_order() {
             "github::pr::watch-status",
             "github::pr::event-detail",
             "github::pr::recover",
+            "github::issue::watch",
+            "github::issue::unwatch",
+            "github::issue::watch-status",
             "github::issue::reopen",
             "github::pr::dismiss-review",
             "github::pr::disable-auto-merge",
@@ -110,6 +113,9 @@ fn catalog_lists_all_functions_in_registration_order() {
             "github::pr::artifacts",
             "github::pr::artifact",
             "github::pr::artifact-media",
+            "github::items::sources",
+            "github::items::list",
+            "github::items::read",
         ]
     );
 }
@@ -180,6 +186,12 @@ fn pr_on_event_schemas_match_goldens() {
     .unwrap()
         + "\n";
     support::check_golden("schemas/github.pr.on-event.args.json", &args).unwrap();
+    let args = schemars::schema_for!(github::webhooks::issues::IssueEventFilter);
+    let args = serde_json::to_string_pretty(&args).unwrap() + "\n";
+    support::check_golden("schemas/github.issue.on-event.args.json", &args).unwrap();
+    let issue = schemars::schema_for!(github::webhooks::issues::IssueEvent);
+    let issue = serde_json::to_string_pretty(&issue).unwrap() + "\n";
+    support::check_golden("schemas/github.issue.on-event.event.json", &issue).unwrap();
     support::check_golden("schemas/github.pr.on-event.event.json", &event).unwrap();
 }
 

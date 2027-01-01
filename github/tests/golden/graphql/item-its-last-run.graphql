@@ -19,6 +19,6 @@ fragment Checks on StatusCheckRollup {
   }
 }
 fragment Runs on StatusCheckRollup { contexts(first: 100) { nodes {
-  ... on CheckRun { completedAt detailsUrl }
+  ... on CheckRun { databaseId completedAt detailsUrl }
   ... on StatusContext { targetUrl }
 } } }

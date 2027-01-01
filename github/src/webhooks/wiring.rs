@@ -89,7 +89,7 @@ pub(super) async fn storage_task<T: Send + 'static>(
 // Strip only that field, keeping strict business requests and their public schemas.
 #[derive(JsonSchema)]
 #[schemars(transparent)]
-struct EngineRequest<T>(T);
+pub(super) struct EngineRequest<T>(pub(super) T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for EngineRequest<T> {
     fn deserialize<D: serde::Deserializer<'de>>(
@@ -105,15 +105,47 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for EngineRequest<T> {
     }
 }
 
+/// The args of an observer of either on-event function. One that filters on
+/// `input.watch_id` names its watch like one that does so in its args.
+pub(super) fn filter_of(
+    topic: Topic,
+    obs: &Observer,
+) -> std::result::Result<EventFilter, ObserveRejection> {
+    let mut filter: EventFilter = match topic {
+        Topic::PullRequest => obs.args()?,
+        Topic::Issue => obs.args::<issues::IssueEventFilter>()?.into(),
+    };
+    if filter.watch_id.is_none() {
+        filter.watch_id = filtered_watch(obs.filters());
+    }
+    Ok(filter)
+}
+
+/// The one watch that filters choose. iii announces them in their normal form, a
+/// list of conditions under `$and`.
+fn filtered_watch(filters: &Value) -> Option<String> {
+    let conditions = filters["$and"].as_array()?;
+    let watch = |c: &Value| {
+        let id = &c["input.watch_id"];
+        let only = match id["$in"].as_array().map(Vec::as_slice) {
+            Some([only]) => only,
+            _ => &id["$eq"],
+        };
+        only.as_str().map(str::to_owned)
+    };
+    conditions.iter().find_map(watch)
+}
+
 impl Service {
     /// `onObserverAdded` of `github::pr::on-event`: validate the observer's
     /// args and persist it as a subscriber under its id. The engine holds its
     /// target, namespace and metadata.
     async fn add_subscriber(
         self: Arc<Self>,
+        topic: Topic,
         obs: Observer,
     ) -> std::result::Result<(), ObserveRejection> {
-        let filter: EventFilter = obs.args()?;
+        let filter = filter_of(topic, &obs)?;
         if let Some(repo) = &filter.repo {
             validate_repo(repo).map_err(|e| ObserveRejection::new(INVALID_ARGS, e.to_string()))?;
         }
@@ -123,10 +155,19 @@ impl Service {
                 .map_err(|e| ObserveRejection::new(INVALID_ARGS, e.to_string()))?;
         }
         let id = obs.id().to_owned();
+        // What happened while nobody observed it is told now, not at the next turn.
+        if let Some(watch) = &filter.watch_id
+            && let Ok(mut clock) = self.clock.try_lock()
+        {
+            clock.forget(watch);
+        }
         storage_task(async move {
-            if let Some(store) = &self.store {
+            // Without a store nothing is watched yet: `open_for_polling` takes
+            // the observers that are there by then.
+            if let Some(store) = self.store.get() {
                 store.change(|d| {
-                    d.subscribers.insert(id.clone(), Subscriber { id, filter });
+                    d.subscribers
+                        .insert(id.clone(), Subscriber { id, topic, filter });
                     Ok(())
                 })?;
             }
@@ -141,14 +182,14 @@ impl Service {
     async fn remove_subscriber(self: Arc<Self>, obs: Observer) {
         let id = obs.id().to_owned();
         let result = storage_task(async move {
-            if self.store.is_some() {
+            if self.store.get().is_some() {
                 self.drop_subscribers(&[id]).await?;
             }
             Ok(())
         })
         .await;
         if let Err(e) = result {
-            tracing::warn!(observer = obs.id(), error = %e, "dropping a github::pr::on-event subscriber failed");
+            tracing::warn!(observer = obs.id(), error = %e, "dropping an on-event subscriber failed");
         }
     }
 }
@@ -157,6 +198,8 @@ impl Service {
 pub const INVALID_ARGS: &str = "INVALID_ARGS";
 /// Rejection code of an observer the webhook store could not persist.
 pub const STORAGE_FAILURE: &str = "STORAGE_FAILURE";
+
+pub(crate) const WATCH_DESCRIPTION: &str = "Watch a pull request until it is merged, or with stop_on: closed also until it is closed. Observe github::pr::on-event with the same watch_id first, then call this; it returns the state now. Works without any setup: the worker looks at GitHub every two minutes, and every 30 seconds while checks run. With webhooks.enabled GitHub calls it instead, and a missing prerequisite is refused with the fix list (github::setup::webhooks-status). expires_at must be in the future, within webhooks.max_watch_days (default 30). Calling it again for the same pull request answers the state now and applies another expires_at, events or stop_on. A watch that has ended starts again this way, whatever ended it: `untold` in the answer names what it had found and nobody was told, and no event follows for that. Once the pull request is merged, or closed and the call says stop_on: closed, it does not start again: the answer is completed.";
 
 /// `onObservationDeliver` of `github::pr::on-event`. Each call carries one
 /// subscriber's notification (its id in `metadata.subscriber`, matched by
@@ -176,7 +219,7 @@ async fn deliver_notification(
             .unwrap_or_default();
         return Err(ObserveRejection::new(
             "OBSERVER_NOT_ACTIVE",
-            format!("subscriber `{subscriber}` of {ON_EVENT_FN} is not active"),
+            format!("subscriber `{subscriber}` is not active"),
         )
         .into());
     };
@@ -190,63 +233,54 @@ async fn deliver_notification(
     .await
 }
 
-/// Registration has no external prerequisite. Disabled defaults never open the
-/// database, probe gh, acquire a tunnel, register HTTP or publish to a queue.
+/// Registration has no external prerequisite. Disabled defaults never probe gh,
+/// acquire a tunnel or register HTTP, and open the database and use a queue only
+/// once something is watched, or was when the worker stopped.
 pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
     let config = cell.read().await.webhooks.clone();
-    let (store, storage_error) = if config.enabled {
-        let storage_config = config.clone();
-        match storage_task(async move {
-            validate_config(&storage_config)?;
-            Store::open(Path::new(&storage_config.storage_path))
-        })
-        .await
-        {
-            Ok(s) => (Some(s), None),
-            Err(e) => {
-                tracing::error!(error = %e, "webhook storage unavailable; mutations disabled");
-                (None, Some(e.to_string()))
-            }
-        }
-    } else {
-        (None, None)
-    };
+    let (store, storage_error) = start::store_at_start(&config).await;
     let service = Arc::new(Service {
         iii: iii.clone(),
         cell: cell.clone(),
         config,
         store,
-        storage_error,
+        storage_error: storage_error.into(),
         operations: Mutex::new(()),
+        clock: Default::default(),
         #[cfg(test)]
         bus: None,
     });
-    // github::pr::on-event: hooks by id first, so they see every observer.
-    let hooks = service.clone();
-    iii.on_observer_added_for(ON_EVENT_FN, move |obs: Observer| {
-        hooks.clone().add_subscriber(obs)
-    });
-    let hooks = service.clone();
-    iii.on_observer_removed_for(ON_EVENT_FN, move |obs: Observer| {
-        hooks.clone().remove_subscriber(obs)
-    });
-    iii.on_observation_match_for(
-        ON_EVENT_FN,
-        Match::keys(
-            |obs| obs.id().into(),
-            |call| {
-                call.metadata
-                    .as_ref()
-                    .and_then(|m| m["subscriber"].as_str())
-                    .into()
-            },
-        ),
-    );
-    let engine = iii.as_ref().clone();
-    iii.on_observation_deliver_for(ON_EVENT_FN, move |call: Call, observers: Vec<Observer>| {
-        let engine = engine.clone();
-        async move { deliver_notification(&engine, call, observers).await }
-    });
+    // Both on-event functions: hooks by id first, so they see every observer.
+    for (function, topic) in [
+        (ON_EVENT_FN, Topic::PullRequest),
+        (issues::ON_ISSUE_EVENT_FN, Topic::Issue),
+    ] {
+        let hooks = service.clone();
+        iii.on_observer_added_for(function, move |obs: Observer| {
+            hooks.clone().add_subscriber(topic, obs)
+        });
+        let hooks = service.clone();
+        iii.on_observer_removed_for(function, move |obs: Observer| {
+            hooks.clone().remove_subscriber(obs)
+        });
+        iii.on_observation_match_for(
+            function,
+            Match::keys(
+                |obs| obs.id().into(),
+                |call| {
+                    call.metadata
+                        .as_ref()
+                        .and_then(|m| m["subscriber"].as_str())
+                        .into()
+                },
+            ),
+        );
+        let engine = iii.as_ref().clone();
+        iii.on_observation_deliver_for(function, move |call: Call, observers: Vec<Observer>| {
+            let engine = engine.clone();
+            async move { deliver_notification(&engine, call, observers).await }
+        });
+    }
     iii.register_function(
         ON_EVENT_FN,
         RegisterFunction::new(|event: notifications::NotificationEvent| {
@@ -257,6 +291,7 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
         .args_format::<EventFilter>()
         .private(),
     );
+    issues::register(&service);
     macro_rules! function {
         ($id:expr, $desc:expr, $req:ty, $resp:ty, $method:ident $(, $field:ident)?) => {{
             let service = service.clone();
@@ -276,8 +311,10 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
             let s = s.clone();
             async move {
                 storage_task(async move {
-                    // Definite missing prerequisites refuse with the fix list.
-                    if s.store.is_some() {
+                    if s.polls() {
+                        s.open_for_polling().await?;
+                    } else if s.store.get().is_some() {
+                        // Definite missing prerequisites refuse with the fix list.
                         s.require_setup().await?;
                     }
                     s.watch(req).await
@@ -286,7 +323,7 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
                 .map_err(iii_sdk::Error::from)
             }
         })
-        .description("Watch a PR via authenticated webhooks until merged/closed; expires_at must be in the future within webhooks.max_watch_days (default 30, the tunnel lease cap). Refuses with the fix list when a webhook prerequisite is missing (see github::setup::webhooks-status).")
+        .description(WATCH_DESCRIPTION)
         .metadata(titles::metadata("github::pr::watch")),
     );
     function!(
@@ -320,12 +357,12 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
         RegisterFunction::new_async(move |EngineRequest(req): EngineRequest<WatchId>| {
             let s = s.clone();
             async move {
-                storage_task(async move { s.status(&req.watch_id) })
+                storage_task(async move { s.watch_status(&req.watch_id).await })
                     .await
                     .map_err(iii_sdk::Error::from)
             }
         })
-        .description("Read persisted snapshot and health without secrets or polling GitHub.")
+        .description("Read persisted snapshot and health without secrets or polling GitHub. Of a watch that has ended it also says why, and in `untold` what was found and nobody was told.")
         .metadata(titles::metadata("github::pr::watch-status")),
     );
     let s = service.clone();
@@ -398,6 +435,12 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
         RegisterFunction::new_async(move |_req: MaintenanceRequest| {
             let s = s.clone();
             async move {
+                let looks = s.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = storage_task(async move { looks.poll(false).await }).await {
+                        tracing::warn!(error = %e, "looking at the watched pull requests failed; trying again later");
+                    }
+                });
                 storage_task(async move {
                     let response = s.maintain().await?;
                     if let Err(e) = s.reconcile_subscribers().await {
@@ -409,14 +452,16 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
                 .map_err(iii_sdk::Error::from)
             }
         })
-        .description("Internal bounded cleanup, expiry and outbox recovery; never polls PRs.")
+        .description("Internal bounded cleanup, expiry and outbox recovery; without webhooks it also looks at what is watched when that is due.")
         .metadata(titles::metadata("github::webhooks::maintain")),
     );
-    if service.store.is_some() {
+    if service.store.get().is_some() {
         activate(&service);
         tracing::info!(
             "webhook observers submitted; activation failures are logged and recorded in health"
         );
+    } else if service.polls() && service.storage_error().is_some() {
+        tokio::spawn(start::open_when_possible(service));
     }
 }
 #[derive(Deserialize, JsonSchema)]
@@ -446,7 +491,7 @@ pub(super) fn validate_config(config: &WebhookConfig) -> Result<()> {
     }
     Ok(())
 }
-fn activate(s: &Arc<Service>) {
+pub(super) fn activate(s: &Arc<Service>) {
     // No private server. Only this route opts into the sibling HTTP worker's
     // separate public listener; all other functions remain on the private bus.
     let queue_observer = queue_observer_id(
@@ -455,6 +500,15 @@ fn activate(s: &Arc<Service>) {
         &s.config.queue,
     );
     for (source, target, options) in observed_sources(&s.config, queue_observer) {
+        // Without webhooks nothing comes in: no public route, no tunnel.
+        if s.polls()
+            && matches!(
+                source.function_id(),
+                "http::on-request" | "tunnel::on-changed"
+            )
+        {
+            continue;
+        }
         tokio::spawn(keep_observed(s.clone(), source, target, options));
     }
     let service = s.clone();
@@ -573,6 +627,9 @@ async fn keep_observed(
                     );
                     record_activation_error(&s, Some(error), None).await;
                 }
+                if s.polls() && source.function_id() == "queue::on-message" {
+                    publish_again(s).await;
+                }
                 return;
             }
             Err(e) => e,
@@ -607,6 +664,22 @@ async fn keep_observed(
         let _ = handle.dispose().await;
         tokio::time::sleep(retry).await;
         retry = (retry * 2).min(std::time::Duration::from_secs(REOBSERVE_MAX_SECS));
+    }
+}
+
+/// Publish what is pending once more, now that the queue has a subscriber: what
+/// came before went to nobody, and its turn would come after a minute. A job
+/// that arrives twice is done once, as `process` finds it gone.
+async fn publish_again(s: Arc<Service>) {
+    let published = storage_task(async move {
+        s.store()?.change(|d| {
+            d.publications.clear();
+            Ok(())
+        })?;
+        s.publish_pending().await
+    });
+    if let Err(e) = published.await {
+        tracing::warn!(error = %e, "publishing again failed; durable jobs retained");
     }
 }
 
@@ -664,6 +737,19 @@ mod metadata_tests {
                 .args(json!({ "expression": "*/10 * * * * *" }))
                 .capture([Capture::Output])
         );
+    }
+
+    #[test]
+    fn a_filter_on_the_watch_names_it() {
+        let watch = json!({ "input.watch_id": { "$eq": "w1" } });
+        let last = json!({ "input.final_event": { "$eq": true } });
+        let named = |conditions: Value| filtered_watch(&json!({ "$and": conditions }));
+        assert_eq!(named(json!([last, watch])).as_deref(), Some("w1"));
+        let one_of = |ids: Value| named(json!([{ "input.watch_id": { "$in": ids } }]));
+        assert_eq!(one_of(json!(["w1"])).as_deref(), Some("w1"));
+        assert_eq!(one_of(json!(["w1", "w2"])), None);
+        assert_eq!(named(json!([last])), None);
+        assert_eq!(filtered_watch(&json!({})), None);
     }
 
     #[test]

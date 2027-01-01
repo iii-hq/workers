@@ -1,0 +1,79 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ItemsChanged",
+  "description": "Items that changed. It carries ids and nothing that somebody wrote.",
+  "type": "object",
+  "required": [
+    "at",
+    "by",
+    "event_id",
+    "items",
+    "places"
+  ],
+  "properties": {
+    "at": {
+      "description": "When it was known (RFC 3339).",
+      "type": "string"
+    },
+    "by": {
+      "$ref": "#/definitions/By"
+    },
+    "event_id": {
+      "description": "The same when it is delivered again.",
+      "type": "string"
+    },
+    "items": {
+      "description": "The `id` of each. Empty when it is not known which of a repository.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "places": {
+      "description": "Where they are. Empty when a write did not say it. A repository that was renamed is there by both names.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/At"
+      }
+    }
+  },
+  "definitions": {
+    "At": {
+      "description": "A repository.",
+      "type": "object",
+      "required": [
+        "host",
+        "scope"
+      ],
+      "properties": {
+        "host": {
+          "description": "Such as `github.com`.",
+          "type": "string"
+        },
+        "scope": {
+          "description": "`owner/name`.",
+          "type": "string"
+        }
+      }
+    },
+    "By": {
+      "description": "Who made a change known.",
+      "oneOf": [
+        {
+          "description": "A write through this worker.",
+          "type": "string",
+          "enum": [
+            "worker"
+          ]
+        },
+        {
+          "description": "A look at GitHub.",
+          "type": "string",
+          "enum": [
+            "service"
+          ]
+        }
+      ]
+    }
+  }
+}

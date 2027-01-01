@@ -1,0 +1,200 @@
+{
+  "description": "Read-only. The GitHub accounts whose pull requests and issues github::items::list can list, one for each host, with the filters and orders it takes. One that cannot be read is there with its `problem`, such as not_signed_in with where to sign in.",
+  "function_id": "github::items::sources",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Takes nothing.",
+    "title": "SourcesRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Kind": {
+        "description": "What an item is.",
+        "enum": [
+          "pull_request",
+          "issue"
+        ],
+        "type": "string"
+      },
+      "Problem": {
+        "description": "Something that could not be read.",
+        "properties": {
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "$ref": "#/definitions/ProblemCode"
+          },
+          "message": {
+            "description": "A sentence for a person.",
+            "type": "string"
+          },
+          "place": {
+            "description": "The repository it is about, `owner/name`, with its host before it when that is not gh's own; or the item, `owner/name#482`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "retry_at": {
+            "description": "When it can go on (RFC 3339).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sign_in_url": {
+            "description": "Where the person can do something about it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "The `id` of the source it is about.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "ProblemCode": {
+        "oneOf": [
+          {
+            "enum": [
+              "not_signed_in",
+              "forbidden",
+              "missing_scope",
+              "rate_limited",
+              "unavailable",
+              "timeout",
+              "unsupported",
+              "invalid"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The organization wants the token authorized.",
+            "enum": [
+              "saml"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Not there, or this account cannot see it.",
+            "enum": [
+              "not_found"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Source": {
+        "description": "An account on a host.",
+        "properties": {
+          "account": {
+            "description": "The login; missing while it is not known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filters": {
+            "description": "The filters it can apply. `reviewer`, `draft`, `review` and `checks` are only for pull requests.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "host": {
+            "type": "string"
+          },
+          "id": {
+            "description": "Opaque, and the same after a restart.",
+            "type": "string"
+          },
+          "kinds": {
+            "items": {
+              "$ref": "#/definitions/Kind"
+            },
+            "type": "array"
+          },
+          "me": {
+            "description": "The `id` of this account where it is somebody: in `author`, `assignees` and `who`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "What people call it.",
+            "type": "string"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Problem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provider": {
+            "description": "`github`.",
+            "type": "string"
+          },
+          "sorts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "states": {
+            "description": "What `state` can be. `merged` is only for pull requests.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "filters",
+          "host",
+          "id",
+          "kinds",
+          "name",
+          "provider",
+          "sorts",
+          "states"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`github::items::sources` response.",
+    "properties": {
+      "sources": {
+        "items": {
+          "$ref": "#/definitions/Source"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "sources"
+    ],
+    "title": "SourcesResponse",
+    "type": "object"
+  }
+}

@@ -99,6 +99,18 @@ checked! {
 }
 
 checked! {
+    /// A repository in `places` of a read: `owner/name`, also with a host before
+    /// it, as the rows of a list name it. A page sends every service its places
+    /// that way. Only its form is checked here. It is no [`Repo`], so gh is
+    /// never handed one: the read finds the host it belongs to, of those that
+    /// are connected, and asks nobody about one that is on none of them.
+    Place,
+    is_place,
+    "a place must be \"owner/name\" or \"host/owner/name\"; for one on another host than \
+     gh's own, a person lists that host in allowed_hosts of the github configuration"
+}
+
+checked! {
     /// Whose repositories to list: a login, or `@me`.
     Owner,
     |text| text == "@me" || is_name(text),
@@ -142,11 +154,22 @@ checked! {
 impl Repo {
     /// Host (only when the call named one), owner and name.
     pub fn parts(&self) -> (Option<&str>, &str, &str) {
-        let mut parts = self.0.rsplitn(3, '/');
-        let name = parts.next().unwrap_or_default();
-        let owner = parts.next().unwrap_or_default();
-        (parts.next(), owner, name)
+        parts(&self.0)
     }
+}
+
+impl Place {
+    /// As [`Repo::parts`].
+    pub fn parts(&self) -> (Option<&str>, &str, &str) {
+        parts(&self.0)
+    }
+}
+
+fn parts(checked: &str) -> (Option<&str>, &str, &str) {
+    let mut parts = checked.rsplitn(3, '/');
+    let name = parts.next().unwrap_or_default();
+    let owner = parts.next().unwrap_or_default();
+    (parts.next(), owner, name)
 }
 
 /// The name of an account or of a repository on GitHub, which is also safe as
@@ -188,8 +211,17 @@ fn is_repo(text: &str, hosts: &[String]) -> bool {
     }
 }
 
+/// The same with any host before it. Whether it is one to ask is not said here.
+fn is_place(text: &str) -> bool {
+    match text.split('/').collect::<Vec<_>>()[..] {
+        [owner, name] => is_name(owner) && is_name(name),
+        [host, owner, name] => is_host(host) && is_name(owner) && is_name(name),
+        _ => false,
+    }
+}
+
 /// A host as gh takes it: a name with its dots, and maybe a port.
-fn is_host(text: &str) -> bool {
+pub(crate) fn is_host(text: &str) -> bool {
     let (name, port) = text.split_once(':').unwrap_or((text, "443"));
     name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && name
@@ -280,6 +312,36 @@ mod tests {
                 "{odd}"
             );
             assert!(!is_repo(&format!("{odd}/o/r"), &[odd.to_string()]), "{odd}");
+        }
+    }
+
+    /// The lists look which host it is on, and whether that is one to ask.
+    #[test]
+    fn a_place_is_a_repository_with_or_without_its_host() {
+        for text in [
+            "o/r",
+            "github.com/o/r",
+            "GHE.example.com:8443/o/r",
+            // An owner may be called that.
+            "github.com/o",
+        ] {
+            assert_eq!(text.parse::<Place>().unwrap().as_str(), text);
+        }
+        assert!("github.com/o/r".parse::<Repo>().is_err());
+        for text in [
+            "https://github.com/o/r",
+            "mira@github.com/o/r",
+            "github.com:x/o/r",
+            "-R/o/r",
+            "/o/r",
+            "github.com/o/..",
+            "github.com/-o/r",
+            "github.com/o/r/x",
+            "o/r?x=",
+            "",
+        ] {
+            let refusal = text.parse::<Place>().unwrap_err();
+            assert!(refusal.contains("allowed_hosts"), "{text}");
         }
     }
 

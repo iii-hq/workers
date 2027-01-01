@@ -1,0 +1,10 @@
+query($ids: [ID!]!) {
+  rateLimit { limit remaining resetAt }
+  nodes(ids: $ids) { id ...IssueParts }
+}
+fragment IssueParts on Issue {
+  assignees(first: 10) { nodes { ...Somebody } }
+  labels(first: 20) { totalCount nodes { name color } }
+  said: comments { totalCount }
+}
+fragment Somebody on Actor { __typename login avatarUrl ... on User { name } }
