@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it } from 'vitest'
 import { buildLockedSendRequest } from '@/lib/backend/real'
 import { parseHarnessCatalog, setHarnessCatalogForTests } from '@/lib/harnesses'
@@ -104,6 +105,31 @@ describe('writeMarks', () => {
     expect(prompt.slice(rest[1].offset)).toBe('c')
     expect(rest[0]).toEqual({ ...image, offset: 0 })
     expect(rest[2]).toEqual(image)
+  })
+})
+
+// The workers read the same cases (`crates/attachment-names`).
+describe('the shared cases', () => {
+  const { cases } = JSON.parse(
+    readFileSync(
+      new URL(
+        '../../../../../crates/attachment-names/fixtures/sentences.json',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+  ) as {
+    cases: Array<{
+      name: string
+      words: string
+      files: Array<{ id: string; name: string; at: number }>
+      sent: string
+    }>
+  }
+
+  it.each(cases)('are written so: $name', ({ words, files, sent }) => {
+    const placed = files.map(({ id, name, at }) => ({ ...block(id, at), name }))
+    expect(writeMarks(words, placed).prompt).toBe(sent)
   })
 })
 

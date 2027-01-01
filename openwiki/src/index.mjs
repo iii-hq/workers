@@ -780,6 +780,7 @@ worker.registerFunction(
   'openwiki::delete',
   async (a) => {
     const id = needId(a, 'openwiki::delete');
+    store.repoDir(id); // refuse a wrong id before anything changes
     if (inflight.has(id)) throw err('openwiki/generating', 'wiki is generating; stop it before deleting');
     applyWikiSchedule(id, 'off'); // dispose any auto-refresh observer for this wiki
     await store.deleteWiki(id);
@@ -1147,6 +1148,12 @@ worker.registerFunction(
   async ({ path_params }) => {
     const id = path_params?.id;
     if (!id) return jsonResponse(400, { error: 'id required' });
+    try {
+      store.repoDir(id); // refuse a wrong id before anything changes
+    } catch (e) {
+      if (e?.code !== 'openwiki/bad_request') throw e;
+      return jsonResponse(400, { error: e.message });
+    }
     if (inflight.has(id)) return jsonResponse(409, { error: 'wiki is generating; stop it before deleting' });
     applyWikiSchedule(id, 'off'); // dispose any auto-refresh observer for this wiki
     await store.deleteWiki(id);

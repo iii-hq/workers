@@ -174,6 +174,24 @@ fn another_model_does_not_leave_the_limit_of_five_hours() {
         assert!(ready(json!("week"), id), "{id}");
         assert!(ready(json!(null), id), "{id}: nobody named the limit");
     }
+    // Antigravity has one for each group of models, and doesn't say which is used up.
+    for (provider, harness) in [
+        ("antigravity", None),
+        ("acp-antigravity", Some("acp-antigravity")),
+    ] {
+        let met = json!({ "window": "five_hour", "provider": provider, "harness": harness,
+            "model": "gemini-3-pro" });
+        let waits = [wait(met)];
+        for id in ["s1", "s2"] {
+            let ready = |model: &str| {
+                let req = json!({ "session_id": id, "provider": provider, "harness": harness,
+                    "model": model });
+                answer(&waits, asked(req), NOW).ready
+            };
+            assert!(!ready("gemini-3-pro"), "{provider}, {id}");
+            assert!(ready("claude-sonnet-5"), "{provider}, {id}");
+        }
+    }
 }
 
 // Prevents: a chat held back by the limit of a model it has left.

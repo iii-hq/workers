@@ -351,7 +351,8 @@ async fn ends_as(
     Ok((!goes_on).then_some(WaitState::Off))
 }
 
-/// A question or a permission is open in the chat, or a call held for approval.
+/// A question or a permission is open in the chat, or a call held for approval. Not another
+/// chat's message that the person has yet to let in: nothing here waits for that.
 /// Yes until approval-gate has said once what it holds.
 async fn waits_on_person(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
     if !deps.needs_you.approvals_read() {
@@ -361,7 +362,8 @@ async fn waits_on_person(deps: &Deps, session_id: &str) -> Result<bool, HarnessE
         root_session_id: None,
         session_id: Some(session_id.to_string()),
     };
-    Ok(!deps.needs_you.list(&of_chat).items.is_empty()
+    let holds = |item: &crate::needs_you::Item| item.kind != crate::needs_you::ItemKind::Message;
+    Ok(deps.needs_you.list(&of_chat).items.iter().any(holds)
         || crate::ask_store::open_count(deps, session_id).await? > 0)
 }
 

@@ -133,14 +133,6 @@ Consumer-facing:
   `Header: answer` line per question (`(skipped)` for a question the user
   passed on; a dismissed card sends a notice instead). Refused in
   sub-agents, structured-output turns, and for a second ask in one step.
-- `harness::set-description` — keep the conversation's one-line description
-  (and, once, its name) up to date. Offered as a function of its own in every turn
-  while the Chat setting `descriptions.agent_writes` is on; answered by the
-  turn loop for the turn's own session, so a direct call fails. Call it with
-  other calls or beside the reply text. `work_remains: false` beside your
-  final reply ends the turn on that reply with no extra step; when more work
-  follows, pass true. A description the
-  user wrote is never replaced (`The user wrote this description; leave it.`).
 - `harness::agent::extend { profile }` — add another directory agent profile's
   prompt (with the contracts it preloads) to this session's system prompt,
   from the next reply on. Model-facing and answered by the turn loop for the
@@ -206,8 +198,7 @@ discard the old one with `queue::discard`, or ask the person), a worker's
 private state (`<worker>::state::get`, `list`, `compare-and-set`) and state
 writes in the scopes `harness_*`, `approval_*` and workflow's own. You still read
 and search chats, observe `session::on-*`, call `session::archive` and
-`session::unarchive`, describe your own chat with `harness::set-description`,
-and start an agent with `harness::spawn`. Write files with
+`session::unarchive`, and start an agent with `harness::spawn`. Write files with
 your own `coder::*` or `shell::fs::*` call or as a step of `fp::pipe` or
 `fp::batch`; from a schedule, a queued message, a bridge or `iii call` in a
 shell it is refused.
@@ -388,6 +379,10 @@ Omit `target` to be notified in this session; name `target: { function_id,
 payload?, event_into? }` to have a plain function called with the event
 (never `harness::*`). `harness::on-timer { at | in_ms }` is the one-shot
 deadline.
+
+Observe a worker's event (`<worker>::on-<event>`) where it has one. Any other
+function is observable only while the approval gate allows it without asking a
+person: otherwise the call is refused, and a delivery is held back.
 
 Agents cannot observe the turn events. `harness::observe` refuses
 `harness::on-turn-completed`, `harness::on-turn-started` and every other
