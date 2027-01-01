@@ -2268,13 +2268,22 @@ impl SessionService {
     /// Remove one attachment nothing in the transcript points at. A `file`
     /// block that lost its bytes would be a dead chip forever, so a
     /// referenced attachment is refused (`session/attachment_in_use`); the
-    /// parked draft, being the only other holder, is updated in place.
+    /// parked draft, being the only other holder, is updated in place, or
+    /// keeps it (`unless_in_draft`).
     pub async fn delete_attachment(
         &self,
         req: DeleteAttachmentRequest,
     ) -> Result<DeleteAttachmentResponse, SessionError> {
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
+        let is_parked = meta
+            .draft_attachments
+            .iter()
+            .flatten()
+            .any(|parked| parked.attachment_id == req.attachment_id);
+        if req.unless_in_draft && is_parked {
+            return Ok(DeleteAttachmentResponse { deleted: false });
+        }
 
         // In id order, a chunk at a time: the first holder by id, as before.
         let mut ids: Vec<(String, u64)> = self

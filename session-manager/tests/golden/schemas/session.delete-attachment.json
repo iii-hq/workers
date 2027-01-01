@@ -8,6 +8,11 @@
       },
       "session_id": {
         "type": "string"
+      },
+      "unless_in_draft": {
+        "default": false,
+        "description": "Delete nothing while the draft names the attachment. Without it the attachment goes out of the draft, too. For a client that saved the draft without it: somebody else may have put it back since.",
+        "type": "boolean"
       }
     },
     "required": [
@@ -21,7 +26,7 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "deleted": {
-        "description": "`false` when the attachment was already absent (a silent no-op).",
+        "description": "`false` when the attachment was already absent (a silent no-op), or when `unless_in_draft` kept it.",
         "type": "boolean"
       }
     },

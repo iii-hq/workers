@@ -437,6 +437,39 @@ Feature: session attachments — keep the original files a message was sent with
       """
     Then the call fails with code "session/not_found"
 
+  # Prevents: a client that cleans up after its own save taking a file that
+  # another one has put back into the draft since.
+  Scenario: a file the draft names stays when the caller asks for that
+    Given I call "session::put-attachment" with:
+      """
+      { "session_id": "s_001", "name": "a.txt", "mime": "text/plain", "data": "aGVsbG8=" }
+      """
+    And I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "attachment_ids": ["a_001"] }
+      """
+    When I call "session::delete-attachment" with:
+      """
+      { "session_id": "s_001", "attachment_id": "a_001", "unless_in_draft": true }
+      """
+    Then the call succeeds
+    And the response field "deleted" is false
+    When I call "session::get" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response field "meta.draft_attachments" has length 1
+    And the response field "meta.draft_revision" is 1
+    Given I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "attachment_ids": [], "expected_revision": 1 }
+      """
+    When I call "session::delete-attachment" with:
+      """
+      { "session_id": "s_001", "attachment_id": "a_001", "unless_in_draft": true }
+      """
+    Then the response field "deleted" is true
+
   # Prevents: deleting the bytes behind a sent message's file block — a chip
   # that could never be opened again.
   Scenario: an attachment referenced by a message cannot be deleted

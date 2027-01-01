@@ -448,9 +448,11 @@ type AttachmentMeta = { attachment_id, session_id, name, mime, size, sha256, cre
 
 // session::delete-attachment — remove one attachment no transcript entry
 // references (a chip removed from the composer); a referenced one is
-// session/attachment_in_use. Also dropped from the parked draft. No event;
-// deleted: false when already absent.
-{ session_id, attachment_id } -> { deleted: boolean }
+// session/attachment_in_use. Also dropped from the parked draft; with
+// unless_in_draft, one the draft names stays, in the draft and in the store.
+// No event; deleted: false when already absent or when it stayed. A message
+// that waits in a harness's queue is no entry yet: whoever deletes looks there.
+{ session_id, attachment_id, unless_in_draft? } -> { deleted: boolean }
 
 // session::read-attachment — the agent's read, by attachment id alone
 // (session_id optional). kind from the mime and the extension: pdf, then an
