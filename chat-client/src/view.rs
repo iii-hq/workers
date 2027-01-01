@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use iii_chat_protocol::Res;
 use iii_chat_protocol::api::Member;
 use iii_chat_protocol::codes;
-use iii_chat_protocol::conversation::{Conversation, Kind, Op};
+use iii_chat_protocol::conversation::{Conversation, Kind, Op, unnamed};
 use iii_chat_protocol::entry::{App, Bookmark, Content, FileRef, Forward, Preview, line};
 use iii_chat_protocol::keys::MachineKind;
 use iii_chat_protocol::parts::{Mark, Row, Thing, Tone, Voice};
@@ -507,9 +507,15 @@ fn and(names: &[String]) -> String {
     }
 }
 
+/// A private channel whose name did not come yet, or has no key here.
+const UNNAMED: &str = "private channel";
+
 pub fn title(core: &Core, conversation: &Conversation) -> String {
     if conversation.kind != Kind::Direct {
-        return conversation.name.clone();
+        return match conversation.is_unnamed() {
+            true => UNNAMED.into(),
+            false => conversation.name.clone(),
+        };
     }
     let others: Vec<String> = conversation
         .members
@@ -528,6 +534,7 @@ pub fn title(core: &Core, conversation: &Conversation) -> String {
 pub fn named(core: &Core, conversation: &Conversation) -> String {
     match conversation.kind {
         Kind::Direct => title(core, conversation),
+        _ if conversation.is_unnamed() => format!("a {UNNAMED}"),
         _ => format!("#{}", conversation.name),
     }
 }
@@ -538,12 +545,23 @@ fn happened(core: &Core, by: &str, change: &Op) -> String {
             kind: Kind::Direct, ..
         } => "started this conversation".into(),
         Op::Create { main: true, .. } => "opened the team's chat".into(),
-        Op::Create { name, members, .. } => {
+        Op::Create {
+            kind,
+            name,
+            members,
+            salt,
+            ..
+        } => {
+            // What a private one was called then is not in its creation, but for those of before.
+            let what = match *kind == Kind::Private && *name == unnamed(salt) {
+                true => "this private channel".to_owned(),
+                false => format!("#{name}"),
+            };
             let others = members.iter().filter(|m| **m != by);
             let others: Vec<String> = others.map(|m| core.display_name(m)).collect();
             match others.as_slice() {
-                [] => format!("created #{name}"),
-                others => format!("created #{name} and added {}", and(others)),
+                [] => format!("created {what}"),
+                others => format!("created {what} and added {}", and(others)),
             }
         }
         Op::Rename { name } => format!("renamed the channel to #{name}"),
@@ -1259,7 +1277,7 @@ pub fn news(core: &Core, ids: &[String], since: i64) -> Res<Vec<ChatEvent>> {
         let title = match c.kind {
             Kind::Direct if c.members.len() == 2 => core.display_name(&m.person),
             Kind::Direct => title(core, c),
-            _ => format!("#{}", c.name),
+            _ => named(core, c),
         };
         if let Some(message) = one(core, &m.conversation, id)? {
             events.push(ChatEvent::Arrived {
