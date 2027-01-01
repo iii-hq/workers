@@ -6128,7 +6128,7 @@ fn tool_names(tools: &[Value]) -> Vec<&str> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_every_agent_is_sent_does_not_grow_unseen() {
     const PROMPT: usize = 27_040;
-    const TOOLS: usize = 4_260;
+    const TOOLS: usize = 2_980;
     let functions = json!({"allow": ["*"], "deny": [], "expose": "agent_call"});
     let tools = offered_tools(functions).await;
     let sizes: Vec<(&str, usize)> = tool_names(&tools)

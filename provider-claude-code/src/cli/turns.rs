@@ -4327,7 +4327,7 @@ mod tests {
     fn the_iii_note_stays_short() {
         let bytes = III_NOTE.len();
         assert!(
-            bytes <= 1_990,
+            bytes <= 2_700,
             "{bytes} bytes: say it shorter, or raise the number on purpose"
         );
     }

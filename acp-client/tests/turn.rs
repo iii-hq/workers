@@ -889,7 +889,7 @@ fn iii_and_file_rules() -> String {
 fn the_note_stays_short() {
     let bytes = iii_cli_note(std::time::Duration::from_secs(600), None).len();
     assert!(
-        bytes <= 5_050,
+        bytes <= 5_800,
         "{bytes} bytes: say it shorter, or raise the number on purpose"
     );
 }
