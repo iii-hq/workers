@@ -241,7 +241,9 @@ runs Home's chat, and what it may do) and the rest of home that is not an
 agent's: `home::state::*` and
 `home::{import,here,on-engine-change,on-session-deleted}`. Refused too are
 `widgets::*` and `widget::*`, for a guest's call doesn't say whose conversation
-it is. Nor does it end a
+it is. Nor does it make, change, run or read their schedules:
+`cron::schedules::*` and `cron::runs::*` are refused, and a function of its own
+can still observe `cron::on-tick`. Nor does it end a
 milestone or say how many agents of a project work at once:
 `kanban::milestone::{complete,reopen,delete}` and `kanban::project::agents` are
 refused, as is `kanban::working::*`, by which kanban hears who works. Nor does it
@@ -294,7 +296,7 @@ the settings' names and schemas (`configuration::{list,schema}`) are not.
 
 What calls a function it is given with its own worker's authority is refused
 whatever it is given: `fp::pipe`, `fp::batch`, `engine::queue::enqueue`,
-`queue::replace`, `cron::schedules::{create,update}`,
+`queue::replace`,
 `bridge.{invoke,invoke_async}`, `mcp-server::handler` and
 `sandbox-code-runner::{run,register_function}`, whose code has an engine
 connection of its own. Make the calls one by one, and queue one with
