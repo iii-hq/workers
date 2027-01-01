@@ -448,8 +448,14 @@ async fn reload(
     // Before the swap, so no snapshot offers a new adapter's ids before its denies apply.
     crate::policy::learn_sandbox_adapter(adapter);
     let Some(functions) = functions else {
+        // The call said why.
+        let count = cell.read().await.functions.len();
+        tracing::warn!(
+            count,
+            "the function registry could not be listed; keeping the previous list"
+        );
         return Read {
-            count: cell.read().await.functions.len(),
+            count,
             listed: false,
             whole: false,
         };
@@ -507,7 +513,9 @@ pub async fn seed(iii: &Arc<IIIClient>, cell: &FunctionsCell, timeout_ms: u64, c
         tracing::warn!("the function registry was not read whole at the start; reading it again");
         changes.notify_one();
     }
-    tracing::info!(count = read.count, "seeded function-registry cache");
+    if read.listed {
+        tracing::info!(count = read.count, "seeded function-registry cache");
+    }
 }
 
 /// Reads the registry again for every change rung in `changes`. All that ring
@@ -522,7 +530,9 @@ async fn run_changes(
     loop {
         changes.notified().await;
         let read = reload(&iii, &cell, timeout_ms, None).await;
-        tracing::debug!(count = read.count, "function-registry cache refreshed");
+        if read.listed {
+            tracing::debug!(count = read.count, "function-registry cache refreshed");
+        }
         if !read.whole {
             tokio::time::sleep(READ_AGAIN_AFTER).await;
             changes.notify_one();
