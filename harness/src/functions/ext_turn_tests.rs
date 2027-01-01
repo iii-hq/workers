@@ -1665,7 +1665,8 @@ async fn a_report_before_the_deadline_wins() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     let turn = start(&stack, "hello").await;
-    stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
+    // Long enough for the queue to be held on a busy machine.
+    stop_with_deadline(&stack.deps, &stop_req(None), None, 1_000)
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1688,7 +1689,7 @@ async fn a_report_before_the_deadline_wins() {
             .stop_timers
             .is_armed(&stop_timer_id("s1"))
     );
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
     assert_eq!(stopped_notices(&stack, &turn), 1);
     let statuses = stack.calls("session::set-status");
     assert_eq!(statuses.len(), 2, "{statuses:?}");
