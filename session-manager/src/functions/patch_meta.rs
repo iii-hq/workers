@@ -1,11 +1,11 @@
 //! `session::patch-meta` — merge title/description/metadata keys on the server.
 //!
-//! `session::set-meta` replaces the whole metadata map, so two writers that
-//! each read, change one key and write back lose one another's change. A patch
-//! names only the keys it changes: each key in `set` is replaced whole, each
-//! key in `unset` is removed, and every other key stays as stored. The merge
-//! runs under the session's write lock, so concurrent patches of different
-//! keys all land.
+//! `session::set-meta` replaces the whole metadata map (all but the keys of
+//! `crate::stored_keys`), so two writers that each read, change one key and
+//! write back lose one another's change. A patch names only the keys it
+//! changes: each key in `set` is replaced whole, each key in `unset` is
+//! removed, and every other key stays as stored. The merge runs under the
+//! session's write lock, so concurrent patches of different keys all land.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,7 @@ pub struct PatchMetaRequest {
     pub set: Option<JsonMap>,
     /// Top-level metadata keys to remove. A key named in both `set` and
     /// `unset` is refused (`session/invalid_request`), and so is
-    /// `archived_at`, `snoozed` or `chat_group` in either: only their own
+    /// `archived_at`, `settled`, `snoozed` or `chat_group` in either: only their own
     /// functions write them.
     pub unset: Option<Vec<String>>,
     /// Bump `updated_at` (default true, as `session::set-meta` does). `false`

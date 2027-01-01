@@ -33,6 +33,13 @@ pub(crate) struct Data {
     pub(crate) unread_turns: usize,
     /// How many `state::list` fail before one answers.
     pub(crate) unread_lists: usize,
+    /// What approval-gate denies, whatever the conversation: a function, or
+    /// one of another namespace as `namespace/function`.
+    pub(crate) denied: std::collections::BTreeSet<String>,
+    /// What it lets every conversation call.
+    pub(crate) open: std::collections::BTreeSet<String>,
+    /// It answers what the harness can't read.
+    pub(crate) unread_verdicts: bool,
     /// Functions that never answer.
     pub(crate) silent: std::collections::BTreeSet<String>,
     /// The background jobs the shell worker has; `None`: it is not there, or
@@ -295,8 +302,24 @@ impl Data {
             }
             shell if shell.starts_with("shell::background::") => self.shell_answers(shell, p)?,
             READ => read_as_the_ide(p)?,
+            "approval::evaluate" if self.unread_verdicts => json!({}),
+            "approval::evaluate"
+                if {
+                    let [function, namespace] =
+                        ["function_id", "namespace"].map(|field| p[field].as_str().unwrap());
+                    let there = format!("{namespace}/{function}");
+                    self.denied.contains(function) || self.denied.contains(&there)
+                } =>
+            {
+                json!({ "verdict": "deny", "reason": "Permission denied by a rule." })
+            }
             // Its default mode, where the person left the asking to the limits.
-            "approval::evaluate" if p["limited"] == true => json!({ "verdict": "allow" }),
+            "approval::evaluate"
+                if p["limited"] == true
+                    || self.open.contains(p["function_id"].as_str().unwrap()) =>
+            {
+                json!({ "verdict": "allow" })
+            }
             "approval::evaluate" => json!({ "verdict": "needs_approval" }),
             _ => Value::Null,
         })
@@ -651,6 +674,21 @@ impl Fake {
 
 pub(crate) fn code(error: &HarnessError) -> Option<String> {
     error.rejected_code()
+}
+
+// Prevents: a side chat forked at a card that shows another chat's message, an
+// entry its own reads leave out: it took the whole conversation for its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn open_does_not_fork_at_what_only_the_person_sees() {
+    let fake = Fake::with_conversation().await;
+    let card = json!({ "entry_id": "e_am_1_card", "message": assistant("a card"),
+        "origin": { "person_only": true } });
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.entries.get_mut(MAIN).unwrap().push(card);
+    }
+    fake.open().await;
+    assert_eq!(fake.calls_to("session::fork")[0]["entry_id"], "e_a2");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1819,6 +1857,7 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             message: &message,
             entry_id: Some("e_idem_c_1-2"),
             origin: None,
+            sender: None,
             lineage: &send::TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -2471,6 +2510,9 @@ async fn what_waits_on_the_person_wakes_the_main_conversation() {
     let sid = fake.open().await.session_id;
     gate(&fake, crate::needs_you::approvals::CREATED_FN, &sid).await;
     let woken = fake.told(WAKE).await;
+    // And opens it, when it was settled.
+    let opened = fake.told("session::reopen").await;
+    assert_eq!(opened, json!({ "session_id": MAIN }));
     let item = fake
         .deps
         .needs_you
@@ -2697,4 +2739,17 @@ async fn what_waits_reaches_the_phone_without_a_word_of_the_conversation() {
     let written = fake.written_before(PHONE);
     let line = &written["phone"][call["id"].as_str().unwrap()];
     assert!(line["busy"].is_array(), "{written}");
+}
+
+/// Prevents: a side chat that says another chat stopped it before its first
+/// message, because its conversation was.
+#[test]
+fn a_side_chat_was_not_stopped_by_who_stopped_its_conversation() {
+    let mut parent = crate::types::turn::tests::record();
+    parent.status = TurnStatus::Cancelled;
+    parent.abort = true;
+    parent.stopped_by = Some(crate::calling_chat::Sender::session("s_2", None));
+    let seeded = seeded_record(&parent, "side");
+    assert_eq!(seeded.status, TurnStatus::Completed);
+    assert_eq!(seeded.stopped_by, None);
 }

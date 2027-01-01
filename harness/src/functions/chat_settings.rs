@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::config::{
-    AutocompactConfig, ClaudeCodeConfig, DefaultModel, DescriptionsConfig, WorkerConfig,
+    AutocompactConfig, ClaudeAutoCompact, ClaudeCodeConfig, DefaultModel, DescriptionsConfig,
+    WorkerConfig,
 };
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -23,7 +24,7 @@ use crate::notices::NoticesSettings;
 pub const GET_ID: &str = "harness::chat-settings::get";
 pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descriptions: { agent_writes }, \
      autocompact: { mode: \"off\" | \"tokens\", tokens?, instructions? }, default_model: { model: \
-     \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions }, \
+     \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions, auto_compact }, \
      notices: { phone: \"off\" | \"needs-you\" | \"all\", quiet_hours: { from, to, time_zone } | null, \
      phone_available } }. `default_model` is the model new conversations start with on this engine (the harness does not \
      apply it to sends); the key is always there, null when unset. `titles` is always \"harness\": the \
@@ -31,21 +32,25 @@ pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descrip
      or the agent named it, and may replace a client's provisional title (`title_by: \"client\"`). \
      `claude_code.skip_permissions` (false by default) runs the claude-code harness's Claude Code with \
      --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions \
-     { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it. \
+     { mode: \"on\" | \"off\" } overrides it), and `claude_code.auto_compact` says where its \
+     conversations compact when no autocompact size applies: \"default\" (400,000 tokens on a 1M model, \
+     unless the person's Claude Code settings name a size) or \"model_limit\"; `claude_code` is always \
+     there on a harness that has it. \
      `notices.phone` is what goes to the person's phone, `quiet_hours` the hours in which only what \
      needs them does, and `phone_available` whether a way there is configured and running: without one \
      neither does anything.";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: \
      { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
-     | null, claude_code: { skip_permissions: true | false | null }, notices: { phone, quiet_hours: \
+     | null, claude_code: { skip_permissions: true | false | null, auto_compact: \"default\" | \
+     \"model_limit\" | null }, notices: { phone, quiet_hours: \
      { from: \"HH:MM\", to: \"HH:MM\", time_zone } | null } } }, merged into the harness \
      configuration on the server (an autocompact field set to null is removed; default_model is replaced \
-     whole, null clears it; skip_permissions null resets it to false). Refused with `bad_setting` (an \
+     whole, null clears it; null resets a claude_code field to its default). Refused with `bad_setting` (an \
      unknown mode, `tokens` mode without tokens, a default_model whose model is not \"<provider>::<id>\" \
      of up to 200 characters or whose thinking_level is empty or over 32 characters, or a claude_code \
-     that is not an object, holds another key or a skip_permissions that is not a boolean, or notices \
-     that hold anything else; `details.field` names it), `bad_tokens` (outside 20,000-2,000,000) or `bad_instructions` (over 1,000 \
+     that is not an object, holds another key or a value the field does not take, or notices that hold anything else; \
+     `details.field` names it), `bad_tokens` (outside 20,000-2,000,000) or `bad_instructions` (over 1,000 \
      characters). Answers { settings }.";
 pub const ON_CHANGED_FN: &str = "harness::chat-settings::on-changed";
 pub const ON_CHANGED_DESC: &str =
@@ -211,7 +216,7 @@ fn merge_claude_code(chat: &mut Map<String, Value>, value: &Value) -> Result<(),
     let changes = value.as_object().ok_or_else(|| {
         bad_claude_code(
             "claude_code",
-            "The Claude Code settings are an object, { skip_permissions }.",
+            "The Claude Code settings are an object, { skip_permissions, auto_compact }.",
             value,
         )
     })?;
@@ -234,6 +239,24 @@ fn merge_claude_code(chat: &mut Map<String, Value>, value: &Value) -> Result<(),
                     "Skip permission prompts is true or false.",
                     value,
                 ));
+            }
+            ("auto_compact", Value::Null) => {
+                claude_code.remove(field);
+            }
+            ("auto_compact", value) => {
+                match serde_json::from_value::<ClaudeAutoCompact>(value.clone()) {
+                    Ok(ClaudeAutoCompact::Default) => claude_code.remove(field),
+                    Ok(ClaudeAutoCompact::ModelLimit) => {
+                        claude_code.insert(field.clone(), value.clone())
+                    }
+                    Err(_) => {
+                        return Err(bad_claude_code(
+                            "claude_code.auto_compact",
+                            "Claude Code compacts at \"default\" (400k) or \"model_limit\".",
+                            value,
+                        ));
+                    }
+                };
             }
             (other, _) => {
                 return Err(bad_claude_code(
@@ -473,7 +496,7 @@ mod tests {
             serde_json::to_value(settings).unwrap(),
             json!({ "descriptions": { "agent_writes": true }, "autocompact": { "mode": "off" },
                     "default_model": null, "titles": "harness",
-                    "claude_code": { "skip_permissions": false },
+                    "claude_code": { "skip_permissions": false, "auto_compact": "default" },
                     "notices": { "phone": "off", "quiet_hours": null, "phone_available": false } })
         );
         let stored: WorkerConfig = serde_json::from_value(json!({})).unwrap();
@@ -869,7 +892,7 @@ mod tests {
         assert!(settings.claude_code.skip_permissions);
         assert_eq!(
             serde_json::to_value(&settings).unwrap()["claude_code"],
-            json!({ "skip_permissions": true })
+            json!({ "skip_permissions": true, "auto_compact": "default" })
         );
         // Sent again, nothing changes.
         assert_eq!(
@@ -925,6 +948,26 @@ mod tests {
         assert!(crate::config::v1_14::WorkerConfig::from_json(&both.harness).is_ok());
     }
 
+    /// Only the choice that isn't the default is stored, beside the switch.
+    #[test]
+    fn where_claude_code_compacts_round_trips() {
+        let patch = |value: Value| json!({ "claude_code": { "auto_compact": value } });
+        let skip = json!({ "claude_code": { "skip_permissions": true } });
+        let limit = merge_chat(&skip, &patch(json!("model_limit"))).unwrap();
+        assert_eq!(
+            limit,
+            json!({ "claude_code": { "skip_permissions": true, "auto_compact": "model_limit" } })
+        );
+        let settings = ChatSettings::of(&with_chat(&limit));
+        assert_eq!(
+            settings.claude_code.auto_compact,
+            ClaudeAutoCompact::ModelLimit
+        );
+        for back in [json!("default"), Value::Null] {
+            assert_eq!(merge_chat(&limit, &patch(back)).unwrap(), skip);
+        }
+    }
+
     #[test]
     fn skip_permissions_refusals_name_the_field() {
         for (patch, field) in [
@@ -943,6 +986,10 @@ mod tests {
             (
                 json!({ "claude_code": { "bypass": true } }),
                 "claude_code.bypass",
+            ),
+            (
+                json!({ "claude_code": { "auto_compact": 400_000 } }),
+                "claude_code.auto_compact",
             ),
             (json!({ "claude_code": true }), "claude_code"),
             (json!({ "claude_code": null }), "claude_code"),
@@ -966,7 +1013,8 @@ mod tests {
         let deps = crate::functions::observe::tests::disconnected_deps();
         let got =
             serde_json::to_value(get(&deps, ChatSettingsGetRequest {}).await.unwrap()).unwrap();
-        assert_eq!(got["claude_code"], json!({ "skip_permissions": false }));
+        let defaults = json!({ "skip_permissions": false, "auto_compact": "default" });
+        assert_eq!(got["claude_code"], defaults);
         let schema = serde_json::to_value(schemars::schema_for!(ChatSettings)).unwrap();
         assert!(schema["properties"]["claude_code"].is_object(), "{schema}");
         assert_eq!(
@@ -978,13 +1026,10 @@ mod tests {
         let event = ChatSettings::changed(&WorkerConfig::default(), &on).expect("announced");
         assert_eq!(
             event["settings"]["claude_code"],
-            json!({ "skip_permissions": true })
+            json!({ "skip_permissions": true, "auto_compact": "default" })
         );
         let event = ChatSettings::changed(&on, &WorkerConfig::default()).expect("announced");
-        assert_eq!(
-            event["settings"]["claude_code"],
-            json!({ "skip_permissions": false })
-        );
+        assert_eq!(event["settings"]["claude_code"], defaults);
         assert_eq!(ChatSettings::changed(&on, &on.clone()), None);
         let old: ChatSettings = serde_json::from_value(json!({
             "descriptions": { "agent_writes": true }, "autocompact": { "mode": "off" },

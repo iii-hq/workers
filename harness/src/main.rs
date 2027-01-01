@@ -94,6 +94,7 @@ async fn main() -> Result<()> {
             ..InitOptions::default()
         },
     ));
+    harness::limits::shell::speaks_to(iii.address());
     debug_assert_eq!(
         iii.namespace().unwrap_or_else(|| "default".into()),
         harness::clients::engine::own_namespace()
@@ -204,6 +205,7 @@ async fn main() -> Result<()> {
     let handles = Arc::new(LifecycleObservers::new(
         configuration::observe_sweep(&iii, &cfg),
         configuration::observe_session_deleted(&iii),
+        configuration::observe_session_settled(&iii),
     ));
 
     // LAST: observe configuration changes.

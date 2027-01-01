@@ -24,6 +24,7 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 
 mod placement;
+mod settling;
 
 use crate::archive::{self, ARCHIVED_AT_KEY, Forest};
 use crate::config::WorkerConfig;
@@ -69,12 +70,14 @@ use crate::names;
 use crate::pagination::{self, BlockKind};
 use crate::reserved;
 use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
+use crate::settled::{self, SETTLED_KEY};
 use crate::snooze::{self, SNOOZED_KEY};
 use crate::store::{EntrySummary, SessionStore, StoreError};
+use crate::stored_keys::keep_stored;
 use crate::types::{
     AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, RawJson, Role,
-    SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, SnoozedFilter,
-    metadata_matches, validate_harness_id,
+    SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, SettledFilter,
+    SnoozedFilter, metadata_matches, validate_harness_id,
 };
 
 mod uploads;
@@ -851,6 +854,7 @@ impl SessionService {
             req.snoozed.unwrap_or_default(),
             self.clock.now_ms(),
         );
+        retain_settled(&mut metas, &forest, req.settled.unwrap_or_default());
         if req.grouped == Some(true) {
             metas.retain(|m| groups::group_of(m).is_some());
         }
@@ -928,7 +932,8 @@ impl SessionService {
                 encode_cursor(&SessionsCursor {
                     o: order_tag(order).to_string(),
                     k: key.k,
-                    u: (order == ListOrder::ArchivedDesc).then_some(key.u),
+                    u: matches!(order, ListOrder::ArchivedDesc | ListOrder::SettledDesc)
+                        .then_some(key.u),
                     id: key.id.to_string(),
                 })
             })
@@ -1042,9 +1047,20 @@ impl SessionService {
             )));
         }
         let stored = meta.clone();
+        let counted = match archive {
+            None => self.counts_as_settled(&meta).await,
+            Some(_) => Some(false),
+        };
         let metadata = meta.metadata.get_or_insert_with(Default::default);
         let changed = match archive {
-            None => metadata.remove(ARCHIVED_AT_KEY).is_some(),
+            // Somebody wants it back, so it isn't done either.
+            None => {
+                let archived = metadata.remove(ARCHIVED_AT_KEY).is_some();
+                if archived {
+                    metadata.remove(SETTLED_KEY);
+                }
+                archived
+            }
             // Already archived: the first date stays.
             Some(_) if archive::archived_at_in(metadata).is_some() => false,
             Some(at) => {
@@ -1060,22 +1076,19 @@ impl SessionService {
         }
         self.store.put_meta(&meta).await?;
 
-        let event = EmittableEvent {
-            event: SessionEvent::MetaUpdated(MetaUpdatedEvent {
-                session_id: meta.session_id.clone(),
-                title: meta.title.clone(),
-                description: meta.description.clone(),
-                metadata: meta.metadata.clone(),
-                harness: meta.harness.clone(),
-                earlier_harnesses: meta.earlier_harnesses.clone(),
-                timestamp: now,
-            }),
-            session_metadata: meta.metadata.clone(),
-        };
-        Ok(((meta, true), vec![event]))
+        let events = settling::opened(&meta, counted, now);
+        Ok(((meta, true), events))
     }
 
     pub async fn set_meta(&self, req: SetMetaRequest) -> ServiceResult<SetMetaResponse> {
+        // The map replaces the stored one: without a parent in it the session
+        // leaves its conversation.
+        let above = match &req.metadata {
+            Some(metadata) if !settling::names_a_parent(metadata.keys()) => {
+                self.above(&req.session_id).await
+            }
+            _ => None,
+        };
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
@@ -1092,8 +1105,8 @@ impl SessionService {
         groups::drop_from_child(&mut meta);
         if let Some(mut metadata) = req.metadata {
             // A supplied metadata object replaces the stored one, all but the
-            // keys only their own functions write (chat-archive P1).
-            reserved::keep(meta.metadata.as_ref(), &mut metadata);
+            // keys that others write while a client holds its copy.
+            keep_stored(meta.metadata.as_ref(), &mut metadata);
             meta.metadata = Some(metadata);
             groups::drop_from_child(&mut meta);
         }
@@ -1113,7 +1126,9 @@ impl SessionService {
             }),
             session_metadata: meta.metadata.clone(),
         };
-        Ok((SetMetaResponse { meta }, vec![event]))
+        let mut events = vec![event];
+        events.extend(self.told_above(above, now).await);
+        Ok((SetMetaResponse { meta }, events))
     }
 
     /// Merge metadata keys under the session's write lock: each `set` key is
@@ -1130,6 +1145,11 @@ impl SessionService {
             )));
         }
         reserved::refuse_write(set.keys().chain(unset.iter()).map(String::as_str))?;
+        let above = if settling::names_a_parent(set.keys().chain(unset.iter())) {
+            self.above(&req.session_id).await
+        } else {
+            None
+        };
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
@@ -1178,7 +1198,9 @@ impl SessionService {
             }),
             session_metadata: meta.metadata.clone(),
         };
-        Ok((PatchMetaResponse { meta }, vec![event]))
+        let mut events = vec![event];
+        events.extend(self.told_above(above, now).await);
+        Ok((PatchMetaResponse { meta }, events))
     }
 
     /// Store a new harness, record the one it replaces in
@@ -1192,6 +1214,11 @@ impl SessionService {
         validate_harness_id(&req.harness).map_err(SessionError::InvalidRequest)?;
         let unset = req.unset.unwrap_or_default();
         reserved::refuse_write(unset.iter().map(String::as_str))?;
+        let above = if settling::names_a_parent(unset.iter()) {
+            self.above(&req.session_id).await
+        } else {
+            None
+        };
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
@@ -1227,7 +1254,9 @@ impl SessionService {
             }),
             session_metadata: meta.metadata.clone(),
         };
-        Ok((SetHarnessResponse { meta }, vec![event]))
+        let mut events = vec![event];
+        events.extend(self.told_above(above, now).await);
+        Ok((SetHarnessResponse { meta }, events))
     }
 
     pub async fn set_draft(&self, req: SetDraftRequest) -> ServiceResult<SetDraftResponse> {
@@ -1288,6 +1317,7 @@ impl SessionService {
     }
 
     pub async fn set_status(&self, req: SetStatusRequest) -> ServiceResult<SetStatusResponse> {
+        let above = self.above(&req.session_id).await;
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
@@ -1312,9 +1342,11 @@ impl SessionService {
             ));
         }
 
+        let counted = self.counts_as_settled(&meta).await;
         let previous_status = meta.status;
         meta.status = req.status;
         meta.status_reason = new_reason;
+        let opened = settled::opens(previous_status, meta.status) && settled::clear(&mut meta);
         let now = self.clock.now_ms();
         meta.updated_at = now;
         self.store.put_meta(&meta).await?;
@@ -1329,16 +1361,24 @@ impl SessionService {
             }),
             session_metadata: meta.metadata.clone(),
         };
+        let mut events = vec![event];
+        if opened {
+            events.push(placement::meta_updated(&meta, now));
+        }
+        let counts = self.counts_as_settled(&meta).await;
+        events.extend(settling::told(&meta, counted, counts, now));
+        events.extend(self.told_above(above, now).await);
         Ok((
             SetStatusResponse {
                 status: meta.status,
                 previous_status,
             },
-            vec![event],
+            events,
         ))
     }
 
     pub async fn delete(&self, req: DeleteRequest) -> ServiceResult<DeleteResponse> {
+        let above = self.above(&req.session_id).await;
         let _guard = self.lock_session(&req.session_id).await;
         let _search = self.invalidate_search_doc_on_exit(&req.session_id);
 
@@ -1354,15 +1394,17 @@ impl SessionService {
         self.store.delete_attachments(&req.session_id).await?;
         self.store.delete_meta(&req.session_id).await?;
 
-        let event = EmittableEvent {
+        let now = self.clock.now_ms();
+        let mut events = vec![EmittableEvent {
             event: SessionEvent::Deleted(SessionDeletedEvent {
                 session_id: req.session_id.clone(),
-                timestamp: self.clock.now_ms(),
+                timestamp: now,
             }),
             // Filters evaluate against the metadata as-of-deletion.
             session_metadata: meta.metadata,
-        };
-        Ok((DeleteResponse { deleted: true }, vec![event]))
+        }];
+        events.extend(self.told_above(above, now).await);
+        Ok((DeleteResponse { deleted: true }, events))
     }
 
     // -----------------------------------------------------------------
@@ -1431,6 +1473,7 @@ impl SessionService {
                         timestamp: now,
                         revision: 0,
                         origin: req.origin.clone(),
+                        sender: req.sender,
                         message,
                     },
                     Body::Custom(custom) => SessionEntry::Custom {
@@ -1450,27 +1493,45 @@ impl SessionService {
             .store
             .commit_append(&req.session_id, &entry, parent_explicit)
             .await?;
-        let meta = committed.meta;
+        let mut meta = committed.meta;
         let entry = committed.entry;
         let response = AppendResponse {
             entry_id: entry.id().to_string(),
             parent_id: entry.parent_id().map(str::to_string),
             timestamp: entry.timestamp(),
         };
-        if !committed.committed || !wants_event {
+        if !committed.committed {
             return Ok((response, vec![]));
         }
+        let mut opened = Vec::new();
+        if settled::says_somebody(&entry) && settled::settled_of(&meta).is_some() {
+            let counted = self.counts_as_settled(&meta).await;
+            settled::clear(&mut meta);
+            self.store.put_meta(&meta).await?;
+            opened = settling::opened(&meta, counted, response.timestamp);
+        }
+        if !wants_event {
+            return Ok((response, opened));
+        }
         // The stored entry and the metadata move into the event.
-        let (event_message, event_custom, origin) = match entry {
+        let (event_message, event_custom, origin, sender) = match entry {
             SessionEntry::Message {
-                message, origin, ..
-            } => (Some(*message), None, origin),
+                message,
+                origin,
+                sender,
+                ..
+            } => (Some(*message), None, origin, sender),
             SessionEntry::Custom {
                 custom_type,
                 data,
                 origin,
                 ..
-            } => (None, Some(CustomPayload { custom_type, data }), origin),
+            } => (
+                None,
+                Some(CustomPayload { custom_type, data }),
+                origin,
+                None,
+            ),
         };
 
         let event = EmittableEvent {
@@ -1481,11 +1542,13 @@ impl SessionService {
                 message: event_message,
                 custom: event_custom,
                 origin,
+                sender,
                 timestamp: response.timestamp,
             }),
             session_metadata: meta.metadata,
         };
-        Ok((response, vec![event]))
+        opened.insert(0, event);
+        Ok((response, opened))
     }
 
     /// Append several messages in order. `wants_event` as for
@@ -1524,6 +1587,7 @@ impl SessionService {
         };
 
         let now = self.clock.now_ms();
+        let mut somebody_wrote = false;
         let mut entry_ids = Vec::with_capacity(req.messages.len());
         let mut events = Vec::with_capacity(if wants_event { req.messages.len() } else { 0 });
 
@@ -1535,9 +1599,11 @@ impl SessionService {
                 timestamp: now,
                 revision: 0,
                 origin: req.origin.clone(),
+                sender: None,
                 message: Box::new(message),
             };
             self.store.put_entry(&req.session_id, &entry).await?;
+            somebody_wrote |= settled::says_somebody(&entry);
             parent_id = Some(entry_id.clone());
             entry_ids.push(entry_id);
 
@@ -1561,6 +1627,7 @@ impl SessionService {
                         message: Some(*message),
                         custom: None,
                         origin,
+                        sender: None,
                         timestamp: now,
                     }),
                     session_metadata: meta.metadata.clone(),
@@ -1577,7 +1644,15 @@ impl SessionService {
             .await?;
         meta.message_count += entry_ids.len() as u64;
         meta.updated_at = now;
+        let opened = if somebody_wrote && settled::settled_of(&meta).is_some() {
+            let counted = self.counts_as_settled(&meta).await;
+            settled::clear(&mut meta);
+            settling::opened(&meta, counted, now)
+        } else {
+            Vec::new()
+        };
         self.store.put_meta(&meta).await?;
+        events.extend(opened);
 
         Ok((
             AppendManyResponse {
@@ -1618,6 +1693,7 @@ impl SessionService {
             timestamp,
             revision,
             origin,
+            sender,
             mut message,
         } = entry
         else {
@@ -1702,6 +1778,7 @@ impl SessionService {
             timestamp,
             revision: new_revision,
             origin,
+            sender,
             message,
         };
         self.store
@@ -1877,6 +1954,7 @@ impl SessionService {
                     id,
                     message,
                     origin,
+                    sender,
                     ..
                 } => {
                     let mut message = (**message).clone();
@@ -1890,6 +1968,7 @@ impl SessionService {
                         message: Some(message),
                         custom: None,
                         origin: if usage_only { None } else { origin.clone() },
+                        sender: if usage_only { None } else { sender.clone() },
                     }
                 }
                 SessionEntry::Custom {
@@ -1905,6 +1984,7 @@ impl SessionService {
                         data: data.clone(),
                     }),
                     origin: None,
+                    sender: None,
                 },
             })
             .collect();
@@ -2516,9 +2596,11 @@ impl SessionService {
             harness: source.harness.clone(),
             earlier_harnesses: source.earlier_harnesses_for_fork(message_count),
             // Tenancy propagates: the fork belongs to the same owner. A fork
-            // is a new conversation, so it never starts archived or asleep.
+            // is a new conversation, so it never starts archived, settled or
+            // asleep.
             metadata: source.metadata.clone().map(|mut metadata| {
                 metadata.remove(ARCHIVED_AT_KEY);
+                metadata.remove(SETTLED_KEY);
                 metadata.remove(SNOOZED_KEY);
                 metadata.remove(GROUP_KEY);
                 metadata
@@ -2672,6 +2754,7 @@ fn tail_item(entry: &SessionEntry, elide: bool, elide_images: bool) -> TailItem 
             id,
             message,
             origin,
+            sender,
             ..
         } => {
             let mut message = (**message).clone();
@@ -2686,6 +2769,7 @@ fn tail_item(entry: &SessionEntry, elide: bool, elide_images: bool) -> TailItem 
                 message: Some(message),
                 custom: None,
                 origin: origin.clone(),
+                sender: sender.clone(),
                 elided: elide.then_some(true),
             }
         }
@@ -2702,6 +2786,7 @@ fn tail_item(entry: &SessionEntry, elide: bool, elide_images: bool) -> TailItem 
                 data: data.clone(),
             }),
             origin: None,
+            sender: None,
             elided: None,
         },
     }
@@ -2813,6 +2898,7 @@ fn fork_copy(
         SessionEntry::Message {
             timestamp,
             origin,
+            sender,
             message,
             ..
         } => SessionEntry::Message {
@@ -2822,6 +2908,7 @@ fn fork_copy(
             // Fresh entries start a fresh revision space.
             revision: 0,
             origin: origin.clone(),
+            sender: sender.clone(),
             message: message.clone(),
         },
         SessionEntry::Custom {
@@ -2937,6 +3024,7 @@ fn order_tag(order: ListOrder) -> &'static str {
         ListOrder::ArchivedDesc => "archived_desc",
         ListOrder::SizeDesc => "size_desc",
         ListOrder::SnoozedAsc => "snoozed_asc",
+        ListOrder::SettledDesc => "settled_desc",
     }
 }
 
@@ -2957,6 +3045,10 @@ fn sort_key(meta: &SessionMeta, order: ListOrder, tree_bytes: u64) -> SortKey<'_
         // Newest first puts the unarchived (no date) last.
         ListOrder::ArchivedDesc => (
             archive::archived_at(meta).unwrap_or(i64::MIN),
+            meta.updated_at,
+        ),
+        ListOrder::SettledDesc => (
+            settled::settled_of(meta).map_or(i64::MIN, |settled| settled.at),
             meta.updated_at,
         ),
         ListOrder::SizeDesc => (i64::try_from(tree_bytes).unwrap_or(i64::MAX), 0),
@@ -2985,6 +3077,7 @@ fn cmp_in_order(a: &SortKey<'_>, b: &SortKey<'_>, order: ListOrder) -> std::cmp:
         ListOrder::CreatedDesc
         | ListOrder::UpdatedDesc
         | ListOrder::ArchivedDesc
+        | ListOrder::SettledDesc
         | ListOrder::SizeDesc => natural.reverse(),
     }
 }
@@ -2997,6 +3090,16 @@ fn retain_archived(metas: &mut Vec<&SessionMeta>, forest: &Forest<'_>, filter: A
     let archived = forest.archived_ids();
     let want = filter == ArchivedFilter::Only;
     metas.retain(|m| archived.contains(m.session_id.as_str()) == want);
+}
+
+/// Keep `metas` by whether they count as settled; `any` reads nothing.
+fn retain_settled(metas: &mut Vec<&SessionMeta>, forest: &Forest<'_>, filter: SettledFilter) {
+    if filter == SettledFilter::Any {
+        return;
+    }
+    let settled = settled::settled_ids(forest);
+    let want = filter == SettledFilter::Only;
+    metas.retain(|m| settled.contains(m.session_id.as_str()) == want);
 }
 
 /// Keep `metas` by whether they are asleep at `now`; `any` reads nothing.
@@ -3462,6 +3565,7 @@ mod tests {
                 parent_id: None,
                 entry_id: None,
                 origin: None,
+                sender: None,
             };
             service.append(request, false).await.expect("append");
         }
@@ -3507,6 +3611,7 @@ mod tests {
                         parent_id: None,
                         entry_id: None,
                         origin: None,
+                        sender: None,
                     },
                     false,
                 )
@@ -3578,6 +3683,7 @@ mod tests {
                     parent_id: None,
                     entry_id: None,
                     origin: None,
+                    sender: None,
                 },
                 false,
             )
@@ -3693,6 +3799,7 @@ mod tests {
                         parent_id: None,
                         entry_id: None,
                         origin: None,
+                        sender: None,
                     },
                     false,
                 )
@@ -3794,6 +3901,7 @@ mod tests {
                         parent_id: None,
                         entry_id: None,
                         origin: None,
+                        sender: None,
                     },
                     false,
                 )
@@ -3949,6 +4057,7 @@ mod tests {
                             parent_id: None,
                             entry_id: None,
                             origin,
+                            sender: None,
                         },
                         false,
                     )
@@ -4089,6 +4198,7 @@ mod tests {
                     // The store lists them by id: each answer before its call.
                     entry_id: Some(format!("e{}", 9 - n)),
                     origin: None,
+                    sender: None,
                 };
                 service.append(request, false).await.expect("append");
             }
@@ -4357,6 +4467,7 @@ mod tests {
                         parent_id: None,
                         entry_id: None,
                         origin: None,
+                        sender: None,
                     },
                     false,
                 )
@@ -4677,6 +4788,7 @@ mod tests {
                         parent_id: None,
                         entry_id: None,
                         origin: None,
+                        sender: None,
                     },
                     false,
                 )
@@ -5232,6 +5344,80 @@ mod tests {
             .await
             .expect("set-meta");
         assert_eq!(archive::archived_at(&resp.meta), None);
+    }
+
+    /// A whole-map write from a client that holds an old copy, or that has
+    /// never heard of the key, leaves `context_kept` as it is; `patch-meta`
+    /// changes it and removes it.
+    #[tokio::test]
+    async fn set_meta_keeps_what_is_kept_in_the_context() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = session_with(&service, "c", serde_json::json!({ "model": "a" }), &[]).await;
+        let set = |metadata: serde_json::Value| SetMetaRequest {
+            session_id: id.clone(),
+            title: None,
+            description: None,
+            metadata: metadata.as_object().cloned(),
+        };
+        let patch = |set: serde_json::Value, unset: Option<Vec<String>>| PatchMetaRequest {
+            session_id: id.clone(),
+            title: None,
+            description: None,
+            set: set.as_object().cloned(),
+            unset,
+            touch: None,
+        };
+        let is = |meta: &SessionMeta, metadata: serde_json::Value| {
+            assert_eq!(serde_json::json!(meta.metadata), metadata);
+        };
+        let (one, two) = (
+            serde_json::json!([{ "kind": "note", "id": "n_1" }]),
+            serde_json::json!([{ "kind": "note", "id": "n_1" }, { "kind": "note", "id": "n_2" }]),
+        );
+
+        // None is stored: the map of a client whose copy still has one
+        // doesn't bring it back.
+        let (resp, _) = service
+            .set_meta(set(
+                serde_json::json!({ "model": "b", "context_kept": one }),
+            ))
+            .await
+            .expect("set-meta");
+        is(&resp.meta, serde_json::json!({ "model": "b" }));
+
+        let (resp, _) = service
+            .patch_meta(patch(serde_json::json!({ "context_kept": two }), None))
+            .await
+            .expect("patch-meta");
+        let stored = serde_json::json!({ "model": "b", "context_kept": two });
+        is(&resp.meta, stored);
+
+        // Without the key, and with another value: both as stored.
+        for given in [
+            serde_json::json!({ "model": "c" }),
+            serde_json::json!({ "model": "c", "context_kept": one }),
+            serde_json::json!({ "model": "c", "context_kept": null }),
+        ] {
+            let (resp, _) = service.set_meta(set(given)).await.expect("set-meta");
+            let stored = serde_json::json!({ "model": "c", "context_kept": two });
+            is(&resp.meta, stored);
+        }
+
+        let (resp, _) = service
+            .patch_meta(patch(serde_json::json!({ "context_kept": one }), None))
+            .await
+            .expect("patch-meta");
+        let stored = serde_json::json!({ "model": "c", "context_kept": one });
+        is(&resp.meta, stored);
+        let (resp, _) = service
+            .patch_meta(patch(
+                serde_json::json!({}),
+                Some(vec!["context_kept".to_string()]),
+            ))
+            .await
+            .expect("patch-meta");
+        is(&resp.meta, serde_json::json!({ "model": "c" }));
     }
 
     #[tokio::test]

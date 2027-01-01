@@ -6,6 +6,7 @@ mod agent_functions_policy;
 mod agent_identity;
 mod agent_preloaded_functions;
 mod agent_preloaded_skills;
+mod agent_send_names_its_chat;
 mod agent_shared_prompt_prefix;
 mod ask_bypasses_approval_hook;
 mod ask_ends_turn;
@@ -40,6 +41,7 @@ mod leaf_denied_control_plane;
 mod multi_turn_traces;
 mod observer_after_spawn_silences_report;
 mod observer_expiry_notice;
+mod observer_settles;
 mod oversized_function_result;
 mod provider_family_errors;
 mod provider_recovery_exhausted;
@@ -88,6 +90,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         agent_identity::scenario(),
         agent_preloaded_functions::scenario(),
         agent_preloaded_skills::scenario(),
+        agent_send_names_its_chat::scenario(),
         agent_shared_prompt_prefix::scenario(),
         ask_bypasses_approval_hook::scenario(),
         ask_ends_turn::scenario(),
@@ -140,6 +143,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         truncated_function_call_stream::scenario(),
         observer_after_spawn_silences_report::scenario(),
         observer_expiry_notice::scenario(),
+        observer_settles::scenario(),
         timer_observer::scenario(),
         todo_after_compaction::scenario(),
         todo_deny_removes_tool::scenario(),
@@ -159,7 +163,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 68);
+        assert_eq!(fixtures.len(), 70);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

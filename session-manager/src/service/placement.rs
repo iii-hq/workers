@@ -1,5 +1,5 @@
-//! Where the person put their conversations: snooze and chat groups. Both are
-//! metadata keys on root sessions that only these methods write
+//! Where the person put their conversations: settled, snoozed, in a chat group.
+//! Each is a metadata key on root sessions that only these methods write
 //! ([`crate::reserved`]), under the session's write lock and without bumping
 //! `updated_at`, as the archive does.
 //!
@@ -9,7 +9,7 @@
 
 use std::collections::HashSet;
 
-use super::{ServiceResult, SessionService};
+use super::{ServiceResult, SessionService, settling};
 use crate::archive;
 use crate::error::SessionError;
 use crate::events::{EmittableEvent, MetaUpdatedEvent, SessionEvent};
@@ -17,6 +17,7 @@ use crate::functions::groups_assign::{AssignRequest, AssignResponse};
 use crate::functions::groups_delete::{DeleteGroupRequest, DeleteGroupResponse};
 use crate::functions::groups_save::{SaveGroupRequest, SaveGroupResponse};
 use crate::groups::{self, ChatGroup, GROUP_KEY, GroupMembers};
+use crate::settled::{self, SETTLED_KEY, Settled, SettledBy, settled_of};
 use crate::snooze::{SNOOZED_KEY, Snooze, snooze_of};
 use crate::types::{JsonMap, SessionMeta};
 
@@ -24,8 +25,56 @@ use crate::types::{JsonMap, SessionMeta};
 pub const MAX_MOVED: usize = 500;
 
 impl SessionService {
+    /// `session::settle`: mark a root conversation as done. Later and done are
+    /// two things: a snooze ends.
+    pub async fn settle(
+        &self,
+        session_id: &str,
+        by: Option<SettledBy>,
+    ) -> ServiceResult<(SessionMeta, bool)> {
+        let _guard = self.lock_session(session_id).await;
+        let mut meta = self.meta_or_not_found(session_id).await?;
+        refuse_child(&meta, "settled")?;
+        if archive::archived_at(&meta).is_some() {
+            return Err(SessionError::InvalidRequest(format!(
+                "{session_id} is archived; unarchive it first"
+            )));
+        }
+        if settled_of(&meta).is_some() {
+            return Ok(((meta, false), vec![]));
+        }
+        let now = self.clock.now_ms();
+        let metadata = meta.metadata.get_or_insert_with(Default::default);
+        metadata.remove(SNOOZED_KEY);
+        metadata.insert(
+            SETTLED_KEY.to_string(),
+            serde_json::json!(Settled { at: now, by }),
+        );
+        self.store.put_meta(&meta).await?;
+        let mut events = vec![meta_updated(&meta, now)];
+        let counts = self.counts_as_settled(&meta).await;
+        events.extend(settling::told(&meta, Some(false), counts, now));
+        Ok(((meta, true), events))
+    }
+
+    /// `session::reopen`: a settled root conversation is open again.
+    pub async fn reopen(&self, session_id: &str) -> ServiceResult<(SessionMeta, bool)> {
+        let _guard = self.lock_session(session_id).await;
+        let mut meta = self.meta_or_not_found(session_id).await?;
+        refuse_child(&meta, "reopened")?;
+        let counted = self.counts_as_settled(&meta).await;
+        if !settled::clear(&mut meta) {
+            return Ok(((meta, false), vec![]));
+        }
+        let now = self.clock.now_ms();
+        self.store.put_meta(&meta).await?;
+        let events = settling::opened(&meta, counted, now);
+        Ok(((meta, true), events))
+    }
+
     /// `session::snooze`: put a root conversation to sleep until `until`, or
-    /// for good. Asleep already: the new time counts, from now.
+    /// for good. Asleep already: the new time counts, from now. A settled one is
+    /// open again: it is to come back.
     pub async fn snooze(&self, session_id: &str, until: Option<i64>) -> ServiceResult<SessionMeta> {
         let _guard = self.lock_session(session_id).await;
         let now = self.clock.now_ms();
@@ -41,6 +90,8 @@ impl SessionService {
                 "{session_id} is archived; an archived conversation can't be snoozed"
             )));
         }
+        let counted = self.counts_as_settled(&meta).await;
+        settled::clear(&mut meta);
         let snooze = serde_json::json!(Snooze {
             at: now,
             until,
@@ -50,8 +101,8 @@ impl SessionService {
             .get_or_insert_with(Default::default)
             .insert(SNOOZED_KEY.to_string(), snooze);
         self.store.put_meta(&meta).await?;
-        let event = meta_updated(&meta, now);
-        Ok((meta, vec![event]))
+        let events = settling::opened(&meta, counted, now);
+        Ok((meta, events))
     }
 
     /// `session::unsnooze`: wake a root conversation. With `since`, only when
@@ -315,7 +366,7 @@ fn refuse_child(meta: &SessionMeta, what: &str) -> Result<(), SessionError> {
     )))
 }
 
-fn meta_updated(meta: &SessionMeta, now: i64) -> EmittableEvent {
+pub(super) fn meta_updated(meta: &SessionMeta, now: i64) -> EmittableEvent {
     EmittableEvent {
         event: SessionEvent::MetaUpdated(MetaUpdatedEvent {
             session_id: meta.session_id.clone(),

@@ -1,6 +1,7 @@
-//! The 43 `session::*` functions: 39 session operations (among them
+//! The 45 `session::*` functions: 41 session operations (among them
 //! `session::read-attachment`, `session::search`, `session::archive`,
-//! `session::unarchive`, `session::snooze`, `session::unsnooze`,
+//! `session::unarchive`, `session::settle`, `session::reopen`,
+//! `session::snooze`, `session::unsnooze`,
 //! `session::groups::*` and `session::sizes`) plus the four functions of the two chat
 //! mention providers, `session::mention::*` (`@session`) and
 //! `session::attachments::mention::*` (`@attachment`).
@@ -37,12 +38,14 @@ pub mod messages_tail;
 pub mod patch_meta;
 pub mod put_attachment;
 pub mod read_attachment;
+pub mod reopen;
 pub mod search;
 pub mod set_active_leaf;
 pub mod set_draft;
 pub mod set_harness;
 pub mod set_meta;
 pub mod set_status;
+pub mod settle;
 pub mod sizes;
 pub mod snooze;
 pub mod store_protocol;
@@ -179,7 +182,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::list",
-        "List sessions with pagination, ordering (created/updated, archived_desc, size_desc, snoozed_asc), status/kinds/harnesses/roots/metadata/archived/snoozed/grouped filters, and optional tree sizes (include_size, the page's trees unless size_desc or include_totals needs them all) and totals over the whole filtered set (include_totals; limit 0 returns only the totals). In size_desc and archived_desc, pages can skip or repeat a session whose size or archive date changed between calls: dedupe by id.",
+        "List sessions with pagination, ordering (created/updated, archived_desc, size_desc, snoozed_asc, settled_desc), status/kinds/harnesses/roots/metadata/archived/settled/snoozed/grouped filters, and optional tree sizes (include_size, the page's trees unless size_desc or include_totals needs them all) and totals over the whole filtered set (include_totals; limit 0 returns only the totals). In size_desc and archived_desc, pages can skip or repeat a session whose size or archive date changed between calls: dedupe by id.",
         false,
         |d, r| async move { list::handle(&d, r).await },
     );
@@ -187,7 +190,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::set-meta",
-        "Update a session's title/description/metadata; calls session::on-meta-updated.",
+        "Update a session's title/description/metadata; calls session::on-meta-updated. Metadata replaces the whole stored map, all but `archived_at` and `context_kept`, which stay as stored: to change some keys, use session::patch-meta.",
         true,
         |d, r| async move { set_meta::handle(&d, r).await },
     );
@@ -219,8 +222,24 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         false,
         |d, r| async move { unarchive::handle(&d, r).await },
     );
-    // Listed for the same reason: a client offers snooze and groups only when
-    // the engine has them. iii-permissions.yaml denies the writes to agents.
+    // Listed for the same reason: a client offers settling, snooze and groups
+    // only when the engine has them. iii-permissions.yaml denies the writes to agents.
+    register(
+        iii,
+        state,
+        settle::FUNCTION_ID,
+        "Settle a root conversation: it is done, and still there. Sets metadata.settled under the session's write lock without bumping updated_at; transcript and files stay as they are. It opens again by itself when somebody writes in it, a new turn begins or a turn fails, and while anything in it still works it counts as open. Ends a snooze; an archived one is refused. Settled already: changed false, no event. Calls session::on-meta-updated, and session::on-settled-changed once nothing in it works.",
+        false,
+        |d, r| async move { settle::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        reopen::FUNCTION_ID,
+        "Open a settled root conversation again: remove metadata.settled under the session's write lock without bumping updated_at. Not settled: changed false, no event. Calls session::on-meta-updated, and session::on-settled-changed unless something in it still worked.",
+        false,
+        |d, r| async move { reopen::handle(&d, r).await },
+    );
     register(
         iii,
         state,

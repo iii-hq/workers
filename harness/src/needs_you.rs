@@ -782,6 +782,23 @@ impl NeedsYou {
             .any(|item| item.root_session_id == root)
     }
 
+    /// Whether something waits for the person in the conversation: in it, in one
+    /// of its sub-agents or of its side chats.
+    pub(crate) fn holds_open(&self, conversation: &str) -> bool {
+        let index = self.index();
+        index
+            .items
+            .values()
+            .any(|item| item.main_session_id == conversation)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_in_tests(&self, conversation: &str) {
+        let mut item = tests::item("ny_test", conversation, 1);
+        item.main_session_id = conversation.into();
+        self.index().items.insert(item.id.clone(), item);
+    }
+
     pub(crate) fn get(&self, id: &str) -> Option<Item> {
         self.index().items.get(id).cloned()
     }
@@ -1046,6 +1063,7 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
         if event.op == NeedsYouOp::Set
             && let Some((conversation, since)) = deps.needs_you.wakes(&event.item_id)
         {
+            crate::settled::reopen(deps, &conversation);
             crate::snooze::wake(deps, &conversation, since);
         }
         // Before anybody can answer it, and once for the whole conversation.

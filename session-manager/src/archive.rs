@@ -23,7 +23,7 @@ use crate::types::{JsonMap, SessionMeta, SessionSize};
 /// The metadata key that marks a root conversation archived. Written only by
 /// `session::archive` and `session::unarchive` (D16): `create`, `ensure`,
 /// `patch-meta` and `set-harness` refuse it, `session::set-meta` keeps the
-/// stored value whatever map it is given ([`crate::reserved`]), and
+/// stored value whatever map it is given (`crate::stored_keys`), and
 /// `session::fork` drops it.
 pub const ARCHIVED_AT_KEY: &str = "archived_at";
 
@@ -66,10 +66,13 @@ pub fn is_side_chat(meta: &SessionMeta) -> bool {
     meta_str(meta, "side_chat_of").is_some()
 }
 
+/// The metadata keys that name a session's parent, the first that is set.
+pub const PARENT_KEYS: [&str; 2] = ["parent_session_id", "side_chat_of"];
+
 /// The id of `meta`'s parent: `metadata.parent_session_id`, else
 /// `metadata.side_chat_of` (non-empty strings only).
-fn parent_id(meta: &SessionMeta) -> Option<&str> {
-    meta_str(meta, "parent_session_id").or_else(|| meta_str(meta, "side_chat_of"))
+pub fn parent_id(meta: &SessionMeta) -> Option<&str> {
+    PARENT_KEYS.iter().find_map(|key| meta_str(meta, key))
 }
 
 /// Every stored session by id, to walk parents without another store read.
@@ -111,6 +114,15 @@ impl<'a> Forest<'a> {
     /// The ids of every session that counts as archived.
     pub fn archived_ids(&self) -> HashSet<&'a str> {
         self.ids_marked(|session| archived_at(session).is_some())
+    }
+
+    /// The ids of every session that `has` it, and of all their ancestors.
+    pub fn ids_with(&self, has: impl Fn(&SessionMeta) -> bool) -> HashSet<&'a str> {
+        self.metas
+            .iter()
+            .filter(|session| has(session))
+            .flat_map(|session| self.lineage(session))
+            .collect()
     }
 
     /// The ids of every session that is marked itself or below a marked one.

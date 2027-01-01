@@ -111,7 +111,7 @@ async fn ask(
 }
 
 /// Whether session-manager answered, and would answer the same again.
-fn is_final(error: &HarnessError) -> bool {
+pub(crate) fn is_final(error: &HarnessError) -> bool {
     let error = error.to_string();
     ["session/not_found", "session/invalid_request"]
         .iter()

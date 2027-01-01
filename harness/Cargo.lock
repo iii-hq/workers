@@ -688,7 +688,7 @@ dependencies = [
 
 [[package]]
 name = "harness"
-version = "1.29.4"
+version = "1.29.6"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -719,6 +719,7 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "whatlang",
 ]
