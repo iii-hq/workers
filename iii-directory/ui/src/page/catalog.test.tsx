@@ -5,6 +5,9 @@ import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { useCatalog } from './agent-fields'
 
+// The console brings it along, and the hook draws nothing of it.
+vi.mock('@iii-dev/console-ui', () => ({}))
+
 it('reads a list again after its event, and a refused one when the person comes back', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const node = document.createElement('div')
