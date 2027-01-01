@@ -408,10 +408,9 @@ jobs:
       # iii-cloud: its real-engine tests (delivery, traces: a secret value is
       # not recorded) need III_ENGINE_BIN. harness: so do its *_engine tests
       # (observers, accounts, the ask relay), two of them an iii 0.28 or later
-      # (tests/support/engine.rs). email: its new-mail and mark-store tests,
-      # on the default engine (iii-sdk 0.27). Under CI=true they fail without it.
-      - name: Install pinned iii engine (iii-cloud, harness, email)
-        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness' || matrix.worker == 'email'
+      # (tests/support/engine.rs). Under CI=true they fail without it.
+      - name: Install pinned iii engine (iii-cloud, harness)
+        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           III_RELEASE_TAG: ${{ matrix.worker == 'harness' && 'iii/v0.28.0' || env.III_RELEASE_TAG }}
@@ -425,16 +424,26 @@ jobs:
           echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
           iii --version
 
-      # email keeps its new-mail marks in State: its engine tests run the State
-      # worker of this repository. Under CI=true they fail without it.
-      - name: Build State (email)
+      # email: its new-mail and mark-store tests run a real engine (the pinned
+      # one, iii-sdk 0.27) and the State worker of this repository, which keeps
+      # the marks. Under CI=true they fail without them.
+      - name: Install pinned iii engine and build State (email)
         if: matrix.worker == 'email'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
           cargo build --locked --manifest-path ../state/Cargo.toml --bin state
           state_bin="$GITHUB_WORKSPACE/state/target/debug/state"
           [[ -x "$state_bin" ]] || { echo "::error::state worker is unavailable"; exit 3; }
+          echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
           echo "III_STATE_BIN=$state_bin" >> "$GITHUB_ENV"
+          iii --version
 
       # canvas: what canvas::check measures in a page is measured in a real
       # browser (tests/measure.rs), and skipped where there is none. The one
