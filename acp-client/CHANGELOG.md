@@ -332,6 +332,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   or a query string, agents get no `III_URL` and no note: their `iii` tool then
   uses the entry's own `env.III_URL` if it has one, else the project's compose
   file or the local default engine.
+- **Codex runs commands in a folder reached through a link on macOS.** Its sandbox
+  refuses every command there when it's told the link's path, so the built-in
+  Codex gets the folder's own.
 - **Text typed for a choice with no free text is no longer dropped.** A choice the agent
   gave no free-text field to (a dropdown, say) showed the card's "Something else" row, and
   what the person typed there never reached the agent. Such a question now takes only its

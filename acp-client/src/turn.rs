@@ -592,6 +592,23 @@ impl Turn {
         Ok(cwd)
     }
 
+    /// Whether the agent's sandbox takes no folder that a link leads to, as
+    /// Codex's on macOS: it then refuses every command. The built-in Codex is
+    /// the one that moves its sessions.
+    fn takes_no_link(&self) -> bool {
+        let builtins = self.manager.options.builtins;
+        cfg!(target_os = "macos") && crate::builtin::moves_sessions(builtins, &self.entry)
+    }
+
+    /// `folder` as the agent's session is told it.
+    fn named_folder(&self, folder: &str) -> String {
+        let real = self
+            .takes_no_link()
+            .then(|| Path::new(folder).canonicalize());
+        let real = real.and_then(|real| real.ok()?.to_str().map(str::to_string));
+        real.unwrap_or_else(|| folder.to_string())
+    }
+
     /// True when the agent session last ran in another folder than `cwd`
     /// and the agent would not move it there. Never for a session still
     /// marked adopted: the person asked for that one.
@@ -653,8 +670,10 @@ impl Turn {
                 // W8, D466); how the account was chosen changes nothing.
                 && left.placed.home == self.placed.home
                 && left.placed.account_id() == self.placed.account_id()
-                // At `edits` that folder decides: `cwd` still leads to it.
-                && (level != AutoAllow::Edits || left.folder == ChatFolder::at(Path::new(cwd)))
+                // At `edits` that folder decides, and a session that was told
+                // it by its own path stays there: `cwd` still leads to it.
+                && (level != AutoAllow::Edits && !self.takes_no_link()
+                    || left.folder == ChatFolder::at(Path::new(cwd)))
                 && !left.process.rpc.is_closed()
                 // A shell it left running outside its sandbox, before the
                 // limits, would go round them; so would a rule that the person
@@ -951,7 +970,7 @@ impl Turn {
         let (id, new) = match reopened {
             Some(id) => (id, None),
             None => {
-                let mut params = json!({"cwd": cwd, "mcpServers": []});
+                let mut params = json!({"cwd": self.named_folder(cwd), "mcpServers": []});
                 self.allow_uploads(&values, &mut params);
                 note_in_system = values.caps.system_prompt && self.iii_reaches(cwd);
                 if note_in_system {
@@ -1033,7 +1052,8 @@ impl Turn {
             .or_else(uploads::this_cache_folder)
             .and_then(|cache| uploads::root(&cache));
         if let Some(root) = root {
-            params["additionalDirectories"] = json!([root.display().to_string()]);
+            let root = self.named_folder(&root.display().to_string());
+            params["additionalDirectories"] = json!([root]);
         }
     }
 
@@ -1054,7 +1074,8 @@ impl Turn {
             (false, false) => None,
         };
         if let Some(method) = method {
-            let mut params = wire::reopen_params(process.rpc.wire(), &id, cwd, false);
+            let folder = self.named_folder(cwd);
+            let mut params = wire::reopen_params(process.rpc.wire(), &id, &folder, false);
             self.allow_uploads(values, &mut params);
             if self.row.note_in_system
                 && values.caps.system_prompt

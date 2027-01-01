@@ -380,6 +380,7 @@ Its key `codex` is a [built-in](#built-in-agents): with `codex-acp` on the agent
 { "agents": { "codex": { "name": "Codex", "command": "codex-acp", "args": [] } } }
 ```
 
+- **A folder reached through a link.** On macOS Codex refuses every command in its sandbox when the folder's path has a link in it, so the built-in `codex` is told the folder's own path. An own `codex` entry is told the path as you picked it.
 - **`CODEX_PATH`** in the entry's `env` makes the adapter run a Codex CLI you already have instead of the one it bundles.
 - **`CODEX_CONFIG`** in the entry's `env` is a JSON object the adapter merges into the Codex session's configuration. **`INITIAL_AGENT_MODE`** is the mode a session starts in: `read-only`, `workspace-write`, `agent` or `agent-full-access`.
 - **Network for `iii`.** In the modes `read-only`, `workspace-write` and `agent`, Codex runs commands in a sandbox without network, where `iii call` cannot reach the engine. The adapter sends that sandbox with each turn, so `sandbox_workspace_write.network_access` in Codex's configuration has no effect. The session note tells Codex to run `iii` with network access, so Codex asks to run it outside the sandbox: in `workspace-write` that is a permission card, which a chat on Full or `auto_allow` approves; in `agent`, Codex's own review decides. `agent-full-access` needs no request; set it with `INITIAL_AGENT_MODE` in your own `codex` entry.
