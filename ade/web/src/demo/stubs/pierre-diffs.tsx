@@ -8,7 +8,8 @@
  * Everything around it (batch chips, paths, byte counts) is the real view.
  */
 
-export const DEFAULT_THEMES = { light: 'github-light', dark: 'github-dark' }
+/** The stub colours nothing. */
+export function registerCustomCSSVariableTheme() {}
 
 export interface FileContents {
   name: string
@@ -35,9 +36,32 @@ export function File({ file }: { file: FileContents }) {
   return <PlainFile contents={file.contents} />
 }
 
-/** New-file diffs are all the demo produces: show the new side. */
-export function MultiFileDiff({ newFile }: { newFile: FileContents }) {
-  return <PlainFile contents={newFile.contents} />
+/** Enough of a parsed diff for `FileDiff` below. */
+export function processFile(_: string, { newFile }: { newFile: FileContents }) {
+  return {
+    deletionLines: [],
+    additionLines: [newFile.contents],
+    hunks: [],
+  }
 }
 
-export default { DEFAULT_THEMES, EditProvider, Editor, File, MultiFileDiff }
+export const cloneFileDiffMetadata = <T,>(fileDiff: T) => fileDiff
+
+/** New-file diffs are all the demo produces: show the new side. */
+export function FileDiff({
+  fileDiff,
+}: {
+  fileDiff: { additionLines: string[] }
+}) {
+  return <PlainFile contents={fileDiff.additionLines.join('')} />
+}
+
+export default {
+  cloneFileDiffMetadata,
+  EditProvider,
+  Editor,
+  File,
+  FileDiff,
+  processFile,
+  registerCustomCSSVariableTheme,
+}

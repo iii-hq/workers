@@ -1351,12 +1351,16 @@ export function ChatContextPanel({
                 meta={
                   <>
                     {summary.added > 0 ? (
-                      <span className={cn(deltaClassName, 'text-ok')}>
+                      <span
+                        className={cn(deltaClassName, 'text-diff-addition')}
+                      >
                         +{summary.added}
                       </span>
                     ) : null}
                     {summary.removed > 0 ? (
-                      <span className={cn(deltaClassName, 'text-alert-strong')}>
+                      <span
+                        className={cn(deltaClassName, 'text-diff-deletion')}
+                      >
                         −{summary.removed}
                       </span>
                     ) : null}
@@ -2451,8 +2455,10 @@ function PullRequestFacts({
       </span>
       {pr.additions !== null && pr.deletions !== null ? (
         <>
-          <span className={cn(deltaClassName, 'text-ok')}>+{pr.additions}</span>
-          <span className={cn(deltaClassName, 'text-alert-strong')}>
+          <span className={cn(deltaClassName, 'text-diff-addition')}>
+            +{pr.additions}
+          </span>
+          <span className={cn(deltaClassName, 'text-diff-deletion')}>
             −{pr.deletions}
           </span>
         </>
@@ -2963,9 +2969,9 @@ const CHANGE_STATUS: Record<
   GitFileChange['status'],
   { letter: string; tone: string; word: string }
 > = {
-  created: { letter: 'A', tone: 'text-ok', word: 'created' },
+  created: { letter: 'A', tone: 'text-diff-addition', word: 'created' },
   modified: { letter: 'M', tone: 'text-warn', word: 'modified' },
-  deleted: { letter: 'D', tone: 'text-alert-strong', word: 'deleted' },
+  deleted: { letter: 'D', tone: 'text-diff-deletion', word: 'deleted' },
   renamed: { letter: 'R', tone: 'text-accent-ink', word: 'renamed' },
 }
 
@@ -3008,12 +3014,12 @@ function ChangeRow({ file, root }: { file: GitFileChange; root: string }) {
         file.added !== null || file.removed !== null ? (
           <>
             {file.added ? (
-              <span className={cn(deltaClassName, 'text-ok')}>
+              <span className={cn(deltaClassName, 'text-diff-addition')}>
                 +{file.added}
               </span>
             ) : null}
             {file.removed ? (
-              <span className={cn(deltaClassName, 'text-alert-strong')}>
+              <span className={cn(deltaClassName, 'text-diff-deletion')}>
                 −{file.removed}
               </span>
             ) : null}

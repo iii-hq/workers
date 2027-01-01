@@ -41,6 +41,7 @@ import {
   WholeWord,
   WrapText,
 } from '@iii-workers/icons'
+import { withoutWhitespace } from '@iii-workers/editor-prefs'
 import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { Breadcrumbs } from './Breadcrumbs'
 import { diffLines, diffTotals } from './diff'
@@ -51,22 +52,7 @@ import { firstChangedLine, gutterLineFromPath, resolveEditorLine } from './open-
 import { PaneNotice } from './PaneNotice'
 import { type WholeFileChange, wholeFileChange, wholeFileLabel } from './review-split'
 import type { CompareRefs } from './use-compare-refs'
-
-export interface DiffOptions {
-  diffStyle: 'unified' | 'split'
-  wordWrap: boolean
-  wordDiffs: boolean
-  hideWhitespace: boolean
-  expandUnchanged: boolean
-}
-
-export const DEFAULT_DIFF_OPTIONS: DiffOptions = {
-  diffStyle: 'unified',
-  wordWrap: true,
-  wordDiffs: true,
-  hideWhitespace: false,
-  expandUnchanged: false,
-}
+import type { DiffOptions } from './use-diff-options'
 
 export type DiffTabState =
   | { phase: 'loading' }
@@ -94,7 +80,8 @@ interface DiffTabProps {
   sourceTitle?: string
   state: DiffTabState
   options: DiffOptions
-  onOptionsChange: (next: DiffOptions) => void
+  /** Only what changed, so the pane keeps no copy of a setting. */
+  onOptionsChange: (change: Partial<DiffOptions>) => void
   onReload: () => void
   onRevealDir?: (dir: string) => void
   actions: DiffTabActions
@@ -105,7 +92,7 @@ interface DiffTabProps {
 function normalizedForWhitespace(text: string): string {
   return text
     .split('\n')
-    .map((line) => line.trim())
+    .map(withoutWhitespace)
     .join('\n')
 }
 
@@ -256,32 +243,32 @@ export function DiffTab({
               label="Split view"
               icon={<FileStack />}
               checked={options.diffStyle === 'split'}
-              onChange={(split) => onOptionsChange({ ...options, diffStyle: split ? 'split' : 'unified' })}
+              onChange={(split) => onOptionsChange({ diffStyle: split ? 'split' : 'unified' })}
             />
             <OptionRow
               label="Word wrap"
               icon={<WrapText />}
               checked={options.wordWrap}
-              onChange={(wordWrap) => onOptionsChange({ ...options, wordWrap })}
+              onChange={(wordWrap) => onOptionsChange({ wordWrap })}
             />
             <DropdownMenuSeparator />
             <OptionRow
               label="Word diffs"
               icon={<WholeWord />}
               checked={options.wordDiffs}
-              onChange={(wordDiffs) => onOptionsChange({ ...options, wordDiffs })}
+              onChange={(wordDiffs) => onOptionsChange({ wordDiffs })}
             />
             <OptionRow
               label="Hide whitespace"
               icon={<Space />}
               checked={options.hideWhitespace}
-              onChange={(hideWhitespace) => onOptionsChange({ ...options, hideWhitespace })}
+              onChange={(hideWhitespace) => onOptionsChange({ hideWhitespace })}
             />
             <OptionRow
               label="Show the whole file"
               icon={<FileStack />}
               checked={options.expandUnchanged}
-              onChange={(expandUnchanged) => onOptionsChange({ ...options, expandUnchanged })}
+              onChange={(expandUnchanged) => onOptionsChange({ expandUnchanged })}
             />
           </DropdownMenuContent>
         </DropdownMenu>
@@ -336,7 +323,7 @@ export function DiffTab({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      onClick={() => onOptionsChange({ ...options, hideWhitespace: false })}
+                      onClick={() => onOptionsChange({ hideWhitespace: false })}
                     >
                       <Space aria-hidden="true" />
                       Show whitespace
