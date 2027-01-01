@@ -9,7 +9,8 @@
   what the person types goes to the `secrets` worker and to the one worker that
   uses it, and the agent hears that it is there and what to call it. What
   workers say (answers, errors, observed events, a validator's or a condition's
-  reason) is searched for the values before it is written or sent to the model;
+  reason), what an agent writes to another chat, and the title that another chat
+  is told, is searched for the values before it is written or sent to the model;
   when `secrets` can't check it, or when an answer lists many guesses, it is
   held back and the agent is told so. After the first such list, that
   conversation and those its agent opens get no list shaped like a stored key or

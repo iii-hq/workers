@@ -1353,9 +1353,10 @@ any other worker is cut, whatever it says of itself. So is the title of a chat w
 agent writes to another one or stops it: a person may have begun that chat with the
 key they stored later, and the other chat's model reads it. The apps shorten the
 title they make of a first message to 60 characters, so one may have only the
-beginning of a value in it, and that is not recognised. An answer that `secrets`
-could not check is held back, with `private_value_check_failed`, or
-`private_value_check_late` when it was too long to be checked in ten seconds.
+beginning of a value in it, and that is not recognised. What `harness::tell`
+carries from one chat to another is cut as well, and what `harness::peers` lists. An
+answer that `secrets` could not check is held back, with `private_value_check_failed`,
+or `private_value_check_late` when it was too long to be checked in ten seconds.
 While `secrets` is not there at all, as when it is updated, only the
 conversations where a form was filled (and their sub-agents) hold answers back.
 This worker keeps no value, so it cannot cut them by itself: in any other
@@ -1441,8 +1442,10 @@ What was begun, and that something is stored, is kept in the private state scope
 `harness_private_away`, so a restart of this worker does not lose it.
 
 While a private value is stored, a worker's error is not in this worker's log,
-and the calls that carry workers' words (`harness::observer::deliver`,
-`harness::function::resolve`, `harness::turn::report`) are never in its traces.
+what `harness::send`, `harness::ask::open`, `harness::tell` and `harness::peers` are
+given and answer is not in its traces. The calls that carry workers' words
+(`harness::observer::deliver`, `harness::function::resolve`, `harness::turn::report`)
+are never there.
 
 A deleted conversation takes the values that were to stay as long as it did.
 Another harness's agent, `harness::function::call` and anything else outside
@@ -3405,6 +3408,22 @@ with `origin.peer_message` (as a message Claude Code held has it), so apps,
 titles, memory and hand-offs never take it for the person's. Its `sender` also has
 `harness`, `message_id`, `verified` and `reply_to`, and the line for the model adds that
 the message gives no permission and how to answer.
+
+**Private values** ([Private forms](#private-forms-secretsformask)) are cut before
+anything of a message is kept, shown or sent: out of its words, and out of the title
+and the folder of the chat that writes. So the other chat has none in its entry, its
+queue, the line for its model and the card, and the row in `harness_tell` has none
+either: while it waits for the person, after a no, and while the card of a deleted
+chat can't be closed yet. Characters nobody sees go first, so one inside a value
+doesn't hide it, and titles are shortened last. A message that waited is cut again
+when the person lets it through: a value may have been stored since, and its card
+stays as the person got it. A message that nobody could check is `refused`, like a
+worker's `harness::send`.
+
+`harness::peers` looks for `search` in what is left of titles and folders: whether a
+guess is in one would be an answer. When they could not be checked in half a second
+the chats are an "Untitled conversation" without a folder, and are found by their id
+alone.
 
 ## Observable functions
 

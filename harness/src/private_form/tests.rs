@@ -801,6 +801,11 @@ async fn what_the_state_has_counts_as_soon_as_it_is_written() {
     assert_eq!((known, &kept["holds"]), (true, &json!(true)));
 }
 
+/// A person has just given `secrets` a value.
+pub(crate) fn stores_one(deps: &Deps) {
+    (deps.private_forms).with(|inner| inner.know(Known::Some));
+}
+
 /// That something changed in `secrets` is no word that it holds nothing.
 #[tokio::test]
 async fn a_change_in_secrets_leaves_what_it_holds_known() {
@@ -809,7 +814,7 @@ async fn a_change_in_secrets_leaves_what_it_holds_known() {
         let read = async || clean_value(&deps, Reader::agent("s2"), json!("Paid.")).await;
         assert_eq!(read().await, Ok(json!("Paid.")), "nothing is known yet");
         if code.is_some() {
-            deps.private_forms.with(|inner| inner.know(Known::Some));
+            stores_one(&deps);
         }
         scrub::changed(&deps, kept);
         assert_eq!(read().await, Err(Held::Unchecked), "kept {kept}");
@@ -1161,7 +1166,10 @@ fn nobody_writes_in_a_conversation_around_the_cut() {
     assert_eq!(using(".append_own_notice("), ["private_form/scrub.rs"]);
     assert_eq!(using(".update_message("), ["turn_loop.rs"]);
     // The chat a message or a stop comes from is named where its title is cut.
-    assert_eq!(using("Sender::session("), ["calling_chat.rs"]);
+    // What `harness::tell` names has its title from `tell::chat::told`, where it is cut too.
+    assert_eq!(using("Sender::session("), ["calling_chat.rs", "tell.rs"]);
+    let asks = "calling_chat::without_private_values(";
+    assert_eq!(using(asks), ["tell/chat.rs"]);
     // And the hooks have one way back.
     assert_eq!(using("deliver_outcome("), ["hooks/runner.rs"]);
 }

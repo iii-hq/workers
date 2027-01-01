@@ -45,7 +45,13 @@ const QUIET_SPANS: [&str; 7] = [
 
 /// The same, only while `secrets` keeps a private value: what comes here is
 /// most often a person's or the model's, and worth having in a trace.
-const QUIET_WHILE_KEPT: [&str; 2] = ["execute harness::send", "execute harness::ask::open"];
+const QUIET_WHILE_KEPT: [&str; 4] = [
+    "execute harness::send",
+    "execute harness::ask::open",
+    // An agent of another harness reads workers' answers with nothing cut.
+    "execute harness::tell",
+    "execute harness::peers",
+];
 
 /// The events iii-sdk puts a payload or an error text in.
 const PAYLOAD_EVENTS: [&str; 3] = ["iii.invocation.input", "iii.invocation.output", "exception"];
@@ -171,7 +177,7 @@ impl Span for QuietSpan {
 
 #[cfg(test)]
 mod tests {
-    use super::is_quiet;
+    use super::{QUIET_WHILE_KEPT, is_quiet};
 
     #[test]
     fn what_brings_a_workers_answer_is_not_traced() {
@@ -184,5 +190,15 @@ mod tests {
             assert!(is_quiet(&format!("execute {id}")), "{id}");
         }
         assert!(!is_quiet("execute harness::status"));
+    }
+
+    // Prevents: the words of a chat that writes to another, whole in a trace
+    // while what the other chat gets is cut.
+    #[test]
+    fn what_an_agent_tells_another_chat_is_not_traced_while_a_value_is_kept() {
+        for id in [crate::tell::TELL_ID, crate::tell::peers::PEERS_ID] {
+            let span = format!("execute {id}");
+            assert!(QUIET_WHILE_KEPT.contains(&span.as_str()), "{id}");
+        }
     }
 }

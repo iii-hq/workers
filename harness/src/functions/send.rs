@@ -15,7 +15,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::ids;
 use crate::policy;
-use crate::private_form::{NOBODY, Reader};
+use crate::private_form::{Held, NOBODY, Reader};
 use crate::prompt::{self, SystemPromptStrategy};
 use crate::side_chat::HELD_TO_READS;
 use crate::stack::boxed;
@@ -692,7 +692,7 @@ async fn without_private_values(
     reader: Reader<'_>,
     message: MessageInput,
 ) -> Result<MessageInput, HarnessError> {
-    use crate::private_form::{Held, checked_message, clean_value};
+    use crate::private_form::{checked_message, clean_value};
     let checked = match message {
         MessageInput::Text(text) => match clean_value(deps, reader, Value::String(text)).await {
             Ok(Value::String(text)) => Ok(MessageInput::Text(text)),
@@ -703,7 +703,12 @@ async fn without_private_values(
             .await
             .map(|message| MessageInput::Message(Box::new(message))),
     };
-    checked.map_err(|held| match held {
+    checked.map_err(not_taken_in)
+}
+
+/// What the sender of a message that is held back hears.
+pub(crate) fn not_taken_in(held: Held) -> HarnessError {
+    match held {
         Held::Unchecked => HarnessError::Dependency(
             "the message was not taken in: a person gave this engine a private value, and \
              `secrets`, which cuts such values out of what workers send, does not answer. Send \
@@ -721,7 +726,7 @@ async fn without_private_values(
              like it or once more after several. Send it without them.",
             Value::Null,
         ),
-    })
+    }
 }
 
 /// The conversation that a worker's send comes from: stamped by the harness, or
