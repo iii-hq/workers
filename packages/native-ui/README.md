@@ -1519,7 +1519,8 @@ defineApp({ messages: [report], pages: { root: Root } })
   corners that cut the body and the card's colour under it, and nothing else:
   the padding is yours. A message is 300 to 660 dp wide and as tall as its
   body, up to `limits.maxMessageHeight` (480), where it is cut: end a longer
-  one in a button that opens the rest. Nothing in it scrolls. It takes another
+  one in a button that opens the rest. On Android the limit grows with the
+  person's letters, up to twice (960). Nothing in it scrolls. It takes another
   height at once when it is given other calls, else at most once a second, and
   never under a finger, so animate nothing that moves the conversation.
 - **`useMessage()`** gives `inst`, `message` (the id), `session`, `items()` and
@@ -2654,8 +2655,9 @@ and what it is made of go, Tiles at a width; compare within 1e-6 too),
 `media.mark`: a finger's path and the ways it says, how high the foot is, the
 row it goes on from, its eight colours and when they are read, a mark's part
 and outline, and when one that is scrolled starts and stops),
-`vectors/message.json` (that of `message`: which calls of an answer are one
-message, when it may take another height, and what waits for a touch) and
+`vectors/message.json` (that of `message`: which commands of the agent's shell
+are a call of this engine, which calls of an answer are one message, when it may
+take another height, and what waits for a touch) and
 `vectors/files.json` (the person's files, `media.files` and `media.pieces`:
 what is left of a name, the type, what `accept` takes, the ways a phone offers,
 what a pick says of the files chosen, the placeholders filled, where the pieces
