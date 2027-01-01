@@ -13,7 +13,8 @@
 //! It is what the engine says of the call, not what the request says, with two
 //! exceptions. The workflow worker, over the connection that registered its
 //! functions, names the chat that started the run. And a chat that is there and
-//! has a parent in its metadata is that parent's where it would read `person`.
+//! has a parent in its metadata is that parent's where it would read `person`,
+//! `schedule` or `workflow`.
 //! `metadata.started_by`
 //! ([`crate::started_by`]) is a label for people; this is for deciding.
 
@@ -60,6 +61,8 @@ const TELEGRAM: &str = "telegram-bot::webhook";
 pub enum Origin {
     Person,
     Chat,
+    Schedule,
+    Workflow,
     Worker,
     Unknown,
     Unrecorded,
@@ -68,17 +71,18 @@ pub enum Origin {
 /// How a chat was started, as the harness recorded it before its first turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StartedIn {
-    /// `person`: through a client a person writes in, or by a schedule or a
-    /// workflow with no chat behind it. `chat`: by an agent. `worker`: by the
-    /// worker `worker` names. `unknown`: nobody can tell. `unrecorded`: before
-    /// the harness kept this.
+    /// `person`: through a client a person writes in. `chat`: by an agent.
+    /// `schedule` and `workflow`: by one with no chat behind it, in the worker
+    /// `worker` names. `worker`: by any other worker, which `worker` names.
+    /// `unknown`: nobody can tell. `unrecorded`: before the harness kept this.
     pub origin: Origin,
     /// `chat`: the session that started this one, then the one that started
     /// that, up to the first. Empty for any other origin.
     pub chain: Vec<String>,
-    /// `worker`: the worker that started this chat. `chat`: the worker that
-    /// started the last session in `chain`, or that started this one and named
-    /// the chat it did it for. The name it gave itself.
+    /// `schedule`, `workflow`, `worker`: the worker that started this chat.
+    /// `chat`: the worker that started the last session in `chain`, or that
+    /// started this one and named the chat it did it for. The name it gave
+    /// itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<String>,
     /// The chain is cut, what started its last session is unknown, or more than
@@ -146,10 +150,14 @@ pub(crate) async fn record(
         }
     };
     let mut started_in = by.await;
-    // The worker a person writes through also sends words of its own to a chat
-    // that is there: one below another chat is that one's.
+    // The worker a person writes through, the schedules' and the workflows' also
+    // send words of their own to a chat that is there: one below another chat is
+    // that one's.
     if made.by == MadeBy::Earlier
-        && started_in.origin == Origin::Person
+        && matches!(
+            started_in.origin,
+            Origin::Person | Origin::Schedule | Origin::Workflow
+        )
         && let Some(above) = &made.below
     {
         let name_only = started_in.name_only;
@@ -277,14 +285,14 @@ pub(crate) async fn by_call(
         };
     }
     let registers = |id: &str| functions.iter().any(|function| function == id);
-    let person = client || kind.is_some() || BRIDGES.into_iter().any(registers);
+    let person = client || BRIDGES.into_iter().any(registers);
     // Baggage only turns a person's or a worker's start into an agent's, never
     // one nobody can tell. A worker that names a chat is named with it.
     if !registers(TELEGRAM)
         && let Some(chat) = session_in_baggage(&ctx)
     {
         let started_in = by_chat(deps, &chat).await;
-        return if person {
+        return if person || kind.is_some() {
             StartedIn {
                 name_only: client || started_in.name_only,
                 ..started_in
@@ -293,15 +301,20 @@ pub(crate) async fn by_call(
             through(started_in, worker)
         };
     }
-    if person {
-        return StartedIn {
-            name_only: client,
-            ..StartedIn::of(Origin::Person)
-        };
-    }
+    let origin = match kind {
+        Some("schedule") => Origin::Schedule,
+        Some("workflow") => Origin::Workflow,
+        _ if person => {
+            return StartedIn {
+                name_only: client,
+                ..StartedIn::of(Origin::Person)
+            };
+        }
+        _ => Origin::Worker,
+    };
     StartedIn {
         worker: Some(worker.to_string()),
-        ..StartedIn::of(Origin::Worker)
+        ..StartedIn::of(origin)
     }
 }
 

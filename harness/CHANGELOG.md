@@ -51,8 +51,9 @@
   as they were.
 - **The pre-call hook says which chat started this one.** Every
   `harness::hook::on-pre-call` input carries `started_in { origin, chain,
-  worker?, chain_cut?, name_only? }`: `origin` is `person`, `chat`, `worker`,
-  `unknown` or `unrecorded`, and `chain` the sessions above, the nearest first.
+  worker?, chain_cut?, name_only? }`: `origin` is `person`, `chat`, `schedule`,
+  `workflow`, `worker`, `unknown` or `unrecorded`, and `chain` the sessions above,
+  the nearest first.
   `name_only` says that a start in this line was by a client only its own name
   speaks for. Whoever decides on a call needs to know which chat started this
   one; an observer that does not know the field ignores it. The harness records

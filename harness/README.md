@@ -3526,8 +3526,9 @@ needs to know which chat started this one.
 
 | `origin` | The chat was started |
 |---|---|
-| `person` | in a client a person writes in (the ADE, the iii apps, `harness-tui`), through the worker that has Slack's, Telegram's, voice's or the Claude Code terminal's functions, or by a schedule or a workflow run with no chat behind it |
+| `person` | in a client a person writes in (the ADE, the iii apps, `harness-tui`), or through the worker that has Slack's, Telegram's, voice's or the Claude Code terminal's functions |
 | `chat` | by an agent: its own `harness::send` or `harness::spawn`, a workflow run its chat started, or a client's or a worker's call whose `iii.session.id` baggage names a session |
+| `schedule`, `workflow` | by a schedule, or by a workflow run with no chat behind it; `worker` is the name of the worker that runs them |
 | `worker` | by any other worker with a name; `worker` is the name it gave itself |
 | `unknown` | by a caller nobody can place: the CLI, a client without a name of its own, an observer's delivery, a notification in a chat another harness runs, a lookup that failed. Also the answer when the record cannot be read, or the session store does not say when the session was made |
 | `unrecorded` | before the harness kept this |
@@ -3559,7 +3560,7 @@ metadata says, with two exceptions: the workflow worker, over the
 connection that registered its functions, names the chat that started the run
 (`session.metadata.parent_session_id`), and a chat that is there, was not forked
 and has a parent in its metadata counts as started by that parent where it would
-read `person`. A name is what a worker says of itself; the bridges, the
+read `person`, `schedule` or `workflow`. A name is what a worker says of itself; the bridges, the
 schedules and the workflows are known by the functions they registered. A later
 message and a switch of harness leave the record as it is, a fork does not take
 it along, and a side chat is started by who opens it.

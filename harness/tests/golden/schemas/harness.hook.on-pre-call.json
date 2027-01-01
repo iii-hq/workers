@@ -129,6 +129,8 @@
         "enum": [
           "person",
           "chat",
+          "schedule",
+          "workflow",
           "worker",
           "unknown",
           "unrecorded"
@@ -159,10 +161,10 @@
                 "$ref": "#/definitions/Origin"
               }
             ],
-            "description": "`person`: through a client a person writes in, or by a schedule or a workflow with no chat behind it. `chat`: by an agent. `worker`: by the worker `worker` names. `unknown`: nobody can tell. `unrecorded`: before the harness kept this."
+            "description": "`person`: through a client a person writes in. `chat`: by an agent. `schedule` and `workflow`: by one with no chat behind it, in the worker `worker` names. `worker`: by any other worker, which `worker` names. `unknown`: nobody can tell. `unrecorded`: before the harness kept this."
           },
           "worker": {
-            "description": "`worker`: the worker that started this chat. `chat`: the worker that started the last session in `chain`, or that started this one and named the chat it did it for. The name it gave itself.",
+            "description": "`schedule`, `workflow`, `worker`: the worker that started this chat. `chat`: the worker that started the last session in `chain`, or that started this one and named the chat it did it for. The name it gave itself.",
             "type": [
               "string",
               "null"
@@ -293,6 +295,8 @@
         "enum": [
           "person",
           "chat",
+          "schedule",
+          "workflow",
           "worker",
           "unknown",
           "unrecorded"
@@ -323,10 +327,10 @@
                 "$ref": "#/definitions/Origin"
               }
             ],
-            "description": "`person`: through a client a person writes in, or by a schedule or a workflow with no chat behind it. `chat`: by an agent. `worker`: by the worker `worker` names. `unknown`: nobody can tell. `unrecorded`: before the harness kept this."
+            "description": "`person`: through a client a person writes in. `chat`: by an agent. `schedule` and `workflow`: by one with no chat behind it, in the worker `worker` names. `worker`: by any other worker, which `worker` names. `unknown`: nobody can tell. `unrecorded`: before the harness kept this."
           },
           "worker": {
-            "description": "`worker`: the worker that started this chat. `chat`: the worker that started the last session in `chain`, or that started this one and named the chat it did it for. The name it gave itself.",
+            "description": "`schedule`, `workflow`, `worker`: the worker that started this chat. `chat`: the worker that started the last session in `chain`, or that started this one and named the chat it did it for. The name it gave itself.",
             "type": [
               "string",
               "null"

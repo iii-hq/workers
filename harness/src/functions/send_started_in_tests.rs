@@ -110,6 +110,11 @@ fn worker(name: &str) -> Value {
     json!({ "origin": "worker", "chain": [], "worker": name })
 }
 
+/// A schedule's or a workflow's start, in the worker `worker`.
+fn by_kind(kind: &str, worker: &str) -> Value {
+    json!({ "origin": kind, "chain": [], "worker": worker })
+}
+
 fn chat(chain: &[&str]) -> Value {
     json!({ "origin": "chat", "chain": chain })
 }
@@ -185,8 +190,11 @@ async fn each_start_gets_its_origin() {
         (from("slack-support", OWN), origin("person")),
         (from("talk", OWN), origin("person")),
         (from("cc", OWN), origin("person")),
-        (from("cron-nightly", OWN), origin("person")),
-        (from("flows", OWN), origin("person")),
+        (
+            from("cron-nightly", OWN),
+            by_kind("schedule", "cron-nightly"),
+        ),
+        (from("flows", OWN), by_kind("workflow", "flows")),
         // Its baggage names the chat it writes to, made or not.
         (
             in_turn_of("pending-7", from("tg-family", OWN)),
@@ -254,6 +262,18 @@ async fn a_worker_that_names_a_chat_is_named_with_it() {
     let below = start(&stack, in_turn_of("same", browser()), "below").await;
     let through_both = through(&["same", "report"], "reports");
     assert_eq!(below, name_only(through_both));
+}
+
+/// Prevents: a chat that an agent starts in a schedule's chat reading as if a
+/// person were above it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_below_a_schedules_names_its_worker() {
+    let stack = stack().await;
+    let nightly = start(&stack, from("cron-nightly", OWN), "nightly").await;
+    assert_eq!(nightly, by_kind("schedule", "cron-nightly"));
+    let below = start(&stack, in_turn_of("nightly", browser()), "below").await;
+    let named = through(&["nightly"], "cron-nightly");
+    assert_eq!(below, name_only(named));
 }
 
 /// The turn that calls spawns; a request can name any parent.
