@@ -25,6 +25,8 @@ use crate::code::state::ResolverCell;
 mod chat;
 mod output_buffer;
 mod output_flow;
+#[cfg(target_os = "linux")]
+mod pages;
 mod places;
 mod presence;
 mod protocol;
@@ -100,6 +102,9 @@ struct PtySession {
     /// offering the terminal only: no check in this module reads it.
     conversation_id: Option<String>,
     opened_at_ms: u64,
+    /// What opens the pages of its commands, as long as it is there.
+    #[cfg(target_os = "linux")]
+    _pages: Option<pages::Serving>,
     pid: Option<u32>,
     #[cfg(unix)]
     process_group: Mutex<Option<libc::pid_t>>,
@@ -210,8 +215,19 @@ impl PtyManager {
             None => req.program.clone().filter(|program| !program.is_empty()),
         };
         let args = req.args.clone().unwrap_or_default();
-        let env = req.env.clone().unwrap_or_default();
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut env = req.env.clone().unwrap_or_default();
         reject_dangerous_env(&env)?;
+        // A person's own shell in a chat. A page's program asks for what it needs.
+        #[cfg(target_os = "linux")]
+        let pages = match &conversation_id {
+            Some(chat) if program.is_none() && chat::calling().is_none() => {
+                let pages = pages::for_shell(&self.iii, &env).await;
+                env.extend(pages.as_ref().map(pages::Pages::browser));
+                pages.map(|pages| pages.serve(self.iii.clone(), chat.clone()))
+            }
+            _ => None,
+        };
         let spawn_program = program.clone();
         let spawned = tokio::task::spawn_blocking(move || {
             spawn_process(
@@ -258,6 +274,8 @@ impl PtyManager {
             program: program.clone(),
             conversation_id,
             opened_at_ms: crate::jobs::now_ms(),
+            #[cfg(target_os = "linux")]
+            _pages: pages,
             pid,
             #[cfg(unix)]
             process_group: Mutex::new(process_group),

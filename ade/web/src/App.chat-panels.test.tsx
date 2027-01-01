@@ -411,3 +411,23 @@ it('a close that waits its turn counts where it was asked for', async () => {
     expect(server.chatClosedPages).toMatchObject({ a: { pages: ['ext:ide'] } })
   })
 })
+
+it('an open that waits its turn is for the chat it was asked from', async () => {
+  await render(false, true)
+  await run(() => {
+    commandsRef.current?.openScreen('traces')
+    commandsRef.current?.openScreen('ext:ide')
+    setPaneChatShown('home:pane-chat', 'b')
+  })
+  await until(() =>
+    expect(Object.keys((server.chatPanels ?? {}) as object)).toEqual(['a']),
+  )
+})
+
+it('a phone shows what was opened for a part of the chat on screen', async () => {
+  publishSessionParents([{ id: 'b', parent: 'a', since: 1 }])
+  await render(true)
+  await run(() => commandsRef.current?.openScreen('ext:ide', { forChat: 'b' }))
+  expect(workspace.activeTab.screens).toEqual(['chat', 'ext:ide'])
+  expect(mobilePanel).toBe(1)
+})

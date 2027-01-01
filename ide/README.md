@@ -398,6 +398,22 @@ of its own: its terminal can be cleared, and the job runs on. With none to
 clear, the refusal says how many there are in this chat, in other chats and
 outside any chat.
 
+#### Pages that a command opens
+
+On a Linux machine without a screen, `gh auth login --web` or a development
+server's `--open` has no browser to start. So a shell that you open from a chat
+has a `BROWSER` there: a small script that opens the address as a tab of this
+chat and prints it. It takes http and https addresses, at most five in a minute.
+
+It is a tab like any other there: this chat's agent can read it and act in it
+too. For a sign-in that an agent shouldn't see, open the address that the
+terminal prints in a browser of your own.
+
+A `BROWSER` that is set already stays, whether in the worker's environment, by
+the page that opens the terminal or in your shell's own files. There is none
+without the `browser` worker, or where `DISPLAY` or `WAYLAND_DISPLAY` is set, and
+commands that an agent runs with `shell::exec` never get one.
+
 ## Commit messages (`shell::scm::*`)
 
 The Commit panel's **Generate** button writes a commit message for the ticked
@@ -431,10 +447,11 @@ draft** swaps it with what you had typed before.
 - **Settings of a project or repository**: `scope` goes to `router::draft` as it is. The
   page sends `["project:<id>", "repo:<owner>/<name>"]`: the chat project whose
   folder holds the checkout (for a worktree, the main checkout) and the
-  repository of the remote `origin`. Without a harness, a project or such a remote
-  that part is left out. When it can't be read, Generate stops and says why: the
-  setting it would miss can name another model. The other ways to write don't
-  know a scope, so with `commit_messages.model` set it goes on without one.
+  repository of the remote `origin`, in small letters. Without a harness, a project
+  or such a remote that part is left out. When it can't be read, Generate stops and
+  says why: the setting it would miss can name another model. The other ways to
+  write don't know a scope, so it goes on without one when `commit_messages.model`
+  is set or the router has no `router::draft`.
 - **Protected files**: of a file `code.non_accessible_globs` protects, the page
   sends the name and not the content.
 - **Rules**: an imperative summary of at most 72 characters, an optional

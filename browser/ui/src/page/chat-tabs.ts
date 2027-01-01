@@ -106,10 +106,13 @@ function pickedTab<T extends Tab>(pick: ChatPick, tabs: readonly T[]): T | null 
   return tabs.find((tab) => tab.session_id === pick.tab) ?? null
 }
 
-/** The chat's own tab the person is on, else the last one they were on. */
+/** The chat's own tab the person is on, else the last one they were on, if it
+ * is the chat's still: a side chat can be kept as a chat of its own. */
 function lastOwn(pick: ChatPick, tabs: readonly Tab[], chat: string | null): string | null {
   const tab = pickedTab(pick, tabs)
-  return tab && isOwnTab(tab, chat) ? tab.session_id : pick.own
+  if (tab && isOwnTab(tab, chat)) return tab.session_id
+  const last = tabs.find(({ session_id }) => session_id === pick.own)
+  return last && !last.unknown && !isOwnTab(last, chat) ? null : pick.own
 }
 
 /** The person goes to tab `id`, which the list may not have yet. The view
@@ -126,6 +129,18 @@ export function choose(
     own: lastOwn(pick, tabs, chat),
     all: pick.all || (from !== null && !isOwnTab(from, chat)),
   }
+}
+
+/** Tab `id` could not be closed, and `next` had taken over: back to it, unless
+ * the person has gone elsewhere since. */
+export function backTo(
+  pick: ChatPick,
+  id: string,
+  next: string | null,
+  tabs: readonly Tab[],
+  chat: string | null,
+): ChatPick {
+  return pick.tab === next ? choose(pick, id, tabs, chat) : pick
 }
 
 /** "All tabs", or back to the chat's own and the one they were on there. */

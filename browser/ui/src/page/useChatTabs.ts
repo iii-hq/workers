@@ -1,8 +1,9 @@
 import { usePaneState } from '@iii-dev/console-ui/hooks'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { BrowserSessionInfo } from '../lib/browser'
 import type { ChatPaths } from '../lib/chat-paths'
 import {
+  backTo,
   type ChatPick,
   type ChatTab,
   type ChatTabs,
@@ -25,8 +26,9 @@ export interface ChatTabsState extends ChatTabs<ChatTab> {
   select: (sessionId: string) => void
   /** Go to a tab this page just opened. */
   selectOpened: (sessionId: string) => void
-  /** A tab is being closed: if it is on screen, its neighbour takes over. */
-  leave: (sessionId: string) => void
+  /** A tab is being closed: if it is on screen, its neighbour takes over. What
+   * it returns is for a close that failed: the tab is there still. */
+  leave: (sessionId: string) => () => void
   /** Show every tab, or go back to the chat's own. */
   showAll: (all: boolean) => void
 }
@@ -67,6 +69,14 @@ export function useChatTabs(
   useEffect(() => {
     if (pending && tabs.some((tab) => tab.session_id === pending.id)) setPending(null)
   }, [pending, tabs])
+
+  // Another page may have picked for the chat that comes on screen here.
+  const readFor = useRef(chat)
+  useLayoutEffect(() => {
+    if (readFor.current === chat) return
+    readFor.current = chat
+    setStored((prev: unknown) => storedNow(key, prev))
+  }, [chat, key, setStored])
 
   const known = chat !== UNKNOWN_CHAT
   const store = useCallback(
@@ -115,8 +125,14 @@ export function useChatTabs(
   const leave = useCallback(
     (sessionId: string) => {
       setClosing(sessionId)
-      if (sessionId !== selectedId) return
-      update((pick) => choose(pick, neighbourOf(strip, sessionId, chat), tabs, chat))
+      const open = () => setClosing((now) => (now === sessionId ? null : now))
+      if (sessionId !== selectedId) return open
+      const next = neighbourOf(strip, sessionId, chat)
+      update((pick) => choose(pick, next, tabs, chat))
+      return () => {
+        open()
+        update((pick) => backTo(pick, sessionId, next, tabs, chat))
+      }
     },
     [update, strip, selectedId, tabs, chat],
   )
