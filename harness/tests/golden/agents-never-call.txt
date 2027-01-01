@@ -58,6 +58,7 @@ harness::outside::feed
 harness::outside::judge
 harness::outside::on-event
 harness::regenerate-title
+harness::repick_queued
 harness::resume
 harness::resume::get
 harness::resume_queued
