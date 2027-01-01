@@ -556,7 +556,7 @@ async fn one_sent_before_a_stop_that_comes_after_it_is_held() {
     assert!(stop_and_hold(&stack.deps, stop).await.unwrap().held);
 
     let late = request("s", "/clear", Some("clear"), None);
-    let late = clear(&stack.deps, late, None, false, Some(sent_at)).await;
+    let late = clear(&stack.deps, late, None, false, Some(sent_at), None).await;
     assert_eq!(late.unwrap().queued, Some(true));
     step(&stack, after_a_stop::FIRST).await;
 

@@ -614,6 +614,7 @@ async fn last_spoken_entry(
         .rev()
         // A fresh session: what was said before it is no longer its.
         .take_while(|item| !crate::fresh::is_line(&item["custom"]["data"]))
+        .filter(|item| !crate::clients::session::is_person_only(item))
         .filter(|item| item["entry_id"].as_str() != streaming)
         .find(|item| matches!(item["message"]["role"].as_str(), Some("user" | "assistant")))
         .and_then(|item| item["entry_id"].as_str())

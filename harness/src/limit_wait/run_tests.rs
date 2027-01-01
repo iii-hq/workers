@@ -1325,6 +1325,7 @@ async fn a_resume_tries_a_schedules_message_at_once() {
             message: AgentMessage::user_text("every night"),
             entry_id: "e_nightly".into(),
             origin: None,
+            sender: None,
             channel: Some(crate::functions::send::DeliveryChannel::Direct),
             written_at: None,
             turn_opts: Some(crate::functions::ext_turn::TurnOpts {
@@ -1335,6 +1336,7 @@ async fn a_resume_tries_a_schedules_message_at_once() {
             }),
             voice: None,
             carry_on: false,
+            carry_on_at: None,
             hold_on_restart: false,
             held: resumes,
             held_for: resumes.then_some(crate::held_queue::HeldFor::Stop),

@@ -1522,18 +1522,26 @@ describe('the new chat across a browser restart', () => {
     } as never
     await act(async () => api.setDraftText(id, 'half a thought'))
     await act(async () => api.appendMessage(id, notice))
-    await act(async () => void api.createNew())
-    expect(newChat().id).toBe(id)
-    expect(newChat().messages).toHaveLength(1)
-    await act(async () => api.setDraftText(id, ''))
-    await act(async () => void api.createNew())
-    expect(newChat().id).toBe(id)
-    expect(newChat().messages).toEqual([])
+    const chat = (one: string) => api.conversations.find((c) => c.id === one)
+    const create = async () => {
+      let next = ''
+      await act(async () => {
+        next = api.createNew()
+      })
+      return next
+    }
+    // With words in it, it stays as it is, and the new chat is another one.
+    const blank = await create()
+    expect(blank).not.toBe(id)
+    expect(chat(id)?.messages).toEqual([notice])
+    await act(async () => api.appendMessage(blank, notice))
+    expect(await create()).toBe(blank)
+    expect(chat(blank)?.messages).toEqual([])
     // Nothing else knows of these files.
     const files = { ...(notice as object), namesFiles: true } as never
-    await act(async () => api.appendMessage(id, files))
-    await act(async () => void api.createNew())
-    expect(newChat().messages).toEqual([files])
+    await act(async () => api.appendMessage(blank, files))
+    expect(await create()).toBe(blank)
+    expect(chat(blank)?.messages).toEqual([files])
   })
 
   it('stays open while a chat picked before it is still being read', async () => {

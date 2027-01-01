@@ -383,7 +383,7 @@ pub struct StartOutcome {
 
 impl StartOutcome {
     /// The answer to a send that was already taken in.
-    fn deduplicated(first: &IdemRecord) -> Self {
+    pub(crate) fn deduplicated(first: &IdemRecord) -> Self {
         Self {
             session_id: first.session_id.clone(),
             turn_id: first.turn_id.clone(),
@@ -1960,6 +1960,22 @@ pub async fn inject(
     entry_id: Option<&str>,
     origin: Option<&Value>,
 ) -> Result<StartOutcome, HarnessError> {
+    let marks = super::ext_turn::Marks {
+        origin,
+        ..Default::default()
+    };
+    inject_from(deps, session_id, message, entry_id, marks).await
+}
+
+/// [`inject`] with all a message's entry says about it: who sent it, when
+/// another chat's agent did, and whether a running turn is offered it at once.
+pub(crate) async fn inject_from(
+    deps: &Deps,
+    session_id: &str,
+    message: AgentMessage,
+    entry_id: Option<&str>,
+    marks: super::ext_turn::Marks<'_>,
+) -> Result<StartOutcome, HarnessError> {
     if clear_command(&MessageInput::Message(Box::new(message.clone()))).is_some() {
         return Err(only_a_person_clears(session_id));
     }
@@ -1969,7 +1985,7 @@ pub async fn inject(
             != super::harnesses::III
         {
             // Boxed like the delivery below: an observer's fire wraps this.
-            return boxed(|| super::ext_turn::inject(deps, session_id, message, entry_id, origin))
+            return boxed(|| super::ext_turn::inject(deps, session_id, message, entry_id, marks))
                 .await;
         }
     }
@@ -2003,8 +2019,8 @@ pub async fn inject(
                 continuation_entry_id: None,
                 message: &message,
                 entry_id,
-                origin,
-                sender: None,
+                origin: marks.origin,
+                sender: marks.sender,
                 lineage: &lineage,
                 caller_holds_session_lock: false,
                 skills_explicit: false,
