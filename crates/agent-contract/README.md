@@ -64,6 +64,38 @@ calls `configuration::set` on its temporary engine.
 | ask_end | Leave the card visible long enough to read. Close it as the turn ends. The runner sends a late `answer` directly to the worker, which should return `delivered:false`. |
 | ask_two | Ask two questions. Show both cards together or the second after the first answer. Receive `answer` and `second` in question id order for cards shown together and reply with `expect`. |
 | allow, deny | Open a permission card for each case. Give each its own `answer`. Only delivery and successful completion count. |
+| plan | Show the step named in `expect` running beside a pending step, then complete it on the same Plan card. Pine waits for `$AGENT_CONTRACT_DIR/plan-seen` before the update. |
+| usage | Send `say` and `next` in one chat, one progress reading each. Repeat the reading at completion. Supply `readings` as two pairs of used tokens and window size. Make `then` hit the usage limit with the given `resets_at_ms`. |
+| effort | Try every level on every model, including Off when available. Put a word from the error for an unavailable level in `expect`. If every level is available, the negative check stays OPEN. |
+| picture | Send a one-pixel PNG, then a missing file. Fail the turn with a readable reason or continue and name the missing file in the reply, a notice or the message itself. Set `expect` to the text to look for (default `missing.txt`). |
+| restart | Interrupt `say` in the middle of a turn. Report the interruption once. Answer `next` with `expect` without changing the earlier rows. Set `resume` to true to check the agent's own session id too. |
+| hand_over | Stay busy on `say`, then finish. Release the idle chat twice. Open a fresh agent session on `next`. |
+| take_over | Receive a chat from the runner's Spruce agent. Send `say` and `next`. Repeat with a slash command from `then` first and restart the worker after that command. |
+| chat_key | Register the fixture digest on the turn connection. A second connection must be refused. |
+
+Plan and usage have no shared flag. Include the case to offer that check.
+The runner counts progress reports at the engine. For effort and picture,
+set `receipts` and use `event` of `effort` with the level the stand-in used
+in `text`, or `image/png` with the base64 bytes it received.
+
+### Restart and moving a chat
+
+These cases use `receipts:true`. The runner restarts only your worker,
+with its original command, home and engine. Signal files live under
+`$AGENT_CONTRACT_DIR`.
+
+- **restart**. Record `ready` after saving the running turn, before
+  starting a reply. Wait there for the runner to stop the worker.
+  For `resume:true`, record a `native` event per turn with the agent's
+  session id in `text`, before `ready` on the first turn.
+- **hand_over**. Record `native` on both turns. On the first, record
+  `ready`, wait for `finish-release`, then write `closed` after reporting
+  completion. Use an id that distinguishes a new session across processes.
+- **take_over**. Record one `prompt` per turn containing the actual text
+  the stand-in received. The runner compares the observed render result
+  with that text, checks the cutoff and tries a stale report from Spruce.
+- **chat_key**. For this fixture only, register a synthetic digest of 64
+  lowercase a characters. Write `ready`, wait for `finish-key`, then finish.
 
 Use one question per card. Give the option label or free text. The runner
 compares saved messages and counts end events again after 600 ms. Set
@@ -116,14 +148,20 @@ Setup and usage errors exit 2. Otherwise the runner exits 0.
 
 The real-engine tests are ignored by default. They check Pine and its
 `wrong-namespace`, `late-accept`, `no-report`, `writes-after-end` and
-`stop-ignored` arguments.
+`stop-ignored` arguments. Try `frozen-plan`, `double-meter`, `lost-reset`,
+`wrong-effort` or `lost-picture` to break the other checks. The remaining
+faults are `repeat-report`, `keep-session`, `skip-history`, `repeat-history`
+and `no-key`.
 
 ```bash
 cargo test -- --include-ignored --test-threads=1
 ```
 
 [The ACP example](examples/acp.py) uses the existing scripted ACP program.
-It runs all sixteen cases twice, once with a v1 entry and once with v2.
+It runs 22 cases twice, once with a v1 entry and once with v2.
+Usage and chat key registration stay OPEN.
+The stand-in records each prompt's text blocks, picture bytes, current
+effort and ACP session id. New sessions get distinct ids across restarts.
 A v1 agent queues the second message, so steering reads MISS. On v2 a slash
 command tests queueing and a plain message tests steering. The two-card
 case asks both questions at once, also on workers that show only one.

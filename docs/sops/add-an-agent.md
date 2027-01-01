@@ -408,8 +408,11 @@ With v1, the default for custom entries, the message waits for the next turn.
 
 ## Coming
 
-[#3011](https://github.com/iii-hq/workers/pull/3011) lets a move say how
-it went. The worker reports `model` and `earlier` with `harness::turn::report`.
+[#3011](https://github.com/iii-hq/workers/pull/3011) lets iii's own agent and
+Claude Code give a chat away and take one. A worker declares `follows_chat_mode`
+when it asks as the chat's permission mode says; where the next agent may ask
+less, the person confirms the move first. The new worker reports `earlier` with
+`harness::turn::report`, so the chat can say how the move went.
 
 iii’s own tools for the agent. A worker can already register a key per chat with
 `harness::chat-key::register`, so that iii knows which chat a call comes from
@@ -420,3 +423,6 @@ iii’s own tools for the agent. A worker can already register a key per chat wi
 [Set up the test workers and a scripted agent](../../crates/agent-contract/README.md). Run
 `agent-contract --worker "/path/to/worker --fixture" --id pine --script contract.json`.
 A successful reply reads `PASS  reply  One message, one reply, one end.`
+The [Pine script](../../crates/agent-contract/examples/pine.json) also shows
+how to check plan updates, token counts, usage limits, effort, pictures,
+restarts, moving a chat and registering its key.

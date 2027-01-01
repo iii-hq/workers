@@ -1,4 +1,4 @@
-"""Run all agent contract cases against fake-acp-agent, first on ACP v1 and then v2."""
+"""Run the agent contract against fake-acp-agent, first on ACP v1 and then v2."""
 
 import json
 import os
@@ -30,6 +30,16 @@ def question():
     }
 
 
+def plan(protocol, first, second):
+    entries = [
+        {"content": "Read", "priority": "medium", "status": first},
+        {"content": "Test", "priority": "medium", "status": second},
+    ]
+    if protocol == 2:
+        return {"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": "steps", "entries": entries}}
+    return {"sessionUpdate": "plan", "entries": entries}
+
+
 def fixture(protocol):
     permission = {
         "toolCall": {"toolCallId": "list", "title": "Run ls"},
@@ -38,6 +48,7 @@ def fixture(protocol):
             {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
         ],
     }
+    done = {"updates": [message("done")]}
     wait = {"delay_ms": 1200, "updates": [message("ready")]}
     listen = {"ready": True, "steer": {"after": [message("More")]}} if protocol == 2 else wait
     return {
@@ -56,12 +67,28 @@ def fixture(protocol):
             "Close": {"open": question(), "delay_ms": 1200, "updates": [message("closed")]},
             "Stop asking": {"open": question(), "then": "stall"},
             "Permission": {"permission": permission},
+            "Make a plan": {
+                "before_wait": [plan(protocol, "in_progress", "pending")],
+                "wait": "plan-seen",
+                "updates": [plan(protocol, "completed", "in_progress")],
+            },
+            "Think": done,
+            "Look": {"echo": True},
+            "Stay busy": {"ready": True, "wait": "finish-release", **done},
+            "Return": done,
+            "Interrupt": {"ready": True, "then": "stall"},
+            "Pick up": done,
+            "/review": done,
+            "Continue here": done,
+            "One more": done,
         },
     }
 
 
 def script(protocol, fake, root):
     cases = json.loads(Path(__file__).with_name("pine.json").read_text())
+    # ACP reports context readings but lacks the quota reset time and chat key registration.
+    del cases["usage"], cases["chat_key"]
     agent = {
         "name": "Pine",
         "command": sys.executable,
@@ -108,7 +135,7 @@ def agent(fake):
         if say == "Refuse":
             failed = home / "refuse.json"
             data = json.loads(Path(os.environ["FAKE_ACP_SCRIPT"]).read_text())
-            data["answers"] = {"session/new": {"error": {"code": -32000, "message": "Cannot start this session"}}}
+            data["answers"] = {"session/new": {"error": {"code": -32603, "message": "Cannot start this session"}}}
             failed.write_text(json.dumps(data))
             os.environ["FAKE_ACP_SCRIPT"] = str(failed)
         elif say == "Cold start":

@@ -14,5 +14,13 @@
   "ask_end": {"say":"Close","answer":"Blue"},
   "ask_two": {"say":"Twice","answer":"Blue","second":"Red","expect":"Blue Red"},
   "allow": {"say":"Permission","answer":"Yes"},
-  "deny": {"say":"Permission","answer":"No"}
+  "deny": {"say":"Permission","answer":"No"},
+  "plan": {"say":"Make a plan","expect":"Read"},
+  "usage": {"say":"Measure","next":"Measure again","then":"Quota","readings":[[10,100],[20,100]],"resets_at_ms":4102444800000},
+  "effort": {"say":"Think","expect":"effort","receipts":true},
+  "picture": {"say":"Look","expect":"missing.txt","receipts":true},
+  "hand_over": {"say":"Stay busy","next":"Return","receipts":true},
+  "chat_key": {"say":"Register key","receipts":true},
+  "restart": {"say":"Interrupt","next":"Pick up","expect":"done","resume":true,"receipts":true},
+  "take_over": {"say":"Continue here","next":"One more","then":"/review","receipts":true}
 }

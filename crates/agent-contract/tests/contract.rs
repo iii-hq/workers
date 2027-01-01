@@ -23,7 +23,7 @@ async fn pine(fault: &str, only: Option<&str>) -> Result<Vec<Finding>> {
 #[ignore = "requires III_ENGINE_BIN and the chat workers"]
 async fn good_worker() -> Result<()> {
     let rows = pine("", None).await?;
-    assert_eq!(rows.len(), 16);
+    assert_eq!(rows.len(), 24);
     for row in rows {
         assert_eq!(row.outcome, Outcome::Pass, "{row:?}")
     }
@@ -39,6 +39,20 @@ async fn broken_workers() -> Result<()> {
         ("no-report", "reply", "Report the end"),
         ("writes-after-end", "reply", "after the end"),
         ("stop-ignored", "slow", "report cancelled"),
+        ("frozen-plan", "plan", "step did not finish"),
+        ("double-meter", "usage", "one reading"),
+        ("lost-reset", "usage", "reset time"),
+        ("wrong-effort", "effort", "wrong effort"),
+        ("lost-picture", "picture", "picture bytes"),
+        ("repeat-report", "restart", "one interruption report"),
+        ("keep-session", "hand_over", "reopened the released"),
+        ("no-key", "chat_key", "did not register"),
+        ("skip-history", "take_over", "did not receive the earlier"),
+        (
+            "repeat-history",
+            "take_over",
+            "received the earlier chat again",
+        ),
     ] {
         let rows = pine(fault, Some(case)).await?;
         let failures: Vec<_> = rows

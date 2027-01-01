@@ -1,6 +1,10 @@
 //! Scripted agent and adapter for examples/pine.json.
 #[path = "pine/agent.rs"]
 mod agent;
+#[path = "pine/features.rs"]
+mod features;
+#[path = "pine/lifecycle.rs"]
+mod lifecycle;
 
 use anyhow::Result;
 use iii_sdk::{IIIClient, InitOptions, RegisterFunction, errors::Error, register_worker};
@@ -37,7 +41,10 @@ async fn main() -> Result<()> {
         },
     ));
     let runs = Runs::default();
-    for action in ["describe", "turn", "cancel", "steer", "answer"] {
+    lifecycle::recover(&client, &fault).await?;
+    for action in [
+        "models", "turn", "cancel", "steer", "answer", "release", "describe",
+    ] {
         let name = format!("pine::harness::{action}");
         let (worker, active, fault) = (client.clone(), runs.clone(), fault.clone());
         client.register_function(
@@ -71,9 +78,11 @@ async fn dispatch(
 ) -> Value {
     let id = req["turn_id"].as_str().unwrap_or_default().to_owned();
     match action {
+        "models" => features::models(),
+        "release" => lifecycle::release(&req, fault),
         "describe" => {
             json!({"id":if fault=="wrong-namespace"{"oak"}else{"pine"},"name":"Pine","state":"ready",
-            "capabilities":{"stop":true,"steer":true}})
+            "capabilities":{"stop":true,"steer":true,"model":true,"effort":true,"attachments":true,"switch_from":true,"switch_to":true}})
         }
         "turn" => {
             if message(&req) == "Refuse" {

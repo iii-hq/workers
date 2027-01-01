@@ -15,6 +15,7 @@ use iii_sdk::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
+mod restart;
 
 const STACK: &[(&str, &str)] = &[
     ("state", "state::get"),
@@ -86,6 +87,8 @@ impl Children {
 }
 
 pub struct Stack {
+    worker: String,
+    url: String,
     pub client: IIIClient,
     children: Children,
     pub dir: TempDir,
@@ -143,6 +146,8 @@ impl Stack {
             ..Default::default()
         };
         let mut stack = Self {
+            worker: worker.to_owned(),
+            url: url.clone(),
             client: register_worker(&url, opts),
             children,
             dir,
@@ -173,11 +178,7 @@ impl Stack {
             stack.wait(name, ready).await?;
         }
         stack.listen().await?;
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c").arg(format!("exec {worker}"));
-        stack
-            .children
-            .launch("worker under test", &mut cmd, stack.dir.path(), &url)?;
+        stack.launch_subject()?;
         if let Some(settings) = settings {
             let id = settings["id"].as_str().context("settings needs an id")?;
             timeout(Duration::from_secs(20), async {

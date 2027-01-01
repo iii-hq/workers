@@ -17,12 +17,43 @@ type Rows = Arc<Mutex<Vec<Value>>>;
 
 #[derive(Default)]
 pub(super) struct Calls {
+    progress: Rows,
+    renders: Rows,
     turns: Rows,
     reports: Rows,
     observers: Vec<ObserverHandle>,
 }
 
 impl Calls {
+    pub async fn watch_history(&mut self, client: &IIIClient) -> Result<()> {
+        let renders = self.renders.clone();
+        client.register_function(
+            "contract::history",
+            RegisterFunction::new(move |event: Value| {
+                renders.lock().unwrap().push(event);
+                Ok::<_, Error>(Value::Null)
+            }),
+        );
+        let source =
+            Source::function("harness::handoff::render").capture([Capture::Input, Capture::Output]);
+        let observer = client.observe(source, "contract::history");
+        timeout(Duration::from_secs(5), observer.ready())
+            .await
+            .context("waiting for the history observer")??;
+        self.observers.push(observer);
+        Ok(())
+    }
+
+    pub fn renders(&self, chat: &str) -> Vec<Value> {
+        self.renders
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|v| v["input"]["session_id"] == chat)
+            .cloned()
+            .collect()
+    }
+
     pub async fn observe(client: &IIIClient, dir: &Path, id: &str) -> Result<Self> {
         let mut calls = Self::default();
         // A process can be stopped or refuse startup before it sees a prompt.
@@ -43,12 +74,15 @@ impl Calls {
             Ok::<_, Error>(Value::Null)
         }));
         let reports = calls.reports.clone();
+        let progress = calls.progress.clone();
         client.register_function(
             "contract::report",
             RegisterFunction::new(move |event: Value| {
                 let input = &event["input"];
                 if input["kind"] == "completed" {
                     reports.lock().unwrap().push(input.clone());
+                } else if input["kind"] == "progress" && input["context"].is_object() {
+                    progress.lock().unwrap().push(input.clone());
                 }
                 Ok::<_, Error>(Value::Null)
             }),
@@ -81,7 +115,17 @@ impl Calls {
             .collect()
     }
 
-    fn reports(&self, t: &Turn) -> Vec<Value> {
+    pub fn readings(&self, t: &Turn) -> Vec<Value> {
+        self.progress
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["session_id"] == t.session && r["turn_id"] == t.id)
+            .map(|r| r["context"].clone())
+            .collect()
+    }
+
+    pub fn reports(&self, t: &Turn) -> Vec<Value> {
         self.reports
             .lock()
             .unwrap()

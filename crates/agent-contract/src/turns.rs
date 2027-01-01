@@ -9,6 +9,10 @@ use serde_json::Value;
 use std::fs;
 use tokio::time::{Duration, sleep, timeout};
 
+mod features;
+mod lifecycle;
+mod takeover;
+
 impl Suite<'_> {
     // Only the stand-in knows whether it actually received a message.
     fn receipt(&self, t: &Turn) -> Result<Vec<Value>> {

@@ -24,6 +24,9 @@ pub struct Step {
     receipts: bool,
     ready: bool,
     quiet_ms: Option<u64>,
+    readings: Option<[[u64; 2]; 2]>,
+    resets_at_ms: Option<u64>,
+    resume: bool,
 }
 
 #[derive(Deserialize)]
@@ -79,6 +82,13 @@ pub fn first(findings: &[Finding]) -> String {
                 "slow" | "early_stop" => "stop",
                 "queue" | "steer" | "race" => "a-message-while-it-works",
                 "reply" | "late" => "writing-the-reply",
+                "usage" => "usage-and-limits",
+                "plan" => "plan-mode",
+                "picture" => "pictures-and-files",
+                "effort" => "models-and-effort",
+                "restart" => "after-a-restart",
+                "hand_over" | "take_over" => "moving-a-chat",
+                "chat_key" => "coming",
                 _ => "questions-and-permission-cards",
             };
             let verb = if f.outcome == Open {
@@ -96,6 +106,10 @@ struct Features {
     stop: bool,
     steer: bool,
     answer: bool,
+    effort: bool,
+    attachments: bool,
+    switch_from: bool,
+    switch_to: bool,
 }
 struct Suite<'a> {
     stack: Stack,
@@ -121,6 +135,14 @@ const CASES: &[&str] = &[
     "ask_two",
     "allow",
     "deny",
+    "plan",
+    "usage",
+    "effort",
+    "picture",
+    "hand_over",
+    "chat_key",
+    "restart",
+    "take_over",
 ];
 
 pub async fn run(worker: &str, id: &str, script: Script) -> Result<Vec<Finding>> {
@@ -134,7 +156,7 @@ pub async fn run(worker: &str, id: &str, script: Script) -> Result<Vec<Finding>>
     let mut stack = Stack::start(worker, script.settings.as_ref()).await?;
     let found = discovery::check(&mut stack, id).await;
     let mut findings = Vec::new();
-    let suite = match found {
+    let mut suite = match found {
         Ok(features) => Some(Suite {
             calls: evidence::Calls::observe(&stack.client, stack.dir.path(), id).await?,
             stack,
@@ -153,7 +175,7 @@ pub async fn run(worker: &str, id: &str, script: Script) -> Result<Vec<Finding>>
             findings.push(Finding::new(case, Open, "no script for it"));
             continue;
         };
-        let Some(s) = suite.as_ref() else {
+        let Some(s) = suite.as_mut() else {
             if case != "discovery" {
                 findings.push(Finding::new(case, Open, "discovery failed"))
             }
@@ -176,7 +198,7 @@ pub async fn run(worker: &str, id: &str, script: Script) -> Result<Vec<Finding>>
 
 type Verdict = Result<(Outcome, &'static str)>;
 impl Suite<'_> {
-    async fn check(&self, name: &str, step: &Step, reply: Option<&Step>) -> Verdict {
+    async fn check(&mut self, name: &str, step: &Step, reply: Option<&Step>) -> Verdict {
         let cards = matches!(
             name,
             "ask" | "dismiss" | "ask_stop" | "ask_end" | "ask_two" | "allow" | "deny"
@@ -193,6 +215,21 @@ impl Suite<'_> {
         if name == "discovery" {
             return Ok((Pass, "The agent is ready and its functions are present."));
         }
+        if name == "hand_over" && !self.features.switch_from {
+            return Ok((Miss, "The agent can’t hand this chat over."));
+        }
+        if name == "take_over" && !self.features.switch_to {
+            return Ok((Miss, "The agent can’t take over a chat yet."));
+        }
+        if matches!(name, "hand_over" | "take_over" | "restart" | "chat_key") && !step.receipts {
+            return Ok((Open, "the stand-in needs to record what happened"));
+        }
+        if name == "effort" && !self.features.effort {
+            return Ok((Miss, "No effort picker."));
+        }
+        if name == "picture" && !self.features.attachments {
+            return Ok((Miss, "No attachment button."));
+        }
         if step.say.is_empty() {
             return Ok((Open, "add the message to send"));
         }
@@ -207,6 +244,14 @@ impl Suite<'_> {
             "failed_start" => self.failed_start(step).await,
             "slow" | "early_stop" => self.stop(step, reply, name == "early_stop").await,
             "queue" | "steer" | "race" => self.pair(name, step).await,
+            "plan" => self.plan(step).await,
+            "usage" => self.usage(step).await,
+            "effort" => self.effort(step).await,
+            "picture" => self.picture(step).await,
+            "hand_over" => self.hand_over(step).await,
+            "take_over" => self.take_over(step).await,
+            "restart" => self.restart(step).await,
+            "chat_key" => self.chat_key(step).await,
             _ => unreachable!(),
         }
     }

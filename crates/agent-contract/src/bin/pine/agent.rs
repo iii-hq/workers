@@ -13,7 +13,7 @@ use tokio::{
     time::{Duration, sleep},
 };
 
-async fn call(client: &IIIClient, id: &str, data: Value) -> Result<Value> {
+pub(super) async fn call(client: &IIIClient, id: &str, data: Value) -> Result<Value> {
     Ok(client
         .call(CallRequest {
             function_id: id.into(),
@@ -24,7 +24,7 @@ async fn call(client: &IIIClient, id: &str, data: Value) -> Result<Value> {
         .await?)
 }
 
-fn note(req: &Value, event: &str, text: &str) -> Result<()> {
+pub(super) fn note(req: &Value, event: &str, text: &str) -> Result<()> {
     let row = json!({"session":req["session_id"],"turn":req["turn_id"],"event":event,"text":text,"status":text});
     OpenOptions::new()
         .create(true)
@@ -34,7 +34,12 @@ fn note(req: &Value, event: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
-async fn append(client: &IIIClient, req: &Value, text: &str, suffix: &str) -> Result<()> {
+pub(super) async fn append(
+    client: &IIIClient,
+    req: &Value,
+    text: &str,
+    suffix: &str,
+) -> Result<()> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
     call(client,"session::append",json!({
         "session_id":req["session_id"],"entry_id":format!("e_{}_{suffix}",req["turn_id"].as_str().unwrap()),
@@ -70,6 +75,12 @@ pub(super) async fn run(
 ) -> Result<()> {
     let say = message(req);
     let id = req["turn_id"].as_str().context("turn id")?;
+    if super::lifecycle::run(client, req, runs, fault).await? {
+        return Ok(());
+    }
+    if super::features::run(client, req, runs, fault).await? {
+        return Ok(());
+    }
     if say == "Cold start" {
         note(req, "starting", "")?
     } else {

@@ -42,6 +42,15 @@ impl Suite<'_> {
         if let Some(session) = session {
             req["session_id"] = json!(session)
         }
+        let turn = self.send_request(req).await?;
+        ensure!(
+            session.is_none_or(|s| s == turn.session),
+            "the next message went to another chat"
+        );
+        Ok(turn)
+    }
+
+    pub async fn send_request(&self, req: Value) -> Result<Turn> {
         let sent = self.rpc("harness::send", req).await?;
         ensure!(
             sent["accepted"] == true,
@@ -56,10 +65,6 @@ impl Suite<'_> {
             merged: sent["merged"] == true,
             queued: sent["queued"] == true,
         };
-        ensure!(
-            session.is_none_or(|s| s == turn.session),
-            "the next message went to another chat"
-        );
         Ok(turn)
     }
 
@@ -89,6 +94,21 @@ impl Suite<'_> {
     }
 
     pub async fn end(&self, t: &Turn, expected: &str, count: usize) -> Result<Value> {
+        let (event, _) = self.terminal(t, count).await?;
+        if expected == "completed" && event["status"] == "failed" {
+            anyhow::bail!(
+                "the turn failed. Accept the start within 10 seconds and report completion"
+            )
+        }
+        ensure!(
+            event["status"] == expected,
+            "expected {expected}, got {}",
+            event["status"]
+        );
+        Ok(event)
+    }
+
+    pub(super) async fn terminal(&self, t: &Turn, count: usize) -> Result<(Value, Value)> {
         let event = timeout(Duration::from_secs(18), async {
             loop {
                 let events = self.stack.ends(&t.session);
@@ -109,26 +129,16 @@ impl Suite<'_> {
         })
         .await
         .context("no end arrived. Report the end of the turn")?;
-        if expected == "completed" && event["status"] == "failed" {
-            anyhow::bail!(
-                "the turn failed. Accept the start within 10 seconds and report completion"
-            )
-        }
-        ensure!(
-            event["status"] == expected,
-            "expected {expected}, got {}",
-            event["status"]
-        );
         let status = self.status(t).await?;
         ensure!(
-            status["status"] == expected && status["turn_id"] == event["turn_id"],
+            status["status"] == event["status"] && status["turn_id"] == event["turn_id"],
             "the chat status disagrees with the end"
         );
         ensure!(
             !status["queued"].as_array().is_some_and(|q| !q.is_empty()),
             "a message is still in the queue"
         );
-        Ok(event)
+        Ok((event, status))
     }
 
     pub async fn stable(&self, t: &Turn, step: &Step, expected_ends: usize) -> Result<Vec<Value>> {

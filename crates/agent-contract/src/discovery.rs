@@ -107,5 +107,9 @@ pub(super) async fn check(stack: &mut Stack, id: &str) -> Result<Features> {
         stop: flag("stop"),
         steer: flag("steer"),
         answer: has("harness::answer"),
+        attachments: flag("attachments"),
+        effort: flag("effort"),
+        switch_from: flag("switch_from"),
+        switch_to: flag("switch_to"),
     })
 }

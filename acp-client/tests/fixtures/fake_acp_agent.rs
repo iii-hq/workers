@@ -150,6 +150,7 @@ struct Agent {
     script: Value,
     log: Option<String>,
     sessions: AtomicUsize,
+    contract_efforts: Mutex<HashMap<String, String>>,
     prompts: AtomicUsize,
     permissions: AtomicUsize,
     /// The prompt threads waiting for the answer to their request, by its id as JSON text.
@@ -204,6 +205,7 @@ fn main() {
         script,
         log: std::env::var("FAKE_ACP_LOG").ok(),
         sessions: AtomicUsize::new(0),
+        contract_efforts: Mutex::default(),
         prompts: AtomicUsize::new(0),
         permissions: AtomicUsize::new(0),
         permission_answers: Mutex::new(HashMap::new()),
@@ -317,7 +319,7 @@ impl Agent {
                 if self.script["answers"].get("session/prompt").is_none() =>
             {
                 if self.script["contract"].is_object() {
-                    contract::note("received", contract::text(&params));
+                    self.contract_delivery(&params);
                 }
                 // A v2 prompt while its session's step runs joins that turn.
                 if self.v2.load(Ordering::SeqCst)
@@ -397,6 +399,9 @@ impl Agent {
             Some(scripted) => scripted.clone(),
             None => self.default_answer(method, params),
         };
+        if self.script["contract"].is_object() && answer.get("error").is_none() {
+            self.contract_options(method, params, &answer["result"]);
+        }
         // A v2 resume ends with the session's current state.
         if method == "session/resume"
             && self.v2.load(Ordering::SeqCst)
@@ -470,8 +475,13 @@ impl Agent {
             }
             "session/new" => {
                 let n = self.sessions.fetch_add(1, Ordering::SeqCst) + 1;
-                let mut answer =
-                    json!({"sessionId": format!("fake-{n}"), "configOptions": config_options(v2)});
+                // A new session after a restart must differ from a resumed one.
+                let session = if self.script["contract"].is_object() {
+                    uuid::Uuid::new_v4().to_string()
+                } else {
+                    format!("fake-{n}")
+                };
+                let mut answer = json!({"sessionId": session, "configOptions": config_options(v2)});
                 if v2 {
                     answer["availableCommands"] = json!([{
                         "name": "review", "description": "Review the changes",
@@ -615,6 +625,10 @@ impl Agent {
         if contract {
             if step["ready"] == true {
                 contract::note("ready", "");
+            }
+            if let Some(file) = step["wait"].as_str() {
+                self.updates(session, &step["before_wait"], Duration::ZERO);
+                contract::wait(file);
             }
             self.contract_questions(session, &step);
         }

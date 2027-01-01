@@ -189,12 +189,21 @@ fn is_card(row: &Value) -> bool {
 mod tests {
     use super::*;
 
+    fn question() -> Value {
+        json!({"header":"Pick","question":"Which one?","multi_select":false,
+            "options":[{"label":"Blue"},{"label":"Red"}]})
+    }
+
     #[test]
     fn a_dropped_second_question_cannot_be_answered_by_reusing_the_first() {
-        let cards = [
-            json!({"question_id":"a","turn_id":"t"}),
-            json!({"question_id":"b","turn_id":"t"}),
-        ];
+        let card = |id: &str| {
+            json!({
+                "session_id":"s","question_id":id,"turn_id":"t","state":"open","deliver_to":"pine",
+                "asked_at":1,"on_expiry":"block","about":{"class":"scope"},
+                "questions":[question()]
+            })
+        };
+        let cards = [card("a"), card("b")];
         let next = |visible: &[Value]| next_card(visible, "t", true, Some("a")).unwrap().cloned();
         assert_eq!(next(&cards), Some(cards[1].clone()));
         assert_eq!(next(&cards[1..]), Some(cards[1].clone()));
@@ -205,12 +214,16 @@ mod tests {
 
     #[test]
     fn only_a_finished_question_call_is_left_out_of_the_replies() {
-        let mut row = json!({"message":{"role":"assistant","stop_reason":"function_call",
-            "content":[{"type":"function_call","function_id":"harness::ask"}]}});
+        let mut row = json!({"entry_id":"e_t_1","origin":{"turn_id":"t"},"message":{
+            "role":"assistant","agent":"acp-pine","provider":"acp-pine","model":"fake-smart",
+            "timestamp":1,"stop_reason":"function_call",
+            "content":[{"type":"function_call","id":"q_t_1","function_id":"harness::ask",
+                "arguments":{"questions":[question()]}}]
+        }});
         assert!(is_card(&row));
         row["message"]["streaming"] = json!(true);
         assert!(!is_card(&row));
-        row["message"]["streaming"] = json!(false);
+        row["message"].as_object_mut().unwrap().remove("streaming");
         row["message"]["content"][0]["function_id"] = json!("other");
         assert!(!is_card(&row));
         row["message"]["content"] = json!([{"type":"text","text":"Blue"}]);
