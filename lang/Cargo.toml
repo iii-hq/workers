@@ -1,0 +1,28 @@
+[workspace]
+
+[package]
+name = "lang"
+version = "0.1.0"
+edition = "2024"
+description = "The iii language: its compiler, as a worker and on the command line"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+publish = false
+
+[[bin]]
+name = "lang"
+path = "src/main.rs"
+
+[dependencies]
+# The compiler itself, in `lang/` of the iii repository.
+iiic = { git = "https://github.com/iii-hq/iii", rev = "b4d63c331fa1c2591b349cd01c4b328c7626bdd4" }
+iii-sdk = "=0.28.1-alpha.3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "process", "time", "sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+schemars = "0.8"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

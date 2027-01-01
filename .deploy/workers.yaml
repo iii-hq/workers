@@ -1344,6 +1344,19 @@ workers:
         outputs:
         - dist
     publish: true
+  # Its package needs the C toolchain beside the program (lang/scripts/all.sh), which the release does not pack.
+  lang:
+    source:
+      path: lang
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: lang
+      targets: *id001
+    publish: false
   # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   stories:
     source:

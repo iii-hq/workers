@@ -1,0 +1,9 @@
+iii: v1
+name: lang
+language: rust
+deploy: binary
+bin: lang
+manifest: Cargo.toml
+license: Apache-2.0
+tags: [language, compiler, types, effects]
+description: The iii language. Checks, builds, tests and runs workers written in iii, for the ADE, for agents and on the command line.

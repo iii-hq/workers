@@ -160,7 +160,7 @@ ALPHA = {
         "github/Cargo.toml",
         "http/Cargo.toml",
         "iii-directory/Cargo.toml",
-        "kanban/Cargo.toml",
+        "lang/Cargo.toml", "kanban/Cargo.toml",
         "queue/Cargo.toml",
         "session-manager/Cargo.toml",
         "state/Cargo.toml",

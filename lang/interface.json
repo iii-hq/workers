@@ -1,0 +1,406 @@
+{
+  "worker": "lang",
+  "source": {},
+  "functions": [
+    {
+      "id": "lang::after-write",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "lang::build",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "lang::check",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "lang::complete",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "lang::definition",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "lang::editor",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "lang::format",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "lang::hover",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "lang::learn",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": []
+    },
+    {
+      "id": "lang::mesh-changed",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": []
+    },
+    {
+      "id": "lang::new",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "lang::plan",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::fx::needs",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "compose::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "the programs of the project that the tests run",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "lang::references",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "lang::rename",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "lang::symbols",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "lang::test",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "the programs of the project that the tests run",
+          "evidence": "in code"
+        }
+      ]
+    }
+  ]
+}
