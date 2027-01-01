@@ -2749,7 +2749,9 @@ so that a schedule doesn't run into it. While a chat waits, its own wait says
 so. Any other goes by the limits met with the same model, harness and account,
 in this chat or another one, as long as the time the provider named is ahead. A
 limit of five hours is the whole account's: it counts for every model there. A
-weekly one can be a single model's, so it counts for that model.
+weekly one can be a single model's, so it counts for that model, and so does any
+limit at Antigravity: an account has one of five hours for each of its two groups
+of models there, and an error doesn't say which is used up.
 `provider` and `model` (with `harness` and `account`) say what the message would
 run on, `model` alone also as `provider::model`; a chat that failed at a limit
 is taken to run on the same as then where they are left out, any other chat
@@ -2807,7 +2809,7 @@ last turn is then no failed one, and there is nothing left to run again. The
 harness also looks again every minute, and starts nothing, while the chat or a
 conversation above it is archived (a sub-agent that a person told to `carry-on`
 goes by its own archive alone) or a question, a permission or a held call is
-open, or approval-gate has not said since the harness started what it holds
+open (another chat's message that waits to be let in holds nothing up), or approval-gate has not said since the harness started what it holds
 (without a gate, for the harness's first 30 seconds); after a closed card or a
 worker that comes back it usually looks sooner. A chat stops waiting when it would go on with another account
 by then, picked for the chat, its project or as the default. The exception is the
@@ -2844,7 +2846,7 @@ skills the turn does not have is refused, and `harness::spawn` gives a waiting
 sub-agent no new task (`child_waits_for_limit`).
 
 A chat looks before its time when there is room again: another chat's turn on the
-same model (at a limit of five hours: on any), harness and account, begun after the limit was met here, got an
+same model (at a limit of five hours: on any, but for Antigravity), harness and account, begun after the limit was met here, got an
 answer (one to a `/name` or a `!` command says nothing). That happens where several
 accounts stand behind one. It does so every 30 minutes at most, and refused, it
 goes back to the time it waited for: no `step` is used up, and no refusal counted
@@ -2923,7 +2925,7 @@ person, news that meets the limit too leaves the wait as it was, `by` included: 
 the setting off, or picking another account, ends it as before.
 
 Where a usage limit is known, such a message isn't sent into it. This chat or another one
-met it on the same model, harness and account (a limit of five hours: on any model there),
+met it on the same model, harness and account (a limit of five hours: on any model there, but for Antigravity),
 the provider named the time and nobody has
 had an answer there since: then the turn fails with `llm.usage_limit` and that time,
 without a call to the provider, and waits. That is no refusal and uses up no try. What a

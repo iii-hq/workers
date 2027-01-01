@@ -10,8 +10,12 @@ use crate::error::HarnessError;
 use crate::functions::harnesses::III;
 use crate::types::message::{AgentMessage, ErrorDetails};
 
-/// The limit of five hours, which is one for the whole account.
+/// The limit of five hours, which is one for the whole account but for [`PER_GROUP`].
 const FIVE_HOUR: &str = "five_hour";
+
+/// Antigravity, as a provider and as a harness: an account has a limit of five hours for
+/// each of its two groups of models, and an error doesn't say of which one it is.
+const PER_GROUP: [&str; 2] = ["antigravity", "acp-antigravity"];
 
 // No `deny_unknown_fields`: the engine injects `_caller_worker_id`.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -161,10 +165,16 @@ pub(super) fn part(provider: &mut Option<String>, model: &mut Option<String>) {
 
 /// Whether the limit `shown` met holds for `model` too: it is that model's own, or one of
 /// the whole account. Only a five-hour limit surely is: a weekly one can be of a single
-/// model, and the others then still have room.
+/// model, and the others then still have room. So they may at a provider that counts five
+/// hours for a group of models.
 fn holds_for(shown: &LimitWait, model: &str) -> bool {
     let own = shown.model.as_deref();
-    own == Some(model) || (own.is_some() && shown.window.as_deref() == Some(FIVE_HOUR))
+    let per_group = [&shown.provider, &shown.harness]
+        .into_iter()
+        .flatten()
+        .any(|name| PER_GROUP.contains(&name.as_str()));
+    let of_account = shown.window.as_deref() == Some(FIVE_HOUR) && !per_group;
+    own == Some(model) || (own.is_some() && of_account)
 }
 
 /// Whether the message would surely run on something else than the chat's last

@@ -661,7 +661,8 @@
   of its own, or a send with `options.carry_on`, waits for the time this chat or another
   one on the same model and account was told, without asking the provider, and starts then by
   itself, also with `limits.carry_on` off. What a person writes or retries goes at once.
-  A limit of five hours counts for every model of the account, a weekly one for its model.
+  A limit of five hours counts for every model of the account, a weekly one for its model. At
+  Antigravity, where each of two groups of models has its own five hours, every limit counts for its model.
 - `harness::accounts::resolve` answers the default account for a pin whose account is gone.
 - A turn on an account whose removal tmux never answered says that tmux isn't answering.
 - Permissions: agents may call those three reads; sign-ins, `set_default`, pins, edits, removals
