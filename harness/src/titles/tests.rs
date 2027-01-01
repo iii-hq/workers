@@ -932,41 +932,62 @@ async fn a_chats_branch_is_named_once_after_its_title() {
     let fake = Fake::new(meta("Retry delays", "agent")).await;
     let renamed = json!({ "branch": "retry-delays", "renamed": true });
     fake.data.lock().unwrap().branch = Some(Ok(renamed));
-    name_branch(&fake.deps, &turn()).await;
+    name_branch(&fake.deps, "s_main").await;
     let asked = json!({ "path": "/w/shop.chat-1a2b3c4d", "title": "Retry delays" });
     assert_eq!(fake.calls_to(NAME_BRANCH_FN), [asked]);
-    name_branch(&fake.deps, &turn()).await;
+    name_branch(&fake.deps, "s_main").await;
     assert_eq!(fake.calls_to(NAME_BRANCH_FN).len(), 1);
+    // In the worktree it moves to later it has another branch.
+    fake.data.lock().unwrap().meta["metadata"]["fs_scope"]["root"] = json!("/w/shop.chat-5e6f7a8b");
+    for _ in 0..2 {
+        name_branch(&fake.deps, "s_main").await;
+    }
+    let asked = fake.calls_to(NAME_BRANCH_FN);
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1]["path"], "/w/shop.chat-5e6f7a8b");
+
+    // A side chat works on its chat's branch, which is not called after it.
+    let mut side = meta("Why is this slow?", "agent");
+    side["metadata"]["side_chat_of"] = json!("s_other");
+    let fake = Fake::new(side).await;
+    name_branch(&fake.deps, "s_main").await;
+    assert!(fake.calls_to(NAME_BRANCH_FN).is_empty());
 
     // The person's own, over the console's provisional one.
     let mut own = meta("Retry delays", "client");
     own["metadata"]["title_manual"] = json!(true);
     let fake = Fake::new(own).await;
-    name_branch(&fake.deps, &turn()).await;
+    name_branch(&fake.deps, "s_main").await;
     assert_eq!(fake.calls_to(NAME_BRANCH_FN).len(), 1);
 
     // One that works in no worktree is not asked about again either.
     let fake = Fake::new(meta("Retry delays", "harness")).await;
     fake.data.lock().unwrap().branch = Some(Err("S210"));
     for _ in 0..2 {
-        name_branch(&fake.deps, &turn()).await;
+        name_branch(&fake.deps, "s_main").await;
     }
     assert_eq!(fake.calls_to(NAME_BRANCH_FN).len(), 1);
 
     // An IDE worker that is not there, or not new enough: perhaps later.
     let fake = Fake::new(meta("Retry delays", "harness")).await;
     for _ in 0..2 {
-        name_branch(&fake.deps, &turn()).await;
+        name_branch(&fake.deps, "s_main").await;
     }
+    assert_eq!(fake.calls_to(NAME_BRANCH_FN).len(), 2);
+    // Once the harness knows that nobody has the function, nobody is asked.
+    let mut known = crate::discovery::snapshot_of(Vec::new());
+    known.generation = 1;
+    *fake.deps.functions.write().await = Arc::new(known);
+    name_branch(&fake.deps, "s_main").await;
     assert_eq!(fake.calls_to(NAME_BRANCH_FN).len(), 2);
 
     let fake = Fake::new(meta("Read src/webhooks", "client")).await;
-    name_branch(&fake.deps, &turn()).await;
+    name_branch(&fake.deps, "s_main").await;
     let fake2 = Fake::new(
         json!({ "session_id": "s_main", "title": "Retry delays", "description": "",
         "metadata": { "title_by": "agent" } }),
     )
     .await;
-    name_branch(&fake2.deps, &turn()).await;
+    name_branch(&fake2.deps, "s_main").await;
     assert!(fake.calls_to(NAME_BRANCH_FN).is_empty() && fake2.calls_to(NAME_BRANCH_FN).is_empty());
 }

@@ -752,11 +752,11 @@ pub async fn send(
     // Membership on send (D8) takes the default folder only for a session
     // this send creates, as an iii send does.
     let folder_known = sent_root.is_some() || init_root.is_some() || stored_root().is_some();
-    // A conversation that is there goes to another folder only with the person's
-    // own message: its agent would go on there with all that folder sets up.
-    let named = sent_root
-        .or(init_root)
-        .filter(|_| person || stored.is_none());
+    // A conversation that has a folder, or has begun in one, goes to another only
+    // with the person's own message: its agent would go on there with all that
+    // folder sets up.
+    let has_folder = stored.is_some() && (last.is_some() || stored_root().is_some());
+    let named = sent_root.or(init_root).filter(|_| person || !has_folder);
     // Kept in the chat below, so that a message without a folder follows it there.
     let picked = named
         .clone()
@@ -1955,6 +1955,12 @@ pub(crate) async fn finalize_locked(
     let Some((finished, mut queued)) = settle(deps, session_id, turn_id, end).await? else {
         return Ok(false);
     };
+    if queued.is_empty()
+        && finished.status == TurnStatus::Completed
+        && finished.parent_session_id.is_none()
+    {
+        crate::titles::after_foreign_turn(deps, session_id).await;
+    }
     let target = finished.target();
     let timeout = deps.cfg().await.session_timeout_ms;
     // A loop, not a recursion through `start_turn_locked`: a start that
@@ -2223,10 +2229,13 @@ async fn relaunch_locked(
     message: Option<&(AgentMessage, String)>,
 ) -> Result<String, HarnessError> {
     let message = message.map(|(message, entry_id)| (message, entry_id.as_str()));
-    let opts = TurnOpts {
+    // The chat can have moved since that turn failed.
+    let stored = deps.session().await.stored(session_id).await?;
+    let mut opts = TurnOpts {
         person: failed.person,
         ..failed.opts()
     };
+    opts.go_along(stored.as_ref());
     let (turn_id, refused) = launch(deps, target, session_id, message, opts).await?;
     if let Some(end) = refused {
         finalize_locked(deps, session_id, &turn_id, end).await?;

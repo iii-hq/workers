@@ -46,6 +46,10 @@ pub struct MoveRequest {
     /// `chat-` and a few letters.
     #[serde(default)]
     pub branch: Option<String>,
+    /// The engine adds it to a direct call, which hears why it can't work.
+    #[serde(default, rename = "_caller_worker_id")]
+    #[schemars(skip)]
+    _caller: serde::de::IgnoredAny,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]

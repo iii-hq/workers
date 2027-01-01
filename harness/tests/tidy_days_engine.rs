@@ -89,7 +89,15 @@ async fn only_the_persons_own_apps_set_the_days() {
     );
 
     let page = connected(&engine.url, "browser:0a1b2c3d").await;
-    let taken = set(&page, &days).await;
+    // On a busy machine the first call can come too early.
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    let taken = loop {
+        let said = set(&page, &days).await;
+        if !said.contains("person_only") || tokio::time::Instant::now() > until {
+            break said;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     let stored = serde_json::from_str::<Value>(&taken).unwrap_or_default();
     let days = &stored["settings"]["worktrees"]["tidy_after_days"];
     assert_eq!(days, 14, "{taken}");

@@ -1653,15 +1653,18 @@ and after how many days without use a worktree is removed (a whole number from
 always in the answer, like `claude_code`.
 
 The harness takes the number of days from the console and the person's other
-apps, not from an agent (`person_only`); turning it off (`null`) is open to
-anybody. The log names the app that set it.
+apps, not from an agent (`person_only`). Turning it off (`null`) is open to every
+caller that may change the Chat settings; an agent may not. The log names the app
+that set it.
 
 **The branch of a chat's worktree.** Once a chat has a title, the harness asks the
-`ide` worker once to call the chat's branch after it (`shell::worktree::name`):
-`chat-1a2b3c4d` becomes `fix-the-login-button`. That worker only does it for a
-branch it named itself and that is on no remote. The session's metadata has
-`branch_named` from then on. The chat's title is in the branch's name then, so it
-goes out with a push.
+`ide` worker after a completed turn to call the chat's branch after it
+(`shell::worktree::name`): `chat-1a2b3c4d` becomes `fix-the-login-button`. That
+worker only does it for a branch it named itself and that is on no remote. The
+session's metadata has the folder it was asked about in `branch_named`, also when
+the branch kept its name, so it is asked once for each folder the chat works in. Chats
+in other harnesses have it too; sub-agents and side chats don't. A renamed branch has
+the chat's title in its name, which goes out with a push.
 
 **Old worktrees.** With `tidy_after_days` set, the harness has the `ide` worker
 clean up each repository the projects' folders are in, once a day, with the
@@ -3218,17 +3221,14 @@ started:
 
 `harness::move-to-worktree { branch? }` makes a git worktree from the commit the
 calling chat has checked out and takes the chat there: the running turn works in
-it from its next call on, and so does every later one.
+it from its next call on, and so does every later one. It is for iii's own agent:
+the agent of a chat in Claude Code, Codex or an ACP agent can't call it.
 
 ```json
 { "folder": "/work/shop.fix-login", "branch": "fix-login",
   "after_this_turn": false, "left_behind": ["src/login.rs"], "left_behind_count": 1 }
 ```
 
-- In another harness's chat, `after_this_turn` is `true`: its agent stays in the
-  old folder until the turn ends, and the next message starts in the new one, also one
-  that waits already. Only
-  where the harness declares `follows_folder`.
 - Changes that are not committed stay in the old folder, and so do files git
   ignores. `left_behind` names the first 20 of the changed ones.
 - Commands and terminals that were started before go on in the old folder.

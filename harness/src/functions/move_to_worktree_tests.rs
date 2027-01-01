@@ -327,8 +327,11 @@ async fn one_whose_agent_stays_in_its_folder_does_not_move() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_chat_is_the_turns_own_whatever_a_call_says() {
     let yard = Yard::new().await;
-    let direct = serde_json::from_value(json!({ "branch": "fix" })).unwrap();
-    assert!(direct_handle(direct).await.is_err());
+    // As the engine hands a direct call on.
+    let direct = json!({ "branch": "fix", "_caller_worker_id": "w1" });
+    let direct = direct_handle(serde_json::from_value(direct).unwrap()).await;
+    let why = direct.unwrap_err().to_string();
+    assert!(why.contains("only works inside an agent's turn"), "{why}");
     let engine = yard.stack.deps.engine().await;
     let policy = crate::policy::CompiledPolicy::from(None);
     let call = async |arguments: Value| {

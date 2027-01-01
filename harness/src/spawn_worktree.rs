@@ -148,14 +148,14 @@ pub(crate) async fn checkpoint(
 }
 
 /// The worktree a spawn made, until the child works in it ([`Made::started`]).
-/// Dropped before that, the spawn failed: nothing works in the worktree, and
-/// the log names it.
+/// Dropped before that, the spawn failed or was stopped: nothing works in the
+/// worktree, and the log names it.
 pub(crate) struct Made(Option<SpawnWorktree>);
 
 impl Drop for Made {
     fn drop(&mut self) {
         if let Some(SpawnWorktree { branch, folder, .. }) = &self.0 {
-            tracing::warn!(%branch, %folder, "a spawn failed after its worktree was made");
+            tracing::warn!(%branch, %folder, "no sub-agent started in the worktree that was made for it");
         }
     }
 }
@@ -255,13 +255,21 @@ pub(crate) async fn make(
     // A checkout can take minutes, and the turn holds its session's lock
     // meanwhile: a stop does not wait for it.
     let mut stop = deps.cancels.watch(&parent.turn_id);
+    // In a task of its own, which a stop leaves alone: the checkout ends, and then
+    // nobody takes the worktree, so the log names it.
+    let (by, options) = (deps.clone(), parent.options.clone());
+    let making = tokio::spawn(async move {
+        let made = create(&by, Some(&options), &folder, Some(&branch)).await;
+        made.map(|tree| Made(Some(tree)))
+    });
     let made = tokio::select! {
         biased;
         Ok(_) = stop.wait_for(|fired| *fired) => None,
-        made = create(deps, Some(&parent.options), &folder, Some(&branch)) => Some(made),
+        made = making => Some(made),
     };
     match made {
-        Some(made) => Ok(Made(Some(made.map_err(|why| failed(&why))?))),
+        Some(Ok(made)) => made.map_err(|why| failed(&why)),
+        Some(Err(error)) => Err(failed(&error.to_string())),
         None => Err(HarnessError::rejected(
             "parent_stopping",
             "Your turn is stopping: no sub-agent starts now.",

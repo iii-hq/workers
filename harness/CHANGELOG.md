@@ -55,10 +55,9 @@
 - **An agent takes its chat to a git worktree of its own.**
   `harness::move-to-worktree { branch? }` makes one from the commit the chat has
   checked out and goes on there in the same turn. Changes that are not committed
-  stay in the old folder, and the answer names them. Only for a chat's own agent
-  in a project's folder. Needs an IDE worker with `shell::worktree::create`. A chat
-  in another harness goes there with its next message, where that harness declares
-  the new `follows_folder` in its description.
+  stay in the old folder, and the answer names them. Only for the agent of a chat
+  in iii's own harness, in a project's folder. Needs an IDE worker with
+  `shell::worktree::create`.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
@@ -229,7 +228,8 @@
 - **Only your own message picks another folder for a chat in Claude Code, Codex or
   another agent.** A message an agent, an observer or a program sends into a chat that
   is there runs in the folder the chat has, whatever folder it names. A chat that
-  never stored one stays in the folder of its last turn.
+  never stored one stays in the folder of its last turn, and one that has not begun
+  takes the folder its first message names.
   The turn says that the folder is the chat's own (`follow_folder`), so that its
   agent can go on there.
 - **What you asked for last goes along when a chat moves to another agent.** A long chat is
