@@ -239,6 +239,12 @@
 - **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
+- **A Stop no longer loses a waiting message when its answer gets lost.** Stop puts the messages that wait in
+  the queue back into the composer. If the answer to that got lost, a message was shown as sent and
+  nobody answered it, and after a reload it was gone. Now the console asks the harness where the
+  message is. When nobody can tell, the message comes back to the composer although it may be in the
+  chat as well, and a warning says to look there before you send it again. Another one says when the
+  queue could not be read in time.
 - **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
   after a save whose answer got lost, a message stayed in the session as an unsent draft and was
   back in the composer after a reload.
