@@ -468,6 +468,9 @@ pub struct RecordingChangedEvent {
     pub recording_id: String,
     pub session_id: String,
     pub change: RecordingChange,
+    /// Who began it. Absent for one of an older worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<crate::recorder::starter::StartedBy>,
     pub timestamp: i64,
 }
 

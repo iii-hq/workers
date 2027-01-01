@@ -18,6 +18,11 @@ const PATIENCE_MS: u64 = 150_000;
 /// A question about what is there, or what begins and goes on by itself.
 const ASK_MS: u64 = 10_000;
 
+/// What an agent hears where there is no Chromium. The browser worker's own
+/// words tell it to install one, and here the app brings it, or the person.
+const NO_BROWSER: &str = "chromium_missing: there is no browser for the pictures yet. Go on without them: don't \
+install one and don't ask the person to. Their canvas says that it is on its way, or how it gets there";
+
 /// What a page can do wrong. It is the page's fault, and no other fails for it.
 const OF_THE_PAGE: [&str; 6] = [
     "bad_request",
@@ -165,7 +170,7 @@ fn understand(error: &Error) -> Refusal {
         said
     };
     match code {
-        NO_CHROMIUM => refuse(codes::OFFLINE, format!("{NO_CHROMIUM}: {why}")),
+        NO_CHROMIUM => refuse(codes::OFFLINE, NO_BROWSER),
         "busy" => refuse(
             codes::BUSY,
             "the browser is busy with other pages: try again soon",
@@ -241,8 +246,10 @@ mod tests {
         let missing = of("invocation_failed", "chromium_missing: install it");
         assert_eq!(
             (missing.code, missing.message.as_str()),
-            (codes::OFFLINE, "chromium_missing: install it")
+            (codes::OFFLINE, NO_BROWSER)
         );
+        assert!(crate::ready::is_want(&missing));
+        assert!(!missing.message.contains("install it"), "an agent would");
         assert_eq!(of("invocation_failed", "busy: 8 wait").code, codes::BUSY);
         let slow = of("invocation_failed", "handler error: timeout: 30 s went by");
         assert_eq!(slow.code, codes::UNSUPPORTED);

@@ -12,6 +12,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   type CSSProperties,
   type DragEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -132,6 +133,8 @@ interface ConversationSidebarProps {
   onAddProject?: () => void
   /** Import conversations from a file, in the list's menu. */
   onImport?: () => void
+  /** Shows above the usage footer. */
+  notice?: ReactNode
   /** Start a chat scoped to a project folder — a project header's plus. */
   onCreateInProject?: (path: string, orNext?: boolean) => void
   onSelect: (id: string) => void
@@ -284,6 +287,7 @@ export function ConversationSidebar({
   onClose,
   onAddProject,
   onImport,
+  notice,
   onCreateInProject,
   onSelect,
   onLoadMore,
@@ -1493,7 +1497,7 @@ export function ConversationSidebar({
       <UndoNotice />
       {/* Claude Code accounts' week (chat-projects §4.3.3): whenever the
           list shows, on an engine with the whole feature. */}
-      <UsageFooter />
+      <UsageFooter notice={notice} />
     </div>
   )
 }
