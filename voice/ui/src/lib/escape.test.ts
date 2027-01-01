@@ -99,6 +99,36 @@ describe('Escape while dictating', () => {
   })
 })
 
+describe('Escape while a dictation is finishing', () => {
+  // keys/index.tsx keeps `running` true through `stopping` (it is `!isIdle()`) but
+  // lets `discard` throw away only one still recording (`isListening()`). So Escape
+  // right after Finish is eaten — it never reaches the agent — yet the finishing
+  // dictation keeps its words.
+  it('is used up but keeps the words; only a recording one is thrown away', async () => {
+    let recording = false // false = finishing (stopping), true = listening
+    const thrownAway = vi.fn()
+    const onEsc = createEscape({
+      running: () => true,
+      discard: () => { if (recording) thrownAway() },
+      isFor: () => false,
+      onlyHint: () => false,
+      holdFocus: () => () => {},
+    })
+    const finishing = new Key()
+    onEsc(finishing as unknown as KeyboardEvent)
+    document.dispatchEvent(finishing)
+    expect(finishing.defaultPrevented).toBe(true) // eaten: it never reaches the agent
+    expect(thrownAway).not.toHaveBeenCalled() // the finishing dictation keeps its words
+    recording = true
+    const live = new Key()
+    onEsc(live as unknown as KeyboardEvent)
+    document.dispatchEvent(live)
+    expect(thrownAway).toHaveBeenCalledOnce() // still recording: Escape throws it away
+    // Let each press's one-shot document cleanup run while `document` is still stubbed.
+    await new Promise((resolve) => setTimeout(resolve, 1))
+  })
+})
+
 describe('what is open', () => {
   /** A page with these on it: role, whether it is a part of the page, whether it is to be seen. */
   const page = (tooltip: boolean, ...open: [role: string, inPage: boolean, seen: boolean][]) => {
