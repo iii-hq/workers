@@ -7,7 +7,8 @@
     "functions": {
       "allow": [
         "harness::observe", "harness::unobserve",
-        "harness::spawn", "fp::pipe", "database::execute"
+        "harness::spawn", "database::execute", "fp::pipe",
+        "database::query", "fp::get", "fp::when", "state::set"
       ]
     }
   }

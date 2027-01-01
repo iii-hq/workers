@@ -434,6 +434,8 @@ function NoPicturesNow(props: { why: NoPictures }) {
   return (
     <StatusPanel
       testTag="no-pictures"
+      // Not before it is known whether one is on its way: nobody is offered what is coming.
+      visible={!missing() || pictures() !== null}
       variant={coming() ? 'info' : 'warn'}
       icon="image"
       padding={[10, 16]}

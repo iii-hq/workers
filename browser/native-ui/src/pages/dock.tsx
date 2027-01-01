@@ -32,7 +32,7 @@ type Tone = 'secondary' | 'success' | 'warning' | 'danger' | 'attention'
 
 export interface Say {
   /** What it is, for a test and for the script. */
-  tag: 'handoff' | 'mine' | 'agent' | 'load-error' | 'view-error' | 'waking' | 'offline'
+  tag: 'handoff' | 'mine' | 'agent' | 'load-error' | 'view-error' | 'record-error' | 'waking' | 'offline'
   /** Null: a spinner. */
   icon: string | null
   tone?: Tone
@@ -42,6 +42,8 @@ export interface Say {
   at?: number
   button?: { tag: string; text: string; enabled?: boolean; loading?: boolean; press: () => void }
   dismiss?: () => void
+  /** Its button takes the width under the words, where there is little beside them. */
+  wide?: boolean
   /** The person is asked for something: it can't be put aside, and its button comes first. */
   asks?: boolean
 }
@@ -69,7 +71,7 @@ export function When(props: { at: number; ago?: boolean; testTag?: string }) {
 export function Line(props: { tab: OpenTab; say: Say; flat: boolean; open: boolean; onToggle: () => void }) {
   const s = () => props.say
   const steps = () => props.tab.steps()
-  const under = () => s().asks === true && !props.flat
+  const under = () => (s().asks === true || s().wide === true) && !props.flat
   return (
     <Column testTag="line">
       <Column testTag={s().tag} gap={10} padding={[10, 10, 10, 14]}>

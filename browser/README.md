@@ -51,12 +51,29 @@ the Browser app, on a phone, a tablet or the desktop:
 - **The tabs** as a grid of small live pictures, with who has each page or its
   site. Whoever waits for the person comes first, incognito tabs have their own
   heading, a tab asleep stays asleep, and a closed one can be brought back.
-- **The page**, live, with touch (a tap clicks, a drag scrolls, a long press is
-  the page's menu) and the page's keyboard. The bar with the address lies over
+- **The page**, live, with touch (a tap clicks, a drag scrolls, a long press
+  holds a part of it) and the page's keyboard. The bar with the address lies over
   its foot on a phone or a tablet, and over the page on a computer. A line with
   it says who has the page and the newest step, with **Take over** and **Give it
   back**; a tap on it lists what the agent did.
-- **Console and network** cards that follow the page live.
+- **A part of the page** that is held, or right-clicked on a computer: it is
+  marked, and its words, its link or its HTML can be taken. A line written under
+  it goes to the Chat of the agent that has the page.
+- **The three dots**: reload, find, a picture and a recording, forward, the site
+  as a phone or as a computer sees it, zoom, where the tab was, forgetting the site.
+- **Recordings** ([Recording a tab](#recording-a-tab)). While a tab is recorded,
+  its page and its place among the tabs say so, and by whom: an agent records too.
+  *Stop* opens the video, with the agent's steps or what was pressed marked on it.
+  From there it is shown to a conversation (as text: what it is, and how an agent
+  gets to its file), put in Storage, shared or downloaded (up to 100 MB; 6 MB in
+  an older iii app), or deleted.
+  The screen says until when the worker keeps it, and, of one that isn't whole,
+  why, in ffmpeg's words. All of them are one step from the tabs, those of one
+  tab from its three dots.
+- **What went wrong** on the page, each thing once and in words, with the request
+  or the stack behind a tap, and a button that takes it to the Chat to be fixed.
+  All of it is one step further: the **console and network** cards, which follow
+  the page live.
 
 An iii app that draws no grid (its catalogue is older than 8) has the tabs as a
 list, and one from before 9 has the bar under the page. How a worker ships such

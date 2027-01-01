@@ -887,6 +887,7 @@ async fn recall_delivery_real_send_invoked_and_notification_ignore_claims() {
                     request(session, "Ledgerly PostgreSQL", None),
                     "caller",
                     false,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -930,6 +931,7 @@ async fn recall_delivery_real_send_invoked_and_notification_ignore_claims() {
             .deps
             .hooks
             .run_pre_generate(
+                &stack.deps,
                 &record,
                 0,
                 None,
@@ -1012,7 +1014,8 @@ async fn recall_delivery_explicit_continuation_uses_active_path_same_channel_onl
             &stack.deps,
             request("continuation", "Continue.", Some(&prior)),
             "caller",
-            false
+            false,
+            None
         )
         .await
         .is_err()
@@ -1336,6 +1339,7 @@ async fn recall_delivery_child_lineage_stays_agent_and_legacy_has_no_authority()
             message: &AgentMessage::user_text("Ledgerly PostgreSQL"),
             entry_id: Some("child-entry"),
             origin: Some(&json!({"kind":"direct"})),
+            sender: None,
             lineage: &lineage,
             caller_holds_session_lock: false,
             skills_explicit: false,

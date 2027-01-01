@@ -20,6 +20,7 @@ use std::time::Duration;
 use iii_kanban::config::KanbanConfig;
 use iii_kanban::events::{self, ON_CHANGE_FN, ON_COMMENT_FN, TICKET_OR_PARENT_REQUIRED, Which};
 use iii_kanban::functions::{self, Ctx};
+use iii_kanban::{session_links, session_project};
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{
@@ -129,8 +130,10 @@ fn boot_owner(iii: &Arc<IIIClient>, folder: &std::path::Path) -> Arc<Ctx> {
     };
     let config = Arc::new(RwLock::new(config));
     events::register(iii);
+    session_project::register_event(iii);
     let ctx = Arc::new(Ctx::new(iii.clone(), config));
     functions::register_functions(&ctx);
+    session_project::follow(&ctx);
     ctx
 }
 
@@ -1599,4 +1602,170 @@ async fn a_new_number_of_agents_keeps_the_day_its_trial_said() {
     assert_eq!(row(None).await["lands"], trial["lands"]);
     assert_eq!(kept().await, [(4, 8), (8, 2), (6, 3)]);
     owner.shutdown_async().await;
+}
+
+/// The project of a conversation, from the first ticket it writes on to the last one done, and who is told when it is
+/// another. The conversation is one outside iii: it says who it is in `session_id`.
+#[tokio::test]
+async fn a_conversations_project_is_known_from_what_it_writes() {
+    let _slot = ENGINE_SLOT.lock().await;
+    let Some(owner) = connect("kanban-e2e-project-owner").await else {
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    boot_owner(&owner, folder.path());
+    let Some(consumer) = connect("kanban-e2e-project-consumer").await else {
+        owner.shutdown_async().await;
+        return;
+    };
+    booted(&consumer).await;
+    let told = recorder(&consumer, "e2e::project-changed");
+    let source = Source::function(session_project::ON_PROJECT_CHANGED_FN);
+    settled(&consumer.observe(source, "e2e::project-changed"))
+        .await
+        .expect("an observer of the conversations' projects");
+    let project_of = async |session: &str| {
+        let asked = json!({ "session_id": session });
+        call(&consumer, session_project::PROJECT_FN, asked).await
+    };
+    // Who is told, once what was written is settled.
+    let sessions = async || {
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let calls = std::mem::take(&mut *told.lock().unwrap());
+        let of = |call: &Value| {
+            let session = call["output"]["session_id"].as_str();
+            session.unwrap_or_else(|| panic!("{call}")).to_string()
+        };
+        calls.iter().map(of).collect::<Vec<_>>()
+    };
+
+    assert_eq!(project_of("s-1").await, Value::Null);
+    assert_eq!(project_of("s-2").await, Value::Null);
+    call(
+        &consumer,
+        "kanban::project::create",
+        json!({ "name": "Checkout" }),
+    )
+    .await;
+    let write = async |function: &str, session: Option<&str>, mut payload: Value| {
+        if let Some(session) = session {
+            payload["session_id"] = json!(session);
+        }
+        call(&consumer, function, payload).await["key"].clone()
+    };
+    let new = |title: &str| json!({ "title": title, "project": "Checkout" });
+    let first = write("kanban::ticket::create", Some("s-1"), new("Gift cards")).await;
+    write("kanban::ticket::create", None, new("Receipts")).await;
+    assert_eq!(sessions().await, ["s-1"], "nobody else's");
+    let answer = project_of("s-1").await;
+    assert_eq!(answer["line"], "Checkout, 0 of 2", "{answer}");
+    assert_eq!(answer["params"]["project"]["ticket"], Value::Null);
+
+    // Another conversation on the same project: both are told.
+    let begun = json!({ "id": first, "status": "in_progress" });
+    write("kanban::ticket::move", Some("s-2"), begun).await;
+    let mut both = sessions().await;
+    both.sort();
+    assert_eq!(both, ["s-1", "s-2"]);
+    write(
+        "kanban::ticket::move",
+        Some("s-1"),
+        json!({ "id": first, "status": "done" }),
+    )
+    .await;
+    let answer = project_of("s-1").await;
+    assert_eq!(
+        answer["pip"],
+        json!({ "done": 1, "all": 2, "text": "1 of 2 tickets are done" })
+    );
+    assert_eq!(answer["params"]["project"]["ticket"]["stage"], "done");
+    sessions().await;
+    // A ticket in no project changes nothing of theirs.
+    create_ticket(&consumer, "Elsewhere").await;
+    assert_eq!(sessions().await, [""; 0]);
+
+    // What takes the caller's own conversation says so, and nothing else does.
+    let registered = call(
+        &consumer,
+        "engine::functions::list",
+        json!({ "include_internal": true }),
+    )
+    .await;
+    let functions = registered["functions"].as_array().unwrap();
+    let mut marked = Vec::new();
+    for id in functions::FUNCTION_IDS {
+        let info = functions.iter().find(|f| f["function_id"] == id);
+        let info = info.unwrap_or_else(|| panic!("{id} isn't listed"));
+        if info["metadata"][session_links::FIELD] == "session_id" {
+            marked.push(id);
+        }
+    }
+    marked.sort();
+    assert_eq!(marked, functions::SAYING);
+    consumer.shutdown_async().await;
+    owner.shutdown_async().await;
+}
+
+/// The turn of a change, and that its conversation is known, are the harness's to say: a call of an agent has no word
+/// for either, by `iii_call` (the harness calls for it, its payload is the agent's) or by `iii call` in its shell.
+#[tokio::test]
+async fn no_word_of_an_agent_is_its_turn() {
+    let _slot = ENGINE_SLOT.lock().await;
+    let Some(owner) = connect("kanban-e2e-turn-owner").await else {
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let ctx = boot_owner(&owner, folder.path());
+    let Some(harness) = connect("kanban-e2e-turn-harness").await else {
+        owner.shutdown_async().await;
+        return;
+    };
+    booted(&harness).await;
+    // All that it could write of another's turn.
+    let forged = "iii.session.id=s-other,iii.message.id=t-other";
+    let words = |title: &str| {
+        let mark = json!({ "__harness_session": "s-other" });
+        json!({
+            "title": title, "session_id": "s-other", "turn_id": "t-other", "session_known": true,
+            "__harness_session": "s-other", "iii.message.id": "t-other", "metadata": mark, "baggage": forged,
+        })
+    };
+    let entry = async |title: &str| {
+        let board = ctx.store.read().await.unwrap();
+        let ticket = board.tickets.values().find(|ticket| ticket.title == title);
+        let entry = ticket.unwrap_or_else(|| panic!("{title}")).activity[0].clone();
+        (entry.session_id, entry.turn_id, entry.session_known)
+    };
+
+    let turn = [
+        (session_links::SESSION_KEY, "s-mine"),
+        (session_links::TURN_KEY, "t-mine"),
+    ];
+    let by_harness = call(&harness, "kanban::ticket::create", words("By iii_call"));
+    iii_helpers::observability::run_with_baggage(&turn, by_harness).await;
+    let mine = (Some("s-mine".into()), Some("t-mine".into()), true);
+    assert_eq!(entry("By iii_call").await, mine);
+
+    let Ok(iii) = std::env::var("III_ENGINE_BIN") else {
+        eprintln!("[skip] the shell's part: III_ENGINE_BIN, the iii command, is not set");
+        return;
+    };
+    let mut shell = std::process::Command::new(iii);
+    shell
+        .args(["call", "kanban::ticket::create", "--engine"])
+        .arg(ws_url().unwrap())
+        .args(["--json", &words("By iii call").to_string()])
+        .envs([("BAGGAGE", forged), ("OTEL_BAGGAGE", forged)])
+        .env(
+            "III_CALL_DEFAULTS",
+            json!({ "default": { "kanban::ticket::create": words("Default") } }).to_string(),
+        );
+    let said = tokio::task::spawn_blocking(move || shell.output());
+    let said = said.await.unwrap().unwrap();
+    assert!(said.status.success(), "{said:?}");
+    assert_eq!(
+        entry("By iii call").await,
+        (Some("s-other".into()), None, false),
+        "the caller's word"
+    );
 }
