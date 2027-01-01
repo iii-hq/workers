@@ -178,7 +178,7 @@ import {
   limitDismissed,
 } from '@/lib/limit-card'
 import { linkedExtra, linkedItems, linkHolder } from '@/lib/linked-items'
-import { onDraftReplaced } from '@/lib/live-drafts'
+import { liveDraftText, onDraftReplaced } from '@/lib/live-drafts'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
   type ProviderListEntry,
@@ -220,6 +220,7 @@ import {
   useExtSessionChips,
   useExtSessionTurnSummaries,
 } from '@/lib/ui-slots'
+import { unsentText } from '@/lib/unsent-chats'
 import { isNameOnly, withBytes } from '@/lib/unsent-files'
 import { cn } from '@/lib/utils'
 import { VOICE_ACTION_ID } from '@/lib/voice-setup'
@@ -2439,6 +2440,12 @@ export function ChatView({
             root: conversation.workingDir ?? undefined,
             profile: conversation.agentProfile?.id,
             seated: conversation.seatedBy === 'default',
+            written:
+              unsentText(
+                conversation,
+                liveDraftText(conversation.id),
+              ).trim() !== '' ||
+              (conversation.draftAttachments?.length ?? 0) > 0,
           }
         : null,
     settings: chatSettings,

@@ -103,11 +103,7 @@ import {
   mentionDeleted,
   mentionRenamed,
 } from '@/lib/mentions/views'
-import {
-  chatFields,
-  type NewChatStart,
-  namesSpeed,
-} from '@/lib/new-chats'
+import { chatFields, type NewChatStart, namesSpeed } from '@/lib/new-chats'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -4445,9 +4441,7 @@ export function useConversations(
         id,
       }
       setConversations((list) =>
-        list.some((c) => c.id === id)
-          ? list
-          : [restored, ...list],
+        list.some((c) => c.id === id) ? list : [restored, ...list],
       )
       clearConversationMissing(id)
     },
@@ -5038,7 +5032,10 @@ export function useConversations(
         c.id === id ? edit(c) : c,
       )
       patchConversation(id, edit)
-      if (byPerson && start) saveLastModel(start.selection.model)
+      if (byPerson && start) {
+        seatedRef.current.delete(id)
+        saveLastModel(start.selection.model)
+      }
     },
     [patchConversation, onLastUsed],
   )

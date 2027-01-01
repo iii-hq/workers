@@ -4,9 +4,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { BUILT_IN_CATALOG } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
+import { liveDraftText } from '@/lib/live-drafts'
 import { NEW_CHAT_MODEL_FN } from '@/lib/new-chats'
 import { loadLastModel, saveActiveId, saveLastModel } from '@/lib/storage'
-import { loadUnsentChat } from '@/lib/unsent-chats'
+import { loadUnsentChat, unsentText } from '@/lib/unsent-chats'
 import type { Conversation } from '@/types/chat'
 import { type ConversationsApi, useConversations } from './use-conversations'
 import {
@@ -52,6 +53,7 @@ function Probe({
             projectId: 'prj_1',
             profile: chat.agentProfile?.id,
             seated: chat.seatedBy === 'default',
+            written: unsentText(chat, liveDraftText(chat.id)).trim() !== '',
           }
         : null,
     settings: { ...settings, newChatsStored: stored },
@@ -243,6 +245,47 @@ it('leaves a chat written before there was a default on its model', async () => 
   saveActiveId('old')
   await show()
   expect(draft()).toMatchObject({ id: 'old', model: 'here::two' })
+})
+
+const reload = async () => {
+  await act(async () => root.unmount())
+  root = createRoot(document.createElement('div'))
+  await show(true)
+}
+
+it('keeps the model a chat was written for when the default changes', async () => {
+  await show()
+  const id = draft().id
+  await act(async () => api.setDraftText(id, 'Half a thought'))
+  const other = { harness: 'iii', model: 'here::two' }
+  call.mockResolvedValue({ selection: other, source: 'global' })
+  await show(true)
+  expect(draft()).toMatchObject({ id, model: OPUS })
+  await reload()
+  expect(draft()).toMatchObject({ id, model: OPUS, seatedBy: 'default' })
+  // Emptied it is a new chat like any other.
+  await act(async () => api.setDraftText(id, ''))
+  await show(true)
+  expect(draft()).toMatchObject({ model: 'here::two' })
+})
+
+it('leaves the default’s options behind with its model, also after a reload', async () => {
+  const options = [{ id: 'contextWindow', value: '1m' }]
+  call.mockResolvedValue({ selection: { ...DEFAULT, options } })
+  await show()
+  await act(async () => api.setDraftText(draft().id, 'Half a thought'))
+  await reload()
+  expect(draft()).toMatchObject({ modelOptions: options })
+  await act(async () => api.setModel(draft().id, 'claude-code::sonnet'))
+  expect(draft().modelOptions).toBeUndefined()
+})
+
+it('brings a harness picked before its models were read back', async () => {
+  await show()
+  await act(async () => api.setHarness(draft().id, 'acp-codex', null, true))
+  await act(async () => api.setDraftText(draft().id, 'Half a thought'))
+  await reload()
+  expect(draft()).toMatchObject({ harness: 'acp-codex', model: null })
 })
 
 it('brings the options picked for an unsent chat back with it', async () => {

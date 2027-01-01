@@ -12,6 +12,7 @@ import {
   parseProjectNewChats,
   readNewChatStart,
 } from '@/lib/new-chats'
+import { hasStarted, markStarted } from '@/lib/unsent-chats'
 
 export interface NewChatStartInput {
   /** The unsent chat; null when there is nothing to seat. */
@@ -23,6 +24,9 @@ export interface NewChatStartInput {
     profile?: string
     /** It sits on the default already, which may be taken away. */
     seated?: boolean
+    /** Somebody wrote in it: once it has its model, it keeps that, also when
+     *  the default changes. */
+    written?: boolean
   } | null
   /** `useChatSettings`: whether a default is set anywhere. */
   settings: Pick<
@@ -55,7 +59,7 @@ export function useNewChatStart({
   catalog,
   seat,
 }: NewChatStartInput): boolean {
-  const id = chat?.id ?? null
+  const id = chat && !(chat.written && hasStarted(chat.id)) ? chat.id : null
   const projectId = chat?.projectId
   const root = chat?.root
   const profile = chat?.profile
@@ -113,6 +117,9 @@ export function useNewChatStart({
   const waiting =
     id !== null &&
     (unread || (question !== null && settled !== `${id} ${question}`))
+  useEffect(() => {
+    if (id !== null && available && !waiting) markStarted(id)
+  }, [id, available, waiting])
   const [overdue, setOverdue] = useState<string | null>(null)
   useEffect(() => {
     if (!waiting) return
