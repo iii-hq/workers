@@ -2485,8 +2485,10 @@ with the same user message (no second one is appended), on the session's
 current options and a newly resolved account, so a client that wrote
 `claude_account` first ("Continue in …") runs it there. The options are
 those a send naming nothing would take: the last turn's model, provider,
-reasoning, prompt, skills and policy, the configured per-turn limits, and its
-working folder but none of its send's own metadata, except what marks a turn of
+reasoning, prompt, skills and policy and the configured per-turn limits. It runs
+in the folder the session has now (`metadata.fs_scope.root`), else in the last
+turn's, where one held to its folder always stays. None of that send's own
+metadata comes along, except what marks a turn of
 a side chat of another harness's conversation or one that answers words said
 aloud; the failed turn's output contract stays. A sub-agent's account resolves
 from its parent's current turn. A turn that had streamed part of an answer continues with the

@@ -957,6 +957,14 @@ pub(crate) fn busy(session_id: &str) -> HarnessError {
     )
 }
 
+/// The folder a session says it works in.
+fn stored_folder(metadata: &serde_json::Map<String, Value>) -> Option<&str> {
+    metadata
+        .get(crate::types::turn::FS_SCOPE_KEY)?
+        .get(crate::types::turn::FS_SCOPE_ROOT_KEY)?
+        .as_str()
+}
+
 /// What a retry decides from the session's last turn.
 fn retry_gate(record: Option<&TurnRecord>, session_id: &str) -> Result<(), HarnessError> {
     let Some(record) = record else {
@@ -985,18 +993,26 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
     crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
     let cfg = deps.cfg().await;
     let session = deps.session().await;
-    if let Some(metadata) = session.metadata_of(session_id).await? {
-        crate::functions::send::ensure_writable(&metadata, session_id)?;
-    }
     // The turn's first step takes the same lock: the nudge lands before it reads.
     let _guard = deps.locks.guard(session_id).await;
+    let metadata = session.metadata_of(session_id).await?;
+    if let Some(metadata) = &metadata {
+        crate::functions::send::ensure_writable(metadata, session_id)?;
+    }
     let failed = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
     retry_gate(failed.as_ref(), session_id)?;
     let failed = failed.expect("the gate refuses a missing turn");
     // The session's current options, as a send naming nothing would take
     // them; the account resolves anew when the turn starts (a sub-agent's
     // from its parent's current turn).
-    let options = crate::functions::send::next_turn_options(deps, &cfg, &failed).await?;
+    let mut options = crate::functions::send::next_turn_options(deps, &cfg, &failed).await?;
+    // The chat can have another folder since that turn failed, such as when the
+    // old one is gone. One that is held to its folder stays there.
+    if !failed.options.keeps_to_folder()
+        && let Some(folder) = metadata.as_ref().and_then(stored_folder)
+    {
+        options.set_filesystem_root(folder);
+    }
     let lineage = crate::functions::send::TurnLineage::continuing(&failed);
     // A sub-agent's parent heard the failure: it hears the retried end too.
     let readded = match req.report_to_parent {

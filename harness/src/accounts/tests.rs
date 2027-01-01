@@ -1459,6 +1459,31 @@ async fn retry_starts_a_turn_from_the_transcript_with_no_account_yet() {
     assert_eq!(busy.rejected_code().as_deref(), Some("busy"));
 }
 
+// Prevents: a retry that starts in a folder the chat has left, perhaps because
+// it is gone, and one that takes a held chat out of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_runs_in_the_folder_the_chat_has_now() {
+    let held = json!({ "root": "/w/acme/sub", "boundary": "workspace" });
+    let free = json!({ "root": "/w/acme/sub" });
+    for (ran_in, goes_on) in [(free, "/w/acme"), (held, "/w/acme/sub")] {
+        let now = json!({ "fs_scope": { "root": "/w/acme" } });
+        let fake = Fake::with_accounts(now).await;
+        let mut failed = failed_turn(false);
+        failed.options.metadata = Some(json!({ "fs_scope": ran_in }));
+        crate::state::put_turn(&fake.deps.iii, &failed, TIMEOUT)
+            .await
+            .unwrap();
+        let again = RetryRequest {
+            session_id: S.into(),
+            report_to_parent: None,
+        };
+        retry(&fake.deps, again).await.unwrap();
+        let record = crate::state::get_turn(&fake.deps.iii, S, TIMEOUT).await;
+        let options = record.unwrap().unwrap().options;
+        assert_eq!(options.filesystem_root(), Some(goes_on));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retry_runs_on_the_options_a_plain_send_would_take() {
     let fake = Fake::with_accounts(json!({})).await;
