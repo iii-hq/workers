@@ -325,7 +325,7 @@ async fn no_private_value_reaches_a_widget_in_the_words_of_a_hook_or_of_the_gate
 /// A gate that fails quotes it too, in its error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_private_value_reaches_a_widget_in_the_error_of_a_gate_that_fails() {
-    const KEY: &str = "qy_live_canary_7f3a91c2";
+    const KEY: &str = crate::private_form::tests::KEY;
     let gate = json!({ "decision": "continue", "targets": [GATE] });
     let fails = json!({ "code": "INTERNAL", "message": format!("{KEY} is no album") });
     let (answer, _, _) = run_on_engine_refusing_with(
