@@ -1,13 +1,21 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  it,
+  type MockInstance,
+  vi,
+} from 'vitest'
 import { Composer } from './Composer'
 
 /** Stop takes Send's place the moment a message is out. */
 
 let root: Root
 let now = 10_000
+let clock: MockInstance<() => number>
 const onStop = vi.fn()
 const onSubmit = vi.fn()
 
@@ -16,7 +24,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   // Another test's click is long ago.
   now += 60_000
-  vi.spyOn(performance, 'now').mockImplementation(() => now)
+  clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
   root = createRoot(document.body.appendChild(document.createElement('div')))
 })
 afterEach(async () => {
@@ -52,9 +60,13 @@ const click = (label: string, detail: number) =>
   act(async () => {
     const button = document.querySelector(`[aria-label="${label}"]`)
     if (!button) throw new Error(`no button "${label}"`)
-    button.dispatchEvent(
-      new MouseEvent('click', { bubbles: true, cancelable: true, detail }),
-    )
+    const event = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+      detail,
+    })
+    Object.defineProperty(event, 'timeStamp', { value: now })
+    button.dispatchEvent(event)
   })
 
 it('the second click of a double click on Send does not stop the agent', async () => {
@@ -77,6 +89,32 @@ it('not in the composer that takes over after the first message of a chat either
   now += 200
   await click('stop generating', 2)
   expect(onStop).not.toHaveBeenCalled()
+})
+
+it('nor when the page was busy and gets round to that click late', async () => {
+  await show(false)
+  await click('send message', 1)
+  await show(true)
+  now += 200
+  clock.mockReturnValue(now + 5_000)
+  await click('stop generating', 2)
+  expect(onStop).not.toHaveBeenCalled()
+})
+
+it('nor a second click before the page got round to the first', async () => {
+  // Both on Send, 700 ms apart; the page comes to them after two seconds.
+  await show(false)
+  const first = now
+  clock.mockReturnValue(first + 2_000)
+  await click('send message', 1)
+  await show(true)
+  now = first + 700
+  clock.mockReturnValue(first + 2_050)
+  await click('stop generating', 1)
+  expect(onStop).not.toHaveBeenCalled()
+  now = first + 2_600
+  await click('stop generating', 1)
+  expect(onStop).toHaveBeenCalledOnce()
 })
 
 it('a key stops at once', async () => {
