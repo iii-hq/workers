@@ -208,7 +208,8 @@ pub struct Row {
     pub observes: Vec<String>,
     pub places: Vec<Place>,
     pub written_ms: i64,
-    /// The person keeps it somewhere: it stays when the conversation goes.
+    /// The person keeps it on the Dashboard: only they remove it. It goes with its
+    /// conversation all the same.
     pub kept: bool,
     /// What went wrong with this version on the person's screen.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -220,7 +221,7 @@ impl From<Widget> for Row {
         Self {
             version: widget.version(),
             written_ms: widget.now().written_ms,
-            kept: !widget.kept.is_empty(),
+            kept: widget.dashboard.is_some(),
             widget_id: widget.id,
             session_id: widget.session_id,
             title: widget.title,
@@ -301,8 +302,8 @@ pub struct RemoveResponse {
 
 async fn remove(worker: Arc<Worker>, caller: Caller, req: RemoveRequest) -> Res<RemoveResponse> {
     let widget = own(&worker, &caller, req.widget_id).await?;
-    if caller.agent && !widget.kept.is_empty() {
-        let why = "the person keeps this widget somewhere: only they remove it";
+    if caller.agent && widget.dashboard.is_some() {
+        let why = "the person keeps this widget on the Dashboard: only they remove it";
         return Err(refuse(codes::FORBIDDEN, why));
     }
     worker.remove(widget.id).await?;

@@ -23,3 +23,5 @@ how a sale went. For one answer write a widget in the conversation, and never bo
   change that block alone, or what they name of the page, and say in words only what the page doesn't show.
 - A page stays open for days: `useObserve` what it shows, so that it is never old.
 - A new version starts the page again. Change what was asked, and leave the other blocks as they are.
+- `kept: true`, in what `widgets::read` answers: the person has it on their Dashboard. A function that a new version calls or
+  observes for the first time waits there until they say yes, so add one only for what they asked.

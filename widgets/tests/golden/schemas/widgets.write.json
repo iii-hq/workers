@@ -142,6 +142,10 @@
             "description": "It is on the engine now.",
             "type": "boolean"
           },
+          "new": {
+            "description": "Only on the Dashboard: the version there is now does this, and the person hasn't said yes to it. Until then it isn't done there.",
+            "type": "boolean"
+          },
           "title": {
             "description": "What its worker calls it.",
             "type": [
@@ -153,7 +157,8 @@
         "required": [
           "does",
           "function_id",
-          "here"
+          "here",
+          "new"
         ],
         "type": "object"
       },

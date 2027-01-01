@@ -378,6 +378,54 @@ async fn a_feed_is_of_who_may_observe_and_ends_with_the_widget() {
     assert_eq!(got.lock().unwrap().len(), 1);
 }
 
+/// The worker starts again with its updates: the engine brings it the observers there
+/// are, and it knows none of their passes. The app hears of that, and opens the
+/// widget again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_observer_of_before_the_worker_started_again_is_told_that_its_pass_is_gone() {
+    let Some(mut stack) = stack().await else {
+        return;
+    };
+    let written = stack.write(photos_widget()).await;
+    let id = json!({ "widget_id": written["widget_id"] });
+    let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let on_feed = move |observed: iii_sdk::Observed| {
+        let _ = tell.send(observed.output);
+        Ok::<_, Error>(json!({}))
+    };
+    let iii = stack.iii.clone();
+    iii.register_function("test-app::on-feed", RegisterFunction::new(on_feed));
+    let observe = async |id: &str, widget: Value| {
+        let opened = call(&iii, "widgets::open", widget).await.unwrap();
+        let source = iii_sdk::Source::function("widget::feed")
+            .args(json!({ "pass": opened["pass"], "fn": "photos::on-progress" }))
+            .capture([iii_sdk::protocol::Capture::Output]);
+        let options = iii_sdk::ObserverOptions::default().id(id);
+        let observer = iii.observe_with(source, "test-app::on-feed", options);
+        observer.ready().await.unwrap();
+        observer
+    };
+    let first = observe("test-feed", id.clone()).await;
+    let code: Arc<Mutex<Option<String>>> = Arc::default();
+    let of = code.clone();
+    first.on_state_change(move |_, reason| {
+        *of.lock().unwrap() = reason.map(|reason| reason.code.clone());
+    });
+
+    stack.widgets = None;
+    stack.widgets = Some(widgets(&stack.url, &stack.folder).await);
+    let gone = async || code.lock().unwrap().as_deref() == Some("pass_gone");
+    until("its refusal", gone).await;
+
+    observe("test-feed-again", id).await;
+    stack.tell(json!({ "moved": 1 })).await;
+    let event = tokio::time::timeout(std::time::Duration::from_secs(10), told.recv()).await;
+    assert_eq!(
+        event.unwrap().unwrap(),
+        Some(json!({ "event": { "moved": 1 } }))
+    );
+}
+
 /// Each conversation's calls leave the harness by the same door, so a widget that
 /// observes a function could hear what another one was answered. Only a real
 /// harness can tell them apart.
@@ -509,8 +557,34 @@ async fn beside_an_older_harness_nobody_is_taken_for_the_person() {
     );
 }
 
+/// The worker `home`, as far as a page on the Dashboard goes: its views, and the
+/// word of each change.
+fn home(iii: &Arc<IIIClient>) -> Arc<Mutex<Vec<Value>>> {
+    let views: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let all = views.clone();
+    let get = move |_: Value| {
+        let views = all.lock().unwrap().clone();
+        Ok::<_, Error>(json!({ "v": 1, "rev": 1, "views": views, "takes": ["page"] }))
+    };
+    iii.register_function("home::get", RegisterFunction::new(get));
+    let all = views.clone();
+    let apply = move |asked: Value| {
+        for op in asked["ops"].as_array().unwrap() {
+            assert_eq!(op["op"], "remove_view", "{asked}");
+            all.lock().unwrap().retain(|view| view["id"] != op["view"]);
+        }
+        Ok::<_, Error>(json!({}))
+    };
+    iii.register_function("home::apply", RegisterFunction::new(apply));
+    iii.register_function(
+        "home::on-changed",
+        RegisterFunction::new(|told: Value| Ok::<_, Error>(told)).private(),
+    );
+    views
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_deleted_conversation_takes_its_widgets_and_the_kept_one_stays() {
+async fn a_deleted_conversation_takes_its_widgets_also_off_the_dashboard() {
     let Some(stack) = stack().await else {
         return;
     };
@@ -524,8 +598,42 @@ async fn a_deleted_conversation_takes_its_widgets_and_the_kept_one_stays() {
     });
     let gone = stack.write(drawing.clone()).await;
     let kept = stack.write(drawing).await;
-    let keep = json!({ "widget_id": kept["widget_id"], "where": "home/work/1", "kept": true });
-    call(&stack.iii, "widgets::keep", keep).await.unwrap();
+    let id = kept["widget_id"].as_str().unwrap();
+    let home_worker = connect(&stack.url, "home");
+    let views = home(&home_worker);
+    let saw = json!({ "calls": [], "observes": [] });
+    *views.lock().unwrap() = vec![
+        json!({ "id": "today", "name": "Today", "items": [] }),
+        json!({ "id": "sale", "name": "Hello", "items": [], "page": format!("widgets/{id}"), "saw": saw }),
+    ];
+    // It hears by itself of a `home` that came, and of each change of it.
+    let is_kept = async || {
+        let list = call(&stack.iii, "widgets::list", json!({})).await.unwrap();
+        let list = list["widgets"].as_array().unwrap().clone();
+        let its = list
+            .iter()
+            .find(|one| one["widget_id"] == kept["widget_id"]);
+        its.unwrap()["kept"] == true
+    };
+    until("the page on the Dashboard", is_kept).await;
+    let sale = views.lock().unwrap().pop().unwrap();
+    let changed = CallRequest::new("home::on-changed", json!({ "rev": 2 }));
+    home_worker.call(changed.clone()).await.unwrap();
+    until("the page off the Dashboard", async || !is_kept().await).await;
+    views.lock().unwrap().push(sale);
+    home_worker.call(changed).await.unwrap();
+    until("the page on the Dashboard again", is_kept).await;
+    let named = async |asks| call(&stack.iii, "widgets::kept", asks).await.unwrap();
+    let hello = json!({ "widget_id": id, "session_id": TALK, "title": "Hello" });
+    // It goes with the one that its own was started from, however far above.
+    for session_id in [TALK, harness::ABOVE, harness::ABOVE_ALL] {
+        let asks = json!({ "session_ids": ["another", session_id] });
+        assert_eq!(named(asks).await, json!({ "widgets": [hello] }));
+    }
+    let none = json!({ "widgets": [] });
+    assert_eq!(named(json!({ "session_ids": ["another"] })).await, none);
+    assert_eq!(named(json!({ "archived": true })).await, none);
+
     // Only iii says that a conversation is gone.
     let made_up = made_up(
         "widgets::on-conversation-deleted",
@@ -541,16 +649,21 @@ async fn a_deleted_conversation_takes_its_widgets_and_the_kept_one_stays() {
         json!({ "session_id": TALK, "timestamp": 1 }),
     );
     // The worker's observer may still be on its way.
-    until("the end of the widget", async || {
+    until("the end of the widgets", async || {
         stack.iii.call(told.clone()).await.unwrap();
-        let list = call(&stack.iii, "widgets::list", json!({})).await.unwrap();
-        list["widgets"].as_array().unwrap().len() == 1
+        stack.list().await == 0
     })
     .await;
     let open = |widget: &Value| json!({ "widget_id": widget["widget_id"] });
-    assert!(call(&stack.iii, "widgets::open", open(&kept)).await.is_ok());
-    assert_eq!(
-        stack.refused("widgets::open", open(&gone)).await,
-        "not_found"
-    );
+    for widget in [&kept, &gone] {
+        assert_eq!(
+            stack.refused("widgets::open", open(widget)).await,
+            "not_found"
+        );
+    }
+    until("the view off the Dashboard", async || {
+        views.lock().unwrap().len() == 1
+    })
+    .await;
+    assert_eq!(views.lock().unwrap()[0]["id"], "today");
 }

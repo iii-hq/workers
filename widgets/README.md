@@ -179,8 +179,8 @@ message quotes it: `> [what it says](iii://widget/<widget_id>#<testTag>)`, or
 without `#<testTag>` for the whole page.
 
 `can` says each function of the widget's lists, for the person: `{ function_id,
-does: "reads" | "changes" | "observes", title?, here }`. `here: false`: no worker
-of this engine has it now.
+does: "reads" | "changes" | "observes", title?, here, new? }`. `here: false`: no
+worker of this engine has it now. `new` is [the Dashboard's](#on-the-dashboard).
 
 Codes: `wont_compile`, `changed_meanwhile` (somebody wrote it since: read it
 again), `not_yours`, `not_found`, `not_here`, `too_big`, `bad_request`,
@@ -212,7 +212,7 @@ they say nothing: the widget is drawn when an app opens.
 | Widgets of one conversation together | 8 MB on the disk. Past it, a widget may still be written smaller than it is: its older versions go to make room |
 | All widgets together | 512 MB on the disk. Past it, the ones that nobody keeps and nobody looked at for 7 days go, the oldest first; when that isn't enough, one more is refused and none goes |
 | Versions of a widget | The last 3 |
-| A widget nobody writes or opens | 90 days, unless it is kept |
+| A widget nobody writes or opens | 90 days, unless it is on the Dashboard |
 | Calls | Reads: 8, then one a second. Changes: 8 for one touch. 8 without an answer at once |
 | Reads that [spend a quota](#for-who-writes-a-worker) | Without a touch: each one once as the widget opens, and the same again after 60 s. 30 in 5 minutes for a conversation |
 | Events | 8 observers for a place, 500 in all, 20 a second for each, 64 KiB each |
@@ -224,16 +224,17 @@ None. The widgets are in `./data/widgets` of the engine's project, or in
 
 ```text
 w_ad793fb6ec81457b/
-  widget.json      title, lists, conversation, versions, who keeps it
+  widget.json      title, lists, conversation, versions, what the person saw on the Dashboard
   1.tsx            what the agent wrote
   1.js             the same, compiled
 sdk/<hash>.js      the SDK each version was written with, once for all
+left.json          the widgets that are gone, and whose views are still on the Dashboard
 ```
 
 ## Permissions and safety
 
 Agents may write, read, list and remove the widgets of their own conversation.
-What the app calls (`widgets::open`, `keep`, `report`, `widget::*`) is refused to
+What the app calls (`widgets::open`, `kept`, `report`, `widget::*`) is refused to
 them, and `code-runner` and `fp` don't reach `widget::*` for them either.
 
 Which conversation calls is the harness's word: its mark on the call, or else the
@@ -261,7 +262,9 @@ holds its script, from the outside in:
    While events come it asks the rules again: before the next one goes out when the
    harness heard that they changed, and at the latest after 3 seconds. Nothing runs
    in a conversation that is archived, not even a read, and it hears nothing more
-   from then on in the same way.
+   from then on in the same way. The one exception is a page that the person keeps
+   [on the Dashboard](#on-the-dashboard): there it reads and observes, and changes
+   nothing.
 
 **The compiler is no wall.** It reads the names in the source and says what is
 wrong, for the author. A name put together as the widget runs, it can't read;
@@ -300,7 +303,8 @@ card, two VMs) is for the tests of each host.
 
 ### Opening one
 
-`widgets::open { widget_id }` answers:
+`widgets::open { widget_id, place? }` answers what follows. `place` is `"chat"`
+unless said, or [`"dashboard"`](#on-the-dashboard).
 
 ```jsonc
 {
@@ -335,8 +339,7 @@ card, two VMs) is for the tests of each host.
 - One with `page` in its places is a card in the conversation: the same message,
   under it a foot of the app's (its title, whether it is live, `Open`). The card
   takes no touch but the one that opens the page, wherever it is.
-- A cell of the Dashboard mounts the widget `main`, by the sizes it has. The
-  Context mounts the page `root` with `{ place: "context", width }`, in dp. A page
+- The Context mounts the page `root` with `{ place: "context", width }`, in dp. A page
   mounts the same `root` with `{ place: "page" }` and no `width`, which `root`
   reads only once: without it the widget goes by the width in `env`, which follows
   the pane. Send `env` with the page's own width, not the window's.
@@ -381,18 +384,21 @@ the host's to deal with:
 | `refused` | `code`, `message`, `retry_ms` with `too_soon` | Nothing ran |
 | `asks` | `ask_id`, `expires_ms` | The person has to allow this call |
 
-What the host does for each `code` of a refusal:
+What the host does for each `code` of a refusal, of a call or of
+[what is observed](#what-is-observed):
 
 | `code` | |
 |---|---|
-| `pass_gone` | Open the widget again, once, and send the call again with the new pass. The same `version`: the script stays as it is |
+| `pass_gone` | This worker knows the pass no more: nobody used it for 12 hours, a thousand newer ones came, or this worker started again. Open the widget again, once, and send the call again, or observe again, with the new pass. The same `version`: the script stays as it is |
 | `old_version` | Open the widget again and draw the new version |
 | `needs_a_tap` | For the script. It means a mistake of the widget |
 | `not_listed`, `not_allowed` | For the script |
 | `too_often`, `still_running` | For the script. A button waits by itself, see below |
 | `too_soon` | For the script: `retry_ms` says when it may ask again. Don't open the widget again for it. Over a minute, the app says so too, see below |
-| `gate_away` | "This engine can't check what a widget may do now" |
+| `gate_away` | "This engine can't check what a widget may do now". Open the widget again when the harness or session-manager is back, and observe again what ended so |
 | `archived`, `no_conversation` | "Its conversation is archived" and "is gone" |
+| `not_kept` | On the Dashboard: the person took it off. Close it |
+| `not_seen` | On the Dashboard: the function is new there, and waits for the person |
 | `no_turn`, `another_harness`, `side_chat` | The conversation has no rules for a widget's calls |
 | `yes_gone` | The question is too old, or was for something else. Ask again at the next touch |
 
@@ -426,7 +432,9 @@ since when what it shows is: "Some of this is from 14:02", the time of that
 answer. The line goes with the next answer to the same `fn` and `payload`. It goes
 too when 10 s have passed since `retry_ms` was over and the script hasn't asked
 again (`useCall` does so at once): it shows that no more. It is the app that says
-it, for a script may forget to.
+it, for a script may forget to. On the Dashboard, where the page's conversation is
+archived or its version can do more than the person saw, one line says both: "Its
+conversation is archived, so its buttons are off. Some of this is from 14:02".
 
 **The same touch twice.** An app that lost the answer sends the same call again
 with the same `tap`: it runs once, and both get the same answer.
@@ -438,18 +446,21 @@ puts `pass` in `args` and nothing else, and observes it on the engine with
 `capture: ["output"]`. Each event is `{ event }`, which goes to the script as it
 is. Refusals are the codes above, with `too_often` for a ninth observer. A refusal
 may also come later, to an observer that was taken: it ends in `error` with
-`not_allowed` when the rules were made tighter, `archived` or `no_conversation`,
-with the next event. That one is over: don't observe again by
-yourself, and keep what is drawn.
+`not_allowed` when the rules were made tighter, `archived`, `no_conversation` or
+`not_kept`, with the next event. But for `pass_gone` and `gate_away` that one is
+over: don't observe again by yourself, and keep what is drawn.
 
 - Observe while the widget is on the screen, and end it when it isn't.
-- An observer ends by itself when the widget is written again, is removed, or
-  this worker starts again: open the widget, and observe with the new pass.
+- An observer ends by itself when the widget is written again or is removed: open
+  the widget, and observe with the new pass. It doesn't end because nothing
+  happened for long, or because its pass wasn't used. When this worker starts
+  again the engine brings it the observers there are, with passes it doesn't know,
+  and each is refused with `pass_gone`.
 - Events come as they happened, at most 20 a second; past 64 that wait, some are
   dropped. A widget reads once as it opens. While the gate doesn't answer none
   comes, and the observer stays.
 
-### When it changes, fails or is kept
+### When it changes or fails
 
 - One observer of `widgets::on-change` for the app, with args `{ draws, pages }`, for as
   long as it is connected. Its target is a function of the app: what the harness
@@ -461,9 +472,37 @@ yourself, and keep what is drawn.
   (its `text` when there is none) with a way to run it again. An agent that is
   at work is told, once for a version. `{ told: false }`: it rests, so offer
   "Tell the agent", which reports again with `tell: true` and starts its turn.
-- `widgets::keep { widget_id, where, kept }` when the person puts it on a
-  Dashboard or takes it away. `where` is the app's own name for the place, the
-  same for both.
+
+### On the Dashboard
+
+The person keeps a page there, and the worker
+[`home`](https://github.com/iii-hq/workers/tree/main/home) has it: a view with
+`page: "widgets/<widget_id>"` and `saw: { calls, observes }`, the lists of the
+widget as the person saw them. `home` takes both from the person's apps and from
+nobody else. This worker reads `home::get` and observes `home::on-changed`. What
+it learns there is all it goes by: an app that says `place: "dashboard"` of a
+page that isn't there gets `not_kept`.
+
+- Open it with `place: "dashboard"`, after the view is there. Its pass is of that
+  place, and is worth nothing more once the view is off.
+- A version that does more than the person saw goes on with what they did. What
+  is new has `new: true` in `can`, and each call or observer of it is refused
+  (`not_seen`), with a touch or without. When the person says yes, the app writes
+  the new lists in the view (`set_view { view, saw }`) and opens the page again.
+  To observe a function and to call it are two things.
+- In two views it is one widget: a yes in either is one, and it is kept for as
+  long as one of them is there.
+- `archived` in the answer is the conversation that is in the archive: its own,
+  or the one that its own was started from. Reads and observers go on, by the
+  rules of the conversation as always. A change is refused (`archived`).
+- Its conversation is deleted: the widget goes, and this worker takes its views
+  off, by a change of Home as any other. While `home` can't, it stays to be done.
+  Somebody may undo that change: the view is back with nothing in it, and
+  `widgets::open` says `not_found`.
+- `widgets::kept { session_ids }` → `{ widgets: [{ widget_id, session_id, title
+  }] }`, the ones there that go with these conversations and with those started
+  from them, for the question before a deletion. `{ archived: true }` is for the
+  whole archive.
 
 ### What a host keeps, and the test each has
 
@@ -487,6 +526,7 @@ like it.
 | A page and its card are two places | Each has a VM and a pass of its own, and one goes on when the other crashes. `Stop it` is of the widget: both end, wherever it was said |
 | The card of a page changes nothing | A touch on a button in it opens the page, and the script hears nothing |
 | A page says something over the app only after the finger | A `toast` from a timer, or 6 s after the touch and the answer to what it asked for, isn't shown |
+| On the Dashboard it does what the person saw, and no more | A version with one more function calls it from a button: the script gets `not_seen`, and its reads go on |
 | While the person points at the page, a press is the app's | A press on a button of the page puts the block's quote in the message, and the script hears nothing |
 | A question is the harness's | A card whose `by` is another widget isn't shown |
 
