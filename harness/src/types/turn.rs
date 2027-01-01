@@ -649,6 +649,11 @@ pub struct TurnRecord {
     /// taken when the stop or the message came.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<i64>,
+    /// The chat whose agent stopped it. The first stop decides: a later one,
+    /// a person's included, changes nothing. Absent on a turn a person
+    /// stopped, and when nobody knows who did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<crate::calling_chat::Sender>,
     /// When the last message of a person that this turn took in came. See
     /// [`Self::written_after_stop`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -712,6 +717,16 @@ pub struct TurnRecord {
     /// [`FunctionsSnapshot::permitted_digests`]: crate::discovery::FunctionsSnapshot::permitted_digests
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub functions_acknowledged: Option<Vec<u32>>,
+    /// Whether the session is a side chat, read at the turn's first step: one kept while
+    /// the turn runs is told so in its next. Absent before that step, when it could not be
+    /// read, and in a decision's side chat. See [`crate::side_chat::place`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat: Option<bool>,
+    /// The session's agent was told that it is in a side chat, and not since that it no
+    /// longer is. Kept from turn to turn: a compaction takes the notice, not what the
+    /// summary says of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told_side_chat: bool,
     /// Function contracts whose exact full source result was retained in the
     /// most recently assembled model context for this session, keyed by
     /// `call::contract_key(namespace, id)`; rows from engines without
@@ -1048,6 +1063,8 @@ pub(crate) mod tests {
             parent: None,
             display_parent_session_id: None,
             functions_acknowledged: None,
+            side_chat: None,
+            told_side_chat: false,
             function_contract_ledger: Default::default(),
             failed_calls: Default::default(),
             skill_ack: None,
@@ -1063,6 +1080,7 @@ pub(crate) mod tests {
             compacting: None,
             compaction_stopped: false,
             stopped_at: None,
+            stopped_by: None,
             written_at: None,
             opened_at: None,
             sends: Vec::new(),

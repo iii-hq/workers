@@ -78,8 +78,10 @@ pub(crate) fn iii_only_options(req: &SpawnRequest) -> Vec<&'static str> {
 ///   with the person's own permissions there, so the gate asks the person
 ///   for each one, whatever the caller's policy allows. A spawn the gate
 ///   did not hold and release is refused, so a gate that fails to hold it
-///   (one older than this harness) starts nothing. Where no approval gate
-///   runs, it goes by the engine's trust, as every other agent call does;
+///   (one older than this harness) starts nothing. In a project without an
+///   approval gate, it goes by the engine's trust, as every other agent
+///   call does. While the project's gate is away, both paths refuse the
+///   spawn before this ([`crate::hooks::HookRegistry::run_pre_call`]);
 /// - the parent session is not held to its folder: neither that nor its
 ///   functions would hold a sub-agent there;
 /// - the parent turn is not stopping, so no child starts after the stop

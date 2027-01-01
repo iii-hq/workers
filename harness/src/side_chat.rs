@@ -13,6 +13,8 @@
 //!   the side chat after its first message.
 //! - `close`, `keep` and `summarize`; a summary reply's entry id joins
 //!   `side_chat_summaries` when its turn completes ([`record_summary_reply`]).
+//! - Its agent is told that it is in a side chat, and when it no longer is:
+//!   [`place`].
 //! - A side chat may be spoken: [`voice`]. Its summary may name, for each
 //!   conclusion, the message it was said in: [`summary`].
 //! - The side chat of a conversation another harness runs is no fork when that
@@ -26,6 +28,7 @@
 //!   it, and `harness::context-items` lists them ([`side_chats_of`]).
 
 pub mod consult;
+pub mod place;
 pub mod summary;
 pub mod voice;
 
@@ -67,7 +70,7 @@ pub const OPEN_DESC: &str = "Internal control-plane: open a side chat of a conve
 
 pub const CLOSE_ID: &str = "harness::side-chat::close";
 pub const CLOSE_DESC: &str = "Internal control-plane: close a side chat. One in which nothing was sent is deleted \
-     (`deleted: true`); one with messages is kept (`deleted: false`).";
+     (`deleted: true`); one with messages or an unsent draft is kept (`deleted: false`).";
 
 pub const KEEP_ID: &str = "harness::side-chat::keep";
 pub const KEEP_DESC: &str = "Internal control-plane: make a side chat an ordinary conversation, in its conversation's \
@@ -499,6 +502,7 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.recall_sent = false;
     record.message_preview = None;
     record.abort = false;
+    record.stopped_by = None;
     record.exchange_finished = false;
     record.continues = false;
     record.owes_completion = false;
@@ -523,6 +527,8 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     // The account was the conversation's turn's: the side chat's first turn
     // takes its lock's (D80).
     record.account = None;
+    record.side_chat = None;
+    record.told_side_chat = false;
     record.validation_retries = 0;
     record.transient_resumes = 0;
     record.transient_resumes_total = 0;
@@ -680,6 +686,7 @@ async fn last_spoken_entry(
         .into_iter()
         .flatten()
         .rev()
+        .filter(|item| !crate::clients::session::is_person_only(item))
         .filter(|item| !item["entry_id"].as_str().is_some_and(&is_streaming))
         .find(|item| matches!(item["message"]["role"].as_str(), Some("user" | "assistant")))
         .and_then(|item| item["entry_id"].as_str())
@@ -1508,7 +1515,9 @@ pub async fn close(
 ) -> Result<SideChatCloseResponse, HarnessError> {
     let session = deps.session().await;
     let (summary, _) = side_chat(&session, &req.session_id).await?;
-    if sent_in(&session, &summary).await? {
+    // Written and not sent is not empty either, wherever it was written: who asks may
+    // not have seen it.
+    if sent_in(&session, &summary).await? || session.holds_draft(&req.session_id).await? {
         return Ok(SideChatCloseResponse {
             deleted: false,
             operation_id: None,

@@ -33,6 +33,13 @@
       "url"
     ],
     "properties": {
+      "detail": {
+        "description": "What you have to know of the person who uses this page too.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "diff": {
         "description": "Present when the caller asked for `diff: true` and a baseline existed. Covers only the emitted nodes of both snapshots; check `truncated` before trusting it as a complete change set.",
         "anyOf": [
@@ -49,6 +56,13 @@
         "type": "integer",
         "format": "uint64",
         "minimum": 0.0
+      },
+      "person_acted": {
+        "description": "The person who watches used this page too since your last call: see `detail`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       },
       "title": {
         "type": [

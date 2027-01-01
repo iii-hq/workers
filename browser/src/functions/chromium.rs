@@ -45,8 +45,9 @@ pub struct ChromiumStatusOutput {
     /// download), `playwright`, or `puppeteer`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
-    /// False when sessions launch this Chromium with `--no-sandbox` (a
-    /// cache copy on a Linux that blocks the user-namespace sandbox).
+    /// False when tabs launch this Chromium with `--no-sandbox` (a cache copy
+    /// on a Linux that blocks the user-namespace sandbox). It is about tabs
+    /// only: `browser::doctor` says when scraping runs without the sandbox.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandboxed: Option<bool>,
     /// The configured interactive engine (`chromium`, `lightpanda`, or

@@ -15,7 +15,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
-import { Bookmark, Columns3, Folder, Layers, Plus, RefreshCw, Tag, Trash2, X } from '@iii-workers/icons'
+import { Bookmark, Columns3, Folder, Layers, Plus, RefreshCw, Tag, Trash2, Users, X } from '@iii-workers/icons'
 import { type DragEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BoardColumnView, BoardSkeleton, COLUMNS } from './board/board-column'
 import { TicketCard } from './board/ticket-card'
@@ -51,6 +51,7 @@ import {
   isChangedSinceVisit,
   isEmpty,
   type MatchContext,
+  MINE_VIEW,
   type SavedView,
   sameFilters,
   validVisit,
@@ -81,6 +82,8 @@ import {
   useOwnWritesVersion,
 } from './shared'
 import { cellKey, DragLine, type DropTarget, SwimlaneGrid, SwimlaneSections } from './swimlanes'
+import { BoardSwitcher, TeamBoardBar, useBoards, withBoards } from './team/boards'
+import { InboxBell } from './team/inbox'
 import { TicketDialog } from './ticket-dialog'
 import { TreeView } from './tree/tree-view'
 import { Empty, Notice } from './ui/feedback'
@@ -152,7 +155,7 @@ function readViews(): SavedView[] | null {
  * view — Overview, Board or Tree — and both stay with the pane. A card opens its ticket in a dialog over the
  * board, so closing it lands where you were. The Projects page is the same hub, opened on the Overview.
  */
-export function BoardPage({
+export const BoardPage = withBoards(function BoardPage({
   host,
   onRequestClose,
   paneId,
@@ -161,6 +164,7 @@ export function BoardPage({
   panelContext,
   entry = 'board',
 }: PageRenderProps & { host: Host; entry?: 'board' | 'projects' }) {
+  const boards = useBoards()
   const [data, setData] = useState<BoardData | null>(null)
   // The latest board, readable between renders: every write is applied to it, not to a stale closure.
   const dataRef = useRef<BoardData | null>(null)
@@ -178,7 +182,7 @@ export function BoardPage({
   const [savingView, setSavingView] = useState(false)
   const { confirm, dialog: confirmDialog } = useConfirm()
   // The ticket in the dialog over the board (a key or id); null = none.
-  const [dialogTicket, setDialogTicket] = useState<string | null>(null)
+  const [dialogTicket, setDialogTicket] = useState<string | null>(boards?.opening.current?.ticket ?? null)
   const [creatingProject, setCreatingProject] = useState(false)
   const [converting, setConverting] = useState(false)
   const [announcement, setAnnouncement] = useState<LiveAnnouncement | null>(null)
@@ -221,6 +225,16 @@ export function BoardPage({
 
   const canOpenPane = Boolean(host.panels && typeof host.panels.open === 'function')
 
+  // Reached from the other board for a ticket (opened above) or a project: once.
+  const opening = boards?.opening
+  useEffect(() => {
+    const project = opening?.current?.project
+    if (opening) opening.current = null
+    if (!project) return
+    setScope(project)
+    setView('overview')
+  }, [opening, setScope, setView])
+
   // The previous visit is read once per pane, when the board arrives; the new one is written when the
   // pane goes away, so every pane opened in a session compares against the same previous visit.
   const visitKey = data ? `kanban:last-visit:${data.id_prefix}` : null
@@ -249,7 +263,9 @@ export function BoardPage({
   }, [visitKey])
 
   const userViews = useMemo(() => coerceViews(storedViews), [storedViews])
-  const views = useMemo(() => [ALL_VIEW, ...userViews], [userViews])
+  // Among others, "what is mine" is a question; on a board of one's own it is every ticket.
+  const shared = agents.some((agent) => agent.person)
+  const views = useMemo(() => [ALL_VIEW, ...(shared ? [MINE_VIEW] : []), ...userViews], [shared, userViews])
   const activeView = views.find((view) => view.id === activeViewId) ?? ALL_VIEW
   const filters = useMemo(() => coerceFilters(storedFilters), [storedFilters])
   const layout = storedLayout === 'list' ? 'list' : 'board'
@@ -531,18 +547,22 @@ export function BoardPage({
     if (scope && scope.id !== storedScope) setScope((current) => (current === storedScope ? scope.id : current))
   }, [scope, storedScope, setScope])
 
-  useEffect(() => {
-    let cancelled = false
+  const agentsSeq = useRef(0)
+  const loadAgents = useCallback(() => {
+    const token = ++agentsSeq.current
     void api
       .agents(host.iii)
       .then((result) => {
-        if (!cancelled) setAgents(result.agents ?? [])
+        if (token === agentsSeq.current) setAgents(result.agents ?? [])
       })
       .catch(() => undefined)
-    return () => {
-      cancelled = true
-    }
   }, [host])
+  useEffect(() => {
+    loadAgents()
+    return () => {
+      agentsSeq.current += 1
+    }
+  }, [loadAgents])
 
   // A ticket that names a project or release this board has not heard of (created a moment ago, elsewhere):
   // read the board once more, after the burst of events that usually comes with it.
@@ -551,9 +571,10 @@ export function BoardPage({
 
   useEffect(() => {
     return subscribeChanges(host.iii, (event) => {
-      // Columns or statuses changed outside this pane: the board read carries them.
+      // Columns or statuses changed outside this pane: the board read carries them. So do people coming and going.
       if (event?.event === CONFIG_EVENT) {
         void load(true)
+        loadAgents()
         return
       }
       if (!event?.ticket) return
@@ -572,7 +593,7 @@ export function BoardPage({
         refetch.current = window.setTimeout(() => void load(true), 400)
       }
     })
-  }, [host, write, load])
+  }, [host, write, load, loadAgents])
 
   useEffect(
     () =>
@@ -959,8 +980,12 @@ export function BoardPage({
     })
     if (ok) deleteView(view.id)
   }
+  const teamMenu: PageHeaderMenuItem[] = boards
+    ? [{ id: 'team', label: 'Team…', icon: <Users size={16} />, onSelect: boards.manage }]
+    : []
   const headerMenu: PageHeaderMenuItem[] = [
     { id: 'refresh', label: 'Refresh board', icon: <RefreshCw size={16} />, onSelect: () => void load() },
+    ...teamMenu,
     ...(views.length < 2 ? [] : views).map((view) => ({
       id: `view:${view.id}`,
       label: view.name,
@@ -981,7 +1006,7 @@ export function BoardPage({
     ...(filtering
       ? [{ id: 'clear', label: 'Clear filters', icon: <X size={16} />, onSelect: () => setFilters(EMPTY_FILTERS) }]
       : []),
-    ...(activeView.id !== ALL_VIEW.id
+    ...(userViews.some((view) => view.id === activeView.id)
       ? [
           {
             id: 'delete-view',
@@ -1042,27 +1067,39 @@ export function BoardPage({
   return (
     <PageShell className="kb kb-shell kb-hub" data-narrow={narrow ? 'true' : undefined} ref={narrowRef}>
       <PageHeader
-        actions={view === 'overview' && !scope ? projectActions : newTicketButton}
+        actions={
+          <>
+            <InboxBell agents={agents} host={host} onOpen={openDialog} />
+            {view === 'overview' && !scope ? projectActions : newTicketButton}
+          </>
+        }
         icon={view === 'overview' && !scope ? <Folder size={16} /> : <Columns3 size={16} />}
         menu={
           view === 'board'
             ? headerMenu
-            : [{ id: 'refresh', label: 'Refresh', icon: <RefreshCw size={16} />, onSelect: () => void load() }]
+            : [
+                { id: 'refresh', label: 'Refresh', icon: <RefreshCw size={16} />, onSelect: () => void load() },
+                ...teamMenu,
+              ]
         }
         onClose={onRequestClose}
         title={
-          <ProjectSwitcher
-            onChange={pickScope}
-            onNewProject={() => setCreatingProject(true)}
-            onOpenReleases={canOpenPane ? () => host.panels?.open({ pageId: RELEASES_PAGE_ID }) : undefined}
-            projects={projects}
-            totals={allTickets.length}
-            value={scope}
-          />
+          <span className="kb-hub-title">
+            <BoardSwitcher />
+            <ProjectSwitcher
+              onChange={pickScope}
+              onNewProject={() => setCreatingProject(true)}
+              onOpenReleases={canOpenPane ? () => host.panels?.open({ pageId: RELEASES_PAGE_ID }) : undefined}
+              projects={projects}
+              totals={allTickets.length}
+              value={scope}
+            />
+          </span>
         }
       >
         <HubTabs narrow={narrow} onChange={setView} value={view} />
       </PageHeader>
+      <TeamBoardBar />
       <PageMain>
         {view === 'overview' ? (
           <div className="kb-plan kb-hub-overview" data-narrow={narrow ? 'true' : undefined}>
@@ -1152,13 +1189,16 @@ export function BoardPage({
             {data && columns.length > 0 ? (
               <>
                 <div aria-label="Board controls" className={SUBBAR} role="toolbar">
-                  <ViewTabs
-                    activeId={activeView.id}
-                    counts={viewCounts}
-                    edited={edited}
-                    onSelect={selectView}
-                    views={views}
-                  />
+                  {/* No room beside the search and filters: the header's menu has them too. */}
+                  {narrow ? null : (
+                    <ViewTabs
+                      activeId={activeView.id}
+                      counts={viewCounts}
+                      edited={edited}
+                      onSelect={selectView}
+                      views={views}
+                    />
+                  )}
                   {controls}
                 </div>
               </>
@@ -1324,4 +1364,4 @@ export function BoardPage({
       <LiveRegion announcement={announcement} />
     </PageShell>
   )
-}
+})

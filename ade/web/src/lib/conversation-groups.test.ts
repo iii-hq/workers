@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import type { Conversation } from '@/types/chat'
 import {
   calendarDaysAgo,
-  countConversations,
   groupConversationRoots,
   normalizeProjectPath,
   PINNED_GROUP_KEY,
@@ -106,7 +105,7 @@ describe('groupConversationRoots — recent', () => {
     ])
     const groups = groupConversationRoots(roots, 'recent', NOW)
     expect(labels(groups)).toEqual(['Today'])
-    expect(countConversations(groups[0].roots)).toBe(2)
+    expect(ids(groups[0].roots)).toEqual(['parent'])
   })
 })
 
@@ -159,23 +158,7 @@ describe('groupConversationRoots — project', () => {
     ])
     const groups = groupConversationRoots(roots, 'project', NOW)
     expect(labels(groups)).toEqual(['web'])
-    expect(countConversations(groups[0].roots)).toBe(2)
-  })
-})
-
-describe('countConversations', () => {
-  it('counts nested sub-agents', () => {
-    const roots = buildConversationTree([
-      conv('root'),
-      conv('kid', { parentId: 'root' }),
-      conv('grandkid', { parentId: 'kid' }),
-      conv('other'),
-    ])
-    expect(countConversations(roots)).toBe(4)
-  })
-
-  it('is zero for no sections', () => {
-    expect(countConversations([])).toBe(0)
+    expect(ids(groups[0].roots)).toEqual(['parent'])
   })
 })
 

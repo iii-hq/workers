@@ -17,7 +17,7 @@
 //! ```
 //!
 //! The leading `<code>` token (e.g. `D110`) and the `not_found` /
-//! `invalid_input` class word stay stable and greppable, so a non-LLM consumer
+//! `invalid_input` / `conflict` class word stay stable and greppable, so a non-LLM consumer
 //! can still branch on them without parsing natural language.
 
 use std::fmt::Write as _;
@@ -75,6 +75,15 @@ pub fn not_found_message(
 /// class word). Example: `invalid_input_message("D111", "id may not be empty.", &[...])`.
 pub fn invalid_input_message(code: &str, problem: &str, next: &[NextAction]) -> String {
     let mut msg = format!("{code} invalid_input: {problem}");
+    append_next(&mut msg, next);
+    msg
+}
+
+/// Build a prose "somebody else wrote it meanwhile" message: the call was a
+/// good one, for a version that is gone. `problem` as in
+/// [`invalid_input_message`].
+pub fn conflict_message(code: &str, problem: &str, next: &[NextAction]) -> String {
+    let mut msg = format!("{code} conflict: {problem}");
     append_next(&mut msg, next);
     msg
 }

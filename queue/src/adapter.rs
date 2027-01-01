@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{RwLock, mpsc};
 
+use crate::stamp::Stamp;
 use crate::store::{Look, TopicStats, Waiting};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::Subscriber;
@@ -55,6 +56,9 @@ pub struct QueueMessage {
     /// Target namespace captured at enqueue. `None` identifies a legacy
     /// namespace-less message, which the consumer resolves in `default`.
     pub namespace: Option<String>,
+    /// The conversation that queued it. `None` when no conversation did, and
+    /// on a message of a version that didn't keep it.
+    pub stamp: Option<Stamp>,
 }
 
 /// Where a delivery is, from when [`QueueAdapter::consume_function_queue`]
@@ -258,13 +262,15 @@ pub type FixData<'a> = dyn Fn(&Value) -> anyhow::Result<Value> + Send + Sync + '
 #[allow(clippy::too_many_arguments)]
 #[async_trait]
 pub trait QueueAdapter: Send + Sync + 'static {
-    /// Enqueue a message onto `topic`.
+    /// Enqueue a message onto `topic`. `stamp` is kept beside `data`, and each
+    /// delivery hands it to [`Subscriber::deliver`].
     async fn enqueue(
         &self,
         topic: &str,
         data: Value,
         traceparent: Option<String>,
         baggage: Option<String>,
+        stamp: Option<Stamp>,
     );
 
     /// Register a subscription (`id`) on `topic` that hands each delivered
@@ -371,11 +377,13 @@ pub trait QueueAdapter: Send + Sync + 'static {
 
     /// Put a dead letter back on the live queue with the data `fixed` makes of
     /// its own, in one step: it never exists twice. `false` when it is gone.
+    /// With a `stamp` it has that one from then on; without, the one it had.
     async fn replace_dlq_message(
         &self,
         _topic: &str,
         _message_id: &str,
         _fixed: &FixData<'_>,
+        _stamp: Option<&Stamp>,
     ) -> anyhow::Result<bool> {
         anyhow::bail!("this queue adapter cannot replace a dead-lettered message in one step")
     }
@@ -466,6 +474,8 @@ pub trait QueueAdapter: Send + Sync + 'static {
         // AMQP message priority (`None` = default). Honored by adapters whose
         // queues are declared as priority queues; others ignore it.
         _priority: Option<u8>,
+        // Kept beside the data, for the call that the message becomes.
+        _stamp: Option<Stamp>,
     ) -> anyhow::Result<()> {
         anyhow::bail!("function queue publishing is not supported by this adapter")
     }
@@ -577,10 +587,11 @@ impl QueueAdapter for SwappableAdapter {
         data: Value,
         traceparent: Option<String>,
         baggage: Option<String>,
+        stamp: Option<Stamp>,
     ) {
         self.current()
             .await
-            .enqueue(topic, data, traceparent, baggage)
+            .enqueue(topic, data, traceparent, baggage, stamp)
             .await;
     }
 
@@ -628,10 +639,11 @@ impl QueueAdapter for SwappableAdapter {
         topic: &str,
         message_id: &str,
         fixed: &FixData<'_>,
+        stamp: Option<&Stamp>,
     ) -> anyhow::Result<bool> {
         self.current()
             .await
-            .replace_dlq_message(topic, message_id, fixed)
+            .replace_dlq_message(topic, message_id, fixed, stamp)
             .await
     }
 
@@ -733,6 +745,7 @@ impl QueueAdapter for SwappableAdapter {
         baggage: Option<String>,
         namespace: Option<String>,
         priority: Option<u8>,
+        stamp: Option<Stamp>,
     ) -> anyhow::Result<()> {
         self.current()
             .await
@@ -747,6 +760,7 @@ impl QueueAdapter for SwappableAdapter {
                 baggage,
                 namespace,
                 priority,
+                stamp,
             )
             .await
     }
@@ -835,6 +849,7 @@ mod tests {
             _data: Value,
             _traceparent: Option<String>,
             _baggage: Option<String>,
+            _stamp: Option<Stamp>,
         ) {
             self.enqueue_calls.fetch_add(1, Ordering::SeqCst);
         }
@@ -888,6 +903,7 @@ mod tests {
             _baggage: Option<String>,
             _namespace: Option<String>,
             _priority: Option<u8>,
+            _stamp: Option<Stamp>,
         ) -> anyhow::Result<()> {
             self.function_publish_calls.fetch_add(1, Ordering::SeqCst);
             Ok(())
@@ -898,12 +914,16 @@ mod tests {
     async fn current_reflects_replace() {
         let first = Arc::new(CountingAdapter::default());
         let swappable = SwappableAdapter::new(first.clone(), "first");
-        swappable.enqueue("demo", Value::Null, None, None).await;
+        swappable
+            .enqueue("demo", Value::Null, None, None, None)
+            .await;
         assert_eq!(first.enqueue_calls.load(Ordering::SeqCst), 1);
 
         let second = Arc::new(CountingAdapter::default());
         swappable.replace(second.clone(), "second").await;
-        swappable.enqueue("demo", Value::Null, None, None).await;
+        swappable
+            .enqueue("demo", Value::Null, None, None, None)
+            .await;
 
         assert_eq!(first.enqueue_calls.load(Ordering::SeqCst), 1);
         assert_eq!(second.enqueue_calls.load(Ordering::SeqCst), 1);
@@ -956,6 +976,7 @@ mod tests {
                 "receipt-1",
                 3,
                 1_000,
+                None,
                 None,
                 None,
                 None,

@@ -228,6 +228,13 @@ impl<'a> ScenarioRunner<'a> {
             let error = RunError::runner(RunPhase::Allocate, "write fixture skill files", error);
             return Err(self.finish_without_stack(error));
         }
+        // The agents are read when acp-client starts, so they come first too.
+        if self.fixture.acp_agent
+            && let Err(error) = write_acp_configuration(&paths)
+        {
+            let error = RunError::runner(RunPhase::Allocate, "write acp-client's agents", error);
+            return Err(self.finish_without_stack(error));
+        }
         let mut stack = match Stack::boot(self.bins, paths).await {
             Ok(stack) => stack,
             Err(failure) => {
@@ -236,6 +243,14 @@ impl<'a> ScenarioRunner<'a> {
             }
         };
         stack.set_teardown_budget(teardown_budget);
+        if self.fixture.acp_agent
+            && let Err(error) = stack.spawn_acp_client(self.bins)
+        {
+            let error = RunError::setup(RunPhase::Boot, "start acp-client", error);
+            let early_exit = stack.early_exit();
+            let processes = stack.teardown().await;
+            return Err(self.fail_before_services(error, processes, early_exit));
+        }
 
         let services = match RunServices::start(&stack.ws_url, script).await {
             Ok(services) => services,
@@ -386,6 +401,17 @@ pub(super) fn combine_teardown(
         return classification.combine(Classification::RunnerError);
     }
     classification
+}
+
+/// acp-client's configuration entry, where the engine's file store reads it.
+fn write_acp_configuration(paths: &RunLayout) -> anyhow::Result<()> {
+    let folder = paths.root.join("acp-folder");
+    std::fs::create_dir_all(&folder)?;
+    let entry = crate::acp_agent::configuration(&std::env::current_exe()?, &folder);
+    std::fs::create_dir_all(paths.configuration_dir())?;
+    let path = paths.configuration_dir().join("acp-client.yaml");
+    std::fs::write(path, serde_yaml_ng::to_string(&entry)?)?;
+    Ok(())
 }
 
 /// Write fixture-declared files under their run directory (validated as clean

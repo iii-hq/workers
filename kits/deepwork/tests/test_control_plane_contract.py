@@ -25,6 +25,29 @@ class ControlPlaneContractTests(unittest.TestCase):
                            "release::*"):
                     self.assertIn(f"kanban::{id}", denied)
 
+    def test_a_card_says_on_the_board_what_it_waits_for(self):
+        """0.10.4: the keys of a card's `Depends on:` line go in the ticket's `after` too, in the same write."""
+        for text in (
+            "its cards opening with `Depends on: <the keys it needs>` and the same keys in `after` (an item that needs none has no `after`).",
+            "a write that puts a key on a `Depends on:` line, or takes one off, passes it in `after` (create), `add_after` or `remove_after` (update), at most 10 a card (of more, the first 10).",
+            "It only informs and people may change it: Step C goes by the line. A write refused over one of these keys is sent again without that one, and one refused because the card would come after more than 10 is sent again without its new keys; the line keeps them.",
+            "Keep the ready tickets: every key on the card's `Depends on:` line is in `done`",
+            "`Depends on: <the keys of its after entries>`, and those keys in the call's `after`.",
+            "gets `Depends on: <its key>` and `add_after`)",
+            "names a dropped key (one that stays gets `remove_after`).",
+            """with `"add_after":["<key>"]` when its card waits for others.""",
+        ):
+            with self.subTest(text=text):
+                self.assertIn(text, self.orchestrator)
+        item = re.search(r'kanban::ticket::create (\{"title":"<item>".*\})', self.orchestrator)[1]
+        self.assertEqual(json.loads(item)["after"], ["<key>"])
+
+    def test_the_kanban_floor_takes_every_later_release(self):
+        """`^0.2.6` refused 0.3, so installing the kit took a newer board back to 0.2; the two kits share the floor."""
+        for kit in (KIT, KIT.parent / "workflow"):
+            with self.subTest(kit=kit.name):
+                self.assertIn('\n  kanban: ">=0.3.1"\n', (kit / "iii.kit.yaml").read_text())
+
     def test_questions_use_durable_metadata_and_expiry(self):
         asks = [json.JSONDecoder().raw_decode(self.orchestrator[match.end():])[0]
                 for match in re.finditer(r"harness::ask (?=\{)", self.orchestrator)]

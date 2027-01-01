@@ -28,6 +28,7 @@ fn read(board: &Board, config: &KanbanConfig) -> Overview {
     let moment = Moment {
         calendar: Calendar::new(now(), zone(None).unwrap()),
         workers: who_works(board, &context, &Sessions::default()),
+        person: Default::default(),
     };
     overview(board, config, &OverviewInput::default(), &moment).unwrap()
 }

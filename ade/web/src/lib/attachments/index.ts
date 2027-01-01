@@ -35,17 +35,14 @@ export type {
 } from './shared'
 export { isTextAttachment } from './text'
 
-import type {
-  AttachmentFailure,
-  AttachmentImageBlock,
-  AttachmentReadSummary,
-} from './shared'
+import type { PlacedImageBlock } from './placement'
+import type { AttachmentFailure, AttachmentReadSummary } from './shared'
 
 export interface ExpandedAttachments {
   /** `<attached-file …>` text blocks, appended to the outgoing message. */
   blocks: string[]
   /** Native image content blocks, appended after the text. */
-  images: AttachmentImageBlock[]
+  images: PlacedImageBlock[]
   /** New chip labels, keyed by attachment id. */
   read: AttachmentReadSummary[]
   /** Everything that could not be read, for the notices above the composer. */
@@ -176,7 +173,7 @@ export async function expandAttachments(
     ...imagery.failures,
     ...texts.failures,
   ]
-  const images: AttachmentImageBlock[] = [...imagery.images]
+  const images: PlacedImageBlock[] = [...imagery.images]
 
   // Anything left over reached the agent as nothing at all before this router
   // existed. Naming it in the message is the whole point: an unreadable

@@ -397,6 +397,34 @@
         ],
         "type": "string"
       },
+      "MessageSender": {
+        "additionalProperties": true,
+        "description": "What sent a message. Kept as written: this worker reads none of it, so a kind it does not know is stored and handed out like any other.",
+        "properties": {
+          "kind": {
+            "description": "`session`: the agent of a chat. A reader ignores a kind it does not know.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "`session`: the chat that sent it, this one included.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "`session`: that chat's title when it sent the message. Only for a chat that is gone; a reader shows the live title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
       "SessionEntry": {
         "description": "The entry envelope giving each stored item identity, ordering and a parent link (used for forking), discriminated by `kind`.",
         "oneOf": [
@@ -435,6 +463,17 @@
                 "format": "uint64",
                 "minimum": 0.0,
                 "type": "integer"
+              },
+              "sender": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/MessageSender"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who sent it, when that is known not to be a person here (the harness: another chat). Absent proves nothing about who wrote it."
               },
               "timestamp": {
                 "description": "Milliseconds since epoch (entry creation time).",
@@ -1020,6 +1059,26 @@
           }
         ]
       },
+      "EarlierHarness": {
+        "description": "A harness that ran a session earlier (`SessionMeta.earlier_harnesses`).",
+        "properties": {
+          "harness": {
+            "description": "The harness's id, as `SessionMeta.harness` had it.",
+            "type": "string"
+          },
+          "message_count": {
+            "description": "The session's `message_count` when it last left this harness.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "harness",
+          "message_count"
+        ],
+        "type": "object"
+      },
       "ErrorKind": {
         "description": "Coarse error classification carried by failed assistant messages.",
         "enum": [
@@ -1046,6 +1105,34 @@
         "required": [
           "entry_id",
           "source_entry_id"
+        ],
+        "type": "object"
+      },
+      "MessageSender": {
+        "additionalProperties": true,
+        "description": "What sent a message. Kept as written: this worker reads none of it, so a kind it does not know is stored and handed out like any other.",
+        "properties": {
+          "kind": {
+            "description": "`session`: the agent of a chat. A reader ignores a kind it does not know.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "`session`: the chat that sent it, this one included.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "`session`: that chat's title when it sent the message. Only for a chat that is gone; a reader shows the live title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
         ],
         "type": "object"
       },
@@ -1087,6 +1174,17 @@
                 "format": "uint64",
                 "minimum": 0.0,
                 "type": "integer"
+              },
+              "sender": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/MessageSender"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who sent it, when that is known not to be a person here (the harness: another chat). Absent proves nothing about who wrote it."
               },
               "timestamp": {
                 "description": "Milliseconds since epoch (entry creation time).",
@@ -1188,6 +1286,16 @@
             "description": "Attachments parked with the draft (`session::set-draft` `attachment_ids`), resolved to their stored metadata so a client can rebuild the composer's chips and fetch the bytes back. Absent when none are parked; never copied by `session::fork`.",
             "items": {
               "$ref": "#/definitions/AttachmentMeta"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "earlier_harnesses": {
+            "description": "The harnesses that ran the session before `session::set-harness` moved it on, each once, in the order they last ran it (oldest first), at most 8 (the oldest is dropped). Only a harness that ran is in it: a move away before any message was added records nothing. A session that came back to an earlier harness has the current one in it too, so a reader leaves out the harness it shows as current. Never emptied by a move; `session::fork` copies it. Absent when nothing was recorded, which includes every move made before this field existed.",
+            "items": {
+              "$ref": "#/definitions/EarlierHarness"
             },
             "type": [
               "array",

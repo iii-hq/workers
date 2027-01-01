@@ -756,7 +756,7 @@ async fn mode_reload_waits_for_an_in_progress_hybrid_activation() {
     );
     let mut next = tools();
     next[0].description = "Later catalog while the judge is active.".into();
-    activate_catalog(&deps.catalog, &deps.semantic, next, false).await;
+    activate_catalog(&deps.catalog, &deps.semantic, next, CatalogState::default()).await;
     assert_eq!(
         deps.semantic.requested_fingerprint(),
         Some(tool_fingerprint(&deps.catalog.read().await))
@@ -772,7 +772,7 @@ async fn concurrent_refreshes_keep_the_requested_index_on_the_current_catalog() 
         updates.spawn(async move {
             let mut next = tools();
             next[0].description = format!("Catalog version {i}.");
-            activate_catalog(&deps.catalog, &deps.semantic, next, false).await;
+            activate_catalog(&deps.catalog, &deps.semantic, next, CatalogState::default()).await;
         });
     }
     while let Some(result) = updates.join_next().await {
@@ -796,7 +796,7 @@ async fn switching_from_lexical_to_judge_prepares_hybrid_and_keeps_the_index_fre
     // Refreshing the catalog in Lexical mode still publishes its new entries.
     let mut next = tools();
     next[0].description = "Deliver correspondence.".into();
-    assert!(activate_catalog(&deps.catalog, &deps.semantic, next, false).await);
+    assert!(activate_catalog(&deps.catalog, &deps.semantic, next, CatalogState::default()).await);
     assert!(deps.semantic.requested_fingerprint().is_none());
     let cfg = (**deps.config.load()).clone();
     let state = SharedState::new(
@@ -818,7 +818,7 @@ async fn switching_from_lexical_to_judge_prepares_hybrid_and_keeps_the_index_fre
     );
     let mut next = tools();
     next[0].description = "A later catalog.".into();
-    assert!(activate_catalog(&deps.catalog, &deps.semantic, next, false).await);
+    assert!(activate_catalog(&deps.catalog, &deps.semantic, next, CatalogState::default()).await);
     assert_eq!(
         deps.semantic.requested_fingerprint(),
         Some(tool_fingerprint(&deps.catalog.read().await)),
@@ -826,7 +826,13 @@ async fn switching_from_lexical_to_judge_prepares_hybrid_and_keeps_the_index_fre
     );
     apply_config(&state, cfg).await;
     let previous = deps.semantic.requested_fingerprint();
-    activate_catalog(&deps.catalog, &deps.semantic, tools(), false).await;
+    activate_catalog(
+        &deps.catalog,
+        &deps.semantic,
+        tools(),
+        CatalogState::default(),
+    )
+    .await;
     assert_eq!(
         deps.semantic.requested_fingerprint(),
         previous,

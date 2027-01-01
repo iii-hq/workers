@@ -5,9 +5,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ContextItems } from '@/lib/backend/context-items'
-import type { SideChatRow } from '@/lib/chat-aside'
+import type { SideChatQuote, SideChatRow } from '@/lib/chat-aside'
 import { onComposerInsert, registerComposer } from '@/lib/composer-insert'
-import type { Conversation } from '@/types/chat'
+import type { Attachment, Conversation } from '@/types/chat'
 import type { AsideRequest } from './ChatAside'
 
 ;(
@@ -160,7 +160,10 @@ function makeCtx(conversations: Conversation[]) {
     connectionState: 'connected',
     watchConversation: vi.fn(() => () => {}),
     setDraftText: vi.fn(),
-    getDraftText: vi.fn(() => 'Also log it.' as string | undefined),
+    getDraftText: vi.fn((id: string): string | undefined =>
+      id === 'main' ? 'Also log it.' : undefined,
+    ),
+    getDraftAttachments: vi.fn((_id: string): Attachment[] | undefined => []),
     setSessionMetadata: vi.fn(),
     remove: vi.fn(() => Promise.resolve()),
     openConversationInPanel: vi.fn(),
@@ -184,6 +187,10 @@ let root: Root | null = null
 let container: HTMLElement | null = null
 const changed = vi.fn()
 let engineItems: ContextItems | null = null
+let quote: SideChatQuote | null = null
+const setQuote = (next: SideChatQuote | null) => {
+  quote = next
+}
 
 function render(request: AsideRequest | null = null, phone = false) {
   if (!container) {
@@ -203,8 +210,8 @@ function render(request: AsideRequest | null = null, phone = false) {
           request={request}
           observers={[]}
           onDisposeObserver={() => {}}
-          pendingQuote={null}
-          onPendingQuoteChange={() => {}}
+          pendingQuote={quote}
+          onPendingQuoteChange={setQuote}
           onJumpToMessage={() => {}}
           contextItems={engineItems}
           engineSideChats
@@ -233,6 +240,7 @@ beforeEach(() => {
   mocks.setSessionDraft.mockReset()
   mocks.setSessionDraft.mockResolvedValue({ draft: null, attachments: [] })
   changed.mockReset()
+  quote = null
   engineItems = items([
     {
       session_id: 'logs',
@@ -385,20 +393,32 @@ describe('ChatAside with the engine side chats', () => {
     })
   })
 
-  it('keeps one left unread with text typed in it, its draft (P31)', async () => {
+  // Prevents: words or a file in the box of a new side chat, gone with one click on
+  // "Back to context".
+  it.each([
+    ['text, before its transcript was read (P31)', false, 'Why five?', 0],
+    ['text, once it was read', true, 'Why five?', 0],
+    ['a file alone', true, '', 1],
+  ])('keeps one that is left with %s', async (_, hydrated, text, files) => {
     const fresh = chat('fresh', {
       title: 'Side chat',
       createdAt: 60,
       updatedAt: 60,
-      hydrated: false,
+      hydrated,
       sessionMetadata: lockMeta,
     })
     mocks.call.mockImplementation((fn: string) => {
       if (fn === 'harness::side-chat::open') {
-        mocks.ctx = makeCtx([main, why, logs, fresh])
-        mocks.ctx.getDraftText = vi.fn((id: string) =>
-          id === 'fresh' ? 'Why five attempts and not eight?' : 'Also log it.',
-        )
+        const file = { id: 'f', name: 'log.txt' } as Attachment
+        mocks.ctx = {
+          ...makeCtx([main, why, logs, fresh]),
+          getDraftText: vi.fn((id: string) =>
+            id === 'fresh' ? text : undefined,
+          ),
+          getDraftAttachments: vi.fn((id: string) =>
+            id === 'fresh' ? Array<Attachment>(files).fill(file) : undefined,
+          ),
+        }
         return Promise.resolve({ session_id: 'fresh', meta: {} })
       }
       return Promise.reject(new Error(`unexpected ${fn}`))
@@ -409,9 +429,83 @@ describe('ChatAside with the engine side chats', () => {
     render()
     act(() => button('Back to context')?.click())
     await settle()
+    expect(document.querySelector('[data-row="fresh"]')).not.toBeNull()
     expect(mocks.call).not.toHaveBeenCalledWith('harness::side-chat::close', {
       session_id: 'fresh',
     })
+  })
+
+  // Prevents: "Why this?" sent without the passage it is about.
+  it.each([
+    ['a new one', 'fresh', 'why'],
+    ['one with messages', 'why', 'fresh'],
+  ])(
+    'has the quote again with the text it was left with: %s',
+    (_, id, other) => {
+      const fresh = chat('fresh', { createdAt: 60, sessionMetadata: lockMeta })
+      const ctx = makeCtx([main, why, logs, fresh])
+      ctx.getDraftText.mockImplementation((chat) =>
+        chat === id ? 'Why this?' : undefined,
+      )
+      // The engine keeps none of them here.
+      mocks.call.mockResolvedValue({ deleted: false })
+      mocks.ctx = ctx
+      const asked = { messageId: 'e1', text: 'Five.' } as SideChatQuote
+      render()
+      act(() => button(`Open ${id}`)?.click())
+      quote = asked
+      render()
+      act(() => button('Back to context')?.click())
+      expect(quote).toBeNull()
+      render()
+      // It isn't the other one's.
+      act(() => button(`Open ${other}`)?.click())
+      expect(quote).toBeNull()
+      render({ seq: 1, tab: 'side-chat', openId: id })
+      expect(quote).toBe(asked)
+      // Straight from one to the other, without going back.
+      render({ seq: 1, tab: 'side-chat', openId: id })
+      render({ seq: 2, tab: 'side-chat', openId: other })
+      expect(quote).toBeNull()
+      render({ seq: 2, tab: 'side-chat', openId: other })
+      render({ seq: 3, tab: 'side-chat', openId: id })
+      expect(quote).toBe(asked)
+    },
+  )
+
+  // Prevents: the passage quoted in one side chat sent in the next one.
+  it('leaves the quote with the side chat it is in when a reply opens a new one', async () => {
+    const fresh = chat('fresh', { createdAt: 60, sessionMetadata: lockMeta })
+    const ctx = makeCtx([main, why, logs, fresh])
+    ctx.getDraftText.mockImplementation((id) =>
+      id === 'why' ? 'Why this?' : undefined,
+    )
+    mocks.ctx = ctx
+    mocks.call.mockResolvedValue({ session_id: 'fresh', meta: {} })
+    const asked = { messageId: 'e1', text: 'Five.' } as SideChatQuote
+    render()
+    act(() => button('Open why')?.click())
+    quote = asked
+    render()
+    render({ seq: 1, tab: 'side-chat', fork: { entryId: 'e1' } })
+    await settle()
+    expect(document.querySelector('[data-side-chat="fresh"]')).not.toBeNull()
+    expect(quote).toBeNull()
+    render({ seq: 1, tab: 'side-chat', fork: { entryId: 'e1' } })
+    render({ seq: 2, tab: 'side-chat', openId: 'why' })
+    expect(quote).toBe(asked)
+  })
+
+  it('takes the quote of a side chat that did not start into no other one', async () => {
+    mocks.call.mockRejectedValue(new Error('no answer'))
+    const asked = { messageId: 'e1', text: 'Five.' } as SideChatQuote
+    quote = asked
+    render({ seq: 1, tab: 'side-chat', quote: asked })
+    await settle()
+    // Still there for another try.
+    expect(quote).toBe(asked)
+    act(() => button('Open why')?.click())
+    expect(quote).toBeNull()
   })
 
   it('forks at the reply a "Side chat" action names', async () => {

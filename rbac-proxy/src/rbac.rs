@@ -104,6 +104,13 @@ pub struct RbacConfig {
         deserialize_with = "deserialize_session_max_age"
     )]
     pub session_max_age_ms: Option<u64>,
+    /// Refuse every queued call (`action: enqueue`), as `engine::*` ones
+    /// always are. A queued call runs later on the queue worker's connection:
+    /// the function sees that worker as its caller, not the session, so a
+    /// function that decides by its caller decides about the wrong one. Off
+    /// by default. A change applies to sessions opened after it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct_calls_only: bool,
 }
 
 /// The smallest `rbac.session_max_age_ms` other than `0`.
@@ -941,6 +948,28 @@ impl ProxySession {
             worker_names: vec![],
             registration_namespace: None,
         }
+    }
+
+    /// Whether this session can register a function the engine knows as
+    /// `engine_id`: it may register, and its prefix, if any, starts the id.
+    pub fn may_host(&self, engine_id: &str) -> bool {
+        self.allow_function_registration
+            && match &self.function_registration_prefix {
+                Some(prefix) => engine_id
+                    .strip_prefix(prefix.as_str())
+                    .is_some_and(|rest| rest.starts_with("::")),
+                None => true,
+            }
+    }
+
+    /// Whether this session must declare a namespace before it registers:
+    /// its grants leave `default` out, and that is where the engine files the
+    /// functions of a connection that declares none. The proxy declares a pin
+    /// itself.
+    pub fn must_declare_namespace(&self) -> bool {
+        self.registration_namespace.is_none()
+            && !self.namespaces.is_empty()
+            && !self.namespaces.contains_key(DEFAULT_NAMESPACE)
     }
 
     /// The worker name the engine knows this session's connection by, for

@@ -14,11 +14,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::board::{
-    BoardContext, change, clean_day, find_project, find_release, key_number, name_line, record,
-    release_name, same_name, trimmed,
+    BoardContext, actor_or_user, change, clean_day, find_project, find_release, key_number,
+    name_line, record, release_name, same_name, trimmed,
 };
 use crate::milestones::{self, Filing, MilestoneFields, MilestoneView};
-use crate::store::{Board, Project, Release, Ticket, default_actor};
+use crate::store::{Board, Project, Release, Ticket};
 
 /// The glyph tones a project may carry.
 pub const PROJECT_COLORS: [&str; 6] = ["blue", "purple", "teal", "green", "amber", "rose"];
@@ -617,6 +617,7 @@ pub fn ship_release(
     board: &mut Board,
     reference: &str,
     move_open_to: Option<Option<String>>,
+    actor: Option<&str>,
     context: &BoardContext,
     at: &str,
 ) -> Result<(ReleaseView, Vec<String>), String> {
@@ -671,7 +672,7 @@ pub fn ship_release(
         record(
             ticket,
             "ticket.updated",
-            &default_actor(),
+            &actor_or_user(actor),
             at,
             vec![change],
             None,
@@ -748,6 +749,8 @@ pub struct ConvertInput {
     pub remove_label: bool,
     /// Releases: mark it released when every live ticket in it is done.
     pub mark_released_if_done: bool,
+    /// Who converts; `user` when unset.
+    pub actor: Option<String>,
 }
 
 /// Ticket keys per outcome. A bucket describes where a ticket was before the
@@ -1128,7 +1131,7 @@ pub fn apply_convert(
         record(
             ticket,
             "ticket.updated",
-            &default_actor(),
+            &actor_or_user(input.actor.as_deref()),
             at,
             changes,
             None,

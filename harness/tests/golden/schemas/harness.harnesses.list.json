@@ -16,6 +16,11 @@
             "description": "Each turn runs on a Claude Code account (tmux's): the harness resolves it as it does for iii's `claude-code` turns (D139) and hands it to the worker as the turn's `account`, so the Chat's account controls, usage limit card and \"Continue in\" apply to the conversation.",
             "type": "boolean"
           },
+          "attachment_mentions": {
+            "default": false,
+            "description": "A message's words can hold `@attachment(id=\"…\")` where the person put a file, and its agent reads the file's name there. Without it an app leaves the token out of the words it sends.",
+            "type": "boolean"
+          },
           "attachments": {
             "default": false,
             "description": "Images and files attached to a message.",
@@ -23,7 +28,7 @@
           },
           "background": {
             "default": false,
-            "description": "The conversation's background shells and monitors, in `<id>::background::list|read|stop|on-changed` with acp-client's wire (chat-harnesses H26): the Chat shows its background tray when the four are listed. This harness keeps the flag and passes it on; iii's own loop has none.",
+            "description": "The conversation's background shells and monitors, in `<id>::background::list|read|stop|on-changed` with acp-client's wire (chat-harnesses H26): the Chat shows its background tray when the four are listed. This harness keeps the flag and passes it on; iii's own are the jobs of `shell::exec_bg` ([`crate::background`]).",
             "type": "boolean"
           },
           "compact": {

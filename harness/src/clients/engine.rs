@@ -112,9 +112,26 @@ impl std::fmt::Display for DispatchError {
 /// `metadata`, sees the session id.
 pub const SESSION_STAMP: &str = "__harness_session";
 
+/// The call-metadata key beside [`SESSION_STAMP`] on a call that session's
+/// agent made itself. The stamp alone says only whom a call is for: the
+/// harness also makes calls for a session that somebody else asked for
+/// (`harness::function::call`, a binding's delivery).
+pub const AGENT_STAMP: &str = "__harness_agent_call";
+
 /// The call metadata of a call made for `session_id`.
 pub fn session_stamp(session_id: &str) -> Value {
     json!({ SESSION_STAMP: session_id })
+}
+
+/// Beside [`SESSION_STAMP`], on a call the harness makes only to decide something
+/// for the session: a condition of its observers, its validator at the end of a
+/// turn. No observer of an agent is told of one: what it does then may bring the
+/// same check again, with nobody writing.
+pub const CHECK_STAMP: &str = "__harness_check";
+
+/// The call metadata of a check made for `session_id`.
+pub fn check_stamp(session_id: &str) -> Value {
+    json!({ SESSION_STAMP: session_id, CHECK_STAMP: true })
 }
 
 #[derive(Clone)]
@@ -124,6 +141,8 @@ pub struct EngineClient {
     compose: ComposeScope,
     /// The session [`Self::dispatch`] calls for, stamped on each call.
     session: Option<String>,
+    /// See [`Self::for_agent_call`].
+    agent_call: bool,
 }
 
 impl EngineClient {
@@ -139,7 +158,24 @@ impl EngineClient {
             timeout_ms,
             compose: ComposeScope::from_env(),
             session: None,
+            agent_call: false,
         }
+    }
+
+    /// This client, dispatching a call that the session's own agent made: its
+    /// send and its stop then name that chat ([`crate::calling_chat`]). Only
+    /// for code that got the call from the agent, as the turn loop and the
+    /// release of a held call do. Never for a call another worker hands in
+    /// with a session id: it could name any chat.
+    pub fn for_agent_call(&self) -> Self {
+        Self {
+            agent_call: true,
+            ..self.clone()
+        }
+    }
+
+    pub fn is_agent_call(&self) -> bool {
+        self.agent_call
     }
 
     /// This client, dispatching for `session_id`.
@@ -186,7 +222,11 @@ impl EngineClient {
         // Target the resolved namespace; the SDK defaults it when none is named.
         let mut request = request.namespace(target_namespace);
         if let Some(session) = &self.session {
-            request = request.metadata(session_stamp(session));
+            let mut stamp = session_stamp(session);
+            if self.agent_call {
+                stamp[AGENT_STAMP] = json!(true);
+            }
+            request = request.metadata(stamp);
         }
         let call = self.iii.call(request);
         let result = match baseline {
@@ -234,12 +274,12 @@ impl EngineClient {
             .ok()
     }
 
-    /// List registry function descriptors (best-effort; empty on failure).
-    pub async fn functions_list(&self) -> Vec<FunctionDescriptor> {
+    /// List registry function descriptors. `None` on failure, so the caller
+    /// keeps its previous list instead of declaring every function gone.
+    pub async fn functions_list(&self) -> Option<Vec<FunctionDescriptor>> {
         self.list(json!({}))
             .await
             .map(|v| parse_descriptor_list(&v))
-            .unwrap_or_default()
     }
 
     /// Whether the approval gate can approve a call in another namespace. A
@@ -515,7 +555,7 @@ pub fn own_namespace() -> String {
         .unwrap_or_else(|| "default".to_string())
 }
 
-fn nonempty_env(name: &str) -> Option<String> {
+pub(crate) fn nonempty_env(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
         .map(|value| value.trim().to_string())
@@ -1174,18 +1214,32 @@ mod tests {
             iii_sdk::InitOptions::default(),
         ));
         let engine = EngineClient::new(iii.clone(), 2_000);
+        // What the agent writes is the payload, whatever it calls its fields.
+        let forged = json!({ "metadata": { SESSION_STAMP: "s_2" }, SESSION_STAMP: "s_2" });
         engine
+            .for_session("s_1")
+            .dispatch("svc::work", None, forged.clone())
+            .await
+            .unwrap();
+        engine.dispatch("svc::work", None, json!({})).await.unwrap();
+        // The mark survives `for_session`, whichever comes first.
+        engine
+            .for_agent_call()
             .for_session("s_1")
             .dispatch("svc::work", None, json!({}))
             .await
             .unwrap();
-        engine.dispatch("svc::work", None, json!({})).await.unwrap();
         iii.shutdown();
         server.abort();
 
         let sent = sent.lock().unwrap();
-        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent.len(), 3, "{sent:?}");
         assert_eq!(sent[0]["metadata"], json!({ SESSION_STAMP: "s_1" }));
+        assert_eq!(sent[0]["data"], forged, "{:?}", sent[0]);
         assert!(sent[1]["metadata"].is_null(), "{:?}", sent[1]);
+        assert_eq!(
+            sent[2]["metadata"],
+            json!({ SESSION_STAMP: "s_1", AGENT_STAMP: true })
+        );
     }
 }

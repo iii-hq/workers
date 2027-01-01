@@ -10,8 +10,9 @@
 //! [`cautious`] decisions: only what is free is written. A file that is
 //! already there (the project's own profile, another kit's, someone's skill
 //! folder) is kept, and `kits.lock` records it as kept, as a reviewer's
-//! "keep" would. Nothing here ever updates a kit: a new version waits for a
-//! review, like any other.
+//! "keep" would; the log and the report warn of each ([`kept_warnings`]).
+//! Nothing here ever updates a kit: a new version waits for a review, like
+//! any other.
 //!
 //! Removing [`BASE_KIT`] is remembered in `kits.lock` (`removed`), so it does
 //! not come back on the next start; installing it again forgets that.
@@ -25,8 +26,8 @@ use super::kitref::VersionRef;
 use super::lock::{KitsLock, LockedKit};
 use super::origin::SourceKind;
 use super::plan::{
-    Decision, FileTarget, KitsEnv, LocalView, Plan, PlanContents, WorkerAction, build_install_plan,
-    build_update_plan,
+    Decision, FileTarget, Issue, KitsEnv, LocalView, Plan, PlanContents, WorkerAction,
+    build_install_plan, build_update_plan,
 };
 use super::registry::KitRegistry;
 use super::service::{KitPlanResponse, PlanStatus, applied_message, resolve_version};
@@ -184,13 +185,25 @@ async fn apply_now(
     )
     .await;
     match applied {
-        Ok(report) => Ok(KitPlanResponse {
-            status: PlanStatus::Applied,
-            kit: plan.kit.clone(),
-            message: applied_message(&plan, &report),
-            plan: None,
-            report: Some(report),
-        }),
+        Ok(mut report) => {
+            let kept = kept_warnings(&plan, &decisions);
+            for warning in &kept {
+                tracing::warn!(
+                    kit = %plan.kit,
+                    path = warning.path.as_deref().unwrap_or_default(),
+                    "{}",
+                    warning.message
+                );
+            }
+            report.warnings.extend(kept);
+            Ok(KitPlanResponse {
+                status: PlanStatus::Applied,
+                kit: plan.kit.clone(),
+                message: applied_message(&plan, &report),
+                plan: None,
+                report: Some(report),
+            })
+        }
         Err(e) => {
             let _ = store::delete(&env.plans_dir, &plan.plan_id);
             Err(match e {
@@ -199,6 +212,29 @@ async fn apply_now(
             })
         }
     }
+}
+
+/// One warning for each file the kit did not write because something that is
+/// not its own is there: nobody saw the plan that says so. A skill folder
+/// counts as one.
+fn kept_warnings(plan: &Plan, decisions: &BTreeMap<String, DecisionInput>) -> Vec<Issue> {
+    let mut seen = BTreeSet::new();
+    plan.files
+        .iter()
+        .filter(|f| decisions.contains_key(&f.path))
+        .filter_map(|f| {
+            let path = SkillFolder::of(&f.path).map_or_else(|| f.path.clone(), |s| s.prefix());
+            seen.insert(path.clone()).then(|| Issue {
+                code: "existing_file_kept".into(),
+                message: format!(
+                    "{}'s {path} was not written: one is already here ({}), and it stays.",
+                    plan.kit,
+                    f.note.as_deref().unwrap_or("not this kit's")
+                ),
+                path: Some(path),
+            })
+        })
+        .collect()
 }
 
 /// The decisions of someone careful who is not there to be asked: keep
