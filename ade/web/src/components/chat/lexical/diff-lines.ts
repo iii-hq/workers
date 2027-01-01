@@ -17,6 +17,24 @@ const DIFF_SIGN = /^(?:\+| +\+ |-[^\s-])/
  */
 export function diffLines(lines: readonly string[]): ReadonlySet<number> {
   const found = new Set<number>()
+  // Looked up again only behind what was found: a paste can be all fences.
+  const closes = new Map<string, number>()
+  const closeOf = (at: number, run: string): number => {
+    const known = closes.get(run) ?? -1
+    if (known > at) return known
+    const close = fenceClose(lines, at, run)
+    closes.set(run, close)
+    return close
+  }
+  let other = -1
+  const nextOther = (at: number): number => {
+    if (other >= at) return other
+    for (other = at; other < lines.length; other++) {
+      if (!DIFF_OR_LIST.test(lines[other]) && !HUNK_HEADER.test(lines[other]))
+        break
+    }
+    return other
+  }
   let i = 0
   while (i < lines.length) {
     const start = i
@@ -37,12 +55,13 @@ export function diffLines(lines: readonly string[]): ReadonlySet<number> {
       // Below a header a fence is a line of the file. So is one behind the one
       // space of a context line, but for a whole block that no diff can hold.
       if (!isDiff || line[1] !== '`') break
-      const close = fenceClose(lines, i, run)
-      if (!lines[close]?.startsWith(' `')) continue
-      const inDiff = (each: string) =>
-        DIFF_OR_LIST.test(each) || HUNK_HEADER.test(each)
-      if (!lines.slice(i, close).every(inDiff)) break
-      i = close
+      const close = closeOf(i, run)
+      if (close === lines.length) continue
+      const isOwn = lines[close].startsWith(' `')
+      if (nextOther(i) < close) {
+        // Behind an empty line, which a diff writes with its space.
+        if (isOwn || /^\r?$/.test(lines[i - 1])) break
+      } else if (isOwn) i = close
     }
     if (isDiff) for (let at = start; at < i; at++) found.add(at)
     if (i === lines.length) break

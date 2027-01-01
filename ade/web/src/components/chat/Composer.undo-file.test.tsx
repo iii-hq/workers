@@ -48,11 +48,9 @@ const editor = () =>
       __lexicalEditor: LexicalEditor
     }
   ).__lexicalEditor
-const later = () => new Promise((resolve) => setTimeout(resolve, 20))
 const edit = (change: () => void) =>
   act(async () => {
-    editor().update(change)
-    await later()
+    editor().update(change, { discrete: true })
   })
 
 const $text = () =>
@@ -84,7 +82,6 @@ const render = (props: Partial<ComponentProps<typeof Composer>> = {}) =>
         {...props}
       />,
     )
-    await later()
   })
 
 const press = (key: string) =>
@@ -98,7 +95,6 @@ const press = (key: string) =>
         cancelable: true,
       }),
     )
-    await later()
   })
 
 it('stores a file again that an undo brings back', async () => {
@@ -108,7 +104,6 @@ it('stores a file again that an undo brings back', async () => {
   expect(onAttachmentsChange).toHaveBeenLastCalledWith([], { reason: 'remove' })
   await act(async () => {
     editor().dispatchCommand(UNDO_COMMAND, undefined)
-    await later()
   })
   // The removal released its stored copy, so the old id points at nothing.
   const { attachmentId, ...unstored } = shot

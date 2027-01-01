@@ -10,7 +10,7 @@ import {
   createEditor,
   type LexicalEditor,
 } from 'lexical'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   $composerNodesFromMarkdown,
   $exportComposerMarkdown,
@@ -18,6 +18,7 @@ import {
   COMPOSER_MARKDOWN_NODES,
   looksLikeComposerMarkdown,
 } from './composer-markdown'
+import { diffLines } from './diff-lines'
 import { FileMentionNode } from './FileMentionNode'
 import { FunctionMentionNode } from './FunctionMentionNode'
 import { SlashCommandNode } from './SlashCommandNode'
@@ -116,6 +117,10 @@ describe('composer markdown round trip', () => {
       '+ a\n ```\n b\nWhy?\n```\ncode\n```',
     ],
     [
+      'a piece with an empty context line above its one fence',
+      '+ a\n \n ```js\n b\nWhy?\n```\ncode\n```',
+    ],
+    [
       'a piece with a header in its block',
       '+ a\n ```\n b\n@@ -5,3 +5,4 @@\n+ c\n ```\nWhy?',
     ],
@@ -124,6 +129,19 @@ describe('composer markdown round trip', () => {
     ['a sum', '5\n+ 3\n= 8'],
   ])('keeps %s as it was pasted', (_, text) => {
     expect(roundTrip(text)).toBe(text)
+  })
+
+  // Prevents: a paste that is all fences, and the box stands still for seconds.
+  it.each([
+    ['open', []],
+    ['closed at the end', ['```']],
+  ])('looks through many fences once, %s', (_, end) => {
+    const test = vi.spyOn(RegExp.prototype, 'test')
+    const lines = ['+ a', ...Array(2_000).fill(' ```js'), ...end]
+    diffLines(lines)
+    const looks = test.mock.calls.length
+    test.mockRestore()
+    expect(looks).toBeLessThan(lines.length * 10)
   })
 
   it('reads a diff in a fence as code, and the text around it as before', () => {
@@ -153,9 +171,11 @@ describe('composer markdown round trip', () => {
     )
     expect(indented).toContainEqual(fenced)
     expect(indented.at(-1)?.[0]).toBe('list')
-    const below = read('+ a\n\n ```js\nconst x = 1\n ```\nAfter')
-    expect(below).toContainEqual(['code', 'const x = 1'])
-    expect(below.at(-1)).toEqual(['paragraph', 'After'])
+    for (const close of [' ```', '```']) {
+      const below = read(`+ a\n\n \`\`\`js\nconst x = 1\n${close}\nAfter`)
+      expect(below).toContainEqual(['code', 'const x = 1'])
+      expect(below.at(-1)).toEqual(['paragraph', 'After'])
+    }
   })
 
   it('leaves an unbalanced backtick alone', () => {

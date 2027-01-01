@@ -1,8 +1,19 @@
-import { $getEditor, $getRoot, HISTORIC_TAG, type LexicalEditor } from 'lexical'
+import {
+  $getEditor,
+  $getRoot,
+  $getSelection,
+  $isRangeSelection,
+  $isTextNode,
+  HISTORIC_TAG,
+  type LexicalEditor,
+} from 'lexical'
 
 /** What was put into the draft at once, and the whole draft with it. */
 interface PutThere {
-  text: string
+  /** Several, when one came after the other and nothing was written between. */
+  texts: string[]
+  /** What the person had written up to the caret, which stayed there. */
+  own?: string
   draft?: string
 }
 const putThere = new WeakMap<LexicalEditor, PutThere>()
@@ -12,9 +23,14 @@ const putThere = new WeakMap<LexicalEditor, PutThere>()
  * a `/word` in it is no search, so Enter sends, until the person writes on. An
  * undo that takes it out and a redo that brings it back write nothing.
  */
-export function $opensNoMenu(text: string): void {
+export function $opensNoMenu(text: string, caretStays = false): void {
   const editor = $getEditor()
-  const put: PutThere = { text }
+  const before = putThere.get(editor)
+  const all = $getRoot().getTextContent()
+  const put: PutThere = {
+    texts: [...(before?.texts.filter((one) => all.includes(one)) ?? []), text],
+    own: before ? before.own : caretStays ? $textToCaret() : undefined,
+  }
   putThere.set(editor, put)
   let last: string | undefined
   const stop = editor.registerUpdateListener(({ editorState, tags }) => {
@@ -26,6 +42,16 @@ export function $opensNoMenu(text: string): void {
     if (isWritten && putThere.get(editor) === put) putThere.delete(editor)
     if (putThere.get(editor) !== put) stop()
   })
+}
+
+function $textToCaret(): string | undefined {
+  const selection = $getSelection()
+  if (!$isRangeSelection(selection)) return undefined
+  const { anchor } = selection
+  const node = anchor.getNode()
+  return $isTextNode(node)
+    ? node.getTextContent().slice(0, anchor.offset)
+    : undefined
 }
 
 /**
@@ -41,6 +67,9 @@ export function afterTyping<Match extends { replaceableString: string }>(
     if (!match || !put) return match
     const draft = $getRoot().getTextContent()
     if (draft !== (put.draft ?? draft)) return match
-    return put.text.includes(match.replaceableString) ? null : match
+    if (text === put.own) return match
+    return put.texts.some((one) => one.includes(match.replaceableString))
+      ? null
+      : match
   }
 }

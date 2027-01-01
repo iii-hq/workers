@@ -18,6 +18,7 @@ import {
   $getSelection,
   $isParagraphNode,
   $isRangeSelection,
+  $isRootNode,
   BEFORE_INPUT_COMMAND,
   CLEAR_EDITOR_COMMAND,
   COMMAND_PRIORITY_BEFORE_LOW,
@@ -408,6 +409,13 @@ function ComposerLinesPlugin() {
         if (data === '\n' || data === '\n\n') return false
         const selection = $getSelection()
         if (!$isRangeSelection(selection)) return false
+        // It can be meant for other words than the ones the caret is at. Behind
+        // a change that isn't drawn yet the browser still names the old place.
+        const [range] = event.getTargetRanges?.() ?? []
+        const isDrawn =
+          !selection.dirty && !$isRootNode(selection.anchor.getNode())
+        if (range && isDrawn && selection.isCollapsed())
+          selection.applyDOMRange(range)
         event.preventDefault()
         selection.insertRawText(data)
         return true
@@ -615,15 +623,15 @@ function ExternalInsertPlugin({ composerId }: { composerId?: string }) {
           const trailing = $createTextNode(' ')
           last.append(trailing)
           trailing.selectEnd()
+          $opensNoMenu(text)
           return
         }
         if (!drafting) root.clear()
         const paragraph = $createParagraphNode()
         paragraph.append($createTextNode(text))
         root.append(paragraph)
-        if (focus === false) return
-        paragraph.selectEnd()
-        $opensNoMenu(text)
+        if (focus !== false) paragraph.selectEnd()
+        $opensNoMenu(text, focus === false)
       })
       if (focus !== false) editor.focus()
     }, composerId)
