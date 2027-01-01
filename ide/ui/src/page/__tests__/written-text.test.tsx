@@ -1,7 +1,7 @@
 import { isValidElement, type ReactElement, type ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useWrittenText, WrittenTextRow } from '../WrittenText'
-import type { Revision } from '../written-texts'
+import type { Revision, Written } from '../written-texts'
 import { mount } from './bare-hooks'
 
 vi.mock('react', async (original) => ({
@@ -18,12 +18,12 @@ function elements(node: unknown): ReactElement<Props>[] {
 }
 
 let asked: (Revision | undefined)[]
-let answer: { resolve(text: string): void; reject(error: Error): void }
+let answer: { resolve(written: Written): void; reject(error: Error): void }
 const focus = vi.fn()
 
 const write = (revision?: Revision) => {
   asked.push(revision)
-  return new Promise<string>((resolve, reject) => {
+  return new Promise<Written>((resolve, reject) => {
     answer = { resolve, reject }
   })
 }
@@ -47,7 +47,7 @@ function open(initial = '', withWrite = true) {
       await settled()
     },
     async write(text: string) {
-      answer.resolve(text)
+      answer.resolve({ text, model: 'small::one' })
       await settled()
     },
   }
@@ -113,6 +113,16 @@ describe('a text written for the person', () => {
     expect(field.now().text).toBe('old/name')
     expect(field.now().row!.error).toBe('no model')
     expect(field.words()).toEqual(['Generate'])
+  })
+
+  it('names the model that wrote it, until the text is another', async () => {
+    const field = open()
+    const said = () => elements(WrittenTextRow(field.now().row!)).find((element) => element.props.role === 'status')!.props.children
+    await field.press('Generate')
+    await field.write('login form')
+    expect(said()).toBe('Written by small::one')
+    field.now().type('mine')
+    expect(said()).not.toContain('small::one')
   })
 
   it('has no row where nothing can be written', () => {

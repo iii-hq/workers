@@ -1345,7 +1345,7 @@ describe('unsent text in a started chat', () => {
     },
   )
 
-  it('stays in an open composer when that very draft was sent, and is not saved again', async () => {
+  it('leaves an open composer once that very draft was sent, and is not saved again', async () => {
     vi.mocked(listSessions).mockResolvedValue([session('and by two')])
     await boot()
     let close = () => {}
@@ -1354,7 +1354,7 @@ describe('unsent text in a started chat', () => {
     })
     await sentElsewhere('and by two, please')
     await wait(600)
-    expect(api.getDraftText('s_1')).toBe('and by two')
+    expect(api.getDraftText('s_1')).toBeUndefined()
     expect(setSessionDraft).not.toHaveBeenCalled()
     await act(async () => close())
   })

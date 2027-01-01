@@ -1,11 +1,11 @@
 //! Which team's chat is open, and the task that keeps it so.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use iii_chat_protocol::api::HELLO_EVERY_SECS;
+use iii_chat_protocol::api::{HELLO_EVERY_SECS, PEOPLE, UNKNOWN};
 use iii_chat_protocol::{ChatError, Res, hash};
 use iii_sdk::{CallAction, CallRequest, IIIClient};
 use serde::Serialize;
@@ -17,15 +17,23 @@ use crate::config::ChatClientConfig;
 use crate::core::Core;
 use crate::events::{ChatEvent, ON_EVENT};
 use crate::link::{HERE, Link, NOT_A_MEMBER, Server, ask, plain};
+use crate::others::Others;
+use crate::personal::{REMIND, SAVED};
 use crate::session::{Note, Session, Stage, passing};
-use crate::store::{Store, broken};
-use crate::{now_ms, vault, view};
+use crate::store::{NEWER_DATA, Store, broken};
+use crate::uploads::Uploads;
+use crate::voice::Recordings;
+use crate::{agents, now_ms, remind, things, vault, view};
 
 /// The SDK dials again by itself after 2 s; a look twice a second sees every lost connection.
 const WATCH_EVERY: Duration = Duration::from_millis(500);
 /// How often the server is asked what is new although it said nothing: an event can be lost.
 const SYNC_EVERY: Duration = Duration::from_secs(45);
 const RETRY_EVERY: Duration = Duration::from_secs(4);
+/// How often it is looked who came and went, and whether a status is over.
+const PEOPLE_EVERY: Duration = Duration::from_secs(1);
+/// How often it is looked for files that were never sent, besides at each connection.
+const SWEEP_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a connection that was cut may take to be back before anybody is told.
 const QUIET: Duration = Duration::from_secs(2);
 /// More new messages than this at once are read by the page, not sent to it.
@@ -39,8 +47,9 @@ pub struct Chat {
     open: RwLock<Option<Open>>,
     outside: RwLock<Outside>,
     wake: Notify,
-    /// Files that a page sends in parts.
-    pub uploads: Mutex<HashMap<String, (Instant, Vec<u8>)>>,
+    pub uploads: Uploads,
+    pub others: Others,
+    pub recordings: Recordings,
 }
 
 #[derive(Clone)]
@@ -89,6 +98,45 @@ pub struct Status {
     /// In `new_machine`, once the open channels can be read here: how many private conversations of this person open
     /// when the machine is let in. Null when nothing can be read yet.
     pub locked: Option<u32>,
+    /// What can be done here: where the server reads, which an older one refuses (in private conversations all of that
+    /// can), and with the other workers of this machine.
+    pub can: Can,
+}
+
+/// The first four are about the open channels, whose server keeps only what it knows, or says that it keeps the rest. The
+/// others say whether to show the button at all.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(default)]
+pub struct Can {
+    pub pins: bool,
+    pub bookmarks: bool,
+    /// The team's own emoji, which are in the channel everyone is in.
+    pub emoji: bool,
+    /// Who is active, and what people say of themselves.
+    pub people: bool,
+    /// Cards of another worker can be added (`chat-client::thing::kinds` says of which).
+    pub things: bool,
+    /// Voice messages can be recorded. Whether somebody writes the words down is what `chat-client::voice::begin` says.
+    pub voice: bool,
+    /// A message can be given to an agent.
+    pub agents: bool,
+}
+
+impl Can {
+    fn of(session: &Session, others: &Others) -> Self {
+        let new = session.server_does(UNKNOWN);
+        Self {
+            pins: new,
+            bookmarks: new,
+            emoji: new,
+            people: session.server_does(PEOPLE),
+            things: things::any(others),
+            voice: true,
+            agents: agents::can_run(others),
+        }
+    }
 }
 
 /// What this person's account leads to, for a machine that is on no team yet.
@@ -150,7 +198,9 @@ impl Chat {
             open: RwLock::default(),
             outside: RwLock::default(),
             wake: Notify::new(),
-            uploads: Mutex::default(),
+            uploads: Uploads::default(),
+            others: Others::default(),
+            recordings: Recordings::default(),
         })
     }
 
@@ -235,6 +285,9 @@ impl Chat {
                 .as_ref()
                 .is_some_and(|o| o.session.code_not_kept().is_ok_and(|(open, _)| open)),
             locked: open.as_ref().and_then(|o| o.session.locked()),
+            can: open
+                .as_ref()
+                .map_or_else(Can::default, |o| Can::of(&o.session, &self.others)),
         }
     }
 
@@ -355,11 +408,16 @@ impl Chat {
     async fn open_session(self: &Arc<Self>, server: &Server, renew: bool) -> Res<()> {
         let keys = vault::keys(&self.iii, &Self::place(server), renew).await?;
         let folder = self.folder(server);
-        let store = Store::open(&folder).map_err(broken)?;
+        let store = Store::open(&folder).map_err(|error| match error.to_string() {
+            reason if reason == NEWER_DATA => ChatError::new("NEWER_DATA", reason),
+            _ => broken(error),
+        })?;
         let (send, notes) = unbounded_channel();
         let core = Core::new(store, server.me.clone(), keys);
         let session = Arc::new(Session::new(core, machine_name(), send));
         tokio::spawn(tell(self.clone(), Arc::downgrade(&session), notes));
+        tokio::spawn(follow_people(Arc::downgrade(&session)));
+        tokio::spawn(remind::keep(self.clone(), Arc::downgrade(&session)));
         *self.open.write().unwrap_or_else(|p| p.into_inner()) = Some(Open {
             server: server.clone(),
             folder,
@@ -535,6 +593,7 @@ impl Chat {
                 .write()
                 .unwrap_or_else(|p| p.into_inner())
                 .max_file_bytes = welcome.max_file_bytes;
+            session.set_features(&welcome.features)?;
             session.set_remote(Some(link.clone()));
             let since = Instant::now();
             let over = self
@@ -582,6 +641,10 @@ impl Chat {
         let mut watch = tokio::time::interval(WATCH_EVERY);
         watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let (mut hello, mut sync) = (Instant::now(), Instant::now());
+        let mut again = true;
+        let mut swept: Option<Instant> = None;
+        // When what the person keeps may go out: after an error, not at once again.
+        let mut own = Instant::now();
         loop {
             tokio::select! {
                 () = self.wake.notified() => {
@@ -613,6 +676,36 @@ impl Chat {
                         self.settle(session, session.stage() != Stage::Ready).await?;
                         sync = Instant::now();
                     }
+                    // Beside the rest, a page at a time. What fails is tried with the next connection.
+                    if again {
+                        again = session.read_again().await.unwrap_or_else(|error| {
+                            tracing::warn!(%error, "a conversation is read again later");
+                            false
+                        });
+                    }
+                    if session.stage() == Stage::Ready
+                        && swept.is_none_or(|at| at.elapsed() >= SWEEP_EVERY)
+                    {
+                        swept = Some(Instant::now());
+                        let session = session.clone();
+                        tokio::spawn(async move {
+                            if let Err(error) = session.sweep().await {
+                                tracing::debug!(%error, "what was not sent goes later");
+                            }
+                        });
+                    }
+                    let due = session.clone();
+                    tokio::spawn(async move {
+                        if let Err(error) = due.send_due().await {
+                            tracing::debug!(%error, "what is due is tried again");
+                        }
+                    });
+                    if own <= Instant::now()
+                        && let Err(error) = session.personal().send(now_ms()).await
+                    {
+                        tracing::warn!(%error, "what the person keeps goes out later");
+                        own = Instant::now() + SYNC_EVERY;
+                    }
                 }
             }
         }
@@ -633,10 +726,7 @@ impl Chat {
 /// Opens Team chat on the machine it is clicked on, which asks whether to join this team. The page makes the same one
 /// (`linkTo` in ui/src/team.ts).
 fn link_to(address: &str) -> String {
-    use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-    let context = json!({ "join": address }).to_string();
-    let context = utf8_percent_encode(&context, NON_ALPHANUMERIC);
-    format!("http://localhost:3113/#/worker/chat-client/chat-client?context={context}")
+    crate::links::page(&json!({ "join": address }))
 }
 
 /// Sends the outbox now if it can; what can not go now goes with the next connection.
@@ -654,6 +744,20 @@ pub async fn told(session: &Session) {
     }
 }
 
+/// Follows who is around while this team is open. By itself, so that it never holds up the messages.
+async fn follow_people(session: std::sync::Weak<Session>) {
+    loop {
+        tokio::time::sleep(PEOPLE_EVERY).await;
+        let Some(session) = session.upgrade() else {
+            return;
+        };
+        if let Err(error) = session.follow_people(now_ms()).await {
+            tracing::debug!(%error, "who is around is asked for again");
+            tokio::time::sleep(RETRY_EVERY).await;
+        }
+    }
+}
+
 /// Tells the pages what changed, several changes at a time.
 async fn tell(
     chat: Arc<Chat>,
@@ -667,11 +771,14 @@ async fn tell(
         while let Ok(note) = notes.try_recv() {
             all.push(note);
         }
-        let (mut status, mut lists) = (false, false);
+        let (mut status, mut lists, mut emoji) = (false, false, false);
         let mut messages: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut arrived = Vec::new();
         let mut machines = Vec::new();
         let mut typing = Vec::new();
+        let mut personal = BTreeSet::new();
+        let mut around = BTreeSet::new();
+        let mut held = BTreeSet::new();
         for note in all {
             match note {
                 Note::Status => status = true,
@@ -685,7 +792,14 @@ async fn tell(
                     thread,
                     person,
                 } => typing.push((conversation, thread, person)),
+                Note::Emoji => emoji = true,
+                Note::Personal { keys } => personal.extend(keys),
+                Note::People { people } => around.extend(people),
                 Note::Arrived { ids } => arrived.extend(ids),
+                Note::Held {
+                    conversation,
+                    thread,
+                } => drop(held.insert((conversation, thread))),
                 Note::Machine { name, waiting } => {
                     lists = true;
                     machines.push(ChatEvent::Machine { name, waiting });
@@ -702,6 +816,17 @@ async fn tell(
             let since = session.since().max(now_ms() - NEWS_MS);
             let core = session.core();
             let mut events = machines;
+            // A message shows that it is saved, and its reminder, which is under its id.
+            let own = |key: &String| {
+                let id = key.strip_prefix(SAVED).or(key.strip_prefix(REMIND));
+                id.map(str::to_owned)
+            };
+            for id in personal.iter().filter_map(own) {
+                if let Ok(Some(message)) = core.store.message(&id) {
+                    let of = messages.entry(message.conversation).or_default();
+                    of.insert(message.id);
+                }
+            }
             for (conversation, ids) in messages {
                 if ids.len() > MANY {
                     events.push(ChatEvent::Reload { conversation });
@@ -719,12 +844,33 @@ async fn tell(
             if lists {
                 events.push(ChatEvent::Lists);
             }
+            if emoji {
+                events.push(ChatEvent::Emoji);
+            }
+            if !personal.is_empty() {
+                let many = personal.len() > MANY;
+                let keys = personal.into_iter().filter(|_| !many).collect();
+                events.push(ChatEvent::Personal { keys });
+            }
             for (conversation, thread, person) in typing {
                 events.push(ChatEvent::Typing {
                     conversation,
                     thread,
                     person: view::person_ref(&core, &person),
                 });
+            }
+            for (conversation, thread) in held {
+                events.push(ChatEvent::Held {
+                    conversation,
+                    thread,
+                });
+            }
+            let people: Vec<_> = around
+                .iter()
+                .filter_map(|name| view::person(&core, name))
+                .collect();
+            if !people.is_empty() {
+                events.push(ChatEvent::People { people });
             }
             let news = view::news(&core, &arrived, since);
             events.extend(news.unwrap_or_default());

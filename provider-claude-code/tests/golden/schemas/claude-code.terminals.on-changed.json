@@ -1,0 +1,16 @@
+{
+  "description": "Internal: what claude-code::terminals::list answers changed: read it again. Looked for every two seconds while someone observes this. Only this worker calls it.",
+  "function_id": "claude-code::terminals::on-changed",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "The event of a change: it says only that the list changed.",
+    "title": "TerminalsChanged",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "The event of a change: it says only that the list changed.",
+    "title": "TerminalsChanged",
+    "type": "object"
+  }
+}
