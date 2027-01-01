@@ -358,10 +358,11 @@ class BabysitTests(unittest.TestCase):
         self.assertIn("If `unwatch` failed or was declined, first say that the old watch still runs", again)
         self.assertIn("`cleanup_pending`", section(self.text, "4. End it"))
 
-    def test_the_released_github_watch_gets_its_three_settings(self):
-        start = section(self.text, "2. Start the watch, in this order")
-        for needed in ('"profile": "agent_actionable"', '"ignore_self": true', '`stop_on: "closed"`'):
-            self.assertIn(needed, start)
+    def test_a_github_watch_ends_with_a_close_and_keeps_the_users_policy(self):
+        start = " ".join(section(self.text, "2. Start the watch, in this order").split())
+        self.assertIn('`stop_on: "closed"`, or the watch goes on', start)
+        self.assertIn("Leave `notifications` out", start)
+        self.assertNotIn('"profile"', start)
 
     def test_it_observes_again_then_checks_that_the_watch_still_runs(self):
         again = section(self.text, "3. When it notifies you")

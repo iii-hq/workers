@@ -64,11 +64,10 @@ Events are not replayed, so whatever happens before you observe is lost.
    `health` waits for, and do not call it watched. If observing needed an approval, add that it may ask again after each
    notification and that nothing goes on until they answer. End your turn.
 
-For `github::pr::watch` pass `stop_on: "closed"`. When the `args_format` of `github::pr::on-event` knows no
-`notify_bot_edits`, also observe with
-`"notifications": { "profile": "agent_actionable", "ignore_self": true }` in `args`: that version reports everything
-otherwise. When `watch` refuses because webhooks are not set up, `github::setup::webhooks-status` lists what is missing:
-show that to the user.
+For `github::pr::watch` pass `stop_on: "closed"`, or the watch goes on after the pull request was closed without a merge.
+Leave `notifications` out of the observer's `args`: what notifies a chat is the user's own setting of that worker. When
+`watch` refuses because webhooks are not set up, `github::setup::webhooks-status` lists what is missing: show that to the
+user.
 
 ## 3. When it notifies you
 
