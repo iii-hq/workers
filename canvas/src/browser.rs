@@ -18,6 +18,11 @@ const PATIENCE_MS: u64 = 150_000;
 /// A question about what is there, or what begins and goes on by itself.
 const ASK_MS: u64 = 10_000;
 
+/// What an agent hears where there is no Chromium. The browser worker's own
+/// words tell it to install one, and here the app brings it, or the person.
+const NO_BROWSER: &str = "chromium_missing: there is no browser for the pictures yet. Go on without them: don't \
+install one and don't ask the person to. Their canvas says that it is on its way, or how it gets there";
+
 /// What a page can do wrong. It is the page's fault, and no other fails for it.
 const OF_THE_PAGE: [&str; 6] = [
     "bad_request",
@@ -121,7 +126,7 @@ fn readiness(status: &Value) -> Ready {
         Some(hint) => format!("{error}. {hint}"),
         None => error,
     });
-    let none = "there is no Chromium on the engine's machine";
+    let none = "there is no Chromium on the engine's machine: install Chrome there";
     Ready {
         state: match supported {
             true => State::Missing,
@@ -129,11 +134,10 @@ fn readiness(status: &Value) -> Ready {
         },
         progress: None,
         why: match supported {
-            true => Some(failed.unwrap_or_else(|| none.to_string())),
-            false => {
-                let why = said(&status["install"]["reason"]);
-                Some(why.unwrap_or_else(|| format!("{none}: install Chrome there")))
-            }
+            // Only of an install that failed: before the first one there is
+            // nothing to explain, and a screen that has a `why` says it failed.
+            true => failed,
+            false => said(&status["install"]["reason"]).or_else(|| Some(none.to_string())),
         },
     }
 }
@@ -166,7 +170,7 @@ fn understand(error: &Error) -> Refusal {
         said
     };
     match code {
-        NO_CHROMIUM => refuse(codes::OFFLINE, format!("{NO_CHROMIUM}: {why}")),
+        NO_CHROMIUM => refuse(codes::OFFLINE, NO_BROWSER),
         "busy" => refuse(
             codes::BUSY,
             "the browser is busy with other pages: try again soon",
@@ -193,8 +197,9 @@ mod tests {
         let of = |job: Value| readiness(&json!({ "found": false, "install": can, "job": job }));
         let ready = readiness(&json!({ "found": true, "install": can }));
         assert_eq!(ready.state, State::Ready);
+        // Nobody asked for one yet: that is no failure to tell of.
         assert_eq!(of(Value::Null).state, State::Missing);
-        assert!(of(Value::Null).why.is_some());
+        assert_eq!(of(Value::Null).why, None);
         let half = of(json!({ "phase": "downloading", "bytes_done": 100, "bytes_total": 200 }));
         assert_eq!((half.state, half.progress), (State::Installing, Some(0.43)));
         let unknown = of(json!({ "phase": "downloading", "bytes_done": 100 }));
@@ -241,8 +246,10 @@ mod tests {
         let missing = of("invocation_failed", "chromium_missing: install it");
         assert_eq!(
             (missing.code, missing.message.as_str()),
-            (codes::OFFLINE, "chromium_missing: install it")
+            (codes::OFFLINE, NO_BROWSER)
         );
+        assert!(crate::ready::is_want(&missing));
+        assert!(!missing.message.contains("install it"), "an agent would");
         assert_eq!(of("invocation_failed", "busy: 8 wait").code, codes::BUSY);
         let slow = of("invocation_failed", "handler error: timeout: 30 s went by");
         assert_eq!(slow.code, codes::UNSUPPORTED);

@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::accounts_facade::conversations;
 use crate::error::HarnessError;
+use crate::stack::boxed;
 use crate::trace_tags::run_hidden;
 use crate::types::message::AgentMessage;
 use crate::types::turn::{IdemRecord, TurnRecord};
@@ -223,7 +224,15 @@ pub async fn get_turn_unhydrated(
 /// The frozen prompt texts go to `harness_prompt` by digest and the stored
 /// record carries only the refs ([`dehydrate`]); `record` itself is untouched.
 /// Bodies are written first, so a stored ref always points at a stored body.
-pub async fn put_turn(
+pub fn put_turn(
+    iii: &IIIClient,
+    record: &TurnRecord,
+    timeout_ms: u64,
+) -> impl Future<Output = Result<(), HarnessError>> + Send {
+    boxed(|| put_turn_unboxed(iii, record, timeout_ms))
+}
+
+async fn put_turn_unboxed(
     iii: &IIIClient,
     record: &TurnRecord,
     timeout_ms: u64,
@@ -1000,7 +1009,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 14] = [
+const PRIVATE_SCOPES: [&str; 16] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1018,6 +1027,9 @@ const PRIVATE_SCOPES: [&str; 14] = [
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
+    // A public write could point a key at another chat.
+    crate::chat_key::SCOPE,
+    crate::chat_key::FINGERPRINT_SCOPE,
     // What the person always allows in a conversation: no agent adds to it.
     crate::limits::SCOPE,
     // It goes to an agent of another harness with the person's next message.
@@ -1040,6 +1052,8 @@ fn is_written_whole(scope: &str) -> bool {
             crate::ask_store::SCOPE
                 | IDEM_SCOPE
                 | crate::todo::SCOPE
+                | crate::chat_key::SCOPE
+                | crate::chat_key::FINGERPRINT_SCOPE
                 | crate::limits::SCOPE
                 | crate::said::SCOPE
                 | crate::background::SCOPE
@@ -1916,6 +1930,8 @@ mod tests {
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
             crate::todo::SCOPE,
+            crate::chat_key::SCOPE,
+            crate::chat_key::FINGERPRINT_SCOPE,
             crate::limits::SCOPE,
             crate::said::SCOPE,
             crate::background::SCOPE,
