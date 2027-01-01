@@ -157,6 +157,63 @@ it('reads no wake still to come, and nothing of a sub-agent or a side chat', asy
   expect(read).not.toHaveBeenCalled()
 })
 
+// Prevents: a reply unread on every device while the person looks at it.
+it('tries again when the engine could not be told', async () => {
+  vi.useFakeTimers()
+  marks = { a: 50 }
+  read.mockResolvedValueOnce({ error: new Error('offline') })
+  await show(at('a'), chat())
+  await show(at('a'), chat())
+  expect(read).toHaveBeenCalledTimes(1)
+  await act(async () => vi.advanceTimersByTimeAsync(30_000))
+  expect(read.mock.calls).toEqual([
+    ['a', 100],
+    ['a', 100],
+  ])
+  vi.useRealTimers()
+})
+
+// Prevents: "Mark unread" undone by what the engine was to be told again. Its
+// clock was behind the wake, so it kept an earlier time first.
+it('does not try again once the reply was marked unread', async () => {
+  vi.useFakeTimers()
+  const woken = chat({ snoozed: { at: 1, until: 300 } })
+  read.mockResolvedValueOnce({ error: new Error('not there yet') })
+  marks = { a: 50 }
+  await show(at('a'), woken)
+  marks = { a: 99 }
+  await act(async () => vi.advanceTimersByTimeAsync(600_000))
+  await show(at('a'), { ...woken })
+  expect(read.mock.calls).toEqual([['a', 300]])
+  expect([...unseen]).toEqual(['a'])
+  vi.useRealTimers()
+})
+
+// Prevents: a reply that came after the chat was left being read with an older
+// wake, by the engine's clock the later of the two.
+it('does not try again for a chat that was left', async () => {
+  vi.useFakeTimers()
+  const snoozed = { at: 1, until: 300 }
+  read.mockResolvedValueOnce({ error: new Error('not there yet') })
+  await show(at('a'), chat({ snoozed }))
+  marks = { a: 290 }
+  await show(at(), chat({ snoozed, statusChangedAt: 295 }))
+  await act(async () => vi.advanceTimersByTimeAsync(600_000))
+  expect(read).toHaveBeenCalledTimes(1)
+  expect([...unseen]).toEqual(['a'])
+  vi.useRealTimers()
+})
+
+// Prevents: a reply read on every device whose text never came up.
+it('waits for the text of the chat', async () => {
+  marks = { a: 50 }
+  await show(at('a'), chat({ hydrated: false }))
+  expect(read).not.toHaveBeenCalled()
+  expect([...unseen]).toEqual(['a'])
+  await show(at('a'), chat({ hydrated: true }))
+  expect(read.mock.calls).toEqual([['a', 100]])
+})
+
 // Prevents: what a browser noted before the update coming back at each start.
 it('shows nothing of this browser until the engine has answered, nor after', async () => {
   localStorage.setItem(FINISHED_UNSEEN_KEY, '["a"]')

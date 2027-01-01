@@ -21,6 +21,7 @@ export type ReadableChat = Pick<
   | 'parentId'
   | 'sessionMetadata'
   | 'snoozed'
+  | 'hydrated'
 >
 
 /** Its last turn left something to read. */

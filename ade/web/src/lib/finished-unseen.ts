@@ -92,6 +92,7 @@ export function nextFinishedUnseen(
 }
 
 const NONE: ReadonlySet<string> = new Set()
+const RETRY_MS = 30_000
 
 const onVisibility = (tell: () => void) => {
   document.addEventListener('visibilitychange', tell)
@@ -101,8 +102,8 @@ const isShown = () => document.visibilityState !== 'hidden'
 
 /**
  * The chats that finished unseen. `visible` are the chats on screen (the open
- * one): while the page is looked at, what they say is read, a failure and a
- * wake up to `now` with it.
+ * one): while the page is looked at and their text is there, what they say is
+ * read, a failure and a wake up to `now` with it.
  */
 export function useFinishedUnseen(
   conversations: readonly ReadableChat[],
@@ -124,24 +125,46 @@ export function useFinishedUnseen(
   /** The time each chat in sight was read at: one marked unread since stays
    *  unread until it is opened again. */
   const seen = useRef(new Map<string, number>())
+  /** Those in sight the engine could not be told about: once more. */
+  const again = useRef(new Set<string>())
+  const [tries, setTries] = useState(0)
   // Before the paint, or a chat in sight would be unread for a moment.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another try looks again.
   useLayoutEffect(() => {
     if (!available) return
     for (const id of seen.current.keys())
-      if (!visible.has(id)) seen.current.delete(id)
+      if (!visible.has(id)) {
+        seen.current.delete(id)
+        again.current.delete(id)
+      }
     for (const chat of conversations) {
-      if (!inSight.has(chat.id)) continue
+      if (!inSight.has(chat.id) || chat.hydrated === false) continue
       const since = newsAt(chat, now)
       if (since === undefined) continue
       const seenAt = seen.current.get(chat.id) ?? 0
-      if (seenAt >= since) continue
-      // It woke after its reply was marked unread: the reply stays so.
-      if (seenAt >= endedAt(chat) && isUnread(chat, readAt(chat.id))) continue
+      const retry = again.current.delete(chat.id)
+      if (seenAt >= since && !retry) continue
+      // Its reply was marked unread meanwhile, here or on another device: it
+      // stays so, also when the chat wakes. The engine puts that mark right
+      // before the reply; any other can be one it was not told of yet.
+      const at = readAt(chat.id)
+      const later = retry
+        ? at === endedAt(chat) - 1
+        : seenAt >= endedAt(chat) && isUnread(chat, at)
+      if (later) continue
       seen.current.set(chat.id, since)
-      if ((readAt(chat.id) ?? 0) >= since) continue
-      void read(chat.id, since)
+      if ((at ?? 0) >= since) continue
+      void read(chat.id, since).then(({ error }) => {
+        if (error === undefined) return
+        // Refused or offline: it is still unread, and still on screen.
+        setTimeout(() => {
+          if (seen.current.get(chat.id) !== since) return
+          again.current.add(chat.id)
+          setTries((n) => n + 1)
+        }, RETRY_MS)
+      })
     }
-  }, [available, conversations, visible, inSight, readAt, read, now])
+  }, [available, conversations, visible, inSight, readAt, read, now, tries])
 
   if (available) return unread
   return asking ? NONE : here
