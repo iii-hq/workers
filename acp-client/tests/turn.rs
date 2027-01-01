@@ -890,7 +890,7 @@ fn the_note_says_how_to_link_a_chat() {
 fn the_note_says_how_to_write_to_another_agent() {
     let note = iii_cli_note(fast_run().turn_idle.unwrap(), None);
     assert!(
-        note.contains(r#"iii call harness::tell --json '{"session_id": "#),
+        note.contains(r#"iii call harness::tell --json '{"to": "#),
         "{note}"
     );
 }

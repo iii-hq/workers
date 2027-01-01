@@ -112,7 +112,7 @@ Consumer-facing:
   control character.
 - `harness::tell` — write to the agent of another chat, in any harness and
   account, to coordinate work done side by side. Give `to` (a chat's id, or up to
-  8) and `message`; from another harness also `session_id`, your own chat's id.
+  8) and `message`; iii fills in which chat writes.
   The answer says what happened to each: `started`, `read_next`, `queued`,
   `waiting_for_person` or `refused`. A reply comes as a message, so never poll.
   Chats of one project write freely; between two projects, and to a chat that

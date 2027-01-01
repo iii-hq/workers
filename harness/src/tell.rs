@@ -48,8 +48,9 @@ pub enum Recipients {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct TellRequest {
-    /// Your own chat's id. iii fills it in for its own agents; an agent of
-    /// another harness gives its `$III_SESSION_ID`.
+    /// Your own chat's id. iii fills it in, also for `iii call` in the shell
+    /// of another harness's agent; where it is missing there, give your
+    /// `$III_SESSION_ID`.
     #[serde(default)]
     pub session_id: String,
     /// The chat to write to, or a list of up to 8, as `harness::peers` names

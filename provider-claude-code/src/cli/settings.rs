@@ -662,6 +662,44 @@ esac
         again.stop();
     }
 
+    // Prevents: a worker that moved to another engine lets a call through to
+    // the one that the running shell was told (`tell.rs`).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_records_the_engine_its_shell_was_told() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let first = worker(&root);
+        let on = |w: &Worker, url: &str| {
+            let config = Config {
+                engine_url: Some(url.into()),
+                ..w.config.clone()
+            };
+            let w = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);
+            tests_support::record_calls(&w);
+            w
+        };
+        let told = |w: &Worker| {
+            w.with("s_ana", |s| s.launch.as_ref().unwrap().engine_url.clone())
+                .unwrap()
+        };
+        let (one, two) = ("ws://127.0.0.1:1", "ws://127.0.0.1:2");
+        let w = on(&first, one);
+        first.stop();
+        say(&w, &root, "s_ana", "one", "opus").await;
+        assert_eq!(told(&w).as_deref(), Some(one));
+        w.save_now().await.unwrap();
+        w.stop();
+        // Claude Code goes on while the worker starts again, elsewhere.
+        let w = on(&w, two);
+        w.load_state().await;
+        w.refresh_conversation_settings();
+        assert_eq!(told(&w).as_deref(), Some(one));
+        end(&w, &root, "s_ana");
+        say(&w, &root, "s_ana", "two", "opus").await;
+        assert_eq!(told(&w).as_deref(), Some(two));
+        w.stop();
+    }
+
     /// The worker starts again on what `w` saved.
     async fn again(w: &Arc<Worker>) -> Arc<Worker> {
         w.save_now().await.unwrap();

@@ -968,7 +968,8 @@ impl Worker {
                 let _ = tokio::time::timeout(STOP_READ, read).await;
             }
             let answer = self.gate(&id, &event);
-            return self.limits_gate(&id, &event, answer).await;
+            let answer = self.limits_gate(&id, &event, answer).await;
+            return answer.or_else(|| self.tell_gate(&id, &event));
         }
         // In flight from its arrival: a resumed worker does not withdraw the
         // card a hook comes back for.

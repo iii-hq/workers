@@ -18,8 +18,9 @@ delivered). Only the chats of your project; all: true lists the others too.";
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct PeersRequest {
-    /// Your own chat's id. iii fills it in for its own agents; an agent of
-    /// another harness gives its `$III_SESSION_ID`.
+    /// Your own chat's id. iii fills it in, also for `iii call` in the shell
+    /// of another harness's agent; where it is missing there, give your
+    /// `$III_SESSION_ID`.
     #[serde(default)]
     pub session_id: String,
     /// Also the chats of other projects.

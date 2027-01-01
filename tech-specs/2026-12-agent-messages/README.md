@@ -32,8 +32,10 @@ agent read the same text.
 
 - **An agent of iii's own harness is proven** as in `calling_chat`. Its
   `session_id` argument is overwritten with its own.
-- **An agent of another harness names itself** (`$III_SESSION_ID`), because its
-  shell command reaches the engine with no proof. The chat must exist, run in
+- **An agent of another harness names itself**, because its shell command
+  reaches the engine with no proof. `iii call` says it by itself
+  (`caller_session_field`, `crates/caller-session`); where it can't, the agent
+  gives its `$III_SESSION_ID`. The chat must exist, run in
   another harness and have a turn running. A chat of iii's own harness cannot be
   named this way. The stored sender says `verified: false`.
 
@@ -57,6 +59,14 @@ Checked in this order, for each chat:
    approval gate's `full` mode are known; for other harnesses nothing is known
    and this rule does not apply.
 5. **Free** otherwise.
+
+In its modes that ask, Claude Code asks about every command that calls iii, so
+each message would get its question on top of these. `provider-claude-code` lets
+`harness::tell` and `harness::peers` through there, the command read whole:
+nothing else in it, no other engine, no other chat's name. The person's own rules
+win, and `auto`, `dontAsk` and `plan` stay as they are
+(`provider-claude-code/src/cli/tell.rs`). Codex and the other ACP agents ask as
+they do for any command.
 
 The question is a `held_message` card in the chat that would get the message,
 which the apps already draw. The person reads the message in the transcript, on

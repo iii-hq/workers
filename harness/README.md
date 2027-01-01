@@ -3106,9 +3106,12 @@ another's, whatever harness and account each runs in, and `harness::peers` lists
 the chats it can reach (contract: `tech-specs/2026-12-agent-messages`).
 
 ```bash
-iii call harness::peers session_id=s_mine
-iii call harness::tell --json '{ "session_id": "s_mine", "to": "s_other", "message": "I change orders.rs until noon." }'
+iii call harness::peers
+iii call harness::tell --json '{ "to": "s_other", "message": "I change orders.rs until noon." }'
 ```
+
+Both take the caller's `session_id`, which iii fills in (`caller_session_field`), also
+in the shell of Claude Code and the ACP agents.
 
 `to` is a chat's id or a list of up to 8. Each delivery answers its `message_id` and
 `state`: `started` (it was free), `read_next` (it works and reads it at its next

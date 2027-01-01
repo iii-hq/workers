@@ -432,18 +432,23 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         "Link the calling session tree's root to a kanban card without replacing other session metadata.",
         |d, r| async move { link_card::handle(&d, r).await },
     );
-    register(
+    // An agent outside iii calls them with `iii call`, which then says whose
+    // chat it is by itself (crates/caller-session).
+    let callers = || Some(serde_json::json!({ "caller_session_field": "session_id" }));
+    register_meta(
         iii,
         deps,
         crate::tell::TELL_ID,
         crate::tell::TELL_DESC,
+        callers(),
         |d, r| async move { crate::tell::handle(&d, r).await },
     );
-    register(
+    register_meta(
         iii,
         deps,
         crate::tell::peers::PEERS_ID,
         crate::tell::peers::PEERS_DESC,
+        callers(),
         |d, r| async move { crate::tell::peers::handle(&d, r).await },
     );
     // Catalog-visible so the model finds the observe controls; the turn loop
@@ -1015,6 +1020,15 @@ mod tests {
     /// What `register_all` registers, by id: `true` when the function is on
     /// the default catalog (neither `metadata.internal` nor private).
     async fn registered_visibility() -> std::collections::BTreeMap<String, bool> {
+        registered().await.0
+    }
+
+    /// The same, and the functions that take the caller's conversation in
+    /// their `session_id`.
+    async fn registered() -> (
+        std::collections::BTreeMap<String, bool>,
+        std::collections::BTreeSet<String>,
+    ) {
         use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message;
 
@@ -1066,8 +1080,12 @@ mod tests {
             "harness::harnesses::on-models-changed",
             crate::background::ON_CHANGED_ID,
         ];
+        let mut callers = std::collections::BTreeSet::new();
         let mut record = |frame: serde_json::Value| {
             let id = frame["id"].as_str().unwrap_or_default().to_string();
+            if frame["metadata"]["caller_session_field"] == "session_id" {
+                callers.insert(id.clone());
+            }
             let internal = frame["metadata"]["internal"] == serde_json::json!(true);
             let private = frame["private"] == serde_json::json!(true);
             seen.insert(id, !internal && !private);
@@ -1088,7 +1106,17 @@ mod tests {
         }
         iii.shutdown();
         server.abort();
-        seen
+        (seen, callers)
+    }
+
+    // An agent outside iii writes to another chat without saying its own
+    // (crates/caller-session): without the field in their metadata, each of
+    // its calls comes back with "session_id is missing".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_writing_to_another_chat_takes_the_callers_own() {
+        let (_, callers) = registered().await;
+        let writing = [crate::tell::peers::PEERS_ID, crate::tell::TELL_ID];
+        assert_eq!(callers.iter().collect::<Vec<_>>(), writing);
     }
 
     /// D54: `harness::projects::list` is internal again, like every harness

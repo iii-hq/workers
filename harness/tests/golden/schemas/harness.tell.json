@@ -32,7 +32,7 @@
       },
       "session_id": {
         "default": "",
-        "description": "Your own chat's id. iii fills it in for its own agents; an agent of another harness gives its `$III_SESSION_ID`.",
+        "description": "Your own chat's id. iii fills it in, also for `iii call` in the shell of another harness's agent; where it is missing there, give your `$III_SESSION_ID`.",
         "type": "string"
       },
       "to": {
