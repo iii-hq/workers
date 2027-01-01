@@ -111,6 +111,25 @@ fn write_temp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     Ok(tmp)
 }
 
+/// Remove what a [`write_private_atomic`] of `path` left when a crash cut it
+/// short. Only while nothing else writes `path`.
+pub fn remove_leftovers(path: &Path) {
+    let (Some(dir), Some(file_name)) = (path.parent(), path.file_name()) else {
+        return;
+    };
+    let prefix = format!(".{}.", file_name.to_string_lossy());
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(&prefix) && name.ends_with(".tmp") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Make the renames in `dir` durable. An error when the directory cannot be
 /// opened for syncing: then nothing says a rename in it survives a crash.
 #[cfg(unix)]
@@ -164,6 +183,22 @@ mod tests {
         assert!(!create_private_exclusive(&path, b"second").unwrap());
         assert_eq!(fs::read(&path).unwrap(), b"first");
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn only_the_leftovers_of_one_file_are_removed() {
+        let root = tempfile::tempdir().unwrap();
+        for name in [".a.json.1f.tmp", ".b.json.1f.tmp", "a.json", ".a.json"] {
+            fs::write(root.path().join(name), b"x").unwrap();
+        }
+        remove_leftovers(&root.path().join("a.json"));
+        let mut left: Vec<_> = fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, [".a.json", ".b.json.1f.tmp", "a.json"]);
+        remove_leftovers(&root.path().join("missing/a.json"));
     }
 
     #[cfg(unix)]

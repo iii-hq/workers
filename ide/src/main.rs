@@ -372,9 +372,13 @@ async fn main() -> Result<()> {
                  after the command exits, or until `timeout_ms` if that process keeps writing. \
                  Put the program in \
                  `command` (string) and arguments in `args` (string[]), never argv in \
-                 `command`. Host-only cwd/env/stdin reject S210 on a sandbox target. Errors \
-                 return { code, message }; common: S216 host exec error, S300 VM boot failed, \
-                 S200 in-VM failure.",
+                 `command`. When the command needs a password, key or token you weren't given, call \
+                 harness::ask::secret instead of asking in the chat, unless the user doesn't want \
+                 to be asked; the reference you get goes \
+                 into `secret_env`, and you never see the value. Host-only cwd/env/secret_env/stdin \
+                 reject S210 on a sandbox target. Errors return { code, message }; common: S216 host exec \
+                 error, S223 a secret could not be read, S300 VM boot failed, S200 in-VM \
+                 failure.",
             ),
         );
     }

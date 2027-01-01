@@ -906,7 +906,7 @@ fn validate_size(cols: u16, rows: u16) -> Result<(), String> {
     Ok(())
 }
 
-/// Per-session env is deny-only, exactly like `shell::exec`'s per-call env:
+/// Per-session env is deny-only, a shorter list than `shell::exec`'s per-call env:
 /// the exec-hijacking keys are never settable, everything else is.
 fn reject_dangerous_env(env: &BTreeMap<String, String>) -> Result<(), String> {
     for key in env.keys() {

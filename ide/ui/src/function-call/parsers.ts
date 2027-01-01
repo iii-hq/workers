@@ -145,7 +145,7 @@ export type WriteContent = z.infer<typeof writeContentSchema>
       so junk values don't kill the whole card.
     - `cwd`/`env`/`stdin` are `Option<T>` + `serde(default)` ⇒ both null
       and absent are legal on the wire: `z.optional(z.nullable(…))`.
-    - `env` is a BTreeMap: plain record. */
+    - `env` is a BTreeMap: plain record. So is `secret_env`, of references. */
 export const shellExecRequestSchema = z.object({
   command: z.string(),
   args: z.optional(z.nullable(z.array(z.string()))),
@@ -155,6 +155,7 @@ export const shellExecRequestSchema = z.object({
   ),
   cwd: z.optional(z.nullable(z.string())),
   env: z.optional(z.nullable(z.record(z.string(), z.string()))),
+  secret_env: z.optional(z.nullable(z.record(z.string(), z.string()))),
   stdin: z.optional(z.nullable(z.string())),
   target: z.optional(targetSchema),
 })
@@ -475,6 +476,7 @@ export const S_CODE_LABEL: Record<string, string> = {
   S216: 'i/o error',
   S217: 'bad regex',
   S218: 'size cap exceeded',
+  S223: 'secret not available',
   S300: 'vm boot failed',
 }
 

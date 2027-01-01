@@ -14,6 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::exec::ExecOutcome;
+use crate::exec::missing_secret::MissingSecrets;
 use crate::fs::FsScope;
 use crate::jobs::{JobRecord, JobStatus};
 use crate::target::Target;
@@ -83,6 +84,33 @@ fn deserialize_timeout_ms<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>
     Ok(v.as_u64())
 }
 
+/// `secret_env` is references by variable name. The field's own error text
+/// never quotes the payload, as serde's would: a value may stand in it.
+fn deserialize_secret_env<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<BTreeMap<String, String>>, D::Error> {
+    use serde::de::Error;
+    let malformed = || {
+        D::Error::custom(
+            "'secret_env' must be an object of references, e.g. {\"TOKEN\": \"secret://once.<id>\"}",
+        )
+    };
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::Object(fields) => {
+            let mut references = BTreeMap::new();
+            for (name, reference) in fields {
+                let serde_json::Value::String(reference) = reference else {
+                    return Err(malformed());
+                };
+                references.insert(name, reference);
+            }
+            Ok(Some(references))
+        }
+        _ => Err(malformed()),
+    }
+}
+
 /// Wire request for `shell::exec`.
 // The schema is published to the engine's function listing so callers see field
 // types up front instead of guessing from the description.
@@ -112,11 +140,23 @@ pub struct ExecRequest {
     #[schemars(skip)]
     pub fs_scope: Option<FsScope>,
     /// Per-call env values (host only, S210 on sandbox); exec-hijacking keys
-    /// (PATH, IFS, HOME, LD_*/DYLD_*, …) reject the whole call S210.
-    // Deny-only: see DANGEROUS_ENV_KEYS; values override forwarded ones, and
+    /// (PATH, IFS, HOME, LD_*/DYLD_*, …) reject the whole call S210, and so do
+    /// ones that load code, name a command, a proxy or a settings file
+    /// (PYTHONPATH, EDITOR, HTTPS_PROXY, GIT_CONFIG*, …) unless the value turns
+    /// them off (GIT_PAGER=cat). Put those into the command: env PYTHONPATH=….
+    // Deny-only: see refused_env_key; values override forwarded ones, and
     // `env.allow` only gates forwarding from the worker's own environment.
     #[serde(default)]
     pub env: Option<BTreeMap<String, String>>,
+    /// Secrets the user entered for this command (harness::ask::secret), for the
+    /// program's environment: { VAR: "secret://once.<id>" }, at most 8, host
+    /// only, never a value. Each is good for one call with exactly the command,
+    /// args, cwd and variable it was entered for: args has to be a list, cwd
+    /// absolute, env and stdin left out. Shows as [VAR] in the output. If one
+    /// can't be read, nothing runs (S223).
+    // Checked and read in `crate::exec::secret_env`.
+    #[serde(default, deserialize_with = "deserialize_secret_env")]
+    pub secret_env: Option<BTreeMap<String, String>>,
     /// Bytes written to the program's stdin, then EOF (host only, S210 on
     /// sandbox); omit to leave stdin at /dev/null.
     #[serde(default)]
@@ -184,11 +224,23 @@ pub struct ExecBgRequest {
     #[serde(default)]
     pub description: Option<String>,
     /// Per-call env values (host only, S210 on sandbox); exec-hijacking keys
-    /// (PATH, IFS, HOME, LD_*/DYLD_*, …) reject the whole call S210.
-    // Deny-only: see DANGEROUS_ENV_KEYS; values override forwarded ones, and
+    /// (PATH, IFS, HOME, LD_*/DYLD_*, …) reject the whole call S210, and so do
+    /// ones that load code, name a command, a proxy or a settings file
+    /// (PYTHONPATH, EDITOR, HTTPS_PROXY, GIT_CONFIG*, …) unless the value turns
+    /// them off (GIT_PAGER=cat). Put those into the command: env PYTHONPATH=….
+    // Deny-only: see refused_env_key; values override forwarded ones, and
     // `env.allow` only gates forwarding from the worker's own environment.
     #[serde(default)]
     pub env: Option<BTreeMap<String, String>>,
+    /// Secrets the user entered for this command (harness::ask::secret), for the
+    /// program's environment: { VAR: "secret://once.<id>" }, at most 8, host
+    /// only, never a value. Each is good for one call with exactly the command,
+    /// args, cwd and variable it was entered for: args has to be a list, cwd
+    /// absolute, env and stdin left out. Shows as [VAR] in the output. If one
+    /// can't be read, nothing runs (S223).
+    // Checked and read in `crate::exec::secret_env`.
+    #[serde(default, deserialize_with = "deserialize_secret_env")]
+    pub secret_env: Option<BTreeMap<String, String>>,
     /// Bytes written to the program's stdin, then EOF (host only, S210 on
     /// sandbox); omit to leave stdin at /dev/null.
     #[serde(default)]
@@ -218,10 +270,14 @@ pub struct ExecResponse {
     /// process that must stay up belongs in shell::exec_bg.
     /// Host target only: a sandbox target does not report it (always false).
     pub output_open: bool,
+    /// Credentials the output of a failed command says aren't set, and the
+    /// command it was. Only for an agent's call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_secrets: Option<MissingSecrets>,
 }
 
 // `ExecOutcome` (backend-side) and `ExecResponse` (wire-side) hold the
-// same 8 fields; the conversion is a structural copy. Going through
+// same 8 fields, and `missing_secrets` is the handler's; the conversion is a structural copy. Going through
 // `From` instead of an inline manual copy in handlers means a future
 // field added to one but not the other surfaces as a compile error
 // rather than a silent drop.
@@ -236,6 +292,7 @@ impl From<ExecOutcome> for ExecResponse {
             stdout_truncated: o.stdout_truncated,
             stderr_truncated: o.stderr_truncated,
             output_open: o.output_open,
+            missing_secrets: None,
         }
     }
 }

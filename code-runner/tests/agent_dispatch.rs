@@ -261,6 +261,7 @@ const FORBIDDEN: &[&str] = &[
     "secrets::access",
     "secrets::delete",
     "secrets::import",
+    "secrets::once::set",
     "secrets::on-config-change",
     "secrets::on-changed",
     "secrets::future-operation",

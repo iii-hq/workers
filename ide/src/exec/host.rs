@@ -10,8 +10,11 @@ use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
+use crate::calls::CallFwd;
 use crate::config::ShellConfig;
 use crate::exec::policy::ExecOverrides;
+use crate::exec::scrub::{Active, ScrubStream};
+use crate::exec::secret_env::SecretEnv;
 use crate::exec::{ExecCallResult, ExecOutcome, backend::ExecBackend, error::ExecError};
 use crate::quiet_git;
 
@@ -52,6 +55,24 @@ const TELEMETRY_ENV_KEYS: &[&str] = &[
 /// call would wait for it instead of returning when the command exits. One
 /// that keeps writing is cut at the call's timeout instead.
 const OUTPUT_IDLE_MS: u64 = 1_000;
+
+/// Whether [`build_command`] starts the program with a value for `name`.
+pub fn has_variable(
+    argv: &[String],
+    cfg: &ShellConfig,
+    overrides: &ExecOverrides,
+    name: &str,
+) -> bool {
+    let Ok(cmd) = build_command(argv, cfg, overrides) else {
+        return false;
+    };
+    let value = match cmd.as_std().get_envs().find(|(key, _)| *key == name) {
+        Some((_, value)) => value.map(ToOwned::to_owned),
+        None if cfg.env.inherit => std::env::var_os(name),
+        None => None,
+    };
+    value.is_some_and(|value| !value.is_empty())
+}
 
 /// Build the host `Command`. `overrides` carries the already-validated per-call
 /// `cwd`/`env` (see `crate::exec::policy`): when both are `None` (the common
@@ -490,8 +511,77 @@ async fn run_with_idle(
     overrides: &ExecOverrides,
     idle: Duration,
 ) -> Result<ExecOutcome, String> {
+    let cmd = build_command(argv, cfg, overrides)?;
+    run_command(cmd, argv, cfg, timeout_ms, overrides, idle, None).await
+}
+
+/// [`run_to_completion`] with the values of `secret_env` in the program's
+/// environment and out of its output. They are read last, once the command is
+/// ready to start, so a call refused before that reads nothing.
+pub async fn run_with_secret_env(
+    argv: &[String],
+    cfg: &ShellConfig,
+    timeout_ms: u64,
+    overrides: &ExecOverrides,
+    secret_env: &SecretEnv,
+    secrets: &dyn CallFwd,
+) -> ExecCallResult<ExecOutcome> {
+    let mut cmd = build_command(argv, cfg, overrides).map_err(host_exec_error)?;
+    let values = secret_env.resolve(secrets, &|| false).await?;
+    let active = Some(values.give_to(&mut cmd));
+    let idle = Duration::from_millis(OUTPUT_IDLE_MS);
+    run_command(cmd, argv, cfg, timeout_ms, overrides, idle, active)
+        .await
+        .map_err(host_exec_error)
+}
+
+/// How often a group is looked at that outlives its command, and how long the
+/// values in its environment stay out of the output after it: another command
+/// may have read them, and its output may still be on the way.
+const GROUP_POLL: Duration = Duration::from_secs(1);
+
+/// Drop `active` once the process group that `pid` led is gone.
+pub(crate) fn release_after_group(active: Option<Active>, pid: Option<u32>) {
+    let Some(active) = active else {
+        return;
+    };
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(GROUP_POLL).await;
+            if !group_lives(pid) {
+                break;
+            }
+        }
+        drop(active);
+    });
+}
+
+#[cfg(unix)]
+fn group_lives(pid: Option<u32>) -> bool {
+    pid.is_some_and(|pid| {
+        // SAFETY: signal 0 sends nothing, it only asks whether the group exists.
+        let answer = unsafe { libc::kill(-(pid as libc::pid_t), 0) };
+        // A group of another user's processes exists as well.
+        answer == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    })
+}
+
+#[cfg(not(unix))]
+fn group_lives(_pid: Option<u32>) -> bool {
+    false
+}
+
+/// Start the command [`build_command`] made of `argv` and collect its output.
+async fn run_command(
+    mut cmd: Command,
+    argv: &[String],
+    cfg: &ShellConfig,
+    timeout_ms: u64,
+    overrides: &ExecOverrides,
+    idle: Duration,
+    active: Option<Active>,
+) -> Result<ExecOutcome, String> {
     let started = std::time::Instant::now();
-    let mut cmd = build_command(argv, cfg, overrides)?;
     let mut child = cmd.spawn().map_err(|e| {
         // Name the program: a bare "spawn: No such file or directory" hides
         // WHAT was missing (verify-wake-fix-3: a reviewer probing `python`).
@@ -502,12 +592,14 @@ async fn run_with_idle(
             format!("spawn {program:?}: {e}")
         }
     })?;
+    let pid = child.id();
     pump_stdin(&mut child, &overrides.stdin);
 
     let stdout_reader = child.stdout.take().ok_or("no stdout pipe")?;
     let stderr_reader = child.stderr.take().ok_or("no stderr pipe")?;
 
-    let limit = cfg.max_output_bytes;
+    let own = active.as_ref().map(Active::own);
+    let kept = || Kept::new(cfg.max_output_bytes, ScrubStream::new(own.clone()));
     let timeout = Duration::from_millis(timeout_ms);
 
     // Dropping `exited_tx` tells the readers the direct child is gone.
@@ -515,12 +607,12 @@ async fn run_with_idle(
     let deadline = tokio::time::Instant::from_std(started) + timeout;
     let stdout_task = tokio::spawn(read_bounded(
         stdout_reader,
-        limit,
+        kept(),
         exited.clone(),
         deadline,
         idle,
     ));
-    let stderr_task = tokio::spawn(read_bounded(stderr_reader, limit, exited, deadline, idle));
+    let stderr_task = tokio::spawn(read_bounded(stderr_reader, kept(), exited, deadline, idle));
 
     let wait_res = tokio::time::timeout(timeout, child.wait()).await;
 
@@ -543,6 +635,7 @@ async fn run_with_idle(
         stdout_task.await.map_err(|e| format!("stdout: {}", e))?;
     let (stderr_bytes, stderr_truncated, stderr_open) =
         stderr_task.await.map_err(|e| format!("stderr: {}", e))?;
+    release_after_group(active, pid);
 
     Ok(ExecOutcome {
         stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
@@ -556,21 +649,62 @@ async fn run_with_idle(
     })
 }
 
-/// Read one stream to its end and keep its first `limit` bytes. Returns them,
+/// The first `limit` bytes of one stream, without the values of `secret_env`.
+struct Kept {
+    bytes: Vec<u8>,
+    limit: usize,
+    truncated: bool,
+    scrub: ScrubStream,
+}
+
+impl Kept {
+    fn new(limit: usize, scrub: ScrubStream) -> Self {
+        Self {
+            bytes: Vec::with_capacity(limit.min(8192)),
+            limit,
+            truncated: false,
+            scrub,
+        }
+    }
+
+    /// Scrubs before it cuts: a cut could leave the beginning of a value that
+    /// no longer matches. Everything past `limit` is dropped.
+    fn push(&mut self, bytes: &[u8]) {
+        if !self.truncated {
+            let clean = self.scrub.push(bytes);
+            self.keep(&clean);
+        }
+    }
+
+    fn keep(&mut self, bytes: &[u8]) {
+        let take = bytes.len().min(self.limit.saturating_sub(self.bytes.len()));
+        self.bytes.extend_from_slice(&bytes[..take]);
+        self.truncated |= take < bytes.len();
+    }
+
+    /// The kept bytes and whether output was cut.
+    fn finish(mut self) -> (Vec<u8>, bool) {
+        if !self.truncated {
+            let rest = self.scrub.finish();
+            self.keep(&rest);
+        }
+        (self.bytes, self.truncated)
+    }
+}
+
+/// Read one stream to its end and keep its first bytes in `kept`. Returns them,
 /// whether output was cut, and whether the pipe was still open when reading
 /// stopped: once `exited` closes, a read that waits `idle` for
 /// nothing ends it, and so does `deadline` (or the idle time after the exit,
 /// whichever is later).
 async fn read_bounded<R: AsyncRead + Unpin + Send + 'static>(
     mut reader: R,
-    limit: usize,
+    mut kept: Kept,
     mut exited: tokio::sync::watch::Receiver<()>,
     deadline: tokio::time::Instant,
     idle: Duration,
 ) -> (Vec<u8>, bool, bool) {
-    let mut buf = Vec::with_capacity(limit.min(8192));
     let mut chunk = [0u8; 8192];
-    let mut truncated = false;
     let mut cut_off = None;
     loop {
         // `read` is cancel-safe: a read that loses the race has taken no bytes.
@@ -592,7 +726,8 @@ async fn read_bounded<R: AsyncRead + Unpin + Send + 'static>(
                 tokio::spawn(async move {
                     let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
                 });
-                return (buf, truncated, true);
+                let (bytes, truncated) = kept.finish();
+                return (bytes, truncated, true);
             };
             read
         } else {
@@ -606,27 +741,16 @@ async fn read_bounded<R: AsyncRead + Unpin + Send + 'static>(
         };
         match read {
             Ok(0) => break,
-            Ok(n) => {
-                if !truncated {
-                    if buf.len() + n > limit {
-                        let take = limit.saturating_sub(buf.len());
-                        buf.extend_from_slice(&chunk[..take]);
-                        truncated = true;
-                        // Fall through and continue draining; do NOT break.
-                        // Dropping the reader here closes the pipe, and the
-                        // child's next write() raises SIGPIPE — making
-                        // ExitStatus::code() report None on what should have
-                        // been a normal-exit-with-truncated-output run.
-                    } else {
-                        buf.extend_from_slice(&chunk[..n]);
-                    }
-                }
-                // truncated == true: discard everything past `limit`.
-            }
+            // Past the limit, continue draining; do NOT break. Dropping the
+            // reader here closes the pipe, and the child's next write() raises
+            // SIGPIPE — making ExitStatus::code() report None on what should
+            // have been a normal-exit-with-truncated-output run.
+            Ok(n) => kept.push(&chunk[..n]),
             Err(_) => break,
         }
     }
-    (buf, truncated, false)
+    let (bytes, truncated) = kept.finish();
+    (bytes, truncated, false)
 }
 
 pub struct HostExecBackend {
@@ -677,6 +801,30 @@ fn host_exec_error(e: String) -> ExecError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn has_variable_is_what_the_program_gets() {
+        let argv = ["true".to_string()];
+        let has = |inherit: bool, value: Option<&str>, name: &str| {
+            let mut cfg = ShellConfig::default();
+            cfg.env.inherit = inherit;
+            cfg.env.allow.clear();
+            let overrides = ExecOverrides {
+                env: value.map(|value| {
+                    std::collections::BTreeMap::from([("SHOP_TOKEN".into(), value.into())])
+                }),
+                ..Default::default()
+            };
+            has_variable(&argv, &cfg, &overrides, name)
+        };
+        assert!(has(false, Some("x"), "SHOP_TOKEN"));
+        assert!(!has(false, Some(""), "SHOP_TOKEN"));
+        assert!(!has(false, None, "SHOP_TOKEN"));
+        assert!(!has(true, None, "SHOP_TOKEN"));
+        // Set for the worker: the program has it only where it inherits.
+        assert!(has(true, None, "PATH"));
+        assert!(!has(false, None, "PATH"));
+    }
 
     #[test]
     fn nothing_runs_only_when_every_process_was_seen_to_have_ended() {

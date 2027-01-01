@@ -13,6 +13,9 @@ pub const MAX_NAME_LEN: usize = 128;
 /// The env var that carries the master key. It is unlock material, never a
 /// secret: storing, detecting or importing it would hand the key to consumers.
 pub const RESERVED_NAMES: [&str; 1] = [crate::keys::KEY_ENV];
+/// What the names of one-use values start with ([`crate::once`]). No other
+/// secret can be made under such a name.
+pub const ONCE_PREFIX: &str = "once.";
 const MAX_CONSUMERS: usize = 64;
 const MAX_CONSUMER_LEN: usize = 128;
 /// Below this many characters a hint shows nothing of the value.
@@ -50,6 +53,18 @@ pub fn validate_name(name: &str) -> Result<(), SecretsError> {
     if is_reserved(name) {
         return Err(SecretsError::invalid_request(format!(
             "`{name}` is reserved for the master key and cannot be stored"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether `name` may be stored under: any that `exists` already, and a new
+/// one unless it is kept for one-use values. A secret that was given such a
+/// name before stays an ordinary secret.
+pub fn check_new_name(name: &str, exists: bool) -> Result<(), SecretsError> {
+    if !exists && name.starts_with(ONCE_PREFIX) {
+        return Err(SecretsError::invalid_request(format!(
+            "names that start with `{ONCE_PREFIX}` are kept for one-use values (secrets::once::set)"
         )));
     }
     Ok(())
@@ -122,6 +137,14 @@ pub fn mask(value: &str) -> String {
     )
 }
 
+/// Whether `name` can be a worker's: no whitespace or control characters, 1
+/// to 128 bytes.
+pub fn is_worker_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_CONSUMER_LEN
+        && !name.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 /// Trim, drop blanks and duplicates (first occurrence wins). Consumers are
 /// worker names: no whitespace or control characters, at most 128 bytes.
 pub fn normalize_consumers(consumers: Vec<String>) -> Result<Vec<String>, SecretsError> {
@@ -131,11 +154,7 @@ pub fn normalize_consumers(consumers: Vec<String>) -> Result<Vec<String>, Secret
         if consumer.is_empty() {
             continue;
         }
-        if consumer.len() > MAX_CONSUMER_LEN
-            || consumer
-                .chars()
-                .any(|c| c.is_whitespace() || c.is_control())
-        {
+        if !is_worker_name(consumer) {
             return Err(SecretsError::invalid_request(
                 "consumers must be worker names: no whitespace, at most 128 bytes each",
             ));
@@ -187,6 +206,17 @@ mod tests {
         let error = validate_name("III_SECRETS_KEY").unwrap_err();
         assert_eq!(error.code, codes::INVALID_REQUEST);
         assert!(validate_name("OPENAI_API_KEY").is_ok());
+    }
+
+    #[test]
+    fn a_name_kept_for_one_use_values_is_only_taken_if_it_already_was() {
+        let error = check_new_name("once.pasted-1234567890", false).unwrap_err();
+        assert_eq!(error.code, codes::INVALID_REQUEST);
+        assert!(!error.message.contains("1234567890"), "{error}");
+        check_new_name("once.pasted-1234567890", true).unwrap();
+        for free in ["once", "ONCE.X", "onceX", "AT_once.X"] {
+            check_new_name(free, false).unwrap();
+        }
     }
 
     #[test]

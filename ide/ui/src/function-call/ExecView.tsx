@@ -67,14 +67,18 @@ const utf8 = new TextEncoder()
 
 /** Header items shared by exec/exec_bg cards and both previews. `env`
     surfaces sorted KEYS only — values can be secrets (the raw-json tab
-    still has them). */
+    still has them). So does `secret_env`. */
 export function execItems(req: ShellExecRequest): MetaRowItem[] {
-  const envKeys = req.env ? Object.keys(req.env).sort() : []
+  const envKeys = Object.keys(req.env ?? {}).sort()
+  const secretKeys = Object.keys(req.secret_env ?? {}).sort()
   return items(
     targetItem(req.target, true),
     req.cwd ? kv('cwd', truncateMiddle(req.cwd, 28)) : null,
     typeof req.timeout_ms === 'number' ? kv('timeout', `${req.timeout_ms}ms`) : null,
     envKeys.length > 0 ? kv('env', truncateMiddle(envKeys.join(', '), 24)) : null,
+    secretKeys.length > 0
+      ? kv('secrets', truncateMiddle(secretKeys.join(', '), 24))
+      : null,
     req.stdin != null ? kv('stdin', formatBytes(utf8.encode(req.stdin).length)) : null,
   )
 }

@@ -4,6 +4,21 @@
 
 ### Added
 
+- **A command can use a secret its caller isn't given.** `shell::exec` and
+  `shell::exec_bg` take `secret_env`, `{ VAR: "secret://once.<id>" }`, on the
+  host: a secret the user entered for this one command, with its `args`, `cwd`
+  and variable. The worker reads the value from the `secrets` worker right
+  before the program starts, puts it into the program's environment and
+  nowhere else, and shows `[VAR]` for it in the output, also for its base64,
+  percent-encoded and JSON forms, and from 8 characters on in the output of
+  every other host command while the program runs. What the user entered in an
+  open field, such as a user name, stays in the other commands' output. If a
+  secret can't be read, nothing runs (`S223`). The README says what this does
+  not protect against: the program itself can still give the value away.
+- **A failed command says which credential it lacked.** When the output of an
+  agent's `shell::exec` says that a variable such as `NPM_TOKEN` isn't set, the
+  result has `missing_secrets` with its name and the command that ran, so that a
+  card for it can be opened. Only for an agent's own call in a chat with a folder.
 - **The person sees and stops what an agent left running** (chat-activity D8).
   `shell::background::list|read|stop|on-changed` (internal) give the harness a
   session's `shell::exec_bg` jobs for the Chat: the command, what it wrote from
@@ -211,6 +226,13 @@
 
 ### Changed
 
+- **`env` of `shell::exec` and `shell::exec_bg` takes fewer variables.** Those
+  that make a program load code (`PYTHONPATH`, `NODE_PATH`), run the value as a
+  command (`GIT_SSH_COMMAND`, `EDITOR`), send its traffic elsewhere (`*_PROXY`)
+  or read other settings (`GIT_CONFIG*`) are refused with `S210`.
+  Values that only switch one off still work, such as `GIT_PAGER=cat`,
+  `GIT_EDITOR=true` or an empty one. A command that needs one names it itself:
+  `command: "env"`, `args: ["PYTHONPATH=src", "pytest"]`.
 - **An agent's file calls leave the permission settings and the chat projects
   alone.** Only a person changes them, in the console. Every `coder::*` and
   `shell::fs::*` call that writes, and `shell::turns::revert`, refuses them for
