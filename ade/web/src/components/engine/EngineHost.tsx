@@ -190,6 +190,18 @@ export function EngineHost({
   )
 }
 
+/** What a question is about: the address says it, also where a name doesn't. */
+function AddressInFull({ engine }: { engine: EngineChoice | null }) {
+  return (
+    <span
+      dir="ltr"
+      className="my-3 block text-lg font-medium text-foreground wrap-anywhere"
+    >
+      {engine?.saved ? shownAddress(engine.saved) : null}
+    </span>
+  )
+}
+
 /** The question before an engine is opened at an address for the first time. */
 function OpenEngineQuestion() {
   const state = useEngineSwitch()
@@ -219,12 +231,7 @@ function OpenEngineQuestion() {
       title={`Open ${shown?.name ?? 'this engine'}?`}
       description={
         <>
-          <span
-            dir="ltr"
-            className="my-3 block text-lg font-medium text-foreground wrap-anywhere"
-          >
-            {shown?.saved ? shownAddress(shown.saved) : null}
-          </span>
+          <AddressInFull engine={shown} />
           This tab moves to the engine at this address. Continue only if you
           trust it.
         </>
@@ -259,11 +266,15 @@ function TrustEngineDialog({
       onOpenChange={(open) => {
         if (!open) engineUi.closeTrust()
       }}
-      title={`${trusted ? 'Stop trusting' : 'Trust'} ${engine?.name ?? 'this engine'}?`}
+      // As this browser names it.
+      title={`${trusted ? 'Stop trusting' : 'Trust'} ${engine?.saved?.name ?? 'this engine'}?`}
       description={
-        trusted
-          ? `This console stops loading its worker pages. ${tabs}`
-          : `Its worker pages will run inside this console. They can act on this computer’s engine, and read the addresses and access tokens of the other engines saved here. Turn this on only if you trust every worker on that engine. ${tabs}`
+        <>
+          <AddressInFull engine={engine} />
+          {trusted
+            ? `This console stops loading its worker pages. ${tabs}`
+            : `Its worker pages will run inside this console. They can act on this computer’s engine, and read the addresses and access tokens of the other engines saved here. Turn this on only if you trust every worker on that engine. ${tabs}`}
+        </>
       }
       confirmLabel={trusted ? 'Stop trusting' : 'Trust engine'}
       tone={trusted ? 'default' : 'danger'}
