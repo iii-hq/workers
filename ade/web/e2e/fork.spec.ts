@@ -1,7 +1,7 @@
 import { expect, expectPassingResult, openSession, test } from './harness-stack'
 
 /*
- * Forking a chat, on the scripted stack of harness integration UI-009
+ * Forking a chat, on the scripted stack of harness integration UI-015
  * (`console-fork`). The Console sends in both chats. The run's own check (its
  * `verify`) holds that both requests carry the same system prompt, sections and
  * tools, that the copy's history starts with the original's, that nothing

@@ -1,4 +1,4 @@
-//! UI-009 — a chat the Console forks goes on by itself, on the same prefix.
+//! UI-015 — a chat the Console forks goes on by itself, on the same prefix.
 //!
 //! Driven by Playwright (`ade/web/e2e/fork.spec.ts`). The Console sends the
 //! first message itself, so that both chats run with the options a person's
@@ -19,7 +19,7 @@ use super::side_chat_same_prefix::{MESSAGE, REPLY, SET_DESCRIPTION, SIDE_REPLY, 
 use crate::fixtures::ScenarioFixture;
 
 pub(super) fn scenario() -> ScenarioFixture {
-    const ID: &str = "UI-009";
+    const ID: &str = "UI-015";
 
     // The Console words the prompt; `verify` holds that both are the same.
     let request = || {
@@ -39,7 +39,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     )
     .send(
         Send::message(MESSAGE)
-            .idempotency_key("{{run_id}}:ui-009")
+            .idempotency_key("{{run_id}}:ui-015")
             .allow_id(SET_DESCRIPTION)
             .agent_call(),
     )
