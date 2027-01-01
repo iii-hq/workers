@@ -262,7 +262,11 @@ describe('notices', () => {
           'The directory is mounted read-only.',
         ],
       }),
-    ).toEqual({ skipped: 3, problems: ['The directory is mounted read-only.'] })
+    ).toEqual({
+      skipped: 3,
+      reasons: [],
+      problems: ['The directory is mounted read-only.'],
+    })
     expect(
       previewNotices({
         warnings: [
@@ -281,6 +285,25 @@ describe('notices', () => {
         warnings: [],
       }),
     ).toEqual({ truncated: true, problems: [] })
+  })
+
+  it('says why histories were skipped, each reason once', () => {
+    const { skipped, reasons } = discoveryNotices({
+      source: 'claude-code',
+      directory: '/home/a/.claude',
+      available: true,
+      conversations: [],
+      next_cursor: null,
+      warnings: [],
+      skipped: 3,
+      skipped_histories: [
+        { id: 'a', reason: 'No messages' },
+        { id: 'b', reason: 'Too odd' },
+        { id: 'c', reason: 'No messages' },
+      ],
+    })
+    expect(skipped).toBe(3)
+    expect(reasons).toEqual(['2: No messages', '1: Too odd'])
   })
 })
 

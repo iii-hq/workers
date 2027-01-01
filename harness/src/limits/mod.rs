@@ -607,6 +607,7 @@ pub async fn release(
     } else {
         deps.hooks
             .run_pre_call(
+                deps,
                 record,
                 record.step,
                 call_id,
@@ -624,6 +625,58 @@ pub async fn release(
         Asked::NotYet
     };
     judge(deps, record, call_id, function_id, namespace, hooked, asked).await
+}
+
+/// What the limits of a conversation say of a call that no turn holds
+/// ([`crate::functions::outside`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OutsideTurn {
+    Runs,
+    /// The person has to say yes to it.
+    Asks,
+    /// Why, for the agent.
+    Refused(String),
+}
+
+/// Judge a call that no turn holds, by the policy of the conversation's last
+/// turn and what the person always allows in it. `from_outside`: another program
+/// makes it, and not this harness itself.
+pub(crate) async fn outside_turn(
+    deps: &Deps,
+    record: &TurnRecord,
+    function_id: &str,
+    namespace: &str,
+    arguments: &Value,
+    from_outside: bool,
+) -> OutsideTurn {
+    if let Some(reason) = persons_only(function_id, arguments) {
+        return OutsideTurn::Refused(reason);
+    }
+    let policy = record.options.functions.as_ref();
+    let asks = policy.is_some_and(FunctionPolicy::asks);
+    let policy = CompiledPolicy::from(policy);
+    let call = Called {
+        function_id,
+        namespace,
+        payload: arguments,
+    };
+    // Without the limits only the lists speak, and a call in a call is the
+    // gate's to judge, as in a turn.
+    if !asks {
+        return match judged::itself(&policy, function_id, namespace, &[], false) {
+            Ok(_) => OutsideTurn::Runs,
+            Err(reason) => OutsideTurn::Refused(reason),
+        };
+    }
+    let always = always(deps, &record.session_id).await.unwrap_or_else(|error| {
+        tracing::warn!(session_id = %record.session_id, %error, "could not read what a conversation always allows; the person is asked");
+        Vec::new()
+    });
+    match judged(&policy, call, &always, from_outside) {
+        Judged::Runs => OutsideTurn::Runs,
+        Judged::Asks(_) => OutsideTurn::Asks,
+        Judged::Refused(reason) => OutsideTurn::Refused(reason),
+    }
 }
 
 async fn judge(

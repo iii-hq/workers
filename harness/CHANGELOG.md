@@ -4,6 +4,60 @@
 
 ### Added
 
+- **An agent asks for a key, a password or an address with a private form**
+  (`secrets::form::ask`). The conversation gets a card with the form's name;
+  what the person types goes to the `secrets` worker and to the one worker that
+  uses it, and the agent hears that it is there and what to call it. What
+  workers say (answers, errors, observed events, a validator's or a condition's
+  reason), what an agent writes to another chat, and the title that another chat
+  is told, is searched for the values before it is written or sent to the model;
+  when `secrets` can't check it, or when an answer lists many guesses, it is
+  held back and the agent is told so. After the first such list, that
+  conversation and those its agent opens get no list shaped like a stored key or
+  password, with one in it or without. All that schedules and scripts send and
+  open counts as one conversation for this. While `secrets` does not answer, the
+  person reads that answers are held back, a worker's `harness::send` fails
+  instead of being taken in, and conversations that observe with `filters` hear
+  afterwards in which time events may be missing. The form waits in "Needs you"
+  (`kind: "form"`), can be put off, and is erased with its conversation where
+  the person chose that. Only for iii's own agents: another harness hears
+  `NOT_HERE` and sends the person to Settings, Private. An agent that runs
+  commands on that computer could still look for the value there.
+- An observer's `filters` other than `$eq`, `$exists` and a short `$in` are
+  compared by the harness and not by the engine, on the call without private
+  values. An observer whose filter does not match is not delivered, as before;
+  the engine's own count of its deliveries can be higher.
+- **Agents write to each other** (`tech-specs/2026-12-agent-messages`):
+  `harness::tell` sends a message to the agent of another chat, in any harness and
+  account, and `harness::peers` lists the chats it can reach. An agent at work reads it
+  at its next step, a free one starts on it, and the reply comes back as a message.
+  Chats of one project write freely; between two projects, and to a chat that runs
+  without asking, the person is asked the first time, on the card held messages have.
+  A hand-off now calls such a message a teammate's, not a notification.
+
+- **A call made for a conversation while no turn makes it** (internal):
+  `harness::outside::call|judge|asked|answer`, for the `widgets` worker, whose widgets are
+  written by agents. The call is held to what the conversation itself may do: its policy
+  and limits, the approval gate and the other hooks. What the person has to allow answers
+  `asks` with an id, good for five minutes, once, and for that very call; their app reads
+  the question from the harness and gives the answer to it, never through the worker that
+  asked. What a widget observes, the harness observes for it (`harness::outside::feed`), by
+  the rules of the agent's own `harness::observe`, asked again while it goes on; what
+  another conversation was answered isn't passed on. Nor is a private value, in an answer, an
+  event or a refusal. No agent calls or observes any of them.
+
+- **Every profile asks for a key with a private form.** What the prompt said of
+  `secrets::form::ask` is no longer in the default prompt, which a profile replaces. The
+  harness adds it after the prompt of a conversation that can ask one: the function is on the
+  engine, the policy offers it and a person answers, also one that `harness::spawn` begins
+  without a parent turn. It goes under the profiles that a person or another kit wrote, too.
+  Their files, and what the directory shows and exports, don't change. A conversation from
+  before this goes on being told. Sub-agents, which can't ask, are no longer told to.
+- **An agent knows when to show a widget.** iii's own prompt, and iii's own profiles as they
+  came, end with a few words on it in a conversation that can write one: `widgets::write` is
+  on the engine and the policy offers it. The conversation's first prompt decides, for good.
+  A prompt or a profile that a person wrote or edited stays as it is.
+
 - **The Chat shows what an iii agent left running** (chat-activity D8). iii's
   row of `harness::harnesses::list` says `capabilities.background: true`, and
   `iii::background::list|read|stop|on-changed` (internal) give the commands of
@@ -15,6 +69,12 @@
   A job that a `fp::pipe` or `fp::batch` step or an observer's delivery started is
   its conversation's too: the person sees it, and `harness::stop` ends it.
 
+- **Workers' widgets beside a conversation.** `harness::context-widgets { session_id }`
+  (internal, agents are refused it) asks each worker whose native UI declares a widget
+  for the Context what it knows of the conversation, and
+  `harness::on-context-widgets-changed` says when to ask again. A worker that is slow,
+  fails or knows nothing holds nobody up, and none takes the place of the others: three
+  widgets of a worker at most, 32 in all.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.
@@ -61,6 +121,33 @@
   `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
   conversation with limits iii is told that a card, not words, takes the yes. No agent
   calls `voice::talk::*`.
+- **A message remembers which chat sent it.** When a chat's agent calls
+  `harness::send`, the message carries `sender { kind: "session", session_id,
+  title }`: in the transcript entry, on `harness::status` as
+  `queued[].sender`, and on a send to the agent's own chat. The harness fills
+  it in from the call and drops what the request says; it counts only on a call
+  the agent made itself, from the harness's own connection as the engine names
+  it, so another client cannot pass for a chat, not through
+  `harness::function::call` either. A person who edits a queued message makes it
+  theirs. `title` is the title at that moment, without private values, for a
+  chat that is gone. It is not part of `origin`: memory, search, titles, hand-off and
+  question cards treat the message as before. A message without a `sender` is
+  not proof that a person wrote it. Needs a session-manager that keeps the
+  field; an older one drops it.
+- **What another chat sent is not listed as yours.** Pictures and files of a
+  message with a `sender` are `received` in `harness::context-items`, not `sent`.
+- **A run remembers which chat stopped it.** `stopped_by`, the same shape and
+  known in the same way, on `harness::status`, on
+  `harness::on-turn-completed` and on every turn of the tree that was stopped
+  with it, in iii and in other harnesses. The first stop decides. The
+  transcript gets one `turn_stopped` entry (`{ turn_id, stopped_by }`); a
+  person's stop writes none.
+- **An agent is told that another chat wrote to it, not the user.** A message
+  with a `sender` opens with one line in the model's request that says so and
+  names the chat. The transcript and pre-generate hooks do not get it. Other
+  harnesses' workers get it in the message they are handed, except before a
+  command or skill. Where a side chat is told who said what, such a message is
+  `another chat`'s, not the person's.
 - **Agents link the chats they name.** The default prompt says to write
   `@session(id="…")` for a chat, never a bare id, also without the `judge`
   worker, whose `<mention_providers>` block was the only thing that named it.

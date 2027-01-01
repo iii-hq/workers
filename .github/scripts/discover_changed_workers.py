@@ -165,6 +165,8 @@ SHARED_TEST_SUPPORT = {
     "chat-server/src/": ("chat-client",),
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
+    # Its built-in `iii` is the harness's own prompt, word for word, and a test holds the two together.
+    "harness/prompts/default.txt": ("iii-directory",),
     "fp/src/": ("workflow",),
 }
 
@@ -327,11 +329,11 @@ def suite_changed(
     )
 
 
-def publishable_workers(repo_root: pathlib.Path) -> dict[str, _lib.WorkerSpec]:
+def tested_workers(repo_root: pathlib.Path) -> dict[str, _lib.WorkerSpec]:
     return {
         worker_id: spec
         for worker_id, spec in _lib.read_worker_catalog(repo_root / ".deploy" / "workers.yaml").items()
-        if spec.publish and spec.path.parent == repo_root
+        if (spec.publish or worker_id in _lib.UNRELEASED_WORKERS) and spec.path.parent == repo_root
     }
 
 
@@ -512,7 +514,7 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     repo_root = pathlib.Path(".").resolve()
-    worker_specs = publishable_workers(repo_root)
+    worker_specs = tested_workers(repo_root)
     workers = set(worker_specs)
     files = changed_files(args.base, args.head)
     catalog_changed: set[str] = set()

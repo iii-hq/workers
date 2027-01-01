@@ -187,14 +187,15 @@ fp::batch { calls: [
   `cron::state::*` and `cron::schedules::options` (the cron worker's own), every `canvas::*` that does more than read
   (canvas tells an agent from a person by the mark of the call, and a step's carries none; `list`/`get`/`find`/`look`/`check`/
   `agents`, `board::read`, `rounds::list`/`get`, `notes::list` and `agreed::read` are allowed), every `home::*` but `get` and
-  `look` (as with canvas), `kanban::milestone::complete`/`reopen`/`delete` and `kanban::project::agents` (the person's,
+  `look` (as with canvas), `widgets::*` and `widget::*` (as with canvas), `kanban::milestone::complete`/`reopen`/`delete` and `kanban::project::agents` (the person's,
   as with canvas), `kanban::team::*`, `kanban::member::invite`/`remove`, `kanban::board::rekey`,
   `kanban::backup::create`/`restore` and `kanban::inbox::read` (who shares a board and what goes there: the person's
   too), `kanban::mention::*` (the chat's box), `kanban::project::options` and
   `kanban::milestone::options` (a widget's form), event hooks
   (any id whose last segment starts `on-` or `on_`), `voice::choices::set`/`remove`/`check`,
   `voice::voices::sample` and `voice::talk::*` (who hears the person, and what may spend from their account),
-  `voice::models::download`/`remove`, terminals and console UI
+  `voice::models::download`/`remove`, `database::checkPrivateConnection`/`findPrivateConnection` (what
+  `secrets` calls for a private form), terminals and console UI
   plumbing, and every other call the root `iii-permissions.yaml` denies — because
   steps run with worker authority and must not ride past those denies. A test
   in `src/pipe.rs` reads the root file with the approval gate's matcher and
@@ -210,7 +211,7 @@ fp::batch { calls: [
   scopes below are not a step's to write) and
   the kanban planning writes (`kanban::ticket::restore`, `kanban::project::update`/
   `archive`/`restore`, `kanban::release::create`/`update`/`ship`/`reopen`,
-  `kanban::label::convert`; kanban deletes stay refused). The 7 policy-denied
+  `kanban::label::convert`; kanban deletes stay refused). 7 more policy-denied
   `database::*` ids are refused only while the approval gate runs.
   `state::claim-namespace`, `provider-openai-codex::state::*`,
   `security-scan::state::*` and

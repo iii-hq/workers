@@ -167,6 +167,16 @@
 
 ### Fixed
 
+- **Importing a Claude Code session that was compacted brings all of it.** The preview, the number of
+  messages and a plain import had only what came after the last compaction, and a session compacted
+  at its very end was refused with "No supported Claude Code messages found".
+- **One broken line no longer hides a history from the import.** A Codex or Claude Code history with
+  a line cut in the middle of a write was left out of the list and refused with "Invalid history at
+  line N". The line is left out now, and the preview says so. The same goes for a Claude Code history
+  in which a message follows one that is not in the file.
+- **The import says why it leaves a history out.** The count under the list names the reasons, and
+  the search finds a history by its id. Continuing in an agent whose worker cannot do it says to check
+  that the worker is running and up to date, instead of "Function not found".
 - **The engine's address is shown without its credentials, query and fragment** in the ADE's own log
   lines, in `ade::status` and in `/runtime`, which the engine indicator shows. The ADE still connects
   with the whole address. An address that can't be read, or has an `@` after its host, is shown as

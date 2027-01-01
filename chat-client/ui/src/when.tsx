@@ -2,7 +2,7 @@
 
 import { DropdownMenuItem, DropdownMenuSeparator, Input } from '@iii-dev/console-ui'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
-import { Calendar, Clock } from '@iii-workers/icons'
+import { Calendar, CalendarClock, Clock } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import type { Choices, Moment, Purpose } from './api'
 import { twelveHours } from './clock'
@@ -40,8 +40,11 @@ export function WhenItems({
   purpose,
   onChoose,
   onPick,
+  icons,
 }: {
   purpose: Purpose
+  /** Where they are all there is in the menu. */
+  icons?: boolean
   /** Null: never, as in "Don't clear". */
   onChoose: (moment: Moment | null) => void
   onPick: () => void
@@ -51,11 +54,11 @@ export function WhenItems({
     <>
       {found?.choices.map((c) => (
         <DropdownMenuItem key={c.label} onClick={() => onChoose(c.moment)}>
-          {c.label}
+          {icons ? <Clock size={18} /> : null} {c.label}
         </DropdownMenuItem>
       ))}
-      <DropdownMenuSeparator />
-      <DropdownMenuItem onClick={onPick}>Pick a time…</DropdownMenuItem>
+      {icons ? null : <DropdownMenuSeparator />}
+      <DropdownMenuItem onClick={onPick}>{icons ? <CalendarClock size={18} /> : null} Pick a time…</DropdownMenuItem>
     </>
   )
 }

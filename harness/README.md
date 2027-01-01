@@ -381,6 +381,36 @@ capability-walled out of the orchestration surface (`harness::spawn`,
 `options: { orchestrator: true }`; spawn `options.system_prompt` remains the
 identity escape hatch.
 
+After the prompt come a few words on a function, where that function is on the engine and the
+policy offers it:
+
+| Words | Function | Goes under | In a spawn without a parent turn | In a sub-agent |
+|---|---|---|---|---|
+| "Asking for a key" | `secrets::form::ask` | iii's own prompt, and every profile | the same | no |
+| "Showing something" | `widgets::write` | iii's own prompt and profiles | the same | no |
+
+A spawn without a parent turn (the console, a worker, the CLI) is a conversation at the top:
+the harness lets it show a form, and `widgets::write` takes its widgets.
+
+iii's own words are the embedded prompt and a profile that the directory marks as built in, or
+as the `iii/base` kit's and not modified, and that extends nothing. A profile that a person or
+another kit wrote gets the first line and no other, also when it speaks of private forms
+itself: an agent that wasn't told asks for a password in words, and then the password is in
+the conversation. The profile does not change. Its file, what `directory::agents::get` answers
+and a kit made from it stay as their author left them; the line is added to the prompt that
+the conversation begins with. `harness::system-prompt::get { session_id }` shows that prompt,
+once the conversation has begun.
+
+The first prompt of the conversation decides, and later ones repeat it, also when a spawn
+gives a task to a conversation that is there, so a worker that comes or goes changes no prompt
+that a provider has cached. One that an older harness began, with these words in its default
+prompt, has the line wherever its prompt is made again. A conversation that begins with a
+turn that owes a JSON value has no words on private forms, as nobody is there to fill one in;
+in a later turn of that kind the harness refuses the form. A sub-agent has none of these
+words, and neither has a prompt that a caller sends with `override`, nor the person's own
+`system-prompts/default`. They are a fixed table of the harness (`src/prompt/lines.rs`): a
+worker can't add a sentence there.
+
 A spawn may also give its child a display-only identity with
 `display: { name, icon?, color? }`. `name` is trimmed, cut to its first 48
 characters when longer (never refused for its length), and becomes the title of a newly created child session; `icon` and `color` are
@@ -516,7 +546,9 @@ resolves it ONCE via `directory::agents::get` and freezes the result onto the
 turn: the profile's RESOLVED system prompt — the directory composes `extends`
 chains root-first, so `tech-lead` extending the bundled `iii` base arrives as
 the full iii doctrine followed by the tech-lead body — IS the session
-identity. Nothing built-in sits underneath it and no prefix is added; the
+identity. Nothing built-in sits underneath it and no prefix is added (after it come the
+words on private forms, and under iii's own profiles those on widgets, see
+[System prompt](#system-prompt)); the
 usual per-step runtime context (session id, working directory, response language, composer args, policy aid,
 skills index, hook injections) follows it. A profile whose `extends` chain does not resolve is refused as an
 invalid request with the directory's D415 text. The profile's `skills` are
@@ -1283,6 +1315,173 @@ with a valid default instead of ending `blocked`. Neither `harness::ask::answer`
 `kanban::question::answer` can be granted to an agent by policy; only a person
 through a console/operator surface answers.
 
+## Private forms (`secrets::form::ask`)
+
+An agent that needs a key, a password or an address asks for it with a
+[private form](https://github.com/iii-hq/workers/tree/main/secrets#private-forms)
+of the `secrets` worker, never in the conversation and never with
+`harness::ask`; [the prompt says so](#system-prompt), under every profile. Like `harness::ask`, the call is
+answered by the turn loop: it shares the "one per step" rule, needs a person
+(no sub-agent, no JSON output contract), and ends the turn. The harness says
+which conversation asks and when it began, whatever the arguments say, and
+whether the agent may run commands on this computer, which the form tells the
+person: yes, unless every function the agent has is of a worker known to run
+none (`harness`, `secrets`, `session`, `router`, `context`, `web`). An agent that
+may call `harness::tell` counts as one that may, where anything on the engine could:
+the agent it writes to has a policy of its own.
+
+What the harness keeps is a card, never a value: an ask entry whose
+`question_id` is the form's id, with `deliver_to: harness::private-form` and
+
+```json
+"form": { "v": 1, "form_id": "…", "title": "Connect Quay", "for": "payments", "name": "quay", "state": "waiting" }
+```
+
+`state` follows the form's (`filled`, `refused`, `not_now`, `withdrawn`, or
+`gone` when `secrets` does not have it any more). The call's result carries
+the same object in `details.form`, with `details.status: "awaiting_answer"`.
+An app draws the form from `secrets::form::get`, and sends what the person
+typed to `secrets::form::fill`. To an app that does not know forms the entry is
+a question whose only answer is "Not now", in `harness::ask::list`. An app that
+draws questions for calls of `harness::ask` alone, as those released before the
+form do, only says that the conversation needs the person: the call's result
+tells the agent what to answer to a person who sees no form. In Needs you the item's `kind` is
+`form` and its `risk` is `high`. A worker's own card may not carry `form`.
+
+A form waits as long as nobody answers it, without a turn. What the person
+writes meanwhile starts one, as always. When the form is settled the agent hears
+it in a message of the conversation:
+
+```text
+[notification] private form: {"form_id":"…","state":"filled","told":"Secret key is there, and payments accepts it.","for":"payments","ref":"secret://quay","fields":["key"],"checked":true}
+```
+
+Its entry id is `e_form_<form id>` and its origin `{ "notification": true,
+"private_form": { "form_id", "state" } }`, so an app that draws the card can
+leave the line out. Several answers while the agent works are one turn, as for
+any notification. A form that a new one replaced (`withdrawn`) says nothing.
+One whose worker connected again while it waited is `lapsed`: the agent is
+told to ask again.
+
+**What a worker says** is cleaned before it is stored, sent to the model or
+shown: `secrets::form::scrub` cuts every private value it holds, in the
+spellings a program gives it, and `[private]` is left in its place. Results,
+errors, observed events and what a validator or a condition says are cleaned
+where they come in, and everything passes the same knife once more at the two
+places that lead into a conversation: `clients::session`, which writes it, and
+the hooks' answers. Only two things pass it as they are: what the model itself
+wrote, and what a person sent from an app or said aloud. A person is known by
+what they write with, which the engine names: the iii apps, the ADE,
+`harness-tui`, `slack`, `telegram-bot`, `voice` and Claude Code. Their words are in
+the engine's traces too: the spans of a turn carry its conversation's title and the
+beginning of its message. A message of any other worker is cut, whatever it says of
+itself. So is the title of a chat whose agent writes to another one or stops it: a
+person may have begun that chat with the key they stored later, and the other chat's
+model reads it. The apps shorten the title they make of a first message to 60
+characters, so one may have only the beginning of a value in it, and that is not
+recognised. What `harness::tell` carries from one chat to another is cut as well, and
+what `harness::peers` lists. An answer that `secrets` could not check is held back,
+with `private_value_check_failed`, or `private_value_check_late` when it was too long
+to be checked in ten seconds. While `secrets` is not there at all, as when it is
+updated, only the conversations where a form was filled (and their sub-agents) hold
+answers back. This worker keeps no value, so it cannot cut them by itself: in any
+other conversation an answer goes on as it is, also that of a worker that still has a
+value in its memory. The engine is asked whether `secrets` is there
+(`engine::functions::info`), since this worker's own list of functions is a moment
+behind; when it does not say, answers are held back as while `secrets` does not
+answer.
+
+An engine that never had `secrets` is asked when this worker starts, and not in
+any turn: whether the function is there, and whether this worker's observer of
+`secrets::form::on-changed` waits because nobody hosts that
+(`engine::observers::get`, `OWNER_UNAVAILABLE`). Only that reason counts. With no
+answer, without a reason or with another one nothing is believed, and each message
+asks. What the engine says of that observer comes on the same connection as the
+workers' answers, and whatever it says next ends the belief. `secrets` registers
+that function first, and everything that gives a value out once the engine has the
+observer active, so this worker hears of it before any answer with a value in it.
+The engine is also asked again after the connection was over, since another one may
+be behind the next. The start waits two seconds for the answers. An engine that
+takes longer holds nothing else up: each message then asks for itself until one is
+answered.
+
+Three times this worker may hear of `secrets` after an answer with a value in it,
+which then goes on as it is in a conversation without a form. `secrets` waits two
+seconds for the observer to be active, and then starts all the same, with a line in
+its log. A `secrets` that stays connected while the engine restarts registers all
+its functions again at once, in no order; a harness that heard before that
+something is stored still knows it and asks. And while more than 64 messages wait
+for this worker on its connection, the engine sends a notice behind them, and an
+answer may pass it.
+
+A value cut in pieces or rewritten is not recognised, and neither is one that a
+hook puts in a call's `arguments`.
+
+What is cut is missing, and that answers whoever guesses. So an answer in
+which a value stood among many like it is held back whole
+(`private_value_among_many`). That is an answer as well: after the first one,
+every list shaped like a stored key or password is held back in that
+conversation, in its sub-agents and in its widgets, with a value in it or
+without, also after a restart and after another form. A conversation that its
+agent opens (`harness::send` without a session, or the first message of one) is
+the same conversation here: the two are counted and closed together, whether the
+agent sends itself, through a queue or through a worker it calls, and the person
+is told in both. For what a schedule or a script sends or opens nobody can say
+which agent it is for (`code-runner` calls without the conversation that runs the
+script). All of that is one conversation here: once a list was held back in one
+of them, they are in all, later ones too. A conversation that the person opens
+starts without any of it. After a few different answers with a key or a password
+cut out of them, every such answer is held back as well
+(`private_value_repeated`); the same words again count once. The widgets of a
+conversation count apart from its agent, all of them together. The person is
+told in the conversation. A new form starts this count again, and so does a
+restart.
+
+All of that is for an agent that comes upon a list. It does not protect a short
+number or a word from one that sets out to find it, and the README of `secrets`
+says so; a long random key it does not find. An observer's `filters` and
+`conditions` read the call without the values too: the engine is only given
+the plain equalities and `$exists` of a filter, to spare calls, and the
+harness compares the whole filter with the cleaned call. An event that is held
+back answers no filter: one that does not match is not delivered, held or not,
+and one that nobody could check is tried again for a minute and then dropped.
+
+**While `secrets` does not answer** and something is stored, what workers say is
+held back in every conversation. This is said:
+
+- To the person, in each conversation where something was held back: one line,
+  "Secrets isn't answering, so what agents get back is held until it does.", and
+  one when it is over (`notice` rows, `private_value_check_failed` and
+  `private_value_check_back`).
+- To each conversation that observes with `filters`, once `secrets` is back after
+  a minute or more: a notification with the two times between which events may be
+  missing. Every such conversation gets it, whether an event was dropped or not,
+  and the times come from a clock that asks `secrets` every 30 seconds: a word
+  about one event would say that its filter matched.
+- To a worker that sends a message: `harness::send` fails with
+  `harness/dependency`, and nothing of the message is taken in. Whether it comes
+  again is up to who sent it. `cron` calls once for each time and does not try
+  again, and the board puts the card back in Backlog, blocked, with the reason.
+
+What was begun, and that something is stored, is kept in the private state scope
+`harness_private_away`, so a restart of this worker does not lose it.
+
+While a private value is stored, a worker's error is not in this worker's log,
+what `harness::send`, `harness::ask::open`, `harness::tell` and `harness::peers` are
+given and answer is not in its traces. The calls that carry workers' words
+(`harness::observer::deliver`, `harness::function::resolve`, `harness::turn::report`)
+are never there.
+
+A deleted conversation takes the values that were to stay as long as it did.
+Another harness's agent, `harness::function::call` and anything else outside
+a turn get `NOT_HERE`, with words that send the person to Settings, Private.
+An agent may call `secrets::form::ask` and `secrets::form::readers`; every
+other function of a form is refused to it, whatever its policy says.
+
+`tests/integration/tests/private_form_canary.rs` types made-up values in
+forms of the real stack and searches for them in the session files, the
+state, the traces, the logs of every worker and the model's requests.
+
 ## Extending a session's profile (`harness::agent::extend`)
 
 `harness::agent::extend { profile }` lets a session that runs as an agent
@@ -1636,6 +1835,28 @@ characters; neither is checked against the catalogue (a model can be
 offline). It is kept in the `harness-chat` entry, which an older harness never
 reads.
 
+**Workers' widgets beside a conversation.** `harness::context-widgets
+{ session_id }` answers what the workers of this engine know of a conversation,
+for the Context pane of the iii app: `{ widgets: [{ ns, widget, params, line,
+quiet, pip? }] }`, by namespace and then as each worker declares them. A worker
+declares a widget with the place `context` in its `<ns>::native-ui` metadata
+(`packages/native-ui`, "Beside a conversation"), with the function to ask and,
+if it has one, the event that says that the answer changed. The harness asks
+each one with `{ session_id }`, at most once in 2 s for a conversation; `null`
+is not listed, and neither is an answer that breaks the limits (an object of at
+most 32 KiB in `params`, a `line` of 1 to 120 characters; a `pip.text` over the
+same 120 is dropped). Three widgets of a worker count, the first it declares,
+and 32 in all: past that every worker has one before any has a second. Nobody
+waits for a slow worker: the answer comes after 600 ms at the latest, with what
+the late one said last, and the event follows when it does answer. The same goes
+for the list of workers, which is read again when one comes or goes: what was
+known serves meanwhile. After 2 s a worker is left out, as one that fails is.
+`harness::on-context-widgets-changed { session_id }` (internal; observe it) says
+to ask again: a worker's own event, one that came or went, or a late answer. The
+workers' events are only followed while somebody observes this one. Agents can't
+call it: it answers for any conversation. Which of them show, and in which order, is the person's
+choice, kept by the `home` worker.
+
 **Context pane.** `harness::context-items { session_id }` answers what a
 conversation gathered, newest first: `subagents` (direct children, with
 `status` running / done / failed, the `display` label and a `descendants`
@@ -1651,8 +1872,8 @@ of a `format: "markdown"` body as `title` (an ACP agent's `agent::fetch` counts
 too, by the URL in its input or its title), the call's result as `entry_id`,
 and `session_id` when only a subagent fetched it; a URL both named and fetched
 is one `fetched` row), `attachments` and `images` (`direction: sent` in a user
-message, `received` otherwise; files the agent wrote outside its working
-folder count as received), and `side_chats` (see [Side chats](#side-chats)). Links,
+message, `received` otherwise; what another chat sent, a message with a `sender`,
+and files the agent wrote outside its working folder count as received), and `side_chats` (see [Side chats](#side-chats)). Links,
 attachments and images stop at 200 / 100 / 200 and `truncated` says so. The
 transcript is read in pages through `session::messages-range` and indexed in
 memory per session (the 256 most recent, within a size cap), so a later call
@@ -1790,14 +2011,14 @@ Needs you too, and any device answers it: **Allow once**, **Always allow this he
 in the private state scope `harness_limits/<session id>`; a function `ask_each` names is
 never offered it, one that is denied later is denied all the same, and neither a sub-agent
 nor a new conversation has it. `deny` is read again when the answer comes. What no agent may
-ever call (`harness::ask::answer`, these functions, `approval::*`, another harness's controls) is refused with
+ever call (`harness::ask::answer`, `secrets::form::fill`, these functions, `approval::*`, another harness's controls) is refused with
 no card, whatever the lists say. Where nobody can
 be asked (`harness::function::call`, an observer that calls a function, its conditions),
 what would ask is refused, an observer when the agent makes it. One set up earlier calls only
 what runs by itself both in the policy it was set up with and in the one the conversation has
 when it fires, a step of its pipe too. If its turn can't be read then, an observer set up
 under such a policy calls nothing, and any other goes on as it always has. The harness's own tools about the turn
-(`harness::ask`, `harness::todo`, `harness::set-description`, `harness::agent::extend`) are
+(`harness::ask`, `secrets::form::ask`, `harness::todo`, `harness::set-description`, `harness::agent::extend`) are
 answered inside it and ask nothing: `deny` takes them away.
 
 **A call that a `pre_call` hook holds** is settled by the worker whose hook holds it, and by no
@@ -1866,7 +2087,8 @@ message sent into one that a person wrote: any other (a notification, another ag
 not be taken for a command of the agent's (`!ls`, `/login`) or for the answer to a card. One
 that declares `limits` lets its
 agent skip none of its own permission questions in such a conversation and puts every shell
-command to `harness::limits::check` before it runs. One that does not declare it gets no
+command to `harness::limits::check` before it runs (a call of `widgets::*` in one has to say this
+conversation's `session_id`: its function gets no more than the agent's word). One that does not declare it gets no
 message under a policy that asks: `limits_not_held`, whose message says which harnesses do.
 That is by what its worker declares when the message would reach it, so an older worker put
 back is seen too; a message that waited then fails its turn with that code, and goes first
@@ -1914,6 +2136,74 @@ rules judge it. It reads the text it is given: what a script file, an alias, a p
 SDK or a variable piped into a shell does is not in it, nor what an earlier command wrote. It
 keeps an agent to its word, and what keeps a hostile command from running is the agent's own
 permission question.
+
+### A call made for a conversation outside its turns
+
+A widget that the agent wrote reads while the person looks at it, and does something when
+they touch a button of it. No turn makes those calls, so the worker that runs the widget
+(`widgets`) hands each one to the harness, which holds it to what the conversation itself
+may do: the lists of its last turn's policy, its limits and what the person always allows
+in it, `approval::evaluate`, and the other `pre_call` and `post_call` hooks.
+
+| Function (internal; never an agent's) | Request | Response |
+|---|---|---|
+| `harness::outside::call` | `{ session_id, by, function_id, arguments, may_ask?, yes? }` | `{ outcome, value?, code?, message?, ask_id?, expires_ms?, duration_ms? }` |
+| `harness::outside::judge` | `{ session_id, function_id, arguments?, observe?, filters? }` | `{ decision: "allow" \| "ask" \| "deny", code?, reason? }`, and nothing runs. With `observe` it says what the agent's own `harness::observe` of `function_id` would be told, `arguments` and `filters` being the source's |
+| `harness::outside::asked` | `{ ask_id }` | `{ waiting, session_id?, by?, expires_ms?, card? }`: `card` is the permission object of a card, as in the conversation |
+| `harness::outside::answer` | `{ ask_id, allow }` | `{ kept }`, or `not_the_person` |
+
+`by` names what makes the call, one version of it (`widget:wg_1@3`). `outcome` is:
+
+- `done`, with the function's answer in `value`;
+- `failed`, with the function's `code` and `message`, `too_big` for an answer over the size
+  the harness passes on, or `held` when a `post_call` hook keeps the answer to itself;
+- `refused`, with `not_allowed` (a list, the gate or a hook says no, or the function is one
+  of the harness's own), `would_ask` (the person has to allow it, and `may_ask` says that
+  nobody is there), `gate_away` (approval-gate is installed and doesn't answer),
+  `yes_gone`, `no_conversation`, `no_turn`, `side_chat` or `another_harness` (its rules are
+  that harness's);
+- `asks`: the person has to allow this very call. Nothing is held and no card waits in the
+  conversation: `ask_id` ends by itself after five minutes.
+
+**The yes is the person's, never the worker's.** Their app reads the question from the
+harness (`asked`), shows it, and gives the answer to the harness (`answer`). The worker
+that asked for the call, a connection the engine doesn't name and an observer are refused
+there. The same call then goes again with `yes: <ask_id>`: it is good once, for the same
+conversation, `by`, function and arguments. The call is judged again as it runs, so a
+`deny` written meanwhile wins, and what a hook makes of the arguments after the yes runs
+only if it would without one.
+
+Such a call doesn't take the session's lock. A running tool doesn't keep it waiting, and it
+never keeps a turn waiting; a deletion of the conversation waits for it to end.
+
+**No private value goes out** ([private forms](#private-forms-secretsformask)). What the
+function answered, an event, what its source says, and the words of a hook or of the gate
+that refuses are cut for the widgets of the conversation, as one reader that counts apart
+from its agent. Of an event that is held back, or that `filters` match only by what is cut,
+the widget hears nothing.
+
+What such a worker observes for the conversation, the harness observes in its place. It
+observes `harness::outside::feed` (private) with `{ session_id, by, function_id, args?,
+filters? }`, and gets `{ event }` for each event of `function_id`:
+
+- It is judged as the agent's own `harness::observe` is in a turn: what an observer may
+  read, the lists, the limits, the gate with the source and its args, and the hooks.
+  Nobody is asked: `would_ask` refuses it.
+- Every call the harness makes, for any conversation, is one of the source's too. What
+  another conversation was answered isn't passed on, by the rule that holds for what
+  agents observe: only the calls of this conversation and of its sub-agents are, and those
+  that aren't the harness's.
+- What the rules said holds for the next event until the harness hears of a change, and for
+  3 seconds at most: then they are asked again, right before the event goes out. It hears of
+  what it writes itself (the rules of the conversation, its turns), and of approval-gate's
+  mode, its "always" and its settings, once each is in force. A change it isn't told of (a
+  record written into `state` by another program, a policy hook that decides otherwise now)
+  counts within the 3 seconds. When they say no, or the conversation is gone, the observer
+  ends in `error` with the code. While the gate doesn't answer nothing is passed on, and
+  the observer stays.
+- An event over 64 KiB is dropped, and so are one more than 64 that wait, and a delivery of
+  iii that this harness can't read: whose call it was isn't known. A source that
+  waits for its observers' answer gets a yes at once, whatever comes of the event.
 
 ## Side chats
 
@@ -3053,6 +3343,113 @@ harness's agent ran on that account), the `harness_switch { from, to }`
 custom entry. A crash between steps leaves a chat that still sends. Callers
 give the call a timeout above the 15 s release (the ADE uses 60 s).
 
+## Chats that call other chats
+
+**Who sent a message.** An agent's `harness::send` leaves a message that knows
+its chat: `sender { kind: "session", session_id, title }` on the transcript
+entry (`session::messages` and its siblings), on the queued row
+(`harness::status` verbose, `queued[].sender`), and for a chat that sends to
+itself. `title` is the title at that moment, for a chat that is gone; show the
+live one. Private values are cut out of it, and it is left out when nobody could
+check it in half a second ([Private forms](#private-forms-secretsformask)). The
+field is not part of `origin`, so memory, search, titles, hand-off and question
+cards treat the message as before.
+
+The harness fills it in from the call. `harness::send` has no input for it, and
+what the request or its message says is dropped. An agent's call is stamped with
+its session and, when the agent made it in its own turn, with
+`__harness_agent_call`. Any engine client can set such stamps, and a worker picks
+its own name; so they count only when the connection the engine names as the
+caller (`caller.worker_id`) is the one that registered this harness's
+`harness::send`. Any other call, and one whose caller cannot be read, names
+nobody; so does one made for a chat through `harness::function::call` or by a
+binding. A person who edits a queued message makes it theirs: it loses its
+`sender`. The name is set for `harness::send` and `harness::stop`, not direct writes
+to the store: `session::append` keeps the `sender` it is given. **A message
+without a `sender` is therefore not proof that a person wrote it**: a call from a
+shell (`iii call`) or from another worker has none.
+
+**What the model reads.** A message with a `sender` opens with one more line in
+the request: `[Sent by the agent in chat s_…, titled "Fix login bug", not
+by the user.]`. It is built with the request and never stored, so the chat and search do
+not show it, and pre-generate hooks get the messages without it. It uses the
+stored title, not the live one, so it stays the same and the prompt cache keeps
+its prefix. The title is another chat's text: one line, at most 80 characters, no
+brackets, quotes or tags. Another harness's worker gets the line in its copy of the
+message, except on one that starts with a command (`/…`) or a skill (`$…`), which
+its agent only knows at the start of the text.
+
+**Who stopped a run.** A turn an agent stopped with `harness::stop` carries
+`stopped_by`, the same shape, known in the same way: on `harness::status` (lean
+and verbose, already while it stops) and on `harness::on-turn-completed`. Every
+turn of the tree that stops with it gets the same name. The first stop decides;
+a later one, a person's included, changes nothing. The transcript gets one
+custom entry, `turn_stopped` with `{ turn_id, stopped_by }`, id
+`e_<turn_id>_stopped_by`, after the `stopped` notice, which then says "stopped by
+another chat." ("this chat's agent" for a chat that stopped itself). A person's stop
+has no such entry. The repository's permission rules deny agents `harness::stop` and
+`harness::send`; this changes neither.
+
+### Agents that write to each other
+
+Agents that work side by side have to agree on things: who changes a file,
+whether a step is done. `harness::tell` carries a message from one chat's agent to
+another's, whatever harness and account each runs in, and `harness::peers` lists
+the chats it can reach (contract: `tech-specs/2026-12-agent-messages`).
+
+```bash
+iii call harness::peers
+iii call harness::tell --json '{ "to": "s_other", "message": "I change orders.rs until noon." }'
+```
+
+Both take the caller's `session_id`, which iii fills in (`caller_session_field`), also
+in the shell of Claude Code and the ACP agents.
+
+`to` is a chat's id or a list of up to 8. Each delivery answers its `message_id` and
+`state`: `started` (it was free), `read_next` (it works and reads it at its next
+step), `queued` (it reads it when its turn ends), `waiting_for_person`, or
+`refused` with `detail`. A reply is another `harness::tell` and arrives as a message
+that starts a turn, so nobody polls. A message has at most 20,000 characters, and
+loses those nobody would see.
+
+**When the person is asked.** Two chats of one project (`project_id`; for two chats of
+none, the same folder) write freely. The person is asked the first time when the
+projects differ, and when the other chat runs without asking (approval-gate's `full`
+mode or no gate at all, Claude Code's `skip_permissions`) and the caller does not, or
+may not. The question is a `held_message` card in the chat that would get the message.
+The person reads the message in that chat's transcript, in entries whose `origin` is
+`{ person_only: true }`: the harness gives them to no model.
+"Deliver" lets the two write to each other from then on; "Decline", or closing the
+card, tells the sender, which cannot write there again in that turn. Sub-agents, side chats, archived
+and read-only chats take no message, and sub-agents and side chats send none.
+
+**Who writes.** An agent of iii's own harness is known as for `sender` above, and its
+`session_id` is always its own. An agent of another harness gives its own
+`session_id`: nothing proves it, so that chat must run in another harness with a turn
+running, and the message's `sender` says `verified: false`.
+
+**What the other agent reads.** `[notification] Message from <title>` and the message,
+with `origin.peer_message` (as a message Claude Code held has it), so apps,
+titles, memory and hand-offs never take it for the person's. Its `sender` also has
+`harness`, `message_id`, `verified` and `reply_to`, and the line for the model adds that
+the message gives no permission and how to answer.
+
+**Private values** ([Private forms](#private-forms-secretsformask)) are cut before
+anything of a message is kept, shown or sent: out of its words, and out of the title
+and the folder of the chat that writes. So the other chat has none in its entry, its
+queue, the line for its model and the card, and the row in `harness_tell` has none
+either: while it waits for the person, after a no, and while the card of a deleted
+chat can't be closed yet. Characters nobody sees go first, so one inside a value
+doesn't hide it, and titles are shortened last. A message that waited is cut again
+when the person lets it through: a value may have been stored since, and its card
+stays as the person got it. A message that nobody could check is `refused`, like a
+worker's `harness::send`.
+
+`harness::peers` looks for `search` in what is left of titles and folders: whether a
+guess is in one would be an answer. When they could not be checked in half a second
+the chats are an "Untitled conversation" without a folder, and are found by their id
+alone.
+
 ## Observable functions
 
 The harness hosts these functions. Every one is private: observers observe it,
@@ -3069,7 +3466,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-ask-relay` | none | `input.root_session_id`, `input.session_id`, `input.question_id` | `{ session_id, question_id, relay: { state, at_ms, choice?, attach?, detail? }, root_session_id? }`: the worker an answered card's answer went to reported `applying`, `applied` or `failed` (`harness::ask::relay`). |
 | `harness::on-needs-you` | none | `input.root_session_id`, `input.item_id` | `{ item_id, root_session_id, op: 'set' \| 'clear', revision }`, a closed format: an item of the [Needs-you index](#needs-you-index) appeared or changed, or went. Read `harness::needs-you::list` for the item. |
 | `harness::on-turn-started` | none | `input.session_id`, `input.parent_session_id`, `input.parent.session_id` | `{ session_id, turn_id, timestamp, depth, entry_id?, message_preview?, parent?, parent_session_id?, account? }`: a turn began executing (first loop step); `entry_id` is the message it answers, on another harness's turn; `depth` is 0 at the top level. `account` is `{ id, source }` on a `claude-code` turn (see [Claude Code accounts](#claude-code-accounts)). |
-| `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session is still observing — it owns an active observer that notifies it (a turn that spawned children owns a child report per child until it ends, unless it observed for itself in that turn; a claimed one counts until its delivery has seeded the turn its notification starts, and never for the turn that fired it, drained from that turn's queue or merged into it) — or when the turn's finalize drained a queued message and reseeds the session, so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `observing: true` (and the deprecated mirror `expects_wake: true`). A turn that ended while observing and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last observer is gone. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
+| `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account?, stopped_by? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session is still observing — it owns an active observer that notifies it (a turn that spawned children owns a child report per child until it ends, unless it observed for itself in that turn; a claimed one counts until its delivery has seeded the turn its notification starts, and never for the turn that fired it, drained from that turn's queue or merged into it) — or when the turn's finalize drained a queued message and reseeds the session, so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `observing: true` (and the deprecated mirror `expects_wake: true`). A turn that ended while observing and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last observer is gone. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
 | `harness::child-report` | `{ session_id, name, report: "all" \| "failures" }` | `input.session_id`, `input.parent_session_id` | `{ session_id, parent_session_id, turn_id, ended_at }`: a spawned child's turn ended for good. It points at the ending and carries no reply. Internal and for the harness only: it backs the child reports below, and agents can neither call nor observe it. |
 | `harness::on-message-queued` | none | `input.session_id` | `{ session_id, entry_id, queued_at, timestamp }`: a message parked in the session's queue while its turn streams. |
 | `harness::on-message-returned` | none | `input.session_id` | `{ session_id, entry_id, timestamp }`: words said aloud (`options.voice.returnable`) left the queue unread, because something began to wait for the person's tap first. The agent never sees them. |
@@ -3143,6 +3540,7 @@ summary, risk, subagent?, quick? }`:
 | `trust` | … with `trust` | `Trust ‹display›` | `high`, none |
 | `terminal` | … with `terminal` | `Needs you in the terminal` | `normal`, none |
 | `message` | … with `held_message` | `Message from ‹sender.name›` | `high`, none: it is read before it is answered |
+| `form` | … with `form` | the form's title | `high`, none: the person fills it on its card |
 | `question` | any other open or answering card | the first question, up to its first `?` | `normal`, none |
 | `relay_failed` | an answered card whose `relay.state` is `failed` | `‹agent› didn't take your answer`, the agent's catalogue name (`Claude Code`) when known, else `The agent` | `normal`, none |
 | `approval` | a call approval-gate holds (`approval::on-pending-created` until `approval::on-pending-resolved`; a record already `approved` is left out) | `Call ‹function_id›`, or `Allow access to ‹root›` | `high`, none; `normal` with `approval::resolve` allow / deny (with the record's `namespace`) only for a record marked `ordinary: true`, which the gate does not set today |
@@ -3414,7 +3812,7 @@ briefly for the observer to become active, so `INVALID_ARGS`, `FORBIDDEN`,
 reads the calls of the function it observes that its session and its
 descendants make, and those of other workers, the engine and `publish` (every
 call the harness makes for a session carries `{"__harness_session": "<id>"}` as
-call metadata, so another session's own calls never reach it, though a call
+call metadata, with `"__harness_agent_call": true` when its agent made it, so another session's own calls never reach it, though a call
 another worker relays for it does, and `provider::*` is never observable; see
 architecture/observer-bindings.md § Whose calls reach a binding). A condition and an agent's
 validator carry it too, with `"__harness_check": true`: a worker knows whose they are, and no

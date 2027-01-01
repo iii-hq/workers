@@ -6,7 +6,7 @@ use iii_chat_protocol::{ChatError, Res};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{add, conversation, missing};
+use super::{Empty, IdInput, add, conversation, missing};
 use crate::chat::Chat;
 use crate::view::FileView;
 
@@ -180,6 +180,16 @@ pub(super) fn register(chat: &Arc<Chat>) {
         Some("Add a file"),
         "Give a file to a conversation, encrypted when it is private. `chat-client::message::send` with its id shows it there. A file over 1 MB is sent in parts with one `upload` id.",
         add_file,
+    );
+    add(
+        chat,
+        "chat-client::file::drop",
+        Some("Take back a file"),
+        "Take away a file that was added and not sent, by its id, here and on the team's server. One that a message has is refused with the code `FILE_IN_USE`: delete the message. One that is not known is no error.",
+        async |chat: Arc<Chat>, input: IdInput| {
+            chat.session()?.drop_file(&input.id).await?;
+            Ok(Empty {})
+        },
     );
     add(
         chat,

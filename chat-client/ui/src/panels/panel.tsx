@@ -1,6 +1,8 @@
-import { IconButton, Tabs, TabsList, TabsTrigger } from '@iii-dev/console-ui'
-import { ArrowLeft, X } from '@iii-workers/icons'
+import { Tabs, TabsList, TabsTrigger } from '@iii-dev/console-ui'
+import { X } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
+import { Tile } from '../bits'
+import { Head, HeadButton } from '../head'
 import { useScreen } from '../screen'
 
 /** The parts of a view, under its name. */
@@ -40,7 +42,7 @@ export function Panel({
   /** Before the title, of what stands in the place of a conversation. */
   icon?: ReactNode
   title: string
-  /** After the title, fainter: where it is about. */
+  /** Under the title: what it is about. */
   about?: ReactNode
   /** Before what closes it. */
   actions?: ReactNode
@@ -54,24 +56,19 @@ export function Panel({
   const { narrow } = useScreen()
   return (
     <section aria-label={title} className="tc-side">
-      <header className="tc-bar">
-        {narrow ? (
-          <IconButton label="Back" onClick={onClose} size="md">
-            <ArrowLeft size={16} />
-          </IconButton>
-        ) : null}
-        <span className="tc-bar__title">
-          {icon}
-          <strong>{title}</strong>
-          {about ? <span className="tc-bar__topic">{about}</span> : null}
-        </span>
+      <Head
+        back={narrow ? { label: 'Back', onClick: onClose } : undefined}
+        glyph={icon ? <Tile own>{icon}</Tile> : undefined}
+        sub={about}
+        title={title}
+      >
         {actions}
         {narrow ? null : (
-          <IconButton label="Close" onClick={onClose} size="sm">
-            <X size={16} />
-          </IconButton>
+          <HeadButton label="Close" onClick={onClose}>
+            <X size={18} />
+          </HeadButton>
         )}
-      </header>
+      </Head>
       {tabs}
       {flush ? children : <div className="tc-panel">{children}</div>}
     </section>

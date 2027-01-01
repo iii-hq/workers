@@ -513,10 +513,12 @@ tool. The worker gives it three things:
   the worker may have another conversation's; see below.
 - **A short note**, added to the system prompt with `--append-system-prompt`:
   how to call and find iii functions, how to link another chat in a reply
-  (`@session(id="…")`, which the console draws as its title), what not to
-  run, and to link each file a reply names by its absolute path, which the
-  console opens on a click. It is sent only when `iii` is on the PATH the
-  worker gives `claude`. Your own
+  (`@session(id="…")`, which the console draws as its title), when to show
+  screens on a canvas (the [`canvas`](../canvas/) worker), where its guide is
+  and that every `canvas::` call gives the session id, what not to run, and to
+  link each file a reply names by its absolute path, which the console opens
+  on a click. It is sent only when `iii` is on the PATH the worker gives
+  `claude`. Your own
   `--append-system-prompt` in `claude_args` keeps its text and the note
   follows it. With `--append-system-prompt-file` there, no note is sent.
 
@@ -578,7 +580,8 @@ call says another. Claude Code has nothing to do for it.
   conversation's id for as long as it runs.
 - Claude Code could write the field itself, so it proves nothing. Never for
   `harness::`, `session::` and `engine::` functions, whose `session_id` is
-  whichever conversation the call is about.
+  whichever conversation the call is about, but for `harness::tell` and
+  `harness::peers`, where it is the one that writes.
 
 A conversation that already runs when you update the worker gets its ids the
 next time Claude Code starts for it. Until then it has none, or, when Claude
@@ -590,6 +593,22 @@ with its next change of model, effort or account.
 Unless permission questions are off, Claude Code asks before every command with
 a variable in it, even one that a rule allows. So the note tells the session to
 read the id once, with `printenv III_SESSION_ID`, and to write it out.
+
+In the modes that ask you about commands (`manual` and `acceptEdits`), two calls
+run without a card: a message to another conversation's agent
+(`iii call harness::tell`) and the list of those it can write to
+(`harness::peers`; with `all=true` that is the title, folder and id of the
+conversations of every project). The harness decides who writes to whom and asks
+you about a message itself where its rule says so, so Claude Code's question
+would only come on top. The gate that sees every call allows them when the
+command is that one call and nothing else: no second command, variable,
+redirection or other option (`--engine` would send it to another computer), no
+other conversation's id, and only in a session that started with this engine's
+`III_URL`. Any other form is asked about. Your own `deny` and `ask` rules win over
+it, and in a conversation with limits the harness judges, as for every call of
+iii. `auto`, `dontAsk` and `plan` treat the two as any other command. A
+conversation that already runs when you update the worker is asked as before
+until Claude Code next starts for it.
 
 This is not an access policy. A session has a shell on this computer, so it
 can reach any engine this computer can connect to and call any function there.
@@ -619,6 +638,10 @@ git's force push, hard reset and forced clean, and output sent over a file
 wget, ssh, scp, rsync to a host, nc and git clone get `network`, and code
 piped from the internet to a shell or an interpreter (through `env`, `sudo`
 and the like too) gets `network` "Runs code downloaded from the internet.".
+A Monitor that runs a command is asked about as `Bash` is ("Watch tail -f
+deploy.log in acme-web"), with the same marks and the same Always choices; one
+that opens a WebSocket is asked about by its address, with `network`. What
+else the Monitor was given is in the details' `input`.
 An MCP tool whose name starts with a read verb (`read_comment`,
 `get_release`) does not count words such as comment or release as writes.
 Every text the card shows from the tool's input or the terminal (and every
@@ -698,7 +721,8 @@ else the folder's or the account's `defaultMode` (`default` is passed as
 the PreToolUse gate every tool call passes (`hook --gate`) answers
 `permissionDecision: "ask"` for a call the removed rule would still allow
 (for a removed "accept edits", every edit and every shell command: the mode
-also approves common file commands), so Claude Code asks again; any other
+also approves common file commands; a removed `Bash` rule counts for a
+Monitor's command too), so Claude Code asks again; any other
 call gets an empty answer (about 1.5 ms with the release build). While the
 worker does not answer within 3 s (a restart), or does not know the Claude
 session, the gate asks the same from the removed rules the worker keeps
