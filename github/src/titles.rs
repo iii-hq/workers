@@ -139,7 +139,10 @@ pub(crate) fn metadata(function_id: &str) -> Value {
         Some((_, title)) => json!({ "title": title }),
         None => json!({}),
     };
-    if matches!(function_id, pr::CREATE_ID | writes::REVERT_ID | issue::CREATE_ID) {
+    if matches!(
+        function_id,
+        pr::CREATE_ID | writes::REVERT_ID | issue::CREATE_ID
+    ) {
         metadata["linked_items"] = json!({ "creates": true });
     }
     metadata

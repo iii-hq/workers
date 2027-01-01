@@ -28,6 +28,10 @@ async fn every_public_function_has_a_title() {
         .collect();
     assert_eq!(
         creators,
-        ["github::issue::create", "github::pr::create", "github::pr::revert"]
+        [
+            "github::issue::create",
+            "github::pr::create",
+            "github::pr::revert"
+        ]
     );
 }
