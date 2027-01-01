@@ -9,6 +9,8 @@ export interface Person extends PersonRef {
   avatar_url: string | null
   me: boolean
   admin: boolean
+  /** When they joined the team. Null for its host, who was there before anybody. */
+  joined_at: string | null
   /** False once they left the team. */
   active: boolean
   /** They opened the chat once; private messages need that. */
@@ -106,6 +108,65 @@ export interface Reaction {
   mine: boolean
 }
 
+/** A question that is answered by pressing, with `chat-client::message::answer`. */
+export interface Question {
+  question: string
+  /** A person may choose more than one. */
+  several: boolean
+  /** An answer says how many. */
+  count: boolean
+  options: {
+    text: string
+    mine: boolean
+    /** How many this person said. Null without `count`, or without an answer. */
+    my_number: number | null
+    people: PersonRef[]
+    /** Of all numbers, 0 without `count`. */
+    total: number
+  }[]
+  /**
+   * Who did not answer yet of those it asks: who is named in it, or everybody else in a direct message. Empty when it
+   * asks nobody in particular.
+   */
+  waiting: PersonRef[]
+  /** How many were asked, with those who answered. 0 when nobody in particular was. */
+  asked: number
+  /** How many people answered. */
+  answered: number
+}
+
+export type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'danger'
+
+/** Something of another worker, as it was when it was sent. A kind this page does not know has a title all the same. */
+export interface Thing {
+  kind: 'ticket' | 'pull' | 'rows' | (string & {})
+  id: string
+  /** `WEB-31`, `#212` */
+  key: string
+  title: string
+  text: string
+  state: string
+  tone: Tone
+  /** Empty when nothing opens it. */
+  url: string
+  /** The columns a ticket goes through; `state` is one of them. */
+  lanes: string[]
+  /** The checks of a pull request. */
+  marks: { name: string; tone: Tone }[]
+  /** Of a database. `shown` is the value as it is read. */
+  rows: { name: string; value: number; shown: string }[]
+}
+
+export interface VoiceMessage {
+  /** Its sound. It is among the `files` of the message, too. */
+  file: FileInfo
+  seconds: number
+  /** How loud it is from its beginning to its end, 0 to 100. */
+  peaks: number[]
+  /** What was said. Empty when nobody wrote it down. */
+  words: string
+}
+
 export interface Message {
   id: string
   conversation: string
@@ -114,7 +175,13 @@ export interface Message {
   person: PersonRef
   mine: boolean
   at: number
+  /** All of it in words, with those that stand for the parts below. */
   text: string
+  /** What the person wrote, without them. */
+  said: string
+  ask: Question | null
+  things: Thing[]
+  voice: VoiceMessage | null
   thread: string | null
   files: FileInfo[]
   mentions_me: boolean
@@ -290,7 +357,116 @@ export interface Can {
   emoji: boolean
   /** Who is active, and what people say of themselves. */
   people: boolean
+  /** Something of another worker on this engine can be added to a message. */
+  things: boolean
+  /** A voice message can be recorded. */
+  voice: boolean
+  /** A message can be given to an agent on this engine. */
+  agents: boolean
 }
+
+/** Something that can be added to a message, from a worker on this engine: `chat-client::thing::kinds`. */
+export interface ThingKind {
+  kind: 'ticket' | 'pull' | 'file' | 'rows'
+  /** "Ticket" */
+  name: string
+  /** "Kanban" */
+  worker: string
+  ready: boolean
+  /** Why not. Empty when it is ready. */
+  why: string
+}
+
+/** One to choose, of `chat-client::thing::search`. */
+export interface ThingItem {
+  id: string
+  title: string
+  text: string
+  /** `WEB-31`, `#212` */
+  hint: string
+  /** A folder, a bucket, a repository, a connection: search `inside` it. */
+  opens: boolean
+}
+
+/** What `chat-client::ticket::make` answers. */
+export interface MadeTicket {
+  key: string
+  title: string
+  url: string
+  /** The same as a card, to send it. */
+  thing: Thing
+}
+
+/** What `chat-client::voice::begin` answers. */
+export interface Recording {
+  id: string
+  /** Somebody writes down what is said. */
+  words: boolean
+  /** Why nobody does, when words were wanted. */
+  why: string
+  /** Who would, once this person lets the sound leave this machine for them: `chat-client::voice::agree`. */
+  ask: Writer | null
+}
+
+/** A service that writes down what is said, and is not on this machine. */
+export interface Writer {
+  service: string
+  /** "ElevenLabs" */
+  name: string
+}
+
+/** What `chat-client::voice::end` answers as `voice`, and `chat-client::message::send` takes. */
+export interface Spoken {
+  /** A file of the conversation, by its id. */
+  file: string
+  seconds: number
+  peaks: number[]
+  words: string
+}
+
+/** What `chat-client::voice::agree` answers, with the `id` of a recording and the `service` that it asked for. */
+export type Heard = Pick<Recording, 'words' | 'why'>
+
+/** What `chat-client::voice::agreed` answers. `voice::forget` with a `service` takes a yes back, and answers `{}`. */
+export interface Agreed {
+  services: Writer[]
+}
+
+/**
+ * The code of an error of `voice::end` as `words`: nothing was heard. The recording is as it was, and can still be ended
+ * as `voice` or `drop`. So it is after `NO_ANSWER`.
+ */
+export const NO_WORDS = 'NO_WORDS'
+
+/**
+ * The code of an error of `chat-client::file::drop`, which takes away a file that was added and not sent, by its `id`,
+ * and answers `{}`: a message has it, or one that waits to go out.
+ */
+export const FILE_IN_USE = 'FILE_IN_USE'
+
+/** What an agent wrote for the person to send. */
+export interface Held {
+  id: string
+  conversation: string
+  thread: string | null
+  text: string
+  /** "Your agent", or the name of the agent. */
+  by: string
+  at: number
+}
+
+/** What `chat-client::agent::list` answers. */
+export interface Agents {
+  agents: { id: string; name: string; about: string }[]
+  /** Why no agent can run on this engine. Empty when one can. */
+  why: string
+}
+
+/**
+ * The code of an error of `ticket::make` and `agent::give`: the words of a private conversation would go to another
+ * worker. The message says where they go; `sure: true` does it, from the person only.
+ */
+export const LEAVES_PRIVATE = 'LEAVES_PRIVATE'
 
 /** This machine waits to be let in, and shows the open channels meanwhile. */
 export const onlyLooks = (status: Status | null) => status?.stage === 'new_machine' && status.locked != null
@@ -616,6 +792,13 @@ export type ChatEvent =
   | { type: 'arrived'; conversation: string; title: string; message: Message; sound: boolean }
   /** These are as they are here now: who is active, their statuses and titles. Nobody comes or goes by it. */
   | { type: 'people'; people: Person[] }
+  /**
+   * Somebody speaks into this machine: `words` is all that was heard until now, `level` is 0 to 100. The engine may
+   * bring them in another order: leave out one whose `seq` is lower than the last.
+   */
+  | { type: 'voice'; id: string; seq: number; words: string; seconds: number; level: number }
+  /** What waits for the person to send is another now, in this conversation or in this thread of it. */
+  | { type: 'held'; conversation: string; thread: string | null }
   /** A reminder is due. */
   | { type: 'reminded'; item: LaterItem; sound: boolean }
 

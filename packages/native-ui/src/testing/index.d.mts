@@ -25,6 +25,8 @@ export interface Env {
    * with the `posture` it goes with.
    */
   hinge?: { at: number; size: number } | null
+  /** Catalogue 12: the app sends files itself (`filesTo`, `?upload=files`), as on a computer. Sent only when the test gives it. */
+  sendsFiles?: boolean
 }
 
 export declare const DEFAULT_ENV: Readonly<Env>
@@ -50,6 +52,14 @@ export interface NodeView {
   items?: Json[]
 }
 
+/** A call of one of a message's functions, as a conversation has it. */
+export interface TestCall {
+  fn: string
+  input?: Json
+  output?: Json
+  state?: 'started' | 'done'
+}
+
 /** A testTag, a node id, or `{ type, ...props }` matched against the readable props. */
 export type Target = string | number | ({ type?: string } & Record<string, unknown>)
 
@@ -60,6 +70,8 @@ export interface ReadyInfo {
   pages: { name: string; modal: boolean; fullScreen: boolean }[]
   /** Catalogue 4: the widget declarations (absent when the app has none). */
   widgets?: Record<string, unknown>[]
+  /** Catalogue 10: the message declarations (absent when the app has none). */
+  messages?: { id: string; of: string[]; when: 'done' | 'started'; catalog: number; reads?: string[] }[]
 }
 
 export interface Card {
@@ -300,6 +312,37 @@ export interface TestHost {
   setWidgetParams(inst: number, params: Json): Promise<void>
   /** The widget left the screen: sends `unmount`. */
   unmountWidget(inst: number): Promise<void>
+  /**
+   * Mounts a declared message as the Chat does, for these calls of its functions (`done` when nothing is said); long
+   * strings are cut as a host cuts them. `w`: its width (660). Resolves with its instance id. What it calls or copies
+   * before a touch and doesn't name in `reads` is `forbidden`, and a picture or a video of such a function, or a
+   * RemoteScreen, is a violation.
+   */
+  mountMessage(id: string, calls: TestCall[], surface?: { w?: number; h?: number; session?: string }): Promise<number>
+  /** The calls of a mounted message as they are now: sends `params` (no remount). */
+  setMessageCalls(inst: number, calls: TestCall[]): Promise<void>
+  /** The conversation has another width: sends `surface` (no remount). */
+  resizeMessage(inst: number, w: number): Promise<void>
+  /** The message left the screen: sends `unmount`. */
+  unmountMessage(inst: number): Promise<void>
+  /**
+   * What the Chat shows for a mounted message: its view, its words, or the rows of the calls; its words; and the calls
+   * it left out, by their index, whose rows stay beside it.
+   */
+  messageShows(inst: number): { shows: 'view' | 'text' | 'rows'; text: string | null; left: number[] }
+  /**
+   * Mounts a declared widget in the Context of a conversation, `known` being the `params` its `context.of` would answer.
+   * `w`: its width (360). Resolves with its instance id.
+   */
+  mountContext(id: string, known?: Json, surface?: { w?: number; h?: number; session?: string }): Promise<number>
+  /** The worker answers another thing for the conversation: sends `params` (no remount). */
+  setKnown(inst: number, known: Json): Promise<void>
+  /** The pane has another width: sends `surface` (no remount). */
+  resizeContext(inst: number, w: number): Promise<void>
+  /** The widget left the pane: sends `unmount`. */
+  unmountContext(inst: number): Promise<void>
+  /** What the pane shows for one: its view, or its words. */
+  contextShows(inst: number): { shows: 'view' | 'text'; text: string | null }
   /**
    * The keys of the parameters the host's form shows for declared widget `id` at `size` (one of its sizes) with
    * these values (missing keys at their defaults), in declaration order: each one's `sizes` include the size and its

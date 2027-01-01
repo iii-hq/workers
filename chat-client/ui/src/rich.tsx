@@ -7,6 +7,7 @@ import { readLink } from './links'
 import { calledBy } from './names'
 import { type Block, type Inline, inline, type Names, onlyEmoji, parse } from './parse'
 import { useScreen } from './screen'
+import { shortNames } from './short'
 
 export function useNames(): Names {
   const { people, conversations } = useScreen()
@@ -78,9 +79,10 @@ function Words({ parts }: { parts: Inline[] }): ReactNode {
             data-me={person?.name === me?.name ? '' : undefined}
             key={key}
             onClick={() => person && openPerson(person.name)}
+            title={person?.display_name}
             type="button"
           >
-            @{person?.display_name ?? part.name}
+            @{shortNames(people).get(part.name) ?? part.name}
           </button>
         )
       }
