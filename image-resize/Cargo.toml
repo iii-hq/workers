@@ -2,7 +2,7 @@
 
 [package]
 name = "image-resize"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2024"
 publish = false
 
@@ -17,8 +17,9 @@ iii-config-client = { path = "../crates/config-client" }
 iii-console-ui = { path = "../crates/console-ui" }
 iii-sdk = "=0.27.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-# DCT-scaled JPEG decode, which zune-jpeg lacks. Without rayon it still runs a thread per component.
-jpeg-decoder = { version = "0.3.2", default-features = false }
+# libjpeg-turbo, built from source (cmake, and NASM on x86-64): the JPEG encoder and the decoder
+# of the JPEGs a scale-to-fit shrinks, at a DCT-scaled fraction when one fits, which zune-jpeg lacks.
+turbojpeg = "1.6"
 libwebp-sys = "0.14"
 moxcms = "0.8"
 # Must stay on the same schemars major as iii-sdk so the derived JsonSchema is the trait the SDK takes.
@@ -53,7 +54,6 @@ image = { opt-level = 3 }
 fast_image_resize = { opt-level = 3 }
 zune-jpeg = { opt-level = 3 }
 zune-core = { opt-level = 3 }
-jpeg-decoder = { opt-level = 3 }
 png = { opt-level = 3 }
 fdeflate = { opt-level = 3 }
 flate2 = { opt-level = 3 }
@@ -63,5 +63,6 @@ simd-adler32 = { opt-level = 3 }
 crc32fast = { opt-level = 3 }
 moxcms = { opt-level = 3 }
 pxfm = { opt-level = 3 }
-# Its C build reads OPT_LEVEL from this profile.
+# Their C builds read OPT_LEVEL from this profile.
 libwebp-sys = { opt-level = 3 }
+turbojpeg-sys = { opt-level = 3 }

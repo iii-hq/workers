@@ -41,6 +41,7 @@ export type KeybindingActionId =
   | 'chat.next'
   | 'chat.previous'
   | 'chat.selectByIndex'
+  | 'chat.undo'
   | 'project.add'
   | 'page.chat'
   | 'page.workers'
@@ -321,6 +322,17 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     firesWhileTyping: true,
     outsideDialogs: true,
     keywords: ['conversation', 'switch', 'jump'],
+  },
+  {
+    id: 'chat.undo',
+    title: 'Undo the last change to the chat list',
+    group: 'Chat',
+    scope: 'global',
+    bindings: ['Mod+Z'],
+    // Only while the list offers it, and a field takes it back on the first
+    // letter typed there (`shortcutUndo`).
+    firesWhileTyping: true,
+    keywords: ['pin', 'archive', 'restore'],
   },
   {
     id: 'palette.next',

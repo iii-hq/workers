@@ -226,6 +226,16 @@ export const SINCE: Readonly<Record<string, number>> = {
   'RemoteScreen.foot': 9,
   'RemoteScreen.mark': 9,
   'RemoteScreen.onDrag': 9,
+  Band: 10,
+  Crew: 10,
+  Head: 10,
+  Message: 10,
+  Places: 10,
+  'Band.ground': 12,
+  FileFace: 12,
+  FileView: 12,
+  Mosaic: 12,
+  'Page.titleEnd': 12,
 }
 
 export function sinceOf(key: string): number {
@@ -288,13 +298,48 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     added:
       'RemoteScreen: a foot for a bar of the app, under which the page goes on with its colours, and onDrag, which way a finger scrolls it; mark, an outline around a part of the picture with the rest dimmed, on an Image too. iii.chat.open with a text for the field, and iii.env.catalog, the catalogue the app draws, for an app that also runs on older ones. A RemoteScreen scrolled out of sight stops by itself.',
   },
+  {
+    version: 10,
+    title: 'Messages of the Chat',
+    added:
+      "defineMessage: what the iii app draws in a conversation where one of the worker's functions ran, whoever ran it, in place of the row of the call. One message for each answer, live while it is on screen, its words where it can't be drawn. Band, a Column in the worker's own colour with its ink, and iii.openUrl for an address of the worker's own (iii://<ns>/…), without a question. Head, a message's first line; Places, one thing in the place it is in, out of a few; Crew, an i for each thing that is done, going on or to come.",
+  },
+  {
+    version: 11,
+    title: 'The person’s own photos and files',
+    added:
+      'iii.files.pick: the person chooses photos, videos and files in the system’s own way, a phone’s camera included, and the script hears their names, types and sizes, why one can’t be taken, and a small picture of each photo. sendTo has the app send one to a function of the worker in pieces, with its progress, and goes on by itself when the connection comes back. The script never gets the bytes. The error code unreadable.',
+  },
+  {
+    version: 12,
+    title: 'What files look like, one of them whole, and a wall of them',
+    added:
+      'FileFace, what a file looks like, small: its picture, its first page, the bars of a table, a palette, the wave of a sound, its first words. The app reads it and draws it. FileView, one file, whole, in the app’s own viewer: a PDF, a text, a table, JSON, Markdown, what is in a ZIP. Mosaic, pieces of different sizes that touch, placed by the app from a rule: one item more is one item sent, and new ones wait while the person is further down. Band.ground, black in both themes, for words over a picture. Page.titleEnd, a place right after the title.',
+  },
 ]
 
 /** The newest catalogue the web preview runs (@iii-dev/native-ui-web). */
 export const WEB_CATALOG = 8
 
 /** The types it has no drawing of: each has its source and its reference here, and no live preview. */
-export const WEB_MISSING = ['DataGrid', 'Dial', 'Diff', 'Flow', 'TimePicker', 'Treemap', 'ValueView', 'Video']
+export const WEB_MISSING = [
+  'Band',
+  'Crew',
+  'DataGrid',
+  'Dial',
+  'Diff',
+  'FileFace',
+  'FileView',
+  'Flow',
+  'Head',
+  'Message',
+  'Mosaic',
+  'Places',
+  'TimePicker',
+  'Treemap',
+  'ValueView',
+  'Video',
+]
 
 /** Whether the web preview draws this type (a catalogue type's name). */
 export function webDraws(type: string): boolean {
@@ -320,7 +365,7 @@ export const GROUPS: { id: string; title: string; types: string[] }[] = [
       'Markdown',
     ],
   },
-  { id: 'media', title: 'Media', types: ['Video', 'HtmlView'] },
+  { id: 'media', title: 'Media', types: ['Video', 'HtmlView', 'FileFace', 'FileView'] },
   { id: 'canvas', title: 'The canvas', types: ['Canvas', 'Compare'] },
   { id: 'people', title: 'People, time and code', types: ['Avatar', 'Timestamp', 'CodeView'] },
   {
@@ -339,7 +384,7 @@ export const GROUPS: { id: string; title: string; types: string[] }[] = [
       'Sentence',
     ],
   },
-  { id: 'collection', title: 'Collections', types: ['List', 'ListRow', 'Card', 'Lanes', 'DataGrid'] },
+  { id: 'collection', title: 'Collections', types: ['List', 'ListRow', 'Card', 'Lanes', 'Mosaic', 'DataGrid'] },
   {
     id: 'data',
     title: 'Data',
@@ -350,6 +395,7 @@ export const GROUPS: { id: string; title: string; types: string[] }[] = [
   { id: 'values', title: 'Values', types: ['ValueView', 'Diff'] },
   { id: 'chrome', title: 'Pages and overlays', types: ['Page', 'ListDetail', 'Sheet', 'RemoteScreen'] },
   { id: 'widgets', title: 'Home widgets', types: ['Widget'] },
+  { id: 'messages', title: 'Messages of the Chat', types: ['Message', 'Head', 'Band', 'Places', 'Crew'] },
 ]
 
 export function groupOf(type: string): { id: string; title: string } {
@@ -393,6 +439,12 @@ export const SUMMARY: Record<string, string> = {
   List: 'A virtualized list whose items live on the host: up to four templates bound to item fields, with paging, refresh, a bottom anchor and drag and drop.',
   ListRow: "The app's list row: an icon or a leading slot, a title, a subtitle, trailing content and a chevron.",
   Card: "The app's relief card: a column of children on a raised surface, selectable, pressable, with a tone.",
+  Mosaic:
+    'Pieces of different sizes that touch, as many as a List holds: the app places them from a rule, moves them and finds the next one an arrow takes.',
+  FileFace:
+    'What a file looks like, small: its picture, its first page, a table as bars, a palette, the wave of a sound, its first words. The app reads it.',
+  FileView:
+    'One file, whole, in the app’s own viewer: a PDF, a text, a table, JSON, Markdown, what is in a ZIP. The script says which file it is.',
   Lanes:
     'Lanes side by side when they fit (a board), some of them folded to a strip, else one per page under tabs; the host decides from its width.',
   Stat: 'A metric tile: a label, a value with its unit, a delta, a detail and a sparkline, under the text or behind it.',
@@ -407,6 +459,13 @@ export const SUMMARY: Record<string, string> = {
   Sheet: 'A bottom sheet over the page while it is open, with a title; closing it is an event.',
   RemoteScreen:
     "A remote browser's screen streamed from the engine, with taps and keys going back. The web preview draws a placeholder.",
+  Band: "A Column in the worker's own colour, with the ink that goes on it: the foot of a message, where its name and its buttons are.",
+  Head: "A message's first line: the worker's glyph, a title, what the thing is called there, as a link, and one small control.",
+  Places:
+    "One thing in the place it is in, out of a few, as a ticket in its column: what stands there is on a sheet of the worker's colour, and it goes when its place changes.",
+  Crew: 'An i for each thing, done, going on or to come: the checks of a pull request with their names, or the runs of a day over its hours.',
+  Message:
+    "The root of what a worker draws in the Chat where one of its functions ran. defineMessage makes it around the view; an app doesn't write it.",
   Widget:
     "A Home widget's root: the frame, the header (icon, title, subtitle, a badge in a tone) and a tap that opens a page; the body fills the cell and never scrolls.",
   Slider:

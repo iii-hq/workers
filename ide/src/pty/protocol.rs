@@ -1,10 +1,36 @@
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::de::{DeserializeOwned, Error as _};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::output_buffer::OutputFrame;
 use super::session::SessionStatus;
+
+/// `T`, or an error that names the field and not its value: serde's own says
+/// what it found, which here is what somebody types or hands to a program.
+fn quietly<'de, D, T>(deserializer: D, expected: &str) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    serde_json::from_value(value).map_err(|_| D::Error::custom(expected))
+}
+
+fn args<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<String>>, D::Error> {
+    quietly(deserializer, "`args` must be an array of strings")
+}
+
+fn env<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, String>>, D::Error> {
+    quietly(deserializer, "`env` must be an object of strings")
+}
+
+fn data<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    quietly(deserializer, "`data` must be a base64 string")
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct OpenRequest {
@@ -23,11 +49,11 @@ pub struct OpenRequest {
     pub program: Option<String>,
     /// argv for `program`. Ignored without `program` (a login shell takes no
     /// arguments here).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "args")]
     pub args: Option<Vec<String>>,
     /// Extra environment on top of what the worker forwards; exec-hijacking
     /// keys (PATH, LD_*, DYLD_*, BASH_ENV, …) fail the call.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "env")]
     pub env: Option<BTreeMap<String, String>>,
     #[serde(rename = "_caller_worker_id", default)]
     #[schemars(skip)]
@@ -49,6 +75,7 @@ pub struct OpenResponse {
 pub struct WriteRequest {
     pub session_id: String,
     pub access_key: String,
+    #[serde(deserialize_with = "data")]
     pub data: String,
     #[serde(rename = "_caller_worker_id", default)]
     #[schemars(skip)]
@@ -185,4 +212,43 @@ pub struct SessionSummary {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SessionsResponse {
     pub sessions: Vec<SessionSummary>,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_malformed_request_is_not_quoted() {
+        let write = json!({ "session_id": "s", "access_key": "k", "data": 74317431 });
+        let error = serde_json::from_value::<WriteRequest>(write).unwrap_err();
+        assert_eq!(error.to_string(), "`data` must be a base64 string");
+        for (field, value, expected) in [
+            ("args", json!("7431"), "`args` must be an array of strings"),
+            ("args", json!([7431]), "`args` must be an array of strings"),
+            ("env", json!("7431"), "`env` must be an object of strings"),
+            (
+                "env",
+                json!({ "TOKEN": 7431 }),
+                "`env` must be an object of strings",
+            ),
+        ] {
+            let mut open = json!({
+                "cwd": "/", "cols": 80, "rows": 24, "output_function_id": "f",
+            });
+            open[field] = value;
+            let error = serde_json::from_value::<OpenRequest>(open).unwrap_err();
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn what_a_request_leaves_out_stays_out() {
+        let open = json!({ "cwd": "/", "cols": 80, "rows": 24, "output_function_id": "f",
+            "env": null });
+        let open: OpenRequest = serde_json::from_value(open).unwrap();
+        assert!(open.args.is_none() && open.env.is_none());
+    }
 }

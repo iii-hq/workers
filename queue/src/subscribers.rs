@@ -16,6 +16,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use iii_helpers::observability::opentelemetry::Context;
+use iii_helpers::observability::opentelemetry::context::FutureExt;
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, Capture, IIIClient, RegisterFunction, Source};
 use schemars::JsonSchema;
@@ -27,6 +29,7 @@ use crate::adapter::{QueueAdapter, SwappableAdapter};
 use crate::boot::ConfigCell;
 use crate::config::DEFAULT_SUBSCRIBER_RETENTION_MS;
 use crate::on_message::{ON_MESSAGE_FN, SUBSCRIBER_METADATA_KEY};
+use crate::stamp::Stamp;
 use crate::steps::Steps;
 use crate::subscriber_config::SubscriberQueueConfig;
 
@@ -298,8 +301,9 @@ pub trait Invoker: Send + Sync + 'static {
         payload: Value,
         _timeout_ms: u64,
         namespace: &str,
+        stamp: Option<&Stamp>,
     ) -> Result<Option<Value>, String> {
-        let _ = namespace;
+        let _ = (namespace, stamp);
         self.call(function_id, payload).await
     }
 
@@ -415,17 +419,20 @@ impl Invoker for IiiInvoker {
         payload: Value,
         timeout_ms: u64,
         namespace: &str,
+        stamp: Option<&Stamp>,
     ) -> Result<Option<Value>, String> {
+        let mut request = CallRequest {
+            function_id: function_id.to_string(),
+            payload,
+            action: None,
+            timeout_ms: Some(timeout_ms),
+        }
+        .namespace(self.job_namespace(namespace));
+        if let Some(stamp) = stamp {
+            request = request.metadata(stamp.metadata());
+        }
         self.iii
-            .call(
-                CallRequest {
-                    function_id: function_id.to_string(),
-                    payload,
-                    action: None,
-                    timeout_ms: Some(timeout_ms),
-                }
-                .namespace(self.job_namespace(namespace)),
-            )
+            .call(request)
             .await
             .map(Some)
             .map_err(|e| e.to_string())
@@ -524,12 +531,24 @@ impl Subscriber {
 
     /// Hand one message to the subscriber. `Ok` acks it; `Err` fails it
     /// (retry with backoff, then the DLQ).
+    ///
+    /// The target is called through its observer, with that one's metadata and
+    /// no other. The conversation that published the message goes in the
+    /// baggage, as with any call that is observed.
     pub async fn deliver(
         &self,
         invoker: &dyn Invoker,
         payload: Value,
+        stamp: Option<&Stamp>,
     ) -> Result<Option<Value>, String> {
-        invoker.deliver(&self.id, payload).await
+        let delivered = invoker.deliver(&self.id, payload);
+        match stamp {
+            Some(stamp) => {
+                let context = stamp.within(&Context::current());
+                delivered.with_context(context).await
+            }
+            None => delivered.await,
+        }
     }
 }
 
@@ -1031,6 +1050,7 @@ mod tests {
             _data: Value,
             _traceparent: Option<String>,
             _baggage: Option<String>,
+            _stamp: Option<Stamp>,
         ) {
         }
 
@@ -1476,7 +1496,7 @@ mod tests {
 
         let invoker = Recording::default();
         let out = Subscriber::new("obs-1")
-            .deliver(&invoker, json!({"n": 1}))
+            .deliver(&invoker, json!({"n": 1}), None)
             .await
             .unwrap();
         assert_eq!(out, Some(json!("acked")));

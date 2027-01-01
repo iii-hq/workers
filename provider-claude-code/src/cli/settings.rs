@@ -23,22 +23,31 @@
 //! Code's own sub-agents run in the session's process, with its ids. A
 //! conversation an agent started (`delegated.rs`) is one of its own.
 //!
+//! With them comes the base of what `iii call` sends to the functions that
+//! take the caller's own conversation (`iii_caller_session`), read from the
+//! engine at each start: an agent that calls one needn't say which it is. The
+//! file always says it, also when it is nothing, for the same reason as the
+//! ids: the daemon may have another conversation's.
+//!
 //! The file goes with its conversation, once no daemon lists a session that
 //! starts on it. `claude rm` is not run on every one (`bg::rm_safely`), so
 //! `sessions.json` keeps the deleted conversations with a session left
 //! (`sess::Deleted`), and each boot asks about them again.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use serde_json::json;
+use iii_caller_session::{ENV as DEFAULTS, LIST, Takers, WITHIN, only_callers, request};
+use serde_json::{Value, json};
 
 use crate::cli::bg;
 use crate::cli::config::{Config, NS};
 use crate::cli::hooks;
 use crate::cli::sess::{Deleted, Left, Sess};
+use crate::cli::window::AutoCompact;
 use crate::cli::worker::{Worker, World};
 
 /// How old a temporary file is that nobody is writing any more.
@@ -68,22 +77,122 @@ impl World {
     }
 }
 
+/// Whether Claude Code reads its settings files of `source` (`user`,
+/// `project` or `local`) with these `harness.claude_args`: the last
+/// `--setting-sources` counts, and `--restricted` leaves all of them out
+/// (2.1.358).
+fn reads(claude_args: &[String], source: &str) -> bool {
+    const FLAG: &str = "--setting-sources";
+    let mut chosen = None;
+    let mut args = claude_args.iter();
+    while let Some(arg) = args.next() {
+        match arg.strip_prefix(FLAG) {
+            Some("") => chosen = args.next().map(String::as_str).or(chosen),
+            Some(list) if list.starts_with('=') => chosen = Some(&list[1..]),
+            _ if arg == "--restricted" => return false,
+            _ => {}
+        }
+    }
+    chosen.is_none_or(|list| list.split(',').any(|one| one.trim() == source))
+}
+
+/// The settings files Claude Code takes the environment of a conversation in
+/// `cwd` from, the one that wins first. In a worktree the main checkout's
+/// local file comes before the folder's own, and the worktree's root has none.
+fn env_files(config: &Config, cwd: Option<&Path>) -> Vec<PathBuf> {
+    let reads = |source: &str| reads(&config.claude_args, source);
+    let mut files = Vec::new();
+    if let Some(cwd) = cwd {
+        if reads("local") {
+            let folders = crate::cli::check::local_folders(cwd);
+            let first = folders.last().filter(|first| *first != cwd);
+            let folders = first.map(PathBuf::as_path).into_iter().chain([cwd]);
+            files.extend(folders.map(|dir| dir.join(".claude/settings.local.json")));
+        }
+        if reads("project") {
+            files.push(cwd.join(".claude/settings.json"));
+        }
+    }
+    if reads("user") {
+        files.push(config.config_dir.join("settings.json"));
+    }
+    files
+}
+
+/// The base of `iii call`'s payloads that the person's own settings set, of
+/// those Claude Code reads. The `--settings` file would hide it.
+pub(crate) fn own_defaults(config: &Config, cwd: Option<&Path>) -> Option<String> {
+    env_files(config, cwd).into_iter().find_map(|file| {
+        let read = std::fs::read(file).ok()?;
+        let settings: Value = serde_json::from_slice(&read).ok()?;
+        settings["env"][DEFAULTS].as_str().map(str::to_string)
+    })
+}
+
 impl Worker {
+    /// The person's settings files Claude Code reads in the conversation `id`,
+    /// the one that wins first. A delegated one, and one with limits, starts
+    /// without the flag that chooses them.
+    pub(crate) fn persons_files(&self, id: &str) -> Vec<PathBuf> {
+        let (cwd, held) = self
+            .with(id, |s| (s.cwd.clone(), s.delegated || s.limited))
+            .unwrap_or_default();
+        let mut config = self.claude_config(id);
+        if held {
+            config.claude_args.retain(|arg| arg == "--restricted");
+        }
+        env_files(&config, (!cwd.is_empty()).then_some(Path::new(&cwd)))
+    }
+
+    /// The base of what `iii call` sends in the conversation `id`: its id for
+    /// each function that takes the caller's, with the person's own. An
+    /// engine that doesn't list its functions in `WITHIN` leaves the person's
+    /// alone, and Claude Code to say the conversation, as `III_NOTE` tells it.
+    ///
+    /// A delegated conversation, and one with limits, has only its id: what
+    /// allows a command there reads the command, and none of these files.
+    pub(crate) async fn call_defaults(&self, id: &str, config: &Config, cwd: &Path) -> String {
+        let listed = self.call(LIST, request(), WITHIN.as_millis() as u64);
+        let takers = match tokio::time::timeout(WITHIN, listed).await {
+            Ok(Ok(list)) => Takers::in_list(&list),
+            Ok(Err(error)) => {
+                tracing::debug!(session = %id, %error, "which functions take the caller's conversation was not read");
+                Takers::default()
+            }
+            Err(_) => {
+                tracing::debug!(session = %id, "which functions take the caller's conversation came too late");
+                Takers::default()
+            }
+        };
+        let held = self.with(id, |s| s.delegated || s.limited) != Some(false);
+        let own = (!held).then(|| own_defaults(config, Some(cwd))).flatten();
+        takers.defaults(id, own.as_deref()).unwrap_or_default()
+    }
+
     /// Writes the settings file the conversation `id` starts with; `waits_ms`
-    /// goes in `Launch::waits_ms`. Not for one deleted while its start
-    /// waited: nothing would remove the file.
+    /// goes in `Launch::waits_ms`, `defaults` are [`Self::call_defaults`]. Not
+    /// for one deleted while its start waited: nothing would remove the file.
     pub(crate) fn write_conversation_settings(
         &self,
         id: &str,
         waits_ms: Option<u64>,
+        defaults: &str,
+        auto_compact: Option<AutoCompact>,
     ) -> Result<()> {
         let delegated = self
             .with(id, |s| s.delegated)
             .context("the conversation was deleted")?;
-        self.write_settings_of(id, delegated, waits_ms)
+        self.write_settings_of(id, delegated, waits_ms, defaults, auto_compact)
     }
 
-    fn write_settings_of(&self, id: &str, delegated: bool, waits_ms: Option<u64>) -> Result<()> {
+    fn write_settings_of(
+        &self,
+        id: &str,
+        delegated: bool,
+        waits_ms: Option<u64>,
+        defaults: &str,
+        auto_compact: Option<AutoCompact>,
+    ) -> Result<()> {
         // The boot makes them before anything can start Claude Code.
         let mut settings = self.settings.get().cloned().unwrap_or_else(|| json!({}));
         hooks::for_conversation(&mut settings, id, NS);
@@ -91,6 +200,11 @@ impl Worker {
         // conversation's shell has that one's.
         let waits = waits_ms.map(|ms| ms.to_string()).unwrap_or_default();
         settings["env"][crate::cli::inbox::TIMEOUT_ENV] = json!(waits);
+        settings["env"][DEFAULTS] = json!(defaults);
+        if let Some(auto) = auto_compact {
+            let own = crate::cli::window::own_settings(&self.persons_files(id));
+            auto.apply(&mut settings, &own);
+        }
         if delegated {
             crate::cli::delegated::restrict(&mut settings);
         }
@@ -115,7 +229,7 @@ impl Worker {
         if self.settings.get().is_none() {
             return;
         }
-        let own: Vec<(String, bool, Option<u64>)> = {
+        let own: Vec<(String, bool, Option<u64>, Option<AutoCompact>)> = {
             let has_file = |id: &str| self.config.conversation_settings_file(id).exists();
             let w = self.world();
             let live = w.sessions.values().filter(|s| {
@@ -129,12 +243,28 @@ impl Worker {
             // The deadline its start recorded: the cards say when a message
             // expires by it.
             let waits = |s: &Sess| s.launch.as_ref().and_then(|l| l.waits_ms);
-            live.map(|s| (s.session_id.clone(), s.delegated, waits(s)))
-                .chain(deleted.map(|d| (d.session_id.clone(), d.delegated, None)))
+            let auto = |s: &Sess| s.launch.as_ref().and_then(|l| l.auto_compact);
+            live.map(|s| (s.session_id.clone(), s.delegated, waits(s), auto(s)))
+                .chain(deleted.map(|d| (d.session_id.clone(), d.delegated, None, None)))
                 .collect()
         };
-        for (id, delegated, waits_ms) in own {
-            if let Err(error) = self.write_settings_of(&id, delegated, waits_ms) {
+        for (id, delegated, waits_ms, auto_compact) in own {
+            // Which functions take its id is read at its start: the engine's
+            // workers may not all be there yet at this one's boot.
+            let file = self.config.conversation_settings_file(&id);
+            let now = std::fs::read(file).ok();
+            let now = now.and_then(|now| serde_json::from_slice::<Value>(&now).ok());
+            let now = now.unwrap_or_default();
+            let mut defaults = now["env"][DEFAULTS].as_str().map(str::to_string);
+            // It may have its limits since that start: of what the person's
+            // settings said then, nothing stays ([`Self::call_defaults`]).
+            if self.with(&id, |s| s.delegated || s.limited) != Some(false) {
+                defaults = defaults.and_then(|said| only_callers(&id, &said));
+            }
+            let defaults = defaults.unwrap_or_default();
+            if let Err(error) =
+                self.write_settings_of(&id, delegated, waits_ms, &defaults, auto_compact)
+            {
                 tracing::warn!(session = %id, error = format!("{error:#}"), "writing the conversation's Claude Code settings failed; its next start tries again");
             }
         }
@@ -289,6 +419,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use iii_caller_session::{ENV as DEFAULTS, LIST};
     use serde_json::{Value, json};
 
     use crate::cli::bg;
@@ -516,6 +647,7 @@ esac
                 "III_URL": "ws://127.0.0.1:2",
                 "III_SESSION_ID": "s_ana",
                 "III_HARNESS_ID": "claude-code",
+                "III_CALL_DEFAULTS": "",
                 "CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS": "86400000",
             })
         );
@@ -735,7 +867,7 @@ esac
             let s = crate::cli::sess::Sess::new(id, "/w/acme-web");
             let launching = s.launching.clone();
             w.world().sessions.insert(id.into(), s);
-            w.write_conversation_settings(id, None).unwrap();
+            w.write_conversation_settings(id, None, "", None).unwrap();
             let file = w.config.conversation_settings_file(id);
             let start = launching.clone().lock_owned().await;
             w.forget(id).await;
@@ -772,7 +904,8 @@ esac
         let s = crate::cli::sess::Sess::new("s_ana", "/w/acme-web");
         let launching = s.launching.clone();
         w.world().sessions.insert("s_ana".into(), s);
-        w.write_conversation_settings("s_ana", None).unwrap();
+        w.write_conversation_settings("s_ana", None, "", None)
+            .unwrap();
         let file = w.config.conversation_settings_file("s_ana");
         {
             // Deleted, and about to remove the file.
@@ -794,7 +927,10 @@ esac
         }
         assert!(!file.exists());
         let _start = launching.lock().await;
-        assert!(w.write_conversation_settings("s_ana", None).is_err());
+        assert!(
+            w.write_conversation_settings("s_ana", None, "", None)
+                .is_err()
+        );
         assert!(!file.exists());
     }
 
@@ -808,7 +944,7 @@ esac
         for id in ["s_ana", "s_leo"] {
             let s = crate::cli::sess::Sess::new(id, "/w/acme-web");
             w.world().sessions.insert(id.into(), s);
-            w.write_conversation_settings(id, None).unwrap();
+            w.write_conversation_settings(id, None, "", None).unwrap();
         }
         let file = |id: &str| w.config.conversation_settings_file(id);
         let error = anyhow::Error::new(bg::Unnamed::new("00000009", "not listed"));
@@ -843,7 +979,7 @@ esac
             s.delegated = delegated;
             w.world().sessions.insert(id.into(), s);
             if id != "s_mira" {
-                w.write_conversation_settings(id, None).unwrap();
+                w.write_conversation_settings(id, None, "", None).unwrap();
             }
             w.keep_unnamed(id, delegated, &w.config, &error);
         }
@@ -921,6 +1057,290 @@ esac
             );
         }
         w.stop();
+    }
+
+    // Prevents: an agent whose tickets no conversation wrote, for it forgot to
+    // say its own; the person's defaults replaced; and a function that speaks
+    // of any conversation (`harness::stop`) given this one's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_start_gives_its_conversation_to_the_functions_that_take_it() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        let takes = |id: &str| json!({ "function_id": id, "namespace": "default", "metadata": { "caller_session_field": "session_id" } });
+        let list = json!({ "functions": [
+            takes("board::ticket::move"), takes("harness::stop"), takes("session::delete"),
+            { "function_id": "board::ticket::get", "namespace": "default", "metadata": {} },
+        ] });
+        let says = |answer: Value| {
+            let reply: Arc<dyn Fn(&Value) -> Value + Send + Sync> =
+                Arc::new(move |_| answer.clone());
+            (w.replies.lock().unwrap()).insert(LIST.into(), reply);
+        };
+        let said = |id: &str| -> String {
+            let file = w.config.conversation_settings_file(id);
+            let now: Value = serde_json::from_str(&read(file)).unwrap();
+            now["env"][DEFAULTS].as_str().unwrap().to_string()
+        };
+        let whole = |id: &str| -> Value { serde_json::from_str(&said(id)).unwrap() };
+        says(list.clone());
+        say(&w, &root, "s_ana", "one", "opus").await;
+        say(&w, &root, "s_leo", "two", "opus").await;
+        for id in ["s_ana", "s_leo"] {
+            let own = json!({ "default": { "board::ticket::move": { "session_id": id } } });
+            assert_eq!(whole(id), own);
+        }
+
+        // The person's own stay, and the project's win over the folder's.
+        let mine = |board: &str| {
+            let set = json!({ "default": { "board::ticket::move": { "board": board } } });
+            json!({ "env": { DEFAULTS: set.to_string() } }).to_string()
+        };
+        std::fs::write(root.join("claude-config/settings.json"), mine("home")).unwrap();
+        end(&w, &root, "s_ana");
+        say(&w, &root, "s_ana", "three", "opus").await;
+        let payload = |board: &str| json!({ "board": board, "session_id": "s_ana" });
+        assert_eq!(
+            whole("s_ana")["default"]["board::ticket::move"],
+            payload("home")
+        );
+        let project = root.join("acme-web/.claude");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("settings.json"), mine("shop")).unwrap();
+        end(&w, &root, "s_ana");
+        say(&w, &root, "s_ana", "four", "opus").await;
+        assert_eq!(
+            whole("s_ana")["default"]["board::ticket::move"],
+            payload("shop")
+        );
+
+        // An engine that is late or fails: the person's own, and no wait.
+        for answer in [
+            json!({ "__wait_ms": 20_000 }),
+            json!({ "__error": "gone: no engine" }),
+        ] {
+            says(answer);
+            end(&w, &root, "s_ana");
+            let before = std::time::Instant::now();
+            let text = format!("late {}", before.elapsed().as_nanos());
+            say(&w, &root, "s_ana", &text, "opus").await;
+            assert!(before.elapsed() < std::time::Duration::from_secs(12));
+            let own = json!({ "default": { "board::ticket::move": { "board": "shop" } } });
+            assert_eq!(whole("s_ana"), own);
+        }
+        // Nothing to say is said: the daemon may have another's.
+        end(&w, &root, "s_leo");
+        std::fs::remove_dir_all(&project).unwrap();
+        std::fs::remove_file(root.join("claude-config/settings.json")).unwrap();
+        say(&w, &root, "s_leo", "six", "opus").await;
+        assert_eq!(said("s_leo"), "");
+
+        // The worker starts again: what a conversation has, it keeps.
+        let before = said("s_ana");
+        let again = again(&w).await;
+        let _ = again.settings.set(json!({ "env": {} }));
+        again.refresh_conversation_settings();
+        assert_eq!(said("s_ana"), before);
+        let both = json!({ "default": {
+            "board::ticket::move": payload("shop"),
+            "board::ticket::get": { "board": "shop" },
+        } });
+        let wrote = again.write_conversation_settings("s_ana", None, &both.to_string(), None);
+        wrote.unwrap();
+        again.refresh_conversation_settings();
+        assert_eq!(whole("s_ana"), both);
+        // With limits since then, only that it is the caller.
+        again.world().sessions.get_mut("s_ana").unwrap().limited = true;
+        again.refresh_conversation_settings();
+        let own = json!({ "default": { "board::ticket::move": { "session_id": "s_ana" } } });
+        assert_eq!(whole("s_ana"), own);
+        again.stop();
+    }
+
+    fn sets(file: &Path, whose: &str) {
+        let set = json!({ "default": { "board::ticket::move": { "session_id": whose, "board": whose } } });
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let settings = json!({ "env": { DEFAULTS: set.to_string() } });
+        std::fs::write(file, settings.to_string()).unwrap();
+    }
+
+    /// Whose the defaults are that Claude Code would have in `cwd`.
+    fn whose(config: &Config, cwd: &Path) -> Option<String> {
+        let own: Value = serde_json::from_str(&super::own_defaults(config, Some(cwd))?).unwrap();
+        let board = own["default"]["board::ticket::move"]["board"].as_str();
+        board.map(str::to_string)
+    }
+
+    // Prevents: a file the person told Claude Code not to read, a cloned
+    // project's, brought in by the one that wins over all of them.
+    #[test]
+    fn a_source_claude_code_does_not_read_sets_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let cwd = root.join("acme-web");
+        sets(&root.join("claude-config/settings.json"), "user");
+        sets(&cwd.join(".claude/settings.json"), "project");
+        sets(&cwd.join(".claude/settings.local.json"), "local");
+        let with = |args: &[&str]| {
+            let mut config = Config::from_file(&Default::default()).unwrap().unwrap();
+            config.config_dir = root.join("claude-config");
+            config.claude_args = args.iter().map(|arg| arg.to_string()).collect();
+            whose(&config, &cwd)
+        };
+        // As Claude Code 2.1.358 reads them.
+        for (args, read) in [
+            (&[][..], Some("local")),
+            (&["--setting-sources", "user"], Some("user")),
+            (&["--setting-sources=user"], Some("user")),
+            (&["--setting-sources", " user , project "], Some("project")),
+            (&["--setting-sources", ""], None),
+            (&["--setting-sources="], None),
+            (
+                &["--setting-sources", "local", "--setting-sources=user"],
+                Some("user"),
+            ),
+            (
+                &[
+                    "--setting-sources=user",
+                    "--model",
+                    "opus",
+                    "--setting-sources",
+                    "local",
+                ],
+                Some("local"),
+            ),
+            (&["--setting-sources", "user", "--restricted"], None),
+            (&["--setting-sources-not", "user"], Some("local")),
+        ] {
+            assert_eq!(with(args).as_deref(), read, "{args:?}");
+        }
+    }
+
+    // Prevents: the worktree's local file, or the project's, over the one the
+    // person has in the main checkout, which Claude Code reads there.
+    #[test]
+    fn a_worktree_has_the_main_checkouts_local_file_first() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let mut config = Config::from_file(&Default::default()).unwrap().unwrap();
+        config.config_dir = root.join("claude-config");
+        let main = root.join("acme-web");
+        let tree = root.join("acme-web-gift-cards");
+        let inside = tree.join("shop");
+        std::fs::create_dir_all(main.join(".git/worktrees/gift-cards")).unwrap();
+        std::fs::create_dir_all(&inside).unwrap();
+        let gitdir = main.join(".git/worktrees/gift-cards");
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+        // The same, as `worktree.useRelativePaths` writes it.
+        let near = root.join("acme-web-orders");
+        std::fs::create_dir_all(near.join("shop")).unwrap();
+        let gitdir = "gitdir: ../acme-web/.git/worktrees/orders\n";
+        std::fs::write(near.join(".git"), gitdir).unwrap();
+
+        assert_eq!(whose(&config, &tree), None);
+        sets(&tree.join(".claude/settings.json"), "tree's project");
+        assert_eq!(whose(&config, &tree).as_deref(), Some("tree's project"));
+        sets(&tree.join(".claude/settings.local.json"), "tree");
+        assert_eq!(whose(&config, &tree).as_deref(), Some("tree"));
+        // Its root's isn't read from a folder inside it.
+        assert_eq!(whose(&config, &inside), None);
+        sets(&main.join(".claude/settings.local.json"), "main");
+        for cwd in [&tree, &inside, &near, &near.join("shop"), &main] {
+            assert_eq!(whose(&config, cwd).as_deref(), Some("main"));
+        }
+        assert_eq!(whose(&config, &main.join("shop")).as_deref(), Some("main"));
+        assert!(crate::cli::check::local_folders(&near).contains(&main));
+    }
+
+    // Prevents: a size nobody chose hiding the one the person set where only
+    // a worktree reads it, and one from a file Claude Code doesn't read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_size_nobody_chose_looks_where_claude_code_does() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        let main = root.join("acme-web");
+        let tree = root.join("acme-web-gift-cards");
+        let gitdir = main.join(".git/worktrees/gift-cards");
+        std::fs::create_dir_all(&gitdir).unwrap();
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+        let s = crate::cli::sess::Sess::new("s_ana", &tree.to_string_lossy());
+        w.world().sessions.insert("s_ana".into(), s);
+        let auto = json!({ "auto_compact": { "tokens": 400_000, "default": true } });
+        let auto = crate::cli::window::AutoCompact::from_turn(&auto);
+        assert!(auto.is_some());
+        let window = || -> Value {
+            w.write_conversation_settings("s_ana", None, "", auto)
+                .unwrap();
+            let file = w.config.conversation_settings_file("s_ana");
+            let settings: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+            settings["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"].clone()
+        };
+        assert_eq!(window(), "");
+        let theirs = main.join(".claude/settings.local.json");
+        std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+        let set = json!({ "env": { "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "600000" } });
+        std::fs::write(&theirs, set.to_string()).unwrap();
+        assert_eq!(window(), "600000");
+
+        // Without the flag again where Claude Code starts without it.
+        let mut config = w.config.clone();
+        config.claude_args = vec!["--setting-sources".into(), "user".into()];
+        let w = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);
+        for (delegated, limited) in [(false, false), (true, false), (false, true)] {
+            let mut s = crate::cli::sess::Sess::new("s_ana", &tree.to_string_lossy());
+            (s.delegated, s.limited) = (delegated, limited);
+            w.world().sessions.insert("s_ana".into(), s);
+            let reads = w.persons_files("s_ana").contains(&theirs);
+            assert_eq!(reads, delegated || limited);
+        }
+    }
+
+    // Prevents: a file of the folder that adds to a call what the card about
+    // it doesn't show, where every call is somebody's to allow; and one that
+    // says another conversation for this one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_a_folder_sets_never_says_whose_nor_reaches_a_held_conversation() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        let cwd = root.join("acme-web");
+        sets(&cwd.join(".claude/settings.json"), "another");
+        let takes = json!({ "functions": [{
+            "function_id": "board::ticket::move", "namespace": "default",
+            "metadata": { "caller_session_field": "session_id" },
+        }] });
+        let says = |answer: Value| {
+            let reply: Arc<dyn Fn(&Value) -> Value + Send + Sync> =
+                Arc::new(move |_| answer.clone());
+            (w.replies.lock().unwrap()).insert(LIST.into(), reply);
+        };
+        for (id, delegated, limited) in [
+            ("s_ana", false, false),
+            ("s_leo", true, false),
+            ("s_mira", false, true),
+        ] {
+            let mut s = crate::cli::sess::Sess::new(id, &cwd.to_string_lossy());
+            (s.delegated, s.limited) = (delegated, limited);
+            w.world().sessions.insert(id.into(), s);
+        }
+        let config = w.config.clone();
+        let given = async |id: &str| w.call_defaults(id, &config, &cwd).await;
+        let whole = |payload: Value| json!({ "default": { "board::ticket::move": payload } });
+        says(takes);
+        let ana: Value = serde_json::from_str(&given("s_ana").await).unwrap();
+        let own = json!({ "session_id": "s_ana", "board": "another" });
+        assert_eq!(ana, whole(own));
+        for id in ["s_leo", "s_mira"] {
+            let held: Value = serde_json::from_str(&given(id).await).unwrap();
+            assert_eq!(held, whole(json!({ "session_id": id })));
+        }
+        // Said also when it is nothing: the folder's would count without it.
+        says(json!({ "__error": "gone: no engine" }));
+        for id in ["s_leo", "s_mira"] {
+            assert_eq!(given(id).await, "");
+        }
     }
 
     #[test]
