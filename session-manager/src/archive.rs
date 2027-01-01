@@ -23,7 +23,7 @@ use crate::types::{JsonMap, SessionMeta, SessionSize};
 /// The metadata key that marks a root conversation archived. Written only by
 /// `session::archive` and `session::unarchive` (D16): `create`, `ensure`,
 /// `patch-meta` and `set-harness` refuse it, `session::set-meta` keeps the
-/// stored value whatever map it is given ([`crate::reserved`]), and
+/// stored value whatever map it is given (`crate::stored_keys`), and
 /// `session::fork` drops it.
 pub const ARCHIVED_AT_KEY: &str = "archived_at";
 

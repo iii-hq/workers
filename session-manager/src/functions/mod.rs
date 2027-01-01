@@ -190,7 +190,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::set-meta",
-        "Update a session's title/description/metadata; calls session::on-meta-updated.",
+        "Update a session's title/description/metadata; calls session::on-meta-updated. Metadata replaces the whole stored map, all but `archived_at` and `context_kept`, which stay as stored: to change some keys, use session::patch-meta.",
         true,
         |d, r| async move { set_meta::handle(&d, r).await },
     );

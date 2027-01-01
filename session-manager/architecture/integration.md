@@ -177,8 +177,9 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //   archive date changed between calls (dedupe by id)
 
 // session::set-meta — supplied fields replace; metadata replaces WHOLESALE, all but
-// metadata.archived_at, .settled, .snoozed and .chat_group, which keep their stored values (only
-// their own functions write them; create, ensure, patch-meta and set-harness refuse them).
+// metadata.archived_at, .settled, .snoozed and .chat_group (only their own functions write them;
+// create, ensure, patch-meta and set-harness refuse them) and metadata.context_kept (written
+// with patch-meta), which keep their stored value or their absence.
 // Calls session::on-meta-updated (all-fields-absent request is a silent no-op).
 // Never touches SessionMeta.draft (that is session::set-draft's field) nor
 // SessionMeta.kind (fixed at creation).

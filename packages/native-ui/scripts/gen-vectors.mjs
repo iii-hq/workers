@@ -1,11 +1,16 @@
 #!/usr/bin/env node
 /**
  * vectors/words.json, vectors/region.json, vectors/chat.json,
- * vectors/surface.json, vectors/parts.json and vectors/screen.json: what the
- * hosts' own code for these rules of catalog.json must find, worked out by
- * the reference implementations here (region's and surface's are in
- * src/surface.mjs, those of parts in src/parts.mjs and its cases in
- * parts-vectors.mjs, those of a screen in screen-vectors.mjs).
+ * vectors/surface.json, vectors/parts.json, vectors/screen.json,
+ * vectors/message.json, vectors/files.json, vectors/face.json and
+ * vectors/mosaic.json: what the hosts' own code for these rules of
+ * catalog.json must find, worked out by the reference implementations here
+ * (region's and surface's are in src/surface.mjs, those of parts in
+ * src/parts.mjs and its cases in parts-vectors.mjs, those of a screen in
+ * screen-vectors.mjs, those of a message in src/messages.mjs and
+ * message-vectors.mjs, those of the person's files in
+ * src/testing/person-files.mjs and its cases in files-vectors.mjs, those of a
+ * FileFace and a Mosaic in src/face.mjs, src/mosaic.mjs and face-vectors.mjs).
  *
  *   node scripts/gen-vectors.mjs          write the files
  *   node scripts/gen-vectors.mjs --check  exit 1 when they are stale
@@ -182,6 +187,105 @@
  *     window first and then what scrolls it, in one place's dp; near: in
  *     all of them, or as near as 120 dp to each, on each side by itself;
  *     runs: when the view starts and stops, the last step staying as it is.
+ * message.json, `message` and `context`:
+ *   descriptors: [{name, builtIn, draws, descriptor: {v, replaces, catalog,
+ *     app, messages}, has}], message.descriptor: what a host with these keys
+ *     built in, whose pages are drawn by catalogue draws, has of a worker's
+ *     native_ui: 'all', its 'messages' alone or 'nothing'. app: there is
+ *     one; messages: how many.
+ *   folds: [{name, declarations, calls: [{fn, state}], messages: [{id, at,
+ *     calls}]}], message.fold: the messages of one answer. at, the place in
+ *     the answer's calls where it is drawn; calls, the places of its calls.
+ *     A call in none keeps its row.
+ *   crews: [{name, count, width, size, words, is: {u, height, all: [[x,
+ *     h]]}}], Crew: how wide each i is, its start and how tall its body is,
+ *     and the height of the tallest there may be, to a thousandth of a dp.
+ *   heights: [{name, height, since, wants, most, held, told, now, is: {height,
+ *     again}}], message.height: what a message has (null before the first)
+ *     and since when, what its body wants, the most it may have, whether it
+ *     is pressed, whether it was given other calls since; is, what it has now,
+ *     and when to ask once more.
+ *   pips: [{name, done, all, most, is: {squares, full} | null}],
+ *     context.pip: the squares of a conversation's header, null for none.
+ *   rules: [{name, declarations: [{id, reads?}], widgets: [{id, reads?}],
+ *     steps}], message.itself, declarations being the messages and widgets those
+ *     of the Context, at being ms: {message, id, place?}: that message is drawn
+ *     as this instance, or that widget with place 'context'; {gone}:
+ *     it isn't any more; {beside}: so many pages and widgets of the worker's
+ *     are there; {press}: the person pressed that message, 0: a page or a
+ *     widget; {takenBack}: that press was a hold they took back; {may, is}:
+ *     whether it goes out: 'read', of the function fn, the file of a piece in
+ *     that message (null: in none), 'call', an iii.call of fn, 'copy', words
+ *     for the clipboard, 'stream', a RemoteScreen in that message.
+ * files.json, `media.files` and `media.pieces` (iii.files): an object, a list
+ *   of cases for each rule. Sizes and offsets in bytes, times in ms. JSON
+ *   compares as JSON: the order of the keys of an object says nothing.
+ *   names: [{name, given, mime, at?, ending?, told}]: given, what the system
+ *     calls the file (null: nothing); told, what the script is told. at and
+ *     ending are there when no name is left: when it was chosen, in the
+ *     device's own time, and what the system has as the ending of mime
+ *     (null: nothing). before: the names told of the files of the same pick
+ *     chosen before it, none when it is missing. What nobody sees is written
+ *     \uXXXX.
+ *   types: [{name, said, ending, mime}]: said, the system's word for the
+ *     file; ending, the type it has for the name's ending; null: none. mime:
+ *     what the script is told.
+ *   accepts: [{name, accept, valid, files?: [{name, mime, fits}]}], `accept`
+ *     as it came (null: missing); valid false: the pick answers invalid.
+ *     files: whether each fits, its name and mime as the script is told.
+ *   ways: [{name, accept, ways, takes?}]: what the sheet of a phone or a
+ *     tablet with a camera offers, of photos, camera and files, in this
+ *     order; with one alone it opens at once. takes: what Camera takes,
+ *     photo or video. A computer has no use for them.
+ *   picks: [{name, accept?, max?, maxBytes?, kept?: {files, bytes}, chosen:
+ *     [{name, mime, size, opens?}], files?, refused?, quota?}]: kept, what
+ *     the app keeps of this worker already (missing: nothing); chosen, in
+ *     that order, each as the script would be told of it, opens false for
+ *     one that can't be opened and for a folder. files: the places in chosen
+ *     of those that are taken; refused: as the answer has it. quota true:
+ *     the pick fails with quota and keeps none of them.
+ *   fills: [{name, file: {name, mime, size, width?, height?}, offset, data,
+ *     args, gets?, invalid?}]: the piece of file at offset, whose base64 is
+ *     data (short here, whatever the piece's length); args of filesSend's to,
+ *     and the input the function gets, or invalid true: filesSend answers so.
+ *   pieces: [{name, size, offset, valid, count?, first?, last?}]: the pieces
+ *     of a file of size bytes from offset to its end, all in one go: how
+ *     many, and the first and the last, [where it begins, how long it is].
+ *     valid false: filesSend answers invalid.
+ *   turns: [{name, size, offset, waited, took, begin, sent, ended}], one
+ *     filesSend: waited, how long after it came its first piece goes; took,
+ *     how long each piece takes to be answered, of more pieces than go.
+ *     begin: where each that goes begins; sent, as the answer has it; ended:
+ *     it was all of the file, and the answer has the function's too.
+ * face.json, `face` (FileFace): an object, a list of cases for each rule.
+ *   kinds: [{name, file, mime, kind}].
+ *   secrets: [{name, file, payload, secret}], face.secret. file: the name
+ *     prop; payload: of its file, or of one of its pictures, or null. With
+ *     secret the worker is asked for nothing of it, and nothing is kept.
+ *   faces: [{name, file, text, start, end, says}]. text: what was read of
+ *     the file, start and end whether that is its beginning and its end.
+ *     says: {head, text}, {text}, {code: [line]}, {strips: [#RRGGBB]},
+ *     {rows: [[cell]]} or {bars: [{word, value, share}]}, more than a face
+ *     has room for. `share` compares within 1e-6.
+ *   sounds: {reads, cases: [{name, made, size, wave}]}. made: how to make
+ *     the bytes. {seconds, shape}: a WAV of 16 bits, one channel, 8 kHz,
+ *     its header 44 bytes, sample i of n round(shape(i / n) * 30000), below
+ *     zero in every other four of them; hill(t) is 0.1 + 0.9 sin(pi t),
+ *     ramp(t) t, silence(t) 0. {gains, tag?}: an MP3 of frames of 417
+ *     bytes, zeros but for the header ff fb 90 64, a part2_3_length of 100
+ *     (0 with a gain of 0) and the global_gain in each of the four granules
+ *     of the side information; tag: an ID3v2.4 tag that long before them.
+ *     {fill, size}: that byte, that many times. wave: {seconds, bars}, the
+ *     bars within 0.011, null when nothing is heard; null: no wave.
+ *   lengths: [{seconds, says}].
+ * mosaic.json, `mosaic` (Mosaic): an object, a list of cases for each rule.
+ *   rules: {name: rule}, those the cases name.
+ *   places: [{name, rule, n, width, height, places, bounds}]. places: [x,
+ *     y, w, h] in columns and rows. bounds: the same in dp, in a Mosaic of
+ *     width and height.
+ *   wrong: [{name, rule, why}], rules that are none; why is only words.
+ *   held: [{name, was, next, shown, waiting}], mosaic.waits: the keys that
+ *     were shown, those there are now, what is shown and how many wait.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -191,7 +295,10 @@ import * as surface from '../src/surface.mjs'
 
 export { placeRegion, readRegion } from '../src/surface.mjs'
 
+import { faceVectors, mosaicVectors } from './face-vectors.mjs'
+import { filesVectors } from './files-vectors.mjs'
 import { formatJson } from './gen-conformance.mjs'
+import { messageVectors } from './message-vectors.mjs'
 import { partsVectors } from './parts-vectors.mjs'
 import { screenVectors } from './screen-vectors.mjs'
 
@@ -1485,6 +1592,10 @@ export function generateVectors() {
     ['vectors/surface.json', `${formatJson(surfaceVectors())}\n`],
     ['vectors/parts.json', `${formatJson(partsVectors({ tidy, said, unique }))}\n`],
     ['vectors/screen.json', `${formatJson(screenVectors({ tidy, said, unique }))}\n`],
+    ['vectors/message.json', `${formatJson(messageVectors())}\n`],
+    ['vectors/files.json', `${formatJson(filesVectors({ said, unique })).replace(UNSEEN, escaped)}\n`],
+    ['vectors/face.json', `${formatJson(faceVectors({ unique }))}\n`],
+    ['vectors/mosaic.json', `${formatJson(mosaicVectors({ unique }))}\n`],
   ]
 }
 

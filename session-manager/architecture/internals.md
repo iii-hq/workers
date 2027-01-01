@@ -27,6 +27,7 @@ in-process.
 | [src/groups.rs](../src/groups.rs) | `ChatGroup` under `metadata.chat_group`, carried whole by each member; `collect` rebuilds the groups from the metas, the highest `revision` winning; a child is in none, whatever it carries |
 | [src/reserved.rs](../src/reserved.rs) | The keys only their own functions write (`archived_at`, `settled`, `snoozed`, `chat_group`): `refuse_write` for the merging writers, `keep` for `set-meta` |
 | [src/service/placement.rs](../src/service/placement.rs) | The writes behind `session::settle`, `session::reopen`, `session::snooze`, `session::unsnooze` and `session::groups::*`; group writes hold one lock for all groups, then each member's session lock, and hand back the event of each write also when a later one fails |
+| [src/stored_keys.rs](../src/stored_keys.rs) | `STORED_KEYS`: the metadata keys `set-meta` leaves as stored (`archived_at`, `settled`, `snoozed`, `chat_group`, `context_kept`), and why. Pure. |
 | [src/error.rs](../src/error.rs) | `SessionError` — every variant renders as `code: message` with a stable `session/*` code; `From<SessionError> for Error` puts that string on the bus. |
 | [src/store/mod.rs](../src/store/mod.rs) | `SessionStore` trait (`attachment_owners` with a scanning default, `add_attachment` naming a new file, the uploads in parts with defaults that take none; `stored_sizes` stats a session's log and attachment files) + `StoredSize` + `StoreError` (maps to `session/storage`). |
 | [src/store/fs.rs](../src/store/fs.rs) | Filesystem backend (JSONL per session). |
@@ -114,8 +115,9 @@ one is a regression even if all types still line up):
    cause), `working` (phase detail), and `done` (terminal detail such as a
    user stop); `idle` clears it.
 8. **`set_meta` replaces `metadata` wholesale** when supplied (it is the
-   tenancy hook; merging would leak stale keys). An all-`None` request is a
-   silent no-op.
+   tenancy hook; merging would leak stale keys), all but the few keys of
+   [src/stored_keys.rs](../src/stored_keys.rs), which stay as stored. An
+   all-`None` request is a silent no-op.
 9. **Fork is copy-on-fork:** the root→`entry_id` path (including custom
    entries) is copied with fresh ids, structure preserved, revisions reset to
    0, original timestamps kept, source `metadata` copied (tenancy follows),
