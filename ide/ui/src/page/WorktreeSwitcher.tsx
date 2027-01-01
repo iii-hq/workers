@@ -1155,9 +1155,11 @@ export const WorktreeMenu = memo(function WorktreeMenu({
                   </div>
                 ) : null}
                 {topForm !== null && list !== null ? (
-                  // Keys typed in the form stay out of the menu's typeahead.
+                  // Keys typed in the form stay out of the menu's typeahead. Each form is a
+                  // new one: what is typed or being written in one never moves into another.
                   // biome-ignore lint/a11y/noStaticElementInteractions: only keeps typing inside the form
                   <div
+                    key={topForm}
                     className="shui-wt-menu-create"
                     onKeyDown={(event) => event.key !== 'Escape' && event.stopPropagation()}
                   >

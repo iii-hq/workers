@@ -368,6 +368,7 @@ harness::chat-settings::set  never
 harness::compact  never
 harness::context-items  asks
 harness::context-policy  asks
+harness::context-widgets  asks
 harness::delete-session-tree  each time
 harness::delete-session-tree-status  each time
 harness::folders::delete  never

@@ -269,7 +269,7 @@ describe('what a message may ask', () => {
     expect(h.prop('job', 'text')).toBe('1 jobs idle')
     expect(calls).toEqual([])
     expect(h.errors.map((e) => e.message).join()).toMatch(
-      /demo::keep: a message calls by itself only what its reads names/,
+      /demo::keep: a message or a widget of the Context calls by itself only what its reads names/,
     )
     await h.mountMessage('file', [put('a.png')])
     await h.press('keep')
@@ -335,7 +335,7 @@ describe('what a message may ask', () => {
       `<Compare before={${cover}} after={${cover}} />`,
       `<Markdown text="![a](a.png)" images={{ 'a.png': { file: ${cover} } }} />`,
     ]) {
-      expect((await of(view)).violations.join(), view).toMatch(/shows a file of demo::cover: a message calls by itself/)
+      expect((await of(view)).violations.join(), view).toMatch(/shows a file of demo::cover: a message or a widget/)
       expect((await of(view, `['demo::cover']`)).violations, view).toEqual([])
     }
     // It waits for its play button.
@@ -404,19 +404,28 @@ describe('message.json', () => {
       press?: number
       beside?: number
       message?: number | null
+      id?: string
+      place?: 'context'
       may?: string
       fn?: string
       is?: boolean
     }
-    for (const { name, declarations, steps } of rules) {
-      const named = declarations.flatMap((d: { reads?: string[] }) => d.reads ?? [])
+    type Declared = { id: string; reads?: string[] }
+    for (const { name, declarations, widgets, steps } of rules) {
+      const named = [...declarations, ...widgets].flatMap((d: Declared) => d.reads ?? [])
+      /** What each that is drawn declares itself: a widget of the Context may have the id of a message. */
+      const own = new Map<number, string[]>()
       let beside = 0
       steps.forEach((s: Step, i: number) => {
         beside = s.beside ?? beside
+        if (s.id && s.message) {
+          const list: Declared[] = s.place === 'context' ? widgets : declarations
+          own.set(s.message, list.find((d) => d.id === s.id)?.reads ?? [])
+        }
         const pressed = steps.slice(0, i).some((p: Step) => p.press !== undefined && s.at - p.at <= 10_000)
         if (s.may === 'stream') expect(s.is, name).toBe(!s.message)
         if (!s.is || !s.message || pressed) return
-        expect(named, name).toContain(s.fn)
+        expect(s.may === 'read' ? own.get(s.message) : named, name).toContain(s.fn)
       })
     }
     const said = rules.flatMap((r: { steps: Step[] }) => r.steps.filter((s) => s.may))

@@ -85,7 +85,7 @@ const COMMANDS: &[Command] = &[
     command(
         "remind",
         "/remind me",
-        "words in 20 minutes, or tomorrow at 9",
+        "Words in 20 minutes, or tomorrow at 9",
         3,
     ),
     command("status", "/status :palm_tree:", "Set your status", 1),

@@ -1,6 +1,6 @@
 /** The views at the top of the list of conversations: what is looked for across all of them. One entry for each. */
 
-import { Bell, Bookmark, Inbox, MessageSquareText, Send } from '@iii-workers/icons'
+import { Bell, Flag, Inbox, MessageSquareText, Send } from '@iii-workers/icons'
 import { onlyLooks } from './api'
 import { type State, unreadTalks, unreadThreads } from './model'
 import type { Side } from './screen'
@@ -13,7 +13,7 @@ export interface View {
   icon: typeof MessageSquareText
   /** Where it opens. */
   side: Side
-  /** Whether it has a row now. */
+  /** Whether it has a row now, also where there is little room. */
   when(state: State): boolean
   /** What is new in it. A primitive, as `when`: the list draws again only when it changes. */
   count(state: State): number
@@ -22,7 +22,7 @@ export interface View {
 }
 
 /** A machine that was not let in yet knows nothing of what the person keeps for themselves. */
-const isIn = (state: State) => !onlyLooks(state.status)
+export const isIn = (state: State) => !onlyLooks(state.status)
 
 /** In the order they are listed. */
 export const VIEWS: readonly View[] = [
@@ -35,7 +35,6 @@ export const VIEWS: readonly View[] = [
     // Always there: it would come and go all day, and move every row under it each time.
     when: (s) => isIn(s) || unreadTalks(s) > 0,
     count: unreadTalks,
-    plain: true,
   },
   {
     id: 'threads',
@@ -59,14 +58,14 @@ export const VIEWS: readonly View[] = [
     id: 'later',
     label: 'Later',
     command: 'Saved for later',
-    icon: Bookmark,
+    icon: Flag,
     side: { is: 'later' },
     when: isIn,
     count: (s) => s.due,
   },
   {
     id: 'drafts',
-    label: 'Drafts & sent',
+    label: 'Drafts and sent',
     command: 'Your drafts and what you sent',
     icon: Send,
     side: { is: 'drafts' },

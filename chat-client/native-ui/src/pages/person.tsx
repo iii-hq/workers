@@ -1,6 +1,5 @@
 /** Somebody of the team: what they say of themselves, and the number that tells that nobody is in between. */
 import {
-  Avatar,
   Button,
   Card,
   Checkbox,
@@ -26,7 +25,7 @@ import {
 import { inCommon } from '../../../ui/src/people'
 import { type AboutPerson, act, call, type Person } from '../api'
 import { dot, known } from '../own'
-import { LEAD, Section, Tile } from '../parts'
+import { dots, Face, Lead, lookOf, Section, Tile } from '../parts'
 import { conversations, online, openWith, outside, people, readLists, setOpen } from '../state'
 import { place } from '../when'
 
@@ -94,14 +93,10 @@ function About(props: { person: Person }) {
       <Scroll weight={1}>
         <Column padding={[0, 0, 16, 0]}>
           <Row gap={14} padding={[16, 16, 12, 16]} align="center">
-            <Avatar name={p().display_name} size={64} status={dot(p())} />
+            <Face of={p()} size={64} status={dot(p())} />
             <Column gap={2} weight={1}>
               <Text testTag="person-title" role="title" text={p().title ?? handle()} />
-              <Text
-                testTag="person-standing"
-                tone="muted"
-                text={[p().title ? handle() : null, standing(p())].filter(Boolean).join(' · ')}
-              />
+              <Text testTag="person-standing" tone="muted" text={dots(p().title ? handle() : null, standing(p()))} />
             </Column>
           </Row>
           <Show when={reachable()}>
@@ -187,7 +182,7 @@ function About(props: { person: Person }) {
                 <ListRow
                   testTag={`common-${c.id}`}
                   title={c.title}
-                  leading={<Avatar name="" icon="users" size={LEAD} />}
+                  leading={<Lead row={lookOf(c)} />}
                   chevron
                   onPress={() => show(c.id)}
                 />

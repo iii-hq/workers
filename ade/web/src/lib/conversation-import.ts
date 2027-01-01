@@ -30,6 +30,8 @@ export type Discovery = {
   directory: string
   /** Histories on this page that could not be read. Older workers say it in `warnings`. */
   skipped?: number
+  /** Those, each with why. Older workers leave it out. */
+  skipped_histories?: { id: string; reason: string }[]
   warnings: string[]
   available: boolean
   conversations: ExternalConversation[]
@@ -255,6 +257,8 @@ const PREVIEW_WINDOW = /^Preview shows the last \d+ messages/
 
 export function discoveryNotices(discovery: Discovery): {
   skipped: number
+  /** Why, each reason once, after how many histories have it. */
+  reasons: string[]
   problems: string[]
 } {
   let skipped = discovery.skipped ?? 0
@@ -264,7 +268,12 @@ export function discoveryNotices(discovery: Discovery): {
     if (match) skipped = Math.max(skipped, Number(match[1]))
     else problems.push(warning)
   }
-  return { skipped, problems }
+  const counts = new Map<string, number>()
+  for (const { reason } of discovery.skipped_histories ?? []) {
+    counts.set(reason, (counts.get(reason) ?? 0) + 1)
+  }
+  const reasons = [...counts].map(([reason, count]) => `${count}: ${reason}`)
+  return { skipped, reasons, problems }
 }
 
 export function previewNotices(

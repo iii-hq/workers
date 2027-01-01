@@ -15,7 +15,7 @@ const _row = (host: { items: (tag: string) => unknown[] }, tag: string, key: str
 /** The views over the list, as they read. */
 const views = (host: { findAll: (tag: string) => unknown[]; prop: (tag: string, name: string) => unknown }) =>
   ['unreads', 'threads', 'activity', 'later', 'sent'].flatMap((id) =>
-    host.findAll(`view-${id}`).length > 0 ? [host.prop(`view-${id}`, 'text')] : [],
+    host.findAll(`view-${id}`).length > 0 ? [host.prop(`view-${id}`, 'a11yLabel')] : [],
   )
 
 describe('over the list', () => {
@@ -29,15 +29,15 @@ describe('over the list', () => {
         'conversation::list': () => ({ conversations: w.conversations, sections: [], ...counts }),
       },
     )
-    expect(views(host)).toEqual(['Unreads 1', 'Threads', 'Activity 3', 'Later'])
+    expect(views(host)).toEqual(['Unreads, 1 new', 'Threads', 'Activity, 3 new', 'Later'])
     // A reminder is told once, and counted from then.
     counts.due = 1
     await say({ type: 'reminded', item: later('r', { text: 'Call the printer', reminder: 5, due: true }), sound: true })
-    expect(views(host).at(-1)).toBe('Later 1')
+    expect(views(host).at(-1)).toBe('Later, 1 due')
     expect(host.toasts.at(-1)?.text).toBe('Reminder. Call the printer')
     w.conversations[0].unread = 0
     await say({ type: 'lists' })
-    expect(views(host)).toEqual(['Threads', 'Activity 3', 'Later 1'])
+    expect(views(host)).toEqual(['Unreads', 'Threads', 'Activity, 3 new', 'Later, 1 due'])
   })
 
   test('a machine that was not let in has nothing of what the person keeps', async () => {

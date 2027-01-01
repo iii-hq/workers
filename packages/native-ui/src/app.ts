@@ -20,7 +20,7 @@ import { CATALOG_VERSION, COMMON_PROPS, FEATURES, IN, OP, ROOT_PAGE } from './ge
 import { EVENTS } from './generated/events'
 import * as LIMITS from './generated/limits'
 import type { MessageDefinition } from './message'
-import { messageSupport } from './runtime/message-support'
+import { messageSupport, mounts } from './runtime/message-support'
 import {
   appCatalog,
   clearPage,
@@ -72,7 +72,7 @@ export interface AppDefinition {
    * declarations go in `ready`, and the build writes them next to the bundle
    * for the worker's descriptor (`NativeUi::widgets`).
    */
-  widgets?: Record<string, WidgetDefinition<any>>
+  widgets?: Record<string, WidgetDefinition<any, any>>
   /**
    * What the Chat draws where functions of this worker ran (catalogue 10):
    * `defineMessage(…)` results, at most `LIMITS.maxMessagesPerApp`. Their
@@ -171,7 +171,6 @@ function rootNode(value: unknown): ElementNode | null {
 }
 
 function mount(inst: number, name: string, params: JsonObject): void {
-  if (instances.has(inst)) unmount(inst)
   const def = declaredPages.get(name)
   if (!def) {
     reportError(new Error(`the host mounted page "${name}", which defineApp did not declare`))
@@ -208,7 +207,6 @@ function checkWidgetRoot(node: ElementNode | null): ElementNode | null {
 }
 
 function mountWidget(inst: number, id: string, given: JsonObject, surfaceValue: unknown): void {
-  if (instances.has(inst)) unmount(inst)
   const widget = declaredWidgets.get(id)
   if (!widget) {
     reportError(new Error(`the host mounted widget "${id}", which defineApp did not declare`))
@@ -219,7 +217,7 @@ function mountWidget(inst: number, id: string, given: JsonObject, surfaceValue: 
   const { readSurface, resolveParams, maxOf, context } = widgetSupport.current as NonNullable<
     typeof widgetSupport.current
   >
-  const first = readSurface(surfaceValue, decl.size)
+  const first = readSurface(surfaceValue, decl.size ?? 'M')
   const [size, setSize] = createSignal(first.size)
   const [box, setBox] = createSignal({ w: first.w, h: first.h }, { equals: (a, b) => a.w === b.w && a.h === b.h })
   const [params, setParams] = createSignal(resolveParams(decl, given))
@@ -227,6 +225,8 @@ function mountWidget(inst: number, id: string, given: JsonObject, surfaceValue: 
   const handle: WidgetHandle = {
     inst,
     widget: id,
+    place: 'dashboard',
+    known: () => ({}),
     size,
     box,
     params: params as unknown as WidgetHandle['params'],
@@ -276,12 +276,13 @@ function unmount(inst: number): void {
 onEntry(IN.mount, ([, page, name, params, surface]) => {
   const given = (params && typeof params === 'object' ? params : {}) as JsonObject
   const kind = surface && typeof surface === 'object' ? (surface as JsonObject).kind : undefined
-  if (kind === 'widget') mountWidget(page as number, String(name), given, surface)
-  else if (kind === 'message') {
-    unmount(page as number)
-    const mounted = messageSupport.current?.mount(page as number, String(name), given, surface)
+  const id = String(name)
+  unmount(page as number)
+  if (kind === 'widget') mountWidget(page as number, id, given, surface)
+  else if (kind === 'message' || kind === 'context') {
+    const mounted = mounts[kind]?.(page as number, id, given, surface, declaredWidgets.get(id))
     if (mounted) instances.set(page as number, mounted)
-  } else mount(page as number, String(name), given)
+  } else mount(page as number, id, given)
 })
 
 onEntry(IN.surface, ([, page, surface]) => instances.get(page as number)?.widget?.surface(surface))

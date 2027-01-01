@@ -131,7 +131,8 @@ const FILE_MS = 60_000
 /** The requests that put something over the page until the person answers. */
 const OVER_THE_PAGE = new Set(['actionMenu', 'confirm', 'prompt'])
 
-const BY_ITSELF = 'a message calls by itself only what its reads names; any other waits for a touch'
+const BY_ITSELF =
+  'a message or a widget of the Context calls by itself only what its reads names; any other waits for a touch'
 /** The pieces that ask for a file of the worker as they are drawn, and where they have it. */
 const FILES_OF = {
   Image: (p) => [p.file],
@@ -594,7 +595,7 @@ class TestHost {
 
   _enqueue(entry, key) {
     // What is on screen changes with an entry that says so.
-    this.rule.beside(this.deck.length + [...this.widgetMounts.values()].filter((m) => !m.message).length, this.clock)
+    this.rule.beside(this.deck.length + [...this.widgetMounts.values()].filter((m) => !m.chat).length, this.clock)
     if (entry[0] === 4 || (entry[0] === 2 && WRITES.has(entry[2]))) this._wrote(entry[1])
     if (entry[0] === 2) this._acted(entry[1], entry[1], entry[2], entry[3])
     else if (entry[0] === 3) this._acted(entry[1], entry[3], entry[4], entry[5])
@@ -628,16 +629,16 @@ class TestHost {
     }
     if (phase === 'start') this.startOfHold = touch
     if (this.widgetMounts.has(touch.inst)) this.widgetTouch = touch
-    this.rule.press(this._isMessage(touch.inst) ? touch.inst : 0, touch.at)
+    this.rule.press(this._inChat(touch.inst) ? touch.inst : 0, touch.at)
   }
 
   _wrote(id) {
-    if (!this._isMessage(this._instanceOf(id))) this.rule.press(0, this.clock)
+    if (!this._inChat(this._instanceOf(id))) this.rule.press(0, this.clock)
   }
 
   /** The hold is over, or its button went: the touch of its start doesn't count any more, another one does. */
   _forgetStart() {
-    if (this.startOfHold) this.rule.takeBack(this._isMessage(this.startOfHold.inst) ? this.startOfHold.inst : 0)
+    if (this.startOfHold) this.rule.takeBack(this._inChat(this.startOfHold.inst) ? this.startOfHold.inst : 0)
     if (this.touch === this.startOfHold) this.touch = null
     if (this.widgetTouch === this.startOfHold) this.widgetTouch = null
     if (this.pageTouch === this.startOfHold) this.pageTouch = null
@@ -726,7 +727,11 @@ class TestHost {
       else if (e[0] === 23) {
         if (this.ready) this._violation('ready came twice')
         this.ready = e[1]
-        this.rule = new MessageRule(e[1]?.messages)
+        const ofContext = (e[1]?.widgets ?? []).filter((w) => w.context)
+        this.rule = new MessageRule(
+          e[1]?.messages,
+          ofContext.map(({ id, context }) => ({ id, reads: context.reads })),
+        )
       } else this.model.apply(e)
     }
     this.model.endOfMessage()
@@ -871,7 +876,7 @@ class TestHost {
     // Home draws no question: with no page open one would wait, and come up out of its place when the app opens.
     const own = name === 'openUrl' && this._ownAddress(args.url)
     // The Chat has where to ask, for a message somebody has just touched.
-    const link = name === 'openUrl' && this._lately(this.widgetTouch) && this._isMessage(this.widgetTouch.inst)
+    const link = name === 'openUrl' && this._lately(this.widgetTouch) && this._inChat(this.widgetTouch.inst)
     if (QUESTIONS.has(name) && !own && !link && !this.deck.length) {
       return this._error(reqId, 'forbidden', "a widget can't ask: open a page, or ask on the button itself")
     }
@@ -1075,24 +1080,30 @@ class TestHost {
     return !this.deck.length && this.widgetMounts.size > 0
   }
 
-  _isMessage(inst) {
-    return this.widgetMounts.get(inst)?.message === true
+  /** A message of the Chat, or a widget beside it: there because somebody opened a conversation. */
+  _inChat(inst) {
+    return this.widgetMounts.get(inst)?.chat !== undefined
+  }
+
+  /** What a violation calls the message, or the widget of the Context, `inst`. */
+  _nameInChat(inst) {
+    const { id, chat } = this.widgetMounts.get(inst)
+    return chat === 'context' ? `the widget "${id}" of the Context` : `the message "${id}"`
   }
 
   /**
-   * What the pieces of the messages ask for as they are drawn (message.itself): a file that waits for a press, and a
-   * RemoteScreen, are drawn as a failure in the iii app, so a test hears of them.
+   * What the pieces of the messages, and of the widgets of the Context, ask for as they are drawn (message.itself): a
+   * file that waits for a press, and a RemoteScreen, are drawn as a failure in the iii app, so a test hears of them.
    */
   _filesOfMessages() {
     for (const [inst, root] of this.model.roots) {
-      if (!this._isMessage(inst)) continue
-      const { id: message } = this.widgetMounts.get(inst)
+      if (!this._inChat(inst)) continue
+      const where = this._nameInChat(inst)
       for (const { id } of this._subtree(root)) {
         const { type, props = {} } = this.model.view(id)
         if (type === 'RemoteScreen' && !this.askedFiles.has(id)) {
           this.askedFiles.set(id, type)
-          if (!this.rule.mayStream(inst))
-            this._violation(`RemoteScreen ${id} is in the message "${message}": it is in none`)
+          if (!this.rule.mayStream(inst)) this._violation(`RemoteScreen ${id} is in ${where}: it is in none`)
         }
         const files = (FILES_OF[type]?.(props) ?? []).filter((file) => typeof file?.fn === 'string')
         const asked = JSON.stringify(files)
@@ -1100,7 +1111,7 @@ class TestHost {
         this.askedFiles.set(id, asked)
         for (const { fn } of files) {
           if (this.rule.mayRead(inst, fn, this.clock)) continue
-          this._violation(`${type} ${id} of the message "${message}" shows a file of ${fn}: ${BY_ITSELF}`)
+          this._violation(`${type} ${id} of ${where} shows a file of ${fn}: ${BY_ITSELF}`)
         }
       }
     }
@@ -1113,7 +1124,11 @@ class TestHost {
     }
     if (file === undefined) {
       if (!this.rule.mayAct(this.clock)) {
-        return this._error(reqId, 'forbidden', 'a message copies nothing by itself: it waits for a touch')
+        return this._error(
+          reqId,
+          'forbidden',
+          'a message or a widget of the Context copies nothing by itself: it waits for a touch',
+        )
       }
       this._giveUp('clipboardWrite', 'something else was copied')
       this.clipboard.push(text)
@@ -1333,8 +1348,8 @@ class TestHost {
   widgetForm(id, size, params = {}) {
     const decl = this.ready?.widgets?.find((w) => w.id === id)
     if (!decl) throw new Error(`widgetForm: the bundle declares no widget "${id}"`)
-    if (!decl.sizes.includes(size)) {
-      throw new Error(`widgetForm: widget "${id}" has no size ${size} (its sizes: ${decl.sizes.join(' ')})`)
+    if (!decl.sizes?.includes(size)) {
+      throw new Error(`widgetForm: widget "${id}" has no size ${size} (its sizes: ${decl.sizes?.join(' ') ?? 'none'})`)
     }
     const values = {}
     for (const p of decl.params) values[p.key] = params[p.key] !== undefined ? params[p.key] : p.default
@@ -1360,7 +1375,7 @@ class TestHost {
     const decl = this._messageOf(id)
     const inst = this.nextInst++
     const box = { w: 660, h: catalog.limits.maxMessageHeight, session: 's1', ...surface }
-    this.widgetMounts.set(inst, { id, message: true, params: { calls: this._callsOf(decl, calls) }, surface: box })
+    this.widgetMounts.set(inst, { id, chat: 'message', params: { calls: this._callsOf(decl, calls) }, surface: box })
     this.rule.mount(inst, id)
     this._enqueue([6, inst, id, this.widgetMounts.get(inst).params, { kind: 'message', ...box }])
     await this.settle()
@@ -1414,7 +1429,61 @@ class TestHost {
 
   _mountedMessage(inst) {
     const m = this.widgetMounts.get(inst)
-    if (!m?.message) throw new Error(`${inst} is not a mounted message`)
+    if (m?.chat !== 'message') throw new Error(`${inst} is not a mounted message`)
+    return m
+  }
+
+  /**
+   * Mounts widget `id` in the Context of a conversation (catalogue 10), with
+   * `known`: the `params` its `context.of` would answer. Resolves with its
+   * instance id.
+   */
+  async mountContext(id, known = {}, surface = {}) {
+    const decl = this.ready?.widgets?.find((w) => w.id === id)
+    if (!decl?.context) throw new Error(`the bundle declares no widget "${id}" of the Context`)
+    const inst = this.nextInst++
+    const box = { w: 360, h: catalog.limits.maxContextHeight, session: 's1', ...surface }
+    this.widgetMounts.set(inst, { id, chat: 'context', params: { known }, surface: box })
+    this.rule.mount(inst, id, 'context')
+    this._enqueue([6, inst, id, { known }, { kind: 'context', ...box }])
+    await this.settle()
+    return inst
+  }
+
+  /** The worker answered another thing for the conversation: `params`, no remount. */
+  async setKnown(inst, known) {
+    this._mountedContext(inst).params = { known }
+    this._enqueue([11, inst, { known }])
+    await this.settle()
+  }
+
+  /** The pane has another width: `surface`, no remount. */
+  async resizeContext(inst, w) {
+    const m = this._mountedContext(inst)
+    m.surface = { ...m.surface, w }
+    this._enqueue([10, inst, { w, h: m.surface.h }])
+    await this.settle()
+  }
+
+  /** The widget left the pane: `unmount`. */
+  async unmountContext(inst) {
+    this._mountedContext(inst)
+    this.widgetMounts.delete(inst)
+    this.rule.unmount(inst)
+    this._unmountCard(inst)
+    await this.settle()
+  }
+
+  /** What the pane shows for one: `view` when its body has something, else its `text` (null: its line stands for it). */
+  contextShows(inst) {
+    this._mountedContext(inst)
+    const root = this.roots.get(inst) ? this.tree(inst) : null
+    return { shows: (root?.slots?.body ?? []).length > 0 ? 'view' : 'text', text: root?.props?.text ?? null }
+  }
+
+  _mountedContext(inst) {
+    const m = this.widgetMounts.get(inst)
+    if (m?.chat !== 'context') throw new Error(`${inst} is not a mounted widget of the Context`)
     return m
   }
 
@@ -2251,7 +2320,7 @@ class TestHost {
   /** Throws when the video of `node` (of a `row`) can't be at `seconds`. */
   _playable({ id, type, props }, seconds, row) {
     if (type !== 'Video') throw new Error(`time: node ${id} is a ${type}`)
-    const still = this._inWidget(id) && !this.widgetMounts.get(this._instanceOf(id)).message
+    const still = this._inWidget(id) && this.widgetMounts.get(this._instanceOf(id)).chat !== 'message'
     if (row || !this._isFile(props?.src) || still) throw new Error(`time: Video ${id} plays nothing`)
     if (!(typeof seconds === 'number' && seconds >= 0)) throw new Error(`time: ${seconds} is not a moment of a video`)
   }
@@ -2296,7 +2365,7 @@ class TestHost {
     if (typeof read?.fn !== 'string') throw new Error(`readFile: ${node?.type} ${node?.id} has no file`)
     const type = as === 'page' ? 'HtmlView' : (as ?? node?.type)
     const inst = node && this._instanceOf(node.id)
-    if (node && this._isMessage(inst) && !this.rule.mayRead(inst, read.fn, this.clock)) {
+    if (node && this._inChat(inst) && !this.rule.mayRead(inst, read.fn, this.clock)) {
       throw new HostError('forbidden', `readFile: ${read.fn}: ${BY_ITSELF}`)
     }
     return readWholeFile(read, async (payload) => this._invoke(read.fn, payload), { type, ...options })
