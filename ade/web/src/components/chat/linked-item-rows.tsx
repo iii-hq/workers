@@ -8,17 +8,14 @@ import {
   CircleCheck,
   CircleDot,
   GitPullRequest,
-  Plus,
   Unlink,
 } from '@iii-workers/icons'
 import { useState } from 'react'
-import { Button } from '@/components/shadcn/button'
 import {
   foreignHost,
   isDropped,
   isPullRequest,
   type LinkedItem,
-  type LinkedItemCategory,
   STATE_LABEL,
 } from '@/lib/linked-items'
 import {
@@ -26,6 +23,8 @@ import {
   ItemMenu,
   type ItemMenuEntry,
   menuIcons,
+  SectionButton,
+  StatePill,
 } from './context-items-rows'
 import { LinkItemDialog, type ReadPullRequest } from './LinkItemDialog'
 
@@ -48,24 +47,14 @@ export function providerName(provider: string): string {
 const placeName = (item: LinkedItem) =>
   foreignHost(item) ?? providerName(item.provider)
 
-const STATE_COLOR: Record<LinkedItemCategory, string | undefined> = {
-  open: 'green',
-  draft: undefined,
-  merged: 'purple',
-  closed: 'rose',
-}
-
-/** A closed issue is finished work, and wears what a merged request does. */
-function look(item: LinkedItem) {
+/** A closed issue is finished work, unless it was dropped. */
+function itemIcon(item: LinkedItem) {
   const category = item.state?.category
-  const color = category && STATE_COLOR[category]
-  if (isPullRequest(item))
-    return { icon: <GitPullRequest aria-hidden />, color }
-  if (isDropped(item)) return { icon: <Ban aria-hidden /> }
-  if (category === 'closed' || category === 'merged') {
-    return { icon: <CircleCheck aria-hidden />, color: STATE_COLOR.merged }
-  }
-  return { icon: <CircleDot aria-hidden />, color }
+  if (isPullRequest(item)) return <GitPullRequest aria-hidden />
+  if (isDropped(item)) return <Ban aria-hidden />
+  if (category === 'closed' || category === 'merged')
+    return <CircleCheck aria-hidden />
+  return <CircleDot aria-hidden />
 }
 
 /**
@@ -78,10 +67,10 @@ export function linkedItemRow(item: LinkedItem, named?: string) {
     : null
   const title = item.title ?? named ?? item.scope
   return {
-    ...look(item),
+    icon: itemIcon(item),
     label: (
       <>
-        <span className="mr-1.5 font-mono text-xs text-ink-faint">
+        <span className="mr-1.5 font-mono text-body text-ink-faint">
           {item.label}
         </span>
         {title}
@@ -98,11 +87,7 @@ export function linkedItemRow(item: LinkedItem, named?: string) {
           .join(' · ')}
       </span>
     ),
-    meta: state ? (
-      <span className="rounded-sm bg-surface px-1.5 text-meta leading-4 text-ink-faint">
-        {state}
-      </span>
-    ) : null,
+    meta: state ? <StatePill>{state}</StatePill> : null,
   }
 }
 
@@ -132,19 +117,30 @@ export function LinkedItemMenu({
   if (onUnlink) {
     entries.push({
       label: 'Unlink',
-      icon: <Unlink aria-hidden className="size-4 text-ink-faint" />,
+      icon: <Unlink aria-hidden className="text-ink-faint" />,
       onSelect: onUnlink,
     })
   }
-  return <ItemMenu label={`Actions for ${item.label}`} entries={entries} />
+  return (
+    <ItemMenu
+      label={`Actions for ${item.label}`}
+      title={item.title ?? item.label}
+      detail={[item.title ? item.label : null, placeName(item)]
+        .filter(Boolean)
+        .join(' · ')}
+      entries={entries}
+    />
+  )
 }
 
 /** "+ Link" in the section's header, with its dialog. */
 export function LinkItemButton({
+  phone,
   sessionId,
   repo,
   readPullRequest,
 }: {
+  phone: boolean
   sessionId: string
   repo: string | null
   readPullRequest?: ReadPullRequest
@@ -152,15 +148,13 @@ export function LinkItemButton({
   const [open, setOpen] = useState(false)
   return (
     <>
-      <Button
-        variant="quiet"
-        size="sm"
+      <SectionButton
+        phone={phone}
         aria-label="Link a pull request or issue"
         onClick={() => setOpen(true)}
       >
-        <Plus aria-hidden className="size-4" />
         Link
-      </Button>
+      </SectionButton>
       {open ? (
         <LinkItemDialog
           sessionId={sessionId}

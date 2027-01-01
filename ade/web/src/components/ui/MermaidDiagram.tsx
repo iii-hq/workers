@@ -1,3 +1,4 @@
+import { Loader2, Maximize2, TriangleAlert } from '@iii-workers/icons'
 import {
   createContext,
   useContext,
@@ -6,11 +7,43 @@ import {
   useState,
 } from 'react'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { ImageViewer } from '@/components/ui/ImageViewer'
 import { type Theme, useTheme } from '@/hooks/use-theme'
 import { cachedMermaidSvg, renderMermaid } from '@/lib/mermaid'
 
 export const MermaidStreamingContext = createContext(false)
+
+/** What a diagram's first keyword calls it, as its caption says it. */
+const DIAGRAM_NAMES: [RegExp, string][] = [
+  [/^sequenceDiagram/, 'Sequence diagram'],
+  [/^stateDiagram/, 'State diagram'],
+  [/^classDiagram/, 'Class diagram'],
+  [/^erDiagram/, 'Entity diagram'],
+  [/^(flowchart|graph)\b/, 'Flowchart'],
+  [/^gantt\b/, 'Gantt chart'],
+  [/^pie\b/, 'Pie chart'],
+  [/^mindmap\b/, 'Mind map'],
+  [/^timeline\b/, 'Timeline'],
+  [/^gitGraph/, 'Git graph'],
+  [/^journey\b/, 'User journey'],
+  [/^quadrantChart/, 'Quadrant chart'],
+  [/^xychart/, 'Chart'],
+]
+
+/** `Sequence diagram` for a source that opens with `sequenceDiagram`, past
+ *  its front matter and comments; `Diagram` for a kind not listed. */
+export function diagramName(source: string): string {
+  const first = source
+    .replace(/^\s*---\n[\s\S]*?\n---/, '')
+    .split('\n')
+    .map((line) => line.trim())
+    .find((line) => line && !line.startsWith('%%'))
+  return (
+    DIAGRAM_NAMES.find(([keyword]) => keyword.test(first ?? ''))?.[1] ??
+    'Diagram'
+  )
+}
 
 type DiagramResult = {
   source: string
@@ -23,6 +56,7 @@ export function MermaidDiagram({ source }: { source: string }) {
   const [result, setResult] = useState<DiagramResult | null>(null)
   const [fit, setFit] = useState(true)
   const [expanded, setExpanded] = useState(false)
+  const [sourceOpen, setSourceOpen] = useState(false)
   const [previewHeight, setPreviewHeight] = useState(320)
   const figureRef = useRef<HTMLElement>(null)
   const viewportRef = useRef<HTMLElement>(null)
@@ -98,54 +132,71 @@ export function MermaidDiagram({ source }: { source: string }) {
   }, [current?.url])
 
   const sourceBlock = (
-    <pre className="overflow-x-auto p-4 font-code text-[12.5px] leading-[1.55] text-ink">
+    <pre className="overflow-x-auto overscroll-x-contain px-3.5 py-3 font-code text-body leading-[1.6] text-ink">
       <code className="language-mermaid">{source}</code>
     </pre>
   )
+  const name = diagramName(source)
+  const failed = !streaming && current?.error === true
 
   return (
     <figure
       ref={figureRef}
-      className="my-4 min-w-0 max-w-full rounded-lg border border-border bg-bg"
+      className="@container my-3 min-w-0 max-w-full rounded-lg border border-edge bg-card"
       data-mermaid-diagram=""
     >
-      <figcaption className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2 text-xs text-ink-faint">
-        <span>Mermaid</span>
+      <figcaption className="flex min-h-control-lg items-center border-b border-edge pr-1 pl-3.5 font-sans text-body font-medium text-ink-faint pointer-coarse:min-h-control-touch">
+        <span className="min-w-0 flex-1 truncate">{name}</span>
         {current?.url ? (
-          <div className="flex items-center gap-1">
+          <>
+            {/* On a narrow pane the diagram is always fitted; Expand has
+                the zoom. */}
+            <span className="hidden items-center @md:flex">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label="Fit entire diagram"
+                aria-pressed={fit}
+                className="pointer-coarse:h-control-touch"
+                onClick={() => {
+                  setFit(true)
+                  viewportRef.current?.scrollTo?.({ left: 0, top: 0 })
+                }}
+              >
+                Fit
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label="Show diagram at actual size"
+                aria-pressed={!fit}
+                className="pointer-coarse:h-control-touch"
+                onClick={() => setFit(false)}
+              >
+                100%
+              </Button>
+            </span>
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              aria-label="Fit entire diagram"
-              aria-pressed={fit}
-              onClick={() => {
-                setFit(true)
-                viewportRef.current?.scrollTo?.({ left: 0, top: 0 })
-              }}
+              aria-label="View source"
+              aria-expanded={sourceOpen}
+              className="pointer-coarse:h-control-touch"
+              onClick={() => setSourceOpen((open) => !open)}
             >
-              Fit
+              Source
             </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              aria-label="Show diagram at actual size"
-              aria-pressed={!fit}
-              onClick={() => setFit(false)}
-            >
-              100%
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              aria-label="Expand diagram"
+            <IconButton
+              label="Expand diagram"
+              className="pointer-coarse:size-control-touch"
               onClick={() => setExpanded(true)}
             >
-              Expand
-            </Button>
-          </div>
+              <Maximize2 aria-hidden />
+            </IconButton>
+          </>
         ) : null}
       </figcaption>
       {current?.url ? (
@@ -154,8 +205,8 @@ export function MermaidDiagram({ source }: { source: string }) {
             open={expanded}
             onOpenChange={setExpanded}
             src={current.url}
-            alt="Mermaid diagram"
-            title="Mermaid diagram"
+            alt={name}
+            title={name}
           />
           <section
             ref={viewportRef}
@@ -167,7 +218,7 @@ export function MermaidDiagram({ source }: { source: string }) {
           >
             <img
               src={current.url}
-              alt="Mermaid diagram"
+              alt={name}
               className="mx-auto block h-auto"
               style={{
                 width: 'auto',
@@ -177,21 +228,34 @@ export function MermaidDiagram({ source }: { source: string }) {
               }}
             />
           </section>
-          <details className="border-t border-border">
-            <summary className="cursor-pointer px-4 py-2 text-xs text-ink-faint">
-              View source
-            </summary>
-            {sourceBlock}
-          </details>
+          {sourceOpen ? (
+            <div className="border-t border-edge">{sourceBlock}</div>
+          ) : null}
         </>
       ) : (
         <>
-          <p className="px-4 pt-3 text-xs text-ink-faint" role="status">
-            {streaming
-              ? 'Diagram will render when the message is complete.'
-              : current?.error
-                ? 'Unable to render this diagram. Mermaid source is shown below.'
-                : 'Rendering diagram…'}
+          <p
+            className="flex gap-2.5 px-3.5 pt-3 font-sans text-sm text-ink-faint"
+            role="status"
+          >
+            {failed ? (
+              <TriangleAlert
+                aria-hidden
+                className="mt-0.5 size-4 shrink-0 text-warn"
+              />
+            ) : (
+              <Loader2
+                aria-hidden
+                className="mt-0.5 size-4 shrink-0 animate-spin motion-reduce:animate-none"
+              />
+            )}
+            <span className="min-w-0">
+              {streaming
+                ? 'Diagram will render when the message is complete.'
+                : failed
+                  ? 'Unable to render this diagram. Mermaid source is shown below.'
+                  : 'Rendering diagram…'}
+            </span>
           </p>
           {sourceBlock}
         </>

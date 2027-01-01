@@ -115,8 +115,8 @@ export function EngineList({
                 className={cn(
                   navRowVariants({ size: 'auto' }),
                   'gap-2.5 py-2 text-ink',
-                  touch ? 'min-h-11' : 'min-h-10',
-                  !choice.home && 'pr-10',
+                  touch ? 'min-h-14' : 'min-h-10',
+                  !choice.home && (touch ? 'pr-12' : 'pr-10'),
                 )}
               >
                 <EngineGlyph
@@ -124,8 +124,17 @@ export function EngineList({
                   className={current ? 'text-ink' : 'text-ink-faint'}
                 />
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-sm">{choice.name}</span>
-                  <span className="truncate text-xs text-ink-faint tabular-nums">
+                  <span
+                    className={cn('truncate', touch ? 'text-base' : 'text-sm')}
+                  >
+                    {choice.name}
+                  </span>
+                  <span
+                    className={cn(
+                      'truncate text-ink-faint tabular-nums',
+                      touch ? 'text-body' : 'text-xs',
+                    )}
+                  >
                     {gone.has(choice.id) ? (
                       <span className="text-destructive-ink">
                         Deleted in iii Cloud
@@ -142,11 +151,16 @@ export function EngineList({
               </Pressable>
               {choice.home ? null : (
                 // Shown on the row's hover or focus (always on touch).
-                <span className="absolute top-3 right-1 opacity-0 transition-opacity group-focus-within/engine:opacity-100 group-hover/engine:opacity-100 pointer-coarse:opacity-100">
+                <span
+                  className={cn(
+                    'absolute opacity-0 transition-opacity group-focus-within/engine:opacity-100 group-hover/engine:opacity-100 pointer-coarse:opacity-100',
+                    touch ? 'top-1.5 right-0' : 'top-3 right-1',
+                  )}
+                >
                   <IconButton
                     label={`Remove ${choice.name}`}
                     tooltip="Remove"
-                    size="sm"
+                    size={touch ? 'touch' : 'sm'}
                     onClick={() => onRemove(choice)}
                   >
                     <Trash2 className="size-4" aria-hidden />
@@ -162,7 +176,10 @@ export function EngineList({
                 >
                   <label
                     htmlFor={`${ids}-${choice.id}`}
-                    className="text-xs text-ink-faint"
+                    className={cn(
+                      'flex flex-1 items-center self-stretch text-ink-faint',
+                      touch ? 'text-body' : 'text-xs',
+                    )}
                   >
                     Trust this engine
                   </label>

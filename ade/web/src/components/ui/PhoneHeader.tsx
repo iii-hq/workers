@@ -70,7 +70,7 @@ export function PhoneHeader({
     <header
       data-phone-header=""
       className={cn(
-        'app-safe-top flex min-h-14 shrink-0 items-center border-edge border-b bg-background pr-1 font-inter',
+        'flex h-14 shrink-0 items-center border-edge border-b bg-background pr-1 font-inter',
         onBack ? 'pl-0.5' : 'pl-4',
         className,
       )}

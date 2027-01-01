@@ -1,15 +1,18 @@
 import type { LucideIcon } from '@iii-workers/icons'
-import { CircleAlert, Cloud, Save, Server } from '@iii-workers/icons'
+import { Cloud, Save, Server } from '@iii-workers/icons'
 import { useEffect, useId, useRef, useState } from 'react'
+import {
+  ChatSheetActions,
+  ChatSheetBody,
+  ChatSheetContent,
+  ChatSheetHeader,
+  SheetError,
+  useActionSize,
+} from '@/components/chat/ChatSheet'
 import { Button } from '@/components/shadcn/button'
-import { Dialog, DialogFooter } from '@/components/shadcn/dialog'
+import { Dialog } from '@/components/shadcn/dialog'
 import { Input } from '@/components/shadcn/input'
 import { Tabs, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
-import {
-  FormDialogContent,
-  FormDialogDescription,
-  FormDialogTitle,
-} from '@/components/ui/FormDialog'
 import { checkEngine, switchEngine } from '@/lib/engine-switch'
 import {
   defaultEngineName,
@@ -23,6 +26,9 @@ import {
   upsertSavedEngine,
 } from '@/lib/engines'
 import { CloudPanel } from './CloudPanel'
+
+// viewport: phone chrome — the form is a bottom sheet with 44px fields below
+// 640px; see viewport-breakpoint-conformance.test.ts.
 
 type Source = 'address' | 'cloud'
 
@@ -59,12 +65,12 @@ function Row({
 }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <label htmlFor={id} className="text-body font-medium text-ink">
+      <label htmlFor={id} className="text-sm font-medium text-ink">
         {label}
       </label>
       {children}
       {hint ? (
-        <p id={`${id}-hint`} className="text-xs text-ink-faint">
+        <p id={`${id}-hint`} className="text-body text-ink-faint">
           {hint}
         </p>
       ) : null}
@@ -87,6 +93,7 @@ export function AddEngineDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const ids = useId()
+  const actionSize = useActionSize()
   const [draft, setDraft] = useState<Draft>(EMPTY)
   const [phase, setPhase] = useState<Phase>({ kind: 'editing' })
   const [error, setError] = useState<string | null>(null)
@@ -183,10 +190,9 @@ export function AddEngineDialog({
         if (!checking) onOpenChange(next)
       }}
     >
-      <FormDialogContent
+      <ChatSheetContent
         data-add-engine
-        className="w-[min(30rem,calc(100vw-2rem))] [--dialog-max-width:30rem]"
-        initialFocus={addressRef}
+        initialFocus={actionSize === 'touch' ? undefined : addressRef}
       >
         <form
           noValidate
@@ -195,15 +201,13 @@ export function AddEngineDialog({
             event.preventDefault()
             if (!checking && source === 'address') void connect()
           }}
-          className="flex max-h-[min(40rem,calc(100dvh-2rem))] flex-col"
+          className="flex min-h-0 flex-col"
         >
-          <div className="flex min-h-0 flex-col gap-4 overflow-y-auto p-5">
-            <div className="flex flex-col gap-1 pr-8">
-              <FormDialogTitle>Add engine</FormDialogTitle>
-              <FormDialogDescription>
-                Connect to an iii engine on any machine or on iii Cloud.
-              </FormDialogDescription>
-            </div>
+          <ChatSheetHeader
+            title="Add engine"
+            subtitle="Connect to an iii engine on any machine or on iii Cloud."
+          />
+          <ChatSheetBody className="pb-5">
             {/* Two ways in, one track: the raised tab is where the engine is. */}
             <Tabs
               value={source}
@@ -216,7 +220,7 @@ export function AddEngineDialog({
               <TabsList
                 variant="default"
                 aria-label="Where the engine is"
-                className="w-full"
+                className="w-full max-sm:group-data-horizontal/tabs:h-11"
               >
                 {SOURCE_OPTIONS.map(({ value, label, icon: Icon }) => (
                   <TabsTrigger
@@ -243,6 +247,7 @@ export function AddEngineDialog({
                 >
                   <Input
                     ref={addressRef}
+                    className="max-sm:h-11"
                     id={`${ids}-address`}
                     name="engine-address"
                     inputMode="url"
@@ -263,6 +268,7 @@ export function AddEngineDialog({
                   hint="Leave empty to name it after the address."
                 >
                   <Input
+                    className="max-sm:h-11"
                     id={`${ids}-name`}
                     name="engine-name"
                     autoComplete="off"
@@ -279,6 +285,7 @@ export function AddEngineDialog({
                   hint="Only if the engine asks for one. Kept in this browser."
                 >
                   <Input
+                    className="max-sm:h-11"
                     id={`${ids}-token`}
                     name="engine-token"
                     type="password"
@@ -296,6 +303,7 @@ export function AddEngineDialog({
                   hint="Leave empty to use the engine’s own."
                 >
                   <Input
+                    className="max-sm:h-11"
                     id={`${ids}-namespace`}
                     name="engine-namespace"
                     autoComplete="off"
@@ -311,52 +319,42 @@ export function AddEngineDialog({
               </>
             )}
             {source === 'address' && (error || phase.kind === 'failed') ? (
-              <div>
-                <div
-                  ref={alertRef}
-                  role="alert"
-                  data-add-engine-error
-                  className="flex scroll-mb-5 gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 p-3 font-inter text-sm font-normal"
-                >
-                  <CircleAlert
-                    aria-hidden
-                    className="mt-0.5 size-4 shrink-0 text-destructive"
-                  />
-                  <div className="flex min-w-0 flex-1 flex-col gap-2.5">
-                    <p className="text-ink text-pretty">
-                      {error ?? (phase.kind === 'failed' ? phase.message : '')}
-                    </p>
-                    {phase.kind === 'failed' && !error ? (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        className="self-start"
-                        onClick={keepForLater}
-                      >
-                        <Save aria-hidden className="size-4" />
-                        Save without connecting
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
+              <div
+                ref={alertRef}
+                data-add-engine-error
+                className="flex scroll-mb-5 flex-col items-start gap-3"
+              >
+                <SheetError>
+                  {error ?? (phase.kind === 'failed' ? phase.message : '')}
+                </SheetError>
+                {phase.kind === 'failed' && !error ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size={actionSize}
+                    onClick={keepForLater}
+                  >
+                    <Save aria-hidden className="size-4" />
+                    Save without connecting
+                  </Button>
+                ) : null}
               </div>
             ) : null}
-          </div>
+          </ChatSheetBody>
           {/* Closing is the X at the top: the footer only holds the action. */}
           {source === 'address' ? (
-            <DialogFooter className="m-0 shrink-0">
-              <Button type="submit" size="lg" disabled={checking}>
+            <ChatSheetActions ruled>
+              <Button type="submit" size={actionSize} disabled={checking}>
                 {checking
                   ? 'Connecting'
                   : phase.kind === 'failed'
                     ? 'Try again'
                     : 'Add and switch'}
               </Button>
-            </DialogFooter>
+            </ChatSheetActions>
           ) : null}
         </form>
-      </FormDialogContent>
+      </ChatSheetContent>
     </Dialog>
   )
 }

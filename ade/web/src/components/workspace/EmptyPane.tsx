@@ -21,7 +21,7 @@ import { DESKTOP_POINTER_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { useWorkerPagesOff, WORKER_PAGES_OFF } from '@/lib/ui-slots'
 import { EXT_SCREEN_PREFIX, type TabScreen } from '@/lib/workspace-tabs'
 import { filterScreenOptions } from './empty-pane-search'
-import type { ScreenOption } from './use-screen-options'
+import { displayLabel, type ScreenOption } from './use-screen-options'
 import '@/components/chat/conversation-design.css'
 import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
 
@@ -71,15 +71,6 @@ function groupOptions(options: ScreenOption[], query: string): OptionGroup[] {
       options: workerPages,
     },
   ].filter((group) => group.options.length > 0)
-}
-
-/** Worker pages arrive lower-case (`browser`, `state`); a launcher row
- *  reads as a title, so the first letter is raised. Names that already
- *  carry capitals (`IDE`, `Agents & Skills`) stay as they are. */
-function displayLabel(label: string): string {
-  return label === label.toLowerCase()
-    ? label.charAt(0).toUpperCase() + label.slice(1)
-    : label
 }
 
 /**

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en" class="antialiased" translate="no">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="google" content="notranslate" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <title>ADE phone harness: accounts, agents and details</title>
+    <meta name="theme-color" content="#fafafa" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+    <script>
+      // Every load starts from the scene, not from what the last one left
+      // (`&keep=1` keeps it). Then the theme, as the ADE's own page sets it.
+      (() => {
+        const params = new URLSearchParams(location.search);
+        if (params.get('keep') !== '1') {
+          localStorage.clear();
+          sessionStorage.clear();
+        }
+        const asked = params.get('theme');
+        const theme =
+          asked === 'dark' || asked === 'light'
+            ? asked
+            : (localStorage.getItem('iii-theme') ?? 'light');
+        localStorage.setItem('iii-theme', theme);
+        const root = document.documentElement;
+        root.dataset.theme = theme;
+        root.style.colorScheme = theme;
+        root.style.backgroundColor = theme === 'dark' ? '#0a0a0a' : '#ffffff';
+        document
+          .querySelector('meta[name="theme-color"]')
+          .setAttribute('content', theme === 'dark' ? '#171717' : '#fafafa');
+      })();
+    </script>
+  </head>
+  <body class="bg-bg text-ink font-sans">
+    <div id="root"></div>
+    <script type="importmap">
+      {
+        "imports": {
+          "react": "/vendor/react.js",
+          "react-dom": "/vendor/react-dom.js",
+          "react-dom/client": "/vendor/react-dom-client.js",
+          "react/jsx-runtime": "/vendor/jsx-runtime.js",
+          "@iii-dev/console-ui": "/vendor/console-ui.js",
+          "@iii-workers/icons": "/vendor/icons.js",
+          "lucide-react": "/vendor/lucide-react.js"
+        }
+      }
+    </script>
+    <script type="module" src="/e2e/phone-harness/dialogs.tsx"></script>
+  </body>
+</html>

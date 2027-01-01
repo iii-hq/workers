@@ -1,5 +1,5 @@
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Lock, X } from '@iii-workers/icons'
+import { Lock, Pin, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { ChatView } from '@/components/chat/ChatView'
 import { Button } from '@/components/shadcn/button'
@@ -18,11 +18,14 @@ import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { withDecisionSideChatLock } from '@/lib/decision-side-chat-lifetime'
 import { getIiiClient } from '@/lib/iii-client'
 import type { SessionMeta } from '@/lib/sessions/types'
-import type { DecisionChatRequest } from '@/types/injectable-ui'
-import { useDecisionChatBinding } from './host'
-import './decision-chat.css'
 import { loadLastModel } from '@/lib/storage'
 import { formatTokenCount } from '@/lib/token-estimate'
+import { cn } from '@/lib/utils'
+import type { DecisionChatRequest } from '@/types/injectable-ui'
+import { useDecisionChatBinding } from './host'
+
+// viewport: phone chrome — touch sizes of the header and its button; see
+// viewport-breakpoint-conformance.test.ts.
 
 export function answerProposal(
   reply: { content: string; stopReason?: string } | undefined,
@@ -170,7 +173,7 @@ export function DecisionSideChat({
             since,
             fromEntry: from,
             empty: (
-              <p className="decision-muted">
+              <p className="text-sm text-ink-faint">
                 Ask the copy about this pending decision.
               </p>
             ),
@@ -243,40 +246,40 @@ export function DecisionSideChatPanel({
   return (
     <aside
       ref={panel}
-      className="decision-side-chat"
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-background font-inter text-sm text-ink"
       aria-label="Decision side chat"
     >
-      <div className="decision-side-chat-header">
-        <div className="decision-side-chat-heading">
-          <h2>Side chat</h2>
-          <span className="decision-meta" title={`read-only copy of ${title}`}>
+      <div className="flex min-h-12 shrink-0 items-center gap-1 border-b border-edge py-1 pr-2 pl-4">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <h2 className="truncate text-base font-semibold sm:text-sm">
+            Side chat
+          </h2>
+          <span
+            className="truncate text-body text-ink-faint"
+            title={`read-only copy of ${title}`}
+          >
             read-only copy of {title}
           </span>
         </div>
-        <div className="decision-side-chat-actions">
-          {/* Keep gives way (its label truncates) before the ✕ ever does. */}
-          <Button
-            variant="quiet"
-            disabled={!canKeep || kept || keeping}
-            aria-pressed={kept}
-            onClick={onKeep}
-            className="min-w-0 shrink"
-          >
-            <span className="truncate">
-              {kept ? 'Kept' : keeping ? 'Keeping…' : 'Keep this side chat'}
-            </span>
-          </Button>
-          <IconButton
-            label="Close the side chat"
-            onClick={onClose}
-            className="shrink-0"
-          >
-            <X className="size-4" />
-          </IconButton>
-        </div>
+        <IconButton
+          label={kept ? 'Kept' : keeping ? 'Keeping…' : 'Keep this side chat'}
+          disabled={!canKeep || kept || keeping}
+          aria-pressed={kept}
+          onClick={onKeep}
+          className={TOOL}
+        >
+          <Pin aria-hidden="true" className="size-4" />
+        </IconButton>
+        <IconButton
+          label="Close the side chat"
+          onClick={onClose}
+          className={TOOL}
+        >
+          <X aria-hidden="true" className="size-4" />
+        </IconButton>
       </div>
-      <p className="decision-side-chat-note decision-inline-note">
-        <Lock className="size-4" />
+      <p className="flex shrink-0 items-start gap-2 px-4 py-3 text-body text-pretty text-ink-faint">
+        <Lock aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
         <span>
           {fresh
             ? 'Session gone · a fresh copy has the question, card and trail.'
@@ -290,9 +293,11 @@ export function DecisionSideChatPanel({
             : ' Deleted when the decision closes.'}
         </span>
       </p>
-      {children}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden [&>.conversation-surface]:min-h-0 [&>.conversation-surface]:flex-1">
+        {children}
+      </div>
       {proposal || held || !onUseAnswer ? (
-        <div className="decision-use-answer">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-edge px-4 py-3">
           {held ? (
             <Select
               aria-label="Held call decision to propose"
@@ -316,6 +321,8 @@ export function DecisionSideChatPanel({
           ) : null}
           <Button
             variant="secondary"
+            size="lg"
+            className="ml-auto max-sm:h-control-touch"
             title="Uses selected text, or the latest reply."
             disabled={!onUseAnswer || (!held && !proposal)}
             onClick={() => {
@@ -345,11 +352,19 @@ export function DecisionSideChatPanel({
           >
             Use this answer
           </Button>
-          <span className="decision-muted">
-            Fills the decision · you still send it with Answer.
+          <span
+            className={cn(
+              'min-w-40 flex-1 text-body text-ink-faint',
+              held || questions.length > 1 ? 'basis-full' : 'order-first',
+            )}
+          >
+            Fills the decision. You still send it.
           </span>
         </div>
       ) : null}
     </aside>
   )
 }
+
+/** A finger's size on a phone. */
+const TOOL = 'shrink-0 max-sm:size-control-touch'

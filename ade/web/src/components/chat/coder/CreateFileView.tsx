@@ -48,12 +48,12 @@ export function CreateFileView({
   const parentsAny = req.files.some((f) => f.parents !== false)
 
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="files">{req.files.length}</Chip>
         {parentsAny ? <Chip label="parents">true</Chip> : null}
         {running ? (
-          <span className="font-mono text-meta text-ink-ghost animate-pulse">
+          <span className="font-mono text-xs text-ink-ghost animate-pulse">
             · writing…
           </span>
         ) : null}
@@ -73,7 +73,7 @@ export function CreateFileView({
             >
               <span className="text-ink">{result.path}</span>
               {unresolved ? (
-                <span className="text-ink-ghost text-meta">· unresolved</span>
+                <span className="text-ink-ghost text-xs">· unresolved</span>
               ) : null}
               {result.error ? (
                 <Tooltip>

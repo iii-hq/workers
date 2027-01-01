@@ -8,7 +8,7 @@ const ROWS = [
   { id: 'q2', text: 'Review the changes and fix the bugs' },
 ]
 
-/** The strip as the composer stacks it: tucked under the folder tray. */
+/** The queue over the composer's field. */
 const meta = {
   title: 'Chat/QueuedStrip',
   component: QueuedStrip,
@@ -43,6 +43,11 @@ type Story = StoryObj<typeof meta>
 
 export const Queued: Story = {}
 
-export const Editing: Story = { args: { hint: 'editing' } }
+export const Editing: Story = {
+  args: {
+    editing: 'Write the changelog entry for the new limits',
+    hint: 'editing',
+  },
+}
 
 export const Delivering: Story = { args: { draining: true, hint: null } }

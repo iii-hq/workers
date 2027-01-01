@@ -8,11 +8,8 @@ import {
   registerExtComposerControl,
 } from '@/lib/ui-slots'
 import type { ComposerControlProps } from '@/types/injectable-ui'
-import {
-  Composer,
-  ComposerPickerListContext,
-  composerControlNodes,
-} from './Composer'
+import { Composer, composerControlNodes } from './Composer'
+import { ComposerPickerListContext } from './ComposerPickerRow'
 
 function control(
   id: string,
@@ -105,8 +102,8 @@ describe('composer controls placement', () => {
   })
 })
 
-describe('an unlabeled composer control', () => {
-  it('takes no row in the Options list when it renders nothing', () => {
+describe('composer controls in the settings sheet', () => {
+  it('gives a labelled one a row, and none to one that renders nothing', () => {
     const scoped = (body: ReactNode) => () => (
       <ScopedExtension scope="iii-directory" path="iii-directory/page.js">
         {body}
@@ -134,9 +131,9 @@ describe('an unlabeled composer control', () => {
       </ComposerPickerListContext.Provider>,
     ).replaceAll('&gt;', '>')
     expect(html).toMatch(
-      /<span class="[^"]*\bcol-span-2\b[^"]*\bhas-\[>\[data-iii-ui\]:empty\]:hidden\b[^"]*"><div data-iii-ui="iii-directory" style="display:contents"><\/div><\/span>/,
+      /<div class="[^"]*\bhas-\[>\[data-iii-ui\]:empty\]:hidden\b[^"]*"><div data-iii-ui="iii-directory" style="display:contents"><\/div><\/div>/,
     )
-    expect(html).toContain('<span class="text-sm text-ink-faint">Judge</span>')
+    expect(html).toMatch(/<span class="[^"]*">Judge<\/span>/)
     expect(html).toContain('data-control="judge"')
   })
 })

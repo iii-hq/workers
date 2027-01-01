@@ -250,7 +250,22 @@ export interface HarnessStatusReport {
     total: number
     usable: number
     free: number
-    categories?: { tools?: number; overhead?: number }
+    categories?: {
+      tools?: number
+      overhead?: number
+      system_prompt?: number
+      summary?: number | null
+      skills?: number
+      hook_guidance?: number
+      messages?: {
+        user?: number
+        assistant?: number
+        function_result?: number
+        custom?: number
+      }
+    }
+    model?: string
+    provider?: string | null
     /** Phase 3 (contract C): read it with `parseSnapshotAutocompact`. */
     autocompact?: unknown
   }

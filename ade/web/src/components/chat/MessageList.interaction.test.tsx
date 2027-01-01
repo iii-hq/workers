@@ -28,7 +28,7 @@ const hydrated: FunctionCallMessage = {
   },
 }
 const title = '[data-message-action="toggle"]'
-const caret = '[data-message-action="toggle-caret"]'
+const head = '.chat-tool-group__head'
 const skeleton = '[data-function-call-skeleton]'
 const failed = '[data-function-call-load-failed]'
 const retry = '[data-message-action="retry-load"]'
@@ -79,13 +79,13 @@ async function render(
 }
 
 describe('historical call details hydration', () => {
-  it.each([title, caret])('loads a single call through %s', async (toggle) => {
+  it('loads a single call when its row opens', async () => {
     const load = vi.fn()
     await render([placeholder], load)
     expect(load).not.toHaveBeenCalled()
     expect(container.querySelector(skeleton)).toBeNull()
 
-    await click(toggle)
+    await click(title)
     expect(load).toHaveBeenCalledExactlyOnceWith(['e_assistant', 'e_result'])
     expect(container.querySelector(skeleton)).not.toBeNull()
 
@@ -106,7 +106,7 @@ describe('historical call details hydration', () => {
     expect(load).toHaveBeenCalledTimes(1)
     await click(title)
     expect(load).toHaveBeenCalledTimes(1)
-    await click(caret)
+    await click(title)
     expect(load).toHaveBeenCalledTimes(2)
   })
 
@@ -131,20 +131,26 @@ describe('historical call details hydration', () => {
     },
   )
 
-  it('only loads the opened call, leaving hidden history lazy', async () => {
+  it('leaves the calls of a folded batch lazy until its head opens', async () => {
     const load = vi.fn()
-    const hidden = {
+    const older = {
       ...placeholder,
       id: 'e_older:0',
       functionCallId: 'older-call',
       resultEntryId: 'e_older_result',
     }
-    await render([hidden, placeholder], load)
+    await render([older, placeholder], load)
     expect(load).not.toHaveBeenCalled()
-    // Collapsed: only the latest call is mounted; the older one waits.
-    expect(container.querySelectorAll(card)).toHaveLength(1)
-    await click(title)
-    expect(load).toHaveBeenCalledExactlyOnceWith(['e_assistant', 'e_result'])
+    // Folded: what is not read yet is not drawn as a bare function id.
+    expect(container.querySelectorAll(card)).toHaveLength(0)
+    await click(head)
+    expect(load).toHaveBeenCalledExactlyOnceWith([
+      'e_older',
+      'e_older_result',
+      'e_assistant',
+      'e_result',
+    ])
+    expect(container.querySelectorAll(card)).toHaveLength(2)
   })
 
   it('does not request a loaded call, then asks once if it is elided again', async () => {

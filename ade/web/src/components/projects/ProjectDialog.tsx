@@ -13,6 +13,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
 import { refreshChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { useSkipPermissions } from '@/hooks/use-skip-permissions'
 import {
   type AutocompactSetting,
@@ -51,8 +52,9 @@ import {
   type ProjectAutocompactMode,
   ProjectAutocompactSection,
 } from './ProjectAutocompactSection'
-import { ProjectDot } from './ProjectDot'
+import { FolderGlyph, ProjectDot } from './ProjectDot'
 import { ProjectSkipPermissionsSection } from './ProjectSkipPermissionsSection'
+import './project-dialog.css'
 
 /**
  * A section the dialog can open on: the account (the Projects tab of Claude
@@ -215,6 +217,7 @@ export function ProjectDialog({
   const [saving, setSaving] = useState(false)
   const nameRef = useRef<HTMLInputElement>(null)
   const ids = useId()
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: seeded once per open
   useEffect(() => {
@@ -397,7 +400,9 @@ export function ProjectDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <FormDialogContent
-        className="w-[min(32rem,calc(100vw-2rem))] [--dialog-max-width:32rem]"
+        variant="sheet"
+        data-project-dialog=""
+        className="flex max-h-[min(44rem,calc(100dvh-2rem))] w-full flex-col overflow-hidden [--dialog-max-width:32rem]"
         initialFocus={
           initialSection === 'account' && withAccounts
             ? accountRef
@@ -410,13 +415,13 @@ export function ProjectDialog({
       >
         <form
           noValidate
-          className="flex max-h-[min(44rem,calc(100dvh-2rem))] flex-col gap-5 overflow-y-auto p-5"
+          className="flex min-h-0 flex-1 flex-col"
           onSubmit={(e) => {
             e.preventDefault()
             void submit()
           }}
         >
-          <div className="flex flex-col gap-1 pr-8">
+          <div className="project-dialog__part flex shrink-0 flex-col gap-1 pr-14 pb-3">
             <FormDialogTitle>
               {editing ? 'Edit project' : 'New project'}
             </FormDialogTitle>
@@ -425,229 +430,251 @@ export function ProjectDialog({
             </FormDialogDescription>
           </div>
 
-          <div className="flex flex-col gap-2">
-            <label
-              htmlFor={`${ids}-name`}
-              className="text-sm font-medium text-ink"
-            >
-              Name
-            </label>
-            {/* The field leads with the project's mark, so the colour picked
-                below is seen where it will live: beside the name. */}
-            <div className="relative">
-              <ProjectDot
-                color={color}
-                className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
-              />
-              <input
-                ref={nameRef}
-                id={`${ids}-name`}
-                name="project-name"
-                value={name}
-                placeholder="Acme web"
-                maxLength={PROJECT_NAME_MAX}
-                autoComplete="off"
-                spellCheck={false}
-                aria-invalid={errors.name ? true : undefined}
-                aria-describedby={errors.name ? `${ids}-name-error` : undefined}
-                onChange={(e) => {
-                  setName(e.currentTarget.value)
-                  if (errors.name) setErrors((c) => ({ ...c, name: undefined }))
-                }}
-                className="h-9 w-full rounded-md border border-input bg-transparent pr-3 pl-9 shadow-xs text-sm text-ink outline-none transition duration-(--motion-duration-control) placeholder:text-ink-ghost focus-visible:border-ink-faint focus-visible:ring-3 focus-visible:ring-ring/15 aria-invalid:border-alert/60 pointer-coarse:h-11 pointer-coarse:text-base"
-              />
-            </div>
-            {errors.name ? (
-              <p
-                id={`${ids}-name-error`}
-                role="alert"
-                className="text-xs text-alert"
+          <div className="project-dialog__part flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain pb-5">
+            <div className="flex flex-col gap-2">
+              <label
+                htmlFor={`${ids}-name`}
+                className="text-sm font-medium text-ink"
               >
-                {errors.name}
-              </p>
-            ) : null}
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <span id={`${ids}-color`} className="text-sm font-medium text-ink">
-              Colour
-            </span>
-            <div
-              role="radiogroup"
-              aria-labelledby={`${ids}-color`}
-              className="flex flex-wrap items-center gap-1"
-            >
-              {PROJECT_COLORS.map((option) => {
-                const selected = option.value === color
-                return (
-                  <Pressable
-                    key={option.value}
-                    role="radio"
-                    aria-checked={selected}
-                    aria-label={
-                      selected ? `${option.label}, selected` : option.label
-                    }
-                    title={option.label}
-                    onClick={() => setColor(option.value)}
-                    className={cn(
-                      'flex size-8 items-center justify-center rounded-md transition duration-(--motion-duration-control) pointer-coarse:size-11',
-                      selected
-                        ? 'bg-surface-selected ring-1 ring-ink-faint/40'
-                        : 'hover:bg-surface-hover',
-                    )}
-                  >
-                    <ProjectDot color={option.value} size="swatch" />
-                  </Pressable>
-                )
-              })}
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <span
-              id={`${ids}-folders`}
-              className="text-sm font-medium text-ink"
-            >
-              Folders
-            </span>
-            <ul
-              aria-labelledby={`${ids}-folders`}
-              className="flex flex-col divide-y divide-border overflow-hidden rounded-lg border border-border"
-            >
-              {folders.map((folder) => (
-                <li
-                  key={folder}
-                  className="flex min-h-10 items-center gap-2.5 pr-1 pl-3"
-                >
-                  <ProjectDot color={color} />
-                  <span
-                    data-keep-mono=""
-                    className="min-w-0 flex-1 truncate font-mono text-xs text-ink"
-                    title={folder}
-                  >
-                    {tildePath(folder)}
-                  </span>
-                  <span className="shrink-0 text-xs text-ink-faint tabular-nums">
-                    {plural(countIn(folder))}
-                  </span>
-                  <IconButton
-                    label={`Remove ${tildePath(folder)}`}
-                    tooltip="Remove folder"
-                    onClick={() =>
-                      setFolders((current) =>
-                        current.filter((f) => f !== folder),
-                      )
-                    }
-                  >
-                    <X aria-hidden className="size-4" />
-                  </IconButton>
-                </li>
-              ))}
-              <li className="flex min-h-10 items-center px-1">
-                <DirectoryPicker
-                  value={null}
-                  onChange={addFolder}
-                  triggerAppearance="chip"
-                  emptyLabel="Add folder"
-                  popoverAlign="start"
-                />
-              </li>
-            </ul>
-            {errors.folders ? (
-              <p role="alert" className="text-xs text-alert">
-                {errors.folders}
-              </p>
-            ) : null}
-          </div>
-
-          {bringable > 0 ? (
-            <div className="flex items-center gap-2.5 text-sm text-foreground">
-              <Checkbox
-                id={`${ids}-bring`}
-                checked={bring}
-                onCheckedChange={(checked) => setBring(checked === true)}
-              />
-              <label htmlFor={`${ids}-bring`}>
-                {`Bring the ${bringable} ${bringable === 1 ? 'conversation' : 'conversations'} already in these folders`}
+                Name
               </label>
-            </div>
-          ) : null}
-
-          {withAccounts ? (
-            <div ref={accountSectionRef}>
-              <ProjectAccountSection
-                value={account}
-                onChange={(next) => {
-                  setAccount(next)
-                  if (errors.account) {
-                    setErrors((c) => ({ ...c, account: undefined }))
+              {/* The field leads with the project's mark, so the colour picked
+                below is seen where it will live: beside the name. */}
+              <div className="relative">
+                <ProjectDot
+                  color={color}
+                  className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
+                />
+                <input
+                  ref={nameRef}
+                  id={`${ids}-name`}
+                  name="project-name"
+                  value={name}
+                  placeholder="Acme web"
+                  maxLength={PROJECT_NAME_MAX}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={errors.name ? true : undefined}
+                  aria-describedby={
+                    errors.name ? `${ids}-name-error` : undefined
                   }
-                }}
-                data={accounts}
-                error={errors.account}
-                firstRef={accountRef}
-              />
+                  onChange={(e) => {
+                    setName(e.currentTarget.value)
+                    if (errors.name)
+                      setErrors((c) => ({ ...c, name: undefined }))
+                  }}
+                  className="h-9 w-full rounded-lg border border-input bg-field pr-3 pl-9 text-sm text-ink outline-none transition duration-(--motion-duration-control) placeholder:text-ink-ghost focus-visible:border-ink-faint focus-visible:ring-3 focus-visible:ring-ring/15 aria-invalid:border-alert/60 pointer-coarse:h-11 pointer-coarse:text-base"
+                />
+              </div>
+              {errors.name ? (
+                <p
+                  id={`${ids}-name-error`}
+                  role="alert"
+                  className="text-xs text-alert"
+                >
+                  {errors.name}
+                </p>
+              ) : null}
             </div>
-          ) : null}
 
-          {withSkipPermissions ? (
-            <ProjectSkipPermissionsSection
-              mode={skipMode}
-              onModeChange={(next) => {
-                setSkipMode(next)
-                if (errors.skipPermissions) {
-                  setErrors((c) => ({ ...c, skipPermissions: undefined }))
-                }
-              }}
-              globalSkip={skip.skipPermissions}
-              error={errors.skipPermissions}
-            />
-          ) : null}
+            <div className="flex flex-col gap-2">
+              <span className="flex gap-2 text-sm">
+                <span id={`${ids}-color`} className="font-medium text-ink">
+                  Colour
+                </span>
+                {/* Each option says its own name to a screen reader. */}
+                <span aria-hidden className="text-ink-faint">
+                  {PROJECT_COLORS.find((c) => c.value === color)?.label}
+                </span>
+              </span>
+              <div
+                role="radiogroup"
+                aria-labelledby={`${ids}-color`}
+                className="project-dialog__colours"
+              >
+                {PROJECT_COLORS.map((option) => {
+                  const selected = option.value === color
+                  return (
+                    <Pressable
+                      key={option.value}
+                      role="radio"
+                      aria-checked={selected}
+                      aria-label={
+                        selected ? `${option.label}, selected` : option.label
+                      }
+                      title={option.label}
+                      onClick={() => setColor(option.value)}
+                      className={cn(
+                        'flex size-8 items-center justify-center justify-self-center rounded-full border-2 transition duration-(--motion-duration-control) pointer-coarse:size-11',
+                        selected
+                          ? 'border-ink'
+                          : 'border-transparent hover:bg-surface-hover',
+                      )}
+                    >
+                      <ProjectDot
+                        color={option.value}
+                        size="swatch"
+                        className="pointer-coarse:size-7"
+                      />
+                    </Pressable>
+                  )
+                })}
+              </div>
+            </div>
 
-          {withAutocompact ? (
-            <div ref={autocompactSectionRef}>
-              <ProjectAutocompactSection
-                mode={autocompactMode}
-                text={autocompactText}
+            <div className="flex flex-col gap-2">
+              <span
+                id={`${ids}-folders`}
+                className="text-sm font-medium text-ink"
+              >
+                Folders
+              </span>
+              <ul
+                aria-labelledby={`${ids}-folders`}
+                className="flex flex-col divide-y divide-edge overflow-hidden rounded-xl border border-edge bg-card"
+              >
+                {folders.map((folder) => (
+                  <li
+                    key={folder}
+                    className="flex min-h-13 items-center gap-3 py-1 pr-1 pl-3.5"
+                  >
+                    <FolderGlyph color={color} />
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span
+                        data-keep-mono=""
+                        className="font-mono text-body wrap-anywhere text-ink"
+                        title={folder}
+                      >
+                        {tildePath(folder)}
+                      </span>
+                      <span className="text-body text-ink-faint tabular-nums">
+                        {plural(countIn(folder))}
+                      </span>
+                    </span>
+                    <IconButton
+                      label={`Remove ${tildePath(folder)}`}
+                      tooltip="Remove folder"
+                      size={phone ? 'touch' : 'md'}
+                      onClick={() =>
+                        setFolders((current) =>
+                          current.filter((f) => f !== folder),
+                        )
+                      }
+                    >
+                      <X aria-hidden className="size-4" />
+                    </IconButton>
+                  </li>
+                ))}
+                <li className="project-dialog__add flex min-h-11 items-center px-1.5">
+                  <DirectoryPicker
+                    value={null}
+                    onChange={addFolder}
+                    triggerAppearance="chip"
+                    emptyLabel="Add folder"
+                    popoverAlign="start"
+                  />
+                </li>
+              </ul>
+              {errors.folders ? (
+                <p role="alert" className="text-xs text-alert">
+                  {errors.folders}
+                </p>
+              ) : null}
+            </div>
+
+            {bringable > 0 ? (
+              <div className="flex items-center gap-2.5 text-sm text-foreground">
+                <Checkbox
+                  id={`${ids}-bring`}
+                  checked={bring}
+                  onCheckedChange={(checked) => setBring(checked === true)}
+                />
+                <label htmlFor={`${ids}-bring`}>
+                  {`Bring the ${bringable} ${bringable === 1 ? 'conversation' : 'conversations'} already in these folders`}
+                </label>
+              </div>
+            ) : null}
+
+            {withAccounts ? (
+              <div ref={accountSectionRef}>
+                <ProjectAccountSection
+                  value={account}
+                  onChange={(next) => {
+                    setAccount(next)
+                    if (errors.account) {
+                      setErrors((c) => ({ ...c, account: undefined }))
+                    }
+                  }}
+                  data={accounts}
+                  error={errors.account}
+                  firstRef={accountRef}
+                />
+              </div>
+            ) : null}
+
+            {withSkipPermissions ? (
+              <ProjectSkipPermissionsSection
+                mode={skipMode}
                 onModeChange={(next) => {
-                  setAutocompactMode(next)
-                  if (errors.autocompact) {
-                    setErrors((c) => ({ ...c, autocompact: undefined }))
+                  setSkipMode(next)
+                  if (errors.skipPermissions) {
+                    setErrors((c) => ({ ...c, skipPermissions: undefined }))
                   }
                 }}
-                onTextChange={(next) => {
-                  setAutocompactText(next)
-                  if (errors.autocompact) {
-                    setErrors((c) => ({ ...c, autocompact: undefined }))
-                  }
-                }}
-                global={
-                  chatSettings.loaded ? chatSettings.autocompact : undefined
-                }
-                stored={autocompactSeed}
-                error={errors.autocompact}
-                choiceRef={autocompactRef}
-                fieldRef={autocompactFieldRef}
+                globalSkip={skip.skipPermissions}
+                error={errors.skipPermissions}
               />
-            </div>
-          ) : null}
+            ) : null}
 
-          {errors.form ? (
-            <p role="alert" className="text-sm text-alert">
-              {errors.form}
-            </p>
-          ) : null}
+            {withAutocompact ? (
+              <div ref={autocompactSectionRef}>
+                <ProjectAutocompactSection
+                  mode={autocompactMode}
+                  text={autocompactText}
+                  onModeChange={(next) => {
+                    setAutocompactMode(next)
+                    if (errors.autocompact) {
+                      setErrors((c) => ({ ...c, autocompact: undefined }))
+                    }
+                  }}
+                  onTextChange={(next) => {
+                    setAutocompactText(next)
+                    if (errors.autocompact) {
+                      setErrors((c) => ({ ...c, autocompact: undefined }))
+                    }
+                  }}
+                  global={
+                    chatSettings.loaded ? chatSettings.autocompact : undefined
+                  }
+                  stored={autocompactSeed}
+                  error={errors.autocompact}
+                  choiceRef={autocompactRef}
+                  fieldRef={autocompactFieldRef}
+                />
+              </div>
+            ) : null}
 
-          <div className="sticky -bottom-5 -mx-5 -mb-5 mt-1 flex items-center justify-end gap-2 border-t border-border bg-dialog-surface px-5 py-4">
+            {errors.form ? (
+              <p role="alert" className="text-sm text-alert">
+                {errors.form}
+              </p>
+            ) : null}
+          </div>
+
+          <div className="project-dialog__part project-dialog__foot flex shrink-0 items-center justify-end gap-2 border-t border-edge">
             <Button
-              size="lg"
+              size={phone ? 'touch' : 'lg'}
               type="button"
               variant="secondary"
               onClick={() => onOpenChange(false)}
             >
               Cancel
             </Button>
-            <Button size="lg" type="submit" disabled={saving}>
+            <Button
+              size={phone ? 'touch' : 'lg'}
+              type="submit"
+              disabled={saving}
+            >
               {editing ? 'Save' : 'Create project'}
             </Button>
           </div>

@@ -38,6 +38,9 @@ import {
 } from '@/components/shadcn/dropdown-menu'
 import { cn } from '@/lib/utils'
 
+// viewport: phone chrome — below 640px the menu is a bottom sheet, and a
+// checkbox row's box moves to the sheet's margin.
+
 export const DropdownMenu = BaseDropdownMenu
 export const DropdownMenuGroup = BaseDropdownMenuGroup
 export const DropdownMenuSub = BaseDropdownMenuSub
@@ -179,7 +182,7 @@ export function DropdownMenuCheckboxItem({
       className={cn(
         'cursor-pointer',
         box &&
-          'group/check pl-8 [&>[data-slot=dropdown-menu-checkbox-item-indicator]]:hidden',
+          'group/check pl-8 max-sm:pl-11 [&>[data-slot=dropdown-menu-checkbox-item-indicator]]:hidden',
         className,
       )}
       {...withSelect(onSelect, props)}
@@ -188,7 +191,7 @@ export function DropdownMenuCheckboxItem({
         <span
           aria-hidden
           data-menu-checkbox=""
-          className="absolute top-1/2 left-2 flex size-[18px] -translate-y-1/2 items-center justify-center rounded-sm border border-input bg-muted shadow-xs text-primary-foreground group-data-checked/check:border-primary group-data-checked/check:bg-primary [&>svg]:hidden group-data-checked/check:[&>svg]:block"
+          className="absolute top-1/2 left-2 flex size-[18px] max-sm:left-3.5 -translate-y-1/2 items-center justify-center rounded-sm border border-input bg-muted shadow-xs text-primary-foreground group-data-checked/check:border-primary group-data-checked/check:bg-primary [&>svg]:hidden group-data-checked/check:[&>svg]:block"
         >
           {mark}
         </span>

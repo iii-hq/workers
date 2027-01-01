@@ -33,23 +33,25 @@ import {
 } from 'react'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from '@/components/shadcn/dialog'
+import { Dialog } from '@/components/shadcn/dialog'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { Checkbox } from '@/components/ui/Checkbox'
+import {
+  FormDialogDescription,
+  FormDialogTitle,
+  PanelDialogContent,
+} from '@/components/ui/FormDialog'
 import { Input } from '@/components/ui/Input'
+import { PhoneHeader } from '@/components/ui/PhoneHeader'
 import { Pressable } from '@/components/ui/Pressable'
 import { SearchField } from '@/components/ui/SearchField'
 import { Select, type SelectOption } from '@/components/ui/Select'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import {
@@ -85,13 +87,17 @@ import {
 import { errText } from '@/lib/errors'
 import {
   type HarnessEntry,
+  harnessEntry,
   refreshHarnessCatalog,
   useHarnessCatalog,
 } from '@/lib/harnesses'
+import { usePhoneBack } from '@/lib/phone-shell'
 import { expandHome } from '@/lib/project-index'
 import { formatElapsed } from '@/lib/relative-time'
 import { cn } from '@/lib/utils'
 import { withoutSecrets } from '@/lib/without-secrets'
+import { HarnessMark } from './HarnessMark'
+import './import-conversations.css'
 
 /*
  * Import conversations: one calm column of choices and a quiet preview
@@ -489,6 +495,7 @@ export function HistoryRow({
   previewable,
   selected,
   open,
+  page = false,
   status,
   failure,
   busy,
@@ -504,6 +511,8 @@ export function HistoryRow({
   previewable?: boolean
   selected: boolean
   open: boolean
+  /** The list has the page to itself: no preview beside it to point at. */
+  page?: boolean
   status?: RowStatus
   failure?: string
   busy: boolean
@@ -534,8 +543,8 @@ export function HistoryRow({
       data-open={open || undefined}
       data-status={status}
       className={cn(
-        'iii-ui-motion-control group/row flex items-start gap-3 rounded-md px-3 py-2.5 transition-[background-color] hover:bg-surface-hover has-[[data-row-button]:focus-visible]:ring-3 has-[[data-row-button]:focus-visible]:ring-ring/50',
-        open && 'bg-surface-selected hover:bg-surface-active',
+        'import-row iii-ui-motion-control group/row flex items-start gap-3 rounded-md px-3 py-2.5 pointer-coarse:px-4 transition-colors hover:bg-surface-hover has-[[data-row-button]:focus-visible]:ring-3 has-[[data-row-button]:focus-visible]:ring-ring/50',
+        open && !page && 'bg-surface-selected hover:bg-surface-active',
       )}
     >
       {/* The box only selects; the rest of the row opens the preview. */}
@@ -556,7 +565,7 @@ export function HistoryRow({
         aria-pressed={listed && !previewable ? selected : undefined}
         className="min-w-0 flex-1 text-left focus-visible:ring-0"
       >
-        <span className="block truncate font-inter text-sm leading-5 text-ink">
+        <span className="block truncate font-inter text-sm leading-5 text-ink pointer-coarse:text-base">
           {title}
         </span>
         <span className="mt-0.5 block truncate font-inter text-body leading-5 text-ink-faint tabular-nums">
@@ -565,7 +574,7 @@ export function HistoryRow({
         {failure ? (
           <span
             title={failure}
-            className="mt-0.5 block truncate font-inter text-body leading-5 text-alert"
+            className="mt-0.5 line-clamp-3 font-inter text-body leading-5 text-alert"
           >
             {failure}
           </span>
@@ -590,13 +599,13 @@ function SkeletonRows() {
           className="flex items-start gap-3 px-3 py-2.5"
           style={{ opacity: 1 - index * 0.16 }}
         >
-          <Skeleton className="size-4.5 rounded-sm" />
+          <Skeleton className="size-4.5" />
           <div className="min-w-0 flex-1 pt-0.5">
             <Skeleton
-              className="block h-3 rounded-sm"
+              className="block h-3"
               style={{ width: `${width * 100}%` }}
             />
-            <Skeleton className="mt-2 block h-2.5 w-2/5 rounded-sm opacity-70" />
+            <Skeleton className="mt-2 block h-2.5 w-2/5" />
           </div>
         </div>
       ))}
@@ -608,17 +617,17 @@ function PreviewSkeleton() {
   return (
     <div aria-hidden className="flex flex-col gap-5">
       <div className="ml-auto w-3/5 rounded-xl bg-surface px-3.5 py-3">
-        <Skeleton className="block h-2.5 w-full rounded-sm" />
-        <Skeleton className="mt-2 block h-2.5 w-2/3 rounded-sm" />
+        <Skeleton className="block h-2.5 w-full" />
+        <Skeleton className="mt-2 block h-2.5 w-2/3" />
       </div>
       <div className="flex flex-col gap-2">
-        <Skeleton className="block h-2.5 w-full rounded-sm" />
-        <Skeleton className="block h-2.5 w-11/12 rounded-sm" />
-        <Skeleton className="block w-3/5 h-2.5 rounded-sm" />
+        <Skeleton className="block h-2.5 w-full" />
+        <Skeleton className="block h-2.5 w-11/12" />
+        <Skeleton className="block w-3/5 h-2.5" />
       </div>
       <div className="flex flex-col gap-2.5">
-        <Skeleton className="block h-2.5 w-1/2 rounded-sm opacity-70" />
-        <Skeleton className="block h-2.5 w-2/5 rounded-sm opacity-70" />
+        <Skeleton className="block h-2.5 w-1/2" />
+        <Skeleton className="block h-2.5 w-2/5" />
       </div>
     </div>
   )
@@ -699,7 +708,7 @@ function TextRow({
       <article
         data-preview-role="user"
         aria-label="You"
-        className="my-3 ml-auto w-fit max-w-[85%] rounded-xl bg-surface px-3.5 py-2.5"
+        className="my-3 ml-auto w-fit max-w-[85%] rounded-xl bg-muted px-3.5 py-2.5"
       >
         <p className="line-clamp-6 whitespace-pre-wrap break-words font-inter text-sm leading-6 text-ink">
           {text}
@@ -818,10 +827,10 @@ export function PreviewPane({
   return (
     <section
       aria-label="Preview"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-card-edge"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
     >
       {conversation ? (
-        <header className="shrink-0 border-b border-border px-4 pt-3.5 pb-3">
+        <header className="shrink-0 border-b border-edge px-5 pt-3 pb-2.5">
           <div className="flex items-start gap-2">
             {onBack ? (
               <Tooltip>
@@ -841,12 +850,12 @@ export function PreviewPane({
                 <TooltipContent side="bottom">Back to chats</TooltipContent>
               </Tooltip>
             ) : null}
-            <h3 className="line-clamp-2 min-w-0 flex-1 font-inter text-sm font-semibold leading-6 tracking-[-0.01em] text-ink">
+            <h3 className="line-clamp-2 min-w-0 flex-1 font-inter text-sm font-semibold leading-6 text-ink">
               {title}
             </h3>
             {onToggle ? (
               // The list's own box is out of sight on the preview step.
-              <span className="mt-0.5 shrink-0 @2xl:hidden">
+              <span className="shrink-0 @2xl:hidden">
                 <Checkbox
                   checked={selected === true}
                   disabled={busy}
@@ -896,7 +905,7 @@ export function PreviewPane({
           </div>
         </header>
       ) : null}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-3">
         {!conversation ? (
           <Placeholder icon={MessagesSquare} title="Nothing to preview">
             {listed
@@ -1164,6 +1173,7 @@ export function ImportFooter({
   onOpen,
   continueIn,
   listedIn,
+  phone = false,
 }: {
   phase: 'browse' | 'importing' | 'done'
   selectedCount: number
@@ -1180,12 +1190,15 @@ export function ImportFooter({
   } | null
   /** The agent a listed source's sessions continue in: every row continues, so there is no choice. */
   listedIn?: string
+  /** A page of its own: wide buttons, and its header already goes back. */
+  phone?: boolean
   onCancel: () => void
   onImport: () => void
   onImportMore: () => void
   onRetryFailed: () => void
   onOpen: () => void
 }) {
+  const size = phone ? 'touch' : 'lg'
   if (phase === 'importing') {
     const percent =
       progress.total === 0
@@ -1228,25 +1241,32 @@ export function ImportFooter({
             <TriangleAlert
               className={cn(
                 'size-4 shrink-0',
-                outcome === 'none' ? 'text-alert' : 'text-warn',
+                outcome === 'none' ? 'text-alert' : 'text-attention',
               )}
               aria-hidden
             />
           )}
           {summaryText(summary, listedIn ? 'Continued' : 'Imported')}
         </p>
-        <div className="flex shrink-0 items-center gap-2">
-          <Button variant="secondary" onClick={onImportMore}>
+        <div
+          className={cn(
+            'flex items-center gap-2',
+            phone ? 'w-full *:flex-1' : 'shrink-0',
+          )}
+        >
+          <Button size={size} variant="secondary" onClick={onImportMore}>
             Import more
           </Button>
           {summary.lastSessionId ? (
-            <Button onClick={onOpen}>
+            <Button size={size} onClick={onOpen}>
               {summary.imported > 1
                 ? `Open last ${listedIn ? 'continued' : 'imported'}`
                 : 'Open chat'}
             </Button>
           ) : (
-            <Button onClick={onRetryFailed}>Retry failed</Button>
+            <Button size={size} onClick={onRetryFailed}>
+              Retry failed
+            </Button>
           )}
         </div>
       </div>
@@ -1254,30 +1274,48 @@ export function ImportFooter({
   }
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-3 font-inter">
-      <div className="flex min-w-[16rem] flex-1 flex-col items-start gap-2">
+      <div className="flex min-w-[16rem] flex-1 flex-col items-start gap-0.5">
         {continueIn ? (
           <Checkbox
-            label={`Continue in ${continueIn.name}`}
+            label={
+              <span className="font-medium">
+                {`Continue in ${continueIn.name}`}
+              </span>
+            }
             checked={continueIn.checked}
             onChange={(event) =>
               continueIn.onChange(event.currentTarget.checked)
             }
           />
         ) : null}
-        <p className="flex items-start gap-2 text-body leading-5 text-ink-faint">
-          <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
+        <p
+          className={cn(
+            'text-body leading-5 text-ink-faint',
+            // Under the words of the box it explains.
+            continueIn && 'pl-6',
+          )}
+        >
           {listedIn
             ? `Each chat opens with the session's earlier messages when ${listedIn} can replay them, and ${listedIn} picks the session up with everything it remembers. Close the session where it is open first.`
             : continueIn?.checked
-              ? `${continueIn.name} picks each session up with everything it remembers. ${continueIn.openElsewhere}`
+              ? phone
+                ? continueIn.openElsewhere
+                : `${continueIn.name} picks each session up with everything it remembers. ${continueIn.openElsewhere}`
               : LEFT_BEHIND}
         </p>
       </div>
-      <div className="ml-auto flex shrink-0 items-center gap-2">
-        <Button variant="secondary" onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button disabled={!canImport} onClick={onImport}>
+      <div
+        className={cn(
+          'flex items-center gap-2',
+          phone ? 'w-full *:flex-1' : 'ml-auto shrink-0',
+        )}
+      >
+        {phone ? null : (
+          <Button size={size} variant="secondary" onClick={onCancel}>
+            Cancel
+          </Button>
+        )}
+        <Button size={size} disabled={!canImport} onClick={onImport}>
           {listedIn
             ? selectedCount > 1
               ? `Continue ${selectedCount} in ${listedIn}`
@@ -1355,6 +1393,7 @@ export function ImportConversationsDialog({
   const [progress, setProgress] = useState({ done: 0, total: 0, title: '' })
   const [summary, setSummary] = useState<ImportSummary | null>(null)
   const busy = phase === 'importing'
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
   // The dialog stays mounted while closed: read the engine only while it is open.
   const caps = useChatCapabilities(open)
   const catalog = useHarnessCatalog(open && caps.harnesses)
@@ -1807,6 +1846,48 @@ export function ImportConversationsDialog({
     .filter(([, value]) => value === 'failed')
     .map(([id]) => id)
 
+  const reading = layoutStep === 'preview'
+  usePhoneBack(phone && open, () => onOpenChange(false))
+  usePhoneBack(phone && open && reading, back)
+
+  /* Where the list was read from: under it, or at its end on a phone. */
+  const readFrom = discovery ? (
+    <p className="flex h-9 shrink-0 items-center gap-1.5 border-t border-edge px-5 font-inter text-xs text-ink-faint pointer-coarse:px-4">
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <span className="flex min-w-0 items-center gap-1.5">
+              <FolderGlyph />
+              <span className="truncate font-geist-mono">
+                {homePath(discovery.directory)}
+              </span>
+            </span>
+          }
+        />
+        <TooltipContent side="bottom">{`${discovery.directory} on the ADE host`}</TooltipContent>
+      </Tooltip>
+      {notices && notices.skipped > 0 ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <span className="shrink-0 tabular-nums">
+                · {notices.skipped} skipped
+              </span>
+            }
+          />
+          <TooltipContent side="bottom">
+            <SkippedReasons reasons={notices.reasons} />
+          </TooltipContent>
+        </Tooltip>
+      ) : null}
+    </p>
+  ) : listedAgent && sessions?.status === 'ok' && sessions.truncated ? (
+    <p className="flex h-9 shrink-0 items-center gap-1.5 border-t border-edge px-5 font-inter text-xs text-ink-faint pointer-coarse:px-4">
+      <Info className="size-4 shrink-0" aria-hidden />
+      {`${listedAgent.name} has more sessions than this list shows. Type a folder to narrow it.`}
+    </p>
+  ) : null
+
   const now = Date.now()
   const showSkeleton = loading && !discovery
   const unavailable = discovery !== null && !discovery.available
@@ -1828,25 +1909,86 @@ export function ImportConversationsDialog({
         if (!busy) onOpenChange(next)
       }}
     >
-      <DialogContent className="flex h-[min(720px,calc(100dvh-2rem))] w-[calc(100%-2rem)] max-w-250 [--dialog-max-width:1000px] flex-col gap-0 overflow-hidden p-0">
-        <div className="shrink-0 px-5 pt-5 pr-12">
-          <DialogTitle className="font-inter text-base font-semibold tracking-[-0.01em] text-ink">
-            Import chats
-          </DialogTitle>
-          <DialogDescription className="mt-1 font-inter text-sm text-ink-faint">
-            Pick up your agents' sessions from this machine where they left off.
-          </DialogDescription>
-        </div>
-
-        <div className="flex shrink-0 flex-wrap items-center gap-2 px-5 pt-4 pb-3">
-          <Select
-            aria-label="History source"
-            className="shrink-0"
-            value={listedAgentId ?? source}
-            options={sourceOptions}
-            onChange={switchSource}
+      <PanelDialogContent
+        data-import-page={phone || undefined}
+        variant={phone ? 'screen' : 'default'}
+        showCloseButton={!phone}
+        className={
+          phone
+            ? undefined
+            : 'flex h-[min(720px,calc(100dvh-2rem))] w-[calc(100%-2rem)] max-w-250 flex-col overflow-hidden [--dialog-max-width:1000px]'
+        }
+      >
+        {phone ? (
+          <PhoneHeader
+            onBack={reading ? back : () => !busy && onOpenChange(false)}
+            backLabel={reading ? 'Back to chats' : 'Close'}
+            title={<FormDialogTitle>Import chats</FormDialogTitle>}
+            subtitle="Your agents’ sessions on this machine"
           />
+        ) : (
+          <div className="flex shrink-0 flex-col gap-1 px-5 pt-5 pr-12">
+            <FormDialogTitle>Import chats</FormDialogTitle>
+            <FormDialogDescription>
+              Pick up your agents’ sessions from this machine where they left
+              off.
+            </FormDialogDescription>
+          </div>
+        )}
+
+        {phone && !reading ? (
+          <fieldset
+            aria-label="History source"
+            className="import-sources flex shrink-0 gap-2 overflow-x-auto px-4 pt-2"
+          >
+            {sourceOptions.map((option) => {
+              const on = option.value === (listedAgentId ?? source)
+              return (
+                <Pressable
+                  key={option.value}
+                  aria-pressed={on}
+                  disabled={busy}
+                  onClick={() => on || switchSource(option.value)}
+                  className="flex h-11 shrink-0 items-center rounded-full"
+                >
+                  <span
+                    className={cn(
+                      'flex h-9 items-center gap-2 rounded-full border px-3 text-sm font-medium',
+                      on
+                        ? 'border-ink bg-surface-selected text-ink'
+                        : 'border-edge text-ink-faint',
+                    )}
+                  >
+                    <HarnessMark
+                      harness={harnessEntry(catalog, option.value)}
+                      className="size-4"
+                    />
+                    {option.label}
+                  </span>
+                </Pressable>
+              )
+            })}
+          </fieldset>
+        ) : null}
+        <div
+          className={cn(
+            'shrink-0 flex-wrap items-center gap-2',
+            phone ? 'px-4 pt-2 pb-2' : 'px-5 pt-4 pb-3',
+            // One session on the whole page: nothing to choose here.
+            phone && reading ? 'hidden' : 'flex',
+          )}
+        >
+          {phone ? null : (
+            <Select
+              aria-label="History source"
+              className="shrink-0"
+              value={listedAgentId ?? source}
+              options={sourceOptions}
+              onChange={switchSource}
+            />
+          )}
           <SearchField
+            height={phone ? 'touch' : 'auto'}
             className="min-w-32 flex-1"
             name="import-search"
             aria-label="Search by title or project"
@@ -1892,7 +2034,12 @@ export function ImportConversationsDialog({
           ) : null}
         </div>
 
-        <div className="@container flex min-h-0 flex-1 flex-col border-t border-border px-5 pt-3">
+        <div
+          className={cn(
+            '@container flex min-h-0 flex-1 flex-col',
+            !(phone && reading) && 'border-t border-edge',
+          )}
+        >
           {error ? (
             <DiscoveryFailed
               error={error}
@@ -1976,16 +2123,21 @@ export function ImportConversationsDialog({
               </Placeholder>
             )
           ) : (
-            <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-4 @2xl:grid-cols-[minmax(0,340px)_minmax(0,1fr)]">
+            <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] @2xl:grid-cols-[22rem_minmax(0,1fr)]">
               <div
                 data-step={layoutStep}
-                className="flex min-h-0 flex-col data-[step=preview]:hidden @2xl:data-[step=preview]:flex"
+                className="flex min-h-0 flex-col border-edge data-[step=preview]:hidden @2xl:border-r @2xl:data-[step=preview]:flex"
               >
                 {/* The select-all box sits on the rows' own checkbox column. */}
-                <div className="flex h-9 shrink-0 items-center gap-3 px-3 font-inter">
+                <div
+                  className={cn(
+                    'flex shrink-0 items-center gap-3 border-b border-edge font-inter',
+                    phone ? 'h-12 px-4' : 'h-11 px-5',
+                  )}
+                >
                   {showSkeleton ? (
                     <>
-                      <Skeleton className="size-4.5 rounded-sm" />
+                      <Skeleton className="size-4.5" />
                       <span
                         role={listedAgent ? 'status' : undefined}
                         className="flex items-center gap-1.5 text-body text-ink-faint"
@@ -2021,8 +2173,8 @@ export function ImportConversationsDialog({
                       {selectedIds.length > 0 && !busy ? (
                         <Button
                           variant="quiet"
-                          size="xs"
-                          className="-mr-1.5"
+                          size={phone ? 'touch' : 'xs'}
+                          className={phone ? '-mr-3' : '-mr-1.5'}
                           onClick={() => setSelected(new Set())}
                         >
                           Clear
@@ -2043,7 +2195,10 @@ export function ImportConversationsDialog({
                 <section
                   ref={listRef}
                   aria-label="Available histories"
-                  className="-mx-1 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-1 pb-3"
+                  className={cn(
+                    'flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain',
+                    phone ? 'py-1' : 'p-2',
+                  )}
                 >
                   {showSkeleton ? <SkeletonRows /> : null}
                   {conversations.map((conversation) => (
@@ -2054,6 +2209,7 @@ export function ImportConversationsDialog({
                       previewable={previewable}
                       selected={selected.has(conversation.id)}
                       open={conversation.id === rowOpenId}
+                      page={phone}
                       status={status[conversation.id]}
                       failure={failures[conversation.id]}
                       busy={busy}
@@ -2100,51 +2256,15 @@ export function ImportConversationsDialog({
                       {problem}
                     </p>
                   ))}
+                  {phone && !showSkeleton ? readFrom : null}
                 </section>
-                {discovery ? (
-                  <p className="flex h-8 shrink-0 items-center gap-1.5 border-t border-border px-3 font-inter text-xs text-ink-faint">
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            <FolderGlyph />
-                            <span className="truncate font-geist-mono">
-                              {homePath(discovery.directory)}
-                            </span>
-                          </span>
-                        }
-                      />
-                      <TooltipContent side="bottom">{`${discovery.directory} on the ADE host`}</TooltipContent>
-                    </Tooltip>
-                    {notices && notices.skipped > 0 ? (
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <span className="shrink-0 tabular-nums">
-                              · {notices.skipped} skipped
-                            </span>
-                          }
-                        />
-                        <TooltipContent side="bottom">
-                          <SkippedReasons reasons={notices.reasons} />
-                        </TooltipContent>
-                      </Tooltip>
-                    ) : null}
-                  </p>
-                ) : listedAgent &&
-                  sessions?.status === 'ok' &&
-                  sessions.truncated ? (
-                  <p className="flex h-8 shrink-0 items-center gap-1.5 border-t border-border px-3 font-inter text-xs text-ink-faint">
-                    <Info className="size-4 shrink-0" aria-hidden />
-                    {`${listedAgent.name} has more sessions than this list shows. Type a folder to narrow it.`}
-                  </p>
-                ) : null}
+                {phone ? null : readFrom}
               </div>
               <div
                 ref={paneRef}
                 tabIndex={-1}
                 data-step={layoutStep}
-                className="flex min-h-0 flex-col pb-3 outline-none data-[step=list]:hidden @2xl:data-[step=list]:flex"
+                className="flex min-h-0 flex-col outline-none data-[step=list]:hidden @2xl:data-[step=list]:flex"
               >
                 {listedAgent && previewable ? (
                   <PreviewPane
@@ -2192,7 +2312,7 @@ export function ImportConversationsDialog({
                     onToggle={
                       previewedId ? () => toggle(previewedId) : undefined
                     }
-                    onBack={back}
+                    onBack={phone ? undefined : back}
                     onRetry={() => {
                       setShownPreview(null)
                       setPreviewRetry((n) => n + 1)
@@ -2206,7 +2326,7 @@ export function ImportConversationsDialog({
                 ) : listedAgent ? (
                   <section
                     aria-label="Preview"
-                    className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-card-edge"
+                    className="flex min-h-0 flex-1 flex-col overflow-hidden"
                   >
                     <Placeholder icon={MessagesSquare} title="No preview">
                       {`${listedAgent.name} keeps each session's messages. The chat opens with the ones ${listedAgent.name} can replay, and ${listedAgent.name} picks up where the session left off.`}
@@ -2223,7 +2343,7 @@ export function ImportConversationsDialog({
                     busy={busy}
                     continuing={continuing}
                     onToggle={openId ? () => toggle(openId) : undefined}
-                    onBack={back}
+                    onBack={phone ? undefined : back}
                   />
                 )}
               </div>
@@ -2231,8 +2351,14 @@ export function ImportConversationsDialog({
           )}
         </div>
 
-        <div className="shrink-0 border-t border-border px-5 py-3.5">
+        <div
+          className={cn(
+            'shrink-0 border-t border-edge',
+            phone ? 'import-foot px-4 pt-3' : 'px-5 py-3.5',
+          )}
+        >
           <ImportFooter
+            phone={phone}
             phase={phase}
             selectedCount={selectedIds.length}
             canImport={selectedIds.length > 0 && !loading && !error}
@@ -2260,7 +2386,7 @@ export function ImportConversationsDialog({
             }}
           />
         </div>
-      </DialogContent>
+      </PanelDialogContent>
     </Dialog>
   )
 }

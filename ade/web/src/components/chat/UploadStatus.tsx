@@ -19,9 +19,9 @@ export function UploadStatus({ upload }: { upload: UploadProgress }) {
   return (
     <div
       data-upload-status={upload.phase}
-      className="upload-status flex w-48 max-w-full flex-col items-end gap-1.5"
+      className="upload-status flex w-75 max-w-full flex-col gap-1.5"
     >
-      <span role="status" className="thinking-shimmer font-sans text-xs">
+      <span role="status" className="text-body text-ink-faint">
         {label}
       </span>
       <ProgressPrimitive.Root
@@ -29,7 +29,7 @@ export function UploadStatus({ upload }: { upload: UploadProgress }) {
         aria-label={label}
         className="w-full"
       >
-        <ProgressTrack className="h-0.5">
+        <ProgressTrack className="h-1">
           <ProgressIndicator />
         </ProgressTrack>
       </ProgressPrimitive.Root>

@@ -25,10 +25,12 @@ import {
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
 import { Sheet, SheetPortal } from '@/components/shadcn/sheet'
+import { MenuSheetTitle } from '@/components/sidebar/MenuSheetTitle'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { IconButton } from '@/components/ui/IconButton'
+import { PhoneHeader } from '@/components/ui/PhoneHeader'
 import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
 import type { SideChatLock } from '@/lib/chat-aside'
+import { usePhoneBack } from '@/lib/phone-shell'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 import type { ModelOption } from '@/types/chat'
@@ -123,7 +125,7 @@ export function forkStripText({
 }
 
 /**
- * Where the side chat was forked. In a pane it is a filled note; on a phone
+ * Where the side chat was forked. In a pane it is a line of text; on a phone
  * (`compact`) the page header already names the chat it came from, so it
  * is a quiet centred line at the top of the transcript, like a timestamp.
  */
@@ -138,16 +140,13 @@ export function SideChatForkStrip({
     <p
       data-side-chat-strip=""
       className={cn(
-        'flex shrink-0 font-inter text-xs text-ink-faint',
+        'shrink-0 font-inter text-body text-ink-faint',
         compact
-          ? 'justify-center px-6 pt-3 pb-1 text-center text-balance'
-          : 'mx-2 mb-1 items-start gap-2 rounded-lg bg-surface px-3 py-2',
+          ? 'px-6 pt-3 pb-1 text-center text-balance'
+          : 'px-4 pt-3 pb-1 text-pretty',
       )}
     >
-      {compact ? null : (
-        <MessagesSquare aria-hidden className="mt-px size-4 shrink-0" />
-      )}
-      <span className="min-w-0">{text}</span>
+      {text}
     </p>
   )
 }
@@ -155,6 +154,8 @@ export function SideChatForkStrip({
 /** The "⋯" menu: Summarize, Keep, Delete… (the last confirms). */
 export function SideChatMenu({
   label = 'Side chat menu',
+  title,
+  parentTitle,
   busy,
   onSummarize,
   onKeep,
@@ -162,6 +163,9 @@ export function SideChatMenu({
   size = 'icon-sm',
 }: {
   label?: string
+  /** The side chat and where it came from, for a phone's sheet. */
+  title: string
+  parentTitle: string
   busy?: boolean
   onSummarize: () => void
   onKeep: () => void
@@ -184,6 +188,7 @@ export function SideChatMenu({
           />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-56">
+          <MenuSheetTitle title={title} description={`From ${parentTitle}`} />
           <DropdownMenuItem disabled={busy} onClick={onSummarize}>
             <Sparkles aria-hidden />
             Summarize for the main chat
@@ -255,16 +260,18 @@ export function SideChatHeader({
       <Button
         type="button"
         variant="quiet"
-        size="sm"
         onClick={onBack}
         aria-label="Back to context"
       >
         <ArrowLeft aria-hidden className="size-4" />
         Context
       </Button>
-      <MessagesSquare aria-hidden className="size-4 shrink-0 text-ink-faint" />
+      <MessagesSquare
+        aria-hidden
+        className="ml-1 size-4 shrink-0 text-ink-faint"
+      />
       <h2
-        className="min-w-0 flex-1 truncate text-body font-medium text-ink"
+        className="min-w-0 flex-1 truncate text-sm font-semibold text-ink"
         title={title}
       >
         {title}
@@ -274,43 +281,48 @@ export function SideChatHeader({
   )
 }
 
-/**
- * A side chat on a phone: a page over the conversation (§2.1), with
- * "Sidechat of <conversation>" and the title, a back arrow and the menu.
- * It follows the visual viewport, so a raised keyboard shrinks it.
- */
-export function SideChatPage({
-  open,
-  onBack,
-  parentTitle,
-  title,
-  menu,
-  children,
-}: {
-  open: boolean
+/** A phone page over the conversation: the whole screen, in from the right. */
+export const PHONE_PAGE =
+  'side-panel-safe-area fixed inset-0 z-50 flex h-dvh w-screen flex-col bg-background font-sans text-ink transition-transform duration-(--motion-duration-panel) ease-(--motion-ease-enter) focus:outline-none data-ending-style:translate-x-full data-starting-style:translate-x-full motion-reduce:transition-none'
+
+interface SideChatPageProps {
   onBack: () => void
+  /** Where Back goes: the Context page or the conversation. */
+  backLabel: string
   parentTitle: string
   title: string
   menu: ReactNode
   children: ReactNode
-}) {
+}
+
+/**
+ * A side chat on a phone: a page over the conversation or over its Context
+ * page, with the title, "From <conversation>", a way back and the menu. It
+ * follows the visual viewport, so a raised keyboard shrinks it.
+ */
+export function SideChatPage({
+  open,
+  ...page
+}: SideChatPageProps & { open: boolean }) {
+  usePhoneBack(open, page.onBack)
+  // The chat is let go the moment Back is pressed; the page keeps its name
+  // until it has slid out.
+  const shown = useRef(page)
+  if (open) shown.current = page
   return (
     <Sheet
       open={open}
       onOpenChange={(next) => {
-        if (!next) onBack()
+        if (!next) page.onBack()
       }}
     >
       <SheetPortal>
         <PortalScope>
           <SideChatPageContent
-            onBack={onBack}
-            parentTitle={parentTitle}
-            title={title}
-            menu={menu}
-          >
-            {children}
-          </SideChatPageContent>
+            {...page}
+            title={shown.current.title}
+            backLabel={shown.current.backLabel}
+          />
         </PortalScope>
       </SheetPortal>
     </Sheet>
@@ -319,17 +331,12 @@ export function SideChatPage({
 
 function SideChatPageContent({
   onBack,
+  backLabel,
   parentTitle,
   title,
   menu,
   children,
-}: {
-  onBack: () => void
-  parentTitle: string
-  title: string
-  menu: ReactNode
-  children: ReactNode
-}) {
+}: SideChatPageProps) {
   const ref = useRef<HTMLDivElement>(null)
   useVisualViewportFit(ref)
   return (
@@ -338,29 +345,15 @@ function SideChatPageContent({
       aria-describedby={undefined}
       aria-label={`Sidechat of ${parentTitle}`}
       data-side-chat-page=""
-      className="fixed inset-0 z-50 flex h-dvh w-screen flex-col bg-background font-sans text-ink transition-transform duration-(--motion-duration-panel) ease-(--motion-ease-enter) focus:outline-none side-panel-safe-area data-ending-style:translate-x-full data-starting-style:translate-x-full motion-reduce:transition-none"
+      className={PHONE_PAGE}
     >
-      {/* The phone chat header's grid: 44px icon columns 12px in from
- each edge (under the app bar's ☰ and search), the title first and
- the chat it came from under it, one hairline at the foot. */}
-      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-edge px-3">
-        <IconButton
-          label={`Back to ${parentTitle}`}
-          size="touch"
-          onClick={onBack}
-        >
-          <ArrowLeft aria-hidden className="size-5" />
-        </IconButton>
-        <div className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-base font-semibold text-ink">
-            {title}
-          </span>
-          <span className="truncate text-xs text-ink-faint">
-            From {parentTitle}
-          </span>
-        </div>
-        {menu}
-      </header>
+      <PhoneHeader
+        onBack={onBack}
+        backLabel={backLabel}
+        title={<span className="truncate">{title}</span>}
+        subtitle={<span className="truncate">From {parentTitle}</span>}
+        actions={menu}
+      />
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>
     </DialogPrimitive.Popup>
   )
@@ -394,14 +387,20 @@ export function SideChatToast({
       <div
         role="status"
         data-side-chat-toast=""
-        className="fixed bottom-[calc(env(safe-area-inset-bottom)+5.5rem)] left-1/2 z-[60] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-lg bg-popover py-2 pr-2 pl-3.5 font-inter text-sm text-ink shadow-floating ring-1 ring-popover-edge"
+        className={cn(
+          'fixed z-60 flex items-center gap-2 rounded-xl bg-popover py-1.5 pr-1.5 pl-3.5 font-inter text-sm text-ink shadow-floating ring-1 ring-popover-edge',
+          // With an action it is a phone's: a card over the composer.
+          toast.action
+            ? 'inset-x-4 bottom-[calc(env(safe-area-inset-bottom)+7.5rem)]'
+            : 'bottom-22 left-1/2 min-h-11 max-w-[calc(100vw-2rem)] -translate-x-1/2 pr-3.5',
+        )}
       >
-        <span className="min-w-0 truncate">{toast.text}</span>
+        <span className="min-w-0 flex-1 text-pretty">{toast.text}</span>
         {toast.action ? (
           <Button
             type="button"
             variant="ghost"
-            size="lg"
+            size="touch"
             onClick={() => {
               toast.action?.run()
               onDismiss()

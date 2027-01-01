@@ -40,14 +40,16 @@ interface FilterChipProps {
   value: ReactNode
 }
 
-/** `LABEL value` chip. The label stays on the first line and the value wraps
- * anywhere, so a long id (scope, path) never leaves the label floating beside
- * a two-line block. */
+/** `label value` chip. The label is a field's own name, so it keeps its case;
+ * it stays on the first line and the value wraps anywhere, so a long id
+ * (scope, path) never leaves the label floating beside a two-line block. */
 export function FilterChip({ label, value }: FilterChipProps) {
   return (
     <Chip className="items-baseline">
-      <span className="iii-ui-eyebrow shrink-0">{label}</span>
-      <span className="ml-1 min-w-0 wrap-anywhere text-ink">{value}</span>
+      <span className="shrink-0 font-geist-mono text-ink-faint">{label}</span>
+      <span className="ml-1 min-w-0 font-geist-mono wrap-anywhere text-ink">
+        {value}
+      </span>
     </Chip>
   )
 }

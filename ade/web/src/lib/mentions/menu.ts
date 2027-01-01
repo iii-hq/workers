@@ -87,10 +87,10 @@ export function matchingProviders(
   )
 }
 
-const SOURCES: MentionMenuSection = { key: 'sources', label: 'mention' }
+const SOURCES: MentionMenuSection = { key: 'sources', label: 'Mention' }
 const CATALOG: MentionMenuSection = {
   key: 'catalog',
-  label: 'functions & files',
+  label: 'Functions & files',
 }
 
 function providerSection(provider: MentionProvider): MentionMenuSection {

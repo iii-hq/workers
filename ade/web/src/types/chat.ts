@@ -31,6 +31,14 @@ export interface ModelOption {
    * and the picker shows no Speed choice.
    */
   speeds?: SpeedOption[]
+  /** What the provider charges by tokens; absent when it lists no price. */
+  price?: ModelPrice
+}
+
+/** USD per million tokens. */
+export interface ModelPrice {
+  input: number
+  output: number
 }
 
 /** One speed tier a model advertises (`router::models::list` `speeds`). */

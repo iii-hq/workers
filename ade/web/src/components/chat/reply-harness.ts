@@ -2,6 +2,7 @@ import { createContext } from 'react'
 import { makeCatalogModelKey } from '@/lib/catalog-model-key'
 import { type HarnessCatalog, harnessEntry } from '@/lib/harnesses'
 import type { ModelOption } from '@/types/chat'
+import { formatModelLabel } from './model-picker-presentation'
 
 /**
  * Who ran a conversation's answers (chat harnesses D7, D13): the chat's
@@ -19,7 +20,7 @@ export interface ReplyHarness {
 export const ReplyHarnessContext = createContext<ReplyHarness | null>(null)
 
 /**
- * The footer's "<harness> · <model>" ("iii · Claude Opus 5.5"): the
+ * The footer's "<harness> · <model>" ("iii · Opus 5.5"): the
  * conversation's harness, and the reply's model by its name in the list
  * (its id when the list has no row for it). The harness alone when the
  * reply names no model. A reply an earlier harness wrote (before a switch)
@@ -45,15 +46,5 @@ export function replyRunsLabel(
     harness.modelOptions.find(
       (o) => o.id === model || o.id.endsWith(`::${model}`),
     )
-  return `${harness.name} · ${row ? modelName(row.label) : model}`
-}
-
-/** A list label (kept lower case for search) as a name: `Claude Opus 5.5`. */
-function modelName(label: string): string {
-  return label
-    .replace(/\s+\([^)]+\)\s*$/, '')
-    .replace(/-/g, ' ')
-    .replace(/\b[a-z]/g, (character) => character.toUpperCase())
-    .replace(/\bGpt\b/g, 'GPT')
-    .replace(/^GPT (?=\d)/, 'GPT-')
+  return `${harness.name} · ${row ? formatModelLabel(row.label) : model}`
 }

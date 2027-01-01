@@ -71,6 +71,8 @@ export interface TerminalSubagentSummary {
 
 export interface ActiveSubagentChipModel {
   active: ActiveSubagentViewModel[]
+  /** The ones that failed or were stopped, oldest first. */
+  ended: SubagentViewModel[]
   terminal: TerminalSubagentSummary
   omittedActive: number
   /** The source list, depth, or descendant budget was exhausted. */
@@ -271,7 +273,7 @@ export function resolveSubagentAppearance(
   }
 }
 
-/** Build the bounded model consumed by the composer-adjacent chip row. */
+/** Build the bounded model behind the strip over the composer. */
 export function buildActiveSubagentChipModel(
   conversations: readonly Conversation[],
   rootSessionId: string,
@@ -284,6 +286,7 @@ export function buildActiveSubagentChipModel(
     options,
   )
   const allActive: ActiveSubagentViewModel[] = []
+  const ended: SubagentViewModel[] = []
   const terminal: TerminalSubagentSummary = {
     completed: 0,
     failed: 0,
@@ -306,6 +309,15 @@ export function buildActiveSubagentChipModel(
     }
     terminal[status] += 1
     terminal.total += 1
+    if (status !== 'completed') {
+      ended.push({
+        sessionId: conversation.id,
+        appearance: resolveSubagentAppearance(conversation),
+        status,
+        relativeDepth,
+        conversation,
+      })
+    }
   }
 
   const maxVisible = boundedLimit(
@@ -315,6 +327,7 @@ export function buildActiveSubagentChipModel(
   )
   return {
     active: allActive.slice(0, maxVisible),
+    ended,
     terminal,
     omittedActive: Math.max(0, allActive.length - maxVisible),
     truncated: collected.truncated,

@@ -1,18 +1,11 @@
 import { AtSign, Brain, NotebookPen } from '@iii-workers/icons'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
-import {
-  CollapsibleCard,
-  CollapsibleCardContent,
-  CollapsibleCardTrigger,
-} from '@/components/ui/CollapsibleCard'
-import { CardHighlight } from '@/components/ui/Surface'
 import type { MemoryNote } from '@/lib/memory-note'
-import { cn } from '@/lib/utils'
 import type { ModelNote, ModelNoteMention, SystemMessage } from '@/types/chat'
 import { MemoryList } from './MemoryList'
 import { WorkerMentionPill } from './mentions/WorkerMentionPill'
-import { TimelineActivityDisclosure } from './TimelineActivityTrail'
+import { NoteRow } from './NoteRow'
 
 /** Pills shown on the collapsed row before "+N". */
 const ROW_PILLS = 3
@@ -35,125 +28,75 @@ export function ModelNoteMarker({
   message: SystemMessage
   note: ModelNote
 }) {
-  const [open, setOpen] = useState(false)
   const [exact, setExact] = useState(false)
   const mentions = note.mentions
   const memory = note.memory
+  const words = mentions
+    ? {
+        label: 'Context for the agent',
+        detail: <MentionsSummary mentions={mentions} />,
+      }
+    : memory
+      ? memoryWords(memory)
+      : {
+          label: 'Note to the model',
+          detail: note.label ? (
+            <span className="truncate">{note.label}</span>
+          ) : null,
+        }
   return (
     <article
       className="w-full"
       data-message-role="model-note"
       data-message-id={message.id}
       data-note-label={note.label}
-      data-expanded={open}
     >
-      <CollapsibleCard
-        open={open}
-        onOpenChange={setOpen}
-        className={cn(
-          '@container observer-activity-collapsible',
-          !open && 'observer-activity-collapsible--compact',
-        )}
+      <NoteRow
+        kind={mentions ? 'mentions' : memory ? 'memory' : 'note'}
+        name="what the model was told"
+        icon={mentions ? <AtSign /> : memory ? <Brain /> : <NotebookPen />}
+        {...words}
       >
-        <CollapsibleCardTrigger
-          className="group observer-activity-collapsible__trigger select-none"
-          aria-label={`${open ? 'Hide' : 'Show'} what the model was told`}
-        >
-          <div className="flex w-full min-w-0 items-center gap-2">
-            {/* The kind glyph sits in the status slot, drawn like the Check
- a settled call shows: same box, size and stroke, so the
- row lines up with the activity rows around it. */}
-            <span
-              aria-hidden="true"
-              className="activity-status-icon"
-              data-note-glyph={
-                mentions ? 'mentions' : memory ? 'memory' : 'note'
-              }
-            >
-              {mentions ? (
-                <AtSign
-                  strokeWidth={2.5}
-                  className="size-4 text-muted-foreground"
-                />
-              ) : memory ? (
-                <Brain
-                  strokeWidth={2.5}
-                  className="size-4 text-muted-foreground"
-                />
-              ) : (
-                <NotebookPen
-                  strokeWidth={2.5}
-                  className="size-4 text-muted-foreground"
-                />
-              )}
-            </span>
-            <div
-              data-message-summary
-              className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden font-sans text-body text-muted-foreground"
-            >
-              {mentions ? (
-                <MentionsSummary mentions={mentions} />
-              ) : memory ? (
-                <MemorySummary memory={memory} />
-              ) : (
-                <span className="truncate">
-                  Note to the model
-                  {note.label ? (
-                    <span className="text-ink-ghost"> · {note.label}</span>
-                  ) : null}
-                </span>
-              )}
-            </div>
-            <TimelineActivityDisclosure />
-          </div>
-        </CollapsibleCardTrigger>
-
-        <CollapsibleCardContent>
-          <div className="flex flex-col gap-3 border-t border-edge p-3">
-            {memory ? (
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex min-w-0 flex-col gap-0.5">
-                  <p className="font-sans text-body text-ink-faint">
-                    {memory.rulesUpdate !== null
-                      ? 'The memory rules the agent follows from this point on.'
-                      : 'What the agent read from memory at this point in the turn.'}
-                  </p>
-                  <MemoryMeta memory={memory} />
-                </div>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  aria-pressed={exact}
-                  onClick={() => setExact((v) => !v)}
-                  className="shrink-0 text-ink-faint aria-pressed:bg-surface-selected aria-pressed:text-ink"
-                >
-                  Exact text
-                </Button>
-              </div>
-            ) : (
-              <p className="font-sans text-body text-ink-faint">
-                {mentions
-                  ? 'What the agent was told about the items this message mentions. It reads the full item only when the summary is not enough.'
-                  : 'Text the agent was shown at this point in the turn. Nothing to act on; it explains what the agent did next.'}
+        {memory ? (
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <p>
+                {memory.rulesUpdate !== null
+                  ? 'The memory rules the agent follows from this point on.'
+                  : 'What the agent read from memory at this point in the turn.'}
               </p>
-            )}
-            {mentions ? (
-              <MentionsDetail mentions={mentions} />
-            ) : memory && !exact ? (
-              <MemoryDetail memory={memory} />
-            ) : (
-              <CardHighlight className="p-3">
-                <pre
-                  data-model-note-text
-                  className="max-h-80 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-5 text-ink-faint"
-                >
-                  {note.text.trim()}
-                </pre>
-              </CardHighlight>
-            )}
+              <MemoryMeta memory={memory} />
+            </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-pressed={exact}
+              onClick={() => setExact((v) => !v)}
+              className="shrink-0 pointer-coarse:h-control-touch"
+            >
+              Exact text
+            </Button>
           </div>
-        </CollapsibleCardContent>
-      </CollapsibleCard>
+        ) : (
+          <p>
+            {mentions
+              ? 'What the agent was told about the items this message mentions. It reads the full item only when the summary is not enough.'
+              : 'Text the agent was shown at this point in the turn. Nothing to act on; it explains what the agent did next.'}
+          </p>
+        )}
+        {mentions ? (
+          <MentionsDetail mentions={mentions} />
+        ) : memory && !exact ? (
+          <MemoryDetail memory={memory} />
+        ) : (
+          <pre
+            data-model-note-text
+            className="max-h-80 overflow-auto overscroll-contain rounded-lg border border-edge bg-card p-3 font-mono text-xs leading-5 break-words whitespace-pre-wrap"
+          >
+            {note.text.trim()}
+          </pre>
+        )}
+      </NoteRow>
     </article>
   )
 }
@@ -163,7 +106,6 @@ function MentionsSummary({ mentions }: { mentions: ModelNoteMention[] }) {
   const more = mentions.length - shown.length
   return (
     <>
-      <span className="shrink-0">Context for the agent</span>
       {shown.map((mention) => (
         <span
           key={`${mention.name}\u0000${mention.id}`}
@@ -190,43 +132,39 @@ const STATUS_COPY: Record<ModelNoteMention['status'], string | null> = {
 
 function MentionsDetail({ mentions }: { mentions: ModelNoteMention[] }) {
   return (
-    <CardHighlight className="p-3">
-      <ul data-model-note-mentions className="flex flex-col gap-3">
-        {mentions.map((mention) => {
-          const problem = STATUS_COPY[mention.status]
-          return (
-            <li
-              key={`${mention.name}\u0000${mention.id}`}
-              className="flex min-w-0 flex-col gap-1"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <WorkerMentionPill
-                  name={mention.name}
-                  id={mention.id}
-                  openOnClick
-                />
-                {problem ? (
-                  <span className="font-sans text-xs text-warn">{problem}</span>
-                ) : null}
-              </div>
-              {mention.status === 'resolved' && mention.summary ? (
-                <p className="text-pretty wrap-break-word font-sans text-body leading-5 text-ink-faint">
-                  {mention.summary}
-                </p>
+    <ul data-model-note-mentions className="flex flex-col gap-3">
+      {mentions.map((mention) => {
+        const problem = STATUS_COPY[mention.status]
+        return (
+          <li
+            key={`${mention.name}\u0000${mention.id}`}
+            className="flex min-w-0 flex-col gap-1"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <WorkerMentionPill
+                name={mention.name}
+                id={mention.id}
+                openOnClick
+              />
+              {problem ? (
+                <span className="font-sans text-xs text-warn">{problem}</span>
               ) : null}
-              {mention.details ? (
-                <p
-                  className="min-w-0 truncate font-mono text-meta leading-4 text-ink-ghost"
-                  title={mention.details}
-                >
-                  details call · {mention.details}
-                </p>
-              ) : null}
-            </li>
-          )
-        })}
-      </ul>
-    </CardHighlight>
+            </div>
+            {mention.status === 'resolved' && mention.summary ? (
+              <p className="text-pretty wrap-break-word">{mention.summary}</p>
+            ) : null}
+            {mention.details ? (
+              <p
+                className="min-w-0 truncate font-mono text-xs"
+                title={mention.details}
+              >
+                details call · {mention.details}
+              </p>
+            ) : null}
+          </li>
+        )
+      })}
+    </ul>
   )
 }
 
@@ -234,28 +172,26 @@ function memoryCount(n: number) {
   return `${n} ${n === 1 ? 'memory' : 'memories'}`
 }
 
-function MemorySummary({ memory }: { memory: MemoryNote }) {
+function memoryWords(memory: MemoryNote) {
   if (memory.rulesUpdate !== null) {
-    return <span className="truncate">Memory rules updated</span>
+    return { label: 'Memory rules updated', detail: null }
   }
-  const lead =
-    memory.memories.length > 0
-      ? `Recalled ${memoryCount(memory.memories.length)}`
-      : 'Memory rules reminder'
-  const tail = [
+  const detail = [
     memory.bank,
     memory.memories.length > 0 && memory.reminder !== null
       ? 'rules reminder'
       : null,
   ].filter(Boolean)
-  return (
-    <span className="truncate">
-      {lead}
-      {tail.length > 0 ? (
-        <span className="text-ink-ghost"> · {tail.join(' · ')}</span>
-      ) : null}
-    </span>
-  )
+  return {
+    label:
+      memory.memories.length > 0
+        ? `Recalled ${memoryCount(memory.memories.length)}`
+        : 'Memory rules reminder',
+    detail:
+      detail.length > 0 ? (
+        <span className="truncate">{detail.join(' · ')}</span>
+      ) : null,
+  }
 }
 
 /** The day the recall ran: a machine value, in mono. */
@@ -263,16 +199,14 @@ function MemoryMeta({ memory }: { memory: MemoryNote }) {
   // The bank is on the row already; the day dates "last stated" below.
   if (!memory.recalled) return null
   return (
-    <p className="truncate font-mono text-meta leading-4 text-ink-ghost">
-      recalled {memory.recalled}
-    </p>
+    <p className="truncate font-mono text-xs">recalled {memory.recalled}</p>
   )
 }
 
 function MemoryDetail({ memory }: { memory: MemoryNote }) {
   const rules = memory.rulesUpdate ?? memory.reminder
   return (
-    <CardHighlight className="flex flex-col gap-4 p-3">
+    <div className="flex flex-col gap-4">
       {memory.memories.length > 0 ? (
         <MemoryList
           items={memory.memories.map((m, i) => ({
@@ -285,15 +219,15 @@ function MemoryDetail({ memory }: { memory: MemoryNote }) {
       {rules ? (
         <section className="flex flex-col gap-1.5">
           {memory.memories.length > 0 ? (
-            <h4 className="font-sans text-xs font-medium text-ink-faint">
+            <h4 className="font-medium text-ink">
               Rules repeated with this reply
             </h4>
           ) : null}
-          <p className="whitespace-pre-wrap text-pretty wrap-break-word font-sans text-body leading-5 text-ink-faint">
+          <p className="text-pretty wrap-break-word whitespace-pre-wrap">
             {rules}
           </p>
         </section>
       ) : null}
-    </CardHighlight>
+    </div>
   )
 }

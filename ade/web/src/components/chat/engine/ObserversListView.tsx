@@ -30,7 +30,7 @@ export function ObserversListView({
 
   if (running) {
     return (
-      <div className="border-t border-border">
+      <div className="chat-call-view">
         <ListHeader
           count={0}
           noun="observers"
@@ -48,7 +48,7 @@ export function ObserversListView({
   if (!resp) return null
 
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <ListHeader
         count={resp.observers.length}
         noun="observers"
@@ -76,21 +76,21 @@ export function ObserverRow({ observer }: { observer: ObserverInfo }) {
     <li className="px-3 py-2 flex flex-col gap-1">
       <div className="flex items-baseline gap-2 flex-wrap">
         <span
-          className="font-mono text-meta text-ink-faint break-all"
+          className="font-mono text-xs text-ink-faint break-all"
           title={observer.id}
         >
           {shortenId(observer.id)}
         </span>
-        <span className="iii-ui-eyebrow border border-border px-1.5 py-0.5">
+        <span className="iii-ui-eyebrow rounded-sm border border-border px-1.5 py-0.5">
           {observer.state}
         </span>
         {observer.worker?.worker_name ? (
-          <span className="iii-ui-eyebrow border border-border px-1.5 py-0.5">
+          <span className="iii-ui-eyebrow rounded-sm border border-border px-1.5 py-0.5">
             {observer.worker.worker_name}
           </span>
         ) : null}
         {typeof observer.fires === 'number' ? (
-          <span className="font-mono text-meta text-ink-ghost tabular-nums">
+          <span className="font-mono text-xs text-ink-ghost tabular-nums">
             {observer.fires} {observer.fires === 1 ? 'fire' : 'fires'}
           </span>
         ) : null}
@@ -99,7 +99,7 @@ export function ObserverRow({ observer }: { observer: ObserverInfo }) {
         <span className="font-mono text-body text-ink break-all">
           {observer.function_id}
         </span>
-        <span className="font-mono text-meta text-ink-faint">→</span>
+        <span className="font-mono text-xs text-ink-faint">→</span>
         <span className="font-mono text-body text-accent-ink break-all">
           {observer.target.function_id}
         </span>

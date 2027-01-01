@@ -13,8 +13,8 @@ import { MessageList } from './MessageList'
 
 const T0 = 1_765_357_200_000
 
-// A Bash call that left a shell running, then a later call in the same
-// batch: a folded batch keeps only its last call in sight.
+// A Bash call that left a shell running, then later calls in the same batch:
+// three calls fold behind a head.
 const started: Message = {
   id: 'fc_dev',
   role: 'function-call',
@@ -36,6 +36,11 @@ const later: Message = {
   input: {},
   output: { functions: [] },
   createdAt: 2,
+} as Message
+const last = {
+  ...later,
+  id: 'fc_last',
+  functionCallId: 'toolu_last',
 } as Message
 const reply: Message = {
   id: 'a1',
@@ -85,12 +90,12 @@ afterEach(async () => {
 describe('background calls in a folded batch', () => {
   const view = (value: BackgroundStore | null) => (
     <BackgroundStoreContext.Provider value={value}>
-      <MessageList messages={[started, later, reply]} />
+      <MessageList messages={[started, later, last, reply]} />
     </BackgroundStoreContext.Provider>
   )
   const call = '[data-message-id="fc_dev"]'
 
-  it('keeps the call of a running shell, with its chip, in sight', async () => {
+  it('keeps the call of a running shell, with its line, in sight', async () => {
     await act(() => root.render(view(calls(shell('running')))))
     expect(container.querySelector(call)).not.toBeNull()
     expect(
@@ -128,7 +133,7 @@ describe('a placeholder kept in sight by its running shell', () => {
   const view = (value: BackgroundStore, load: (ids: string[]) => undefined) => (
     <BackgroundStoreContext.Provider value={value}>
       <MessageList
-        messages={[placeholder, later, reply]}
+        messages={[placeholder, later, last, reply]}
         onLoadActivityEntries={load}
       />
     </BackgroundStoreContext.Provider>

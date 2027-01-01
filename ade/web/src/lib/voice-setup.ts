@@ -71,6 +71,11 @@ function waitForVoiceAction(): Promise<RegisteredComposerAction> {
   })
 }
 
+/** A failure the person has read. */
+export function dismissVoiceSetup() {
+  if (state.phase === 'failed') setState({ phase: 'idle' })
+}
+
 /** Concurrent clicks share one installation and one start of dictation. */
 export function installVoice(): Promise<void> {
   if (running) return running

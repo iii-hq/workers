@@ -1,11 +1,7 @@
+import { LoaderCircle } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
-import { Wordmark } from '@/components/ui/Wordmark'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import './thinking-motion.css'
-
-// viewport: phone chrome — the sm and md utilities here are the console's
-// phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
-// not pane layout; see viewport-breakpoint-conformance.test.ts.
 
 export const MODEL_WAITING_LABEL_SWAP_MS = 150
 
@@ -141,10 +137,13 @@ export function ModelWaitingIndicator({
       data-model-waiting=""
       className="chat-model-waiting flex max-w-full min-w-0 items-center gap-2.5"
     >
-      <Wordmark appearance="loading" className="size-4" />
+      <LoaderCircle
+        aria-hidden
+        className="chat-model-waiting__spinner size-4 shrink-0 text-ink-faint"
+      />
       <div
         aria-hidden="true"
-        className="chat-model-waiting__label-stack min-w-0 font-sans text-base font-medium sm:text-body"
+        className="chat-model-waiting__label-stack min-w-0 font-sans text-sm"
       >
         {/* Sized to the label on screen (the longer of the two while they
  swap), so the timer sits right after it instead of after the
@@ -175,7 +174,7 @@ export function ModelWaitingIndicator({
       {calm ? null : (
         <div
           aria-hidden="true"
-          className="shrink-0 font-mono text-base text-ink-ghost tabular-nums sm:text-xs"
+          className="shrink-0 font-mono text-body text-ink-faint tabular-nums"
         >
           {elapsed}
         </div>

@@ -12,6 +12,13 @@ export interface OffscreenQuestions {
   target: string | null
   /** Which way the target is from the viewport. */
   direction: 'up' | 'down'
+  /** Every card out of view, and which way each is. */
+  hidden: readonly HiddenCard[]
+}
+
+export interface HiddenCard {
+  id: string
+  direction: 'up' | 'down'
 }
 
 /** What the composer's notice can do with the waiting cards. */
@@ -26,6 +33,7 @@ export const NO_OFFSCREEN_QUESTIONS: OffscreenQuestions = {
   count: 0,
   target: null,
   direction: 'up',
+  hidden: [],
 }
 
 /** Part of a card that must show before it counts as seen: its whole height
@@ -62,22 +70,50 @@ export function offscreenQuestions(
   after?: string | null,
 ): OffscreenQuestions {
   const spans = new Map(ids.map((id) => [id, spanOf(id)] as const))
+  const directionOf = (id: string) => {
+    const span = spans.get(id)
+    return span && span.top > viewport.top ? 'down' : 'up'
+  }
   const hidden = ids.filter((id) => !isSeen(spans.get(id) ?? null, viewport))
   if (hidden.length === 0) return NO_OFFSCREEN_QUESTIONS
   const from = after ? ids.indexOf(after) : -1
   const target = from >= 0 ? ids[(from + 1) % ids.length] : hidden[0]
-  const span = spans.get(target) ?? null
   return {
     count: hidden.length,
     target,
-    direction: span && span.top > viewport.top ? 'down' : 'up',
+    direction: directionOf(target),
+    hidden: hidden.map((id) => ({ id, direction: directionOf(id) })),
   }
 }
 
 export function sameOffscreen(a: OffscreenQuestions, b: OffscreenQuestions) {
   return (
-    a.count === b.count && a.target === b.target && a.direction === b.direction
+    a.count === b.count &&
+    a.target === b.target &&
+    a.direction === b.direction &&
+    a.hidden.every(
+      (card, i) =>
+        card.id === b.hidden[i].id && card.direction === b.hidden[i].direction,
+    )
   )
+}
+
+/** Height of the "Needs you" bar folded to its row. */
+const FOLDED_BAR_PX = 56
+
+/**
+ * How much taller the list gets once the bar that answers a request folds
+ * (`NeedsYouBar`). A card counts as in view when it would be with the bar
+ * folded: measured any other way, folding would bring the card back, which
+ * opens the bar, which hides the card again.
+ */
+function foldableBar(container: HTMLElement): number {
+  const bar = container
+    .closest('[data-chat-session-id]')
+    ?.querySelector('[data-needs-you="open"]')
+  return bar
+    ? Math.max(0, bar.getBoundingClientRect().height - FOLDED_BAR_PX)
+    : 0
 }
 
 /** The card node of a message in the list (`data-message-id`, card level). */
@@ -132,7 +168,10 @@ export function useOffscreenQuestions(
             },
             (() => {
               const box = container.getBoundingClientRect()
-              return { top: box.top, bottom: box.bottom }
+              return {
+                top: box.top,
+                bottom: box.bottom + foldableBar(container),
+              }
             })(),
             afterRef.current,
           )

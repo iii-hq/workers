@@ -1,9 +1,7 @@
 import {
-  ArrowLeft,
   ArrowRight,
   BookOpen,
   Bot,
-  Check,
   Compass,
   Hammer,
   Info,
@@ -12,7 +10,7 @@ import {
   type LucideIcon,
   MessageSquareText,
   Receipt,
-  Sparkles,
+  Route,
 } from '@iii-workers/icons'
 import { m, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -23,7 +21,7 @@ import type { KitInstall } from '@/lib/onboarding/kits'
 import type { ExamplePrompt } from '@/lib/onboarding/prompts'
 import { cn } from '@/lib/utils'
 import { Button } from './controls'
-import { FooterHint, StepLayout } from './parts'
+import { FooterHint, StepHeader, StepLayout } from './parts'
 
 /** The learn-iii tour, as Explore iii starts it. */
 export type TourState =
@@ -65,44 +63,33 @@ function promptIcon(
  * Both screens here are a choice, made in two moves: pick one of the
  * options, then confirm it with the footer's button, which names what it
  * will do. Explore on my own starts out picked, so the button closes setup
- * into a chat until another option is picked. The
- * options are a single-choice group (radio semantics), so arrow keys move
- * the pick and Space or a click sets it. Drawn as checkboxes, like every
- * choice list in the ADE (single choice ticks one): the picked one carries
- * an ink border and a ticked box.
+ * into a chat until another option is picked. The options are one card of
+ * rows and a single-choice group: arrow keys move the pick, Space or a click
+ * sets it, and the picked row's radio is filled.
  */
 
 const PICK_CLASS =
-  'group flex w-full min-w-0 items-start gap-4 rounded-xl border bg-card px-4 py-3.5 text-left transition-[background-color,border-color,box-shadow] duration-150 ease-[var(--motion-ease-standard)] focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-70 motion-reduce:transition-none'
-const PICK_IDLE = 'border-border hover:border-input hover:bg-surface-hover'
-const PICK_CHECKED =
-  'border-input bg-surface-selected shadow-[inset_0_0_0_1px_var(--color-ink)]'
+  'group flex w-full min-w-0 items-start gap-3 px-4 py-3.5 text-left transition-colors hover:bg-surface-hover duration-150 ease-[var(--motion-ease-standard)] focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-70 motion-reduce:transition-none'
+/** The card the rows sit in, a hairline between each. */
+const PICK_LIST = 'setup-rows outline-none'
 
 /** Rows rise in one after another as the screen opens; nothing waits on it. */
 const ROW_ENTER = { duration: 0.2, ease: [0.23, 1, 0.32, 1] as const }
 const ROW_STAGGER_S = 0.03
 
-/** The mark at a row's end: a checkbox, ticked when the row is picked. */
-function Tick({ checked }: { checked: boolean }) {
+/** The mark at a row's end: a radio, filled when the row is picked. */
+function Mark({ checked }: { checked: boolean }) {
   return (
     <span
       aria-hidden
-      data-pick-mark="checkbox"
+      data-pick-mark="radio"
       className={cn(
-        'flex size-4.5 shrink-0 items-center justify-center rounded-sm border transition-colors duration-150 ease-[var(--motion-ease-standard)] motion-reduce:transition-none',
+        'size-5 shrink-0 rounded-full transition-[border-width,border-color] duration-150 ease-[var(--motion-ease-standard)] motion-reduce:transition-none',
         checked
-          ? 'border-primary bg-primary text-primary-foreground'
-          : 'border-input bg-transparent shadow-xs group-hover:border-ring dark:bg-input/30',
+          ? 'border-6 border-primary'
+          : 'border-2 border-input group-hover:border-ring',
       )}
-    >
-      <Check
-        className={cn(
-          'size-4 p-0.5 transition-[transform,opacity] duration-150 ease-[var(--motion-ease-standard)] motion-reduce:transition-none',
-          checked ? 'scale-100 opacity-100' : 'scale-50 opacity-0',
-        )}
-        strokeWidth={3}
-      />
-    </span>
+    />
   )
 }
 
@@ -136,7 +123,7 @@ function Pick({
 }) {
   const reduceMotion = useReducedMotion()
   return (
-    <m.li
+    <m.div
       initial={reduceMotion ? false : { opacity: 0, y: 4 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ ...ROW_ENTER, delay: order * ROW_STAGGER_S }}
@@ -148,15 +135,15 @@ function Pick({
         tabIndex={tabbable ? 0 : -1}
         disabled={disabled}
         onClick={onPick}
-        className={cn(PICK_CLASS, checked ? PICK_CHECKED : PICK_IDLE)}
+        className={PICK_CLASS}
       >
         {lead}
         <span className="flex min-w-0 flex-1 flex-col gap-px">
-          <span className="text-base font-medium leading-6 text-ink">
+          <span className="text-base font-medium leading-5.5 text-ink">
             {title}
           </span>
           {body ? (
-            <span className="text-pretty text-base leading-6 text-muted-foreground">
+            <span className="text-pretty text-sm leading-5 text-muted-foreground">
               {body}
             </span>
           ) : null}
@@ -167,11 +154,9 @@ function Pick({
             </span>
           ) : null}
         </span>
-        <span className="flex self-stretch items-center">
-          <Tick checked={checked} />
-        </span>
+        <Mark checked={checked} />
       </Pressable>
-    </m.li>
+    </m.div>
   )
 }
 
@@ -291,10 +276,9 @@ function Lead({
   return (
     <Icon
       className={cn(
-        'mt-0.5 size-5 shrink-0 text-ink',
+        'size-5 shrink-0 text-ink-faint',
         spinning && 'animate-spin motion-reduce:animate-none',
       )}
-      strokeWidth={1.75}
       aria-hidden
     />
   )
@@ -323,14 +307,10 @@ export function ExampleList({
   )
   return (
     <>
-      <header className="-mt-2 flex flex-col gap-1.5">
-        <h2 className="text-balance text-xl font-semibold leading-7 tracking-[-0.01em] text-ink">
-          Build an example project
-        </h2>
-        <p className="max-w-[56ch] text-pretty text-base leading-6 text-muted-foreground">
-          Pick one, and a new chat starts building it.
-        </p>
-      </header>
+      <StepHeader
+        title="Build an example project"
+        lead="Pick one, and a new chat starts building it."
+      />
       {prompts === null ? (
         <div
           role="status"
@@ -342,11 +322,11 @@ export function ExampleList({
           ))}
         </div>
       ) : (
-        <ul
+        <div
           role="radiogroup"
           aria-label="Example projects"
           tabIndex={-1}
-          className="flex flex-col gap-2.5 outline-none"
+          className={PICK_LIST}
           onKeyDown={group.onKeyDown}
         >
           {prompts.map((prompt, index) => {
@@ -366,7 +346,7 @@ export function ExampleList({
               />
             )
           })}
-        </ul>
+        </div>
       )}
     </>
   )
@@ -454,29 +434,20 @@ export function ExploreStep({
     return (
       <StepLayout
         centered
+        onBack={() => setExamples(false)}
         footer={
-          <>
+          <span className="flex min-w-0 items-center gap-3">
+            {chosen || prompts?.length === 0 ? null : (
+              <FooterHint>Pick a project above to start</FooterHint>
+            )}
             <Button
-              variant="ghost"
-              className="-ml-3"
-              onClick={() => setExamples(false)}
+              disabled={!chosen}
+              onClick={() => chosen && onPrompt(chosen)}
             >
-              <ArrowLeft aria-hidden />
-              Back
+              Start building
+              <ArrowRight aria-hidden />
             </Button>
-            <span className="flex min-w-0 items-center gap-3">
-              {chosen || prompts?.length === 0 ? null : (
-                <FooterHint>Pick a project above to start</FooterHint>
-              )}
-              <Button
-                disabled={!chosen}
-                onClick={() => chosen && onPrompt(chosen)}
-              >
-                Start building
-                <ArrowRight aria-hidden />
-              </Button>
-            </span>
-          </>
+          </span>
         }
       >
         <ExampleList prompts={prompts} picked={prompt} onPick={setPrompt} />
@@ -506,45 +477,34 @@ export function ExploreStep({
   return (
     <StepLayout
       centered
+      onBack={onBack}
+      backDisabled={preparing}
       footer={
-        <>
-          <Button
-            variant="ghost"
-            className="-ml-3"
-            onClick={onBack}
-            disabled={preparing}
-          >
-            <ArrowLeft aria-hidden />
-            Back
-          </Button>
-          <Button disabled={preparing} onClick={go}>
-            {preparing ? (
-              <LoaderCircle
-                className="animate-spin motion-reduce:animate-none"
-                aria-hidden
-              />
-            ) : null}
-            {label}
-            {choice !== null && !preparing ? <ArrowRight aria-hidden /> : null}
-          </Button>
-        </>
+        <Button disabled={preparing} onClick={go}>
+          {preparing ? (
+            <LoaderCircle
+              className="animate-spin motion-reduce:animate-none"
+              aria-hidden
+            />
+          ) : null}
+          {label}
+          {choice !== null && !preparing ? <ArrowRight aria-hidden /> : null}
+        </Button>
       }
     >
-      <header className="-mt-2 flex flex-col gap-1.5">
-        <h2 className="text-balance text-xl font-semibold leading-7 tracking-[-0.01em] text-ink">
-          Explore iii
-        </h2>
-        <p className="max-w-[56ch] text-pretty text-base leading-6 text-muted-foreground">
-          {connected
-            ? 'Choose where to start.'
-            : 'Connect a model first. The model picker in the composer connects one any time.'}
-        </p>
-      </header>
-      <ul
+      <StepHeader
+        title="Choose where to start"
+        lead={
+          connected
+            ? undefined
+            : 'Connect a model first. The model picker in the composer connects one any time.'
+        }
+      />
+      <div
         role="radiogroup"
         aria-label="Where to start"
         tabIndex={-1}
-        className="flex flex-col gap-2.5 outline-none"
+        className={PICK_LIST}
         onKeyDown={group.onKeyDown}
       >
         <Pick
@@ -554,7 +514,7 @@ export function ExploreStep({
           disabled={!can('example')}
           onPick={() => setPicked('example')}
           buttonRef={group.register('example')}
-          lead={<Lead icon={Sparkles} />}
+          lead={<Lead icon={Hammer} />}
           title="Build an example project"
           body="See what iii and its harness can do by building a small project in minutes."
           note={
@@ -572,7 +532,7 @@ export function ExploreStep({
           disabled={!can('tour')}
           onPick={() => setPicked('tour')}
           buttonRef={group.register('tour')}
-          lead={<Lead icon={Compass} />}
+          lead={<Lead icon={Route} />}
           title="Take the learn-iii tour"
           body="Learn how iii, the engine under this harness, does things differently."
           note={
@@ -588,11 +548,11 @@ export function ExploreStep({
           disabled={!can('own')}
           onPick={() => setPicked('own')}
           buttonRef={group.register('own')}
-          lead={<Lead icon={MessageSquareText} />}
+          lead={<Lead icon={Compass} />}
           title="Explore on my own"
           body="Close setup and start a chat of your own."
         />
-      </ul>
+      </div>
       {tour.kind === 'preparing' ? (
         <TourProgress adding={tour.adding} note={tour.note} />
       ) : null}

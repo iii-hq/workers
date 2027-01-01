@@ -12,7 +12,7 @@ import {
 } from 'lexical'
 import type { JSX, RefObject } from 'react'
 import { slashCommandLabel } from '@/lib/slash-commands'
-import { cn } from '@/lib/utils'
+import { pillClass } from './pill'
 import { usePillSelection } from './use-pill-selection'
 
 export type SerializedSlashCommandNode = Spread<
@@ -147,16 +147,12 @@ export function SlashCommandPill({ command, selected, pillRef }: PillProps) {
       ref={pillRef}
       contentEditable={false}
       data-slash-command={command}
-      className={cn(
-        'inline-flex items-center gap-1 px-1.5 h-5 -mt-0.5 rounded-xs align-middle font-mono text-body text-ink select-none transition-colors',
-        selected ? 'bg-surface-selected cursor-pointer' : 'bg-surface',
-        pillRef && 'cursor-pointer',
-      )}
+      className={pillClass({ selected, clickable: Boolean(pillRef) })}
     >
-      <span aria-hidden className="text-accent-ink font-semibold leading-none">
-        /
+      <span className="truncate font-mono text-body leading-5 font-medium">
+        <span aria-hidden>/</span>
+        {slashCommandLabel(command)}
       </span>
-      <span className="leading-none">{slashCommandLabel(command)}</span>
     </span>
   )
 }

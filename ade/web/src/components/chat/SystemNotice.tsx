@@ -4,7 +4,9 @@ import {
   Check,
   ChevronRight,
   CircleAlert,
+  CircleStop,
   Clock,
+  Copy,
   FileWarning,
   FolderInput,
   Gauge,
@@ -21,15 +23,11 @@ import {
   UserX,
   Wallet,
 } from '@iii-workers/icons'
-import { Fragment, useContext, useId, useState } from 'react'
+import { Fragment, type ReactNode, useContext, useId, useState } from 'react'
+import { Button } from '@/components/shadcn/button'
 import { Chip, type ChipTone } from '@/components/ui/Chip'
-import {
-  CollapsibleCard,
-  CollapsibleCardContent,
-  CollapsibleCardTrigger,
-} from '@/components/ui/CollapsibleCard'
-import { Fact, FactList } from '@/components/ui/FactCard'
-import { Card, CardHighlight } from '@/components/ui/Surface'
+import { parseAccountsError } from '@/lib/backend/claude-accounts'
+import { copyTextToClipboard } from '@/lib/clipboard'
 import { LockedAccountContext } from '@/lib/limit-card'
 import { rememberedProvider } from '@/lib/models-catalog'
 import { skillUpdateSummary } from '@/lib/skill-update'
@@ -46,38 +44,29 @@ import type {
   WorkingDirScope,
 } from '@/types/chat'
 import { CopyMessageButton } from './CopyMessageButton'
+import { useMessageActions } from './MessageMenu'
 import { ModelNoteMarker } from './ModelNoteMarker'
 import { formatProviderLabel } from './model-picker-presentation'
-import { splitNotice } from './system-notice-copy'
-import {
-  TimelineActivityDisclosure,
-  TimelineActivityTrail,
-} from './TimelineActivityTrail'
-
-// viewport: phone chrome — the sm and md utilities here are the console's
-// phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
-// not pane layout; see viewport-breakpoint-conformance.test.ts.
+import { NoteRow } from './NoteRow'
+import { endSentence, sentenceStart, splitNotice } from './system-notice-copy'
 
 /**
  * Every `role: 'system'` entry that is not a compaction marker or an
  * observer fire. Three presentations, chosen by `kind`:
  *
- * - `working-dir` — a session scope change, in the same activity-row grammar
- *  as function calls and observer fires (status icon, kind trail, one line,
- *  disclosure), with the folder mark in `workdir`.
- * - `skills` — the harness re-sent the model its skill index. Same grammar:
- *  one line saying the index moved and how many skills it holds, the list
- *  itself behind the disclosure. The model needs the whole block; a reader
- *  does not.
+ * - `working-dir` — a session scope change, as a quiet row (`NoteRow`): the
+ *  folder's name, and the before and after behind it.
+ * - `skills` — the harness re-sent the model its skill index. The same row:
+ *  how many skills it holds, the list itself behind it. The model needs the
+ *  whole block; a reader does not.
  * - `turn-failure` — a turn the provider or iii could not finish: the
  *  diagnosis card, which leads with WHO has to act (a chip and one plain
  *  sentence) before what happened and what to do.
  * - `model-note` — text the harness or a hook showed the model: the
  *  quietest activity row, what it said behind the disclosure (see
  *   `ModelNoteMarker`).
- * - everything else — a one-line operational status on the StatusPanel
- *  recipe (tinted fill, small icon, headline + detail). No stripe, no
- *  outline, no caps transform.
+ * - everything else — an operational status: a quiet line when it only
+ *  informs, a tinted card when something went wrong or waits on the person.
  */
 export function SystemNotice({ message }: { message: SystemMessage }) {
   if (message.kind === 'working-dir' && message.scope) {
@@ -99,55 +88,80 @@ export function SystemNotice({ message }: { message: SystemMessage }) {
 
 type NoticeTone = NonNullable<SystemMessage['tone']>
 
-const INLINE_TONE: Record<
-  NoticeTone,
-  { fill: string; Icon: LucideIcon; icon: string }
+const CARD_TONE: Record<
+  Exclude<NoticeTone, 'info'>,
+  { look: string; Icon: LucideIcon; icon: string }
 > = {
-  info: { fill: 'bg-surface', Icon: Info, icon: 'text-ink-faint' },
-  warn: { fill: 'bg-warn-muted', Icon: TriangleAlert, icon: 'text-warn' },
-  error: { fill: 'bg-alert-muted', Icon: CircleAlert, icon: 'text-alert' },
+  warn: {
+    look: 'border-attention-edge bg-attention-surface',
+    Icon: TriangleAlert,
+    icon: 'text-attention',
+  },
+  error: {
+    look: 'border-alert/30 bg-alert-muted',
+    Icon: CircleAlert,
+    icon: 'text-alert',
+  },
 }
 
 function InlineNotice({ message }: { message: SystemMessage }) {
   const tone: NoticeTone = message.tone ?? 'info'
-  const { fill, Icon, icon } = INLINE_TONE[tone]
   const { headline, detail } = splitNotice(message.content)
   const rows = technicalRows(message.technicalDetails)
   const actions = message.nextActions?.filter((a) => a.trim().length > 0) ?? []
+  const more = (
+    <>
+      {actions.length > 0 ? <NextActions actions={actions} /> : null}
+      {rows.length > 0 ? <TechnicalDetails rows={rows} /> : null}
+    </>
+  )
+  if (tone === 'info') {
+    const Icon = /^(interrupted|stopped)\b/i.test(headline) ? CircleStop : Info
+    return (
+      <article
+        data-message-role="system-notice"
+        data-message-tone={tone}
+        className="flex min-w-0 items-start gap-2.5 font-sans text-sm text-ink-faint"
+      >
+        <Icon aria-hidden className="mt-0.5 size-4 shrink-0" />
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <p className="text-pretty wrap-break-word">
+            <span data-message-summary>
+              {detail ? endSentence(headline) : headline}
+            </span>
+            {detail ? (
+              <span data-message-detail> {sentenceStart(detail)}</span>
+            ) : null}
+          </p>
+          {more}
+        </div>
+      </article>
+    )
+  }
+  const { look, Icon, icon } = CARD_TONE[tone]
   return (
     <article
       data-message-role="system-notice"
       data-message-tone={tone}
       className={cn(
-        'flex w-fit max-w-full min-w-0 items-start gap-3 rounded-lg px-4 py-3 sm:px-3 sm:py-2.5',
-        fill,
+        'flex w-full min-w-0 items-start gap-3 rounded-xl border px-4 py-3',
+        look,
       )}
     >
-      <Icon
-        aria-hidden
-        className={cn('mt-0.5 size-5 shrink-0 sm:size-4', icon)}
-      />
-      <div className="flex min-w-0 flex-1 flex-col gap-1 font-sans text-base sm:text-sm">
+      <Icon aria-hidden className={cn('mt-0.5 size-4.5 shrink-0', icon)} />
+      <div className="flex min-w-0 flex-1 flex-col gap-1 font-sans text-sm text-ink-faint">
         <div
           data-message-summary
-          className="text-pretty wrap-break-word font-medium text-ink"
+          className="chat-notice__title text-pretty wrap-break-word text-ink"
         >
           {headline}
         </div>
         {detail ? (
-          <div
-            data-message-detail
-            className="text-pretty wrap-break-word text-ink-faint"
-          >
-            {detail}
+          <div data-message-detail className="text-pretty wrap-break-word">
+            {sentenceStart(detail)}
           </div>
         ) : null}
-        {actions.length > 0 ? (
-          <NextActions actions={actions} className="mt-1" />
-        ) : null}
-        {rows.length > 0 ? (
-          <TechnicalDetails rows={rows} className="mt-1" />
-        ) : null}
+        {more}
       </div>
     </article>
   )
@@ -170,6 +184,19 @@ const CATEGORY_ICON: Record<TurnFailureCategory, LucideIcon> = {
   internal: ServerCrash,
   unknown: CircleAlert,
 }
+
+/**
+ * What running the turn again can't help: a message that never left (it is
+ * back in the composer), a chat still being prepared, one that is full, and
+ * an account at its limit, which has its own card above the composer.
+ */
+const NO_RETRY: ReadonlySet<TurnFailureCategory> = new Set([
+  'send',
+  'preparing',
+  'context',
+  'usage-limit',
+  'account',
+])
 
 const OWNER_CHIP: Record<TurnFailureOwner, ChipTone> = {
   user: 'warning',
@@ -236,73 +263,66 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
       : null,
   ].filter((fact) => fact !== null)
 
+  const { retry } = useMessageActions()
+  const canRetry =
+    retry?.failureId === message.id && !NO_RETRY.has(presentation.category)
+
   return (
     <article
-      className="w-full"
+      className="w-full overflow-hidden rounded-xl border border-edge bg-card font-sans"
       data-message-role="turn-failure"
       data-message-tone="error"
       data-failure-category={presentation.category}
       data-failure-owner={presentation.owner}
       aria-labelledby={titleId}
     >
-      <Card className="@container gap-0 py-0">
-        <div className="flex flex-col gap-3 p-4 sm:p-3.5">
-          <header className="flex min-w-0 items-start gap-2.5">
-            {/* The status colour is on the glyph alone: a tinted tile, the
-                chip and the panel below all shouting at once made a limit
-                read like an outage. */}
-            <Icon
-              aria-hidden
-              className={cn(
-                'mt-0.5 size-4 shrink-0',
-                severity === 'warn' ? 'text-warn' : 'text-alert',
-              )}
-            />
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <h3
-                id={titleId}
-                className="min-w-0 text-balance font-inter text-base font-medium text-ink sm:text-sm"
-              >
-                {presentation.title}
-              </h3>
+      <div className="flex items-start gap-3 p-3.5">
+        {/* The status colour is on the glyph alone: a tinted tile, the chip
+            and the panel below all shouting at once made a limit read like
+            an outage. */}
+        <Icon
+          aria-hidden
+          className={cn(
+            'mt-0.5 size-4.5 shrink-0',
+            severity === 'warn' ? 'text-warn' : 'text-alert',
+          )}
+        />
+        <div className="chat-failure__words flex min-w-0 flex-1 flex-col gap-2">
+          <header className="flex flex-col gap-1.5">
+            <h3
+              id={titleId}
+              className="text-base leading-5.25 font-semibold text-balance text-ink"
+            >
+              {presentation.title}
+            </h3>
+            <div className="flex min-w-0 items-center gap-2">
+              <Chip tone={OWNER_CHIP[presentation.owner]} className="shrink-0">
+                {presentation.ownerLabel}
+              </Chip>
               {details?.provider || details?.model ? (
-                <div className="flex min-w-0 items-center gap-1.5 font-mono text-xs text-ink-faint">
-                  {details.provider ? (
-                    <span className="shrink-0">{details.provider}</span>
-                  ) : null}
-                  {details.provider && details.model ? (
-                    <span aria-hidden>/</span>
-                  ) : null}
-                  {details.model ? (
-                    <span className="min-w-0 truncate">{details.model}</span>
-                  ) : null}
-                </div>
+                <span className="min-w-0 truncate font-mono text-xs text-ink-faint">
+                  {[details.provider, details.model].filter(Boolean).join('/')}
+                </span>
               ) : null}
             </div>
-            <Chip tone={OWNER_CHIP[presentation.owner]} className="shrink-0">
-              {presentation.ownerLabel}
-            </Chip>
           </header>
 
           <p
             data-failure-ownership
-            className="text-pretty wrap-break-word pl-6.5 font-inter text-base text-ink-faint sm:text-sm"
+            className="text-pretty wrap-break-word text-ink-faint"
           >
             {presentation.ownership}
           </p>
 
           {facts.length > 0 ? (
-            <ul className="flex flex-col gap-1.5 pl-6.5 font-inter text-sm text-ink-faint sm:text-body">
+            <ul className="flex flex-col gap-1.5 text-sm text-ink-faint">
               {facts.map(({ key, Icon: FactIcon, text }) => (
                 <li
                   key={key}
                   data-failure-fact={key}
                   className="flex min-w-0 items-start gap-2"
                 >
-                  <FactIcon
-                    aria-hidden
-                    className="mt-0.5 size-4 shrink-0 text-ink-faint"
-                  />
+                  <FactIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
                   <span className="text-pretty">{text}</span>
                 </li>
               ))}
@@ -313,11 +333,43 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
             actions={presentation.actions}
             note={presentation.providerNote}
           />
+          {canRetry && retry ? <TryAgain run={retry.run} /> : null}
         </div>
+      </div>
 
-        {rows.length > 0 ? <FailureDetails rows={rows} /> : null}
-      </Card>
+      {rows.length > 0 ? <FailureDetails rows={rows} /> : null}
     </article>
+  )
+}
+
+/** Runs the failed turn again; what was already written stays above. */
+function TryAgain({ run }: { run: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  return (
+    <div className="flex flex-col items-start gap-2 pt-1">
+      <Button
+        data-failure-retry=""
+        disabled={busy}
+        className="pointer-coarse:h-control-touch"
+        onClick={() => {
+          setBusy(true)
+          setError(null)
+          // The turn that starts puts this card's button away.
+          run().catch((cause: unknown) => {
+            setError(parseAccountsError(cause).message)
+            setBusy(false)
+          })
+        }}
+      >
+        Try again
+      </Button>
+      {error ? (
+        <p role="alert" className="text-sm wrap-break-word text-alert">
+          {error}
+        </p>
+      ) : null}
+    </div>
   )
 }
 
@@ -327,7 +379,7 @@ function FailureSteps({ actions, note }: { actions: string[]; note?: string }) {
   return (
     <section
       data-message-next-actions
-      className="flex flex-col gap-1 pl-6.5 font-inter text-base text-pretty text-ink sm:text-sm"
+      className="flex flex-col gap-1 text-pretty text-ink"
     >
       {actions.map((action) => (
         <p key={action} data-step>
@@ -346,47 +398,66 @@ function FailureSteps({ actions, note }: { actions: string[]; note?: string }) {
   )
 }
 
-/** The card's footer band: the raw error behind a disclosure, with a copy
- button that stays reachable while it is closed. */
+/** The card's footer: the raw error behind a row, with a copy for a report. */
 function FailureDetails({ rows }: { rows: TechnicalRow[] }) {
-  const copyText = () => rows.map(([k, v]) => `${k}: ${v}`).join('\n')
   return (
     <details
       data-message-technical-details
       className="group border-t border-edge"
     >
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-2.5 font-inter text-sm text-ink-faint select-none hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-inset focus-visible:outline-ring sm:px-3.5 [&::-webkit-details-marker]:hidden">
+      <summary className="flex min-h-control-touch cursor-pointer list-none items-center gap-2 px-3.5 text-sm text-ink-faint select-none hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-inset focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+        <span className="flex-1">Technical details</span>
         <ChevronRight
           aria-hidden
-          className="size-4 shrink-0 transition-transform duration-(--motion-duration-control) ease-(--motion-ease-standard) group-open:rotate-90"
+          className="size-3.5 shrink-0 transition-transform duration-(--motion-duration-control) ease-(--motion-ease-standard) group-open:rotate-90"
         />
-        <span className="flex-1">Technical details</span>
-        <span className="hidden font-mono text-xs group-open:hidden @md:inline">
-          {rows.find(([label]) => label === 'Code')?.[1]}
-        </span>
       </summary>
-      <div className="flex flex-col gap-3 px-4 pb-4 sm:px-3.5 sm:pb-3.5">
-        <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-md bg-surface p-3">
-          {rows.map(([label, value]) => (
-            <Fragment key={label}>
-              <dt className="font-inter text-xs leading-5 text-ink-faint">
-                {label}
-              </dt>
-              <dd
-                data-technical-detail={label.toLowerCase()}
-                className="min-w-0 font-mono text-xs leading-5 break-words text-ink"
-              >
-                {value}
-              </dd>
-            </Fragment>
-          ))}
-        </dl>
-        <div className="flex items-center gap-1.5 font-inter text-sm text-ink-faint">
-          <CopyMessageButton text={copyText} label="copy technical details" />
-          <span>Copy for a bug report</span>
-        </div>
+      <div className="px-3.5 pb-1">
+        <TechnicalList rows={rows} />
+        <CopyReport rows={rows} />
       </div>
     </details>
+  )
+}
+
+function TechnicalList({ rows }: { rows: TechnicalRow[] }) {
+  return (
+    <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3.5 gap-y-2 text-body">
+      {rows.map(([label, value]) => (
+        <Fragment key={label}>
+          <dt className="text-ink-faint">{label}</dt>
+          <dd
+            data-technical-detail={label.toLowerCase()}
+            className="min-w-0 font-mono break-words text-ink select-text"
+          >
+            {value}
+          </dd>
+        </Fragment>
+      ))}
+    </dl>
+  )
+}
+
+/** The details as text, for whoever gets the report. */
+function CopyReport({ rows }: { rows: TechnicalRow[] }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <Button
+      variant="ghost"
+      className="-ml-2 px-2 text-body pointer-coarse:h-control-touch"
+      aria-label={copied ? 'copied' : 'copy technical details'}
+      onClick={() => {
+        const text = rows.map(([k, v]) => `${k}: ${v}`).join('\n')
+        void copyTextToClipboard(text).then((ok) => {
+          if (!ok) return
+          setCopied(true)
+          window.setTimeout(() => setCopied(false), 1200)
+        })
+      }}
+    >
+      {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
+      {copied ? 'Copied' : 'Copy for a bug report'}
+    </Button>
   )
 }
 
@@ -399,7 +470,6 @@ function WorkingDirMarker({
   message: SystemMessage
   scope: WorkingDirScope
 }) {
-  const [open, setOpen] = useState(false)
   const previous = scope.previousPath ?? null
   const copy = workingDirCopy(scope)
   return (
@@ -408,102 +478,59 @@ function WorkingDirMarker({
       data-message-role="working-dir"
       data-message-id={message.id}
       data-working-dir-cause={scope.cause}
-      data-expanded={open}
     >
-      <CollapsibleCard
-        open={open}
-        onOpenChange={setOpen}
-        className={cn(
-          '@container observer-activity-collapsible',
-          !open && 'observer-activity-collapsible--compact',
-        )}
+      <NoteRow
+        kind="working-dir"
+        name="working directory details"
+        title={message.content}
+        icon={
+          scope.cause === 'unavailable' ? (
+            <TriangleAlert className="text-warn" />
+          ) : (
+            <FolderInput />
+          )
+        }
+        label={`Folder ${copy.verb}`}
+        detail={copy.path ? <PathTail path={copy.path} /> : null}
       >
-        <CollapsibleCardTrigger
-          className="group observer-activity-collapsible__trigger select-none"
-          aria-label={`${open ? 'Hide' : 'Show'} working directory details`}
-        >
-          <div className="flex w-full min-w-0 items-center gap-2">
-            <span
-              aria-hidden="true"
-              className="activity-status-icon"
-              data-status={scope.cause === 'unavailable' ? 'error' : 'done'}
-            >
-              <span data-activity-status-layer="error">
-                <CircleAlert strokeWidth={2.5} className="size-4 text-warn" />
-              </span>
-              <span data-activity-status-layer="done">
-                <Check
-                  strokeWidth={2.5}
-                  className="size-4 text-muted-foreground"
-                />
-              </span>
+        <NoteWords title={copy.title}>{copy.description}</NoteWords>
+        <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3.5 gap-y-1 text-body">
+          {scope.cause !== 'selected' || previous !== null ? (
+            <>
+              <dt>Before</dt>
+              <dd className="min-w-0 font-mono wrap-break-word">
+                {previous ?? 'unscoped'}
+              </dd>
+            </>
+          ) : null}
+          <dt>Now</dt>
+          <dd className="flex min-w-0 items-center gap-1 font-mono text-ink">
+            <span className="min-w-0 wrap-break-word">
+              {scope.path ?? 'unscoped'}
             </span>
-            <TimelineActivityTrail kind="working-dir" />
-            <div
-              data-message-summary
-              className="flex min-w-0 flex-1 items-baseline gap-1.5 font-sans text-sm text-muted-foreground sm:text-body"
-              title={message.content}
-            >
-              {/* The noun rides only where it fits: on a phone the folder
- glyph says "working directory" and the line keeps the path. */}
-              <span className="shrink-0 truncate">
-                <span className="@lg:hidden">Folder </span>
-                <span className="hidden @lg:inline">Working directory </span>
-                {copy.verb}
-              </span>
-              {copy.path ? (
-                <PathTail path={copy.path} muted={copy.pathMuted} />
-              ) : null}
-            </div>
-            <TimelineActivityDisclosure />
-          </div>
-        </CollapsibleCardTrigger>
-
-        <CollapsibleCardContent>
-          <div className="flex flex-col gap-4 border-t border-edge p-4 sm:p-3">
-            <div className="flex min-w-0 items-start gap-3">
-              <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-workdir-muted sm:size-9">
-                <FolderInput
-                  aria-hidden
-                  className="size-5 shrink-0 text-workdir sm:size-4"
-                />
-              </div>
-              <div className="flex min-w-0 flex-1 flex-col gap-1 font-sans text-base sm:text-sm">
-                <div className="font-semibold text-ink">{copy.title}</div>
-                <p className="text-pretty wrap-break-word text-ink-faint">
-                  {copy.description}
-                </p>
-              </div>
-            </div>
-            <CardHighlight className="p-3">
-              <FactList className="gap-y-2">
-                {scope.cause !== 'selected' || previous !== null ? (
-                  <Fact label="Before" mono muted>
-                    {previous ?? 'unscoped'}
-                  </Fact>
-                ) : null}
-                <Fact
-                  label="Now"
-                  mono
-                  className="flex min-w-0 items-baseline gap-2"
-                >
-                  <span className="min-w-0 wrap-break-word">
-                    {scope.path ?? 'unscoped'}
-                  </span>
-                  {scope.path ? (
-                    <CopyMessageButton
-                      text={scope.path}
-                      label="copy path"
-                      className="shrink-0 self-center"
-                    />
-                  ) : null}
-                </Fact>
-              </FactList>
-            </CardHighlight>
-          </div>
-        </CollapsibleCardContent>
-      </CollapsibleCard>
+            {scope.path ? (
+              <CopyMessageButton text={scope.path} label="copy path" />
+            ) : null}
+          </dd>
+        </dl>
+      </NoteRow>
     </article>
+  )
+}
+
+/** What happened, and what it means for the next message. */
+function NoteWords({
+  title,
+  children,
+}: {
+  title: string
+  children: ReactNode
+}) {
+  return (
+    <div className="flex flex-col gap-0.5">
+      <div className="font-medium text-ink">{title}</div>
+      <p className="text-pretty wrap-break-word">{children}</p>
+    </div>
   )
 }
 
@@ -512,25 +539,20 @@ function WorkingDirMarker({
  * directories truncate from the right, the last segment never shrinks, so a
  * narrow phone still reads `…/workers/harness` rather than `/Us…`.
  */
-function PathTail({ path, muted = false }: { path: string; muted?: boolean }) {
+function PathTail({ path }: { path: string }) {
   const cut = path.lastIndexOf('/')
   const head = cut > 0 ? path.slice(0, cut) : ''
   const tail = cut >= 0 ? path.slice(cut) : path
   return (
     <span
-      className={cn(
-        'flex min-w-0 items-baseline overflow-hidden font-mono',
-        muted ? 'text-ink-faint' : 'text-ink',
-      )}
+      className="flex min-w-0 items-baseline overflow-hidden font-mono"
       data-working-dir-path={path}
     >
       {/* Only the parent path gives way (down to its ellipsis); the folder
  name never shrinks. Flex would otherwise hand the name a sub-pixel
  share of the shortfall and clip it to `/worke…` while the parent
  still has room. A name too long for a phone clips at the row edge. */}
-      {head ? (
-        <span className="min-w-4 truncate text-ink-faint">{head}</span>
-      ) : null}
+      {head ? <span className="min-w-4 truncate">{head}</span> : null}
       <span className="shrink-0">{tail}</span>
     </span>
   )
@@ -540,8 +562,6 @@ function workingDirCopy(scope: WorkingDirScope): {
   /** Compact-row verb after the noun; the path (when any) follows it. */
   verb: string
   path: string | null
-  /** The path names a folder that no longer exists. */
-  pathMuted?: boolean
   title: string
   description: string
 } {
@@ -558,7 +578,6 @@ function workingDirCopy(scope: WorkingDirScope): {
       return {
         verb: 'gone',
         path: previous,
-        pathMuted: true,
         title: 'Working directory unavailable',
         description: `The saved folder ${previous ?? ''} is no longer available and there is no default to fall back to. From the next message on this session runs unscoped; pick a folder from the composer to scope it again.`,
       }
@@ -598,7 +617,6 @@ function SkillsMarker({
   message: SystemMessage
   update: SkillCatalogUpdate
 }) {
-  const [open, setOpen] = useState(false)
   const copy = skillsCopy(update)
   return (
     <article
@@ -607,104 +625,46 @@ function SkillsMarker({
       data-message-id={message.id}
       data-skills-available={update.available}
       data-skills-count={update.entries.length}
-      data-expanded={open}
     >
-      <CollapsibleCard
-        open={open}
-        onOpenChange={setOpen}
-        className={cn(
-          '@container observer-activity-collapsible',
-          !open && 'observer-activity-collapsible--compact',
-        )}
+      <NoteRow
+        kind="skills"
+        name="the skill index"
+        title={copy.title}
+        icon={
+          update.available ? (
+            <BookOpen />
+          ) : (
+            <TriangleAlert className="text-warn" />
+          )
+        }
+        label="Skills"
+        detail={<span className="truncate">{skillUpdateSummary(update)}</span>}
       >
-        <CollapsibleCardTrigger
-          className="group observer-activity-collapsible__trigger select-none"
-          aria-label={`${open ? 'Hide' : 'Show'} the skill index`}
-        >
-          <div className="flex w-full min-w-0 items-center gap-2">
-            <span
-              aria-hidden="true"
-              className="activity-status-icon"
-              data-status={update.available ? 'done' : 'error'}
-            >
-              <span data-activity-status-layer="error">
-                <CircleAlert strokeWidth={2.5} className="size-4 text-warn" />
-              </span>
-              <span data-activity-status-layer="done">
-                <Check
-                  strokeWidth={2.5}
-                  className="size-4 text-muted-foreground"
-                />
-              </span>
-            </span>
-            <TimelineActivityTrail kind="skills" />
-            <div
-              data-message-summary
-              className="min-w-0 flex-1 truncate font-sans text-sm text-muted-foreground sm:text-body"
-              title={copy.title}
-            >
-              <span>Skills </span>
-              {skillUpdateSummary(update)}
-            </div>
-            <TimelineActivityDisclosure />
-          </div>
-        </CollapsibleCardTrigger>
-
-        <CollapsibleCardContent>
-          <div className="flex flex-col gap-4 border-t border-edge p-4 sm:p-3">
-            <div className="flex min-w-0 items-start gap-3">
-              <div
-                className={cn(
-                  'flex size-10 shrink-0 items-center justify-center rounded-lg sm:size-9',
-                  update.available ? 'bg-surface' : 'bg-warn-muted',
-                )}
-              >
-                <BookOpen
-                  aria-hidden
-                  className={cn(
-                    'size-5 shrink-0 sm:size-4',
-                    update.available ? 'text-ink-faint' : 'text-warn',
-                  )}
-                />
-              </div>
-              <div className="flex min-w-0 flex-1 flex-col gap-1 font-sans text-base sm:text-sm">
-                <div className="font-semibold text-ink">{copy.title}</div>
-                <p className="text-pretty wrap-break-word text-ink-faint">
-                  {copy.description}
-                </p>
-              </div>
-            </div>
-            {update.entries.length > 0 ? (
-              <CardHighlight className="p-3">
-                <ul data-skills-list className="flex flex-col gap-2.5 sm:gap-2">
-                  {update.entries.map((entry) => (
-                    <li
-                      key={entry.id}
-                      className="grid min-w-0 grid-cols-1 gap-x-4 gap-y-0.5 @2xl:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]"
-                    >
-                      <span
-                        data-skill-id
-                        className="min-w-0 truncate font-mono text-xs leading-5 text-ink"
-                        title={entry.id}
-                      >
-                        {entry.id}
-                      </span>
-                      {entry.description ? (
-                        <span
-                          className="line-clamp-2 min-w-0 font-sans text-body leading-5 text-ink-faint"
-                          title={entry.description}
-                        >
-                          {entry.description}
-                        </span>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-              </CardHighlight>
-            ) : null}
-          </div>
-        </CollapsibleCardContent>
-      </CollapsibleCard>
+        <NoteWords title={copy.title}>{copy.description}</NoteWords>
+        {update.entries.length > 0 ? (
+          <ul data-skills-list className="flex flex-col gap-2">
+            {update.entries.map((entry) => (
+              <li key={entry.id} className="flex min-w-0 flex-col">
+                <span
+                  data-skill-id
+                  className="min-w-0 truncate font-mono text-body text-ink"
+                  title={entry.id}
+                >
+                  {entry.id}
+                </span>
+                {entry.description ? (
+                  <span
+                    className="line-clamp-2 min-w-0 text-body"
+                    title={entry.description}
+                  >
+                    {entry.description}
+                  </span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </NoteRow>
     </article>
   )
 }
@@ -740,23 +700,11 @@ function skillsCopy(update: SkillCatalogUpdate): {
 
 /* ───────────────────────────── shared bits ─────────────────────────── */
 
-function NextActions({
-  actions,
-  className,
-}: {
-  actions: string[]
-  className?: string
-}) {
+function NextActions({ actions }: { actions: string[] }) {
   return (
-    <div
-      data-message-next-actions
-      className={cn(
-        'flex min-w-0 flex-1 flex-col gap-1.5 font-sans text-base sm:text-sm',
-        className,
-      )}
-    >
+    <div data-message-next-actions className="flex min-w-0 flex-col gap-1 pt-1">
       <div className="font-medium text-ink">What you can do</div>
-      <ol className="flex list-decimal flex-col gap-1 pl-4 text-pretty text-ink-faint marker:text-ink-ghost">
+      <ol className="flex list-decimal flex-col gap-1 pl-4 text-pretty">
         {actions.map((action) => (
           <li key={action}>{action}</li>
         ))}
@@ -787,41 +735,19 @@ function technicalRows(
   })
 }
 
-function TechnicalDetails({
-  rows,
-  className,
-}: {
-  rows: TechnicalRow[]
-  className?: string
-}) {
-  const copyText = () => rows.map(([k, v]) => `${k}: ${v}`).join('\n')
+function TechnicalDetails({ rows }: { rows: TechnicalRow[] }) {
   return (
-    <details data-message-technical-details className={cn('group', className)}>
-      <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 font-sans text-base font-medium text-ink-faint select-none hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50 sm:text-sm [&::-webkit-details-marker]:hidden">
+    <details data-message-technical-details className="group">
+      <summary className="flex min-h-control-md w-fit cursor-pointer list-none items-center gap-1.5 text-sm text-ink-faint select-none hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50 pointer-coarse:min-h-control-touch [&::-webkit-details-marker]:hidden">
+        <span>Technical details</span>
         <ChevronRight
           aria-hidden
-          className="size-4 shrink-0 text-ink-ghost transition-transform duration-(--motion-duration-control) ease-(--motion-ease-standard) group-open:rotate-90"
+          className="size-3.5 shrink-0 transition-transform duration-(--motion-duration-control) ease-(--motion-ease-standard) group-open:rotate-90"
         />
-        <span>Technical details</span>
       </summary>
-      <div className="mt-2 flex flex-col gap-2">
-        <FactList className="gap-y-1.5">
-          {rows.map(([label, value]) => (
-            <Fact
-              key={label}
-              label={label}
-              mono
-              muted
-              data-technical-detail={label.toLowerCase()}
-            >
-              {value}
-            </Fact>
-          ))}
-        </FactList>
-        <div className="flex items-center gap-1.5 font-sans text-sm text-ink-faint sm:text-body">
-          <CopyMessageButton text={copyText} label="copy technical details" />
-          <span>Copy for a bug report</span>
-        </div>
+      <div className="pt-1">
+        <TechnicalList rows={rows} />
+        <CopyReport rows={rows} />
       </div>
     </details>
   )

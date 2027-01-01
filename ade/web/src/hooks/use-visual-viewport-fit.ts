@@ -12,7 +12,8 @@ import { DESKTOP_POINTER_QUERY, useMediaQuery } from './use-media-query'
  * ends up half under the keys. Mirroring the visual viewport — its height,
  * and its pan as a translate — puts the shell's bottom edge right above the
  * keyboard, and the flex column inside (header, transcript, composer) lays
- * itself out for the room that is actually on screen.
+ * itself out for the room that is actually on screen. `--visible-height` says
+ * how much that is, to what inside caps its own height (no `vh` unit knows).
  *
  * Styles go straight onto the node: `scroll` fires per frame while the
  * viewport pans, and a state update at the app's root would re-render
@@ -33,6 +34,7 @@ export function useVisualViewportFit(ref: RefObject<HTMLElement | null>) {
       node.style.removeProperty('height')
       node.style.removeProperty('min-height')
       node.style.removeProperty('transform')
+      node.style.removeProperty('--visible-height')
     }
     const fit = () => {
       // The layout viewport is what `100dvh` resolves to; a visual viewport
@@ -46,6 +48,7 @@ export function useVisualViewportFit(ref: RefObject<HTMLElement | null>) {
       const height = `${viewport.height}px`
       node.style.height = height
       node.style.minHeight = height
+      node.style.setProperty('--visible-height', height)
       node.style.transform =
         viewport.pageTop > 0 ? `translateY(${viewport.pageTop}px)` : ''
     }

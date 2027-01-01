@@ -237,7 +237,8 @@ describe('ChatContextPanel', () => {
     expect(text).toContain('+5')
     expect(text).toContain('−1')
     expect(text).toContain('Branch PR')
-    expect(text).toContain('#9 · open')
+    expect(text).toContain('#9Branch PR')
+    expect(text).toContain('Open')
     expect(text).toContain('1 failing')
   })
 
@@ -328,7 +329,7 @@ describe('ChatContextPanel', () => {
     )
   })
 
-  it('marks an ended sub-agent with a quiet dot, never the live green', async () => {
+  it('shows an ended sub-agent as its age, neither live nor green', async () => {
     // The chat's sub-agent card says "Ended" with no green; the panel row
     // showed a green dot beside it that read as "active" (QA 2026-11-16).
     const main = chat('main')
@@ -343,7 +344,7 @@ describe('ChatContextPanel', () => {
     expect(row).not.toBeNull()
     expect(row?.querySelector('.bg-ok')).toBeNull()
     expect(row?.querySelector('.bg-accent')).toBeNull()
-    expect(row?.querySelector('.bg-ink-ghost')).not.toBeNull()
+    expect(row?.querySelector('[data-running]')).toBeNull()
     expect(view.textContent).not.toContain('1 active')
   })
 
@@ -615,7 +616,7 @@ describe('ChatContextPanel', () => {
         expect(header().textContent).toContain('2 new errors')
         expect(header().textContent).toContain('9')
         expect(header().textContent).toContain('1 running')
-        expect(header().querySelector('.pulse-dot')).not.toBeNull()
+        expect(header().querySelector('[data-running]')).not.toBeNull()
         expect(section().textContent).toContain('errors of main')
 
         act(() => report({ empty: true }))
@@ -780,11 +781,11 @@ describe('ChatContextPanel', () => {
       expect(ghCalls().filter((c) => c.startsWith('pr list'))).toHaveLength(1)
 
       // `gh` stops answering: the count stays, and no longer looks live.
-      expect(section?.querySelector('.pulse-dot')).not.toBeNull()
+      expect(section?.querySelector('[data-running]')).not.toBeNull()
       checks = null
       for (let i = 0; i < MISSED_READS; i++) await tick()
       expect(section?.textContent).toContain('last known: 3 of 22 running')
-      expect(section?.querySelector('.pulse-dot')).toBeNull()
+      expect(section?.querySelector('[data-running]')).toBeNull()
 
       checks = buckets(0)
       for (let i = 0; i < SLOW_ROUND; i++) await tick()

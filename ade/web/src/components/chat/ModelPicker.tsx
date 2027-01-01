@@ -9,7 +9,9 @@ import {
   Zap,
 } from '@iii-workers/icons'
 import {
+  type CSSProperties,
   type KeyboardEvent,
+  type ReactNode,
   type RefObject,
   useCallback,
   useEffect,
@@ -26,6 +28,9 @@ import {
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
+import { SearchField } from '@/components/ui/SearchField'
+import { SheetPage } from '@/components/ui/SheetNavigation'
+import { useKeyboardLift } from '@/hooks/use-keyboard-lift'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
@@ -36,6 +41,7 @@ import {
 } from '@/lib/models-catalog'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import {
+  PINNED_MODELS_MAX,
   type PinnedModel,
   resolvePinnedModels,
   savePinnedModels,
@@ -59,7 +65,11 @@ import {
 } from '@/types/chat'
 import { AccountDot } from './AccountCard'
 import { AddProviderPanel } from './AddProviderPanel'
-import { ModelDetailsPopover } from './ModelDetailsPopover'
+import {
+  ModelDetails,
+  ModelDetailsPopover,
+  type ModelDetailsProps,
+} from './ModelDetailsPopover'
 import {
   ConnectionIcon,
   ModelIdentityMeta,
@@ -67,6 +77,15 @@ import {
 } from './ModelIdentity'
 import { ModelLibraryDialog } from './ModelLibraryDialog'
 import { ModelMark } from './ModelMark'
+import {
+  ModelFacts,
+  ModelFoot,
+  ModelsLoading,
+  NeedsNote,
+  NoModelMatches,
+  NoProviders,
+  ProviderHead,
+} from './ModelRows'
 import {
   AUTOMATIC_ROW,
   automaticMatches,
@@ -90,10 +109,9 @@ import {
 import { PinnedModelMenu } from './PinnedModelMenu'
 import { ProviderConfigurationPanel } from './ProviderConfigurationPanel'
 import { ProviderIcon } from './ProviderIcon'
-import { ReasoningEffortSlider } from './ReasoningEffortSlider'
+import { effortStopLabel } from './ReasoningEffortSlider'
 import {
   effectiveSpeed,
-  SpeedControl,
   speedLabel,
   speedOptionsFor,
   TOGGLE_FAST_BINDING,
@@ -152,48 +170,79 @@ export interface ModelPickerProps {
   triggerAppearance?: 'default' | 'subtle'
 }
 
-interface PickerSubpageHeaderProps {
+interface PickerSubpageProps {
   title: string
-  description: string
-  onBack?: () => void
+  description?: string
+  onBack: () => void
+  /** The menu's back button, focused when the page opens (a sheet page
+   *  focuses its own). */
   backButtonRef?: RefObject<HTMLButtonElement | null>
   /** Held while the page waits on something (an add opening its settings). */
   backDisabled?: boolean
+  /** In the phone's sheet, where a page is a `SheetPage`. */
+  sheet: boolean
+  children: ReactNode
 }
 
-function PickerSubpageHeader({
+/** A page of the picker behind its models: a back arrow, what it is, and
+ *  its content, which scrolls inside itself. */
+function PickerSubpage({
   title,
   description,
   onBack,
   backButtonRef,
   backDisabled,
-}: PickerSubpageHeaderProps) {
+  sheet,
+  children,
+}: PickerSubpageProps) {
+  if (sheet) {
+    return (
+      <SheetPage
+        title={title}
+        description={description}
+        // The sheet names itself after the page (`sheetHeading`).
+        dialogSemantics={false}
+        onBack={onBack}
+        backLabel="back to models"
+        backDisabled={backDisabled}
+        contentClassName="flex flex-col overflow-hidden"
+      >
+        {children}
+      </SheetPage>
+    )
+  }
   return (
-    <div className="flex shrink-0 items-start gap-2 px-4 py-3 pr-12">
-      {onBack ? (
+    <>
+      <div className="flex shrink-0 items-start gap-2 border-b border-edge px-3 py-2.5">
         <IconButton
           ref={backButtonRef}
           label="back to models"
           tooltip="Back to models"
           disabled={backDisabled}
           onClick={onBack}
-          className="relative"
         >
-          <span
-            className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-            aria-hidden="true"
-          />
           <ArrowLeft className="size-4 shrink-0" aria-hidden />
         </IconButton>
-      ) : null}
-      <div className={cn('min-w-0 flex-1', onBack && 'pt-0.5')}>
-        <h2 className="font-inter text-lg font-semibold text-ink">{title}</h2>
-        <p className="font-inter text-sm text-pretty text-ink-faint">
-          {description}
-        </p>
+        <div className="min-w-0 flex-1">
+          <h2 className="font-inter text-base font-semibold text-ink">
+            {title}
+          </h2>
+          {description ? (
+            <p className="font-inter text-body text-pretty text-ink-faint">
+              {description}
+            </p>
+          ) : null}
+        </div>
       </div>
-    </div>
+      {children}
+    </>
   )
+}
+
+/** Mounted inside the sheet, so its ref is set when the hook reads it. */
+function KeyboardLift({ sheet }: { sheet: RefObject<HTMLElement | null> }) {
+  useKeyboardLift(sheet)
+  return null
 }
 
 /**
@@ -346,7 +395,7 @@ function commitModelSelection(args: {
   }
 }
 
-type PickerPage = 'models' | 'provider' | 'add-provider'
+type PickerPage = 'models' | 'details' | 'provider' | 'add-provider'
 
 export function ModelPicker({
   value,
@@ -374,6 +423,7 @@ export function ModelPicker({
   const mobileSheet = useMediaQuery('(max-width: 767px)')
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const sheetRef = useRef<HTMLDivElement>(null)
   const consumedOpenRequestRef = useRef(openRequest)
   const [configurationProvider, setConfigurationProvider] = useState<
     string | null
@@ -381,6 +431,9 @@ export function ModelPicker({
   const [renderedConfigurationProvider, setRenderedConfigurationProvider] =
     useState<string | null>(null)
   const [addProviderOpen, setAddProviderOpen] = useState(false)
+  // The sheet's page on what the chosen model runs on. The settings opened
+  // from it go back to it.
+  const [detailsOpen, setDetailsOpen] = useState(false)
   // The library dialog behind Manage models: every model, the five slots.
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [menuSide, setMenuSide] = useState<'top' | 'bottom'>('top')
@@ -396,6 +449,7 @@ export function ModelPicker({
   const addProviderBackRef = useRef<HTMLButtonElement | null>(null)
   const configurationOriginRef = useRef<HTMLElement | null>(null)
   const addProviderOriginRef = useRef<HTMLElement | null>(null)
+  const detailsOriginRef = useRef<HTMLElement | null>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
 
   const optionsById = useMemo(
@@ -489,6 +543,7 @@ export function ModelPicker({
     }
     setConfigurationProvider(null)
     setAddProviderOpen(false)
+    setDetailsOpen(false)
     setOpen(true)
   }, [openRequest, pickerDisabled])
 
@@ -510,7 +565,9 @@ export function ModelPicker({
     ? 'provider'
     : addProviderOpen
       ? 'add-provider'
-      : 'models'
+      : detailsOpen
+        ? 'details'
+        : 'models'
 
   useEffect(() => {
     if (activePage === 'provider') {
@@ -530,7 +587,7 @@ export function ModelPicker({
       return () => window.cancelAnimationFrame(frame)
     }
     const returnFocus = returnFocusRef.current
-    if (activePage === 'models' && returnFocus) {
+    if (returnFocus) {
       returnFocusRef.current = null
       returnFocus.focus()
     }
@@ -563,6 +620,14 @@ export function ModelPicker({
       setOpen(false)
       setConfigurationProvider(null)
       setAddProviderOpen(false)
+      setDetailsOpen(false)
+    })
+  }
+
+  function closeProviderConfiguration() {
+    configurationGuard.tryNavigate(() => {
+      returnFocusRef.current = configurationOriginRef.current
+      setConfigurationProvider(null)
     })
   }
 
@@ -573,29 +638,39 @@ export function ModelPicker({
     setConfigurationProvider(providerId)
   }
 
-  const sheetHeading =
-    activePage === 'models'
-      ? 'Model'
-      : activePage === 'add-provider'
-        ? 'Add a provider'
-        : renderedConfigurationProvider
-          ? (formatProviderLabel(renderedConfigurationProvider) ??
-            renderedConfigurationProvider)
-          : 'Provider configuration'
+  const configurationLabel = renderedConfigurationProvider
+    ? (formatProviderLabel(renderedConfigurationProvider) ??
+      renderedConfigurationProvider)
+    : 'Provider configuration'
+  // Names the sheet for assistive tech on every page; drawn on the first.
+  const sheetHeading = {
+    models: 'Model',
+    details: shownName ?? 'Model',
+    'add-provider': 'Add a provider',
+    provider: configurationLabel,
+  }[activePage]
+
+  const details: ModelDetailsProps | null =
+    shownName && provider.id
+      ? {
+          modelId: shownId ?? null,
+          modelLabel: shownName,
+          providerId: provider.id,
+          providerLabel: provider.label,
+          provider: providerEntry,
+          account,
+          unavailable: Boolean(unavailableValue),
+        }
+      : null
 
   // The composer's model chip: an info button right beside the model (with
   // the account's dot when the provider has several); a click opens the
-  // details (provider, login method, account, status).
+  // details (provider, login method, account, status). In a sheet they are
+  // a page of it instead, from the chosen row.
   const detailsButton =
-    subtle && shownName && provider.id ? (
+    subtle && details && !mobileSheet ? (
       <ModelDetailsPopover
-        modelId={shownId ?? null}
-        modelLabel={shownName}
-        providerId={provider.id}
-        providerLabel={provider.label}
-        provider={providerEntry}
-        account={account}
-        unavailable={Boolean(unavailableValue)}
+        {...details}
         size={account?.multiple && account.color ? 'xs' : 'icon-xs'}
         // Its own hover chip, a hair apart from the model's.
         className="ml-0.5"
@@ -704,8 +779,24 @@ export function ModelPicker({
     </Pressable>
   )
 
-  // The models page: the sheet lists the whole catalog on one page; the
-  // desktop menu is the favorites, with the catalog folded under All models.
+  const changeThinkingLevel = (next: ThinkingLevel) => {
+    playUiSound('tick')
+    onThinkingLevelChange(next)
+    if (!safeValue) return
+    effortByModel.current.set(safeValue, next)
+    // A favorite remembers the effort it is used at.
+    if (pinned.some((entry) => entry.id === safeValue)) {
+      savePinnedModels(withPinnedEffort(pinned, safeValue, next))
+    }
+  }
+  const openLibrary = () => {
+    setOpen(false)
+    setLibraryOpen(true)
+  }
+
+  // The models page: the sheet lists the favorites and the whole catalog on
+  // one page; the desktop menu is the favorites, with the catalog folded
+  // under All models.
   const modelsPage = mobileSheet ? (
     <ModelPickerPanel
       value={value}
@@ -718,9 +809,25 @@ export function ModelPicker({
         if (result instanceof Promise) setOpen(false)
         return result
       }}
-      onThinkingLevelChange={onThinkingLevelChange}
+      onThinkingLevelChange={changeThinkingLevel}
       speed={speed}
       onSpeedChange={handleSpeedChange}
+      providers={presentProviders}
+      // A catalog no longer than the favorites can be needs none picked out.
+      pinned={
+        storedPinned !== null || options.length > PINNED_MODELS_MAX
+          ? pinned
+          : undefined
+      }
+      onManage={openLibrary}
+      onDetails={
+        details
+          ? () => {
+              detailsOriginRef.current = rememberActiveElement()
+              setDetailsOpen(true)
+            }
+          : undefined
+      }
       onConfigureProvider={
         showProviderConfiguration ? openProviderConfiguration : undefined
       }
@@ -770,17 +877,7 @@ export function ModelPicker({
         })
         setOpen(false)
       }}
-      onThinkingLevelChange={(next) => {
-        playUiSound('tick')
-        onThinkingLevelChange(next)
-        if (safeValue) {
-          effortByModel.current.set(safeValue, next)
-          // A favorite remembers the effort it is used at.
-          if (pinned.some((entry) => entry.id === safeValue)) {
-            savePinnedModels(withPinnedEffort(pinned, safeValue, next))
-          }
-        }
-      }}
+      onThinkingLevelChange={changeThinkingLevel}
       onPinnedChange={savePinned}
       automatic={
         automatic && {
@@ -797,18 +894,10 @@ export function ModelPicker({
       }
       onAddProvider={showProviderConfiguration ? openAddProvider : undefined}
       showReasoningEffort={showReasoningEffort}
-      onEdit={() => {
-        setOpen(false)
-        setLibraryOpen(true)
-      }}
+      onEdit={openLibrary}
     />
   )
 
-  // The three pages stack in one grid cell: the active one is laid out
-  // and the others slide away (`iii-ui-motion-picker-page`). Stacking
-  // rather than absolute positioning lets the models page size the
-  // desktop popover to its rows; the subpages mount only when open, so
-  // they add no height until then.
   // ⌘⇧E inside the menu: the Fast row names the chord, and the menu renders
   // outside the chat pane where the composer listens for it.
   const toggleFastInMenu = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -821,6 +910,29 @@ export function ModelPicker({
     handleSpeedChange(next)
     return true
   }
+  // The pages stack in one grid cell: the active one is laid out and the
+  // others slide away (`iii-ui-motion-picker-page`). Stacking rather than
+  // absolute positioning lets the models page size the popover or the sheet
+  // to its rows, and it keeps its scroll and its search behind a subpage.
+  // The subpages mount only when open, so they add no height until then.
+  const stackPage = (page: PickerPage, children: ReactNode) => (
+    <div
+      data-active={activePage === page}
+      aria-hidden={activePage !== page}
+      inert={activePage !== page}
+      onKeyDown={
+        mobileSheet && page === 'models' ? undefined : stopMenuTabPropagation
+      }
+      className={cn(
+        'iii-ui-motion-picker-page col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col',
+        page === 'models'
+          ? '[--picker-page-offset:calc(var(--distance-base)*-1)]'
+          : '[--picker-page-offset:var(--distance-base)]',
+      )}
+    >
+      {children}
+    </div>
+  )
   const pickerPages = (
     // biome-ignore lint/a11y/noStaticElementInteractions: only shields its text fields' keys from the menu
     <div
@@ -830,32 +942,42 @@ export function ModelPicker({
       }}
       className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] overflow-hidden"
     >
-      <div
-        data-active={activePage === 'models'}
-        aria-hidden={activePage !== 'models'}
-        inert={activePage !== 'models'}
-        onKeyDown={mobileSheet ? undefined : stopMenuTabPropagation}
-        className="iii-ui-motion-picker-page col-start-1 row-start-1 flex min-h-0 flex-col [--picker-page-offset:calc(var(--distance-base)*-1)]"
-      >
-        {modelsPage}
-      </div>
-
-      <div
-        data-active={activePage === 'add-provider'}
-        aria-hidden={activePage !== 'add-provider'}
-        inert={activePage !== 'add-provider'}
-        onKeyDown={stopMenuTabPropagation}
-        className="iii-ui-motion-picker-page col-start-1 row-start-1 flex min-h-0 flex-col [--picker-page-offset:var(--distance-base)]"
-      >
-        {addProviderOpen ? (
-          <>
-            <PickerSubpageHeader
-              title="Add a provider"
-              description="Provider workers from the workers registry."
-              backButtonRef={addProviderBackRef}
-              onBack={closeAddProvider}
-              backDisabled={addProviderBusy}
+      {stackPage('models', modelsPage)}
+      {stackPage(
+        'details',
+        mobileSheet && detailsOpen && details ? (
+          <PickerSubpage
+            sheet
+            title={details.modelLabel}
+            onBack={() => {
+              returnFocusRef.current = detailsOriginRef.current
+              setDetailsOpen(false)
+            }}
+          >
+            <ModelDetails
+              {...details}
+              page
+              onNavigate={() => setOpen(false)}
+              onConfigureProvider={
+                showProviderConfiguration
+                  ? openProviderConfiguration
+                  : undefined
+              }
             />
+          </PickerSubpage>
+        ) : null,
+      )}
+      {stackPage(
+        'add-provider',
+        addProviderOpen ? (
+          <PickerSubpage
+            sheet={mobileSheet}
+            title="Add a provider"
+            description="Provider workers from the workers registry."
+            backButtonRef={addProviderBackRef}
+            onBack={closeAddProvider}
+            backDisabled={addProviderBusy}
+          >
             <AddProviderPanel
               disabled={disabled}
               onBusyChange={setAddProviderBusy}
@@ -865,40 +987,26 @@ export function ModelPicker({
                   : undefined
               }
             />
-          </>
-        ) : null}
-      </div>
-
-      <div
-        data-active={activePage === 'provider'}
-        aria-hidden={activePage !== 'provider'}
-        inert={activePage !== 'provider'}
-        onKeyDown={stopMenuTabPropagation}
-        className="iii-ui-motion-picker-page col-start-1 row-start-1 flex min-h-0 flex-col [--picker-page-offset:var(--distance-base)]"
-      >
-        {renderedConfigurationProvider ? (
-          <>
-            <PickerSubpageHeader
-              title={
-                formatProviderLabel(renderedConfigurationProvider) ??
-                renderedConfigurationProvider
-              }
-              description="Credentials and provider-specific settings."
-              backButtonRef={providerBackRef}
-              onBack={() =>
-                configurationGuard.tryNavigate(() => {
-                  returnFocusRef.current = configurationOriginRef.current
-                  setConfigurationProvider(null)
-                })
-              }
-            />
+          </PickerSubpage>
+        ) : null,
+      )}
+      {stackPage(
+        'provider',
+        renderedConfigurationProvider ? (
+          <PickerSubpage
+            sheet={mobileSheet}
+            title={configurationLabel}
+            description="Credentials and provider-specific settings."
+            backButtonRef={providerBackRef}
+            onBack={closeProviderConfiguration}
+          >
             <ProviderConfigurationPanel
               providerId={renderedConfigurationProvider}
               onDirtyChange={configurationGuard.setDirty}
             />
-          </>
-        ) : null}
-      </div>
+          </PickerSubpage>
+        ) : null,
+      )}
     </div>
   )
 
@@ -910,13 +1018,14 @@ export function ModelPicker({
             {pickerTrigger}
             <BottomSheet open={open} onOpenChange={handleOpenChange}>
               <BottomSheetContent
+                ref={sheetRef}
                 heading={sheetHeading}
                 headerClassName={
                   activePage === 'models' ? undefined : 'sr-only'
                 }
                 closeLabel="Close model picker"
-                className="h-[min(82dvh,720px)]"
               >
+                <KeyboardLift sheet={sheetRef} />
                 {pickerPages}
               </BottomSheetContent>
             </BottomSheet>
@@ -967,7 +1076,12 @@ export function ModelPicker({
 
         <ModelLibraryDialog
           open={libraryOpen}
-          onOpenChange={setLibraryOpen}
+          onOpenChange={(next) => {
+            setLibraryOpen(next)
+            // On a phone the library was a step into the sheet: leaving it
+            // goes back there.
+            if (!next && mobileSheet) setOpen(true)
+          }}
           value={safeValue ?? null}
           options={options}
           providers={presentProviders}
@@ -1014,6 +1128,12 @@ interface ModelPickerPanelProps {
   onConfigureProvider?: (providerId: string) => void
   /** Opens the registry page; absent hides the add affordance. */
   onAddProvider?: () => void
+  /** The favorites, over the catalog; absent lists the catalog alone. */
+  pinned?: readonly PinnedModel[]
+  /** Open the library, where the favorites are pinned and arranged. */
+  onManage?: () => void
+  /** Open the page on what the chosen model runs on. */
+  onDetails?: () => void
   /** Render the effort slider under the list. Defaults on. */
   showReasoningEffort?: boolean
   /** Providers declared to the router; defaults to the chat context. */
@@ -1031,10 +1151,26 @@ interface ModelPickerPanelProps {
   unavailableValue?: ModelId | null
 }
 
+/** One row the arrows walk. A model can be a favorite AND in the catalog, so
+ *  the key, not the model id, names the row. */
+interface PanelRow {
+  key: string
+  id: ModelId
+  /** A favorite's own effort; `undefined` lets the panel remember. */
+  effort?: ThinkingLevel
+}
+
+const PANEL_ROW =
+  'flex min-h-11.5 w-full min-w-0 items-center gap-2.5 rounded-md px-3 text-left text-ink hover:bg-surface-hover active:bg-surface-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40'
+
+/** Five rows: a search never leaves a shorter list than this. */
+const PANEL_MIN_SEARCH_HEIGHT = 5 * 46
+
 /**
- * Inline model selector for an existing sheet page. It deliberately renders
- * no portal or overlay; the same catalog and effort rules power ModelPicker's
- * desktop dropdown and this mobile navigation surface.
+ * The model list of a phone's sheet: the search, the favorites with the
+ * effort each was last used at, the whole catalog under its providers with
+ * what each model reads and costs, and the effort and speed at the foot. It
+ * renders no portal or overlay, so it is a page of whatever sheet holds it.
  */
 export function ModelPickerPanel({
   value,
@@ -1046,6 +1182,9 @@ export function ModelPickerPanel({
   onSpeedChange,
   onConfigureProvider,
   onAddProvider,
+  pinned,
+  onManage,
+  onDetails,
   showReasoningEffort = true,
   providers,
   automatic,
@@ -1066,6 +1205,9 @@ export function ModelPickerPanel({
   // (the choice itself) and arrows walk from there; typing or hovering pins
   // an explicit row.
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
+  // The list's height when a search began: results scroll inside it, so the
+  // sheet never jumps as the filter narrows or widens them.
+  const [heldHeight, setHeldHeight] = useState<number | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const optionsById = useMemo(
     () => new Map(options.map((option) => [option.id, option])),
@@ -1099,18 +1241,39 @@ export function ModelPickerPanel({
       ? automatic
       : undefined
   const automaticSelected = automaticRow !== undefined && value == null
-  const visibleIds = [
-    ...(automaticRow ? [AUTOMATIC_ROW] : []),
+  // The chosen model is always among the favorites: one an agent profile
+  // picked, say, leads them.
+  const favorites: PanelRow[] =
+    searching || !pinned
+      ? []
+      : [
+          ...(safeValue && !pinned.some((entry) => entry.id === safeValue)
+            ? [{ id: safeValue }]
+            : []),
+          ...pinned.filter((entry) => optionsById.has(entry.id)),
+        ].map((entry) => ({ ...entry, key: `fav:${entry.id}` }))
+  const visibleRows: PanelRow[] = [
+    ...(automaticRow ? [{ key: AUTOMATIC_ROW, id: '' }] : []),
+    ...favorites,
     ...(searching
       ? searchRows.flatMap((row) =>
-          row.kind === 'model' ? [row.option.id] : [],
+          row.kind === 'model'
+            ? [{ key: row.option.id, id: row.option.id }]
+            : [],
         )
-      : groups.flatMap((group) => group.options.map((option) => option.id))),
+      : groups.flatMap((group) =>
+          group.options.map((option) => ({ key: option.id, id: option.id })),
+        )),
   ]
   const resolvedActiveIndex =
-    activeIndex ?? Math.max(0, safeValue ? visibleIds.indexOf(safeValue) : 0)
-  const activeId =
-    visibleIds[Math.min(resolvedActiveIndex, visibleIds.length - 1)]
+    activeIndex ??
+    Math.max(
+      0,
+      safeValue ? visibleRows.findIndex((row) => row.id === safeValue) : 0,
+    )
+  const activeRow =
+    visibleRows[Math.min(resolvedActiveIndex, visibleRows.length - 1)]
+  const activeKey = activeRow?.key
 
   useEffect(() => {
     if (!safeValue) return
@@ -1123,41 +1286,34 @@ export function ModelPickerPanel({
   }, [safeValue, selectedEfforts, thinkingLevel, onThinkingLevelChange])
 
   useEffect(() => {
-    if (!activeId) return
+    if (!activeKey) return
     listRef.current
-      ?.querySelector(`[data-model-option="${CSS.escape(activeId)}"]`)
+      ?.querySelector(`[data-model-row="${CSS.escape(activeKey)}"]`)
       ?.scrollIntoView({ block: 'nearest' })
-  }, [activeId])
+  }, [activeKey])
 
+  // Escape is the search field's own: it clears a typed filter and leaves an
+  // empty one's to the sheet.
   const onFilterKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (!FILTER_KEYS.includes(event.key)) return
-    // Escape with a filter typed clears it; the menu closes on the next one.
-    if (event.key === 'Escape') {
-      if (filter === '') return
-      event.preventDefault()
-      event.stopPropagation()
-      setFilter('')
-      setActiveIndex(0)
-      return
-    }
+    if (event.key === 'Escape' || !FILTER_KEYS.includes(event.key)) return
     event.preventDefault()
     event.stopPropagation()
     if (event.key === 'Enter') {
-      if (activeId === AUTOMATIC_ROW) selectAutomatic()
-      else if (activeId) selectModel(activeId)
+      if (activeKey === AUTOMATIC_ROW) selectAutomatic()
+      else if (activeRow) selectModel(activeRow)
       return
     }
     if (event.key === 'Home' || event.key === 'End') {
-      setActiveIndex(event.key === 'Home' ? 0 : visibleIds.length - 1)
+      setActiveIndex(event.key === 'Home' ? 0 : visibleRows.length - 1)
       return
     }
-    if (visibleIds.length === 0) return
+    if (visibleRows.length === 0) return
     const step = event.key === 'ArrowDown' ? 1 : -1
     setActiveIndex(
-      (Math.min(resolvedActiveIndex, visibleIds.length - 1) +
+      (Math.min(resolvedActiveIndex, visibleRows.length - 1) +
         step +
-        visibleIds.length) %
-        visibleIds.length,
+        visibleRows.length) %
+        visibleRows.length,
     )
   }
 
@@ -1165,13 +1321,13 @@ export function ModelPickerPanel({
     if (!disabled && !loading) automaticRow?.onSelect()
   }
 
-  function selectModel(next: ModelId) {
+  function selectModel({ id: next, effort }: Omit<PanelRow, 'key'>) {
     if (disabled || loading) return
     const provider = providerById.get(providerForModel(next) ?? '')
     if (provider?.available === false || discoveryBlocksModels(provider)) return
     const nextModel = optionsById.get(next)
     const nextEfforts = effortOptionsFor(nextModel)
-    const remembered = effortByModel.current.get(next) ?? 'default'
+    const remembered = effort ?? effortByModel.current.get(next) ?? 'default'
     const nextEffort = effortSupported(nextEfforts, remembered)
       ? remembered
       : 'default'
@@ -1184,94 +1340,160 @@ export function ModelPickerPanel({
     })
   }
 
-  const rowClass =
-    'flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md px-2 py-1.5 text-left font-inter text-base text-ink hover:bg-surface-hover active:bg-surface-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 sm:min-h-8 sm:text-sm'
-
-  /** One model row, the same in the catalog and the search: mark, name,
-   *  who serves it, how it is paid for (and the account when there are
-   *  several), the check. */
-  const renderModelRow = (option: ModelOption) => {
-    const providerId = providerForModel(option.id)
+  /** Who serves a model and how it is paid for, as every row needs it. */
+  const identityOf = (id: ModelId) => {
+    const providerId = providerForModel(id)
     const provider = providerById.get(providerId ?? '')
-    const providerLabel = providerDisplayName(provider, providerId ?? '—')
-    const unavailable =
-      provider?.available === false || discoveryBlocksModels(provider)
-    const selectedOption = option.id === safeValue
-    const highlighted = option.id === activeId
-    const account = accountOf(accounts, providerId)
+    return {
+      providerId,
+      provider,
+      providerLabel: providerDisplayName(provider, providerId ?? '—'),
+      account: accountOf(accounts, providerId),
+    }
+  }
+
+  /**
+   * One model. In the favorites it says who serves it and its effort; under
+   * its provider, what it reads and costs; in a search, all of it on a
+   * second line. The chosen one is checked, and its details are one tap away
+   * the first time it appears.
+   */
+  const renderModelRow = (
+    option: ModelOption,
+    row: PanelRow,
+    place: 'favorite' | 'group' | 'search',
+  ) => {
+    const { providerId, provider, providerLabel, account } = identityOf(
+      option.id,
+    )
+    const chosen = option.id === safeValue
+    const name = formatModelLabel(option.label)
+    const details =
+      chosen &&
+      onDetails &&
+      (place === 'favorite' || (place === 'group' && favorites.length === 0))
+    const meta = (
+      <ModelIdentityMeta
+        providerId={providerId}
+        providerLabel={providerLabel}
+        provider={provider}
+        account={account}
+        accountStyle="dot"
+        className={place === 'search' ? 'text-body' : 'text-sm'}
+      />
+    )
+    const facts = (
+      <ModelFacts
+        option={option}
+        providerId={providerId}
+        provider={provider}
+        account={account}
+      />
+    )
     return (
-      <Pressable
-        key={option.id}
-        id={`model-option-${option.id}`}
-        data-model-option={option.id}
-        disabled={disabled || unavailable}
-        onClick={() => selectModel(option.id)}
-        onMouseEnter={() => setActiveIndex(visibleIds.indexOf(option.id))}
-        aria-pressed={selectedOption}
-        title={modelIdentityTitle({
-          modelLabel: formatModelLabel(option.label),
-          providerLabel,
-          kind: connectionKindOf(providerId, provider, account),
-          account,
-        })}
-        className={cn(
-          // Hover and keyboard focus share the lighter wash; the selected
-          // row keeps the stronger one, so the choice stays legible while
-          // the pointer roams.
-          rowClass,
-          selectedOption
-            ? 'bg-surface-selected hover:bg-surface-active'
-            : highlighted && 'bg-surface-hover',
-        )}
-      >
-        <ModelMark
-          modelId={option.id}
-          modelLabel={option.label}
-          providerIconSvg={provider?.icon_svg}
-          providerLabel={providerLabel}
-          providerId={providerId}
-        />
-        <span className="min-w-0 truncate">
-          {formatModelLabel(option.label)}
-        </span>
-        <ModelIdentityMeta
-          providerId={providerId}
-          providerLabel={providerLabel}
-          provider={provider}
-          account={account}
-          className="mr-auto"
-        />
-        {selectedOption ? (
-          <Check className="size-4 shrink-0 text-ink" aria-hidden />
+      <div key={row.key} className="relative">
+        <Pressable
+          id={`model-option-${row.key}`}
+          data-model-option={option.id}
+          data-model-row={row.key}
+          disabled={
+            disabled ||
+            provider?.available === false ||
+            discoveryBlocksModels(provider)
+          }
+          onClick={() => selectModel(row)}
+          onMouseEnter={() =>
+            setActiveIndex(visibleRows.findIndex((it) => it.key === row.key))
+          }
+          aria-pressed={chosen}
+          title={modelIdentityTitle({
+            modelLabel: name,
+            providerLabel,
+            kind: connectionKindOf(providerId, provider, account),
+            account,
+          })}
+          className={cn(
+            PANEL_ROW,
+            // Hover and keyboard focus share the lighter wash; the selected
+            // row keeps the stronger one, so the choice stays legible while
+            // the pointer roams.
+            chosen
+              ? 'bg-surface-selected hover:bg-surface-active'
+              : row.key === activeKey && 'bg-surface-hover',
+            place === 'search' && 'min-h-14 gap-3 py-1.5',
+            details && 'pr-22',
+          )}
+        >
+          <ModelMark
+            modelId={option.id}
+            modelLabel={option.label}
+            providerIconSvg={provider?.icon_svg}
+            providerLabel={providerLabel}
+            providerId={providerId}
+            className="size-4.5"
+          />
+          {place === 'search' ? (
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate">{name}</span>
+              <span className="flex min-w-0 items-center gap-2">
+                {meta}
+                {facts}
+              </span>
+            </span>
+          ) : (
+            <>
+              <span className="min-w-0 truncate">{name}</span>
+              {place === 'favorite' ? meta : null}
+              <span className="flex-1" />
+              {place === 'group' ? (
+                facts
+              ) : chosen || !showReasoningEffort ? null : (
+                <span className="shrink-0 text-sm text-ink-faint">
+                  {effortStopLabel(row.effort ?? 'default')}
+                </span>
+              )}
+            </>
+          )}
+          {chosen ? (
+            <Check className="size-4.5 shrink-0 text-ink" aria-hidden />
+          ) : null}
+        </Pressable>
+        {details ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="touch"
+            aria-label={`Details of ${name}`}
+            onClick={onDetails}
+            className="absolute top-px right-0"
+          >
+            Details
+          </Button>
         ) : null}
-      </Pressable>
+      </div>
     )
   }
 
-  const renderConfigureRow = (providerId: string) => {
-    if (!onConfigureProvider) return null
-    const provider = providerById.get(providerId)
-    const label = providerDisplayName(provider, providerId)
-    return (
-      <Pressable
-        key={`configure:${providerId}`}
-        data-configure-provider={providerId}
-        disabled={disabled}
-        onClick={() => onConfigureProvider(providerId)}
-        className={rowClass}
-      >
-        <ProviderIcon
-          iconSvg={provider?.icon_svg}
-          label={label}
-          providerId={providerId}
-        />
-        <span className="min-w-0 flex-1 truncate">Configure {label}</span>
-        <ChevronRight className="size-4 shrink-0 text-ink-faint" aria-hidden />
-      </Pressable>
-    )
-  }
+  const renderConfigureRow = (providerId: string, label: string) => (
+    <Pressable
+      key={`configure:${providerId}`}
+      data-configure-provider={providerId}
+      disabled={disabled}
+      onClick={() => onConfigureProvider?.(providerId)}
+      className={PANEL_ROW}
+    >
+      <ProviderIcon
+        iconSvg={providerById.get(providerId)?.icon_svg}
+        label={label}
+        providerId={providerId}
+        className="size-4.5"
+      />
+      <span className="min-w-0 flex-1 truncate">Configure {label}</span>
+      <ChevronRight className="size-4 shrink-0 text-ink-faint" aria-hidden />
+    </Pressable>
+  )
 
-  const renderNotice = (providerId: string) => {
+  const renderNotice = (providerId: string, flat = false) => {
     const provider = providerById.get(providerId)
     return provider?.discovery ? (
       <XaiDiscoveryStatus
@@ -1279,252 +1501,287 @@ export function ModelPickerPanel({
         status={provider.discovery}
         onRetry={ctx ? () => ctx.refreshModels('xai') : undefined}
         unavailable={provider.available === false}
-        flat
+        flat={flat}
       />
     ) : null
   }
 
-  const unavailableRow =
-    unavailableValue && !searching ? (
+  const renderUnavailable = (id: ModelId) => {
+    const name = modelNameFromId(id)
+    const { providerId, provider, providerLabel, account } = identityOf(id)
+    return (
       <div
-        data-model-unavailable={unavailableValue}
-        className="mb-2 flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md bg-surface-selected px-2 py-1.5 font-inter text-base text-ink sm:min-h-8 sm:text-sm"
+        data-model-unavailable={id}
+        className="mb-2 flex flex-col gap-1 rounded-md bg-surface-selected py-2.5 pr-3 pl-3"
       >
-        <ModelMark
-          modelId={unavailableValue}
-          modelLabel={modelNameFromId(unavailableValue)}
-          providerIconSvg={
-            providerById.get(providerForModel(unavailableValue) ?? '')?.icon_svg
-          }
-          providerLabel={providerDisplayName(
-            providerById.get(providerForModel(unavailableValue) ?? ''),
-            providerForModel(unavailableValue) ?? '—',
-          )}
-          providerId={providerForModel(unavailableValue)}
-        />
-        <span className="min-w-0 truncate">
-          {modelNameFromId(unavailableValue)}
-        </span>
-        <ModelIdentityMeta
-          providerId={providerForModel(unavailableValue)}
-          providerLabel={providerDisplayName(
-            providerById.get(providerForModel(unavailableValue) ?? ''),
-            providerForModel(unavailableValue) ?? '—',
-          )}
-          provider={providerById.get(providerForModel(unavailableValue) ?? '')}
-          account={accountOf(accounts, providerForModel(unavailableValue))}
-        />
-        <span className="ml-auto shrink-0 text-warn">Unavailable</span>
-        <Check className="size-4 shrink-0 text-ink" aria-hidden />
+        <div className="flex min-w-0 items-center gap-2.5">
+          <ModelMark
+            modelId={id}
+            modelLabel={name}
+            providerIconSvg={provider?.icon_svg}
+            providerLabel={providerLabel}
+            providerId={providerId}
+            className="size-4.5"
+          />
+          <span className="min-w-0 truncate">{name}</span>
+          <ModelIdentityMeta
+            providerId={providerId}
+            providerLabel={providerLabel}
+            provider={provider}
+            account={account}
+            accountStyle="dot"
+            className="text-sm"
+          />
+          <NeedsNote className="ml-auto text-sm">Unavailable</NeedsNote>
+          <Check className="size-4.5 shrink-0 text-ink" aria-hidden />
+        </div>
+        <p className="text-body text-ink-faint">
+          The provider is not responding. The chat stays on this model until you
+          pick another.
+        </p>
       </div>
-    ) : null
+    )
+  }
+
+  const renderGroup = (group: (typeof groups)[number]) => {
+    const provider = providerById.get(group.label)
+    const { providerLabel, unavailable, configured, catalogIsUsable } =
+      providerGroupState(group, provider)
+    const set = configured || catalogIsUsable
+    return (
+      <section
+        key={group.label}
+        aria-label={providerLabel}
+        data-provider-group={group.label}
+        className="pb-1"
+      >
+        {/* The group label: the provider's mark and its own name (`Anthropic`,
+            `Claude Code`), so the same model family under two credentials
+            reads as two. */}
+        {set || !onConfigureProvider ? (
+          <ProviderHead
+            size="touch"
+            providerId={group.label}
+            providerLabel={providerLabel}
+            provider={provider}
+            account={accountOf(accounts, group.label)}
+            onConfigure={
+              onConfigureProvider && (() => onConfigureProvider(group.label))
+            }
+          />
+        ) : null}
+        {group.label === 'xai' ? renderNotice(group.label) : null}
+        {!set && onConfigureProvider ? (
+          renderConfigureRow(group.label, providerLabel)
+        ) : catalogIsUsable ? (
+          group.options.map((option) =>
+            renderModelRow(option, { key: option.id, id: option.id }, 'group'),
+          )
+        ) : group.label === 'xai' && provider?.discovery ? null : (
+          <p className="px-3 pb-2 text-sm text-ink-faint">
+            {unavailable
+              ? 'Provider not loaded.'
+              : (provider?.credential_error ??
+                (configured
+                  ? 'No models with this key. Configure to check it.'
+                  : 'No models available.'))}
+          </p>
+        )}
+      </section>
+    )
+  }
+
+  // Nothing to list, nothing to search: the one thing to do is add a provider.
+  const empty =
+    !loading &&
+    !searching &&
+    groups.length === 0 &&
+    !automaticRow &&
+    !unavailableValue
 
   return (
-    <div className={cn('flex min-h-0 flex-1 flex-col', className)}>
-      {/* Add a provider sits beside the search, always in view: at the foot
- of a long catalog it was a scroll away and easy to miss on a phone. */}
-      <div className="flex shrink-0 items-center gap-2 px-3 pb-2">
-        <input
-          type="search"
-          value={filter}
-          onChange={(event) => {
-            setFilter(event.target.value)
-            setActiveIndex(0)
-          }}
-          onKeyDown={onFilterKeyDown}
-          // biome-ignore lint/a11y/noAutofocus: the dropdown opened to pick a model; typing is the fastest way to one
-          autoFocus={autoFocusFilter}
-          placeholder="Search models"
-          aria-label="filter models"
-          aria-activedescendant={
-            activeId ? `model-option-${activeId}` : undefined
-          }
-          role="combobox"
-          aria-expanded="true"
-          aria-controls="model-picker-list"
-          autoCapitalize="none"
-          autoCorrect="off"
-          autoComplete="off"
-          spellCheck={false}
-          className="h-control-md min-w-0 flex-1 rounded-md bg-surface px-3 font-inter text-sm text-ink outline-none placeholder:text-ink-faint focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
-        />
-        {onAddProvider ? (
-          <Button
-            type="button"
-            // Same height and soft fill as the search beside it.
-            variant="muted"
-            aria-label="Add a provider"
-            disabled={disabled}
-            onClick={onAddProvider}
-            className="shrink-0"
-          >
-            <Plus aria-hidden />
-            Add provider
-          </Button>
-        ) : null}
-      </div>
+    <div
+      className={cn(
+        'flex min-h-0 flex-1 flex-col font-inter text-base text-ink',
+        className,
+      )}
+    >
+      {empty ? null : (
+        // Add a provider sits beside the search, always in view: at the foot
+        // of a long catalog it was a scroll away and easy to miss on a phone.
+        <div className="flex shrink-0 items-center gap-2 px-4 pb-1.5">
+          <SearchField
+            value={filter}
+            onChange={(next) => {
+              if (!searching && filterWordsOf(next).length > 0) {
+                setHeldHeight(
+                  Math.max(
+                    listRef.current?.offsetHeight ?? 0,
+                    PANEL_MIN_SEARCH_HEIGHT,
+                  ),
+                )
+              }
+              setFilter(next)
+              setActiveIndex(next === '' ? null : 0)
+            }}
+            onKeyDown={onFilterKeyDown}
+            autoFocus={autoFocusFilter}
+            touch
+            placeholder="Search models"
+            aria-label="filter models"
+            aria-activedescendant={
+              activeKey ? `model-option-${activeKey}` : undefined
+            }
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="model-picker-list"
+            autoCapitalize="none"
+            autoCorrect="off"
+            autoComplete="off"
+            spellCheck={false}
+            className="flex-1"
+          />
+          {onAddProvider ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="touch"
+              aria-label="Add a provider"
+              disabled={disabled}
+              onClick={onAddProvider}
+            >
+              <Plus aria-hidden data-icon="inline-start" />
+              Provider
+            </Button>
+          ) : null}
+        </div>
+      )}
       <div
         id="model-picker-list"
         ref={listRef}
         className={cn(
-          'relative min-h-0 flex-1 overflow-y-auto px-2 pb-2',
+          'relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-2 pt-0.5 pb-2',
+          searching &&
+            heldHeight !== null &&
+            'flex-[0_1_auto] h-(--held-list-height)',
           contentClassName,
         )}
+        style={
+          searching && heldHeight !== null
+            ? ({ '--held-list-height': `${heldHeight}px` } as CSSProperties)
+            : undefined
+        }
       >
         {automaticRow ? (
           <Pressable
             id={`model-option-${AUTOMATIC_ROW}`}
             data-model-option={AUTOMATIC_ROW}
+            data-model-row={AUTOMATIC_ROW}
             disabled={disabled}
             onClick={selectAutomatic}
             onMouseEnter={() => setActiveIndex(0)}
             aria-pressed={automaticSelected}
             className={cn(
-              'flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md px-2 py-1.5 text-left font-inter text-base text-ink hover:bg-surface-hover active:bg-surface-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 sm:min-h-8 sm:text-sm',
+              PANEL_ROW,
               automaticSelected
                 ? 'bg-surface-selected hover:bg-surface-active'
-                : activeId === AUTOMATIC_ROW && 'bg-surface-hover',
-              groups.length > 0 && 'mb-2',
+                : activeKey === AUTOMATIC_ROW && 'bg-surface-hover',
+              'shrink-0',
             )}
           >
             <span className="min-w-0 flex-1 truncate">
               {automaticRow.label}
             </span>
             {automaticSelected ? (
-              <Check className="size-4 shrink-0 text-ink" aria-hidden />
+              <Check className="size-4.5 shrink-0 text-ink" aria-hidden />
             ) : null}
           </Pressable>
         ) : null}
-        {unavailableRow}
+        {unavailableValue && !searching
+          ? renderUnavailable(unavailableValue)
+          : null}
         {loading ? (
-          <div className="px-2 py-3 font-inter text-sm text-ink-faint">
-            Loading model catalog…
-          </div>
-        ) : searching && searchRows.length > 0 ? (
-          searchRows.map((row) =>
-            row.kind === 'model'
-              ? renderModelRow(row.option)
-              : row.kind === 'configure'
-                ? renderConfigureRow(row.providerId)
-                : renderNotice(row.providerId),
-          )
-        ) : groups.length === 0 || searching ? (
-          automaticRow && filterWords.length > 0 ? null : (
-            <div className="px-2 py-3 font-inter text-sm text-ink-faint">
-              {filterWords.length > 0
-                ? `No model matches "${filter.trim()}".`
-                : onAddProvider
-                  ? 'No providers yet. Add one from the registry to get models.'
-                  : 'No models are configured.'}
-            </div>
+          <ModelsLoading />
+        ) : empty ? (
+          <NoProviders onAddProvider={onAddProvider} disabled={disabled} />
+        ) : searching ? (
+          searchRows.length > 0 ? (
+            searchRows.map((row) =>
+              row.kind === 'model'
+                ? renderModelRow(
+                    row.option,
+                    { key: row.option.id, id: row.option.id },
+                    'search',
+                  )
+                : row.kind === 'notice'
+                  ? renderNotice(row.providerId, true)
+                  : onConfigureProvider
+                    ? renderConfigureRow(
+                        row.providerId,
+                        providerDisplayName(
+                          providerById.get(row.providerId),
+                          row.providerId,
+                        ),
+                      )
+                    : null,
+            )
+          ) : automaticRow ? null : (
+            <NoModelMatches query={filter.trim()} />
           )
         ) : (
-          groups.map((group) => {
-            const provider = providerById.get(group.label)
-            const { providerLabel, unavailable, configured, catalogIsUsable } =
-              providerGroupState(group, provider)
-            return (
-              <section
-                key={group.label}
-                aria-label={providerLabel}
-                data-provider-group={group.label}
-                className="pt-2 first:pt-0"
-              >
-                {/* The group label: the provider's mark and its own name
-                    (`Anthropic`, `Claude Code`), so the same
- model family under two credentials reads as two. */}
-                <div className="flex h-8 items-center justify-between gap-3 px-2">
-                  <h3 className="flex min-w-0 items-center gap-2 font-inter text-xs font-medium text-ink-faint">
-                    <ProviderIcon
-                      iconSvg={provider?.icon_svg}
-                      label={providerLabel}
-                      providerId={group.label}
-                    />
-                    <span className="min-w-0 truncate">{providerLabel}</span>
+          <>
+            {favorites.length > 0 ? (
+              <section aria-label="Favorites" data-model-favorites>
+                <div className="flex min-h-11 items-center justify-between px-3">
+                  <h3 className="text-sm font-normal text-ink-faint">
+                    Favorites
                   </h3>
-                  {(configured || catalogIsUsable) && onConfigureProvider ? (
+                  {onManage ? (
                     <Button
                       type="button"
-                      variant="quiet"
-                      size="xs"
-                      onClick={() => onConfigureProvider(group.label)}
-                      className="-mr-2"
+                      variant="ghost"
+                      size="touch"
+                      aria-label="Manage favorites"
+                      disabled={disabled}
+                      onClick={onManage}
+                      className="-mr-4"
                     >
-                      Configure
+                      Manage
                     </Button>
                   ) : null}
                 </div>
-                {group.label === 'xai' && provider?.discovery ? (
-                  <XaiDiscoveryStatus
-                    status={provider.discovery}
-                    onRetry={ctx ? () => ctx.refreshModels('xai') : undefined}
-                    unavailable={provider.available === false}
-                  />
-                ) : null}
-                {!catalogIsUsable && !configured && onConfigureProvider ? (
-                  <Pressable
-                    disabled={disabled}
-                    onClick={() => onConfigureProvider(group.label)}
-                    className="flex min-h-14 w-full min-w-0 items-center gap-3 rounded-md px-2 py-2 text-left font-inter text-base text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 sm:min-h-12 sm:text-sm"
-                  >
-                    <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="font-medium">Configure provider</span>
-                      <span className="text-xs leading-relaxed text-ink-faint">
-                        Add credentials and provider settings.
-                      </span>
-                    </span>
-                    <ChevronRight
-                      className="size-4 shrink-0 text-ink-faint"
-                      aria-hidden
-                    />
-                  </Pressable>
-                ) : catalogIsUsable ? (
-                  group.options.map((option) => renderModelRow(option))
-                ) : group.label === 'xai' && provider?.discovery ? null : (
-                  <div className="px-2 py-2 font-inter text-sm text-ink-faint">
-                    {unavailable
-                      ? 'Provider not loaded.'
-                      : (provider?.credential_error ??
-                        (configured
-                          ? 'No models with this key. Configure to check it.'
-                          : 'No models available.'))}
-                  </div>
-                )}
+                <div className="flex flex-col gap-0.5">
+                  {favorites.map((row) => {
+                    const option = optionsById.get(row.id)
+                    return option
+                      ? renderModelRow(option, row, 'favorite')
+                      : null
+                  })}
+                </div>
               </section>
-            )
-          })
+            ) : null}
+            {favorites.length > 0 && groups.length > 0 ? (
+              <h3 className="mx-1 mt-2 flex min-h-11 shrink-0 items-center border-t border-edge px-2 text-sm font-normal text-ink-faint">
+                All models
+              </h3>
+            ) : null}
+            {groups.map(renderGroup)}
+          </>
         )}
       </div>
 
       {showReasoningEffort ? (
-        <div className="shrink-0 bg-surface px-3 py-3 sm:py-2.5">
-          {selected && selectedEfforts.length > 1 ? (
-            <ReasoningEffortSlider
-              options={selectedEfforts}
-              value={thinkingLevel}
-              onChange={onThinkingLevelChange}
-              disabled={disabled || loading}
-            />
-          ) : (
-            <div className="flex min-h-6 items-baseline justify-between gap-3">
-              <span className="font-inter text-sm font-medium text-ink-faint">
-                Reasoning effort
-              </span>
-              <span className="font-inter text-sm text-ink-faint">
-                {selected ? 'Fixed for this model' : 'Choose a model to adjust'}
-              </span>
-            </div>
-          )}
-          {selected && onSpeedChange ? (
-            <SpeedControl
-              speeds={speedOptionsFor(selected)}
-              value={effectiveSpeed(selected, speed)}
-              onChange={onSpeedChange}
-              disabled={disabled || loading}
-              className="mt-3 border-t border-edge pt-2.5 sm:mt-2.5 sm:pt-2"
-            />
-          ) : null}
-        </div>
+        <ModelFoot
+          hasModel={selected !== undefined}
+          efforts={selectedEfforts}
+          thinkingLevel={thinkingLevel}
+          onThinkingLevelChange={onThinkingLevelChange}
+          speeds={speedOptionsFor(selected)}
+          speed={effectiveSpeed(selected, speed)}
+          onSpeedChange={onSpeedChange}
+          disabled={disabled || loading}
+          className="px-4 pt-3.5 pb-1"
+        />
       ) : null}
     </div>
   )

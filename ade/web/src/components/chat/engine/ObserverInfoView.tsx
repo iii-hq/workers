@@ -36,7 +36,7 @@ export function ObserverInfoView({
 
   if (running || !observer) {
     return (
-      <div className="border-t border-border">
+      <div className="chat-call-view">
         <MetaRow>
           <StatusPill label="loading…" variant="default" />
           {req ? (
@@ -56,7 +56,7 @@ export function ObserverInfoView({
   const policy = observerPolicy(observer)
 
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <MetaRow>
         <StatusPill
           label={observer.state}

@@ -3,12 +3,16 @@
 import { AppWindow, House, Plus } from '@iii-workers/icons'
 import { Pressable } from '@/components/ui/Pressable'
 import {
+  displayLabel,
   type ScreenOption,
   useScreenOptions,
 } from '@/components/workspace/use-screen-options'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
+import { getDefaultBackend } from '@/lib/backend'
 import { isAwaitingAnswer } from '@/lib/chat-activity'
 import { useConversationsCtx } from '@/lib/conversations-context'
+import { useNeedsYou } from '@/lib/needs-you'
 import { paneTabsOf } from '@/lib/pane-tabs'
 import { usePhoneBarHeld } from '@/lib/phone-shell'
 import { cn } from '@/lib/utils'
@@ -51,7 +55,9 @@ function barItems(
         column,
         paneTabId: entries.length > 1 ? entry.id : undefined,
         screen: entry.screen,
-        label: option?.label ?? screenLabel(entry.screen, extPageTitles),
+        label: displayLabel(
+          option?.label ?? screenLabel(entry.screen, extPageTitles),
+        ),
         icon: option?.icon ?? AppWindow,
       }
     })
@@ -81,12 +87,18 @@ export function PhoneBar({
 }: PhoneBarProps) {
   const { screenOptions, extPageTitles } = useScreenOptions()
   const { conversations } = useConversationsCtx()
-  const held = usePhoneBarHeld()
-  if (held && !home) return null
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
+  // Calls held for approval and open questions, in any chat.
+  const held = useNeedsYou(phone && getDefaultBackend().id === 'real')
+  const away = usePhoneBarHeld()
+  if (away && !home) return null
   const items = barItems(workspace, screenOptions, extPageTitles)
-  const needsYou = conversations.some(
-    (conversation) => !conversation.parentId && isAwaitingAnswer(conversation),
-  )
+  const needsYou =
+    held.size > 0 ||
+    conversations.some(
+      (conversation) =>
+        !conversation.parentId && isAwaitingAnswer(conversation),
+    )
   const activeScreen = workspace.activeTab.screens[panelIndex] ?? null
   return (
     <nav

@@ -1,11 +1,11 @@
 import { Plus } from '@iii-workers/icons'
 import { useRef } from 'react'
+import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
-import { Pressable } from '@/components/ui/Pressable'
 import {
   attachmentsFromFiles,
   formatMegabytes,
@@ -13,17 +13,12 @@ import {
 } from '@/lib/attachments/from-files'
 import type { Attachment } from '@/types/chat'
 
-// viewport: phone chrome — the one sm utility here tightens the 48px touch
-// square to 32px where a pointer aims (see composer-chrome.ts).
-
 interface AttachmentButtonProps {
   onAttach: (attachments: Attachment[]) => void
   disabled?: boolean
 }
 
-/** The composer toolbar's attach action: a boxed square (hairline edge, the
- *  plus at full ink, matching the send button's box), phone-sized for touch
- *  and tightened at `sm`. */
+/** The desktop toolbar's attach action, the square opposite send. */
 export function AttachmentButton({
   onAttach,
   disabled,
@@ -39,18 +34,19 @@ export function AttachmentButton({
   }
 
   return (
-    <>
+    <span className="composer-action flex">
       <Tooltip>
         <TooltipTrigger
           render={
-            <Pressable
+            <Button
+              variant="secondary"
+              size="icon"
               disabled={disabled}
               aria-label="attach files"
               onClick={() => inputRef.current?.click()}
-              className="inline-flex size-12 shrink-0 items-center justify-center rounded-lg border border-input p-1 text-ink shadow-xs hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-rule-focus focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 dark:bg-input/30 sm:size-8"
             >
-              <Plus className="size-4 shrink-0" aria-hidden />
-            </Pressable>
+              <Plus className="size-4.5" aria-hidden />
+            </Button>
           }
         />
         <TooltipContent side="top">
@@ -64,6 +60,6 @@ export function AttachmentButton({
         className="hidden"
         onChange={handlePick}
       />
-    </>
+    </span>
   )
 }

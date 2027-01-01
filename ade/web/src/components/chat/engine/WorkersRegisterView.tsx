@@ -40,7 +40,7 @@ export function WorkersRegisterView({
       : 'warn'
 
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <MetaRow>
         <StatusPill label={headerLabel} variant={headerVariant} />
         {req.runtime ? (
@@ -57,7 +57,7 @@ export function WorkersRegisterView({
         ) : null}
         {req.os ? (
           <Chip>
-            <span className="iii-ui-eyebrow">os</span>
+            <span className="iii-ui-eyebrow">OS</span>
             <span className="ml-1 text-ink">{req.os}</span>
           </Chip>
         ) : null}
@@ -67,7 +67,7 @@ export function WorkersRegisterView({
           {req.name ?? req._caller_worker_id}
         </span>
       </ActionLine>
-      <div className="px-3 py-1.5 border-b border-border font-mono text-meta text-ink-faint flex flex-wrap gap-x-3 gap-y-0.5">
+      <div className="px-3 py-1.5 border-b border-border font-mono text-xs text-ink-faint flex flex-wrap gap-x-3 gap-y-0.5">
         <span title={req._caller_worker_id}>
           id: {shortenId(req._caller_worker_id)}
         </span>

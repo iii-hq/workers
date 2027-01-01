@@ -3,6 +3,7 @@ import { getIiiClient } from '@/lib/iii-client'
 import { subscribeObserved } from '@/lib/observe-events'
 import type {
   ModelOption,
+  ModelPrice,
   ReasoningEffortOption,
   SpeedOption,
 } from '@/types/chat'
@@ -19,6 +20,16 @@ export interface CatalogModelRow {
   reasoning_efforts?: ReasoningEffortOption[]
   supports_thinking_off?: boolean
   speeds?: SpeedOption[]
+  price?: ModelPrice
+}
+
+/** The first price card of a row, when it says both what goes in and out. */
+function parsePrice(value: unknown): ModelPrice | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const { input, output } = value as Record<string, unknown>
+  return typeof input === 'number' && typeof output === 'number'
+    ? { input, output }
+    : undefined
 }
 
 /** `speeds` rows other than `standard` (always implied), deduplicated. */
@@ -111,6 +122,7 @@ export function parseModelRows(rows: unknown): CatalogModelRow[] {
       supports_thinking_off,
       reasoning_efforts,
       speeds,
+      price: parsePrice(o.pricing),
     })
   }
   return out
@@ -171,6 +183,7 @@ export function catalogRowsToModelOptions(
     supportsThinkingOff: m.supports_thinking_off,
     reasoningEfforts: m.reasoning_efforts,
     speeds: m.speeds,
+    price: m.price,
   }))
 }
 

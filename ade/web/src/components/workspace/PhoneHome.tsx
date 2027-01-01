@@ -6,6 +6,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
 import { EngineIndicator } from '@/components/workspace/EngineIndicator'
 import {
+  displayLabel,
   type ScreenOption,
   useScreenOptions,
 } from '@/components/workspace/use-screen-options'
@@ -28,13 +29,6 @@ interface PhoneHomeProps {
   onOpenSettings: () => void
 }
 
-/** Worker pages arrive lower-case; a tile's name reads as a title. */
-function tileLabel(label: string): string {
-  return label === label.toLowerCase()
-    ? label.charAt(0).toUpperCase() + label.slice(1)
-    : label
-}
-
 /**
  * The phone's Home: the engine, one search, the workspaces and every page.
  * It stands where the desktop has its menu bar, so nothing of the ADE is
@@ -53,7 +47,7 @@ export function PhoneHome({
   return (
     <main
       data-phone-home=""
-      className="app-safe-top flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-background font-inter sm:hidden"
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-background font-inter sm:hidden"
     >
       <div className="flex flex-col gap-5 px-4 pt-3 pb-6">
         <EngineIndicator variant="home" />
@@ -104,10 +98,14 @@ export function PhoneHome({
               )
                 .map((screen) =>
                   screen
-                    ? tileLabel(screenLabel(screen as TabScreen, extPageTitles))
+                    ? displayLabel(
+                        screenLabel(screen as TabScreen, extPageTitles),
+                      )
                     : 'Empty',
                 )
                 .join(' · ')
+              // A one-page workspace named after its page says it once.
+              const detail = pages === displayLabel(name) ? null : pages
               return (
                 <li key={tab.id} className="flex items-center">
                   <Pressable
@@ -117,11 +115,13 @@ export function PhoneHome({
                   >
                     <span className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate text-base leading-5.5 font-medium text-ink">
-                        {tileLabel(name)}
+                        {displayLabel(name)}
                       </span>
-                      <span className="truncate text-body leading-4.5 text-ink-faint">
-                        {pages}
-                      </span>
+                      {detail ? (
+                        <span className="truncate text-body leading-4.5 text-ink-faint">
+                          {detail}
+                        </span>
+                      ) : null}
                     </span>
                     {active ? (
                       <Check
@@ -163,7 +163,7 @@ export function PhoneHome({
               <PageTile
                 key={option.value}
                 icon={option.icon}
-                label={tileLabel(option.label)}
+                label={displayLabel(option.label)}
                 onClick={() => onOpenScreen(option.value)}
               />
             ))}

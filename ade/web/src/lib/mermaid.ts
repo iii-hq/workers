@@ -120,7 +120,7 @@ export function renderMermaid(source: string, theme: Theme): Promise<string> {
       startOnLoad: false,
       securityLevel: 'strict',
       suppressErrorRendering: true,
-      theme: theme === 'dark' ? 'dark' : 'default',
+      theme: theme === 'dark' ? 'dark' : 'neutral',
       fontFamily: 'sans-serif',
       htmlLabels: false,
       maxTextSize: MAX_SOURCE_LENGTH,

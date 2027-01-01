@@ -224,7 +224,7 @@ describe('the chip in a sentence', () => {
         attachment={{ ...lazyShot, attachmentId: undefined, ...over }}
       />,
     )
-  const tile = /<span class="flex size-8 [^"]*">(<\w+)/
+  const tile = /<span class="flex size-4 [^"]*">(<\w+)/
 
   it('shows the picture itself, small, in the place of the glyph', () => {
     const html = chip({ dataUrl: 'data:image/png;base64,AAAA' })

@@ -2,22 +2,56 @@ import { type CSSProperties, useId } from 'react'
 import type { ProjectColor } from '@/lib/backend/projects'
 import { cn } from '@/lib/utils'
 
-/** The folder glyph: one shape for a project and for any folder. */
-export const FolderGlyph = ProjectDot
-
 /**
- * A project's mark (chat-projects §0.6): a folder filled with the project's
- * colour, 16px beside its name and 20px as a swatch in the project dialog.
- * A project is a set of folders, so the mark says what it is and its colour
- * says which one. The colour is the glyph tone of the same name, so it reads
- * in both themes.
+ * A project's mark (chat-projects §0.6): a dot in the project's colour. It
+ * takes the 16px an icon takes, so it lines up with one in a menu or a chip,
+ * and fills 20px as a swatch in the project dialog.
  */
 export function ProjectDot({
   color,
   size = 'dot',
   className,
 }: {
-  /** Absent: a plain folder, in the quiet ink (a folder that is no project). */
+  color: ProjectColor
+  size?: 'dot' | 'swatch'
+  className?: string
+}) {
+  return (
+    <span
+      aria-hidden
+      data-project-color={color}
+      style={
+        {
+          '--dot-top': `var(--color-project-${color}-top)`,
+          '--dot-bottom': `var(--color-project-${color}-bottom)`,
+        } as CSSProperties
+      }
+      className={cn(
+        'flex shrink-0 items-center justify-center',
+        size === 'dot' ? 'size-4' : 'size-5',
+        className,
+      )}
+    >
+      <span
+        className={cn(
+          'rounded-full bg-linear-to-b from-(--dot-top) to-(--dot-bottom)',
+          size === 'dot' ? 'size-2' : 'size-full',
+        )}
+      />
+    </span>
+  )
+}
+
+/**
+ * A folder: in the quiet ink, or filled with the colour of the project it
+ * belongs to. The colour is the project dot's, so it reads in both themes.
+ */
+export function FolderGlyph({
+  color,
+  size = 'dot',
+  className,
+}: {
+  /** Absent: a folder that is in no project. */
   color?: ProjectColor
   size?: 'dot' | 'swatch'
   className?: string

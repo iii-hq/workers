@@ -21,6 +21,8 @@ export interface SearchFieldProps
   onChange: (next: string) => void
   /** Visible label above the field; otherwise pass `aria-label`. */
   label?: React.ReactNode
+  /** 44px at every width, for a sheet or a row of 44px controls. */
+  touch?: boolean
   /** Applies to the wrapper; every other prop (`data-*`, `aria-*`, `autoFocus`…) lands on the input. */
   className?: string
 }
@@ -44,6 +46,7 @@ export const SearchField = React.forwardRef<HTMLInputElement, SearchFieldProps>(
       onChange,
       placeholder,
       label,
+      touch = false,
       'aria-label': ariaLabel,
       className,
       id,
@@ -88,7 +91,13 @@ export const SearchField = React.forwardRef<HTMLInputElement, SearchFieldProps>(
           </label>
         ) : null}
         {/* In a page header it matches the header's 32px controls. */}
-        <InputGroup className="h-12 sm:h-9 sm:in-[header]:h-control-md">
+        <InputGroup
+          className={
+            touch
+              ? 'h-control-touch'
+              : 'h-12 sm:h-9 sm:in-[header]:h-control-md'
+          }
+        >
           <InputGroupAddon>
             <Search aria-hidden className="text-ink-ghost" />
           </InputGroupAddon>

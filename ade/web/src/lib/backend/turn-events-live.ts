@@ -34,6 +34,7 @@ const ON_OBSERVERS_CHANGED_FN = 'harness::on-observers-changed'
 const ON_ASK_FN = 'harness::on-ask'
 const ON_ASK_SETTLED_FN = 'harness::on-ask-settled'
 const ASK_SETTLE_FN = 'harness::ask::settle'
+const ON_ASK_RELAY_FN = 'harness::on-ask-relay'
 
 type ClientSubset = Pick<IiiClient, 'browserId' | 'on' | 'observe'>
 
@@ -182,7 +183,8 @@ export function startAnyObserversChangedSubscription(
 /**
  * Observe the harness's question-card events for one session:
  * `harness::on-ask` (the agent asked), `harness::on-ask-settled` (a card
- * was answered, dismissed, withdrawn or expired, from any tab or channel)
+ * was answered, dismissed, withdrawn or expired, from any tab or channel),
+ * `harness::on-ask-relay` (whether the answer reached the harness that asked)
  * and `harness::ask::settle` (a card without an ask entry settled through
  * the chat; observed as a call, filtered on its input).
  * A doorbell — consumers refetch `harness::ask::list`. Returns a cleanup.
@@ -192,7 +194,12 @@ export function startAskEventsSubscription(
   sessionId: string,
   onChanged: () => void,
 ): () => void {
-  const offs = [ON_ASK_FN, ON_ASK_SETTLED_FN, ASK_SETTLE_FN].map((functionId) =>
+  const offs = [
+    ON_ASK_FN,
+    ON_ASK_SETTLED_FN,
+    ON_ASK_RELAY_FN,
+    ASK_SETTLE_FN,
+  ].map((functionId) =>
     bind<unknown>(client, ASK_CHANGED_HANDLER, functionId, sessionId, () =>
       onChanged(),
     ),

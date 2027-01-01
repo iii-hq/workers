@@ -19,8 +19,13 @@ export interface PlacedChips {
 
 export const PlacedChipsContext = createContext<PlacedChips | null>(null)
 
-/** What a picture's name gets after a send: ` · 45 kb · resized`. */
-const SIZE = / · [\d.]+ (?:b|kb|mb)(?: · resized)?$/
+/** What a picture's name gets after a send: ` · 45 KB · resized`. */
+const SIZE = / · [\d.]+ (?:b|kb|mb)(?: · resized)?$/i
+
+/** A sent picture's own name, without what the read made of it. */
+export function pictureName(name: string): string {
+  return name.replace(SIZE, '')
+}
 
 export function PlacedChip({ index }: { index: number }) {
   const placed = useContext(PlacedChipsContext)
@@ -32,7 +37,7 @@ export function PlacedChip({ index }: { index: number }) {
     <AttachmentChip
       attachment={
         picture
-          ? { ...attachment, name: attachment.name.replace(SIZE, '') }
+          ? { ...attachment, name: pictureName(attachment.name) }
           : attachment
       }
       sessionId={placed.sessionId}

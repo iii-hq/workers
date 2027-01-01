@@ -125,31 +125,28 @@ afterEach(() => {
 })
 
 describe('compact activity presentation', () => {
-  it('reads marker, title, status, then the disclosure chevron', () => {
+  it('reads its glyph, the title, the facts, then the chevron', () => {
     const out = collapsedHtml({ description: 'Updating project files' })
 
     expect(out).toContain('data-timeline-activity-kind="function"')
-    expect(out).toContain('>ƒ</div>')
-    expect(out).toContain('data-iii-icon="chevron-down"')
-    expect(out).not.toContain('left-full')
-    expect(out).toContain('activity-status-icon')
+    expect(out).toContain('data-call-glyph="sandbox"')
     expect(out).toContain('data-activity-status-layer="running"')
     expect(out).toContain('data-activity-status-layer="done"')
-    const marker = out.indexOf('data-timeline-activity-kind="function"')
-    const title = out.indexOf('chat-tool-row__title')
-    const status = out.indexOf('activity-status-icon')
-    const chevron = out.indexOf('data-iii-icon="chevron-down"')
-    expect(marker).toBeLessThan(title)
-    expect(title).toBeLessThan(status)
-    expect(status).toBeLessThan(chevron)
+    const order = [
+      'data-timeline-activity-kind="function"',
+      'chat-tool-row__title',
+      'chat-tool-row__meta',
+      'data-iii-icon="chevron-right"',
+    ].map((part) => out.indexOf(part))
+    expect(order).not.toContain(-1)
+    expect(order).toEqual([...order].sort((a, b) => a - b))
   })
 
   it('shows the settled facts at the trailing edge of the row', () => {
     const out = collapsedHtml({ description: 'Updating project files' })
-    expect(out).toContain('chat-tool-row__title')
     expect(out).toContain('Updating project files')
-    expect(out).toContain('chat-tool-row__meta')
-    expect(out).toContain('1 registered · 12ms')
+    expect(out).toContain('>1 registered</span>')
+    expect(out).toContain('12ms</span>')
   })
 
   it('shimmers the running description beside a loading indicator', () => {

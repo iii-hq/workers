@@ -736,10 +736,14 @@ export function ChatPanel({
         onCreate={handleNewChat}
         onOpenFull={(draft) => handleNewChat(draft, { send: false })}
       />
+      {/* The list says what happens to it in its own place; this is for the
+          chat on show, and for the list while it is away. */}
       <ConversationLoadNotice
-        loading={conversationsLoading && connectionState === 'connected'}
+        loading={
+          !showList && conversationsLoading && connectionState === 'connected'
+        }
         error={
-          conversationsError ||
+          (showList ? null : conversationsError) ||
           (displayedId ? conversationLoadErrors?.[displayedId] : null)
         }
         onRetry={retryConversations}
@@ -759,8 +763,8 @@ export function ChatPanel({
             label="Chats"
             side={panelSide}
             storageKey="console:chat:conversations"
-            defaultWidth={220}
-            minWidth={160}
+            defaultWidth={288}
+            minWidth={200}
             maxWidth={420}
             collapsible
             resizable
@@ -823,6 +827,9 @@ export function ChatPanel({
                 conversationsHasMore ? loadMoreConversations : undefined
               }
               single={conversationsLoading ? undefined : singleConversations}
+              loading={conversationsLoading && connectionState === 'connected'}
+              loadError={conversationsError}
+              onRetryLoad={retryConversations}
               onRename={rename}
               onRemove={requestRemoval}
               onDiscardDraft={handleDiscardDraft}

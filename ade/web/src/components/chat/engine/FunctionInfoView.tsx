@@ -34,7 +34,7 @@ export function FunctionInfoView({
 
   if (running || !details) {
     return (
-      <div className="border-t border-border">
+      <div className="chat-call-view">
         <MetaRow>
           <StatusPill label="loading…" variant="default" />
           {reqLabel ? (
@@ -54,7 +54,7 @@ export function FunctionInfoView({
   }
 
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       {details.length > 1 ? (
         <MetaRow>
           <StatusPill label="functions" variant="accent" />
@@ -117,7 +117,7 @@ function FunctionDetailBlock({
           {detail.function_id}
         </span>
         {!summaryRow ? (
-          <span className="ml-2 font-mono text-meta text-ink-faint">
+          <span className="ml-2 font-mono text-xs text-ink-faint">
             · {detail.worker_name}
           </span>
         ) : null}
@@ -184,7 +184,7 @@ export function SchemaSection({
           <span
             aria-hidden
             className={cn(
-              'text-ink-ghost transition-transform duration-(--motion-duration-control) inline-block text-meta',
+              'text-ink-ghost transition-transform duration-(--motion-duration-control) inline-block text-xs',
               open && 'rotate-90',
             )}
           >

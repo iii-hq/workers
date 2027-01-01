@@ -39,6 +39,20 @@ const catalog = parseHarnessCatalog({
   ],
 })
 
+/** Codex hands a chat over between turns. */
+const movable = parseHarnessCatalog({
+  default: 'iii',
+  harnesses: [
+    { id: 'iii', name: 'iii', state: 'ready' },
+    {
+      id: 'codex',
+      name: 'Codex',
+      state: 'ready',
+      capabilities: { switch_from: true, switch_to: true },
+    },
+  ],
+})
+
 let root: Root | undefined
 afterEach(async () => {
   await act(async () => root?.unmount())
@@ -106,7 +120,7 @@ describe('the Harness chip (chat harnesses M2)', () => {
     expect(blocks.some((block) => rule.test(block))).toBe(true)
   })
 
-  it('lists every harness with its state; only a ready one can be picked', async () => {
+  it('lists every harness with its state; a soon one cannot be used', async () => {
     await mount()
     const rows = Array.from(
       document.querySelectorAll<HTMLButtonElement>('[data-harness-row]'),
@@ -120,8 +134,8 @@ describe('the Harness chip (chat harnesses M2)', () => {
     ).toEqual([
       ['iii', 'ready', false],
       ['alpha', 'ready', false],
-      ['beta', 'sign_in', true],
-      ['gamma', 'install', true],
+      ['beta', 'sign_in', false],
+      ['gamma', 'install', false],
       ['delta', 'soon', true],
     ])
     // A ready harness shows no word, only its name (and the check when it
@@ -137,6 +151,41 @@ describe('the Harness chip (chat harnesses M2)', () => {
     )
     expect(row('gamma')?.textContent).toContain('Install')
     expect(row('delta')?.textContent).toContain('Soon')
+  })
+
+  it('a harness that needs a sign-in or an install leads to where that is done', async () => {
+    const { onChange } = await mount()
+    expect(row('beta')?.getAttribute('aria-label')).toBe(
+      'Set up Fake beta in Settings (Sign in). Run beta login on this computer',
+    )
+    await act(async () => row('beta')?.click())
+    expect(onChange).not.toHaveBeenCalled()
+    expect(openGeneralSettingsRow).toHaveBeenCalledWith([
+      'settings-general-harnesses',
+    ])
+  })
+
+  it('says whether a draft can move later, from the harness chosen', async () => {
+    await mount()
+    expect(document.body.textContent).toContain('Fixed once the chat starts.')
+    await act(async () => root?.unmount())
+    document.body.replaceChildren()
+    await mount({ catalog: movable, value: 'codex' })
+    expect(document.body.textContent).toContain(
+      'You can move the chat later, between turns.',
+    )
+  })
+
+  it('on a started chat that can move, the heading says so', async () => {
+    await mount({
+      catalog: movable,
+      value: 'codex',
+      switchBlock: () => null,
+    })
+    expect(document.body.textContent).toContain('Move this chat to')
+    expect(document.body.textContent).toContain(
+      'The new agent gets the earlier messages as text.',
+    )
   })
 
   it('picks a ready harness', async () => {
@@ -165,7 +214,7 @@ describe('the Harness chip (chat harnesses M2)', () => {
       'Run this chat on iii (Default). iii can’t take over a chat yet',
     )
     // A harness that is not ready still says what to do about it.
-    expect(row('beta')?.disabled).toBe(true)
+    expect(row('beta')?.disabled).toBe(false)
     expect(row('beta')?.textContent).toContain(
       'Run beta login on this computer',
     )

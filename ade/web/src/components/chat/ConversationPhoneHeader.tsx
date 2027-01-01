@@ -3,6 +3,7 @@ import {
   Ellipsis,
   Folder,
   GitBranch,
+  Hand,
   LoaderCircle,
   MessageSquarePlus,
   PanelRight,
@@ -27,6 +28,8 @@ interface ConversationPhoneHeaderProps {
   onBack?: () => void
   harness: HarnessEntry | null
   working: boolean
+  /** The agent stands still on a permission or a question. */
+  waiting?: boolean
   /** Said after the title, for a failed chat. */
   failed?: string | null
   folder: string | null
@@ -56,6 +59,7 @@ export function ConversationPhoneHeader({
   onBack,
   harness,
   working,
+  waiting = false,
   failed,
   folder,
   branch,
@@ -89,7 +93,9 @@ export function ConversationPhoneHeader({
       }
       title={
         <>
-          {working ? (
+          {waiting ? (
+            <Hand aria-hidden className="size-4 shrink-0 text-attention" />
+          ) : working ? (
             <LoaderCircle
               aria-hidden
               className="size-4 shrink-0 motion-safe:animate-spin"
@@ -99,7 +105,13 @@ export function ConversationPhoneHeader({
             {title}
           </h2>
           <span role="status" className="sr-only">
-            {working ? 'working' : failed ? 'error' : 'ready'}
+            {waiting
+              ? 'needs you'
+              : working
+                ? 'working'
+                : failed
+                  ? 'error'
+                  : 'ready'}
           </span>
         </>
       }

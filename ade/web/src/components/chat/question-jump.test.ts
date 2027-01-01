@@ -12,7 +12,7 @@ describe('offscreenQuestions', () => {
     ).toBe(NO_OFFSCREEN_QUESTIONS)
     expect(
       offscreenQuestions(['a', 'b'], (id) => spans[id as 'a'], viewport),
-    ).toEqual({ count: 1, target: 'b', direction: 'down' })
+    ).toMatchObject({ count: 1, target: 'b', direction: 'down' })
   })
 
   it('a short card counts as seen once all of it shows', () => {
@@ -29,15 +29,30 @@ describe('offscreenQuestions', () => {
     }
     expect(
       offscreenQuestions(['old', 'seen', 'below'], (id) => spans[id], viewport),
-    ).toEqual({ count: 2, target: 'old', direction: 'up' })
+    ).toMatchObject({ count: 2, target: 'old', direction: 'up' })
   })
 
   it('a card it cannot measure (unmounted, folded) counts as above', () => {
-    expect(offscreenQuestions(['x'], () => null, viewport)).toEqual({
+    expect(offscreenQuestions(['x'], () => null, viewport)).toMatchObject({
       count: 1,
       target: 'x',
       direction: 'up',
     })
+  })
+
+  it('says which way each card out of view is', () => {
+    const spans: Record<string, { top: number; bottom: number }> = {
+      old: { top: -900, bottom: -600 },
+      seen: { top: 300, bottom: 500 },
+      below: { top: 800, bottom: 1000 },
+    }
+    expect(
+      offscreenQuestions(['old', 'seen', 'below'], (id) => spans[id], viewport)
+        .hidden,
+    ).toEqual([
+      { id: 'old', direction: 'up' },
+      { id: 'below', direction: 'down' },
+    ])
   })
 
   it('walks the waiting cards in order from the last landing, wrapping at the end', () => {
@@ -57,6 +72,6 @@ describe('offscreenQuestions', () => {
     }
     expect(
       offscreenQuestions(['a', 'b'], (id) => spans[id], viewport, 'a'),
-    ).toEqual({ count: 1, target: 'b', direction: 'down' })
+    ).toMatchObject({ count: 1, target: 'b', direction: 'down' })
   })
 })

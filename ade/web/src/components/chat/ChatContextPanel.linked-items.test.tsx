@@ -164,10 +164,10 @@ describe('what a chat is linked to, in the Context panel', () => {
       closed('2', 'Not planned'),
       { ...pull, host: 'gitlab.com', id: 'x', state: { category: 'closed' } },
     ])
-    const colors = [
+    const icons = [
       ...(section?.querySelectorAll('[aria-label^="#"]') ?? []),
-    ].map((row) => row.querySelector('span')?.getAttribute('data-color'))
-    expect(colors).toEqual(['rose', null, 'purple'])
+    ].map((row) => row.querySelector('svg')?.getAttribute('data-iii-icon'))
+    expect(icons).toEqual(['git-pull-request', 'ban', 'circle-check'])
   })
 
   it('lists a pull request once, linked and mentioned', async () => {

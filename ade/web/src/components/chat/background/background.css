@@ -1,61 +1,374 @@
-/* The background tray, its chips and the monitor card (acp-agents §3, §4).
-   Tones are the theme's status tokens, never raw hex: green only while it
-   runs (the header's online dot), red for a nonzero exit or lost, the rest
-   (stopping, exited 0, stopped) the muted ink (W2-P22). */
+/* What goes on in a conversation (`ConversationWork`): the tray behind the
+   composer, and the background work's cards and views (acp-agents §3, §4).
+   Tones are the theme's status tokens: red for a nonzero exit or lost, the
+   rest (stopping, exited 0, stopped) the faint ink (W2-P22). */
 
-/* Under the call row that started an item, aligned with the row's title:
-   the row's left padding, its activity mark and the gap after it. */
-.background-attachment {
-  padding: 2px 0 6px 36px;
+/* A card over the composer. Right above the composer it goes under its edge,
+   as the composer's own tray does; over anything else it is whole. */
+.chat-work-tray {
+  position: relative;
+  z-index: 0;
+  margin: 0 0.875rem 0.5rem;
+  overflow: hidden;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-xl);
+  background: var(--card);
+  font-family: var(--font-inter);
 }
 
-.background-chip {
-  --background-chip-tone: var(--color-ink-faint);
-  background-color: color-mix(
-    in oklab,
-    var(--background-chip-tone) 11%,
-    var(--color-panel)
-  );
-  color: var(--background-chip-tone);
+.chat-work-tray:has(+ .composer-shell) {
+  margin-bottom: -1.25rem;
+  padding-bottom: 1.25rem;
+  border-bottom: 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
 }
 
-.background-chip:hover {
-  background-color: color-mix(
-    in oklab,
-    var(--background-chip-tone) 17%,
-    var(--color-panel)
-  );
+.chat-work-row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--spacing-control-touch);
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px 0 14px;
+  color: var(--color-ink);
+  font-size: 14px;
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-duration-control)
+    var(--motion-ease-standard);
 }
 
-.background-chip[data-tone="live"] {
-  --background-chip-tone: var(--color-ok);
+.chat-work-row + .chat-work-row {
+  border-top: 1px solid var(--color-edge);
 }
 
-.background-chip[data-tone="alert"] {
-  --background-chip-tone: var(--color-alert);
+.chat-work-row__icon {
+  display: flex;
+  flex-shrink: 0;
+  color: var(--color-ink-faint);
 }
 
-/* A shell's live output and a monitor's feed: the exec card's terminal
-   surface, scrolling within itself. */
-.background-terminal {
-  background: var(--color-bg);
-  box-shadow: inset 0 0 0 1px var(--color-card-edge);
-  border-radius: var(--radius-lg);
-  overscroll-behavior: contain;
+.chat-work-row__words {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.background-terminal__line[data-stderr="true"] {
-  color: var(--color-warn);
+/* One row of an open list. */
+.chat-work-item {
+  display: flex;
+  min-width: 0;
+  min-height: 52px;
+  flex: 1;
+  align-items: center;
+  gap: 14px;
+  margin-left: -8px;
+  padding: 4px 8px;
+  border-radius: var(--radius-md);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-duration-control)
+    var(--motion-ease-standard);
 }
 
-/* The monitor card's latest events: five in sight (§4.1; a row is one
-   line, `1lh`, as the list's own font sets it), the rest scrolled above
-   them. A row scrolled past the top fades in the padding rather than being
-   cut under the card's header. */
-.monitor-card__events {
+@media (hover: hover) {
+  :is(.chat-work-row, .chat-work-item):hover {
+    background: var(--color-surface-hover);
+  }
+}
+
+:is(.chat-work-row, .chat-work-item):active {
+  background: var(--color-surface-hover);
+}
+
+:is(.chat-work-row, .chat-work-item):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.chat-work-item__mark {
+  display: grid;
+  width: 18px;
+  flex-shrink: 0;
+  place-items: center;
+  color: var(--color-ink-faint);
+}
+
+.chat-work-item__line {
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--color-ink-faint);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-work-item__line[data-mono] {
+  font-family: var(--font-geist-mono);
+  font-size: 12px;
+}
+
+.chat-work-item__line[data-tone="alert"] {
+  color: var(--color-alert);
+}
+
+/* ── under the call that started it ─────────────────────────────────── */
+
+/* The call's second line: it stands under the title of the row, which keeps
+   half a line of its own air. */
+.background-line {
+  display: flex;
+  width: fit-content;
+  min-width: 0;
+  max-width: calc(100% - 26px);
+  min-height: 28px;
+  align-items: flex-start;
+  gap: 6px;
+  margin: -8px 0 0 26px;
+  border-radius: var(--radius-md);
+  color: var(--color-ink-faint);
+  font-family: var(--font-inter);
+  font-size: 13px;
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.background-line__words {
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.background-line[data-tone="alert"] .background-line__words {
+  color: var(--color-alert);
+}
+
+@media (hover: hover) {
+  .background-line:hover .background-line__words {
+    color: var(--color-ink);
+  }
+}
+
+@media (pointer: coarse) {
+  .background-line {
+    min-height: var(--spacing-control-touch);
+    margin-top: -6px;
+  }
+}
+
+:is(.background-line, .background-monitor__head, .background-view__pill)
+  :focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* A live monitor: what it watches, and its last events. */
+.background-monitor {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+  margin: 2px 0 8px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-xl);
+  background: var(--card);
+  font-family: var(--font-inter);
+}
+
+/* In a group of calls a row brings the wash's inset with it. */
+.chat-tool-group .background-line {
+  max-width: calc(100% - var(--call-indent) - var(--call-inset));
+  margin-left: var(--call-indent);
+}
+
+.chat-tool-group .background-monitor {
+  margin-inline: var(--call-inset);
+}
+
+.background-monitor__head {
+  display: flex;
+  min-width: 0;
+  min-height: 56px;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 8px 6px 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* Five events in sight (§4.1; a row is one line, `1lh`), the rest scrolled
+   above them. A row scrolled past the top fades in the padding rather than
+   being cut under the card's head. */
+.background-monitor__events {
   max-height: calc(5lh + 0.75rem);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 0 14px 10px;
+  font-size: 12px;
+  line-height: 20px;
 }
 
-.monitor-card__events[data-clipped="true"] {
+.background-monitor__events[data-clipped="true"] {
   mask-image: linear-gradient(to bottom, transparent 0, black 0.375rem);
+}
+
+.background-event {
+  display: flex;
+  min-width: 0;
+  gap: 10px;
+  font-family: var(--font-geist-mono);
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--color-ink);
+}
+
+.background-event[data-stderr="true"] {
+  color: var(--color-alert);
+}
+
+/* ── one item, opened ───────────────────────────────────────────────── */
+
+[data-background-sheet] {
+  height: calc(100dvh - max(env(safe-area-inset-top), 12px) - 40px);
+  max-height: none;
+  padding-bottom: 0;
+}
+
+.background-view__status {
+  display: flex;
+  min-width: 0;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 0 20px 12px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--color-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.background-view__command {
+  display: flex;
+  min-width: 0;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  margin: 0 20px 14px;
+  padding-left: 12px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  background: var(--background);
+}
+
+.background-view__command code {
+  min-width: 0;
+  /* A long command is read whole, and does not take the view. */
+  max-height: 84px;
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 0;
+  font-family: var(--font-geist-mono);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.background-view__pane {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  border-top: 1px solid var(--color-edge);
+  background: var(--background);
+}
+
+/* A shell's live output and a monitor's feed, scrolling within themselves.
+   The end clears what floats over it. */
+.background-terminal {
+  min-height: 0;
+  flex: 1;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 12px 20px 64px;
+  background: var(--background);
+  color: var(--color-ink);
+  font-family: var(--font-geist-mono);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.background-terminal code {
+  font-family: inherit;
+}
+
+.background-view__float {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  gap: 8px;
+}
+
+.background-view__pill {
+  display: inline-flex;
+  min-width: 36px;
+  height: 36px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid var(--color-edge);
+  border-radius: 9999px;
+  background: var(--popover);
+  color: var(--color-ink);
+  font-size: 14px;
+  font-weight: var(--font-weight-medium);
+}
+
+.background-view__pill > button {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+
+.background-view__foot {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--color-edge);
+}
+
+@media (pointer: coarse) {
+  .background-view__pill {
+    min-width: 44px;
+    height: 44px;
+  }
+}
+
+[data-background-sheet] .background-view__status {
+  margin-top: -6px;
+}
+
+[data-background-sheet] :is(.background-view__status, .background-terminal) {
+  padding-inline: 16px;
+}
+
+[data-background-sheet] .background-view__command {
+  margin-inline: 16px;
+}
+
+[data-background-sheet] .background-view__foot {
+  padding: 12px 16px max(12px, env(safe-area-inset-bottom));
 }

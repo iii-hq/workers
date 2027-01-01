@@ -1,0 +1,59 @@
+/* New project and Edit project: a dialog beside a pointer, a bottom sheet on
+   a phone. The title and the actions stay put, the fields scroll between. */
+
+.project-dialog__part {
+  padding-inline: 1.25rem;
+}
+
+.project-dialog__part:first-child {
+  padding-top: 1.25rem;
+}
+
+.project-dialog__foot {
+  padding-block: 0.875rem;
+}
+
+.project-dialog__colours {
+  display: grid;
+  grid-template-columns: repeat(12, 2rem);
+  gap: 0.25rem;
+}
+
+@media (width < 640px) {
+  /* The sheet's own side padding would cut the footer's hairline short. */
+  [data-project-dialog] {
+    padding-inline: 0;
+  }
+
+  .project-dialog__part {
+    padding-inline: 1rem;
+  }
+
+  .project-dialog__part:first-child {
+    padding-top: 0.25rem;
+  }
+
+  .project-dialog__part:first-child > h2 {
+    font-size: 1.125rem;
+    line-height: 1.5rem;
+  }
+
+  .project-dialog__foot {
+    padding-block: 0.75rem 0;
+  }
+
+  .project-dialog__foot > * {
+    flex: 1;
+  }
+
+  .project-dialog__colours {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 0;
+  }
+
+  .project-dialog__add > *,
+  .project-dialog__add > * > * {
+    width: 100%;
+    min-height: 2.75rem;
+  }
+}

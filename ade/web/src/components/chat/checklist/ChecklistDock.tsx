@@ -1,15 +1,12 @@
 import {
-  ChevronDown,
-  Circle,
   CircleCheck,
   CircleDot,
   CirclePause,
   LoaderCircle,
 } from '@iii-workers/icons'
-import { useId, useState } from 'react'
-import { Eyebrow } from '@/components/ui/Eyebrow'
-import { Pressable } from '@/components/ui/Pressable'
+import { useState } from 'react'
 import { cn } from '@/lib/utils'
+import { WorkTrayRow } from '../background/WorkTray'
 import {
   type Checklist,
   type ChecklistGroup,
@@ -19,9 +16,8 @@ import {
   checklistShown,
 } from './checklist'
 
-// viewport: phone chrome — the one sm utility here is the 48px phone touch
-// target of the header row, not pane layout; see
-// viewport-breakpoint-conformance.test.ts.
+// viewport: phone chrome — the list is read at 16px on a phone, where it is a
+// sheet; see viewport-breakpoint-conformance.test.ts.
 
 const SPIN = 'animate-spin motion-reduce:animate-none'
 
@@ -44,7 +40,11 @@ function ItemIcon({
     )
   if (status === 'pending')
     return (
-      <Circle aria-hidden="true" className="size-4 shrink-0 text-ink-faint" />
+      // The set's circle is filled, which reads as done.
+      <span
+        aria-hidden="true"
+        className="size-4 shrink-0 rounded-full border border-ink-faint"
+      />
     )
   return running ? (
     <LoaderCircle aria-hidden="true" className={cn('size-4 shrink-0', SPIN)} />
@@ -70,8 +70,10 @@ export function ChecklistGroups({
     <div key={group.name ?? ''} className="mt-1 first:mt-0">
       {group.name ? (
         <div className="flex items-center justify-between gap-2 px-2 pt-1.5 pb-1">
-          <Eyebrow className="min-w-0 break-words">{group.name}</Eyebrow>
-          <span className="shrink-0 font-mono text-meta tabular-nums text-ink-faint">
+          <span className="min-w-0 text-body font-medium break-words text-ink-faint">
+            {group.name}
+          </span>
+          <span className="shrink-0 font-geist-mono text-xs text-ink-faint tabular-nums">
             {group.completed}/{group.total}
           </span>
         </div>
@@ -90,11 +92,11 @@ export function ChecklistGroups({
               key={i}
               aria-current={now ? 'step' : undefined}
               className={cn(
-                'flex gap-2 rounded-lg px-2 py-1.5 text-body',
+                'flex gap-2.5 rounded-lg px-2 py-1.5 text-sm max-sm:py-2 max-sm:text-base',
                 now && 'bg-surface-selected',
               )}
             >
-              <span className="flex h-5 items-center">
+              <span className="flex h-5 items-center max-sm:h-6">
                 <ItemIcon status={item.status} running={running} />
               </span>
               <span className="sr-only">{STATUS_TEXT[item.status]}</span>
@@ -105,7 +107,7 @@ export function ChecklistGroups({
                   {item.label}
                 </div>
                 {(now || allDetails) && item.detail ? (
-                  <div className="text-xs text-ink-faint">{item.detail}</div>
+                  <div className="text-body text-ink-faint">{item.detail}</div>
                 ) : null}
               </div>
             </li>
@@ -142,69 +144,45 @@ export function ChecklistStatus({ lists }: { lists: ChecklistState }) {
 }
 
 /**
- * The agent's execution list (`harness::todo`) while a step is open, pinned
- * above the composer: a one-line header with where the work stands, the
- * whole list on demand.
+ * The agent's execution list (`harness::todo`) while a step is open, as a row
+ * of the tray behind the composer: the step it is on and where the work
+ * stands, the whole list on demand.
  */
 export function ChecklistDock({
   list,
   running,
   defaultOpen = false,
-  className,
 }: {
   list: Checklist
   running: boolean
   defaultOpen?: boolean
-  className?: string
 }) {
-  const [open, setOpen] = useState(defaultOpen)
-  const bodyId = useId()
   const { total, completed, current, groups } = checklistProgress(list)
   return (
-    <section
-      aria-label="checklist"
-      className={cn('mb-1 rounded-xl bg-surface', className)}
-    >
-      <Pressable
-        aria-expanded={open}
-        aria-controls={bodyId}
-        onClick={() => setOpen((o) => !o)}
-        className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-body hover:bg-surface-hover focus-visible:ring-inset max-sm:min-h-12"
-      >
-        {running ? (
-          <LoaderCircle
-            aria-hidden="true"
-            className={cn('size-4 shrink-0', SPIN)}
-          />
+    <WorkTrayRow
+      data-checklist-row=""
+      icon={
+        running ? (
+          <LoaderCircle className={cn('size-4', SPIN)} />
         ) : (
-          <CirclePause
-            aria-hidden="true"
-            className="size-4 shrink-0 text-ink-faint"
-          />
-        )}
-        <span className="shrink-0 font-mono text-xs tabular-nums text-ink-faint">
+          <CirclePause className="size-4" />
+        )
+      }
+      label={`Checklist: ${completed} of ${total} completed${current ? `. ${current.label}` : ''}. Show it`}
+      title="Checklist"
+      subtitle={`${completed} of ${total} done`}
+      defaultOpen={defaultOpen}
+      trailing={
+        <span
+          aria-hidden
+          className="shrink-0 font-geist-mono text-body text-ink-faint tabular-nums"
+        >
           {completed} of {total}
-          <span className="sr-only"> completed</span>
         </span>
-        <span className="min-w-0 flex-1 truncate text-ink">
-          {current?.label}
-        </span>
-        <ChevronDown
-          aria-hidden="true"
-          className={cn(
-            'size-4 shrink-0 text-ink-ghost transition-transform duration-(--motion-duration-control) ease-(--motion-ease-standard)',
-            open && 'rotate-180',
-          )}
-        />
-      </Pressable>
-      {/* Mounted while closed too, so `aria-controls` always names it. */}
-      <div
-        id={bodyId}
-        hidden={!open}
-        className="max-h-64 overflow-y-auto px-2 pb-2"
-      >
-        {open ? <ChecklistGroups groups={groups} running={running} /> : null}
-      </div>
-    </section>
+      }
+      list={() => <ChecklistGroups groups={groups} running={running} />}
+    >
+      {current?.label}
+    </WorkTrayRow>
   )
 }

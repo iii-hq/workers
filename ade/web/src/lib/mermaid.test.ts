@@ -87,7 +87,7 @@ describe('Mermaid rendering boundary', () => {
     finish({ svg: SVG })
     await Promise.all([first, second])
     expect(initialize.mock.calls.map(([config]) => config.theme)).toEqual([
-      'default',
+      'neutral',
       'dark',
     ])
     expect(render.mock.calls[0][0]).not.toBe(render.mock.calls[1][0])

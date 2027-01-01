@@ -16,8 +16,9 @@ function Switch({ className, ...props }: SwitchPrimitive.Root.Props) {
       )}
       {...props}
     >
+      {/* What a thumb hits: inside the switch, so a tap on it is the switch's. */}
       <span
-        className="pointer-events-none absolute left-1/2 top-1/2 size-[max(100%,2.75rem)] -translate-1/2 pointer-fine:hidden"
+        className="absolute left-1/2 top-1/2 size-[max(100%,2.75rem)] -translate-1/2 pointer-fine:hidden"
         aria-hidden="true"
       />
       <SwitchPrimitive.Thumb

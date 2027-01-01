@@ -55,6 +55,8 @@ describe('a question card that waits on the person', () => {
   it('reads as done once it is answered', () => {
     const html = renderToStaticMarkup(<FunctionCallCard message={ask()} />)
     expect(statusOf(html)).toBe('done')
-    expect(html).toContain('1 question · 1.2s')
+    expect(html).toContain('>1 question</span>')
+    expect(html).toContain('1.2s</span>')
+    expect(html).not.toContain('waiting for you')
   })
 })

@@ -1,5 +1,5 @@
-import { BackgroundCallChip } from './BackgroundCallChip'
-import type { BackgroundItem } from './background-items'
+import { BackgroundCallLine } from './BackgroundCallLine'
+import { type BackgroundItem, chipLabel } from './background-items'
 import {
   type BackgroundStore,
   useBackgroundItemOfCall,
@@ -13,7 +13,7 @@ import './background.css'
 
 /**
  * What a call row carries when its call started background work, found by
- * the call's id (the wire's `tool_call_id`): a shell's chip, or a
+ * the call's id (the wire's `tool_call_id`): a shell's line, or a
  * monitor's live card. Nothing for any other call, or outside a
  * conversation whose harness follows its background work. Each reads its own item from the store,
  * so a notice redraws the row it is about and no other.
@@ -27,11 +27,16 @@ export function BackgroundCallAttachment({
   const item = useBackgroundItemOfCall(functionCallId)
   if (!store || !item) return null
   return (
-    <div className="background-attachment" data-background-attachment="">
+    <div data-background-attachment="">
       {item.kind === 'monitor' ? (
         <MonitorAttachment store={store} item={item} />
       ) : (
-        <BackgroundCallChip item={item} onOpen={store.openView} />
+        <BackgroundCallLine
+          item={item}
+          action={`${chipLabel(item)}: show its output`}
+          data-background-chip={item.id}
+          onOpen={store.openView}
+        />
       )}
     </div>
   )

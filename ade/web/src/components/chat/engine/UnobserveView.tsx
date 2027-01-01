@@ -38,7 +38,7 @@ export function UnobserveView({
         ? 'observer not found'
         : 'observer removal failed'
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <MetaRow>
         <StatusPill
           label={status}
@@ -53,13 +53,13 @@ export function UnobserveView({
           }
         />
         <Chip>
-          <span className="iii-ui-eyebrow">id</span>
+          <span className="iii-ui-eyebrow">ID</span>
           <span className="ml-1 text-ink" title={request.id}>
             {shortenId(request.id)}
           </span>
         </Chip>
       </MetaRow>
-      <div className="bg-warn-muted px-3 py-2 font-mono text-meta text-ink-faint">
+      <div className="bg-warn-muted px-3 py-2 font-mono text-xs text-ink-faint">
         {removed === true
           ? 'This observer was explicitly removed and will not fire again.'
           : removed === false

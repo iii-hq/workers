@@ -1,6 +1,8 @@
-import { Button } from '@/components/shadcn/button'
-import { Dialog, DialogContent, DialogTitle } from '@/components/ui/Dialog'
+import { ShieldAlert, Undo2 } from '@iii-workers/icons'
+import { Dialog, DialogContent, DialogTitle } from '@/components/shadcn/dialog'
+import { ThumbButton } from '@/components/ui/ThumbButton'
 import { cn } from '@/lib/utils'
+import { useArmed } from './use-armed'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -34,22 +36,41 @@ export function FullModeConfirmContent({
 }: FullModeConfirmContentProps) {
   const target =
     scope === 'default' ? 'every new conversation' : 'this conversation'
+  // On a phone it takes the place of the row that was just pressed.
+  const { armed, guard, press } = useArmed('full')
   return (
-    <div className={cn('font-sans', className)}>
-      <p className="text-base leading-relaxed text-ink">
-        In full mode every function runs in {target} with no prompt, including
-        file writes, shell commands and messages.
+    <div className={cn('flex flex-col gap-3 font-inter text-ink', className)}>
+      <p className="flex gap-2.5 text-sm text-pretty">
+        <ShieldAlert
+          aria-hidden="true"
+          className="mt-0.5 size-4 shrink-0 text-attention"
+        />
+        <span>
+          In full mode every function runs in {target} with no prompt, including
+          file writes, shell commands and messages.
+        </span>
       </p>
-      <p className="mt-2 text-base leading-relaxed text-ink-faint">
-        Switch back to manual or auto from the mode picker at any time.
+      <p className="flex gap-2.5 text-sm text-pretty text-ink-faint">
+        <Undo2 aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+        <span>
+          Switch back to manual or auto from the mode picker at any time.
+        </span>
       </p>
-      <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-        <Button size="lg" type="button" variant="secondary" onClick={onCancel}>
+      {/* The way out is the easy one: it is nearest to the thumb and carries
+          the fill. */}
+      <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:justify-end">
+        <ThumbButton
+          type="button"
+          variant="secondary"
+          onClick={guard(onConfirm)}
+          aria-disabled={!armed || undefined}
+          {...press}
+        >
+          <span className="text-attention">Enable full</span>
+        </ThumbButton>
+        <ThumbButton type="button" onClick={onCancel}>
           Cancel
-        </Button>
-        <Button size="lg" type="button" onClick={onConfirm}>
-          Enable full
-        </Button>
+        </ThumbButton>
       </div>
     </div>
   )
@@ -63,8 +84,8 @@ export function FullModeConfirmDialog({
 }: FullModeConfirmDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
-        <DialogTitle className="text-sm">Enable full permissions</DialogTitle>
+      <DialogContent variant="sheet" className="sm:max-w-md">
+        <DialogTitle>Enable full permissions?</DialogTitle>
         <FullModeConfirmContent
           scope={scope}
           className="mt-3"

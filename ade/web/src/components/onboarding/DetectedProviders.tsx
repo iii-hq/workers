@@ -1,4 +1,9 @@
-import { Check, CircleAlert, LoaderCircle } from '@iii-workers/icons'
+import {
+  Check,
+  ChevronRight,
+  CircleAlert,
+  LoaderCircle,
+} from '@iii-workers/icons'
 import { useEffect, useRef } from 'react'
 import { ProviderIcon } from '@/components/chat/ProviderIcon'
 import {
@@ -83,26 +88,18 @@ export function DetectedProviders({
 
   return (
     <StepLayout
+      onBack={onBack}
+      backDisabled={busy}
       footer={
-        <>
-          <Button variant="outline" onClick={onBack} disabled={busy}>
-            Back
-          </Button>
-          <span className="flex min-w-0 items-center gap-2">
-            <Button variant="ghost" onClick={onChoose} disabled={busy}>
-              Choose other providers
-            </Button>
-            <Button onClick={onNext} disabled={busy || !anyConnected}>
-              {busy ? (
-                <LoaderCircle
-                  className="animate-spin motion-reduce:animate-none"
-                  aria-hidden
-                />
-              ) : null}
-              {busy ? 'Connecting' : 'Continue'}
-            </Button>
-          </span>
-        </>
+        <Button onClick={onNext} disabled={busy || !anyConnected}>
+          {busy ? (
+            <LoaderCircle
+              className="animate-spin motion-reduce:animate-none"
+              aria-hidden
+            />
+          ) : null}
+          {busy ? 'Connecting' : 'Continue'}
+        </Button>
       }
     >
       <StepHeader
@@ -119,27 +116,39 @@ export function DetectedProviders({
           return (
             <div
               key={choice.providerId}
-              className="flex items-center gap-3 px-3.5 py-3"
+              className="flex items-start gap-3 px-4 py-3.5"
               data-provider={choice.providerId}
               data-state={state}
             >
               <ProviderIcon
                 providerId={choice.providerId}
                 label={choice.title}
+                className="mt-0.5 size-5"
               />
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate font-sans text-sm font-medium leading-5 text-ink">
-                  {choice.title}
+                <span className="flex items-center justify-between gap-3">
+                  <span className="truncate font-sans text-base font-medium leading-5.5 text-ink @lg:text-sm @lg:leading-5">
+                    {choice.title}
+                  </span>
+                  <RowStatus state={state} />
                 </span>
                 <span className="text-pretty font-sans text-body leading-5 text-muted-foreground">
                   {foundBecause(choice)}
                 </span>
               </span>
-              <RowStatus state={state} />
             </div>
           )
         })}
       </Rows>
+      <Button
+        variant="ghost"
+        className="-mx-3 -mt-3 self-start"
+        onClick={onChoose}
+        disabled={busy}
+      >
+        <span className="text-ink">Choose other providers</span>
+        <ChevronRight aria-hidden />
+      </Button>
       {failed ? (
         <p
           role="alert"
@@ -180,16 +189,16 @@ function failureNote(log: readonly ActivityEntry[]): string {
 function RowStatus({ state }: { state: RowState }) {
   if (state === 'connected') {
     return (
-      <span className="flex shrink-0 items-center gap-1.5 font-sans text-body text-ink">
-        <Check className="size-4 text-ok" strokeWidth={2} aria-hidden />
+      <span className="flex shrink-0 items-center gap-1.5 font-sans text-sm text-ok">
+        <Check className="size-4" strokeWidth={2} aria-hidden />
         Connected
       </span>
     )
   }
   if (state === 'failed') {
     return (
-      <span className="flex shrink-0 items-center gap-1.5 font-sans text-body text-muted-foreground">
-        <CircleAlert className="size-4 text-warn" aria-hidden />
+      <span className="flex shrink-0 items-center gap-1.5 font-sans text-sm text-muted-foreground">
+        <CircleAlert className="size-4 text-attention" aria-hidden />
         Not connected
       </span>
     )
@@ -197,7 +206,7 @@ function RowStatus({ state }: { state: RowState }) {
   return (
     <span
       role="status"
-      className="flex shrink-0 items-center gap-1.5 font-sans text-body text-muted-foreground"
+      className="flex shrink-0 items-center gap-1.5 font-sans text-sm text-muted-foreground"
     >
       <LoaderCircle
         className="size-4 animate-spin motion-reduce:animate-none"

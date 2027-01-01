@@ -79,7 +79,9 @@ describe('mention preview card', () => {
   it('draws the generic card: provider, handle, name, context, fields', async () => {
     await render(<MentionPreviewCard name="kanban" id="u1" />)
     const card = container.querySelector('[data-mention-card="kanban"]')
-    expect(card?.getAttribute('data-color')).toBe('rose')
+    expect(
+      card?.querySelector('.mention-tone[data-color="rose"]'),
+    ).not.toBeNull()
     expect(card?.textContent).toContain('Tickets')
     expect(card?.textContent).toContain('KAN-12')
     expect(card?.textContent).toContain('Fix login redirect')

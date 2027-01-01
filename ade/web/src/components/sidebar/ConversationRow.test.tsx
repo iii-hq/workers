@@ -41,18 +41,18 @@ describe('ConversationRow row actions', () => {
     expect(html.indexOf('Mobile chat')).toBeGreaterThan(0)
   })
 
-  it('leads every title with one state glyph, so titles share a column', () => {
+  it('leads every title with who runs the chat, so titles share a column', () => {
     const html = renderRow('Mobile chat')
-    const glyph = html.indexOf('class="dot-matrix"')
-    expect(glyph).toBeGreaterThan(0)
-    expect(glyph).toBeLessThan(html.indexOf('Mobile chat</'))
+    const mark = html.indexOf('data-logo')
+    expect(mark).toBeGreaterThan(0)
+    expect(mark).toBeLessThan(html.indexOf('Mobile chat</'))
     expect(html).toContain('data-activity="idle"')
     expect(html).not.toContain('data-attention')
     // At rest the row's name is just the title.
     expect(html).toContain('aria-label="open Mobile chat"')
   })
 
-  it('draws no profile or spawn icon, only the state glyph', () => {
+  it('draws no profile or spawn icon on a sub-agent, only its state', () => {
     const html = renderToStaticMarkup(
       <ConversationRow
         conversation={conversation('Child', {
@@ -109,9 +109,8 @@ describe('ConversationRow row actions', () => {
       />,
     )
     expect(html).toContain('data-activity="question"')
-    expect(html).toContain('data-tone="amber"')
-    // One line: the glyph says it, no status text under the title.
-    expect(html).not.toContain('Waiting for you<')
+    expect(html).toContain('data-row-state="attention"')
+    expect(html).toContain('Waiting for your answer<')
     expect(html).toContain('aria-label="open Pick a stack"')
     expect(html).toContain('aria-description="waiting for your answer"')
   })
@@ -171,10 +170,17 @@ describe('ConversationRow row actions', () => {
     expect(resting).toContain('data-inactive="true"')
   })
 
-  it('shows red on error, grey on a stop, green on a finish not read yet', () => {
-    expect(renderRow('A', { status: 'error' })).toContain('data-tone="red"')
+  it('says in words an error, a stop and a finish not read yet', () => {
+    const failed = renderRow('A', {
+      status: 'error',
+      statusReason: 'the model is overloaded',
+    })
+    expect(failed).toContain('data-row-state="alert"')
+    expect(failed).toContain('Error: the model is overloaded<')
     const stopped = renderRow('B', { status: 'done', statusReason: 'stopped' })
     expect(stopped).toContain('data-activity="stopped"')
+    expect(stopped).toContain('data-row-state="quiet"')
+    expect(stopped).toContain('Stopped<')
     const finished = renderToStaticMarkup(
       <ConversationRow
         conversation={conversation('C', { status: 'done' })}
@@ -185,7 +191,7 @@ describe('ConversationRow row actions', () => {
         finishedUnseen
       />,
     )
-    expect(finished).toContain('data-tone="green"')
+    expect(finished).toContain('data-row-state="ok"')
     expect(finished).toContain('aria-label="open C"')
     expect(finished).toContain('aria-description="finished, not read yet"')
     // A plain finish that was seen rests.
@@ -505,34 +511,28 @@ describe('ConversationRow harness mark (chat harnesses D7)', () => {
     })
   }
 
-  it('shows no mark on an engine without the harness catalogue', () => {
-    expect(renderRow('Plain chat')).not.toContain('data-logo')
+  it('marks a chat as iii’s on an engine without the harness catalogue', () => {
+    expect(renderRow('Plain chat')).toContain('data-logo="iii"')
   })
 
-  it('shows no harness mark on an iii chat: iii is the default', () => {
-    withHarnesses()
-    expect(renderRow('Plain chat')).not.toContain('data-logo')
-  })
-
-  it('names a profile in the state glyph’s tooltip, with no icon of its own', () => {
+  it('names a profile in the mark’s tooltip, with no icon of its own', () => {
     withHarnesses()
     const html = renderRow('Reviewing', {
       agentProfile: { id: 'reviewer', name: 'Reviewer', icon: 'search' },
     })
-    expect(html).not.toContain('data-logo')
     expect(html).not.toContain('iii-ui-tree-item__icon')
     expect(html).toContain('title="Idle · Reviewer"')
   })
 
-  it('draws no harness mark on a row: the state leads, the harness is in the tooltip', () => {
+  it('leads with the harness that runs the chat, and names it in the tooltip', () => {
     withHarnesses()
     for (const status of [undefined, 'working'] as const) {
       const html = renderRow('Port the parser', {
         harness: 'claude-code',
         status,
       })
-      expect(html).not.toContain('data-logo')
-      expect(html).toContain('class="dot-matrix"')
+      expect(html).toContain('data-logo')
+      expect(html).not.toContain('data-logo="iii"')
       expect(html).toContain('claude-code runs this chat')
     }
   })

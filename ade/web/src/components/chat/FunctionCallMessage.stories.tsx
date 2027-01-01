@@ -309,7 +309,6 @@ export const SubagentLiveStates: Story = {
             task="Audit the release candidate and report any blocker."
             status={status}
             sessionId={`sub_${status}_8f3a7d2e`}
-            createdAt={now - 120_000}
             activityAt={now - 120_000}
             now={now}
             onOpen={() => {}}

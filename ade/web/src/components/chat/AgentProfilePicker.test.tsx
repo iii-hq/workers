@@ -66,6 +66,31 @@ async function open() {
 }
 
 describe('agent profile picker', () => {
+  it('finds an agent by its name or its description, and says when none fits', async () => {
+    await mount()
+    await open()
+    const search = document.querySelector<HTMLInputElement>(
+      '[aria-label="Search agents"]',
+    )
+    const find = (query: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )?.set?.call(search, query)
+        search?.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    const names = () =>
+      [...document.querySelectorAll('[aria-label$=" agent profile"]')].map(
+        (choice) => choice.getAttribute('aria-label'),
+      )
+    await find('review')
+    expect(names()).toEqual(['Use Reviewer agent profile'])
+    await find('zebra')
+    expect(names()).toEqual([])
+    expect(document.body.textContent).toContain('No agent matches “zebra”.')
+  })
+
   it('preserves a selected profile even when it is missing from the catalog', async () => {
     const change = await mount({
       agentProfile: { id: 'archived', name: 'My saved agent' },

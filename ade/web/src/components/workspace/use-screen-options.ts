@@ -45,6 +45,15 @@ export interface ScreenOption {
   source?: string
 }
 
+/** Worker pages arrive lower-case (`browser`, `state`); a page's name on a
+ *  launcher reads as a title, so the first letter is raised. Names that
+ *  already carry capitals (`IDE`, `Agents & Skills`) stay as they are. */
+export function displayLabel(label: string): string {
+  return label === label.toLowerCase()
+    ? label.charAt(0).toUpperCase() + label.slice(1)
+    : label
+}
+
 interface PagePresentation {
   icon: LucideIcon
   description: string

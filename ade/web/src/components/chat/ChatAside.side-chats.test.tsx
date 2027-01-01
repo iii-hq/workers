@@ -482,4 +482,23 @@ describe('ChatAside with the engine side chats', () => {
     expect(document.querySelector('[data-side-chat-page]')).not.toBeNull()
     expect(button('Bring back to Webhook retries')).toBeDefined()
   })
+
+  it('opens over the Context page on a phone, and Back returns there', async () => {
+    render(null, true)
+    expect(document.querySelector('[data-side-panel-phone]')).not.toBeNull()
+    act(() => button('Open why')?.click())
+    await settle()
+    const page = document.querySelector('[data-side-chat-page]')
+    expect(page?.textContent).toContain('From Webhook retries')
+    expect(button('Back to Webhook retries')).toBeUndefined()
+    act(() => button('Back to context')?.click())
+    await settle()
+    expect(document.querySelector('[data-side-chat="why"]')).toBeNull()
+    expect(document.querySelector('[data-side-panel-phone]')).not.toBeNull()
+  })
+
+  it('goes back to the conversation when a reply opened it', () => {
+    render({ seq: 1, tab: 'side-chat', openId: 'why' }, true)
+    expect(button('Back to Webhook retries')).toBeDefined()
+  })
 })

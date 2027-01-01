@@ -1,10 +1,11 @@
 import { useMemo } from 'react'
-import { browserListState } from './browser-list-state'
+import { sharedListState } from './shared-list-state'
 
 /**
  * How the reader arranged the chat list, beyond pins: what they archived and
- * the order they dragged projects and chats into. Per browser, like pins and
- * the list view: it is the reader's own filing, not the sessions'.
+ * the order they dragged projects and chats into. It is the reader's own
+ * filing, not the sessions', so it is held beside the pins: by the engine,
+ * with a copy in this browser (`sharedListState`).
  *
  * Everything is keyed by the sidebar's group keys (`chat-project:<id>`,
  * `project:<path>`), so one record serves chat projects and folder groups.
@@ -120,19 +121,52 @@ const withOrWithout = (
   return listed ? [id, ...list] : list.filter((x) => x !== id)
 }
 
-const state = browserListState(CHAT_LIST_ARRANGEMENT_KEY, load, save)
+const union = (a: readonly string[], b: readonly string[]) => [
+  ...new Set([...a, ...b]),
+]
+
+/** The engine's filing with this browser's added: what either archived is
+ *  archived, and an order the engine has wins over the browser's. */
+export function adoptArrangement(
+  engine: ChatListArrangement,
+  browser: ChatListArrangement,
+): ChatListArrangement {
+  return {
+    archivedChats: union(engine.archivedChats, browser.archivedChats),
+    archivedGroups: union(engine.archivedGroups, browser.archivedGroups),
+    groupOrder: union(engine.groupOrder, browser.groupOrder),
+    rowOrder: { ...browser.rowOrder, ...engine.rowOrder },
+  }
+}
+
+const state = sharedListState<ChatListArrangement>({
+  storageKey: CHAT_LIST_ARRANGEMENT_KEY,
+  load,
+  save,
+  stateKey: 'arrangement',
+  parse: parseArrangement,
+  adopt: adoptArrangement,
+  isEmpty: (a) =>
+    a.archivedChats.length === 0 &&
+    a.archivedGroups.length === 0 &&
+    a.groupOrder.length === 0 &&
+    Object.keys(a.rowOrder).length === 0,
+})
+
+/** Keep the arrangement in step with the engine's while a list shows it. */
+export const connectChatListArrangement = state.connect
 
 const archiveChat = (id: string, archived: boolean) =>
-  state.update((a) => ({
-    ...a,
-    archivedChats: withOrWithout(a.archivedChats, id, archived),
-  }))
+  state.update((a) => {
+    const archivedChats = withOrWithout(a.archivedChats, id, archived)
+    return archivedChats === a.archivedChats ? a : { ...a, archivedChats }
+  })
 
 const archiveGroup = (key: string, archived: boolean) =>
-  state.update((a) => ({
-    ...a,
-    archivedGroups: withOrWithout(a.archivedGroups, key, archived),
-  }))
+  state.update((a) => {
+    const archivedGroups = withOrWithout(a.archivedGroups, key, archived)
+    return archivedGroups === a.archivedGroups ? a : { ...a, archivedGroups }
+  })
 
 /** Move a root chat within its group; `onScreen` is the group's order now. */
 const moveRow = (

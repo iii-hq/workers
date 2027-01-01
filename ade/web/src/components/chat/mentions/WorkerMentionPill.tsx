@@ -8,6 +8,7 @@ import { Pressable } from '@/components/ui/Pressable'
 import { useMentionProviders } from '@/lib/mentions/providers'
 import { useMentionView } from '@/lib/mentions/views'
 import { cn } from '@/lib/utils'
+import { pillClass } from '../lexical/pill'
 import { MentionGlyph, mentionColor, mentionIcon } from './appearance'
 import { MentionPreviewCard } from './MentionPreviewCard'
 import { useOpenMention } from './open-mention'
@@ -67,11 +68,10 @@ export function WorkerMentionPill({
           ? `@${name}: ${state.message}`
           : undefined
 
-  const pillClass = cn(
-    'inline-flex min-w-0 max-w-[24rem] items-center gap-1 overflow-hidden px-1.5 h-5 -mt-0.5 rounded-xs align-middle text-body text-ink select-none transition-colors',
-    selected ? 'bg-surface-selected' : 'bg-surface',
-    (pillRef || clickable) && 'cursor-pointer',
-    clickable && 'hover:bg-surface-active',
+  const className = cn(
+    pillClass({ selected, clickable: Boolean(pillRef) || clickable }),
+    'max-w-[min(24rem,100%)]',
+    clickable && 'hover:bg-foreground/12',
   )
   const pillData = {
     'data-worker-mention': name,
@@ -84,19 +84,15 @@ export function WorkerMentionPill({
       {view ? (
         <>
           {view.hint ? (
-            <span className="shrink-0 font-mono text-xs leading-none text-ink-faint">
-              {view.hint}
-            </span>
+            <span className="shrink-0 text-ink-faint">{view.hint}</span>
           ) : null}
-          <span className="min-w-0 truncate font-sans font-medium leading-none">
-            {view.label}
-          </span>
+          <span className="min-w-0 truncate leading-5">{view.label}</span>
         </>
       ) : (
         <span
           className={cn(
-            'min-w-0 truncate leading-none text-ink-faint',
-            lastLabel ? 'font-sans font-medium' : 'font-mono text-xs',
+            'min-w-0 truncate leading-5 text-ink-faint',
+            !lastLabel && 'font-mono text-body',
             missing && 'line-through',
           )}
         >
@@ -117,7 +113,7 @@ export function WorkerMentionPill({
         event.preventDefault()
         open(view?.open)
       }}
-      className={pillClass}
+      className={className}
     >
       {content}
     </Pressable>
@@ -127,7 +123,7 @@ export function WorkerMentionPill({
       ref={pillRef}
       contentEditable={false}
       title={title}
-      className={pillClass}
+      className={className}
     >
       {content}
     </span>

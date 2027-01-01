@@ -210,7 +210,7 @@ function MoreLinesPill({ entry }: { entry: ReadEntryModel }) {
   return (
     <span className="inline-flex items-center gap-1.5">
       <FooterPill tone="warn">File continues</FooterPill>
-      <span className="font-mono text-meta text-ink-faint tabular-nums">
+      <span className="font-mono text-xs text-ink-faint tabular-nums">
         next window from L
         {nextWindowStart(entry.requested.lineFrom, r.lines_returned)}
       </span>
@@ -257,7 +257,7 @@ function StatBody({ result }: { result: ReadEntryResult }) {
         </Chip>
       ) : null}
       {result.total_lines == null ? (
-        <span className="font-mono text-meta text-ink-ghost">
+        <span className="font-mono text-xs text-ink-ghost">
           · too large to line-count
         </span>
       ) : null}
@@ -323,7 +323,7 @@ function SingleRead({
       r.more_lines === true)
 
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
         <span className="iii-ui-eyebrow">file</span>
         <code className="font-mono text-xs text-ink">
@@ -335,7 +335,7 @@ function SingleRead({
           <Chip label="budget">{formatBytes(budget)}</Chip>
         ) : null}
         {running ? (
-          <span className="font-mono text-meta text-ink-ghost animate-pulse">
+          <span className="font-mono text-xs text-ink-ghost animate-pulse">
             · reading…
           </span>
         ) : null}
@@ -377,13 +377,13 @@ function BatchEntry({
         <RequestChips t={requested} />
         <MetaChips entry={entry} />
         {failed ? (
-          <span className="inline-flex items-center gap-1 font-mono text-meta text-warn">
+          <span className="inline-flex items-center gap-1 font-mono text-xs text-warn">
             <TriangleAlert aria-hidden className="size-4" />
             {result.error?.code ?? 'err'}
           </span>
         ) : null}
         {result == null && !running ? (
-          <span className="font-mono text-meta text-ink-faint">—</span>
+          <span className="font-mono text-xs text-ink-faint">—</span>
         ) : null}
       </div>
       {failed ? (
@@ -408,11 +408,11 @@ function BatchRead({
   running?: boolean
 }) {
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="files">{entries.length}</Chip>
         {running ? (
-          <span className="font-mono text-meta text-ink-ghost animate-pulse">
+          <span className="font-mono text-xs text-ink-ghost animate-pulse">
             · reading…
           </span>
         ) : null}

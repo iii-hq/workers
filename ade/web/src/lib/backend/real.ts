@@ -22,6 +22,7 @@ import { readMarks, readsMarks, writeMarks } from '@/lib/attachments/marks'
 import { type PlacedFileBlock, placeBlocks } from '@/lib/attachments/placement'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
+import { parseContextCategories } from '@/lib/context-window'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
@@ -35,6 +36,12 @@ import {
   startApprovalEventsSubscription,
 } from './approval-events-live'
 import { loadApprovalGateDefaults } from './approval-gate-config'
+import {
+  answerAskEntry,
+  listAskEntries,
+  readAskRows,
+  retryAskRelay,
+} from './ask-entries'
 import { onTurnAutocompact } from './autocompact'
 import { compactionWindow, latestCompactionAnchor } from './compaction-window'
 import {
@@ -659,7 +666,16 @@ async function realContextUsage(
   )
     return null
   const autocompact = parseSnapshotAutocompact(context.autocompact)
-  return { total, usable, free, ...(autocompact ? { autocompact } : {}) }
+  const categories = parseContextCategories(context.categories)
+  return {
+    total,
+    usable,
+    free,
+    ...(autocompact ? { autocompact } : {}),
+    ...(categories ? { categories } : {}),
+    ...(nonEmpty(context.model) ? { model: context.model } : {}),
+    ...(nonEmpty(context.provider) ? { provider: context.provider } : {}),
+  }
 }
 
 const CHECKLIST_STATUSES = new Set(['pending', 'in_progress', 'completed'])
@@ -855,44 +871,20 @@ async function realListWaitingSessions() {
   return listWaitingSessions(await getIiiClient())
 }
 
-/** States of a `harness::ask` entry that still wait on the person. */
-const AWAITING_ASK_STATES = new Set(['open', 'expired'])
-
-type AskListReply = {
-  entries?: { session_id?: unknown; question_id?: unknown; state?: unknown }[]
-  cursor?: unknown
-} | null
-
 /** `harness::ask::list` for one session, every page: question id → waiting. */
 async function readAskEntries(
   client: Awaited<ReturnType<typeof getIiiClient>>,
   sessionId: string,
 ): Promise<Map<string, boolean>> {
   const states = new Map<string, boolean>()
-  let cursor: string | undefined
-  do {
-    const reply = await client.call<AskListReply>('harness::ask::list', {
-      session_id: sessionId,
-      limit: 200,
-      ...(cursor ? { cursor } : {}),
-    })
-    if (!reply || !Array.isArray(reply.entries)) {
-      throw new Error('Could not read the session’s questions.')
+  for (const row of await readAskRows(client, sessionId)) {
+    if (typeof row.question_id === 'string' && typeof row.state === 'string') {
+      states.set(
+        row.question_id,
+        row.state === 'open' || row.state === 'expired',
+      )
     }
-    for (const entry of reply.entries) {
-      if (
-        entry.session_id === sessionId &&
-        typeof entry.question_id === 'string' &&
-        typeof entry.state === 'string'
-      ) {
-        states.set(entry.question_id, AWAITING_ASK_STATES.has(entry.state))
-      }
-    }
-    cursor =
-      typeof reply.cursor === 'string' && reply.cursor
-        ? reply.cursor
-        : undefined
-  } while (cursor)
+  }
   return states
 }
 
@@ -1021,6 +1013,7 @@ async function realResolveApproval(
     accessDuration?: 'once' | 'session' | 'always'
     namespace?: string
     pendingAt?: number
+    reason?: string
   },
 ): Promise<void> {
   const client = await getIiiClient()
@@ -1032,6 +1025,8 @@ async function realResolveApproval(
     ...(opts?.accessDuration ? { access_duration: opts.accessDuration } : {}),
     ...(opts?.namespace !== undefined ? { namespace: opts.namespace } : {}),
     ...(opts?.pendingAt !== undefined ? { pending_at: opts.pendingAt } : {}),
+    // The agent reads it in the denial.
+    ...(opts?.reason && decision === 'deny' ? { reason: opts.reason } : {}),
   })
   if (reply?.resolved === false) {
     throw new Error(
@@ -1271,6 +1266,9 @@ export const realBackend: ChatBackend = {
   listWaitingSessions: realListWaitingSessions,
   onAnyObserversChanged: realOnAnyObserversChanged,
   askStates: realAskStates,
+  askEntries: listAskEntries,
+  answerAsk: answerAskEntry,
+  retryAskRelay,
   onAskChanged: realOnAskChanged,
   dismissAsk: realDismissAsk,
   settleAsk: realSettleAsk,

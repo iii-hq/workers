@@ -31,6 +31,7 @@ import {
 import { AgentProfileIcon } from '@/components/ui/AgentProfileIcon'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { Pressable } from '@/components/ui/Pressable'
+import { SearchField } from '@/components/ui/SearchField'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import {
   type AgentEntry,
@@ -87,6 +88,18 @@ export interface AgentProfilePickerProps {
 }
 
 const agentName = (entry: AgentEntry) => entry.name.trim() || entry.id
+
+/** Every word of the search is in the profile's name or description. */
+export function agentMatches(
+  profile: { name: string; description: string },
+  query: string,
+): boolean {
+  const text = `${profile.name} ${profile.description}`.toLowerCase()
+  return query
+    .toLowerCase()
+    .split(/\s+/)
+    .every((word) => text.includes(word))
+}
 
 /**
  * The menu's order: Default first (what a chat runs when nothing else is
@@ -283,9 +296,9 @@ function useKitInstall(kit: string): KitInstall | undefined {
 
 /** Row type: the popover's compact scale, or the phone sheet's. */
 const nameText = (touch: boolean) =>
-  touch ? 'text-base' : 'text-body leading-5'
+  touch ? 'text-base leading-5.5' : 'text-body leading-5'
 const descriptionText = (touch: boolean) =>
-  touch ? 'text-sm' : 'text-xs leading-4'
+  touch ? 'text-body leading-4.5' : 'text-xs leading-4'
 
 /**
  * One always-listed profile's row. It stays mounted while the Directory
@@ -423,6 +436,7 @@ export function AgentProfilePicker({
   details,
 }: AgentProfilePickerProps) {
   const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
   // A phone gets a bottom sheet, like the model and folder pickers.
   const sheet = useMediaQuery('(max-width: 767px)')
   const updates = useKitUpdates(kitUpdates)
@@ -476,7 +490,8 @@ export function AgentProfilePicker({
               shown={
                 catalog !== null &&
                 !error &&
-                !catalog.some((entry) => entry.id === listed.id)
+                !catalog.some((entry) => entry.id === listed.id) &&
+                agentMatches(listed, query)
               }
               agents={agents}
               disabled={selectionLocked}
@@ -510,7 +525,29 @@ export function AgentProfilePicker({
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next)
-    if (next) refreshCatalog()
+    if (next) {
+      setQuery('')
+      refreshCatalog()
+    }
+  }
+  const shows = (entry: AgentEntry) =>
+    agentMatches(
+      { name: agentName(entry), description: entry.description },
+      query,
+    )
+  const nothingFound =
+    query.trim() !== '' &&
+    catalog !== null &&
+    !agents.some(shows) &&
+    !(agentEntries === undefined && !error
+      ? ALWAYS_LISTED.some((listed) => agentMatches(listed, query))
+      : false)
+  const openAgents = (action?: 'create') => {
+    setOpen(false)
+    requestPanelOpen({
+      pageId: 'directory',
+      context: { collection: 'agents', ...(action ? { action } : {}) },
+    })
   }
   const triggerProps = {
     'aria-label': `Agent profile: ${label}`,
@@ -554,13 +591,20 @@ export function AgentProfilePicker({
   )
   const body = (
     <>
+      <div className={cn('shrink-0 pb-2', sheet ? 'px-4' : 'px-3')}>
+        <SearchField
+          value={query}
+          onChange={setQuery}
+          placeholder="Search agents"
+        />
+      </div>
       <div
         className={cn(
           'min-h-0 flex-1 overflow-y-auto overscroll-contain pb-2',
           sheet ? 'px-3' : 'px-2',
         )}
       >
-        {agentProfile && !selected ? (
+        {agentProfile && !selected && !query.trim() ? (
           <div className="flex items-center gap-3 rounded-lg border border-border bg-surface-hover px-2.5 py-2.5">
             <AgentProfileIcon id={agentProfile.id} icon={agentProfile.icon} />
             <span className="min-w-0 flex-1 truncate text-body leading-5 font-medium text-ink">
@@ -587,6 +631,11 @@ export function AgentProfilePicker({
             </Button>
           </div>
         ) : null}
+        {nothingFound ? (
+          <p role="status" className="px-2.5 py-3 text-sm text-ink-faint">
+            {`No agent matches “${query.trim()}”.`}
+          </p>
+        ) : null}
         <fieldset
           className="flex min-w-0 flex-col gap-1"
           aria-label="Agent profiles"
@@ -598,6 +647,7 @@ export function AgentProfilePicker({
               const update = updateFor(entry)
               const markerId = `${markerBase}-${entry.id}`
               const description = entry.description.trim()
+              if (!shows(entry)) return kitRowsAt(index)
               return [
                 ...kitRowsAt(index),
                 // The Update action sits beside the row: a button cannot hold one.
@@ -648,7 +698,10 @@ export function AgentProfilePicker({
                       {update ? (
                         <span
                           id={markerId}
-                          className="flex items-center gap-1.5 text-xs text-ink-faint"
+                          className={cn(
+                            'flex items-center gap-1.5 text-xs',
+                            update.major ? 'text-warn' : 'text-ink-faint',
+                          )}
                         >
                           <span>
                             {update.major ? 'Major update' : 'Update'}{' '}
@@ -722,44 +775,50 @@ export function AgentProfilePicker({
           </details>
         ) : null}
       </div>
-      <div
-        className={cn(
-          'flex shrink-0 items-center justify-between gap-2 border-t px-2 py-2',
-          sheet ? 'border-border px-3 pt-2 pb-0' : 'border-popover-edge',
-        )}
-      >
-        <Button
-          variant="quiet"
-          size={sheet ? 'lg' : 'sm'}
-          className="min-w-0 shrink"
-          onClick={() => {
-            setOpen(false)
-            requestPanelOpen({
-              pageId: 'directory',
-              context: { collection: 'agents' },
-            })
-          }}
-        >
-          <Settings2 aria-hidden className="size-4 shrink-0" />
-          <span className="truncate">Manage agents</span>
-        </Button>
-        <Button
-          variant="secondary"
-          size={sheet ? 'lg' : 'sm'}
-          title="Choose instructions, a model, and skills."
-          className="min-w-0 shrink"
-          onClick={() => {
-            setOpen(false)
-            requestPanelOpen({
-              pageId: 'directory',
-              context: { collection: 'agents', action: 'create' },
-            })
-          }}
-        >
-          <Plus aria-hidden className="size-4 shrink-0" />
-          <span className="truncate">New agent</span>
-        </Button>
-      </div>
+      {sheet ? (
+        <div className="flex shrink-0 flex-col border-t border-edge px-3 pt-1">
+          <Pressable
+            className="flex min-h-12 w-full items-center gap-3 rounded-md px-2.5 text-left text-base text-ink hover:bg-surface-hover"
+            onClick={() => openAgents('create')}
+          >
+            <Plus aria-hidden className="size-5 shrink-0 text-ink-faint" />
+            <span className="min-w-0 flex-1">New agent</span>
+          </Pressable>
+          <Pressable
+            className="flex min-h-12 w-full items-center gap-3 rounded-md px-2.5 text-left text-base text-ink hover:bg-surface-hover"
+            onClick={() => openAgents()}
+          >
+            <Settings2 aria-hidden className="size-5 shrink-0 text-ink-faint" />
+            <span className="min-w-0 flex-1">Manage agents</span>
+            <ChevronRight
+              aria-hidden
+              className="size-5 shrink-0 text-ink-faint"
+            />
+          </Pressable>
+        </div>
+      ) : (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-popover-edge p-2">
+          <Button
+            variant="quiet"
+            size="sm"
+            className="min-w-0 shrink"
+            onClick={() => openAgents()}
+          >
+            <Settings2 aria-hidden className="size-4 shrink-0" />
+            <span className="truncate">Manage agents</span>
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            title="Choose instructions, a model, and skills."
+            className="min-w-0 shrink"
+            onClick={() => openAgents('create')}
+          >
+            <Plus aria-hidden className="size-4 shrink-0" />
+            <span className="truncate">New agent</span>
+          </Button>
+        </div>
+      )}
     </>
   )
 

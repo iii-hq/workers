@@ -1,42 +1,34 @@
+import { Loader2 } from '@iii-workers/icons'
 import type { MenuOption } from '@lexical/react/LexicalTypeaheadMenuPlugin'
 import { Fragment, type ReactNode, useLayoutEffect, useRef } from 'react'
-import { Eyebrow } from '@/components/ui/Eyebrow'
 import { cn } from '@/lib/utils'
 
 /**
- * Shared typeahead dropdown chrome for the composer's `/`, `@`, and `#`
- * menus: the listbox, the optional section header, the one-line rows with
- * their selection styling, and the placement.
+ * The list the composer's `/`, `@` and `#` typeaheads share, and where it
+ * stands.
  *
  * Lexical positions its anchor div just below the caret and re-sets its
- * `style.top/left` on every scroll, resize and edit. Rather than fight
- * that, we layer a `transform` on the anchor so Lexical's repositioning
- * keeps working while we decide where the menu really goes:
- *
- * - With a `frameEl` (the composer card) the menu takes the card's width
- *  and left edge and hangs just above it — or below it when the card
- *  sits near the top of the viewport — so a long list never covers the
- *  text being typed and always reads as part of the composer.
- * - Without one it stays caret-anchored and only flips above the caret
- *  when it would otherwise hang off the bottom of the page (Lexical's own
- *  flip needs room WITHIN the editor root, which a short composer never
- *  has).
+ * `style.top/left` on every scroll, resize and edit. Rather than fight that,
+ * a `transform` on the anchor keeps its repositioning working while we decide
+ * where the menu really goes: at the composer's width, above everything that
+ * belongs to the input (the queue, the tray, the card), or below the card
+ * where there is more room. It never leaves what is on screen: the keyboard
+ * of a phone covers the page without resizing it, so the room is measured on
+ * the visual viewport.
  */
 
 interface FlipMenuProps<T extends MenuOption> {
   anchorEl: HTMLElement
   /** The composer card: the menu takes its width and left edge. */
   frameEl?: HTMLElement | null
-  /** Uppercased section label, e.g. "files". Omit for none. */
-  header?: string
-  /** A 14px title naming what the menu lists ("Skills"), above the rows. */
-  title?: ReactNode
+  /** What the menu lists ("Skills"), above the rows. */
+  title?: string
   /** Quiet text at the title's end (a count). */
   titleMeta?: ReactNode
-  /** Row height: `sm` 28px one-line mono rows, `md` 32px for 14px text. */
-  rowSize?: 'sm' | 'md'
-  /** A quiet status line under the rows ("searching files…"). */
-  footer?: ReactNode
+  /** A line under the rows: "Searching files…", "No tickets match". */
+  footer?: string
+  /** The footer names work in progress. */
+  busy?: boolean
   options: T[]
   selectedIndex: number | null
   selectOptionAndCleanUp: (option: T) => void
@@ -54,35 +46,41 @@ interface FlipMenuProps<T extends MenuOption> {
 export interface MenuSection {
   key: string
   label: string
-  /** A glyph before the label (a provider's icon). */
-  icon?: ReactNode
 }
 
 const GAP = 8
-const SAFE = 12
+const SAFE = 8
+/** Seven rows, and never the chat's header on a phone with its keyboard up. */
+const MAX_HEIGHT = 352
+const MAX_SHARE = 0.6
 
 /** Top of the composer's whole stack: the layers that sit above the card
  * (the folder tray, the queued messages) belong to the input too, so the
  * menu hangs above them instead of covering them. */
 function stackTop(frame: HTMLElement): number {
-  let top = frame.getBoundingClientRect().top
   const shell = frame.closest('.composer-shell')
-  if (!shell) return top
-  top = Math.min(top, shell.getBoundingClientRect().top)
-  const queue = shell.previousElementSibling
-  if (queue?.classList.contains('composer-queue-layer'))
-    top = Math.min(top, queue.getBoundingClientRect().top)
-  return top
+  const before = shell?.previousElementSibling
+  const top = before?.matches('[data-composer-queue]') ? before : shell
+  return (top ?? frame).getBoundingClientRect().top
+}
+
+/** What the keyboard and the browser's bars leave of the page. */
+function visibleRange(): { top: number; bottom: number } {
+  const viewport = window.visualViewport
+  const top = viewport?.offsetTop ?? 0
+  return {
+    top: top + SAFE,
+    bottom: top + (viewport?.height ?? window.innerHeight) - SAFE,
+  }
 }
 
 export function FlipMenu<T extends MenuOption>({
   anchorEl,
   frameEl,
-  header,
   title,
   titleMeta,
-  rowSize = 'sm',
   footer,
+  busy = false,
   options,
   selectedIndex,
   selectOptionAndCleanUp,
@@ -93,9 +91,6 @@ export function FlipMenu<T extends MenuOption>({
 }: FlipMenuProps<T>) {
   const menuRef = useRef<HTMLDivElement>(null)
 
-  /* Re-run on options.length so the menu repositions when the option count
- changes (the menu's height shifts and the flip threshold may cross). */
-  // biome-ignore lint/correctness/useExhaustiveDependencies: options.length is a trigger, not read in the effect body.
   useLayoutEffect(() => {
     const adjust = () => {
       const menu = menuRef.current
@@ -106,25 +101,27 @@ export function FlipMenu<T extends MenuOption>({
  MutationObserver fire and lock the UI. */
       const anchorTop = anchorEl.offsetTop - window.scrollY
       const anchorLeft = anchorEl.offsetLeft - window.scrollX
-      const anchorHeight = anchorEl.offsetHeight
-      let next = ''
-      if (frameEl) {
-        const frame = frameEl.getBoundingClientRect()
-        const width = `${Math.round(frame.width)}px`
-        if (menu.style.width !== width) menu.style.width = width
-        const menuHeight = menu.offsetHeight
-        const above = stackTop(frameEl) - GAP - menuHeight
-        const top = above >= SAFE ? above : frame.bottom + GAP
-        const dx = Math.round(frame.left - anchorLeft)
-        const dy = Math.round(top - anchorTop)
-        next = `translate(${dx}px, ${dy}px)`
-      } else {
-        const menuHeight = menu.getBoundingClientRect().height
-        next =
-          anchorTop + menuHeight > window.innerHeight - SAFE
-            ? `translateY(-${menuHeight + anchorHeight + GAP}px)`
-            : ''
+      const screen = visibleRange()
+      const frame = frameEl?.getBoundingClientRect() ?? {
+        top: anchorTop,
+        bottom: anchorTop + anchorEl.offsetHeight,
+        left: anchorLeft,
+        width: 300,
       }
+      const top = frameEl ? stackTop(frameEl) : frame.top
+      const above = top - GAP - screen.top
+      const below = screen.bottom - frame.bottom - GAP
+      const most = Math.min(
+        MAX_HEIGHT,
+        (screen.bottom - screen.top) * MAX_SHARE,
+      )
+      const over = above >= Math.min(below, most)
+      const width = `${Math.round(frame.width)}px`
+      const maxHeight = `${Math.round(Math.max(0, Math.min(most, over ? above : below)))}px`
+      if (menu.style.width !== width) menu.style.width = width
+      if (menu.style.maxHeight !== maxHeight) menu.style.maxHeight = maxHeight
+      const at = over ? top - GAP - menu.offsetHeight : frame.bottom + GAP
+      const next = `translate(${Math.round(frame.left - anchorLeft)}px, ${Math.round(at - anchorTop)}px)`
       /* Guard against the MutationObserver → setter → MutationObserver loop. */
       if (anchorEl.style.transform !== next) anchorEl.style.transform = next
     }
@@ -134,66 +131,60 @@ export function FlipMenu<T extends MenuOption>({
     const ro = new ResizeObserver(adjust)
     if (menuRef.current) ro.observe(menuRef.current)
     if (frameEl) ro.observe(frameEl)
+    const viewport = window.visualViewport
     window.addEventListener('resize', adjust)
+    viewport?.addEventListener('resize', adjust)
+    viewport?.addEventListener('scroll', adjust)
     document.addEventListener('scroll', adjust, true)
     return () => {
       mo.disconnect()
       ro.disconnect()
       window.removeEventListener('resize', adjust)
+      viewport?.removeEventListener('resize', adjust)
+      viewport?.removeEventListener('scroll', adjust)
       document.removeEventListener('scroll', adjust, true)
       anchorEl.style.transform = ''
     }
-  }, [anchorEl, frameEl, options.length])
+  }, [anchorEl, frameEl])
 
   return (
     <div
       ref={menuRef}
-      className="flex w-75 max-h-[min(50vh,352px)] flex-col overflow-hidden rounded-md bg-popover font-inter text-sm shadow-floating ring-1 ring-popover-edge"
+      data-composer-menu=""
+      className="flex flex-col overflow-hidden rounded-lg border border-edge bg-popover p-1 font-inter text-sm text-ink shadow-floating pointer-coarse:text-base"
     >
       {title ? (
-        <div className="flex shrink-0 items-baseline justify-between gap-3 px-3 pt-2.5 pb-1">
-          <span className="truncate font-inter text-sm font-medium text-foreground">
-            {title}
-          </span>
+        <div className={cn(headClass, 'shrink-0')}>
+          <span className="min-w-0 flex-1 truncate">{title}</span>
           {titleMeta != null ? (
-            <span className="shrink-0 font-inter text-xs text-muted-foreground tabular-nums">
+            <span className="shrink-0 font-mono text-xs tabular-nums">
               {titleMeta}
             </span>
           ) : null}
         </div>
-      ) : null}
-      {header ? (
-        <Eyebrow as="div" size="lg" className="shrink-0 bg-paper-2 px-3 py-1">
-          {header}
-        </Eyebrow>
       ) : null}
       {/* div+role over ul/li because keyboard navigation is driven by Lexical's
  typeahead controller (arrow keys, enter, escape), not by Tab. The
  listbox/option roles preserve the screen-reader semantics without
  dragging in semantic <ul>/<li> structure that Biome's a11y rules
           (correctly) treat as non-interactive. */}
-      <div role="listbox" className="min-h-0 overflow-y-auto py-1">
+      <div
+        role="listbox"
+        aria-label={title}
+        className="min-h-0 overflow-y-auto overscroll-contain"
+      >
         {options.map((opt, i) => {
           const active = i === selectedIndex
           const section = getOptionSection?.(opt) ?? null
           const previous =
             i > 0 ? (getOptionSection?.(options[i - 1]) ?? null) : null
-          const header =
-            section && section.key !== previous?.key ? (
-              <div
-                role="presentation"
-                className={cn(
-                  'mx-1 flex items-center gap-1.5 px-2 py-1 font-inter text-xs font-medium text-ink-faint',
-                  i > 0 && 'mt-1 border-t border-border',
-                )}
-              >
-                {section.icon}
-                <span className="truncate">{section.label}</span>
-              </div>
-            ) : null
           return (
             <Fragment key={getOptionKey(opt)}>
-              {header}
+              {section && section.key !== previous?.key ? (
+                <div role="presentation" className={headClass}>
+                  <span className="truncate">{section.label}</span>
+                </div>
+              ) : null}
               <div
                 role="option"
                 tabIndex={-1}
@@ -205,9 +196,8 @@ export function FlipMenu<T extends MenuOption>({
                   selectOptionAndCleanUp(opt)
                 }}
                 className={cn(
-                  'mx-1 flex cursor-pointer items-center gap-2 rounded-sm px-2 transition-colors',
-                  rowSize === 'md' ? 'h-control-md' : 'h-7',
-                  active ? 'bg-surface-hover' : 'hover:bg-surface-hover',
+                  'flex min-h-9 cursor-pointer items-center gap-2.5 rounded-md px-3 py-1.5 pointer-coarse:min-h-control-touch',
+                  active && 'bg-surface-selected',
                 )}
               >
                 {renderOption(opt)}
@@ -217,10 +207,22 @@ export function FlipMenu<T extends MenuOption>({
         })}
       </div>
       {footer ? (
-        <div className="shrink-0 border-t border-border px-3 py-1 font-mono text-xs text-ink-faint">
+        <div
+          role="status"
+          className="flex min-h-9 shrink-0 items-center gap-2.5 px-3 text-sm text-ink-faint pointer-coarse:min-h-control-touch"
+        >
+          {busy ? (
+            <Loader2
+              aria-hidden
+              className="size-4 shrink-0 motion-safe:animate-spin"
+            />
+          ) : null}
           {footer}
         </div>
       ) : null}
     </div>
   )
 }
+
+const headClass =
+  'flex h-7.5 min-w-0 items-center gap-3 px-3 text-body text-ink-faint'

@@ -1,8 +1,8 @@
 /**
  * Copy helpers for one-line system notices. The console authors these
  * notices as lowercase "headline — detail" sentences (`could not read x.pdf —
- * file too large`). The row shows the two halves on separate lines and
- * raises only a plain leading word, so a slash command, a path, or a machine
+ * file too large`). A card shows the two halves on separate lines and a
+ * quiet line shows two sentences. Either raises only a plain leading word, so a slash command, a path, or a machine
  * identifier at the start of a notice is left exactly as authored.
  */
 
@@ -24,6 +24,10 @@ export function sentenceStart(text: string): string {
     (word) => word.charAt(0).toUpperCase() + word.slice(1),
   )
 }
+
+/** The headline as a sentence, before a detail on the same line. */
+export const endSentence = (text: string) =>
+  /[.!?…:]$/.test(text) ? text : `${text}.`
 
 /** The harness's word for a Stop, as the chat says it. Older turns kept the
  *  harness's original wording, so it is translated here rather than only

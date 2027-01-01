@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   BackgroundItemView,
   type BackgroundItemViewProps,
-  itemStatusLine,
 } from './BackgroundItemView'
 import type {
   BackgroundItem,
@@ -110,24 +109,6 @@ async function render(props: Partial<BackgroundItemViewProps>) {
 
 const output = () =>
   document.body.querySelector('[data-background-output]')?.textContent ?? ''
-
-describe('itemStatusLine', () => {
-  it('says what it is, how it runs and for how long', () => {
-    expect(itemStatusLine(item(), NOW)).toBe('shell 1 · Running · 4:12')
-    expect(itemStatusLine(item({ state: 'stopping' }), NOW)).toBe(
-      'shell 1 · Stopping · 4:12',
-    )
-    expect(itemStatusLine(item({ kind: 'monitor', eventCount: 7 }), NOW)).toBe(
-      'monitor 1 · live · 7 events · 4:12',
-    )
-    expect(
-      itemStatusLine(
-        item({ state: 'exited', exitCode: 1, endedAtMs: T0 + 60_000 }),
-        NOW,
-      ),
-    ).toBe('shell 1 · Exited 1 · 1 min')
-  })
-})
 
 describe('the title of an opened item', () => {
   it.each([
@@ -243,11 +224,11 @@ describe("a shell's output", () => {
     await render({
       item: item({ state: 'exited', exitCode: 1, endedAtMs: T0 + 60_000 }),
     })
-    const line = document.body.querySelector(
-      '[data-background-status] span.truncate',
+    const status = document.body.querySelector('[data-background-status]')
+    expect(status?.textContent).toBe('Exited 1shell 1 · 1m 00s')
+    expect(status?.querySelector('[role="status"]')?.className).toContain(
+      'text-alert',
     )
-    expect(line?.textContent).toBe('shell 1 · Exited 1 · 1 min')
-    expect(line?.className).toContain('text-alert')
   })
 
   it('reads a burst that grew while a read was out', async () => {

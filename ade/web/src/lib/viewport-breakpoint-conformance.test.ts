@@ -31,55 +31,86 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     reason:
       'phone chrome: full-screen on phones vs a centred dialog, keyboard hints only where a keyboard is',
   },
-  'components/chat/ActiveSubagentChips.tsx': { max: 1, reason: TOUCH },
+  'components/chat/ChatSheet.tsx': {
+    max: 19,
+    reason:
+      'phone chrome: a chat form is a bottom sheet with equal 44px actions vs a centred dialog',
+  },
   'components/chat/AddProviderPanel.tsx': { max: 8, reason: SHEET },
-  'components/chat/AttachmentButton.tsx': { max: 1, reason: TOUCH },
-  'components/chat/checklist/ChecklistDock.tsx': { max: 1, reason: TOUCH },
+  'components/chat/decision/DecisionSideChat.tsx': { max: 3, reason: TOUCH },
+  'components/chat/background/BackgroundItemView.tsx': {
+    max: 3,
+    reason: 'phone chrome: two buttons across the foot of a phone’s sheet',
+  },
+  'components/chat/background/WorkTray.tsx': { max: 1, reason: TOUCH },
+  'components/chat/checklist/ChecklistDock.tsx': { max: 3, reason: TOUCH },
   'components/chat/Composer.tsx': {
     max: 4,
     reason: 'phone chrome: the toolbar folds into the one-line phone composer',
   },
   'components/chat/CopyMessageButton.tsx': { max: 1, reason: TOUCH },
-  'components/chat/QueuedStrip.tsx': {
-    max: 2,
-    reason:
-      'phone chrome: 16px rows on phones, the keyboard hint only where a keyboard is',
-  },
   'components/chat/DirectoryPicker.tsx': {
-    max: 94,
+    max: 32,
     reason: `${SHEET} (the sheet switches at 768px, see mobileSheet)`,
   },
   'components/chat/EmptyState.tsx': { max: 11, reason: TOUCH },
-  'components/chat/Message.tsx': {
-    max: 27,
-    reason: 'phone chrome: hover-revealed actions need a pointer; 16px copy',
-  },
   'components/chat/ModelPicker.tsx': { max: 22, reason: SHEET },
-  'components/chat/ModelWaitingIndicator.tsx': { max: 2, reason: TOUCH },
+  'components/chat/JudgeSetupPill.tsx': { max: 9, reason: SHEET },
+  'components/chat/NewChatDialog.tsx': {
+    max: 16,
+    reason:
+      'phone chrome: a bottom sheet whose toolbar is two rows vs one in the dialog',
+  },
+  'components/chat/OpenFolderPicker.tsx': {
+    max: 31,
+    reason:
+      'phone chrome: a full-height sheet with 48px rows vs a centred dialog',
+  },
   'components/chat/ProviderSettingsForm.tsx': { max: 15, reason: TOUCH },
   'components/chat/ReasoningEffortSlider.tsx': { max: 2, reason: TOUCH },
   'components/chat/SessionAddonsPicker.tsx': { max: 1, reason: TOUCH },
-  'components/chat/SystemNotice.tsx': { max: 29, reason: TOUCH },
   'components/chat/SystemPromptPicker.tsx': { max: 3, reason: TOUCH },
-  'components/chat/engine/ObserveView.tsx': { max: 10, reason: TOUCH },
-  'components/chat/harness/SpawnView.tsx': { max: 7, reason: TOUCH },
-  'components/chat/sandbox/ErrorCard.tsx': { max: 18, reason: TOUCH },
+  'components/permissions/AlwaysPopover.tsx': { max: 3, reason: SHEET },
+  'components/permissions/AskCard.tsx': { max: 2, reason: TOUCH },
+  'components/permissions/AskRequest.tsx': { max: 7, reason: SHEET },
+  'components/permissions/FilesystemAccessDialog.tsx': {
+    max: 5,
+    reason: SHEET,
+  },
   'components/permissions/FullModeConfirmDialog.tsx': {
-    max: 8,
+    max: 3,
     reason: 'phone chrome: stacked 48px buttons in the phone dialog',
   },
-  'components/sidebar/ConversationSidebar.tsx': { max: 4, reason: TOUCH },
-  'components/observer-activity/ObserverActivityCard.tsx': {
-    max: 18,
-    reason: TOUCH,
+  'components/permissions/GrantsDialog.tsx': { max: 7, reason: SHEET },
+  'components/permissions/NeedsYouBar.tsx': {
+    max: 15,
+    reason:
+      'phone chrome: a panel on the bottom edge vs a card in the composer’s place',
   },
-  'components/observer-activity/ObserverDetails.tsx': { max: 7, reason: TOUCH },
+  'components/permissions/QuestionForm.tsx': {
+    max: 5,
+    reason:
+      'phone chrome: how much of the screen the questions take over a keyboard',
+  },
+  'components/sidebar/ConversationRow.tsx': { max: 2, reason: SHEET },
+  'components/sidebar/MenuSheetTitle.tsx': { max: 1, reason: SHEET },
+  'components/engine/AddEngineDialog.tsx': { max: 5, reason: TOUCH },
+  'components/engine/CloudPanel.tsx': { max: 6, reason: TOUCH },
+  'components/engine/EngineOverlayCard.tsx': { max: 3, reason: TOUCH },
+  'components/onboarding/OnboardingWizard.tsx': {
+    max: 10,
+    reason:
+      'phone chrome: setup is the whole screen vs a dialog, its notices under the header vs in the corner',
+  },
+  'components/onboarding/SetupNotice.tsx': { max: 4, reason: TOUCH },
+  'components/observer-activity/ObserverDetails.tsx': { max: 1, reason: TOUCH },
   'components/ui/ActivityMetadata.tsx': { max: 2, reason: TOUCH },
   'components/ui/ComposerPill.tsx': {
     max: 2,
     reason:
       'phone chrome: the pill is 40px/16px on touch, 32px/14px on desktop',
   },
+  'components/ui/ThumbButton.tsx': { max: 4, reason: TOUCH },
   'components/ui/ActivityStatus.tsx': { max: 2, reason: TOUCH },
   'components/ui/Badge.tsx': { max: 1, reason: TOUCH },
   'components/ui/BottomSheet.tsx': {
@@ -92,9 +123,8 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
       'phone chrome: stacked confirmation actions with 48px touch targets',
   },
   'components/ui/Dialog.tsx': { max: 3, reason: TOUCH },
-  'components/ui/ImageViewer.tsx': { max: 5, reason: TOUCH },
+  'components/ui/DropdownMenu.tsx': { max: 2, reason: SHEET },
   'components/ui/Input.tsx': { max: 2, reason: TOUCH },
-  'components/ui/JumpPill.tsx': { max: 2, reason: TOUCH },
   'components/ui/SearchField.tsx': { max: 3, reason: TOUCH },
   'components/ui/OpenDetailsAffordance.tsx': { max: 5, reason: TOUCH },
   'components/ui/PageChrome.tsx': { max: 3, reason: TOUCH },

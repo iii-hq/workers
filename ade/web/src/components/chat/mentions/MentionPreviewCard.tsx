@@ -1,10 +1,5 @@
-import { ArrowUpRight } from '@iii-workers/icons'
 import { Button } from '@/components/shadcn/button'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
-import {
-  factLabelClassName,
-  factValueClassName,
-} from '@/components/ui/FactCard'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMentionProviders } from '@/lib/mentions/providers'
 import type { MentionProvider, MentionView } from '@/lib/mentions/types'
@@ -26,7 +21,7 @@ interface MentionPreviewCardProps {
 }
 
 const cardShell =
-  'mention-card min-w-0 rounded-lg bg-popover px-3 py-2.5 font-inter text-sm shadow-raised ring-1 ring-popover-edge'
+  'min-w-0 rounded-lg border border-edge bg-popover px-4 py-3 font-inter text-sm text-ink shadow-floating'
 
 /**
  * The preview of one mention, shown when its pill is hovered: the worker's
@@ -42,10 +37,7 @@ export function MentionPreviewCard({ name, id }: MentionPreviewCardProps) {
 
   if (state.status === 'loading') {
     return (
-      <div
-        className={cn(cardShell, 'flex items-center gap-2')}
-        data-color="neutral"
-      >
+      <div className={cn(cardShell, 'flex items-center gap-2')}>
         <span className="h-3 w-24 animate-pulse rounded-xs bg-surface" />
         <span className="h-3 w-40 animate-pulse rounded-xs bg-surface" />
       </div>
@@ -58,11 +50,7 @@ export function MentionPreviewCard({ name, id }: MentionPreviewCardProps) {
         : state.status === 'unknown-provider'
           ? `No installed worker provides @${name} mentions`
           : `Could not load @${name}: ${state.message}`
-    return (
-      <div className={cn(cardShell, 'text-ink-faint')} data-color="neutral">
-        {message}
-      </div>
-    )
+    return <div className={cn(cardShell, 'text-ink-faint')}>{message}</div>
   }
 
   const view = state.view
@@ -111,63 +99,46 @@ export function GenericMentionCard({
   const icon = mentionIcon(view.icon, provider?.icon)
   const fields = (view.fields ?? []).slice(0, CARD_FIELDS)
   return (
-    <div className={cardShell} data-color={color} data-mention-card={name}>
-      <div className="flex min-w-0 items-center gap-1.5 text-xs text-ink-faint">
-        <span
-          className="mention-chip flex size-6 shrink-0 items-center justify-center rounded-xs"
-          data-color={color}
-        >
-          <MentionGlyph icon={icon} color={color} className="size-4" />
+    <div className={cardShell} data-mention-card={name}>
+      <div className="flex h-control-sm min-w-0 items-center gap-2 text-body text-ink-faint">
+        <MentionGlyph icon={icon} color={color} className="size-4 shrink-0" />
+        <span className="min-w-0 flex-1 truncate">
+          {[provider?.label ?? name, view.hint].filter(Boolean).join(' · ')}
         </span>
-        <span className="truncate">{provider?.label ?? name}</span>
-        {view.hint ? (
-          <span className="shrink-0 font-mono text-xs text-ink-faint">
-            {view.hint}
-          </span>
-        ) : null}
         {onOpen ? (
           <Button
-            variant="quiet"
-            size="xs"
+            variant="ghost"
+            size="sm"
             onClick={onOpen}
-            className="ml-auto"
+            className="-mr-2.5"
           >
-            open
-            <ArrowUpRight aria-hidden className="size-4" />
+            Open
           </Button>
         ) : null}
       </div>
       {onOpen ? (
         <Pressable
           onClick={onOpen}
-          className="mt-1 block max-w-full truncate text-left text-sm font-medium text-ink hover:underline focus-visible:underline"
+          className="mt-1 block max-w-full truncate text-left text-base leading-5 font-semibold text-ink hover:underline focus-visible:underline"
         >
           {view.label}
         </Pressable>
       ) : (
-        <div className="mt-1 truncate text-sm font-medium text-ink">
+        <div className="mt-1 truncate text-base leading-5 font-semibold text-ink">
           {view.label}
         </div>
       )}
       {view.description ? (
-        <div className="mt-0.5 line-clamp-2 text-xs text-ink-faint">
+        <div className="mt-1 line-clamp-2 text-sm text-ink-faint">
           {view.description}
         </div>
       ) : null}
       {fields.length > 0 ? (
-        <dl className="mt-2 grid grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-x-3 gap-y-1.5">
+        <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-2 border-t border-edge pt-3 text-body">
           {fields.map((field) => (
-            <div key={field.label} className="min-w-0">
-              <dt className={cn(factLabelClassName, 'truncate text-xs')}>
-                {field.label}
-              </dt>
-              <dd
-                className={cn(
-                  factValueClassName,
-                  'truncate',
-                  mentionToneClass(field.tone),
-                )}
-              >
+            <div key={field.label} className="contents">
+              <dt className="text-ink-faint">{field.label}</dt>
+              <dd className={cn('truncate', mentionToneClass(field.tone))}>
                 {field.value}
               </dd>
             </div>

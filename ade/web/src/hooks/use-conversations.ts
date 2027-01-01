@@ -132,6 +132,7 @@ import {
   clearTransientFlags,
   entryIdOfMessage,
   inChainOrder,
+  isCallSettled,
   prependTranscript,
   timeThought,
   transcriptToMessages,
@@ -141,6 +142,7 @@ import {
   subscribeSessionTranscript,
 } from '@/lib/sessions/events'
 import { parentSessionIdOf } from '@/lib/sessions/parent'
+import { heldCall } from '@/lib/sessions/stored-records'
 import type {
   MessageAddedEvent,
   MessageUpdatedEvent,
@@ -183,6 +185,7 @@ import {
   type ConversationMetadataEdits,
   DEFAULT_SPEED,
   DEFAULT_THINKING_LEVEL,
+  type FunctionCallMessage,
   isConversationKind,
   type Message,
   type MessagePatch,
@@ -1877,11 +1880,55 @@ function hasNoAsk(c: Conversation): boolean {
   )
 }
 
+/**
+ * The gate announces a held call on its own channel, which can be ahead of the
+ * transcript: the call then has a row made for it, and the transcript brings
+ * another. One call is one row, so the transcript's is marked as held instead.
+ * `null` when `held` is no such call, or the transcript has no row for it.
+ */
+function withHeldCall(
+  messages: readonly Message[],
+  held: Message,
+): Message[] | null {
+  if (
+    held.role !== 'function-call' ||
+    !held.pendingApproval ||
+    held.functionCallId === undefined
+  )
+    return null
+  const row = messages.find(
+    (item): item is FunctionCallMessage =>
+      item.role === 'function-call' &&
+      item.functionCallId === held.functionCallId &&
+      item.id !== held.id,
+  )
+  if (!row) return null
+  // The call already ran: what waited was answered.
+  if (isCallSettled(row)) return messages as Message[]
+  return messages.map((item) =>
+    item === row
+      ? {
+          ...row,
+          ...held,
+          ...heldCall(held, row),
+          id: row.id,
+          createdAt: row.createdAt,
+          ...(row.description ? { description: row.description } : {}),
+        }
+      : item,
+  )
+}
+
 export function appendMessageToConversation(
   c: Conversation,
   message: Message,
   now = Date.now(),
 ): Conversation {
+  const marked = withHeldCall(c.messages, message)
+  if (marked)
+    return marked === c.messages
+      ? c
+      : { ...c, messages: marked, updatedAt: now }
   const existingIndex = c.messages.findIndex((item) => item.id === message.id)
   const existing = existingIndex === -1 ? undefined : c.messages[existingIndex]
   const preservesDurableNotice =
@@ -2206,6 +2253,11 @@ export function mergeHydratedTranscript(
   }
   const liveByEntry = new Map<string, Message[]>()
   for (const m of live) {
+    const marked = withHeldCall(messages, m)
+    if (marked) {
+      messages = marked
+      continue
+    }
     const entryId = entryIdOfMessage(m.id)
     const rows = liveByEntry.get(entryId)
     if (rows) rows.push(m)

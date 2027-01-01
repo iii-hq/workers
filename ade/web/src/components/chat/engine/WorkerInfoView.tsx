@@ -29,7 +29,7 @@ export function WorkerInfoView({
 
   if (running) {
     return (
-      <div className="border-t border-border">
+      <div className="chat-call-view">
         <MetaRow>
           <StatusPill label="loading…" variant="default" />
           {req ? (
@@ -53,7 +53,7 @@ export function WorkerInfoView({
   const observers = resp.observers ?? []
 
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <MetaRow>
         <StatusPill
           label={worker.status}
@@ -73,7 +73,7 @@ export function WorkerInfoView({
         ) : null}
         {worker.os ? (
           <Chip>
-            <span className="iii-ui-eyebrow">os</span>
+            <span className="iii-ui-eyebrow">OS</span>
             <span className="ml-1 text-ink">{worker.os}</span>
           </Chip>
         ) : null}
@@ -129,7 +129,7 @@ function IdentityRow({ worker }: { worker: WorkerInfoResponse['worker'] }) {
   bits.push(`fns: ${worker.function_count}`)
   bits.push(formatConnectedFor(worker.connected_at_ms))
   return (
-    <div className="px-3 py-1.5 border-b border-border font-mono text-meta text-ink-faint flex flex-wrap gap-x-3 gap-y-0.5">
+    <div className="px-3 py-1.5 border-b border-border font-mono text-xs text-ink-faint flex flex-wrap gap-x-3 gap-y-0.5">
       {bits.map((b) => (
         <span key={b}>{b}</span>
       ))}

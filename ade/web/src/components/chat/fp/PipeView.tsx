@@ -59,6 +59,7 @@ export function PipeStepList({
         const payload = compactPayload(step.payload)
         return (
           <li
+            // biome-ignore lint/suspicious/noArrayIndexKey: a pipe's steps never move
             key={`${i}-${step.function}`}
             className="px-3 py-1.5 font-mono text-body"
           >
@@ -71,13 +72,13 @@ export function PipeStepList({
               </span>
               {step.into ? <FilterChip label="into" value={step.into} /> : null}
               {receipt?.chars != null ? (
-                <span className="ml-auto shrink-0 text-meta text-ink-faint">
+                <span className="ml-auto shrink-0 text-xs text-ink-faint">
                   → {receipt.chars.toLocaleString()} chars
                 </span>
               ) : null}
             </div>
             {payload ? (
-              <div className="mt-0.5 break-all pl-6 text-meta leading-[1.5] text-ink-faint line-clamp-2">
+              <div className="mt-0.5 break-all pl-6 text-xs leading-[1.5] text-ink-faint line-clamp-2">
                 {payload}
               </div>
             ) : null}
@@ -103,7 +104,7 @@ export function PipeView({ input, output, running }: PipeViewProps) {
     : null
 
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <MetaRow>
         {/* only claim ok once receipts exist — approval previews render
  this view before the pipe has run */}

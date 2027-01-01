@@ -1,3 +1,4 @@
+import { FunctionSquare } from '@iii-workers/icons'
 import {
   DecoratorNode,
   type DOMConversion,
@@ -11,7 +12,7 @@ import {
   type Spread,
 } from 'lexical'
 import type { JSX, RefObject } from 'react'
-import { cn } from '@/lib/utils'
+import { pillClass } from './pill'
 import { usePillSelection } from './use-pill-selection'
 
 export type SerializedFunctionMentionNode = Spread<
@@ -138,11 +139,9 @@ interface PillProps {
 }
 
 /**
- * The inserted-token visual. ƒ icon in accent, function id in ink, on a
- * panel background. Rectilinear; no rounded corners; monospace; tight
- * inline-block sizing so it flows with text. When `selected` is true the
- * border swaps to accent and the surface lifts one step to `paper-2` — same
- * 1px footprint, no layout shift. No DOM-level click handler lives here;
+ * The inserted-token visual (`pillClass`): the function glyph and the id in
+ * mono. When `selected` is true the surface lifts, with no layout shift. No
+ * DOM-level click handler lives here;
  * the Lexical wrapper drives selection via `CLICK_COMMAND` so the pill
  * stays a static, accessible inline element in both editor and markdown.
  */
@@ -156,19 +155,12 @@ export function FunctionMentionPill({
       ref={pillRef}
       contentEditable={false}
       data-function-id={functionId}
-      className={cn(
-        'inline-flex items-center gap-1 px-1.5 h-5 -mt-0.5 rounded-xs align-middle font-mono text-body text-ink select-none transition-colors',
-        selected ? 'bg-surface-selected cursor-pointer' : 'bg-surface',
-        pillRef && 'cursor-pointer',
-      )}
+      className={pillClass({ selected, clickable: Boolean(pillRef) })}
     >
-      <span
-        aria-hidden
-        className="text-accent-ink font-semibold italic leading-none"
-      >
-        ƒ
+      <FunctionSquare aria-hidden className="size-4 shrink-0 text-ink-faint" />
+      <span className="truncate font-mono text-body leading-5">
+        {functionId}
       </span>
-      <span className="leading-none">{functionId}</span>
     </span>
   )
 }

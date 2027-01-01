@@ -14,6 +14,7 @@ vi.mock('@/hooks/use-container-narrow', () => ({
   useContainerNarrow: () => [() => {}, true],
 }))
 vi.mock('@/hooks/use-media-query', () => ({
+  MOBILE_LAYOUT_QUERY: '(max-width: 639.98px)',
   DESKTOP_POINTER_QUERY: '(hover: hover) and (pointer: fine)',
   useMediaQuery: () => false,
 }))

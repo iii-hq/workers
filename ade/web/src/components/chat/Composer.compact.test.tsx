@@ -56,26 +56,38 @@ describe('the compact composer on a phone', () => {
     await render(true)
     const shell = document.querySelector('[data-composer-compact]')
     expect(shell).not.toBeNull()
-    const row = button('attach files, model and settings')?.parentElement
-    expect(row?.querySelector('.composer-editor-slot')).not.toBeNull()
+    const row = document.querySelector('[data-composer-field]')?.parentElement
+    const settings = button('attach files, model and settings')
+    expect(settings && row?.contains(settings)).toBe(true)
     expect(row?.querySelector('[aria-label="send message"]')).not.toBeNull()
     expect(button('chat settings')).toBeUndefined()
   })
 
-  it('attaches files from the settings sheet', async () => {
+  it('adds photos, a picture of the camera or files from the settings sheet', async () => {
     await render(true)
-    const pick = vi
-      .spyOn(HTMLInputElement.prototype, 'click')
-      .mockImplementation(() => {})
-    await act(async () => button('attach files, model and settings')?.click())
-    await act(async () => button('Attach files')?.click())
-    expect(pick).toHaveBeenCalledOnce()
-    expect(button('Attach files')).toBeUndefined()
+    const asked: (string | null)[][] = []
+    vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(function (
+      this: HTMLInputElement,
+    ) {
+      asked.push([this.accept, this.getAttribute('capture')])
+    })
+    for (const from of ['Photos', 'Camera', 'Files']) {
+      await act(async () => button('attach files, model and settings')?.click())
+      const row = [...document.querySelectorAll('button')].find((el) =>
+        el.textContent?.startsWith(from),
+      )
+      await act(async () => row?.click())
+    }
+    expect(asked).toEqual([
+      ['image/*', null],
+      ['image/*', 'environment'],
+      ['', null],
+    ])
   })
 
   it('keeps the regular layout unless asked', async () => {
     await render(false)
     expect(document.querySelector('[data-composer-compact]')).toBeNull()
-    expect(button('Attach files')).toBeUndefined()
+    expect(button('Photos')).toBeUndefined()
   })
 })

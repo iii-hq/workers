@@ -1,0 +1,42 @@
+/* The sources slide sideways under a thumb, without a bar. */
+.import-sources {
+  scrollbar-width: none;
+}
+
+/* On a phone the whole screen is this page, clear of its status bar. */
+[data-import-page] {
+  padding-top: env(safe-area-inset-top, 0);
+  background: var(--color-background);
+}
+
+/* Above the phone's own home indicator. */
+.import-foot {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+/* Under a finger the box and the words each take their part of the whole
+   row, with no dead strip around them. */
+@media (pointer: coarse) {
+  .import-row {
+    gap: 0;
+    padding: 0 1rem 0 0;
+    border-radius: 0;
+  }
+
+  .import-row > label {
+    width: 3.25rem;
+    min-height: 3.75rem;
+    margin: 0;
+    align-items: flex-start;
+    padding: 0.625rem 0 0 1rem;
+  }
+
+  .import-row > [data-row-button] {
+    min-height: 3.75rem;
+    padding-block: 0.5rem;
+  }
+
+  .import-row > :last-child:not([data-row-button]) {
+    padding: 0.5rem 0 0 0.5rem;
+  }
+}

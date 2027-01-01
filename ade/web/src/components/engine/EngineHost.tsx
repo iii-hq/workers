@@ -1,13 +1,12 @@
 import { useEffect, useState } from 'react'
+import {
+  ChatSheetBody,
+  ChatSheetContent,
+  ChatSheetHeader,
+} from '@/components/chat/ChatSheet'
 import { Button } from '@/components/shadcn/button'
 import { Dialog } from '@/components/shadcn/dialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import {
-  PanelDialogContent,
-  PanelDialogDescription,
-  PanelDialogHeader,
-  PanelDialogTitle,
-} from '@/components/ui/FormDialog'
 import { getDefaultBackend } from '@/lib/backend'
 import { bootEngineId, forgetEngineStorage } from '@/lib/engine-storage'
 import {
@@ -104,17 +103,12 @@ export function EngineHost({
           open ? engineUi.openList() : engineUi.closeList()
         }
       >
-        <PanelDialogContent
-          data-engines-dialog
-          className="w-[min(26rem,calc(100vw-2rem))] [--dialog-max-width:26rem]"
-        >
-          <PanelDialogHeader>
-            <PanelDialogTitle>Engines</PanelDialogTitle>
-            <PanelDialogDescription>
-              Each engine keeps its own chats, projects and traces.
-            </PanelDialogDescription>
-          </PanelDialogHeader>
-          <div className="max-h-[min(28rem,60dvh)] overflow-y-auto p-2">
+        <ChatSheetContent width="sm" data-engines-dialog>
+          <ChatSheetHeader
+            title="Engines"
+            subtitle="Each engine keeps its own chats, projects and traces."
+          />
+          <ChatSheetBody className="-mx-2 pb-4">
             <EngineList
               touch
               choices={choices}
@@ -127,8 +121,8 @@ export function EngineHost({
               onTrust={engineUi.askTrust}
               onAdd={engineUi.openAdd}
             />
-          </div>
-        </PanelDialogContent>
+          </ChatSheetBody>
+        </ChatSheetContent>
       </Dialog>
       <AddEngineDialog
         open={ui.add}

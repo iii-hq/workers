@@ -23,6 +23,7 @@ vi.mock('@/lib/backend/side-chats', () => ({
 }))
 
 vi.mock('@/lib/conversations-context', () => ({
+  useConversationsCtxOptional: () => null,
   useConversationsCtx: () => mocks.ctx,
 }))
 vi.mock('@/lib/chat-aside', async (importOriginal) => ({

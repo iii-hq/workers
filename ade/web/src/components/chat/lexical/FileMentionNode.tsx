@@ -30,6 +30,7 @@ import {
 } from '@/lib/file-mention-token'
 import { cn } from '@/lib/utils'
 import { ComposerMentionContext } from './mention-context'
+import { pillClass } from './pill'
 
 export type SerializedFileMentionNode = Spread<
   { path: string; range?: LineRange },
@@ -184,17 +185,21 @@ interface PillProps {
  * Lucide `File` otherwise. Shared by the pill and the typeahead menus; 16 px
  * (the application-icon floor) with a lighter stroke beside 13 px monospace text.
  */
-export function PathGlyph({ path }: { path: string }) {
+export function PathGlyph({
+  path,
+  size = 16,
+}: {
+  path: string
+  size?: number
+}) {
   const Icon = path.endsWith('/') ? FolderOpen : File
-  return <Icon size={16} strokeWidth={1.75} aria-hidden />
+  return <Icon size={size} strokeWidth={1.75} aria-hidden />
 }
 
 /**
- * The inserted-token visual. File or folder glyph in accent, relative path
- * in ink, the line window (when there is one) in faint ink after it, on a
- * panel background. Rectilinear; no rounded corners; monospace; tight
- * inline-block sizing so it flows with text. When `selected` is true the
- * surface lifts one step — same 1px footprint, no layout shift. No
+ * The inserted-token visual (`pillClass`): the file or folder glyph, the
+ * relative path, the line window (when there is one) in faint ink after it.
+ * When `selected` is true the surface lifts, with no layout shift. No
  * DOM-level click handler lives here; the Lexical wrapper drives selection
  * and opening via `CLICK_COMMAND` so the pill stays a static, accessible
  * inline element in both editor and markdown.
@@ -213,20 +218,18 @@ export function FileMentionPill({
       data-file-path={formatFileMentionInner({ path, range })}
       title={openable ? `open ${path} in the IDE` : path}
       className={cn(
-        'inline-flex items-center gap-1 px-1.5 h-5 -mt-0.5 rounded-xs align-middle font-mono text-body text-ink select-none transition-colors',
-        selected ? 'bg-surface-selected cursor-pointer' : 'bg-surface',
-        pillRef && 'cursor-pointer',
-        openable && 'hover:bg-surface-active',
+        pillClass({ selected, clickable: Boolean(pillRef) }),
+        openable && 'hover:bg-foreground/12',
       )}
     >
-      <span aria-hidden className="text-accent-ink leading-none shrink-0">
+      <span aria-hidden className="shrink-0 text-ink-faint">
         <PathGlyph path={path} />
       </span>
-      <span className="leading-none truncate max-w-70">
+      <span className="max-w-70 truncate leading-5">
         {mentionDisplayPath(path)}
       </span>
       {range ? (
-        <span className="leading-none text-ink-faint tabular-nums shrink-0">
+        <span className="-ml-1.25 shrink-0 text-ink-faint tabular-nums">
           :{formatLineRange(range)}
         </span>
       ) : null}

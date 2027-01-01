@@ -14,7 +14,7 @@ import type {
   StatusChangedEvent,
   TranscriptItem,
 } from '@/lib/sessions/types'
-import type { Conversation } from '@/types/chat'
+import type { Conversation, FunctionCallMessage } from '@/types/chat'
 import {
   appendMessageToConversation,
   applyArchiveEvent,
@@ -1767,6 +1767,57 @@ describe('appendMessageToConversation', () => {
     expect(next.status).toBe('working')
     expect(next.statusReason).toBeUndefined()
     expect(next.updatedAt).toBe(3_500)
+  })
+
+  it('a held call marks the row the transcript already has', () => {
+    const row: FunctionCallMessage = {
+      id: 'e1#0',
+      role: 'function-call',
+      functionId: 'shell::exec',
+      functionCallId: 'c1',
+      sessionId: 's1',
+      input: { command: 'npm test' },
+      description: 'Run the tests',
+      running: true,
+      createdAt: 1_000,
+    }
+    const held: FunctionCallMessage = {
+      id: 'local',
+      role: 'function-call',
+      functionId: 'shell::exec',
+      functionCallId: 'c1',
+      sessionId: 's1',
+      input: { command: 'npm test' },
+      inputExcerpt: true,
+      running: false,
+      pendingApproval: true,
+      pendingAt: 2_000,
+      createdAt: 2_000,
+    }
+    const next = appendMessageToConversation(
+      conversation({ messages: [row] }),
+      held,
+    )
+    expect(next.messages).toHaveLength(1)
+    expect(next.messages[0]).toMatchObject({
+      id: 'e1#0',
+      pendingApproval: true,
+      running: false,
+      pendingAt: 2_000,
+      description: 'Run the tests',
+    })
+
+    const over = conversation({
+      messages: [{ ...row, running: false, output: 'ok' }],
+    })
+    expect(appendMessageToConversation(over, held)).toBe(over)
+
+    // And the other way around: the gate's event first, the transcript after.
+    const merged = mergeHydratedTranscript([row], [held], [], {
+      sessionId: 's1',
+      working: true,
+    })
+    expect(merged).toEqual(next.messages)
   })
 
   it('a client-handled command row never marks the session working', () => {

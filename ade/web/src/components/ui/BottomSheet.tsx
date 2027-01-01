@@ -226,14 +226,19 @@ export const BottomSheetContent = React.forwardRef<
               'pb-[max(0.75rem,env(safe-area-inset-bottom))] focus:outline-none',
               className,
             )}
-            // The close button takes the first focus (never a row deep in a
-            // long list), and whatever opened the sheet gets focus back.
-            initialFocus={() => {
+            // Opened from a keyboard, the close button takes the first focus
+            // (never a row deep in a long list); under a finger the sheet
+            // itself does, so no control opens with a ring around it.
+            // Whatever opened the sheet gets focus back.
+            initialFocus={(openedBy) => {
               returnFocusRef.current =
                 document.activeElement instanceof HTMLElement
                   ? document.activeElement
                   : null
-              return closeButtonRef.current
+              const close = closeButtonRef.current
+              return openedBy === 'touch' || openedBy === 'pen'
+                ? (close?.closest<HTMLElement>('[role="dialog"]') ?? close)
+                : close
             }}
             finalFocus={() => returnFocusRef.current}
             {...pageAria}
@@ -284,7 +289,7 @@ export const BottomSheetContent = React.forwardRef<
 
             <SheetClose
               ref={closeButtonRef}
-              className="absolute top-2 right-1.5 flex size-11 items-center justify-center rounded-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              className="absolute top-3.5 right-1.5 flex size-11 items-center justify-center rounded-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
             >
               <X className="size-5" aria-hidden />
               <span className="sr-only">{closeLabel}</span>

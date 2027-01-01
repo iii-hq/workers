@@ -5,7 +5,7 @@ import { FunctionInfoView } from './FunctionInfoView'
 import { FunctionsListView } from './FunctionsListView'
 import { ObserverInfoView } from './ObserverInfoView'
 import { ObserversListView } from './ObserversListView'
-import { ObserverAddedDisplay, ObserveView } from './ObserveView'
+import { ObserveView } from './ObserveView'
 import {
   coerceJsonObject,
   isEngineListFunction,
@@ -127,31 +127,6 @@ export const EngineFunctionView = {
   tryRenderPreview,
 }
 
-function tryRenderObserveDisplay(
-  message: FunctionCallMessage,
-): React.ReactNode | null {
-  if (
-    message.functionId !== OBSERVE_FUNCTION_ID ||
-    message.pendingApproval ||
-    message.running ||
-    parseSandboxErrorDisplay(message.output)
-  ) {
-    return null
-  }
-  return (
-    <ObserverAddedDisplay
-      messageId={message.id}
-      input={coerceJsonObject(unwrapEnvelope(message.input))}
-      output={
-        message.output != null
-          ? coerceJsonObject(unwrapEnvelope(message.output))
-          : undefined
-      }
-      createdAt={message.createdAt}
-    />
-  )
-}
-
 const isObserveFunction = (functionId: string) =>
   functionId === OBSERVE_FUNCTION_ID
 
@@ -162,11 +137,10 @@ function tryRenderObserve(
   return tryRender(message)
 }
 
-/** Focused entry registered ahead of the engine family so an agent's observe
- * gets a compact prominent receipt without promoting every engine function. */
+/** An agent's observe: registered ahead of the engine family, which it is not
+ * part of. */
 export const ObserveFunctionView = {
   isObserveFunction,
   tryRender: tryRenderObserve,
   tryRenderRunning: tryRenderObserve,
-  tryRenderDisplay: tryRenderObserveDisplay,
 }

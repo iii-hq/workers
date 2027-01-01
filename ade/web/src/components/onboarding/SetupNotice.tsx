@@ -1,4 +1,4 @@
-import { Check, LoaderCircle, X } from '@iii-workers/icons'
+import { Check, LoaderCircle, TriangleAlert, X } from '@iii-workers/icons'
 import { IconButton } from '@/components/ui/IconButton'
 import { type AutoSetup, joinTitles } from '@/lib/onboarding/auto'
 import { servesUsableModels } from '@/lib/onboarding/plan'
@@ -11,6 +11,9 @@ import {
   type MachineSnapshot,
   SLOW_STEP_MS,
 } from './use-onboarding'
+
+// viewport: phone chrome — 44px actions below 640px; see
+// viewport-breakpoint-conformance.test.ts.
 
 /**
  * Where setup after the Models step has got to: `running` wires what
@@ -89,7 +92,7 @@ export function SetupNotice({
     <section
       aria-label="Setup"
       className={cn(
-        'flex w-full flex-col gap-3 rounded-xl bg-popover p-4 font-inter text-sm leading-5 text-ink shadow-floating ring-1 ring-popover-edge',
+        'flex w-full flex-col gap-3 rounded-xl border border-edge bg-popover p-4 font-inter text-sm leading-5 text-ink shadow-floating',
         className,
       )}
     >
@@ -104,11 +107,13 @@ export function SetupNotice({
           ) : phase === 'done' ? (
             <Check className="size-4 text-ok" strokeWidth={2} aria-hidden />
           ) : (
-            <span className="size-1.5 rounded-full bg-warn" aria-hidden />
+            <TriangleAlert className="size-4 text-attention" aria-hidden />
           )}
         </span>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <h2 className="font-medium text-ink">{title}</h2>
+          <h2 className="text-base font-semibold leading-5 text-ink sm:text-sm">
+            {title}
+          </h2>
           {/* Announced as it changes; the seconds stay out of it. */}
           <p
             role="status"
@@ -146,7 +151,7 @@ export function SetupNotice({
       {phase === 'running' && activity.length > 0 ? (
         <ol
           aria-label="Setup progress"
-          className="flex flex-col gap-2 border-t border-popover-edge pt-3"
+          className="flex flex-col gap-2 border-t border-edge pt-3"
         >
           {activity.map((entry) => (
             <li key={entry.id} className="flex items-start gap-2.5">
@@ -172,7 +177,7 @@ export function SetupNotice({
       ) : null}
 
       {phase === 'running' && running && slow(running, now) ? (
-        <div className="flex items-center gap-3 border-t border-popover-edge pt-3">
+        <div className="flex items-center gap-3 border-t border-edge pt-3">
           <span className="min-w-0 flex-1 text-pretty text-ink-faint">
             Taking longer than usual. It can finish in the background.
           </span>
@@ -191,7 +196,9 @@ export function SetupNotice({
       {phase === 'done' ? (
         <footer className="flex flex-wrap items-center gap-2">
           <Button
+            variant="outline"
             size="sm"
+            className="max-sm:h-11"
             onClick={onTour}
             disabled={tour.kind === 'preparing'}
           >
@@ -203,13 +210,18 @@ export function SetupNotice({
             ) : null}
             {tour.kind === 'preparing' ? 'Opening the tour' : 'Take the tour'}
           </Button>
-          <Button variant="outline" size="sm" onClick={onAddProvider}>
+          <Button
+            variant="outline"
+            size="sm"
+            className="max-sm:h-11"
+            onClick={onAddProvider}
+          >
             Add another provider
           </Button>
         </footer>
       ) : phase === 'failed' ? (
         <footer className="flex flex-wrap items-center gap-2">
-          <Button size="sm" onClick={onOpenSetup}>
+          <Button size="sm" className="max-sm:h-11" onClick={onOpenSetup}>
             Open setup
           </Button>
         </footer>

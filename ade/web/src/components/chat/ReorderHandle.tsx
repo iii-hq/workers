@@ -5,13 +5,14 @@ import { cn } from '@/lib/utils'
 
 export type ReorderTarget = { before: string } | { after: string }
 
-/** The items of the handle's list on screen: `[data-reorder-item]` children. */
+/** The items of the handle's list, top to bottom: `[data-reorder-item]` children. */
 function listItems(handle: Element): HTMLElement[] {
   const list = handle.closest('[data-reorder-list]')
   if (!list) return []
-  return [
-    ...list.querySelectorAll<HTMLElement>(':scope > [data-reorder-item]'),
-  ].filter((item) => !item.hidden)
+  const top = (item: HTMLElement) => item.getBoundingClientRect().top
+  return [...list.querySelectorAll<HTMLElement>(':scope > [data-reorder-item]')]
+    .filter((item) => !item.hidden)
+    .sort((a, b) => top(a) - top(b))
 }
 
 const idOf = (item: HTMLElement) => item.dataset.reorderItem ?? ''
@@ -25,11 +26,16 @@ const idOf = (item: HTMLElement) => item.dataset.reorderItem ?? ''
 export function ReorderHandle({
   label,
   onMove,
+  onGrab,
+  onRelease,
   className,
 }: {
   /** The item's name, for "Move <label>". */
   label: string
   onMove: (target: ReorderTarget) => void
+  /** A drag starts and ends: for a list that moves once, when it is let go. */
+  onGrab?: () => void
+  onRelease?: () => void
   className?: string
 }) {
   const ref = useRef<HTMLButtonElement>(null)
@@ -49,6 +55,7 @@ export function ReorderHandle({
     event.currentTarget
       .closest('[data-reorder-item]')
       ?.setAttribute('data-dragging', '')
+    onGrab?.()
   }
 
   const onPointerMove = (event: PointerEvent<HTMLButtonElement>) => {
@@ -68,7 +75,9 @@ export function ReorderHandle({
   }
 
   const onPointerEnd = (event: PointerEvent<HTMLButtonElement>) => {
+    if (!dragging.current) return
     dragging.current = false
+    onRelease?.()
     event.currentTarget
       .closest('[data-reorder-item]')
       ?.removeAttribute('data-dragging')

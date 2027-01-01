@@ -1,249 +1,47 @@
 import { formatDateTime, formatRelative } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
-import { Check, ChevronRight, Copy } from '@iii-workers/icons'
-import { type CSSProperties, type ReactNode, useState } from 'react'
-import { observerDisplayName } from '@/components/observer-activity/model'
-import { Button } from '@/components/shadcn/button'
 import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogTitle,
-} from '@/components/shadcn/dialog'
+  Check,
+  ChevronRight,
+  CircleDashed,
+  Copy,
+  Eye,
+  EyeOff,
+} from '@iii-workers/icons'
+import { type ReactNode, useState } from 'react'
+import { observerDisplayName } from '@/components/observer-activity/model'
+import {
+  type ObserverFact,
+  ObserverFacts,
+  ObserverJsonPane,
+} from '@/components/observer-activity/ObserverDetails'
+import {
+  conditionNames,
+  eventInWords,
+  lifecycleNote,
+  observerSentence,
+  observerTrigger,
+  stopsInWords,
+} from '@/components/observer-activity/observer-words'
+import { Button } from '@/components/shadcn/button'
+import { Dialog } from '@/components/shadcn/dialog'
 import { IconButton } from '@/components/ui/IconButton'
-import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { Pressable } from '@/components/ui/Pressable'
 import { StatusDot } from '@/components/ui/StatusDot'
+import { useRelativeClock } from '@/hooks/use-relative-clock'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { formatElapsed } from '@/lib/relative-time'
 import { activityIdPrefix } from '@/lib/sessions/stored-records'
-import { JsonHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
 import type { SystemMessage } from '@/types/chat'
-
-/**
- * What a fire delivers, from the row's data alone: a notification into this chat, or
- * a plain function call. No observed function or target is special-cased —
- * a function that does not exist yet renders exactly like the known ones.
- */
-export function deliveryLabel(observer: SessionObserverInfo): string {
-  return observer.delivery.kind === 'call'
-    ? `calls ${observer.delivery.functionId}`
-    : 'notifies this chat'
-}
-
-/**
- * The row's lifecycle text, from structured lifecycle data alone. Historical
- * `retired` records do not say how the observer ended, so keep their copy
- * deliberately neutral instead of presenting every retirement as a removal.
- */
-export function lifecycleNote(observer: SessionObserverInfo): string | null {
-  if (observer.fired) {
-    switch (observer.retirementReason) {
-      case 'once_consumed':
-        return 'once · consumed automatically'
-      case 'max_fires':
-        return 'fire limit reached'
-      case 'expired':
-        return 'expired'
-      case 'unregistered':
-        return 'removed'
-      case 'invalidated':
-        return 'invalidated'
-      case 'exhausted':
-        return 'exhausted'
-    }
-
-    // Records normally repeat these lifecycle events as both outcome and
-    // retirement reason. Tolerate a partially enriched record while
-    // preserving the same distinct labels.
-    switch (observer.outcome) {
-      case 'expired':
-        return 'expired'
-      case 'unregistered':
-        return 'removed'
-      case 'invalidated':
-        return 'invalidated'
-      default:
-        return 'retired'
-    }
-  }
-  const parts: string[] = []
-  if (observer.once) parts.push('once')
-  if ((observer.fires ?? 0) > 0)
-    parts.push(`${observer.fires} fire${observer.fires === 1 ? '' : 's'}`)
-  if (observer.maxFires !== undefined) parts.push(`max ${observer.maxFires}`)
-  if (observer.expiresAt !== undefined)
-    parts.push(`until ${formatDateTime(observer.expiresAt)}`)
-  return parts.length > 0 ? parts.join(' · ') : null
-}
-
-/** `every 5 seconds` from a cron step field; null when it is not a step. */
-function every(field: string, unit: string): string | null {
-  if (field === '*') return `every ${unit}`
-  const step = /^\*\/(\d+)$/.exec(field)
-  if (!step) return null
-  const n = Number(step[1])
-  return n === 1 ? `every ${unit}` : `every ${n} ${unit}s`
-}
-
-/**
- * A cron expression in words, for the common shapes an agent writes (the
- * cron worker's 7 fields: sec min hour day month weekday year; 5 and 6 are
- * read the same way). Anything else returns null and shows as written.
- */
-export function cronInWords(expression: string): string | null {
-  const parts = expression.trim().split(/\s+/)
-  if (parts.length < 5 || parts.length > 7) return null
-  const [sec, min, hour, ...rest] = parts.length === 5 ? ['0', ...parts] : parts
-  if (!rest.slice(0, 3).every((field) => field === '*' || field === '?'))
-    return null
-  const words =
-    (min === '*' && hour === '*' ? every(sec, 'second') : null) ??
-    (sec === '0' && hour === '*' && min !== '0'
-      ? every(min, 'minute')
-      : null) ??
-    (sec === '0' && min === '0' ? every(hour, 'hour') : null)
-  if (words) return words
-  if (sec === '0' && /^\d+$/.test(min) && /^\d+$/.test(hour))
-    return `every day at ${hour.padStart(2, '0')}:${min.padStart(2, '0')}`
-  return null
-}
-
-const capitalize = (text: string) =>
-  text ? text[0].toUpperCase() + text.slice(1) : text
-
-/** `45 seconds`, `2 minutes`, `1 hour`: a delay in its largest whole unit. */
-function durationInWords(ms: number): string {
-  const [n, unit] =
-    ms >= 3_600_000 && ms % 3_600_000 === 0
-      ? [ms / 3_600_000, 'hour']
-      : ms >= 60_000 && ms % 60_000 === 0
-        ? [ms / 60_000, 'minute']
-        : [Math.round(ms / 1000), 'second']
-  return `${n} ${unit}${n === 1 ? '' : 's'}`
-}
-
-/** `Today at 18:43`, `Tomorrow at 09:30`, or a short date and time. */
-export function whenInWords(at: number, now = Date.now()): string {
-  const date = new Date(at)
-  const time = formatDateTime(at, {
-    date: false,
-    time: { hour: '2-digit', minute: '2-digit' },
-  })
-  const day = (offset: number) => {
-    const d = new Date(now)
-    d.setDate(d.getDate() + offset)
-    return d.toDateString()
-  }
-  if (date.toDateString() === day(0)) return `today at ${time}`
-  if (date.toDateString() === day(1)) return `tomorrow at ${time}`
-  if (date.toDateString() === day(-1)) return `yesterday at ${time}`
-  return formatDateTime(at, {
-    date: { dateStyle: 'medium' },
-    time: { timeStyle: 'short' },
-  })
-}
-
-/** The `$eq` a filter pins a field to, when it pins one. */
-function pinned(filters: unknown, field: string): string | null {
-  const rule = (filters as Record<string, unknown> | undefined)?.[field]
-  const value = (rule as { $eq?: unknown } | undefined)?.$eq
-  return typeof value === 'string' ? value : null
-}
-
-/**
- * What sets the observer off, in words: `Every 5 seconds`, `When
- * demo-orders changes`, `Once, after 45 seconds`. A source it has no words
- * for reads `When <function> runs`.
- */
-export function observerTrigger(observer: SessionObserverInfo): string {
-  const args = observer.args ?? {}
-  switch (observer.functionId) {
-    case 'cron::on-tick': {
-      const expression = args.expression
-      if (typeof expression === 'string')
-        return capitalize(
-          cronInWords(expression) ?? `On the schedule ${expression}`,
-        )
-      break
-    }
-    case 'harness::on-timer': {
-      if (typeof args.in_ms === 'number')
-        return `Once, after ${durationInWords(args.in_ms)}`
-      if (typeof args.at === 'number') return `Once, ${whenInWords(args.at)}`
-      break
-    }
-    case 'state::on-changed': {
-      const scope = pinned(observer.filters, 'input.scope')
-      const key = pinned(observer.filters, 'input.key')
-      if (scope && key) return `When ${key} in ${scope} changes`
-      if (scope) return `When ${scope} changes`
-      return 'When any state changes'
-    }
-    case 'database::on-row-changed': {
-      const table = typeof args.table === 'string' ? args.table : null
-      return table
-        ? `When a ${table} row changes`
-        : 'When a database row changes'
-    }
-  }
-  return `When ${observer.functionId} runs`
-}
-
-const lowerFirst = (text: string) =>
-  text ? text[0].toLowerCase() + text.slice(1) : text
-
-/**
- * The observer in one sentence: what it looks for, how often, and what
- * happens then. "Looks for “Order changed” every 5 seconds. When it
- * happens, it tells this chat."
- */
-export function observerSentence(observer: SessionObserverInfo): string {
-  const when = lowerFirst(observerTrigger(observer))
-  const then =
-    observer.delivery.kind === 'call'
-      ? `calls ${observer.delivery.functionId}`
-      : 'tells this chat'
-  return observer.action
-    ? `Looks for “${observer.action}” ${when}. When it happens, it ${then}.`
-    : `Runs ${when}. Each time it fires, it ${then}.`
-}
-
-/** How it stops, in words, for the dialog's "Stops" line. */
-function stopsInWords(observer: SessionObserverInfo, ended: boolean): string {
-  if (ended) {
-    const why = lifecycleNote(observer)
-    const words: Record<string, string> = {
-      expired: 'Ended: time ran out',
-      removed: 'Ended: removed',
-      'once · consumed automatically': 'Ended after it fired once',
-      'fire limit reached': 'Ended: fire limit reached',
-      invalidated: 'Ended: its source went away',
-      exhausted: 'Ended: fire limit reached',
-    }
-    return (why && words[why]) || 'Ended'
-  }
-  if (observer.once) return 'After it fires once'
-  if (observer.maxFires !== undefined)
-    return `After ${observer.maxFires} fire${observer.maxFires === 1 ? '' : 's'}`
-  if (observer.expiresAt !== undefined)
-    return capitalize(whenInWords(observer.expiresAt))
-  return 'When you remove it'
-}
-
-/** The condition functions an observer checks before it fires. */
-function conditionNames(observer: SessionObserverInfo): string[] {
-  return (observer.conditions ?? []).flatMap((condition) => {
-    const id =
-      condition && typeof condition === 'object'
-        ? (condition as { function_id?: unknown }).function_id
-        : undefined
-    return typeof id === 'string' ? [id] : []
-  })
-}
+import {
+  ChatSheetActions,
+  ChatSheetBody,
+  ChatSheetContent,
+  ChatSheetHeader,
+  useActionSize,
+} from './ChatSheet'
 
 function isEmptyObject(value: unknown): boolean {
   if (value === null || value === undefined) return true
@@ -252,32 +50,12 @@ function isEmptyObject(value: unknown): boolean {
   return false
 }
 
-function formatJson(value: unknown): string {
-  try {
-    return JSON.stringify(value, null, 2)
-  } catch {
-    return String(value)
-  }
-}
-
-/** A labeled block of JSON inside the technical details. */
-function JsonBlock({ label, value }: { label: string; value: unknown }) {
-  return (
-    <div className="grid gap-1.5">
-      <div className="text-xs font-medium text-ink-faint">{label}</div>
-      <div className="overflow-hidden rounded-lg ring-1 ring-dialog-edge">
-        <JsonHighlight code={formatJson(value)} wrap />
-      </div>
-    </div>
-  )
-}
-
 /** Monospace value with a copy affordance for long opaque ids. */
 function CopyableId({ value }: { value: string }) {
   const [copied, setCopied] = useState(false)
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5">
-      <span className="font-mono text-body break-all text-ink">{value}</span>
+      <span className="min-w-0 break-all">{value}</span>
       <IconButton
         label={copied ? 'Copied' : 'Copy observer ID'}
         tooltip={copied ? 'Copied' : 'Copy ID'}
@@ -302,32 +80,6 @@ function CopyableId({ value }: { value: string }) {
   )
 }
 
-/** One line of "How it works": a quiet label and a plain value. */
-function Step({
-  label,
-  children,
-  detail,
-}: {
-  label: string
-  children: ReactNode
-  /** The machine name under the words (a function id), in mono. */
-  detail?: string
-}) {
-  return (
-    <div className="grid grid-cols-[6.5rem_1fr] gap-3 py-2">
-      <dt className="text-ink-faint">{label}</dt>
-      <dd className="min-w-0 text-ink">
-        {children}
-        {detail ? (
-          <div className="mt-0.5 truncate font-mono text-xs text-ink-faint">
-            {detail}
-          </div>
-        ) : null}
-      </dd>
-    </div>
-  )
-}
-
 /** Running or ended, as a dot and a word. */
 export function ObserverStatus({ ended }: { ended: boolean }) {
   return (
@@ -338,31 +90,55 @@ export function ObserverStatus({ ended }: { ended: boolean }) {
   )
 }
 
+/** "Watching for 12m", or how it ended. */
+function StatusLine({
+  observer,
+  ended,
+}: {
+  observer: SessionObserverInfo
+  ended: boolean
+}) {
+  const now = useRelativeClock(ended ? null : observer.createdAt)
+  const age = formatElapsed(observer.createdAt, now)
+  return (
+    <span className="flex items-center gap-2 text-sm">
+      {ended ? (
+        <EyeOff aria-hidden className="size-4 shrink-0" />
+      ) : (
+        <Eye aria-hidden className="size-4 shrink-0 text-ok" />
+      )}
+      <span>
+        <span className={cn('font-medium', ended ? 'text-ink' : 'text-ok')}>
+          {ended ? 'Ended' : 'Watching'}
+        </span>
+        {ended
+          ? observer.fired && ` · ${lifecycleNote(observer)}`
+          : age === 'just now'
+            ? ' since just now'
+            : age && ` for ${age}`}
+      </span>
+    </span>
+  )
+}
+
+function Heading({ children }: { children: ReactNode }) {
+  return <h3 className="text-sm font-semibold text-ink">{children}</h3>
+}
+
 const RECENT_EVENTS = 5
 
-/**
- * One event in words. A record of the observer stopping (it expired, went
- * stale) is not the thing it watched for, so it never borrows the action.
- */
-export function eventInWords(event: SystemMessage): {
-  text: string
-  tone: 'warn' | 'ghost'
-} {
-  if (activityIdPrefix(event.id, 'skip') !== null)
-    return { text: 'Checked, not ready yet', tone: 'ghost' }
-  if (activityIdPrefix(event.id, 'expired') !== null)
-    return { text: 'Time ran out, stopped watching', tone: 'ghost' }
-  if (activityIdPrefix(event.id, 'stale') !== null)
-    return { text: 'Stopped: its target is gone', tone: 'ghost' }
-  if (activityIdPrefix(event.id, 'unregistered') !== null)
-    return { text: 'Removed', tone: 'ghost' }
-  return { text: event.observer?.action ?? event.content, tone: 'warn' }
-}
+const EVENT_ICON = {
+  event: { icon: Check, className: 'text-ok' },
+  waiting: { icon: CircleDashed, className: 'text-ink-faint' },
+  stopped: { icon: EyeOff, className: 'text-ink-faint' },
+} as const
 
 /**
  * One observer, in words first: what sets it off, what it checks, what it
  * does and when it stops, then what it did in this chat. Ids and JSON wait
- * behind "Technical details". Opened from the chat's side panel.
+ * behind "Technical details". Opened from the chat's side panel and from what
+ * runs above the composer. On a phone it is a sheet whose action stays at the
+ * foot.
  */
 export function ObserverDetailDialog({
   observer,
@@ -381,189 +157,185 @@ export function ObserverDetailDialog({
   onOpenChange: (open: boolean) => void
   onDispose: (id: string) => void
 }) {
+  return (
+    <Dialog open={observer !== null} onOpenChange={onOpenChange}>
+      <ChatSheetContent data-observer-dialog="">
+        {observer ? (
+          <ObserverDetail
+            key={observer.id}
+            observer={observer}
+            ended={ended}
+            events={events}
+            busy={busy}
+            onDispose={onDispose}
+          />
+        ) : null}
+      </ChatSheetContent>
+    </Dialog>
+  )
+}
+
+function ObserverDetail({
+  observer,
+  ended,
+  events,
+  busy,
+  onDispose,
+}: {
+  observer: SessionObserverInfo
+  ended: boolean
+  events: readonly SystemMessage[]
+  busy: boolean
+  onDispose: (id: string) => void
+}) {
   useDateTimeFormat()
-  const [details, setDetails] = useState(false)
-  const name = observer ? observerDisplayName(observer) : ''
-  const conditions = observer ? conditionNames(observer) : []
+  const actionSize = useActionSize()
+  const [technical, setTechnical] = useState(false)
+  const conditions = conditionNames(observer)
   const recent = [...events].reverse().slice(0, RECENT_EVENTS)
   const waits = events.filter(
     (event) => activityIdPrefix(event.id, 'skip') !== null,
   ).length
+  const rule: ObserverFact[] = [
+    {
+      label: 'Watches',
+      value: observerTrigger(observer),
+      detail: observer.functionId,
+    },
+    ...(conditions.length > 0
+      ? [
+          {
+            label: 'Only when',
+            value:
+              conditions.length === 1
+                ? 'Its condition says go'
+                : `All ${conditions.length} conditions say go`,
+            detail: conditions.join(' · '),
+          },
+        ]
+      : []),
+    observer.delivery.kind === 'call'
+      ? {
+          label: 'Then',
+          value: 'Calls a function',
+          detail: observer.delivery.functionId,
+        }
+      : { label: 'Then', value: 'Tells this chat' },
+    { label: 'Stops', value: stopsInWords(observer, ended) },
+  ]
+  const ids: ObserverFact[] = [
+    {
+      label: 'Observer ID',
+      value: <CopyableId value={observer.id} />,
+      mono: true,
+    },
+    ...(observer.namespace
+      ? [{ label: 'Namespace', value: observer.namespace, mono: true }]
+      : []),
+    ...(observer.createdAt !== undefined
+      ? [{ label: 'Created', value: formatDateTime(observer.createdAt) }]
+      : []),
+  ]
   return (
-    <Dialog
-      open={observer !== null}
-      onOpenChange={(open) => {
-        if (!open) setDetails(false)
-        onOpenChange(open)
-      }}
-    >
-      <DialogContent
-        className="max-h-[min(40rem,calc(100dvh-2rem))] gap-0 overflow-y-auto p-0"
-        style={{ '--dialog-max-width': '32rem' } as CSSProperties}
-        data-observer-dialog=""
-      >
-        {observer ? (
-          <>
-            <div className="flex items-start gap-3 p-5 pb-4">
-              <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-warn-muted">
-                <ObserverIcon
-                  aria-hidden
-                  className={cn(
-                    'size-4.5',
-                    ended ? 'fill-ink-faint' : 'fill-warn',
-                  )}
-                />
-              </div>
-              <div className="min-w-0 flex-1 pr-6">
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                  <DialogTitle className="text-base font-semibold text-ink">
-                    {name}
-                  </DialogTitle>
-                  <ObserverStatus ended={ended} />
-                </div>
-                <DialogDescription className="mt-1.5 text-sm text-pretty text-ink-faint">
-                  {observerSentence(observer)}
-                </DialogDescription>
-              </div>
+    <>
+      <ChatSheetHeader
+        title={observerDisplayName(observer)}
+        subtitle={<StatusLine observer={observer} ended={ended} />}
+      />
+      <ChatSheetBody className="gap-5 border-t border-edge pt-4 pb-4">
+        <p className="text-base text-pretty text-ink">
+          {observerSentence(observer)}
+        </p>
+
+        <section>
+          <Heading>How it works</Heading>
+          <ObserverFacts items={rule} />
+        </section>
+
+        {events.length > 0 ? (
+          <section>
+            <div className="flex items-baseline justify-between gap-3">
+              <Heading>Recent activity</Heading>
+              <span className="text-body text-ink-faint">
+                {events.length} {events.length === 1 ? 'event' : 'events'}
+                {waits > 0 ? `, ${waits} not ready yet` : ''}
+              </span>
             </div>
-
-            <section className="border-t border-dialog-edge px-5 py-3">
-              <h3 className="text-xs font-medium text-ink-faint">
-                How it works
-              </h3>
-              <dl className="mt-1 divide-y divide-dialog-edge text-sm">
-                <Step label="Watches" detail={observer.functionId}>
-                  {observerTrigger(observer)}
-                </Step>
-                {conditions.length > 0 ? (
-                  <Step label="Only when" detail={conditions.join(' · ')}>
-                    {conditions.length === 1
-                      ? 'Its condition says go'
-                      : `All ${conditions.length} conditions say go`}
-                  </Step>
-                ) : null}
-                <Step
-                  label="Then"
-                  detail={
-                    observer.delivery.kind === 'call'
-                      ? observer.delivery.functionId
-                      : undefined
-                  }
-                >
-                  {observer.delivery.kind === 'call'
-                    ? 'Calls a function'
-                    : 'Tells this chat'}
-                </Step>
-                <Step label="Stops">{stopsInWords(observer, ended)}</Step>
-              </dl>
-            </section>
-
-            {events.length > 0 ? (
-              <section className="border-t border-dialog-edge px-5 py-3">
-                <h3 className="text-xs font-medium text-ink-faint">
-                  Recent activity · {events.length}{' '}
-                  {events.length === 1 ? 'event' : 'events'}
-                  {waits > 0 ? `, ${waits} not ready yet` : ''}
-                </h3>
-                <ul className="mt-2 grid gap-1 text-sm" data-observer-recent="">
-                  {recent.map((event) => {
-                    const { text, tone } = eventInWords(event)
-                    return (
-                      <li
-                        key={event.id}
-                        className="flex items-center gap-2.5 py-1"
-                      >
-                        <StatusDot tone={tone} />
-                        <span className="min-w-0 flex-1 truncate text-ink">
-                          {text}
-                        </span>
-                        <span className="shrink-0 text-xs text-ink-faint tabular-nums">
-                          {formatRelative(
-                            event.observer?.fired_at ?? event.createdAt,
-                          )}
-                        </span>
-                      </li>
-                    )
-                  })}
-                </ul>
-              </section>
-            ) : null}
-
-            <section className="border-t border-dialog-edge px-5 py-3">
-              <Pressable
-                aria-expanded={details}
-                onClick={() => setDetails((open) => !open)}
-                className="-mx-1 flex items-center gap-1.5 rounded px-1 text-xs font-medium text-ink-faint transition-colors hover:text-ink"
-              >
-                <ChevronRight
-                  aria-hidden
-                  className={cn(
-                    'size-4 transition-transform',
-                    details && 'rotate-90',
-                  )}
-                />
-                Technical details
-              </Pressable>
-              {details ? (
-                <div className="mt-3 grid gap-3 pb-1 text-sm">
-                  <div className="grid gap-1.5">
-                    <div className="text-xs font-medium text-ink-faint">
-                      Observer ID
-                    </div>
-                    <CopyableId value={observer.id} />
-                  </div>
-                  {observer.namespace ? (
-                    <div className="grid gap-1.5">
-                      <div className="text-xs font-medium text-ink-faint">
-                        Namespace
-                      </div>
-                      <span className="font-mono text-body text-ink">
-                        {observer.namespace}
-                      </span>
-                    </div>
-                  ) : null}
-                  {observer.createdAt !== undefined ? (
-                    <div className="grid gap-1.5">
-                      <div className="text-xs font-medium text-ink-faint">
-                        Created
-                      </div>
-                      <span className="text-ink">
-                        {formatDateTime(observer.createdAt)}
-                      </span>
-                    </div>
-                  ) : null}
-                  {isEmptyObject(observer.args) ? null : (
-                    <JsonBlock label="Args" value={observer.args} />
-                  )}
-                  {isEmptyObject(observer.filters) ? null : (
-                    <JsonBlock label="Filters" value={observer.filters} />
-                  )}
-                  {observer.conditions && observer.conditions.length > 0 ? (
-                    <JsonBlock label="Conditions" value={observer.conditions} />
-                  ) : null}
-                </div>
-              ) : null}
-            </section>
-
-            <DialogFooter className="m-0 rounded-b-xl border-dialog-edge bg-transparent px-5 py-3">
-              {ended ? null : (
-                <Button
-                  type="button"
-                  variant="destructive"
-                  size="lg"
-                  disabled={busy}
-                  onClick={() => onDispose(observer.id)}
-                >
-                  {busy ? 'Removing…' : 'Remove observer'}
-                </Button>
-              )}
-              <DialogClose render={<Button variant="secondary" size="lg" />}>
-                Close
-              </DialogClose>
-            </DialogFooter>
-          </>
+            <ul className="mt-1 text-sm" data-observer-recent="">
+              {recent.map((event) => {
+                const { text, kind } = eventInWords(event)
+                const mark = EVENT_ICON[kind]
+                return (
+                  <li
+                    key={event.id}
+                    className="flex min-h-9 items-center gap-2.5"
+                  >
+                    <mark.icon
+                      aria-hidden
+                      className={cn('size-4 shrink-0', mark.className)}
+                    />
+                    <span className="min-w-0 flex-1 truncate text-ink">
+                      {text}
+                    </span>
+                    <span className="shrink-0 text-body text-ink-faint tabular-nums">
+                      {formatRelative(
+                        event.observer?.fired_at ?? event.createdAt,
+                      )}
+                    </span>
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
         ) : null}
-      </DialogContent>
-    </Dialog>
+
+        <section className="border-t border-edge">
+          <Pressable
+            aria-expanded={technical}
+            onClick={() => setTechnical((open) => !open)}
+            className="flex min-h-control-touch w-full items-center justify-between gap-2 rounded-md text-left text-sm font-medium text-ink"
+          >
+            Technical details
+            <ChevronRight
+              aria-hidden
+              className={cn(
+                'size-4 text-ink-faint transition-transform duration-(--motion-duration-control)',
+                technical && 'rotate-90',
+              )}
+            />
+          </Pressable>
+          {technical ? (
+            <div className="grid gap-4">
+              <ObserverFacts items={ids} />
+              {isEmptyObject(observer.args) ? null : (
+                <ObserverJsonPane label="Args" value={observer.args} />
+              )}
+              {isEmptyObject(observer.filters) ? null : (
+                <ObserverJsonPane label="Filters" value={observer.filters} />
+              )}
+              {observer.conditions && observer.conditions.length > 0 ? (
+                <ObserverJsonPane
+                  label="Conditions"
+                  value={observer.conditions}
+                />
+              ) : null}
+            </div>
+          ) : null}
+        </section>
+      </ChatSheetBody>
+      {ended ? null : (
+        <ChatSheetActions ruled>
+          <Button
+            type="button"
+            variant="destructive"
+            size={actionSize}
+            disabled={busy}
+            onClick={() => onDispose(observer.id)}
+          >
+            {busy ? 'Removing…' : 'Remove observer'}
+          </Button>
+        </ChatSheetActions>
+      )}
+    </>
   )
 }

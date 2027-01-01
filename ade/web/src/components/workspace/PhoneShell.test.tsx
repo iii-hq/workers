@@ -11,12 +11,13 @@ const chats = vi.hoisted(() => ({ rows: [] as unknown[] }))
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: () => ({ conversations: chats.rows }),
 }))
-vi.mock('@/components/workspace/use-screen-options', async () => {
+vi.mock('@/components/workspace/use-screen-options', async (original) => {
   const { MessageSquareText, Traces } = await import('@iii-workers/icons')
   return {
+    ...(await original<object>()),
     useScreenOptions: () => ({
       screenOptions: [
-        { value: 'chat', label: 'Chat', icon: MessageSquareText },
+        { value: 'chat', label: 'chat', icon: MessageSquareText },
         { value: 'traces', label: 'Traces', icon: Traces },
       ],
       extPageTitles: new Map(),

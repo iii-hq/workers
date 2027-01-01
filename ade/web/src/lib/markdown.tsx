@@ -1,5 +1,11 @@
 import { PreviewCard } from '@base-ui/react/preview-card'
-import { ArrowUpRight, ImageIcon, ImageOff } from '@iii-workers/icons'
+import {
+  ArrowUpRight,
+  Check,
+  CircleAlert,
+  ImageIcon,
+  ImageOff,
+} from '@iii-workers/icons'
 import type { Element, Root, RootContent, Text } from 'hast'
 import {
   type ComponentPropsWithoutRef,
@@ -236,6 +242,20 @@ function splitMention(value: string): Array<Text | Element> {
 const linkClassName =
   'chat-prose-link text-ink underline decoration-1 underline-offset-3 transition-colors'
 
+/** Why a reference did not open, on a line of its own under the words. */
+function ReferenceProblem({ id, children }: { id: string; children: string }) {
+  return (
+    <span
+      id={id}
+      role="alert"
+      className="my-1 flex gap-2 font-sans text-sm break-words text-alert"
+    >
+      <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
+      <span className="min-w-0">{children}</span>
+    </span>
+  )
+}
+
 /**
  * Open a validated local reference and announce recoverable failures beside
  * its label. `look` is what the button wears: a prose `link`, an
@@ -288,15 +308,7 @@ function FileReferenceButton({
       >
         {children}
       </Pressable>
-      {error ? (
-        <span
-          id={id}
-          role="alert"
-          className="ml-2 break-words text-xs text-alert"
-        >
-          {error}
-        </span>
-      ) : null}
+      {error ? <ReferenceProblem id={id}>{error}</ReferenceProblem> : null}
     </>
   )
 }
@@ -348,15 +360,7 @@ function StorageLinkButton({
           {children}
         </InsideStorageLink.Provider>
       </Pressable>
-      {error ? (
-        <span
-          id={id}
-          role="alert"
-          className="ml-2 break-words text-xs text-alert"
-        >
-          {error}
-        </span>
-      ) : null}
+      {error ? <ReferenceProblem id={id}>{error}</ReferenceProblem> : null}
     </>
   )
 }
@@ -697,9 +701,8 @@ function MarkdownImage({
   if (from) {
     const button = (
       <Button
-        variant="secondary"
-        size="xs"
-        className="ml-1.5 h-auto min-h-control-xs max-w-full whitespace-normal wrap-anywhere align-middle"
+        variant="ghost"
+        className="h-auto min-h-control-lg max-w-full whitespace-normal wrap-anywhere pointer-coarse:min-h-control-touch"
         aria-label={`Show picture: ${alt || name}, ${from}`}
         ref={refused === src ? takeFocus : undefined}
         onClick={(event) => {
@@ -712,14 +715,17 @@ function MarkdownImage({
         {slot === undefined ? 'Show picture' : `Show picture ${from}`}
       </Button>
     )
-    return (
+    // In a link the chip is the link's; on its own it is one row with the
+    // button that asks for the picture.
+    return slot === undefined ? (
+      <span className="chat-prose-held-picture">
+        {chip}
+        {writing ? null : button}
+      </span>
+    ) : (
       <>
         {chip}
-        {writing
-          ? null
-          : slot === undefined
-            ? button
-            : slot && createPortal(button, slot)}
+        {!writing && slot ? createPortal(button, slot) : null}
       </>
     )
   }
@@ -860,6 +866,16 @@ const components: Components = {
       title={typeof title === 'string' ? title : undefined}
     />
   ),
+  // The only input Markdown writes: a task list's box, done or to do.
+  input: ({ checked }) => (
+    <span
+      className="chat-task-box mr-2 inline-flex size-5 items-center justify-center rounded-sm border border-input align-middle text-transparent data-done:border-ink data-done:bg-ink data-done:text-background"
+      data-done={checked ? '' : undefined}
+    >
+      <Check aria-hidden className="size-3.5" />
+      <span className="sr-only">{checked ? 'Done: ' : 'To do: '}</span>
+    </span>
+  ),
   strong: ({ className, ...rest }) => (
     <strong className={cn('font-semibold text-ink', className)} {...rest} />
   ),
@@ -982,13 +998,7 @@ const components: Components = {
         data-slot="table-frame"
         className="inline-block min-w-full align-top"
       >
-        <Table
-          density="compact"
-          inset
-          variant="data"
-          className={className}
-          {...rest}
-        />
+        <Table inset variant="data" className={className} {...rest} />
       </div>
     </TableViewport>
   ),
@@ -1179,7 +1189,9 @@ export const Markdown = memo(function Markdown({
   )
   return (
     <MermaidStreamingContext.Provider value={streaming}>
-      <div className={cn('text-ink', className)}>{tree}</div>
+      <div className={cn('text-ink', className)} data-markdown="">
+        {tree}
+      </div>
     </MermaidStreamingContext.Provider>
   )
 })

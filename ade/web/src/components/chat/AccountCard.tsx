@@ -1,5 +1,6 @@
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Ellipsis, LogIn } from '@iii-workers/icons'
+import { useId } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
   DropdownMenu,
@@ -10,6 +11,7 @@ import { RadioGroupItem } from '@/components/shadcn/radio-group'
 import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
 import { FactMeter } from '@/components/ui/FactCard'
 import { SplitBar } from '@/components/ui/SplitBar'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import type {
   AccountSplit,
   ClaudeAccount,
@@ -23,6 +25,7 @@ import {
   FIVE_HOURS,
   GLOBAL_TAG,
   level,
+  meterNote,
   NOT_SIGNED_IN,
   noReading,
   percent,
@@ -111,18 +114,20 @@ export function WaitingLines({ lines }: { lines: WaitingLine[] }) {
   )
 }
 
-/** "5 hours 38%" over its meter. */
+/** "5 hours 38%" over its meter, and under it when it resets. */
 export function UsageMeter({
   label,
   limit,
+  note,
 }: {
   label: string
   limit: UsageLimit | null
+  note?: string | null
 }) {
   const pct = limit ? percent(limit.usedPercent) : 0
   const tone = level(limit)
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex min-w-0 flex-col gap-1">
       <div className="flex items-baseline gap-2 text-xs text-ink-faint">
         <span className="min-w-0 flex-1 truncate">{label}</span>
         <span className={cn('font-mono tabular-nums', LEVEL_TEXT[tone])}>
@@ -134,6 +139,16 @@ export function UsageMeter({
         accent={LEVEL_ACCENT[tone]}
         label={`${label} ${limit ? `${pct}%` : 'not read'}`}
       />
+      {note ? (
+        <span
+          className={cn(
+            'text-xs text-pretty',
+            tone === 'full' ? LEVEL_TEXT.full : 'text-ink-faint',
+          )}
+        >
+          {note}
+        </span>
+      ) : null}
     </div>
   )
 }
@@ -251,7 +266,9 @@ export function AccountCard({
   useDateTimeFormat()
   const plan = claudePlan(a.plan, a.tier)
   const missing = noReading(a)
-  const reset = missing ? null : cardResetLine(a, time)
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
+  const radioId = useId()
+  const signInSize = phone ? 'touch' : 'sm'
   const neverSignedIn = !a.signedIn && !a.tokenExpired
   const hasMenu = Boolean(onRename || onColor || onRemove || onSignIn)
   return (
@@ -260,25 +277,32 @@ export function AccountCard({
       data-account-card={a.id}
       data-global={isGlobal || undefined}
       className={cn(
-        'flex min-w-0 flex-col gap-2.5 rounded-xl border px-4 py-3.5 text-sm',
-        isGlobal ? 'border-input bg-card' : 'border-border',
+        'flex min-w-0 flex-col gap-3 rounded-xl border bg-card px-4 py-3.5 text-sm',
+        isGlobal ? 'border-ring' : 'border-edge',
         className,
       )}
     >
       <div className="flex min-w-0 items-center gap-2">
-        <RadioGroupItem
-          value={a.id}
-          disabled={switching}
-          aria-label={
-            isGlobal ? `${a.name} is global` : `Make ${a.name} global`
-          }
-        />
-        <AccountDot color={a.color} />
-        <span className="min-w-0 truncate font-semibold text-ink">
-          {a.name}
-        </span>
+        {/* The name picks the account too: a 16px circle is a small target. */}
+        <label
+          htmlFor={radioId}
+          className="-my-2 flex min-w-0 cursor-pointer items-center gap-2 py-2 has-disabled:cursor-default pointer-coarse:min-h-control-touch"
+        >
+          <RadioGroupItem
+            id={radioId}
+            value={a.id}
+            disabled={switching}
+            aria-label={
+              isGlobal ? `${a.name} is global` : `Make ${a.name} global`
+            }
+          />
+          <AccountDot color={a.color} />
+          <span className="min-w-0 truncate text-base leading-5.5 font-semibold text-ink">
+            {a.name}
+          </span>
+        </label>
         {isGlobal ? (
-          <span className="shrink-0 rounded-sm bg-muted px-1.5 text-meta text-ink-faint">
+          <span className="shrink-0 rounded-sm bg-muted px-1.5 text-xs text-ink-faint">
             {GLOBAL_TAG}
           </span>
         ) : null}
@@ -301,11 +325,11 @@ export function AccountCard({
 
       {neverSignedIn ? (
         <div className="flex items-center gap-3">
-          <span className="min-w-0 flex-1 text-xs text-ink-faint">
+          <span className="min-w-0 flex-1 text-sm text-ink-faint">
             {NOT_SIGNED_IN}
           </span>
           {onSignIn ? (
-            <Button size="sm" variant="secondary" onClick={onSignIn}>
+            <Button size={signInSize} variant="secondary" onClick={onSignIn}>
               <LogIn aria-hidden />
               {SIGN_IN}
             </Button>
@@ -313,24 +337,29 @@ export function AccountCard({
         </div>
       ) : missing ? (
         <div className="flex items-center gap-3">
-          <span className="min-w-0 flex-1 text-xs text-ink-faint">
+          <span className="min-w-0 flex-1 text-sm text-ink-faint">
             {missing}
           </span>
           {a.tokenExpired && onSignIn ? (
-            <Button size="sm" variant="secondary" onClick={onSignIn}>
+            <Button size={signInSize} variant="secondary" onClick={onSignIn}>
               <LogIn aria-hidden />
               {signInLabel(a)}
             </Button>
           ) : null}
         </div>
       ) : (
-        <>
-          <UsageMeter label={FIVE_HOURS} limit={a.usage?.fiveHour ?? null} />
-          <UsageMeter label={THIS_WEEK} limit={a.usage?.week ?? null} />
-          {reset ? (
-            <span className="text-xs text-ink-faint">{reset}</span>
-          ) : null}
-        </>
+        <div className="grid grid-cols-2 gap-x-5">
+          <UsageMeter
+            label={FIVE_HOURS}
+            limit={a.usage?.fiveHour ?? null}
+            note={a.usage?.fiveHour ? meterNote(a.usage.fiveHour, time) : null}
+          />
+          <UsageMeter
+            label={THIS_WEEK}
+            limit={a.usage?.week ?? null}
+            note={cardResetLine(a, time)}
+          />
+        </div>
       )}
 
       {split !== undefined && !neverSignedIn ? (

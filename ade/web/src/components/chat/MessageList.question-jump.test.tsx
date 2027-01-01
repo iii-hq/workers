@@ -142,7 +142,12 @@ describe('waiting question cards out of view', () => {
     } as Message
     const view = (awaitingQuestionIds: readonly string[]) => (
       <MessageList
-        messages={[ask, later, reply]}
+        messages={[
+          ask,
+          later,
+          { ...later, id: 'fc_last', functionCallId: 'call-last' } as Message,
+          reply,
+        ]}
         awaitingQuestionIds={awaitingQuestionIds}
       />
     )

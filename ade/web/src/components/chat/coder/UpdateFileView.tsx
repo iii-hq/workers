@@ -452,7 +452,7 @@ function EchoGroupBlock({
       ))}
       {extra > 0 ? (
         // Sites are capped at 5 — extras have NO echo, only this count.
-        <div className="px-3 font-mono text-meta text-ink-ghost">
+        <div className="px-3 font-mono text-xs text-ink-ghost">
           · {extra} more {extra === 1 ? 'replacement' : 'replacements'} not
           echoed
         </div>
@@ -499,7 +499,7 @@ function FileFailureRow({ result }: { result: UpdateFileResult }) {
         </Chip>
       </div>
       {result.error ? (
-        <div className="mt-1 font-mono text-meta text-warn break-words">
+        <div className="mt-1 font-mono text-xs text-warn break-words">
           {result.error.message}
         </div>
       ) : null}
@@ -547,7 +547,7 @@ function FileEchoSection({
         </div>
       )}
       {result.echoes_truncated ? (
-        <div className=" border-t border-border px-3 py-1.5 font-mono text-meta text-warn">
+        <div className=" border-t border-border px-3 py-1.5 font-mono text-xs text-warn">
           ⋯ echo budget (~4 KiB) exhausted before all ops — coder::read-file to
           inspect
         </div>
@@ -618,7 +618,7 @@ export function UpdateFileView({
   const failedCount = resp?.results.filter((r) => !r.success).length ?? 0
 
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="files">{req.files.length}</Chip>
         {showEchoes && failedCount > 0 ? (
@@ -627,7 +627,7 @@ export function UpdateFileView({
           </Chip>
         ) : null}
         {running ? (
-          <span className="font-mono text-meta text-ink-ghost animate-pulse">
+          <span className="font-mono text-xs text-ink-ghost animate-pulse">
             · applying…
           </span>
         ) : null}

@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { Check, Copy } from '@iii-workers/icons'
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import {
   ClaudeInstallLine,
   ClaudeInstallLog,
@@ -7,11 +8,8 @@ import { CommandLine, Terminal } from '@/components/onboarding/parts'
 import { Button } from '@/components/shadcn/button'
 import { Dialog } from '@/components/shadcn/dialog'
 import { Input } from '@/components/shadcn/input'
-import {
-  FormDialogContent,
-  FormDialogDescription,
-  FormDialogTitle,
-} from '@/components/ui/FormDialog'
+import { IconButton } from '@/components/ui/IconButton'
+import { DESKTOP_POINTER_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   cancelLogin,
   parseAccountsError,
@@ -27,6 +25,16 @@ import {
   installClaude,
 } from '@/lib/onboarding/claude-install'
 import { AccountDot } from './AccountCard'
+import {
+  ChatSheetActions,
+  ChatSheetBody,
+  ChatSheetContent,
+  ChatSheetHeader,
+  SheetError,
+  SheetMark,
+  SheetStatus,
+  useActionSize,
+} from './ChatSheet'
 
 export interface SignInTarget {
   id: string
@@ -68,6 +76,34 @@ type Phase =
       log?: string[]
     }
 
+/** One of the two steps: its number, what it asks, and the control for it. */
+function Step({
+  n,
+  title,
+  children,
+}: {
+  n: number
+  title: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <div className="flex items-start gap-3">
+      <span
+        aria-hidden
+        className="flex size-6 shrink-0 items-center justify-center rounded-full border border-input text-body font-medium text-ink"
+      >
+        {n}
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-2.5">
+        <span className="text-base leading-6 font-semibold text-ink">
+          {title}
+        </span>
+        {children}
+      </div>
+    </div>
+  )
+}
+
 /**
  * A Claude Code account's sign-in in the ADE (claude-login-ui, §4.3.1):
  * `tmux::accounts::login_start` with no browser on the engine, the link to
@@ -101,11 +137,15 @@ export function ClaudeSignInDialog({
   const installRef = useRef<AbortController | null>(null)
   const ids = useId()
   const codeRef = useRef<HTMLInputElement>(null)
+  const actionSize = useActionSize()
+  // Under a finger the first step is the link: no keyboard over it.
+  const pointer = useMediaQuery(DESKTOP_POINTER_QUERY)
 
   const begin = async (account: SignInTarget) => {
     const run = ++runRef.current
     setPhase({ kind: 'starting' })
     setCode('')
+    setCopied(false)
     try {
       const started = await startLogin(account.id).catch(async (err) => {
         const missing = parseAccountsError(err).code === 'not_installed'
@@ -251,34 +291,108 @@ export function ClaudeSignInDialog({
 
   const close = () => onOpenChange(false)
 
+  const formId = `${ids}-form`
+  let actions: ReactNode = null
+  if (phase.kind === 'waiting' || phase.kind === 'checking') {
+    actions = (
+      <>
+        <Button size={actionSize} variant="secondary" onClick={close}>
+          {W.CANCEL}
+        </Button>
+        <Button
+          size={actionSize}
+          type="submit"
+          form={formId}
+          disabled={phase.kind === 'checking' || !code.replace(/\s+/g, '')}
+        >
+          {phase.kind === 'checking' ? W.SIGNING_IN : W.SIGN_IN}
+        </Button>
+      </>
+    )
+  } else if (phase.kind === 'done') {
+    actions =
+      isGlobal || !onMakeGlobal ? (
+        <Button size={actionSize} onClick={close}>
+          {W.DONE}
+        </Button>
+      ) : (
+        <>
+          <Button size={actionSize} variant="secondary" onClick={close}>
+            {W.NOT_NOW}
+          </Button>
+          <Button
+            size={actionSize}
+            className="min-w-0"
+            onClick={() => {
+              close()
+              onMakeGlobal(target.id)
+            }}
+          >
+            <span className="truncate">{W.makeGlobal(name)}</span>
+          </Button>
+        </>
+      )
+  } else if (phase.kind === 'stopped') {
+    actions = (
+      <>
+        <Button size={actionSize} variant="secondary" onClick={close}>
+          {W.CLOSE}
+        </Button>
+        <Button size={actionSize} onClick={() => void begin(target)}>
+          {phase.notInstalled ? W.TRY_AGAIN : W.NEW_LINK}
+        </Button>
+      </>
+    )
+  } else {
+    actions = (
+      <Button size={actionSize} variant="secondary" onClick={close}>
+        {W.CANCEL}
+      </Button>
+    )
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <FormDialogContent
+      <ChatSheetContent
         data-claude-sign-in={target.id}
-        className="w-[min(30rem,calc(100vw-2rem))] [--dialog-max-width:30rem]"
-        initialFocus={codeRef}
+        initialFocus={pointer ? codeRef : undefined}
       >
-        <div className="flex max-h-[min(40rem,calc(100dvh-2rem))] flex-col gap-4 overflow-y-auto p-5">
-          <div className="flex flex-col gap-1 pr-8">
-            <FormDialogTitle>
-              {phase.kind === 'done'
-                ? W.signedIn(name)
-                : phase.kind === 'stopped'
-                  ? phase.title
-                  : W.TITLE}
-            </FormDialogTitle>
-            <FormDialogDescription>
-              <span className="flex items-center gap-1.5">
+        <ChatSheetHeader
+          live
+          leading={
+            phase.kind === 'done' ? (
+              <SheetMark kind="done" />
+            ) : phase.kind === 'stopped' ? (
+              <SheetMark kind="failed" />
+            ) : null
+          }
+          title={
+            phase.kind === 'done'
+              ? W.signedIn(name)
+              : phase.kind === 'stopped'
+                ? phase.title
+                : W.TITLE
+          }
+          subtitle={
+            phase.kind === 'done' && phase.email ? (
+              phase.email
+            ) : (
+              <span className="flex min-w-0 items-center gap-1.5">
                 <AccountDot color={target.color} />
-                {W.subtitle(name, Boolean(target.isNew), Boolean(target.again))}
+                <span className="truncate">
+                  {W.subtitle(
+                    name,
+                    Boolean(target.isNew),
+                    Boolean(target.again),
+                  )}
+                </span>
               </span>
-            </FormDialogDescription>
-          </div>
-
+            )
+          }
+        />
+        <ChatSheetBody>
           {phase.kind === 'starting' ? (
-            <p role="status" className="text-sm text-ink-faint">
-              {W.GETTING_LINK}
-            </p>
+            <SheetStatus>{W.GETTING_LINK}</SheetStatus>
           ) : null}
 
           {phase.kind === 'installing' ? (
@@ -287,16 +401,14 @@ export function ClaudeSignInDialog({
 
           {phase.kind === 'waiting' || phase.kind === 'checking' ? (
             <>
-              <div className="flex flex-col gap-2">
-                <span className="text-body font-medium text-ink">
-                  {`1. ${W.STEP_OPEN}`}
-                </span>
+              <Step n={1} title={W.STEP_OPEN}>
                 <p className="text-sm text-ink-faint">
                   {W.openBody(name, phase.email)}
                 </p>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-2">
                   <Button
-                    size="sm"
+                    size={actionSize}
+                    className="min-w-0 flex-1"
                     nativeButton={false}
                     render={
                       <a
@@ -308,132 +420,100 @@ export function ClaudeSignInDialog({
                   >
                     {W.OPEN}
                   </Button>
-                  <Button
-                    size="sm"
+                  <IconButton
+                    label={copied ? W.LINK_COPIED : W.COPY_LINK}
+                    size={actionSize}
                     variant="secondary"
                     onClick={() => {
-                      void copyTextToClipboard(phase.url).then(() =>
-                        setCopied(true),
-                      )
+                      void copyTextToClipboard(phase.url).then((ok) => {
+                        if (ok) setCopied(true)
+                      })
                     }}
                   >
-                    {copied ? W.LINK_COPIED : W.COPY_LINK}
-                  </Button>
-                  <span className="text-xs text-ink-faint tabular-nums">
-                    {W.linkWorks(W.DEFAULT_LINK_MS)}
-                    {phase.expiresAtMs > 0
-                      ? ` · ${W.left(phase.expiresAtMs, now)} left`
-                      : ''}
-                  </span>
+                    {copied ? (
+                      <Check aria-hidden className="size-4" />
+                    ) : (
+                      <Copy aria-hidden className="size-4" />
+                    )}
+                  </IconButton>
                 </div>
-              </div>
-              <form
-                noValidate
-                className="flex flex-col gap-2"
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  void submit()
-                }}
+                <span className="text-body text-ink-faint tabular-nums">
+                  {copied ? (
+                    <span role="status">{`${W.LINK_COPIED} · `}</span>
+                  ) : null}
+                  {W.linkWorks(W.DEFAULT_LINK_MS)}
+                  {phase.expiresAtMs > 0
+                    ? ` · ${W.left(phase.expiresAtMs, now)} left`
+                    : ''}
+                </span>
+              </Step>
+              <Step
+                n={2}
+                title={<label htmlFor={`${ids}-code`}>{W.STEP_PASTE}</label>}
               >
-                <label
-                  htmlFor={`${ids}-code`}
-                  className="text-body font-medium text-ink"
+                <form
+                  id={formId}
+                  noValidate
+                  className="flex flex-col gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    void submit()
+                  }}
                 >
-                  {`2. ${W.STEP_PASTE}`}
-                </label>
-                <Input
-                  ref={codeRef}
-                  id={`${ids}-code`}
-                  name="claude-sign-in-code"
-                  value={code}
-                  autoComplete="off"
-                  spellCheck={false}
-                  placeholder={W.PLACEHOLDER}
-                  disabled={phase.kind === 'checking'}
-                  aria-invalid={
-                    phase.kind === 'waiting' && phase.hint ? true : undefined
-                  }
-                  onChange={(e) => setCode(e.currentTarget.value)}
-                />
-                {phase.kind === 'waiting' && phase.hint ? (
-                  <p role="alert" className="text-xs text-alert">
-                    {phase.hint}
-                  </p>
-                ) : null}
-                {phase.kind === 'checking' ? (
-                  <p role="status" className="text-xs text-ink-faint">
-                    {W.CHECKING}
-                  </p>
-                ) : null}
-                <div className="flex items-center justify-end gap-2 pt-1">
-                  <Button
-                    size="lg"
-                    type="button"
-                    variant="secondary"
-                    onClick={close}
-                  >
-                    {W.CANCEL}
-                  </Button>
-                  <Button
-                    size="lg"
-                    type="submit"
-                    disabled={
-                      phase.kind === 'checking' || !code.replace(/\s+/g, '')
+                  <Input
+                    ref={codeRef}
+                    id={`${ids}-code`}
+                    name="claude-sign-in-code"
+                    value={code}
+                    className="h-control-touch"
+                    autoComplete="off"
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    enterKeyHint="go"
+                    placeholder={W.PLACEHOLDER}
+                    disabled={phase.kind === 'checking'}
+                    aria-invalid={
+                      phase.kind === 'waiting' && phase.hint ? true : undefined
                     }
-                  >
-                    {phase.kind === 'checking' ? W.SIGNING_IN : W.SIGN_IN}
-                  </Button>
-                </div>
-              </form>
+                    onChange={(e) => setCode(e.currentTarget.value)}
+                  />
+                  {phase.kind === 'waiting' && phase.hint ? (
+                    <SheetError>{phase.hint}</SheetError>
+                  ) : null}
+                  {phase.kind === 'checking' ? (
+                    <SheetStatus>{W.CHECKING}</SheetStatus>
+                  ) : null}
+                </form>
+              </Step>
             </>
           ) : null}
 
           {phase.kind === 'done' ? (
             <>
-              {phase.email ? (
-                <p className="text-sm text-ink">{phase.email}</p>
-              ) : null}
               {W.otherPerson(phase.asked, phase.email) ? (
                 <p className="text-sm text-warn">
                   {W.otherPerson(phase.asked, phase.email)}
                 </p>
               ) : null}
-              <p className="text-sm text-ink-faint">
-                {isGlobal || !globalName || !onMakeGlobal
-                  ? isGlobal
+              {isGlobal || (globalName && onMakeGlobal) ? (
+                <p className="border-t border-edge pt-3 text-sm text-ink">
+                  {isGlobal
                     ? W.isGlobal(name)
-                    : ''
-                  : W.offer(name, globalName, globalWeek)}
-              </p>
-              <div className="flex items-center justify-end gap-2">
-                {isGlobal || !onMakeGlobal ? (
-                  <Button size="lg" onClick={close}>
-                    {W.DONE}
-                  </Button>
-                ) : (
-                  <>
-                    <Button size="lg" variant="secondary" onClick={close}>
-                      {W.NOT_NOW}
-                    </Button>
-                    <Button
-                      size="lg"
-                      onClick={() => {
-                        close()
-                        onMakeGlobal(target.id)
-                      }}
-                    >
-                      {W.makeGlobal(name)}
-                    </Button>
-                  </>
-                )}
-              </div>
+                    : W.offer(name, globalName ?? '', globalWeek)}
+                </p>
+              ) : null}
             </>
           ) : null}
 
           {phase.kind === 'stopped' ? (
             <>
-              <p className="text-sm text-ink-faint">{phase.body}</p>
-              {phase.log ? <ClaudeInstallLog log={phase.log} /> : null}
+              <p className="text-sm break-words text-ink">{phase.body}</p>
+              {phase.log ? (
+                <div className="rounded-lg border border-edge bg-card px-3.5 py-3 empty:hidden">
+                  <ClaudeInstallLog log={phase.log} />
+                </div>
+              ) : null}
               {phase.notInstalled ? (
                 <div className="flex flex-col gap-2">
                   <p className="text-sm text-ink-faint">{W.INSTALL_BY_HAND}</p>
@@ -442,18 +522,13 @@ export function ClaudeSignInDialog({
                   </Terminal>
                 </div>
               ) : null}
-              <div className="flex items-center justify-end gap-2">
-                <Button size="lg" variant="secondary" onClick={close}>
-                  {W.CLOSE}
-                </Button>
-                <Button size="lg" onClick={() => void begin(target)}>
-                  {phase.notInstalled ? W.TRY_AGAIN : W.NEW_LINK}
-                </Button>
-              </div>
             </>
           ) : null}
-        </div>
-      </FormDialogContent>
+        </ChatSheetBody>
+        <ChatSheetActions stacked={phase.kind === 'done'}>
+          {actions}
+        </ChatSheetActions>
+      </ChatSheetContent>
     </Dialog>
   )
 }

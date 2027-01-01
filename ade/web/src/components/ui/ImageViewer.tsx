@@ -1,6 +1,7 @@
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import { ImageOff, Maximize, X, ZoomIn, ZoomOut } from '@iii-workers/icons'
 import * as React from 'react'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 import { IconButton } from './IconButton'
@@ -507,110 +508,144 @@ function Stage({
     '--viewer-bar-drop': `${Math.max(0, Math.round((stageSize.height - frameHeight) / 2))}px`,
   } as React.CSSProperties
 
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
+  const buttonSize = phone ? 'size-11' : 'size-[30px] pointer-coarse:size-11'
+  const meta = [
+    image ? `${image.width} × ${image.height}` : null,
+    description,
+  ].filter(Boolean)
+  const close = (
+    <IconButton
+      label="Close"
+      tooltip="Close (Esc)"
+      onClick={onClose}
+      className={buttonSize}
+    >
+      <X aria-hidden />
+    </IconButton>
+  )
+  const zoomTools = (
+    <>
+      <IconButton
+        label="Zoom out"
+        tooltip="Zoom out (-)"
+        disabled={!zoomable}
+        onClick={() => zoomStep(-1)}
+        className={buttonSize}
+      >
+        <ZoomOut aria-hidden />
+      </IconButton>
+      <output
+        aria-live="off"
+        aria-label="Zoom"
+        className="min-w-[3.5rem] text-center font-mono text-xs text-ink tabular-nums"
+      >
+        {zoomable ? zoomPercent(scale) : '–'}
+      </output>
+      <span role="status" aria-live="polite" className="sr-only">
+        {zoomable ? `Zoom ${announced}` : ''}
+      </span>
+      <IconButton
+        label="Zoom in"
+        tooltip="Zoom in (+)"
+        disabled={!zoomable}
+        onClick={() => zoomStep(1)}
+        className={buttonSize}
+      >
+        <ZoomIn aria-hidden />
+      </IconButton>
+      <IconButton
+        label="Fit to screen"
+        tooltip="Fit to screen (0)"
+        disabled={!zoomable}
+        aria-pressed={zoomable && atFit}
+        onClick={() => zoomTo(fit, { x: 0, y: 0 }, true)}
+        className={cn(
+          buttonSize,
+          zoomable && atFit && 'bg-surface-selected text-ink',
+        )}
+      >
+        <Maximize aria-hidden />
+      </IconButton>
+      <IconButton
+        label="Actual size"
+        tooltip="Actual size (1)"
+        disabled={!zoomable}
+        aria-pressed={zoomable && atActual}
+        onClick={() => zoomTo(1, { x: 0, y: 0 }, true)}
+        className={cn(
+          buttonSize,
+          'font-mono text-xs font-semibold tracking-tight',
+          zoomable && atActual && 'bg-surface-selected text-ink',
+        )}
+      >
+        <span aria-hidden>1:1</span>
+      </IconButton>
+    </>
+  )
+
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: focusable root (tabIndex -1) that owns the viewer keys.
     <div
       data-image-viewer-root
       data-image-zoom-exempt
       tabIndex={-1}
-      className="@container relative flex min-h-0 flex-1 flex-col outline-none"
+      className={cn(
+        '@container relative flex min-h-0 flex-1 flex-col outline-none',
+        phone && 'bg-background',
+      )}
       onKeyDown={onKeyDown}
     >
-      {/* The caption and controls are one bar attached to the picture: as
-          wide as the picture at fit (never narrower than the bar needs) and
-          dropped to sit just above it, so on a large screen the name and
-          Close stay next to the file instead of in the window's corners. */}
-      <div
-        className="relative z-10 flex shrink-0 translate-y-(--viewer-bar-drop) justify-center px-3 pt-3 pb-2 @2xl:px-4 @2xl:pt-4"
-        style={frameVars}
-      >
+      {phone ? (
+        // A screen of its own: what it is at the top, the zoom at the thumb.
         <div
           data-image-viewer-bar
-          className="pointer-events-auto flex w-full max-w-[max(var(--viewer-frame-w),28rem)] flex-wrap items-center rounded-md bg-panel-raised/95 shadow-floating"
+          className="flex min-h-14 shrink-0 items-center gap-1 pt-[env(safe-area-inset-top)] pr-2 pl-1"
         >
-          <div className="min-w-0 grow basis-48 px-3 py-2">
-            <div className="truncate font-sans text-body font-medium text-ink">
+          {close}
+          <div className="min-w-0 flex-1">
+            <div className="truncate font-sans text-base leading-5 font-semibold text-ink">
               {title ?? 'Image'}
             </div>
-            {description || image ? (
-              <div className="truncate font-mono text-meta text-ink-faint tabular-nums">
-                {[
-                  image ? `${image.width} × ${image.height}` : null,
-                  description,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
+            {meta.length > 0 ? (
+              <div className="truncate font-mono text-body text-ink-faint tabular-nums">
+                {meta.join(' · ')}
               </div>
             ) : null}
           </div>
-          {/* viewport: phone chrome — the 44px touch targets below */}
-          <div className="ml-auto flex shrink-0 items-center gap-0.5 p-1">
-            <IconButton
-              label="Zoom out"
-              tooltip="Zoom out (-)"
-              disabled={!zoomable}
-              onClick={() => zoomStep(-1)}
-              className="size-11 sm:size-[30px]"
-            >
-              <ZoomOut aria-hidden />
-            </IconButton>
-            <output
-              aria-live="off"
-              aria-label="Zoom"
-              className="min-w-[3.5rem] text-center font-mono text-xs text-ink tabular-nums"
-            >
-              {zoomable ? zoomPercent(scale) : '–'}
-            </output>
-            <span role="status" aria-live="polite" className="sr-only">
-              {zoomable ? `Zoom ${announced}` : ''}
-            </span>
-            <IconButton
-              label="Zoom in"
-              tooltip="Zoom in (+)"
-              disabled={!zoomable}
-              onClick={() => zoomStep(1)}
-              className="size-11 sm:size-[30px]"
-            >
-              <ZoomIn aria-hidden />
-            </IconButton>
-            <IconButton
-              label="Fit to screen"
-              tooltip="Fit to screen (0)"
-              disabled={!zoomable}
-              aria-pressed={zoomable && atFit}
-              onClick={() => zoomTo(fit, { x: 0, y: 0 }, true)}
-              className={cn(
-                'size-11 sm:size-[30px]',
-                zoomable && atFit && 'bg-surface-selected text-ink',
-              )}
-            >
-              <Maximize aria-hidden />
-            </IconButton>
-            <IconButton
-              label="Actual size"
-              tooltip="Actual size (1)"
-              disabled={!zoomable}
-              aria-pressed={zoomable && atActual}
-              onClick={() => zoomTo(1, { x: 0, y: 0 }, true)}
-              className={cn(
-                'size-11 sm:size-[30px] font-mono text-meta font-semibold tracking-tight',
-                zoomable && atActual && 'bg-surface-selected text-ink',
-              )}
-            >
-              <span aria-hidden>1:1</span>
-            </IconButton>
-            {actions}
-            <IconButton
-              label="Close"
-              tooltip="Close (Esc)"
-              onClick={onClose}
-              className="size-11 sm:size-[30px]"
-            >
-              <X aria-hidden />
-            </IconButton>
+          {actions}
+        </div>
+      ) : (
+        /* The caption and controls are one bar attached to the picture: as
+          wide as the picture at fit (never narrower than the bar needs) and
+          dropped to sit just above it, so on a large screen the name and
+          Close stay next to the file instead of in the window's corners. */
+        <div
+          className="relative z-10 flex shrink-0 translate-y-(--viewer-bar-drop) justify-center px-3 pt-3 pb-2 @2xl:px-4 @2xl:pt-4"
+          style={frameVars}
+        >
+          <div
+            data-image-viewer-bar
+            className="pointer-events-auto flex w-full max-w-[max(var(--viewer-frame-w),28rem)] flex-wrap items-center rounded-lg border border-edge bg-popover shadow-floating"
+          >
+            <div className="min-w-0 grow basis-48 px-3 py-2">
+              <div className="truncate font-sans text-body font-medium text-ink">
+                {title ?? 'Image'}
+              </div>
+              {meta.length > 0 ? (
+                <div className="truncate font-mono text-xs text-ink-faint tabular-nums">
+                  {meta.join(' · ')}
+                </div>
+              ) : null}
+            </div>
+            <div className="ml-auto flex shrink-0 items-center gap-0.5 p-1">
+              {zoomTools}
+              {actions}
+              {close}
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* biome-ignore lint/a11y/noStaticElementInteractions: pointer surface; the keyboard lives on the root above. */}
       <div
@@ -686,6 +721,13 @@ function Stage({
           </div>
         ) : null}
       </div>
+      {phone ? (
+        <div className="flex shrink-0 justify-center px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))]">
+          <div className="flex items-center gap-0.5 rounded-xl border border-edge bg-popover p-0.5">
+            {zoomTools}
+          </div>
+        </div>
+      ) : null}
     </div>
   )
 }

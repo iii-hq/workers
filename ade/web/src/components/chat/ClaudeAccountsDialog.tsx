@@ -1,21 +1,29 @@
 import {
+  ChevronRight,
   CircleArrowUp,
   Download,
   Plus,
   RefreshCw,
   Users,
 } from '@iii-workers/icons'
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { ProjectDialog } from '@/components/projects/ProjectDialog'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
-import { Dialog } from '@/components/shadcn/dialog'
+import { Dialog, DialogTitle } from '@/components/shadcn/dialog'
 import {
-  PanelDialogContent,
-  PanelDialogHeader,
-  PanelDialogTitle,
-} from '@/components/ui/FormDialog'
+  TabsList as SegmentedList,
+  TabsTrigger as SegmentedTrigger,
+} from '@/components/shadcn/tabs'
+import { PanelDialogContent } from '@/components/ui/FormDialog'
 import { IconButton } from '@/components/ui/IconButton'
+import { PhoneHeader } from '@/components/ui/PhoneHeader'
 import { Pressable } from '@/components/ui/Pressable'
 import {
   Table,
@@ -81,9 +89,11 @@ import {
   sessionListHasMore,
   subscribeSessionListHasMore,
 } from '@/lib/sessions/api'
+import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { AccountDot } from './AccountCard'
 import {
+  type AccountActions,
   AccountCards,
   AccountsStatus,
   useAccountActions,
@@ -235,6 +245,11 @@ function projectRows(
 }
 
 /** "Accounts by project" (§4.3.1): a table, a list of rows on a phone. */
+/** The phone's row has no column heading to say what the number counts. */
+function sessionsWord(count: string): string {
+  return count === '1' ? '1 session' : `${count} sessions`
+}
+
 function ProjectsTab({
   data,
   narrow,
@@ -262,36 +277,51 @@ function ProjectsTab({
   return (
     <section className="flex flex-col gap-3" aria-label={PROJECTS_HEADING}>
       <div className="flex flex-col gap-1">
-        <h3 className="text-sm font-semibold text-ink">{PROJECTS_HEADING}</h3>
-        <p className="text-xs text-ink-faint">{PROJECTS_HINT}</p>
+        <h3 className="text-base leading-5.5 font-semibold text-ink">
+          {PROJECTS_HEADING}
+        </h3>
+        <p className="text-body text-ink-faint">{PROJECTS_HINT}</p>
       </div>
       {narrow ? (
-        <ul className="flex flex-col gap-2">
+        <ul className="flex flex-col divide-y divide-edge border-y border-edge">
           {rows.map((row) => (
             <li key={row.key}>
               <Pressable
                 data-project-account-row={row.key}
                 disabled={!row.project}
                 onClick={() => row.project && onOpenProject(row.project)}
-                className="flex w-full flex-col gap-1 rounded-md border border-border px-3 py-2.5 text-left text-xs text-ink-faint enabled:hover:bg-surface-hover disabled:opacity-100"
+                className="flex min-h-14 w-full items-center gap-3 py-3 text-left text-body text-ink-faint enabled:hover:bg-surface-hover disabled:opacity-100"
               >
-                <span className="flex items-center gap-2 text-sm font-medium text-ink">
-                  {row.project ? (
-                    <ProjectDot color={row.project.color} />
-                  ) : null}
-                  <span className="min-w-0 flex-1 truncate">{row.name}</span>
-                  <span className="text-xs font-normal text-ink-faint">
-                    {row.sessions}
+                <span className="flex min-w-0 flex-1 flex-col gap-1">
+                  <span className="flex items-baseline gap-2 text-base leading-5.5 font-medium text-ink">
+                    {row.project ? (
+                      <ProjectDot
+                        color={row.project.color}
+                        className="self-center"
+                      />
+                    ) : null}
+                    <span className="min-w-0 flex-1 truncate">{row.name}</span>
+                    <span className="text-body font-normal text-ink-faint tabular-nums">
+                      {sessionsWord(row.sessions)}
+                    </span>
+                  </span>
+                  <span className="flex min-w-0 items-center gap-2 text-sm text-ink">
+                    {row.accountColor ? (
+                      <AccountDot color={row.accountColor} />
+                    ) : null}
+                    <span className="truncate">{row.account}</span>
+                  </span>
+                  <span>{row.low}</span>
+                  <span className="truncate font-mono text-xs">
+                    {row.folders}
                   </span>
                 </span>
-                <span className="truncate font-mono">{row.folders}</span>
-                <span className="flex items-center gap-1.5 text-ink">
-                  {row.accountColor ? (
-                    <AccountDot color={row.accountColor} />
-                  ) : null}
-                  {row.account}
-                </span>
-                <span>{row.low}</span>
+                {row.project ? (
+                  <ChevronRight
+                    aria-hidden
+                    className="size-5 shrink-0 text-ink-faint"
+                  />
+                ) : null}
               </Pressable>
             </li>
           ))}
@@ -362,41 +392,20 @@ function ProjectsTab({
   )
 }
 
-/** "Accounts and usage": the top line, the intro, the cards. */
+/** "Accounts and usage": the intro, what a switch is doing, the cards. */
 function AccountsTab({
   data,
+  actions,
+  now,
   narrow,
 }: {
   data: ClaudeAccounts
+  actions: AccountActions
+  now: number
   narrow: boolean
 }) {
-  const actions = useAccountActions(data)
-  const now = useUsageNow()
-  const accounts = data.claude?.accounts ?? []
-  const readAt = oldestReading(accounts) ?? data.usage?.generatedAtMs ?? null
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs text-ink-faint" data-accounts-read="">
-          {readAt ? readAgo(readAt, now) : null}
-        </span>
-        <IconButton
-          label="Read the usage again"
-          size="sm"
-          disabled={data.refreshing}
-          onClick={() => void refreshClaudeAccounts(true)}
-        >
-          <RefreshCw
-            aria-hidden
-            className={data.refreshing ? 'size-4 animate-spin' : 'size-4'}
-          />
-        </IconButton>
-        <span className="flex-1" />
-        <Button size="sm" onClick={actions.openAdd}>
-          <Plus aria-hidden />
-          {ADD_ACCOUNT}
-        </Button>
-      </div>
       <p className="text-body text-ink-faint">
         {narrow ? INTRO_PHONE : INTRO_WIDE}
       </p>
@@ -413,14 +422,162 @@ function AccountsTab({
         layout={narrow ? 'stack' : 'grid'}
         time={{ now }}
       />
+    </div>
+  )
+}
+
+/**
+ * The open screen. On a phone it is the whole screen, with the app's bar at
+ * the top and "Add account" at its foot; with a pointer both sit in the
+ * dialog's header.
+ */
+function AccountsScreen({
+  data,
+  tab,
+  onTab,
+  narrow,
+  onClose,
+  onOpenProject,
+}: {
+  data: ClaudeAccounts
+  tab: ClaudeAccountsTab
+  onTab: (tab: ClaudeAccountsTab) => void
+  narrow: boolean
+  onClose: () => void
+  onOpenProject: (project: ChatProject) => void
+}) {
+  const actions = useAccountActions(data)
+  const now = useUsageNow()
+  const full = data.gate === 'full'
+  const readAt =
+    oldestReading(data.claude?.accounts ?? []) ??
+    data.usage?.generatedAtMs ??
+    null
+  const read =
+    full && readAt ? (
+      <span data-accounts-read="">{readAgo(readAt, now)}</span>
+    ) : null
+  const refresh = full ? (
+    <IconButton
+      label="Read the usage again"
+      size={narrow ? 'touch' : 'md'}
+      disabled={data.refreshing}
+      onClick={() => void refreshClaudeAccounts(true)}
+    >
+      <RefreshCw
+        aria-hidden
+        className={cn(
+          narrow ? 'size-5' : 'size-4',
+          data.refreshing && 'animate-spin motion-reduce:animate-none',
+        )}
+      />
+    </IconButton>
+  ) : null
+  const add = (
+    <Button size={narrow ? 'touch' : 'lg'} onClick={actions.openAdd}>
+      <Plus aria-hidden />
+      {ADD_ACCOUNT}
+    </Button>
+  )
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-background">
+      {narrow ? (
+        <PhoneHeader
+          onBack={onClose}
+          backLabel="Close"
+          title={
+            <DialogTitle>
+              <span className="leading-5 font-semibold">{SCREEN_TITLE}</span>
+            </DialogTitle>
+          }
+          subtitle={read}
+          actions={refresh}
+        />
+      ) : (
+        <div className="flex min-h-16 shrink-0 items-center gap-2 pt-3 pr-14 pl-6">
+          <div className="min-w-0 flex-1">
+            <DialogTitle>
+              <span className="text-lg leading-6 font-semibold">
+                {SCREEN_TITLE}
+              </span>
+            </DialogTitle>
+          </div>
+          <span className="text-body text-ink-faint">{read}</span>
+          {refresh}
+          {full ? add : null}
+        </div>
+      )}
+      {full ? (
+        <Tabs
+          value={tab}
+          onValueChange={(value) => onTab(value as ClaudeAccountsTab)}
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          {narrow ? (
+            <div className="shrink-0 px-4 pt-3">
+              <SegmentedList className="w-full group-data-horizontal/tabs:h-12.5">
+                <SegmentedTrigger value="accounts">
+                  {TAB_ACCOUNTS_PHONE}
+                </SegmentedTrigger>
+                <SegmentedTrigger value="projects">
+                  {TAB_PROJECTS}
+                </SegmentedTrigger>
+              </SegmentedList>
+            </div>
+          ) : (
+            <div className="shrink-0 border-b border-edge px-6">
+              <TabsList variant="line">
+                <TabsTrigger value="accounts" icon={false}>
+                  {TAB_ACCOUNTS_WIDE}
+                </TabsTrigger>
+                <TabsTrigger value="projects" icon={false}>
+                  {TAB_PROJECTS}
+                </TabsTrigger>
+              </TabsList>
+            </div>
+          )}
+          <div
+            className={cn(
+              'min-h-0 flex-1 overflow-y-auto overscroll-contain',
+              narrow ? 'px-4 pt-1 pb-4' : 'px-6 pt-3 pb-5',
+            )}
+          >
+            <TabsContent value="accounts">
+              <AccountsTab
+                data={data}
+                actions={actions}
+                now={now}
+                narrow={narrow}
+              />
+            </TabsContent>
+            <TabsContent value="projects">
+              <ProjectsTab
+                data={data}
+                narrow={narrow}
+                onOpenProject={onOpenProject}
+              />
+            </TabsContent>
+          </div>
+          {narrow && tab === 'accounts' ? (
+            <div className="grid shrink-0 border-t border-edge px-4 pt-3 pb-3">
+              {add}
+              <span aria-hidden className="h-[env(safe-area-inset-bottom)]" />
+            </div>
+          ) : null}
+        </Tabs>
+      ) : (
+        <div className={narrow ? 'p-4' : 'px-6 py-5'}>
+          <ClaudeAccountsGateNotice gate={data.gate} />
+        </div>
+      )}
       {actions.dialogs}
     </div>
   )
 }
 
 /**
- * "Claude Code accounts" (§4.3.1, D136): the full screen in a `PanelDialog`,
- * from Settings › Chat, the picker's "Open in Settings", the account chip and
+ * "Claude Code accounts" (§4.3.1, D136): a wide dialog, the whole screen on a
+ * phone, from Settings › Chat, the picker's "Open in Settings", the account chip and
  * the limit card's "Other…". Tabs "Accounts and usage" ("Accounts" on a
  * phone) and "Projects"; a project's row opens its dialog on the account.
  */
@@ -436,6 +593,7 @@ export function ClaudeAccountsDialog({
   const realBackend = getDefaultBackend().id === 'real'
   const data = useClaudeAccounts(realBackend && open, { splits: open })
   const narrow = useMediaQuery(MOBILE_LAYOUT_QUERY)
+  const popupRef = useRef<HTMLDivElement>(null)
   const [tab, setTab] = useState<ClaudeAccountsTab>(initialTab)
   const [editing, setEditing] = useState<ChatProject | null>(null)
   useEffect(() => {
@@ -450,45 +608,25 @@ export function ClaudeAccountsDialog({
       <Dialog open={open} onOpenChange={onOpenChange}>
         <PanelDialogContent
           data-claude-accounts-dialog=""
-          className="flex max-h-[calc(100dvh-2rem)] w-[min(64rem,calc(100vw-2rem))] flex-col [--dialog-max-width:64rem]"
+          variant={narrow ? 'screen' : 'default'}
+          ref={popupRef}
+          // Not the first button: its tooltip would open with the dialog.
+          initialFocus={popupRef}
+          showCloseButton={!narrow}
+          className={
+            narrow
+              ? undefined
+              : 'flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden [--dialog-max-width:min(65rem,calc(100vw-2rem))]'
+          }
         >
-          <PanelDialogHeader>
-            <PanelDialogTitle>{SCREEN_TITLE}</PanelDialogTitle>
-          </PanelDialogHeader>
-          {data.gate !== 'full' ? (
-            <div className="p-5">
-              <ClaudeAccountsGateNotice gate={data.gate} />
-            </div>
-          ) : (
-            <Tabs
-              value={tab}
-              onValueChange={(value) => setTab(value as ClaudeAccountsTab)}
-              className="flex min-h-0 flex-1 flex-col"
-            >
-              <div className="px-5 pt-2">
-                <TabsList>
-                  <TabsTrigger value="accounts" icon={false}>
-                    {narrow ? TAB_ACCOUNTS_PHONE : TAB_ACCOUNTS_WIDE}
-                  </TabsTrigger>
-                  <TabsTrigger value="projects" icon={false}>
-                    {TAB_PROJECTS}
-                  </TabsTrigger>
-                </TabsList>
-              </div>
-              <div className="min-h-0 flex-1 overflow-y-auto p-5">
-                <TabsContent value="accounts">
-                  <AccountsTab data={data} narrow={narrow} />
-                </TabsContent>
-                <TabsContent value="projects">
-                  <ProjectsTab
-                    data={data}
-                    narrow={narrow}
-                    onOpenProject={setEditing}
-                  />
-                </TabsContent>
-              </div>
-            </Tabs>
-          )}
+          <AccountsScreen
+            data={data}
+            tab={tab}
+            onTab={setTab}
+            narrow={narrow}
+            onClose={() => onOpenChange(false)}
+            onOpenProject={setEditing}
+          />
         </PanelDialogContent>
       </Dialog>
       {editing ? (

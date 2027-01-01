@@ -1,6 +1,7 @@
 import { ChevronDown, SlidersHorizontal } from '@iii-workers/icons'
 import { useId, useState } from 'react'
 import { ComposerPill } from '@/components/ui/ComposerPill'
+import { RunsWithoutAskingItems } from '@/components/permissions/PermissionModePicker'
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -208,6 +209,7 @@ export function AgentOptionsMenu({
             </p>
           ))}
         </div>
+        <RunsWithoutAskingItems />
       </DropdownMenuContent>
       <span id={`${ids}-requests`} className="sr-only">
         {notes.at(-1)}

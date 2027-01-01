@@ -28,7 +28,7 @@ interface BankPickerProps {
 
 const AUTO = '(auto)'
 
-function useBankOptions(value: string | null, conciseLabels: boolean) {
+function useBankOptions(value: string | null) {
   const [banks, setBanks] = useState<MemoryBank[]>([])
 
   useEffect(() => {
@@ -47,21 +47,20 @@ function useBankOptions(value: string | null, conciseLabels: boolean) {
   return [
     {
       value: AUTO,
-      label: conciseLabels ? 'Auto' : 'memory: auto',
-      title:
-        "let the memory worker pick: this chat's repository or directory bank, else the default bank",
+      label: 'Auto',
+      title: 'This chat’s repository or folder bank, else the default bank',
     },
     ...banks.map((bank) => ({
       value: bank.name,
-      label: conciseLabels ? bank.name : `memory: ${bank.name}`,
-      title: `${bank.memories} memories · ${bank.rules} rules — rules + recalled memories from this bank feed every turn`,
+      label: bank.name,
+      title: `${bank.memories} ${bank.memories === 1 ? 'memory' : 'memories'} · ${bank.rules} ${bank.rules === 1 ? 'rule' : 'rules'}`,
     })),
     ...(value && !known
       ? [
           {
             value,
-            label: conciseLabels ? value : `memory: ${value}`,
-            title: 'set outside this ADE',
+            label: value,
+            title: 'Set outside this ADE',
           },
         ]
       : []),
@@ -69,7 +68,7 @@ function useBankOptions(value: string | null, conciseLabels: boolean) {
 }
 
 export function BankPicker({ value, onChange, disabled }: BankPickerProps) {
-  const options = useBankOptions(value, true)
+  const options = useBankOptions(value)
 
   // The same pill as the agent and permission pickers beside it: an icon to
   // fold to when the composer row runs out of room.
@@ -101,18 +100,29 @@ export function BankPickerPanel({
   disabled,
   className,
 }: BankPickerPanelProps) {
-  const options = useBankOptions(value, true)
+  const [auto, ...banks] = useBankOptions(value).map((option) => ({
+    value: option.value,
+    label: option.label,
+    description: option.title,
+  }))
+  const list = {
+    value: value ?? AUTO,
+    disabled,
+    onChange: (next: string) => onChange(next === AUTO ? null : next),
+  }
   return (
-    <SheetOptionList
-      value={value ?? AUTO}
-      disabled={disabled}
-      className={className}
-      onChange={(next) => onChange(next === AUTO ? null : next)}
-      options={options.map((option) => ({
-        value: option.value,
-        label: option.label,
-        description: option.title,
-      }))}
-    />
+    <div className={className}>
+      <SheetOptionList {...list} options={[auto]} />
+      {banks.length > 0 ? (
+        <>
+          <h3 className="mt-5 mb-2 px-0.5 text-body text-ink-faint">Banks</h3>
+          <SheetOptionList {...list} options={banks} />
+          <p className="mt-3 px-0.5 text-body text-pretty text-ink-faint">
+            A bank’s rules go with every turn, and the memories that match your
+            message.
+          </p>
+        </>
+      ) : null}
+    </div>
   )
 }

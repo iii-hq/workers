@@ -17,11 +17,6 @@ import {
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
-import {
-  MentionGlyph,
-  mentionColor,
-  mentionIcon,
-} from '@/components/chat/mentions/appearance'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
 import {
@@ -51,7 +46,7 @@ import { useMentionSearch } from '@/lib/mentions/search'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import { primeMentionView } from '@/lib/mentions/views'
 import { $createFileMentionNode } from './FileMentionNode'
-import { FlipMenu, type MenuSection } from './FlipMenu'
+import { FlipMenu } from './FlipMenu'
 import { $createFunctionMentionNode } from './FunctionMentionNode'
 import {
   EntityRow,
@@ -259,19 +254,20 @@ export function MentionsPlugin({
   const providerSearching = [...providerResults.values()].some(
     (result) => result.loading && result.items.length === 0,
   )
-  const footer = scoped
-    ? providerSearching
-      ? `searching ${scoped.provider.label.toLowerCase()}…`
-      : options.length === 0
-        ? providerResults.get(scoped.provider.name)?.failed
-          ? `${scoped.provider.name} did not answer`
-          : `no ${scoped.provider.label.toLowerCase()} match`
-        : undefined
+  const searching = scoped
+    ? providerSearching && scoped.provider.label.toLowerCase()
     : filesLoading && files.length === 0 && searchFiles
-      ? 'searching files…'
-      : providerSearching && (query?.trim().length ?? 0) >= PROVIDER_MIN_QUERY
-        ? 'searching mentions…'
-        : undefined
+      ? 'files'
+      : providerSearching &&
+        (query?.trim().length ?? 0) >= PROVIDER_MIN_QUERY &&
+        'mentions'
+  const footer = searching
+    ? `Searching ${searching}…`
+    : scoped && options.length === 0
+      ? providerResults.get(scoped.provider.name)?.failed
+        ? `${scoped.provider.label} did not answer`
+        : `No ${scoped.provider.label.toLowerCase()} match`
+      : undefined
 
   return (
     <LexicalTypeaheadMenuPlugin<MentionOption>
@@ -303,13 +299,14 @@ export function MentionsPlugin({
             anchorEl={anchorElementRef.current}
             frameEl={frameRef?.current ?? null}
             options={options}
-            header={
+            title={
               scoped
-                ? `@${scoped.provider.name} · ${scoped.provider.label.toLowerCase()}`
+                ? `@${scoped.provider.name} · ${scoped.provider.label}`
                 : undefined
             }
             sectioned={sectioned && !scoped}
             footer={footer}
+            busy={Boolean(searching)}
             revealAtRef={revealAtRef}
             selectedIndex={props.selectedIndex}
             selectOptionAndCleanUp={props.selectOptionAndCleanUp}
@@ -326,9 +323,10 @@ interface MentionMenuProps {
   anchorEl: HTMLElement
   frameEl: HTMLElement | null
   options: MentionOption[]
-  header?: string
+  title?: string
   sectioned: boolean
   footer?: string
+  busy: boolean
   revealAtRef: React.MutableRefObject<number | null>
   selectedIndex: number | null
   selectOptionAndCleanUp: (option: MentionOption) => void
@@ -339,9 +337,10 @@ function MentionMenu({
   anchorEl,
   frameEl,
   options,
-  header,
+  title,
   sectioned,
   footer,
+  busy,
   revealAtRef,
   selectedIndex,
   selectOptionAndCleanUp,
@@ -360,33 +359,18 @@ function MentionMenu({
     <FlipMenu
       anchorEl={anchorEl}
       frameEl={frameEl}
-      header={header}
+      title={title}
       footer={footer}
+      busy={busy}
       options={options}
       selectedIndex={selectedIndex}
       selectOptionAndCleanUp={selectOptionAndCleanUp}
       setHighlightedIndex={setHighlightedIndex}
       getOptionKey={(opt) => opt.key}
-      getOptionSection={sectioned ? (opt) => menuSection(opt.entry) : undefined}
+      getOptionSection={sectioned ? (opt) => opt.entry.section : undefined}
       renderOption={(opt) => renderMentionRow(opt.entry.row)}
     />
   )
-}
-
-function menuSection(entry: MentionMenuEntry): MenuSection {
-  const { section } = entry
-  const provider = section.provider
-  return {
-    key: section.key,
-    label: section.label,
-    icon: provider ? (
-      <MentionGlyph
-        icon={mentionIcon(provider.icon)}
-        color={mentionColor(provider.color)}
-        className="size-4"
-      />
-    ) : undefined,
-  }
 }
 
 export function renderMentionRow(row: MentionMenuRow) {

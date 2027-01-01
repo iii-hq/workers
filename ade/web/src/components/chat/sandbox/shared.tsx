@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Badge } from '@/components/ui/Badge'
+import { type ChipTone, Chip as ToneChip } from '@/components/ui/Chip'
 import { cn } from '@/lib/utils'
 
 // The card strip and action line are shared with worker UI now.
@@ -15,7 +15,7 @@ export function Chip({
   return (
     <span
       className={cn(
-        'inline-flex items-center rounded-sm border border-border px-1.5 py-0.5 font-mono text-meta text-ink-faint',
+        'inline-flex items-center rounded-sm border border-border px-1.5 py-0.5 font-mono text-xs text-ink-faint',
         className,
       )}
     >
@@ -24,16 +24,19 @@ export function Chip({
   )
 }
 
+export const PILL_TONE = {
+  default: 'neutral',
+  accent: 'accent',
+  warn: 'warning',
+  alert: 'danger',
+} as const satisfies Record<string, ChipTone>
+
 export function StatusPill({
   label,
   variant = 'default',
 }: {
   label: string
-  variant?: 'default' | 'warn' | 'alert' | 'accent'
+  variant?: keyof typeof PILL_TONE
 }) {
-  return (
-    <Badge variant={variant} className="normal-case tracking-normal">
-      {label}
-    </Badge>
-  )
+  return <ToneChip tone={PILL_TONE[variant]}>{label}</ToneChip>
 }

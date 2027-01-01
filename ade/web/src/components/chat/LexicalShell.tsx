@@ -876,11 +876,9 @@ export function LexicalShell({
                 // pane switch from the composer, as from the page search).
                 data-keybindings-allow={WORKSPACE_KEYS_WHILE_SEARCHING}
                 placeholder={
-                  <div className="composer-placeholder px-3 py-2">
-                    {placeholder}
-                  </div>
+                  <div className="composer-placeholder">{placeholder}</div>
                 }
-                className="composer-editor px-3 py-2"
+                className="composer-editor"
               />
             }
             ErrorBoundary={LexicalErrorBoundary}

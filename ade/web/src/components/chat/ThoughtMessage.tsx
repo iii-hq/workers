@@ -1,4 +1,4 @@
-import { ChevronRight } from '@iii-workers/icons'
+import { Brain, ChevronRight, LoaderCircle } from '@iii-workers/icons'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Caret } from '@/components/ui/Caret'
 import { Pressable } from '@/components/ui/Pressable'
@@ -101,16 +101,20 @@ export function ThoughtMessage({ message }: ThoughtMessageProps) {
             below ride up with it. The label swaps in place the same way
             the function-call card's "Calling" becomes "Called". */}
         <Pressable
-          className="chat-thought__summary inline-flex items-center gap-1.5 select-none"
+          className="chat-thought__summary select-none"
           aria-expanded={open}
           aria-controls={foldId}
           data-open={open || undefined}
           onClick={() => setOpen((value) => !value)}
         >
-          <ChevronRight
-            aria-hidden
-            className="iii-chev size-4 shrink-0 text-ink-ghost"
-          />
+          {streaming ? (
+            <LoaderCircle
+              aria-hidden
+              className="size-4 shrink-0 animate-spin motion-reduce:animate-none"
+            />
+          ) : (
+            <Brain aria-hidden className="size-4 shrink-0" />
+          )}
           <span className="chat-thought__label">
             <span
               className="chat-thought__label-layer thinking-shimmer"
@@ -118,7 +122,6 @@ export function ThoughtMessage({ message }: ThoughtMessageProps) {
               aria-hidden={!streaming}
             >
               Thinking
-              <Caret className="h-2.5 w-1.25" />
             </span>
             <span
               className="chat-thought__label-layer text-ink-faint"
@@ -128,6 +131,10 @@ export function ThoughtMessage({ message }: ThoughtMessageProps) {
               {doneLabel}
             </span>
           </span>
+          <ChevronRight
+            aria-hidden
+            className="iii-chev size-3.5 shrink-0 text-ink-ghost"
+          />
         </Pressable>
         <div
           id={foldId}
@@ -150,6 +157,7 @@ export function ThoughtMessage({ message }: ThoughtMessageProps) {
                     No content yet
                   </span>
                 )}
+                {streaming ? <Caret className="ml-0.5" /> : null}
               </div>
             </div>
             {hasOverflow ? (

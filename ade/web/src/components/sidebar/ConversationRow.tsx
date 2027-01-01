@@ -12,6 +12,8 @@ import {
 import type { CSSProperties, DragEvent } from 'react'
 import { useRef, useState } from 'react'
 import { ConversationDetailsDialog } from '@/components/chat/ConversationDetailsDialog'
+import { HarnessMark } from '@/components/chat/HarnessMark'
+import { modelNameFromId } from '@/components/chat/model-picker-presentation'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import {
   DropdownMenu,
@@ -32,10 +34,9 @@ import {
   ChatMenuSubContent,
   ChatMenuSubTrigger,
 } from '@/components/ui/ChatMenu'
-import { DotMatrix } from '@/components/ui/DotMatrix'
 import { Pressable } from '@/components/ui/Pressable'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
-import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
+import { type ChatProject, NO_PROJECT, tildePath } from '@/lib/backend/projects'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import {
   isAttentionActivity,
@@ -50,12 +51,17 @@ import {
   harnessEntry,
   useHarnessCatalog,
 } from '@/lib/harnesses'
+import type { NeedsYou } from '@/lib/needs-you'
 import { shortAge } from '@/lib/short-age'
 import { cn } from '@/lib/utils'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ArrangeMenuItems } from './ArrangeMenu'
 import { FolderHoverCard } from './FolderHoverCard'
 import { MarqueeLabel } from './MarqueeLabel'
+import { MenuSheetTitle } from './MenuSheetTitle'
+import { RowSecondLine, RowStateGlyph } from './RowState'
+import { rowPlace, rowState } from './row-state'
+import { useLongPress } from './use-long-press'
 
 interface ConversationRowProps {
   conversation: Conversation
@@ -123,34 +129,33 @@ interface ConversationRowProps {
    * project): in a card while the title is hovered.
    */
   folder?: string
+  /** What it waits for a person to decide, in one question. */
+  needsYou?: NeedsYou
+  /** The list is the whole phone page: a tile, larger lines, touch targets. */
+  narrow?: boolean
+  /** The row's heading doesn't say which folder it is in. */
+  showFolder?: boolean
 }
 
-/**
- * The harness that runs a chat, when it is one to name (chat harnesses D7):
- * any harness but iii, the default (whose own mark is the dot grid every
- * row already wears). A sub-agent names its harness only when it differs
- * from its parent's, so a Claude Code chat's children do not repeat it.
- */
-function useHarnessMark(
-  conversation: Conversation,
-  depth: number,
-  conversations: readonly Conversation[] | undefined,
-): HarnessEntry | null {
+/** The harness that runs a chat: its mark leads the row. */
+function useHarness(conversation: Conversation): HarnessEntry {
   const caps = useKnownChatCapabilities()
   const catalog = useHarnessCatalog(caps.harnesses)
-  if (!caps.harnesses) return null
   const id =
     conversation.harness ??
     (conversation.draft ? catalog.default : DEFAULT_HARNESS_ID)
-  if (id === DEFAULT_HARNESS_ID) return null
-  if (depth > 0) {
-    const parent = conversations?.find((c) => c.id === conversation.parentId)
-    if ((parent?.harness ?? DEFAULT_HARNESS_ID) === id) return null
-  }
-  return harnessEntry(catalog, id)
+  return harnessEntry(catalog, caps.harnesses ? id : DEFAULT_HARNESS_ID)
 }
 
-/** Conversation tree row: title, quiet metadata, and a row menu on hover. */
+// viewport: phone chrome — some parts of the menu show only where it is a
+// bottom sheet (the current project, a project's folder); see
+// viewport-breakpoint-conformance.test.ts.
+
+/**
+ * A chat in the list. Its own row has two lines: who runs it, its title and
+ * age, then its state in words or where it runs. A sub-agent is one line under
+ * the chat that started it, led by its state.
+ */
 export function ConversationRow({
   conversation,
   active,
@@ -176,6 +181,9 @@ export function ConversationRow({
   archived = false,
   onToggleArchive,
   folder,
+  needsYou,
+  narrow = false,
+  showFolder = true,
 }: ConversationRowProps) {
   // "Conversation details" opens a centred dialog (the row is too narrow to
   // edit a whole title in place); the dialog hands focus back to the row.
@@ -183,20 +191,22 @@ export function ConversationRow({
   const [menuOpen, setMenuOpen] = useState(false)
   const rowRef = useRef<HTMLDivElement>(null)
 
-  // The lead says what the chat is doing (the dot matrix, chat-row-activity).
-  // Who runs it is named in the lead's tooltip and shown once per section
-  // when the list is grouped by harness; a mark on every row was noise.
   const activity = rowActivity(conversation, { depth, finishedUnseen })
   const activityLabel = rowActivityLabel(activity, conversation)
-  const attention = isAttentionActivity(activity)
-  const harnessMark = useHarnessMark(conversation, depth, conversations)
-  const glyphTitle = [
-    activityLabel,
-    harnessMark ? `${harnessMark.name} runs this chat` : null,
+  const attention = isAttentionActivity(activity) || needsYou !== undefined
+  const state = rowState(activity, conversation, needsYou)
+  const harness = useHarness(conversation)
+  const child = depth > 0
+  const leadTitle = [
+    needsYou?.text ?? activityLabel,
+    // iii runs a chat unless another harness is named.
+    harness.id === DEFAULT_HARNESS_ID ? null : `${harness.name} runs this chat`,
     conversation.agentProfile?.name,
   ]
     .filter(Boolean)
     .join(' · ')
+  const place = rowPlace(conversation)
+  const longPress = useLongPress(() => setMenuOpen(true), narrow)
   // An inactive sub-agent (done for now; the main agent can start it
   // again) reads quieter, so the live ones above it read first.
   const inactive = activity === 'inactive'
@@ -222,7 +232,11 @@ export function ConversationRow({
       aria-label={`open ${conversation.title}`}
       aria-description={
         [
-          attention ? activityLabel.toLowerCase() : null,
+          needsYou
+            ? `needs you: ${needsYou.text}`
+            : attention
+              ? activityLabel.toLowerCase()
+              : null,
           unsentText ? `not sent: ${unsentText}` : null,
         ]
           .filter(Boolean)
@@ -241,9 +255,11 @@ export function ConversationRow({
       data-depth={depth}
       data-activity={activity}
       data-attention={attention || undefined}
+      data-needs-you={needsYou?.kind}
       data-dragging={reorder?.dragging || undefined}
       data-drop={reorder?.dropEdge}
       draggable={reorder ? !renaming : undefined}
+      {...longPress}
       onDragStart={reorder?.onDragStart}
       onDragOver={reorder?.onDragOver}
       onDrop={reorder?.onDrop}
@@ -279,181 +295,228 @@ export function ConversationRow({
       }}
     >
       {reorder ? <span aria-hidden className="reorder-grip" /> : null}
-      {/* The lead, where the eye starts reading the row: the state, as a dot
- matrix in its colour, moving while the agent works. */}
-      <span className="conversation-row__status" title={glyphTitle}>
-        <DotMatrix activity={activity} />
+      {/* A chat is led by who runs it, a sub-agent by what it is doing. */}
+      <span
+        className="conversation-row__lead"
+        data-tile={narrow && !child ? '' : undefined}
+        title={leadTitle}
+      >
+        {child ? (
+          <RowStateGlyph glyph={state.glyph ?? 'check'} tone={state.tone} />
+        ) : (
+          <HarnessMark
+            harness={harness}
+            className={narrow ? 'size-4.5' : undefined}
+          />
+        )}
       </span>
-      {/* A long title fades at its right edge and slides into view while the
- row is hovered (MarqueeLabel), so the whole name is readable
- without widening the sidebar. */}
-      {folder ? (
-        /* A chat with a folder but no project names it on hover. */
-        <FolderHoverCard
-          folders={[folder]}
-          trigger={
-            <span data-chat-folder="" className="flex min-w-0 flex-1">
-              <MarqueeLabel className={uiClasses.treeItemLabel}>
-                {conversation.title}
-              </MarqueeLabel>
-            </span>
-          }
-        />
-      ) : (
-        <MarqueeLabel className={uiClasses.treeItemLabel}>
-          {conversation.title}
-        </MarqueeLabel>
-      )}
-      {/* The trailing edge keeps every control where it was: the pin has its
+      <span className="conversation-row__lines">
+        <span className="conversation-row__first">
+          {/* A long title fades at its right edge and slides into view while
+              the row is hovered (MarqueeLabel), so the whole name is readable
+              without widening the sidebar. */}
+          {folder ? (
+            /* A chat with a folder but no project names it on hover. */
+            <FolderHoverCard
+              folders={[folder]}
+              trigger={
+                <span data-chat-folder="" className="flex min-w-0 flex-1">
+                  <MarqueeLabel className={uiClasses.treeItemLabel}>
+                    {conversation.title}
+                  </MarqueeLabel>
+                </span>
+              }
+            />
+          ) : (
+            <MarqueeLabel className={uiClasses.treeItemLabel}>
+              {conversation.title}
+            </MarqueeLabel>
+          )}
+          {/* The trailing edge keeps every control where it was: the pin has its
  own place (on show while pinned, on hover otherwise), and the time
  and the ⋯ share one cell at the far right, the ⋯ taking the time's
  place on hover. Nothing slides under the pointer. */}
-      <span className="conversation-row__trailing">
-        {unsentText ? (
-          <span title={`Not sent: ${unsentText}`}>
-            <PenLine aria-hidden className="unsent-chat-row__pen" />
-          </span>
-        ) : null}
-        {kindTag ? (
-          <span
-            className={cn(
-              uiClasses.treeItemMeta,
-              'rounded-xs bg-surface px-1 font-mono',
-            )}
-            title={kindTag.title}
-          >
-            {kindTag.label}
-          </span>
-        ) : null}
-        {/* Each control stops its click so the row does not also open. */}
-        {onTogglePin ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                /* The pin shortcut is a hover affordance for a pointer; touch
-                 reaches Pin through the menu, so the shortcut drops off coarse
-                 pointers. A pinned chat's pin stays on show, hovered or not. */
-                <TreeItemAction
-                  data-row-pin=""
-                  data-pointer={pinned ? undefined : 'fine'}
-                  data-pinned-mark={pinned ? '' : undefined}
-                  aria-label={`${pinned ? 'unpin' : 'pin'} ${conversation.title}`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    onTogglePin()
-                  }}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => e.stopPropagation()}
-                >
-                  <Pin aria-hidden />
-                </TreeItemAction>
-              }
-            />
-            <TooltipContent side="bottom" sideOffset={8}>
-              {pinned ? 'Unpin' : 'Pin'}
-            </TooltipContent>
-          </Tooltip>
-        ) : pinned ? (
-          <Pin
-            aria-hidden
-            className="conversation-row__pinned size-4 shrink-0"
-            data-pinned-mark=""
-          />
-        ) : null}
-        <span className="conversation-row__slot">
-          <span className={uiClasses.treeItemMeta}>
-            {shortAge(conversation.updatedAt)}
-          </span>
-          {/* biome-ignore lint/a11y/noStaticElementInteractions: a propagation boundary around the menu trigger, not a control. */}
-          <span
-            className="inline-flex"
-            onClick={(e) => e.stopPropagation()}
-            onDoubleClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => e.stopPropagation()}
-          >
-            <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+          <span className="conversation-row__trailing">
+            {unsentText ? (
+              <span title={`Not sent: ${unsentText}`}>
+                <PenLine aria-hidden className="conversation-row__pen" />
+              </span>
+            ) : null}
+            {kindTag ? (
+              <span
+                className={cn(
+                  uiClasses.treeItemMeta,
+                  'rounded-xs bg-muted px-1 font-mono',
+                )}
+                title={kindTag.title}
+              >
+                {kindTag.label}
+              </span>
+            ) : null}
+            {/* Each control stops its click so the row does not also open. */}
+            {onTogglePin && !narrow ? (
               <Tooltip>
                 <TooltipTrigger
                   render={
-                    /* The menu trigger is the one action that survives on
-                     touch, so it carries the 48px coarse-pointer target. */
-                    <DropdownMenuTrigger
-                      render={<TreeItemAction touch />}
-                      aria-label={`more actions for ${conversation.title}`}
+                    /* The pin shortcut is a hover affordance for a pointer; touch
+                 reaches Pin through the menu, so the shortcut drops off coarse
+                 pointers. A pinned chat's pin stays on show, hovered or not. */
+                    <TreeItemAction
+                      data-row-pin=""
+                      data-pointer={pinned ? undefined : 'fine'}
+                      data-pinned-mark={pinned ? '' : undefined}
+                      aria-label={`${pinned ? 'unpin' : 'pin'} ${conversation.title}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onTogglePin()
+                      }}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => e.stopPropagation()}
                     >
-                      <Ellipsis aria-hidden />
-                    </DropdownMenuTrigger>
+                      <Pin aria-hidden />
+                    </TreeItemAction>
                   }
                 />
                 <TooltipContent side="bottom" sideOffset={8}>
-                  More
+                  {pinned ? 'Unpin' : 'Pin'}
                 </TooltipContent>
               </Tooltip>
-              <ChatMenuContent
-                align="end"
-                sideOffset={6}
-                data-row-menu=""
-                className="min-w-44"
+            ) : pinned ? (
+              <Pin
+                aria-hidden
+                className="size-4 shrink-0"
+                data-pinned-mark=""
+              />
+            ) : null}
+            <span className="conversation-row__slot">
+              <span className={uiClasses.treeItemMeta}>
+                {shortAge(conversation.updatedAt)}
+              </span>
+              {/* biome-ignore lint/a11y/noStaticElementInteractions: a propagation boundary around the menu trigger, not a control. */}
+              <span
+                className="conversation-row__menu"
+                onClick={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
               >
-                <ChatMenuItem onClick={() => setRenaming(true)}>
-                  <Pencil aria-hidden />
-                  Conversation details
-                </ChatMenuItem>
-                {projects && onMoveToProject && depth === 0 ? (
-                  <DropdownMenuSub>
-                    <ChatMenuSubTrigger>
-                      <FolderInput aria-hidden />
-                      Move to project
-                    </ChatMenuSubTrigger>
-                    <ChatMenuSubContent data-row-menu="" className="min-w-48">
-                      <DropdownMenuRadioGroup
-                        value={currentProject}
-                        onValueChange={(value) => {
-                          if (typeof value !== 'string') return
-                          if (value !== currentProject) {
-                            void Promise.resolve(onMoveToProject(value)).catch(
-                              () => undefined,
-                            )
-                          }
-                        }}
-                      >
-                        {projects.map((project) => (
-                          <ChatMenuRadioItem
-                            key={project.id}
-                            value={project.id}
+                <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        /* The menu trigger is the one action that survives on
+                     touch, so it carries the 48px coarse-pointer target. */
+                        <DropdownMenuTrigger
+                          render={<TreeItemAction touch />}
+                          aria-label={`more actions for ${conversation.title}`}
+                        >
+                          <Ellipsis aria-hidden />
+                        </DropdownMenuTrigger>
+                      }
+                    />
+                    <TooltipContent side="bottom" sideOffset={8}>
+                      More
+                    </TooltipContent>
+                  </Tooltip>
+                  <ChatMenuContent
+                    align="end"
+                    sideOffset={6}
+                    data-row-menu=""
+                    className="min-w-44"
+                  >
+                    <MenuSheetTitle title={conversation.title} />
+                    <ChatMenuItem onClick={() => setRenaming(true)}>
+                      <Pencil aria-hidden />
+                      Conversation details
+                    </ChatMenuItem>
+                    {projects && onMoveToProject && depth === 0 ? (
+                      <DropdownMenuSub>
+                        <ChatMenuSubTrigger>
+                          <FolderInput aria-hidden />
+                          Move to project
+                          <span className="min-w-0 flex-1 truncate text-right text-sm text-ink-faint sm:hidden">
+                            {projects.find(({ id }) => id === currentProject)
+                              ?.name ?? 'No project'}
+                          </span>
+                        </ChatMenuSubTrigger>
+                        <ChatMenuSubContent
+                          data-row-menu=""
+                          className="min-w-48"
+                        >
+                          <MenuSheetTitle
+                            title="Move to project"
+                            description={conversation.title}
+                          />
+                          <DropdownMenuRadioGroup
+                            value={currentProject}
+                            onValueChange={(value) => {
+                              if (typeof value !== 'string') return
+                              if (value !== currentProject) {
+                                void Promise.resolve(
+                                  onMoveToProject(value),
+                                ).catch(() => undefined)
+                              }
+                            }}
                           >
-                            <ProjectDot color={project.color} />
-                            <span className="truncate">{project.name}</span>
-                          </ChatMenuRadioItem>
-                        ))}
-                        <ChatMenuRadioItem value={NO_PROJECT}>
-                          No project
-                        </ChatMenuRadioItem>
-                      </DropdownMenuRadioGroup>
-                    </ChatMenuSubContent>
-                  </DropdownMenuSub>
-                ) : null}
-                <ChatMenuItem
-                  disabled={!onTogglePin}
-                  onClick={() => onTogglePin?.()}
-                >
-                  <PinIcon aria-hidden />
-                  {pinned ? 'Unpin' : 'Pin'}
-                </ChatMenuItem>
-                <ArrangeMenuItems
-                  move={reorder}
-                  archived={archived}
-                  onToggleArchive={onToggleArchive}
-                />
-                <DropdownMenuSeparator className="my-1.5" />
-                <ChatMenuItem variant="destructive" onClick={onRemove}>
-                  <Trash2 aria-hidden />
-                  Delete
-                </ChatMenuItem>
-              </ChatMenuContent>
-            </DropdownMenu>
+                            {projects.map((project) => (
+                              <ChatMenuRadioItem
+                                key={project.id}
+                                value={project.id}
+                              >
+                                <ProjectDot color={project.color} />
+                                <span className="flex min-w-0 flex-col">
+                                  <span className="truncate">
+                                    {project.name}
+                                  </span>
+                                  {project.folders[0] ? (
+                                    <span className="truncate font-mono text-xs text-ink-faint sm:hidden">
+                                      {tildePath(project.folders[0])}
+                                    </span>
+                                  ) : null}
+                                </span>
+                              </ChatMenuRadioItem>
+                            ))}
+                            <DropdownMenuSeparator className="my-1.5" />
+                            <ChatMenuRadioItem value={NO_PROJECT}>
+                              No project
+                            </ChatMenuRadioItem>
+                          </DropdownMenuRadioGroup>
+                        </ChatMenuSubContent>
+                      </DropdownMenuSub>
+                    ) : null}
+                    <ChatMenuItem
+                      disabled={!onTogglePin}
+                      onClick={() => onTogglePin?.()}
+                    >
+                      <PinIcon aria-hidden />
+                      {pinned ? 'Unpin' : 'Pin'}
+                    </ChatMenuItem>
+                    <ArrangeMenuItems
+                      move={reorder}
+                      archived={archived}
+                      onToggleArchive={onToggleArchive}
+                    />
+                    <DropdownMenuSeparator className="my-1.5" />
+                    <ChatMenuItem variant="destructive" onClick={onRemove}>
+                      <Trash2 aria-hidden />
+                      Delete
+                    </ChatMenuItem>
+                  </ChatMenuContent>
+                </DropdownMenu>
+              </span>
+            </span>
           </span>
         </span>
+        {child ? null : (
+          <RowSecondLine
+            state={state}
+            place={place}
+            model={
+              conversation.model ? modelNameFromId(conversation.model) : null
+            }
+            narrow={narrow}
+            showFolder={showFolder}
+          />
+        )}
       </span>
       {/* Last in the row, after the trailing cluster, so nothing that
  appears on hover can slide into the caret's place. */}
@@ -471,7 +534,7 @@ export function ConversationRow({
         >
           <ChevronRight aria-hidden />
         </Pressable>
-      ) : caretColumn ? (
+      ) : caretColumn && !narrow ? (
         <span
           aria-hidden
           className={uiClasses.treeItemCaret}

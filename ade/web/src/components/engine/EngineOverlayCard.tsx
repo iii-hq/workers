@@ -3,6 +3,9 @@ import { createPortal } from 'react-dom'
 import { DotMatrix } from '@/components/ui/DotMatrix'
 import type { RowActivity } from '@/lib/chat-row-activity'
 
+// viewport: phone chrome — the card's actions are 44px and share its width
+// below 640px; see viewport-breakpoint-conformance.test.ts.
+
 /**
  * The full-window card the engine overlays share (the engine dropped, a
  * switch to another engine): the workspace blurred under a scrim and kept
@@ -51,11 +54,11 @@ export function EngineOverlayCard({
           <DotMatrix key={activity} activity={activity} className="scale-150" />
         </span>
         <div className="flex flex-col gap-1">
-          <p className="font-medium text-ink">{title}</p>
+          <p className="text-base font-semibold text-ink">{title}</p>
           <p className="text-pretty text-ink-faint">{detail}</p>
         </div>
         {children ? (
-          <div className="flex flex-wrap items-center justify-center gap-2">
+          <div className="flex flex-wrap items-center justify-center gap-2 max-sm:self-stretch max-sm:*:h-11 max-sm:*:flex-1">
             {children}
           </div>
         ) : null}

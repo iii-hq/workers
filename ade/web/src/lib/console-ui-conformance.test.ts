@@ -24,7 +24,7 @@ import uiClasses, { uiClassNames } from '@iii-dev/console-ui/ui-classes'
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import { DirectoryPicker } from '@/components/chat/DirectoryPicker'
 import { ModelPicker } from '@/components/chat/ModelPicker'
-import { ProjectDot as ProjectFolder } from '@/components/projects/ProjectDot'
+import { FolderGlyph as ProjectFolder } from '@/components/projects/ProjectDot'
 import { SecretKeyField } from '@/components/secrets/SecretKeyField'
 import {
   Avatar as ShadcnAvatar,

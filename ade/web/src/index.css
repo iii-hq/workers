@@ -2214,15 +2214,15 @@
 
 .composer-editor {
   outline: none;
-  /* Two lines and a breath: 96px left a band of empty card under the
-     placeholder, 64px read a touch cramped. The editor still grows as you
-     type, up to max-height. */
+  /* It rests at two lines and grows as you type, up to max-height (less on a
+     phone on its side), then scrolls inside. */
   min-height: 68px;
-  max-height: 240px;
+  max-height: min(240px, calc(var(--visible-height, 100dvh) * 0.36));
   overflow-y: auto;
+  overscroll-behavior: contain;
   font-family: var(--font-sans);
   font-size: 16px;
-  line-height: 1.7;
+  line-height: 24px;
   color: var(--color-ink);
 }
 
@@ -2309,9 +2309,14 @@
   inset: 0;
   font-family: var(--font-sans);
   font-size: 16px;
-  line-height: 1.7;
+  line-height: 24px;
   color: var(--color-ink-ghost);
   user-select: none;
+}
+
+/* The same place for the words and for what stands in for them. */
+.composer-shell :is(.composer-editor, .composer-placeholder) {
+  padding: 14px 16px 4px;
 }
 
 /* The phone composer looks the same focused or blurred. It used to fold
@@ -2334,12 +2339,9 @@
 
   /* The compact row (a side chat's composer) keeps its buttons beside the
      field: one 44px line that grows as the text does. */
-  .composer-shell[data-composer-compact] .composer-editor-slot {
-    padding-bottom: 0;
-  }
-
-  .composer-shell[data-composer-compact] .composer-editor {
-    min-height: 44px;
+  .composer-shell[data-composer-compact]
+    :is(.composer-editor, .composer-placeholder) {
+    padding: 10px 6px;
   }
 }
 
@@ -2349,22 +2351,10 @@
   }
 }
 
-/* viewport: phone chrome — the desktop composer keeps the phone's 16px text
-   on a tighter 24px line (16/24, as ChatGPT and Grok set theirs) and rests
-   at about two lines, growing as the draft does */
+/* viewport: phone chrome — the desktop composer rests at about two lines,
+   growing as the draft does */
 @media (min-width: 640px) {
   .composer-editor {
-    min-height: 56px;
-  }
-
-  .composer-shell .composer-editor,
-  .composer-shell .composer-placeholder {
-    padding: 12px 16px 8px;
-    font-size: 16px;
-    line-height: 1.5;
-  }
-
-  .composer-shell .composer-editor {
     min-height: 60px;
   }
 
@@ -2374,24 +2364,25 @@
   }
 }
 
-/* Send / stop is one 32px square at every width, the same height as the
-   pickers beside it so the toolbar shares one baseline. A finger still gets
-   44px: the invisible ring (6px each side) takes the tap on touch screens. */
-.composer-shell .composer-action {
-  width: 32px;
-  height: 32px;
+/* + and send / stop: one 34px square at every width. A finger gets 44px: the
+   room around it (5px each side) takes the tap on touch screens. */
+.composer-shell .composer-action > button {
+  width: 34px;
+  height: 34px;
+  margin: 2px;
+  border-radius: var(--radius-lg);
 }
 
 @media (pointer: coarse) {
-  .composer-shell .composer-action {
+  .composer-shell .composer-action > button {
     position: relative;
-    margin-inline-start: 2px;
+    margin: 5px;
   }
 
-  .composer-shell .composer-action::before {
+  .composer-shell .composer-action > button::before {
     content: "";
     position: absolute;
-    inset: -6px;
+    inset: -5px;
     border-radius: var(--radius-lg);
   }
 }
@@ -2581,6 +2572,5 @@
 }
 
 .app-safe-top {
-  box-sizing: content-box;
   padding-top: env(safe-area-inset-top, 0px);
 }

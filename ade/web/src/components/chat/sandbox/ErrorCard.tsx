@@ -1,4 +1,5 @@
 import {
+  Ban,
   ChevronRight,
   CircleAlert,
   ExternalLink,
@@ -11,17 +12,8 @@ import {
   factLabelClassName,
   factMonoValueClassName,
 } from '@/components/ui/FactCard'
-import {
-  Card,
-  CardBody,
-  CardHeader,
-  CardHighlight,
-} from '@/components/ui/Surface'
+import { Card, CardHighlight } from '@/components/ui/Surface'
 import { cn } from '@/lib/utils'
-
-// viewport: phone chrome — the sm and md utilities here are the console's
-// phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
-// not pane layout; see viewport-breakpoint-conformance.test.ts.
 
 export interface ErrorCardMetadata {
   label: string
@@ -59,6 +51,9 @@ export function ErrorCard({
   className,
 }: ErrorCardProps) {
   const titleId = useId()
+  // Refused is not broken: the row says it in the same grey.
+  const denied = badge.toLowerCase() === 'denied'
+  const Mark = denied ? Ban : CircleAlert
 
   return (
     <Card
@@ -68,16 +63,19 @@ export function ErrorCard({
       role="alert"
       aria-labelledby={titleId}
     >
-      <CardHeader className="items-start border-b border-edge p-4 sm:p-3">
-        <CircleAlert
+      <div className="flex min-w-0 items-start gap-2.5 p-3 pb-1.5">
+        <Mark
           aria-hidden
-          className="size-5 shrink-0 text-warn sm:size-4"
+          className={cn(
+            'mt-0.5 size-4 shrink-0',
+            denied ? 'text-ink-faint' : 'text-alert',
+          )}
         />
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <div
               id={titleId}
-              className="min-w-0 text-balance font-sans text-base font-medium text-ink sm:text-sm"
+              className="min-w-0 text-balance font-sans text-sm font-medium text-ink"
             >
               {title}
             </div>
@@ -90,16 +88,16 @@ export function ErrorCard({
             {/* "Error" beside "Call failed" said it twice; a badge stays
                 only when it adds a fact (Timeout, Denied…). */}
             {badge && badge.toLowerCase() !== 'error' ? (
-              <Chip tone="warning">{badge}</Chip>
+              <Chip tone={denied ? 'neutral' : 'danger'}>{badge}</Chip>
             ) : null}
             {retryable ? <Chip tone="accent">Retryable</Chip> : null}
           </div>
         </div>
-      </CardHeader>
+      </div>
 
-      <CardBody className="p-0">
-        <div className="flex min-w-0 flex-col gap-4">
-          <p className="whitespace-pre-wrap break-words text-pretty font-sans text-base text-ink sm:text-sm">
+      <div>
+        <div className="flex min-w-0 flex-col gap-3 pr-3 pb-3 pl-9.5">
+          <p className="whitespace-pre-wrap break-words text-pretty font-sans text-sm text-ink">
             {message}
           </p>
 
@@ -128,17 +126,17 @@ export function ErrorCard({
         </div>
 
         {guidance ? (
-          <div className="border-t border-edge p-4 sm:p-3">
+          <div className="border-t border-edge p-3">
             <CardHighlight className="flex items-start gap-3 p-3">
               <Wrench
                 aria-hidden
-                className="size-5 shrink-0 text-warn sm:size-4"
+                className="mt-0.5 size-4 shrink-0 text-ink-faint"
               />
-              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                <div className="font-sans text-base font-semibold text-ink sm:text-sm">
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <div className="font-sans text-sm font-medium text-ink">
                   {guidanceTitle}
                 </div>
-                <div className="text-pretty font-sans text-base text-ink-faint sm:text-sm">
+                <div className="text-pretty font-sans text-sm text-ink-faint">
                   {guidance}
                 </div>
               </div>
@@ -151,7 +149,7 @@ export function ErrorCard({
             className="border-t border-edge"
             aria-label="Partial command output"
           >
-            <div className="bg-surface px-4 py-2 iii-ui-eyebrow sm:px-3">
+            <div className="bg-surface px-3 py-2 iii-ui-eyebrow">
               Partial output
             </div>
             {output}
@@ -160,40 +158,36 @@ export function ErrorCard({
 
         {technicalDetails ? (
           <details className="group border-t border-edge">
-            <summary className="relative flex min-w-0 cursor-pointer list-none items-center gap-2 p-4 font-sans text-base font-medium text-ink-faint select-none hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:-outline-offset-2 focus-visible:ring-ring/50 sm:p-3 sm:text-sm">
-              <span
-                className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-                aria-hidden="true"
-              />
+            <summary className="relative flex min-w-0 cursor-pointer list-none items-center min-h-11 gap-2 px-3 font-sans text-sm font-medium text-ink-faint select-none hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:-outline-offset-2 focus-visible:ring-ring/50">
               <ChevronRight
                 aria-hidden
-                className="size-5 shrink-0 text-ink-faint transition-transform duration-[var(--motion-duration-control)] group-open:rotate-90 motion-reduce:transition-none sm:size-4"
+                className="size-4 shrink-0 text-ink-faint transition-transform duration-(--motion-duration-control) group-open:rotate-90 motion-reduce:transition-none"
               />
               <span>Technical details</span>
             </summary>
-            <pre className="max-h-64 overflow-auto border-t border-edge bg-muted p-4 font-mono text-base whitespace-pre-wrap break-words text-ink-faint sm:p-3 sm:text-body">
+            <pre className="max-h-64 overflow-auto border-t border-edge bg-muted p-3 font-geist-mono text-xs leading-5 whitespace-pre-wrap break-words text-ink-faint">
               <code>{technicalDetails}</code>
             </pre>
           </details>
         ) : null}
 
         {docsUrl ? (
-          <div className="border-t border-edge p-4 font-sans text-base font-medium sm:p-3 sm:text-sm">
+          <div className="border-t border-edge px-3 font-sans text-sm font-medium">
             <a
               href={docsUrl}
               target="_blank"
               rel="noreferrer noopener"
-              className="flex w-fit items-center gap-2 text-accent-ink hover:underline focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50"
+              className="flex min-h-11 w-fit items-center gap-2 text-accent-ink hover:underline focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50"
             >
               <span>Open documentation</span>
               <ExternalLink
                 aria-hidden
-                className="size-5 shrink-0 text-accent-ink sm:size-4"
+                className="size-4 shrink-0 text-accent-ink"
               />
             </a>
           </div>
         ) : null}
-      </CardBody>
+      </div>
     </Card>
   )
 }

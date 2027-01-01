@@ -1,19 +1,18 @@
-import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import {
   Check,
+  ChevronRight,
   Copy,
   CornerDownLeft,
-  Download,
-  Ellipsis,
-  FileCode,
-  FileIcon,
-  FileText,
+  Eye,
   MessageSquareQuote,
   MessagesSquare,
+  Pencil,
+  RefreshCw,
   Sparkles,
-  Trash2,
+  TextCursorInput,
 } from '@iii-workers/icons'
 import {
+  type ReactNode,
   type RefObject,
   useContext,
   useEffect,
@@ -25,22 +24,16 @@ import {
 import { FunctionCallCard } from '@/components/function-call/FunctionCallCard'
 import type { ObserverRegistration } from '@/components/observer-activity/model'
 import { ObserverActivityCard } from '@/components/observer-activity/ObserverActivityCard'
+import { AskCard } from '@/components/permissions/AskCard'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
 import { Button } from '@/components/shadcn/button'
-import {
-  DropdownMenu,
-  DropdownMenuTrigger,
-} from '@/components/shadcn/dropdown-menu'
-import { Badge } from '@/components/ui/Badge'
-import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
+import { Dialog } from '@/components/shadcn/dialog'
 import { Chip } from '@/components/ui/Chip'
-import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
-import { Prompt } from '@/components/ui/Prompt'
-import { Card, CardBody, CardHeader } from '@/components/ui/Surface'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { markChips } from '@/lib/attachments/chip-marks'
 import { isOffset } from '@/lib/attachments/placement'
+import { copyPromptWithAttachments } from '@/lib/attachments/prompt-clipboard'
 import {
   AskInSideChatContext,
   isSummaryPrompt,
@@ -49,59 +42,52 @@ import {
   splitQuotedMessage,
 } from '@/lib/chat-aside'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import { FileMessageContext, useOpenMessageFile } from '@/lib/file-navigation'
+import { FileMessageContext } from '@/lib/file-navigation'
 import { BUILT_IN_CATALOG, harnessEntry } from '@/lib/harnesses'
 import { chipsDrawnIn, Markdown } from '@/lib/markdown'
 import { splitMessageBlocks } from '@/lib/message-blocks'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { invocationCommand, parseSlashInvocations } from '@/lib/slash-commands'
 import { JsonHighlight } from '@/lib/syntax'
-import {
-  type ChangedFile,
-  formatReplyClock,
-  formatTurnDuration,
-} from '@/lib/turn-summary'
+import { type ChangedFile, formatReplyClock } from '@/lib/turn-summary'
 import { useExtMessageBlockRenderers } from '@/lib/ui-slots'
-import {
-  type AssistantMessage as AssistantMessageType,
-  CATALOG_MODEL_KEY_SEP,
-  type Message as MessageType,
-  type SubagentAppearance,
-  type SystemMessage as SystemMessageType,
-  type UserMessage as UserMessageType,
+import type {
+  AssistantMessage as AssistantMessageType,
+  Message as MessageType,
+  SubagentAppearance,
+  SystemMessage as SystemMessageType,
+  UserMessage as UserMessageType,
 } from '@/types/chat'
-import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
-import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
-import { CopyMessageButton, downloadReply } from './CopyMessageButton'
+import { ChatSheetBody, ChatSheetContent, ChatSheetHeader } from './ChatSheet'
+import { CopyMessageButton } from './CopyMessageButton'
+import { HarnessMark } from './HarnessMark'
 import { hasMemoryChip, MemoryChip } from './MemoryChip'
+import {
+  MessageMenu,
+  selectWords,
+  useMessageActions,
+  useMessageMenu,
+} from './MessageMenu'
 import { ReplyPictures } from './MessagePicture'
-import { ModelDetailsPopover } from './ModelDetailsPopover'
-import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
-import { ModelMark } from './ModelMark'
-import { formatModelLabel, providerName } from './model-picker-presentation'
 import { PlacedChipsContext } from './PlacedChips'
+import { ReplyFoot, type ReplyFootKind } from './ReplyFoot'
 import { ReplyHarnessContext } from './reply-harness'
+import { SentAttachments } from './SentAttachments'
 import { SystemNotice } from './SystemNotice'
 import { ThoughtMessage } from './ThoughtMessage'
 import { UploadStatus } from './UploadStatus'
 import { useSmoothText } from './use-smooth-text'
 import './streaming-message.css'
 import { takeComposerHandoff } from './composer-handoff'
+import { SUBAGENT_ICON_COMPONENTS } from './subagent-icons'
 import './conversation-design.css'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
-import { Eyebrow, eyebrowClassName } from '@/components/ui/Eyebrow'
-import { rememberedProvider } from '@/lib/models-catalog'
-import { connectionKindOf } from '@/lib/provider-connection'
 import { cn } from '@/lib/utils'
-
-// viewport: phone chrome — the sm and md utilities here are the console's
-// phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
-// not pane layout; see viewport-breakpoint-conformance.test.ts.
 
 interface MessageProps {
   message: MessageType
@@ -164,6 +150,8 @@ interface MessageProps {
   turnDurationMs?: number | null
   /** Files the turn's calls wrote, for the reply footer's chips. */
   changedFiles?: ChangedFile[]
+  /** `part`: words said on the way to the answer, which has the foot. */
+  foot?: ReplyFootKind
   /**
    * The conversation's session id, for chips whose original bytes live in
    * that session's attachment store. Absent on surfaces with no live session
@@ -208,6 +196,7 @@ function MessageBody({
   revealOnMount,
   turnDurationMs,
   changedFiles,
+  foot,
 }: MessageProps) {
   switch (message.role) {
     case 'user':
@@ -237,6 +226,7 @@ function MessageBody({
           revealOnMount={revealOnMount}
           turnDurationMs={turnDurationMs}
           changedFiles={changedFiles}
+          foot={foot}
         />
       )
     case 'thought':
@@ -288,7 +278,7 @@ function MessageBody({
             message.pendingAt,
           )
       }
-      return (
+      const card = (
         <>
           <FunctionCallCard
             message={message}
@@ -305,6 +295,11 @@ function MessageBody({
           {/* A call that left a shell or a monitor running (acp-agents §3.4, §4). */}
           <BackgroundCallAttachment functionCallId={functionCallId} />
         </>
+      )
+      return message.functionId === 'harness::ask' ? (
+        <AskCard message={message}>{card}</AskCard>
+      ) : (
+        card
       )
     }
     case 'system':
@@ -329,59 +324,67 @@ function MessageBody({
 }
 
 /**
- * The compaction marker. A phase-3 record (chat-projects contract C) reads
- * its sentence, which names a project in its own case: "Auto-compacted at
- * 160k · 161k → 34k tokens · acme-web rule". An older record keeps the
- * eyebrow, "Compacted · 1,200 tokens".
+ * The compaction marker: where the older turns became a summary. A phase-3
+ * record (chat-projects contract C) reads its sentence, which names a project
+ * in its own case: "Auto-compacted at 160k · 161k → 34k tokens · acme-web
+ * rule". An older record reads "Compacted · 1,200 tokens". The line opens
+ * what the agent keeps.
  */
 function CompactionMarker({ message }: { message: SystemMessageType }) {
+  const [open, setOpen] = useState(false)
   const tokens = message.tokensBefore ?? 0
   const summary = message.summaryText ?? ''
   const facts = message.compaction
+  const words = facts ? (
+    <span data-compaction-marker="">{message.content}</span>
+  ) : (
+    <>
+      <span>Compacted</span>
+      {tokens > 0 ? (
+        <>
+          <span aria-hidden>·</span>
+          <span>{tokens.toLocaleString()} tokens</span>
+        </>
+      ) : null}
+    </>
+  )
+  if (!summary) {
+    return (
+      <article data-compaction-trigger={facts?.trigger}>
+        <div className="chat-divider">
+          <span className="chat-divider__words tabular-nums">{words}</span>
+        </div>
+      </article>
+    )
+  }
   return (
-    <article className="my-2" data-compaction-trigger={facts?.trigger}>
-      <details className="group">
-        <summary className="flex items-center gap-3 cursor-pointer list-none select-none">
-          <span className="flex-1 h-px bg-edge" aria-hidden="true" />
-          {facts ? (
-            <span className="flex min-w-0 shrink items-baseline gap-2 text-xs text-ink-faint transition-colors group-hover:text-ink">
-              <span
-                data-compaction-marker=""
-                className="min-w-0 text-center tabular-nums"
-              >
-                {message.content}
-              </span>
-              <span className="shrink-0 text-meta text-ink-ghost">
-                show summary
-              </span>
-            </span>
-          ) : (
-            <Eyebrow
-              size="lg"
-              className="flex items-center gap-2 group-hover:text-ink transition-colors"
-            >
-              <span>Compacted</span>
-              {tokens > 0 ? (
-                <>
-                  <span className="text-ink-ghost">·</span>
-                  <span className="tabular-nums">
-                    {tokens.toLocaleString()} tokens
-                  </span>
-                </>
-              ) : null}
-              <span className="text-ink-ghost normal-case tracking-normal text-meta">
-                show summary
-              </span>
-            </Eyebrow>
-          )}
-          <span className="flex-1 h-px bg-edge" aria-hidden="true" />
-        </summary>
-        {summary ? (
-          <pre className="mt-3 mx-9 p-3 bg-panel border border-border font-mono text-meta leading-relaxed text-ink-faint whitespace-pre-wrap">
-            {summary}
-          </pre>
-        ) : null}
-      </details>
+    <article data-compaction-trigger={facts?.trigger}>
+      <Pressable
+        className="chat-divider chat-divider--button"
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+      >
+        <span className="chat-divider__words tabular-nums">
+          {words}
+          <span className="sr-only">show summary</span>
+          <ChevronRight aria-hidden className="size-3.5 shrink-0" />
+        </span>
+      </Pressable>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <ChatSheetContent width="lg">
+          <ChatSheetHeader
+            title="What the agent keeps"
+            subtitle={
+              facts
+                ? message.content
+                : `Compacted${tokens > 0 ? ` · ${tokens.toLocaleString()} tokens` : ''}`
+            }
+          />
+          <ChatSheetBody className="chat-prose border-t border-edge pt-4 pb-5">
+            <Markdown>{summary}</Markdown>
+          </ChatSheetBody>
+        </ChatSheetContent>
+      </Dialog>
     </article>
   )
 }
@@ -390,7 +393,9 @@ function CompactionMarker({ message }: { message: SystemMessageType }) {
  * (a harness it lacks reads as its id). */
 function HarnessSwitchDivider({ from, to }: { from: string; to: string }) {
   const catalog = useContext(ReplyHarnessContext)?.catalog ?? BUILT_IN_CATALOG
-  const label = `Switched from ${harnessEntry(catalog, from).name} to ${harnessEntry(catalog, to).name}`
+  const left = harnessEntry(catalog, from)
+  const entered = harnessEntry(catalog, to)
+  const label = `Switched from ${left.name} to ${entered.name}`
   return (
     // biome-ignore lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: a static, non-focusable separator that carries its label text, which an <hr> cannot hold
     <div
@@ -398,16 +403,19 @@ function HarnessSwitchDivider({ from, to }: { from: string; to: string }) {
       role="separator"
       aria-label={label}
       data-harness-switch=""
-      className="my-2 flex items-center gap-3"
+      className="chat-divider"
     >
-      <span className="flex-1 h-px bg-edge" aria-hidden="true" />
-      <span className="text-xs text-ink-faint">{label}</span>
-      <span className="flex-1 h-px bg-edge" aria-hidden="true" />
+      <span className="chat-divider__words">
+        <HarnessMark harness={left} className="size-3.5" />
+        <span>{label}</span>
+        <HarnessMark harness={entered} className="size-3.5" />
+      </span>
     </div>
   )
 }
 
 export { parseNotification } from '@/components/observer-activity/model'
+export { replyModelName, replyProvider } from './ReplyFoot'
 
 /**
  * The one-line hint for a reaction's collapsed payload: the firing session
@@ -444,35 +452,42 @@ function ReactionTaskMessage({ message }: { message: UserMessageType }) {
   const hint = event ? reactionEventHint(event) : null
   return (
     <article className="flex flex-col items-start gap-2">
-      <Eyebrow as="header" className="text-ink-ghost">
-        <Prompt symbol="⚡">Observer · reaction task</Prompt>
-      </Eyebrow>
-      <div className="max-w-[80%] border-l border-border pl-4 pr-1 py-1 break-words text-ink-faint">
-        <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
-          {message.content}
-        </Markdown>
+      <TaskLabel icon={<Eye aria-hidden />}>Observer · reaction task</TaskLabel>
+      <div className="chat-prose chat-task-words">
+        <Markdown>{message.content}</Markdown>
         {event ? (
           <details className="mt-2 group">
-            <summary
-              className={cn(
-                eyebrowClassName,
-                'cursor-pointer list-none select-none text-ink-ghost group-hover:text-ink transition-colors',
-              )}
-            >
+            <summary className="flex min-h-control-lg cursor-pointer list-none items-center gap-1.5 text-body text-ink-faint transition-colors select-none hover:text-ink pointer-coarse:min-h-control-touch">
               firing event
-              {hint ? ` · ${hint}` : ''}
-              <span className="normal-case tracking-normal text-meta">
-                {' '}
-                · show json
-              </span>
+              {hint ? ` · ${hint}` : ''} · show json
+              <ChevronRight
+                aria-hidden
+                className="size-3.5 shrink-0 transition-transform group-open:rotate-90"
+              />
             </summary>
-            <div className="mt-1 max-h-64 overflow-auto border border-border">
+            <div className="mt-1 max-h-64 overflow-auto rounded-lg border border-edge">
               <JsonHighlight code={event.json} wrap />
             </div>
           </details>
         ) : null}
       </div>
     </article>
+  )
+}
+
+/** Who wrote a message no person typed: an icon and a quiet line above it. */
+function TaskLabel({
+  icon,
+  children,
+}: {
+  icon: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <header className="flex items-center gap-2.5 font-sans text-sm text-ink-faint [&_svg]:size-4 [&_svg]:shrink-0">
+      {icon}
+      {children}
+    </header>
   )
 }
 
@@ -486,13 +501,11 @@ function ReactionTaskMessage({ message }: { message: UserMessageType }) {
 function ValidationNudgeMessage({ message }: { message: UserMessageType }) {
   return (
     <article className="flex flex-col items-start gap-2">
-      <Eyebrow as="header" className="text-ink-ghost">
-        <Prompt symbol="⟳">Validator · corrective prompt</Prompt>
-      </Eyebrow>
-      <div className="max-w-[80%] border-l border-border pl-4 pr-1 py-1 break-words text-ink-faint">
-        <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
-          {message.content}
-        </Markdown>
+      <TaskLabel icon={<RefreshCw aria-hidden />}>
+        Validator · corrective prompt
+      </TaskLabel>
+      <div className="chat-prose chat-task-words">
+        <Markdown>{message.content}</Markdown>
       </div>
     </article>
   )
@@ -522,56 +535,29 @@ function SpawnTaskMessage({
       data-message-role="spawn-task"
       aria-label={`${title} spawn task`}
     >
-      <Card>
-        <CardHeader className="border-b border-edge">
-          <Sparkles aria-hidden className="size-4 shrink-0 text-accent-ink" />
-          <div className="flex min-w-0 items-center gap-2 font-mono text-body font-medium tracking-[0.06em]">
-            <span className="shrink-0">Spawn</span>
-            {context?.model ? (
-              <>
-                <span aria-hidden className="shrink-0 text-ink-ghost">
-                  ·
-                </span>
-                <span
-                  className="min-w-0 truncate font-normal normal-case tracking-normal text-ink-faint"
-                  title={context.model}
-                >
-                  {context.model}
-                </span>
-              </>
-            ) : null}
-          </div>
-        </CardHeader>
-
-        <div className="flex min-w-0 items-center gap-3 p-3 bg-ink-faint/3">
-          <AgentIcon
-            aria-hidden
-            className="size-5 shrink-0 text-accent-ink sm:size-4"
-          />
-          <div className="flex min-w-0 flex-1 flex-wrap align-center items-center gap-2 font-sans text-base sm:text-sm">
-            <div
-              className="min-w-0 truncate font-semibold text-ink"
-              title={title}
+      <div className="overflow-hidden rounded-xl border border-edge bg-card">
+        <header className="flex min-w-0 items-center gap-2.5 border-b border-edge px-3.5 py-2.5 font-sans text-sm">
+          <AgentIcon aria-hidden className="size-4 shrink-0 text-ink-faint" />
+          <span
+            className="min-w-0 truncate font-semibold text-ink"
+            title={title}
+          >
+            {title}
+          </span>
+          <Chip>Sub-agent</Chip>
+          {context?.model ? (
+            <span
+              className="ml-auto min-w-0 truncate font-mono text-xs text-ink-faint"
+              title={context.model}
             >
-              {title}
-            </div>
-            <Chip tone="accent">Sub-agent</Chip>
-          </div>
+              {context.model}
+            </span>
+          ) : null}
+        </header>
+        <div className="chat-prose px-3.5 py-3 break-words">
+          <Markdown>{message.content}</Markdown>
         </div>
-
-        <div
-          className="h-px bg-edge/40"
-          style={{ width: 'calc(100% + 24px)', marginLeft: '-12px' }}
-        ></div>
-
-        <CardBody className="p-0">
-          <div className="break-words p-4 text-ink-faint sm:p-3">
-            <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
-              {message.content}
-            </Markdown>
-          </div>
-        </CardBody>
-      </Card>
+      </div>
     </article>
   )
 }
@@ -686,6 +672,10 @@ function UserMessage({
   )
   const bubbleRef = useRef<HTMLDivElement>(null)
   useComposerHandoff(message.id, bubbleRef)
+  const { longPress, ...menu } = useMessageMenu()
+  const actions = useMessageActions()
+  // A quote's card and a worker's blocks are not words to change.
+  const edit = quoted || blocks.length > 0 ? undefined : actions.edit
   // The summary prompt `harness::side-chat::summarize` sent: one quiet line.
   if (sideReplies && isSummaryPrompt(message.content)) {
     return (
@@ -694,82 +684,119 @@ function UserMessage({
         data-message-role="user"
         data-summary-prompt=""
       >
-        <span className="inline-flex items-center gap-1.5 font-sans text-xs text-ink-faint">
+        <span className="inline-flex items-center gap-1.5 font-sans text-body text-ink-faint">
           <Sparkles aria-hidden className="size-4 shrink-0" />
           Asked for a summary
         </span>
       </article>
     )
   }
+  const tools = (
+    <div className="chat-message-aside-actions" data-user-actions="">
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <CopyMessageButton
+              text={message.content}
+              attachments={chips}
+              sessionId={sessionId}
+            />
+          }
+        />
+        <TooltipContent side="top">Copy message</TooltipContent>
+      </Tooltip>
+      <MessageMenu
+        label="More message actions"
+        title="Your message"
+        detail={formatReplyClock(message.createdAt)}
+        tooltip="More"
+        {...menu}
+        actions={[
+          {
+            id: 'copy',
+            label: 'Copy',
+            icon: <Copy aria-hidden />,
+            run: () => {
+              if (chips.length > 0) {
+                copyPromptWithAttachments(message.content, chips, sessionId)
+              } else void copyTextToClipboard(message.content)
+            },
+          },
+          ...(prose.trim()
+            ? [
+                {
+                  id: 'select-text',
+                  label: 'Select text',
+                  icon: <TextCursorInput aria-hidden />,
+                  run: () => selectWords(bubbleRef.current),
+                  afterClose: true,
+                  touch: true,
+                },
+              ]
+            : []),
+          ...(edit
+            ? [
+                {
+                  id: 'edit',
+                  label: 'Edit and resend',
+                  icon: <Pencil aria-hidden />,
+                  run: () => edit(message),
+                  afterClose: true,
+                  group: true,
+                },
+              ]
+            : []),
+        ]}
+      />
+    </div>
+  )
   return (
     <article
-      className="chat-message group flex flex-col items-end gap-2"
+      className="chat-message group flex flex-col items-end"
       data-message-role="user"
+      data-long-press=""
+      {...longPress}
     >
       {quoted && sideQuotes ? (
         <Pressable
           onClick={() => sideQuotes.jump(quoted.quote)}
           aria-label="Show the quoted message"
           title="Show the quoted message"
-          className="flex max-w-[92%] flex-col gap-1 rounded-md bg-surface px-3 py-2 text-left hover:bg-surface-active @2xl:max-w-[80%]"
+          className="chat-user-width flex flex-col gap-0.5 rounded-lg border border-edge bg-card px-3.5 py-2.5 text-left hover:bg-surface-hover"
         >
-          <Eyebrow className="text-ink-ghost">
-            Quoted · {quoted.quote.agent || 'Agent'}
-          </Eyebrow>
-          <span className="line-clamp-3 text-xs leading-4.5 text-ink-faint">
+          <span className="text-body font-medium text-ink-faint">
+            Quoted from {quoted.quote.agent || 'Agent'}
+          </span>
+          <span className="line-clamp-3 text-body text-ink-faint">
             {quoted.quote.text}
           </span>
         </Pressable>
       ) : null}
-      {prose.trim() || chips.length > 0 ? (
+      {prose.trim() ? (
         <div className="chat-user-row">
           <div className="chat-user-bubble-wrap">
             <div
               ref={bubbleRef}
               className="chat-user-bubble chat-prose break-words"
             >
-              {/* What the person attached rides in their message, at its
-                  place in the words or above them, not on a line of its own
-                  under the bubble. */}
-              {above.length > 0 ? (
-                <div
-                  data-user-attachments=""
-                  className={cn('flex flex-wrap gap-2', prose.trim() && 'mb-2')}
-                >
-                  {above.map((a) => (
-                    <AttachmentChip
-                      key={a.id}
-                      attachment={a}
-                      sessionId={sessionId}
-                      uploading={message.upload?.pendingIds?.includes(a.id)}
-                      className="bg-background"
-                    />
-                  ))}
-                </div>
-              ) : null}
-              {prose.trim() ? (
-                <PlacedChipsContext.Provider value={placedChips}>
-                  <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
-                    {prose}
-                  </Markdown>
-                </PlacedChipsContext.Provider>
-              ) : null}
+              <PlacedChipsContext.Provider value={placedChips}>
+                <Markdown>{prose}</Markdown>
+              </PlacedChipsContext.Provider>
             </div>
-            {/* The copy affordance rides the bubble's top-right edge and
- shows on hover; the bubble's shape already says who spoke. */}
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <CopyMessageButton
-                    text={message.content}
-                    attachments={chips}
-                    sessionId={sessionId}
-                    className="chat-user-copy"
-                  />
-                }
-              />
-              <TooltipContent side="top">Copy message</TooltipContent>
-            </Tooltip>
+            {tools}
+          </div>
+        </div>
+      ) : null}
+      {/* What stands nowhere in the words goes under them. */}
+      {above.length > 0 ? (
+        <div className="chat-user-row">
+          <div className="chat-user-bubble-wrap">
+            <SentAttachments
+              attachments={above}
+              sessionId={sessionId}
+              pendingIds={pendingIds}
+            />
+            {prose.trim() ? null : tools}
           </div>
         </div>
       ) : null}
@@ -777,7 +804,7 @@ function UserMessage({
       {blocks.length > 0 ? (
         <div
           data-message-blocks=""
-          // No prose: room above the first block so the copy never covers its header.
+          // No words: room above the first block so the copy never covers its header.
           className={cn(
             'relative flex w-full flex-col gap-2',
             !prose && 'pt-5',
@@ -792,21 +819,7 @@ function UserMessage({
           })}
           {/* No bubble left to carry the copy: it rides above the first
  block's top-right edge, in the room the padding leaves. */}
-          {prose.trim() || chips.length > 0 ? null : (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <CopyMessageButton
-                    text={message.content}
-                    attachments={chips}
-                    sessionId={sessionId}
-                    className="chat-user-copy"
-                  />
-                }
-              />
-              <TooltipContent side="top">Copy message</TooltipContent>
-            </Tooltip>
-          )}
+          {prose.trim() || above.length > 0 ? null : tools}
         </div>
       ) : null}
       <ForkMarks messageId={message.id} />
@@ -823,6 +836,7 @@ function AssistantMessage({
   revealOnMount = false,
   turnDurationMs = null,
   changedFiles,
+  foot = 'full',
 }: {
   message: AssistantMessageType
   sessionId?: string
@@ -832,6 +846,7 @@ function AssistantMessage({
   revealOnMount?: boolean
   turnDurationMs?: number | null
   changedFiles?: ChangedFile[]
+  foot?: ReplyFootKind
 }) {
   const generating = !!message.streaming
   const pictures = message.pictures ?? []
@@ -850,7 +865,12 @@ function AssistantMessage({
   // payload fall back to the prose gate.
   const copySource = copyText ?? (message.content || undefined)
   const quoted = sideChat?.quotedIds.has(message.id) === true
-  const replyProviderId = message.provider || replyProvider(message.model)
+  const settled = !message.streaming && !(revealing && message.content)
+  const wordsRef = useRef<HTMLDivElement>(null)
+  const { longPress, ...menu } = useMessageMenu(settled)
+  // The foot says which harness and model answered. A name goes above the
+  // words only when there is one to tell apart: an agent profile's.
+  const name = showHeader ? agentName : undefined
   // A side chat's summary reply (`side_chat_summaries`): the summary card.
   const sideReplies = useContext(SideChatRepliesContext)
   if (
@@ -869,33 +889,19 @@ function AssistantMessage({
   }
   return (
     <article
-      className="chat-message group flex flex-col gap-2"
+      className="chat-message group flex flex-col"
       data-message-role="assistant"
       data-continuation={showHeader ? undefined : ''}
+      data-long-press={settled ? '' : undefined}
+      {...longPress}
     >
-      {showHeader || hasMemoryChip(message.memory) || quoted ? (
+      {name || hasMemoryChip(message.memory) || quoted ? (
         <header className="chat-agent-header flex flex-wrap items-center font-sans">
-          {showHeader ? (
-            <>
-              {/* An agent worker names itself on the message; the harness's own
- turns do not. Fall back to the session's configured profile
- name, then to the literal "Agent" — a model id is not a name,
- since two agents can run the same model. */}
-              <span className="chat-agent-name">
-                {message.agent || agentName || 'Agent'}
-              </span>
-              {message.model ? (
-                <ReplyModel
-                  model={message.model}
-                  providerId={replyProviderId}
-                />
-              ) : null}
-            </>
-          ) : null}
+          {name ? <span className="chat-agent-name">{name}</span> : null}
           {message.memory ? <MemoryChip memory={message.memory} /> : null}
           {quoted ? (
             <span
-              className="inline-flex items-center gap-1 text-meta text-ink-faint"
+              className="inline-flex items-center gap-1.5 text-body text-ink-faint"
               data-quoted-in-side-chat=""
             >
               <MessageSquareQuote aria-hidden className="size-4 shrink-0" />
@@ -905,7 +911,7 @@ function AssistantMessage({
         </header>
       ) : null}
       {message.content || !pictures.length ? (
-        <div className="chat-prose min-w-0 pr-1">
+        <div ref={wordsRef} className="chat-prose min-w-0">
           {message.content ? (
             <StreamingMarkdown
               content={message.content}
@@ -914,7 +920,7 @@ function AssistantMessage({
               onRevealingChange={setRevealing}
             />
           ) : (
-            <div className="font-sans text-body text-ink-faint thinking-shimmer">
+            <div className="font-sans text-sm text-ink-faint thinking-shimmer">
               thinking
             </div>
           )}
@@ -923,20 +929,24 @@ function AssistantMessage({
       {pictures.length ? (
         <ReplyPictures pictures={pictures} sessionId={sessionId} />
       ) : null}
-      {!message.streaming && !(revealing && message.content) ? (
-        // A footer under a reply this list watched being written arrives
+      {settled ? (
+        // A foot under a reply this list watched being written arrives
         // once the last word has landed; one under a reply from the
         // transcript was always there.
         <div
           className="chat-reply-footer-slot"
-          data-arrived={watched ? '' : undefined}
+          data-arrived={watched && foot === 'full' ? '' : undefined}
+          data-foot={foot}
         >
-          <ReplyFooter
+          <ReplyFoot
             message={message}
             copySource={copySource}
             agentName={agentName}
             turnDurationMs={turnDurationMs}
             changedFiles={changedFiles ?? []}
+            menu={menu}
+            words={wordsRef}
+            kind={foot}
           />
         </div>
       ) : null}
@@ -961,11 +971,11 @@ function SummaryCard({
   const [copied, setCopied] = useState(false)
   return (
     <article
-      className="chat-message flex flex-col gap-2 rounded-xl bg-card px-3.5 py-3 ring-1 ring-card-edge"
+      className="chat-message flex flex-col gap-2 rounded-lg border border-edge bg-card px-3.5 py-3"
       data-message-role="assistant"
       data-side-chat-summary=""
     >
-      <header className="flex items-center gap-1.5 font-sans text-xs font-medium text-ink-faint">
+      <header className="flex items-center gap-2 font-sans text-body font-medium text-ink-faint">
         <Sparkles aria-hidden className="size-4 shrink-0" />
         Summary for the main chat
       </header>
@@ -1015,13 +1025,13 @@ function ForkMarks({ messageId }: { messageId: string }) {
   const open = sideChat?.open
   if (!marks?.length || !open) return null
   return (
-    <div className="flex w-full flex-col items-start gap-0.5">
+    <div className="flex w-full flex-col items-start">
       {marks.map((mark) => (
         <Pressable
           key={mark.id}
           data-side-chat-mark={mark.id}
           onClick={() => open(mark.id)}
-          className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 font-sans text-xs text-ink-faint hover:bg-surface-hover hover:text-ink max-sm:min-h-control-touch"
+          className="chat-quiet-row"
         >
           <MessagesSquare aria-hidden className="size-4 shrink-0" />
           <span className="min-w-0 truncate">
@@ -1030,236 +1040,6 @@ function ForkMarks({ messageId }: { messageId: string }) {
         </Pressable>
       ))}
     </div>
-  )
-}
-
-const FILE_CHIP_ICONS: [RegExp, typeof FileIcon][] = [
-  [/\.(pdf|md|txt|docx?)$/i, FileText],
-  [
-    /\.(html?|json|jsx?|tsx?|mjs|cjs|css|ya?ml|toml|sh|py|rs|go|rb|java|kt|swift|sql)$/i,
-    FileCode,
-  ],
-]
-
-/** How many file chips show before the rest fold into "+N more". */
-const VISIBLE_FILE_CHIPS = 2
-
-function ChangedFileChip({
-  file,
-  onOpen,
-}: {
-  file: ChangedFile
-  onOpen?: (path: string) => void
-}) {
-  const Icon =
-    file.kind === 'delete'
-      ? Trash2
-      : (FILE_CHIP_ICONS.find(([pattern]) => pattern.test(file.name))?.[1] ??
-        FileIcon)
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Pressable
-            className="chat-reply-chip"
-            data-reply-file={file.path}
-            data-kind={file.kind}
-            onClick={() => onOpen?.(file.path)}
-          >
-            <Icon aria-hidden className="size-4 shrink-0 text-ink-faint" />
-            <span className="chat-reply-chip__name">{file.name}</span>
-            {file.additions > 0 ? (
-              <span className="chat-reply-chip__stat" data-sign="plus">
-                +{file.additions}
-              </span>
-            ) : null}
-            {file.deletions > 0 ? (
-              <span className="chat-reply-chip__stat" data-sign="minus">
-                −{file.deletions}
-              </span>
-            ) : null}
-          </Pressable>
-        }
-      />
-      <TooltipContent side="top">{file.path}</TooltipContent>
-    </Tooltip>
-  )
-}
-
-/**
- * The line under a reply: how long the turn took and when it landed, a copy
- * button, a menu for the rarer actions, and a chip per file the turn wrote
- * (the first two, then "+N more" with the rest's totals that unfolds). All
- * of it is always on show; a reader should not have to hunt for the tools.
- */
-function ReplyFooter({
-  message,
-  copySource,
-  agentName,
-  turnDurationMs,
-  changedFiles,
-}: {
-  message: AssistantMessageType
-  copySource?: string | (() => string)
-  agentName?: string
-  turnDurationMs: number | null
-  changedFiles: ChangedFile[]
-}) {
-  useDateTimeFormat()
-  const sideChat = useContext(AskInSideChatContext)
-  const sideReplies = useContext(SideChatRepliesContext)
-  const fork = sideChat?.fork
-  const forkHere = fork ? () => fork(entryIdOfMessage(message.id)) : undefined
-  const openFile = useOpenMessageFile()
-  const [showAllFiles, setShowAllFiles] = useState(false)
-  const visible = showAllFiles
-    ? changedFiles
-    : changedFiles.slice(0, VISIBLE_FILE_CHIPS)
-  const folded = showAllFiles ? [] : changedFiles.slice(VISIBLE_FILE_CHIPS)
-  const foldedAdditions = folded.reduce((n, f) => n + f.additions, 0)
-  const foldedDeletions = folded.reduce((n, f) => n + f.deletions, 0)
-  const open = openFile ? (path: string) => void openFile({ path }) : undefined
-  return (
-    <footer className="chat-reply-footer" data-reply-footer="">
-      <span className="chat-reply-meta" data-reply-meta="">
-        {turnDurationMs !== null ? (
-          <>
-            <Tooltip>
-              <TooltipTrigger
-                render={<span>{formatTurnDuration(turnDurationMs)}</span>}
-              />
-              <TooltipContent side="top">
-                Time from your message to this reply
-              </TooltipContent>
-            </Tooltip>
-            <span className="chat-reply-meta__dot" aria-hidden>
-              ·
-            </span>
-          </>
-        ) : null}
-        <Tooltip>
-          <TooltipTrigger
-            render={<span>{formatReplyClock(message.createdAt)}</span>}
-          />
-          <TooltipContent side="top">When the reply landed</TooltipContent>
-        </Tooltip>
-      </span>
-      {copySource !== undefined ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={<CopyMessageButton text={copySource} label="Copy reply" />}
-          />
-          <TooltipContent side="top">Copy reply</TooltipContent>
-        </Tooltip>
-      ) : null}
-      {forkHere ? (
-        // Next to Copy on wide screens; in the menu on phones (§2.3.1).
-        <IconButton
-          label="Side chat"
-          tooltipSide="top"
-          size="sm"
-          data-message-action="side-chat"
-          className="relative max-sm:hidden"
-          onClick={forkHere}
-        >
-          <MessagesSquare className="size-4 shrink-0" aria-hidden />
-        </IconButton>
-      ) : null}
-      {sideReplies && message.content ? (
-        <Button
-          type="button"
-          variant="quiet"
-          size="xs"
-          data-bring-back=""
-          className="max-sm:h-control-touch"
-          onClick={() => sideReplies.bringBack(message.content)}
-        >
-          <CornerDownLeft className="size-4 shrink-0" aria-hidden />
-          {sideReplies.bringBackLabel}
-        </Button>
-      ) : null}
-      <DropdownMenu>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <DropdownMenuTrigger
-                render={
-                  <Pressable className="chat-message-action relative flex size-12 shrink-0 cursor-pointer items-center justify-center text-ink-ghost hover:text-ink sm:size-5" />
-                }
-                aria-label="More reply actions"
-                data-message-action="more"
-              >
-                <Ellipsis className="size-4 shrink-0" aria-hidden />
-              </DropdownMenuTrigger>
-            }
-          />
-          <TooltipContent side="top">More</TooltipContent>
-        </Tooltip>
-        <ChatMenuContent align="start" sideOffset={6} className="min-w-52">
-          {forkHere ? (
-            <ChatMenuItem className="sm:hidden" onClick={forkHere}>
-              <MessagesSquare aria-hidden />
-              Side chat
-            </ChatMenuItem>
-          ) : null}
-          {sideChat && message.content ? (
-            <ChatMenuItem
-              onClick={() =>
-                sideChat.ask({
-                  messageId: message.id,
-                  text: message.content,
-                  agent: message.agent || agentName,
-                })
-              }
-            >
-              <MessageSquareQuote aria-hidden />
-              Ask about this in side chat
-            </ChatMenuItem>
-          ) : null}
-          <ChatMenuItem onClick={() => downloadReply(message)}>
-            <Download aria-hidden />
-            Download as Markdown
-          </ChatMenuItem>
-        </ChatMenuContent>
-      </DropdownMenu>
-      {visible.map((file) => (
-        <ChangedFileChip key={file.path} file={file} onOpen={open} />
-      ))}
-      {folded.length > 0 ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Pressable
-                className="chat-reply-chip"
-                data-reply-more-files={folded.length}
-                onClick={() => setShowAllFiles(true)}
-              >
-                <FileIcon
-                  aria-hidden
-                  className="size-4 shrink-0 text-ink-faint"
-                />
-                <span className="chat-reply-chip__name">
-                  +{folded.length} more
-                </span>
-                {foldedAdditions > 0 ? (
-                  <span className="chat-reply-chip__stat" data-sign="plus">
-                    +{foldedAdditions}
-                  </span>
-                ) : null}
-                {foldedDeletions > 0 ? (
-                  <span className="chat-reply-chip__stat" data-sign="minus">
-                    −{foldedDeletions}
-                  </span>
-                ) : null}
-              </Pressable>
-            }
-          />
-          <TooltipContent side="top">
-            {folded.map((f) => f.path).join('\n')}
-          </TooltipContent>
-        </Tooltip>
-      ) : null}
-    </footer>
   )
 }
 
@@ -1397,99 +1177,7 @@ function StreamingMarkdown({
       data-assistant-stream-surface=""
       data-streaming={live || undefined}
     >
-      <Markdown
-        streaming={live}
-        className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base"
-      >
-        {shown}
-      </Markdown>
+      <Markdown streaming={live}>{shown}</Markdown>
     </div>
   )
-}
-
-/**
- * The provider that served a reply, from its model id's first segment
- * (`openrouter/aion-labs/aion-3.5` → `openrouter`), so the reply wears that
- * provider's logo rather than a letter tile. `null` for a bare model id.
- */
-/**
- * Who answered, in the header: the model's name, the provider that served
- * it and how it is paid for; the raw id stays in the tooltip.
- */
-function ReplyModel({
-  model,
-  providerId,
-}: {
-  model: string
-  providerId: string | null
-}) {
-  const provider = providerId ? rememberedProvider(providerId) : undefined
-  const providerLabel = providerName(providerId, provider?.display_name)
-  // A reply records no account: the one in use now may not be the one that
-  // answered (the chat or the global account changed since), so a past
-  // reply names its provider and how it is paid for, never an account.
-  const account = null
-  const name = formatModelLabel(replyModelName(model, providerId))
-  const title = modelIdentityTitle({
-    modelLabel: name,
-    providerLabel,
-    kind: connectionKindOf(providerId, provider),
-    account,
-  })
-  return (
-    <span className="chat-agent-model" title={`${title}\n${model}`}>
-      <ModelMark
-        modelId={model}
-        modelLabel={name}
-        providerId={providerId}
-        providerIconSvg={provider?.icon_svg}
-        providerLabel={providerLabel ?? name}
-      />
-      <Badge>
-        <span className="truncate">{name}</span>
-      </Badge>
-      <ModelDetailsPopover
-        modelId={model}
-        modelLabel={name}
-        providerId={providerId}
-        providerLabel={providerLabel}
-        provider={provider}
-        account={account}
-        align="start"
-        className="-my-1 min-w-0"
-      >
-        <ModelIdentityMeta
-          providerId={providerId}
-          providerLabel={providerLabel}
-          provider={provider}
-          account={account}
-          className="text-meta"
-        />
-      </ModelDetailsPopover>
-    </span>
-  )
-}
-
-/** The model half of a reply's model id (`openrouter/aion-labs/aion-3.5` →
- *  `aion-3.5`, `openai-codex::gpt-5` → `gpt-5`). */
-export function replyModelName(
-  model: string,
-  providerId: string | null,
-): string {
-  const keyed = model.split(CATALOG_MODEL_KEY_SEP)
-  const bare =
-    keyed.length > 1 ? keyed.slice(1).join(CATALOG_MODEL_KEY_SEP) : model
-  const withoutProvider =
-    providerId && bare.startsWith(`${providerId}/`)
-      ? bare.slice(providerId.length + 1)
-      : bare
-  return withoutProvider.split('/').at(-1) || withoutProvider
-}
-
-export function replyProvider(model: string | null | undefined): string | null {
-  // A catalog key (`anthropic::claude-…`) names its provider before the `::`.
-  const keyed = model?.indexOf(CATALOG_MODEL_KEY_SEP) ?? -1
-  if (model && keyed > 0) return model.slice(0, keyed)
-  const slash = model?.indexOf('/') ?? -1
-  return model && slash > 0 ? model.slice(0, slash) : null
 }

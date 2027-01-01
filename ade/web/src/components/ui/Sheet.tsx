@@ -9,7 +9,9 @@ interface SheetProps {
 
 /**
  * The app's full-height shell. On a phone it tracks the visual viewport, so
- * a raised keyboard shrinks the column instead of covering its foot.
+ * a raised keyboard shrinks the column instead of covering its foot. The
+ * shell clears the status bar; whoever stands at its foot clears the home
+ * indicator.
  */
 export function Sheet({ children, className }: SheetProps) {
   const ref = useRef<HTMLDivElement>(null)
@@ -18,7 +20,7 @@ export function Sheet({ children, className }: SheetProps) {
     <div
       ref={ref}
       className={cn(
-        'w-full min-h-dvh bg-bg flex flex-col h-dvh overflow-hidden isolate',
+        'app-safe-top w-full min-h-dvh bg-bg flex flex-col h-dvh overflow-hidden isolate',
         className,
       )}
     >

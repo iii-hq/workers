@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { SheetPage } from '@/components/ui/SheetNavigation'
 import { DirectoryPicker } from './DirectoryPicker'
+import { FolderNotice } from './FolderNotice'
 
 vi.mock('@/lib/backend/folders', () => ({
   listSavedFolders: vi.fn().mockResolvedValue([]),
@@ -58,7 +59,15 @@ describe('DirectoryPicker narrow layout', () => {
     expect(
       source.match(/embedded \|\| mobileSheet \? 'min-h-0 flex-1'/g),
     ).toHaveLength(2)
-    expect(source).toContain('[overflow-wrap:anywhere]')
-    expect(source).toContain('h-[min(36rem,calc(100dvh-1.5rem))]')
+    expect(source).toContain('h-[calc(100dvh-1.5rem)]')
+    const refused = renderToStaticMarkup(
+      <FolderNotice
+        problem={{
+          title: "Can't use this folder",
+          path: `/srv/${'legacy-billing'.repeat(20)}`,
+        }}
+      />,
+    )
+    expect(refused).toContain('[overflow-wrap:anywhere]')
   })
 })

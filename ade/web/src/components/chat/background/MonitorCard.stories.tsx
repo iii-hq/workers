@@ -4,14 +4,14 @@ import {
   backgroundItems,
   deployEvents,
 } from '@/stories/fixtures/background-fixtures'
-import { BackgroundCallChip } from './BackgroundCallChip'
+import { BackgroundCallLine } from './BackgroundCallLine'
 import { MonitorCard } from './MonitorCard'
 
 const NOW = Date.now()
 const items = backgroundItems(NOW)
 const events = deployEvents(NOW)
 
-/* The card under a Monitor call (acp-agents §4) and the chip on a call that
+/* The card under a Monitor call (acp-agents §4) and the line of a call that
    started a shell (§3.4), the Acme demo. */
 const meta = {
   title: 'Chat/Background/MonitorCard',
@@ -56,8 +56,8 @@ export const Ended: Story = {
   },
 }
 
-/** The chips on shell calls: running, stopping, exited 0 and 1, stopped, lost. */
-export const ShellChips: Story = {
+/** The lines of shell calls: running, stopping, exited 0 and 1, stopped, lost. */
+export const ShellLines: Story = {
   render: () => (
     <div className="flex flex-col items-start gap-2">
       {[
@@ -68,7 +68,12 @@ export const ShellChips: Story = {
         items.tail,
         { ...items.tail, id: 'lost', n: 6, state: 'lost' as const },
       ].map((item) => (
-        <BackgroundCallChip key={item.id} item={item} onOpen={fn()} />
+        <BackgroundCallLine
+          key={item.id}
+          item={item}
+          action="Show its output"
+          onOpen={fn()}
+        />
       ))}
     </div>
   ),

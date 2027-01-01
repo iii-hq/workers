@@ -1,7 +1,7 @@
 import { CornerDownLeft, Maximize2 } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
-import { Dialog, DialogContent, DialogTitle } from '@/components/shadcn/dialog'
+import { Dialog, DialogTitle } from '@/components/shadcn/dialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { attachmentsFromFiles } from '@/lib/attachments/from-files'
 import { withOwnNames } from '@/lib/attachments/names'
@@ -27,6 +27,7 @@ import {
 import { AgentProfilePicker } from './AgentProfilePicker'
 import { AttachmentButton } from './AttachmentButton'
 import { AttachmentChip } from './AttachmentChip'
+import { ChatSheetContent, useActionSize } from './ChatSheet'
 import { DirectoryPicker } from './DirectoryPicker'
 import { ModelPicker } from './ModelPicker'
 import {
@@ -34,6 +35,10 @@ import {
   type SystemPromptState,
 } from './system-prompt-selection'
 import { VoiceSetupMic } from './VoiceSetupMic'
+
+// viewport: phone chrome — the dialog is a bottom sheet below 640px, its
+// toolbar in two rows there (the pickers, then the actions); see
+// viewport-breakpoint-conformance.test.ts.
 
 export interface NewChatDraft {
   text: string
@@ -190,6 +195,7 @@ export function NewChatDialog({
     attachments,
   })
 
+  const actionSize = useActionSize()
   const ready = text.trim().length > 0
   const create = () => {
     if (!ready) return
@@ -203,9 +209,9 @@ export function NewChatDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
+      <ChatSheetContent
+        width="lg"
         aria-describedby={undefined}
-        className="flex w-[min(56rem,calc(100vw-2rem))] max-w-none [--dialog-max-width:none] flex-col gap-0 overflow-visible bg-dialog-surface p-0 font-inter text-foreground ring-1 ring-dialog-edge"
         initialFocus={textareaRef}
       >
         <DialogTitle className="sr-only">New chat</DialogTitle>
@@ -213,7 +219,7 @@ export function NewChatDialog({
         {/* Where: the project the chat works in, as a dropdown chip in the
  corner. The caret and the tooltip say it can be changed; the
  path lives in the tooltip so the chip stays one word wide. */}
-        <div className="flex h-12 items-center gap-2 border-b border-border pr-12 pl-2">
+        <div className="flex h-12 shrink-0 items-center gap-2 pt-1 pr-11 pl-3 max-sm:-mt-1.5 max-sm:h-11 max-sm:pt-0 max-sm:pr-12 max-sm:pl-0">
           <DirectoryPicker
             value={workingDir}
             onChange={(dir) => {
@@ -237,6 +243,7 @@ export function NewChatDialog({
           {onOpenFull ? (
             <IconButton
               label="Open as a full chat"
+              size={actionSize}
               tooltipSide="bottom"
               onClick={openFull}
               className="ml-auto"
@@ -269,14 +276,14 @@ export function NewChatDialog({
             event.preventDefault()
             attach(await attachmentsFromFiles(files))
           }}
-          rows={6}
-          className="min-h-44 w-full resize-none bg-transparent px-4 py-3 text-sm leading-6 text-foreground outline-none placeholder:text-ink-ghost"
+          rows={5}
+          className="min-h-36 w-full flex-1 resize-none bg-transparent px-5.5 py-3 text-lg leading-6.25 text-ink outline-none placeholder:text-ink-ghost max-sm:px-2 max-sm:text-base max-sm:leading-6"
         />
 
         {attachments.length > 0 ? (
           <ul
             aria-label="Attachments"
-            className="flex flex-wrap gap-1.5 px-4 pb-2"
+            className="flex shrink-0 flex-wrap gap-1.5 px-5.5 pb-3 max-sm:px-2"
           >
             {attachments.map((attachment) => (
               <li key={attachment.id}>
@@ -297,7 +304,7 @@ export function NewChatDialog({
         {/* How: the model, then the agent profile (the composer's order);
  then the composer's own tools — the mic, attach — and the one
  action. The row is the recording bar's containing block. */}
-        <div className="new-chat-dialog-toolbar relative flex h-14 items-center justify-between gap-3 px-3">
+        <div className="new-chat-dialog-toolbar relative flex min-h-14 shrink-0 items-center justify-between gap-3 border-t border-edge px-3 max-sm:flex-col max-sm:items-stretch max-sm:gap-1 max-sm:px-0 max-sm:pt-2">
           <div className="flex min-w-0 items-center gap-1">
             <ModelPicker
               value={model}
@@ -326,15 +333,16 @@ export function NewChatDialog({
             <AttachmentButton onAttach={attach} />
             <Button
               type="button"
+              size={actionSize}
               onClick={create}
               disabled={!ready}
-              className="ml-1 pr-1.5"
+              className="ml-1 max-sm:flex-1"
             >
               Create
               {/* The send-key cap rides on the primary fill in its own ink. */}
               <span
                 aria-hidden
-                className="inline-flex h-5 min-w-5 items-center justify-center gap-0.5 rounded-md bg-primary-foreground/15 px-0.5 text-xs text-primary-foreground/80"
+                className="-mr-2 inline-flex h-5 min-w-5 items-center justify-center gap-0.5 rounded-md bg-primary-foreground/15 px-0.5 text-xs text-primary-foreground/80 max-sm:hidden"
               >
                 {sendModifiers.map((cap) => (
                   <span key={cap}>{cap}</span>
@@ -344,7 +352,7 @@ export function NewChatDialog({
             </Button>
           </div>
         </div>
-      </DialogContent>
+      </ChatSheetContent>
     </Dialog>
   )
 }

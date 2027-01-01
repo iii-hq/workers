@@ -92,10 +92,9 @@ describe('the list grouped by project (§1.3.1)', () => {
     expect(order).toEqual([...order].sort((a, b) => a - b))
   })
 
-  it('heads a project with its coloured folder and name; the folders are in its hover card', () => {
+  it('heads a project with its colour and name; the folders are in its hover card', () => {
     const html = render()
     expect(html).toContain('data-project-color="teal"')
-    expect(html).toContain('--folder-top:var(--color-project-teal-top)')
     // The name gets the row's width: no "3 folders" beside it.
     expect(html).not.toContain('3 folders')
     // The folders show on hover, in a card, not in the list.
@@ -113,7 +112,7 @@ describe('the list grouped by project (§1.3.1)', () => {
     expect(render()).toContain('No conversations yet')
   })
 
-  it('keeps every chat row to one line: no description or status', () => {
+  it('says where a chat runs under its title, never its description', () => {
     const html = render()
     expect(html).toContain('Webhook retries')
     expect(html).not.toContain(
@@ -133,14 +132,17 @@ describe('the list grouped by project (§1.3.1)', () => {
     expect(atLaunch).not.toContain('data-chat-folder')
   })
 
-  it('puts New project next to New chat', () => {
+  it('keeps New project and New chat together in the header', () => {
     const html = render({ onCreate: vi.fn() })
-    expect(html.indexOf('New project')).toBeGreaterThan(
-      html.indexOf('New chat'),
+    const actions = html.slice(
+      html.indexOf('aria-label="Chat actions"'),
+      html.indexOf('</nav>'),
     )
+    expect(actions).toContain('aria-label="New project"')
+    expect(actions).toContain('aria-label="New chat"')
   })
 
-  it('keeps the folder grouping and one-line rows on an engine without projects', () => {
+  it('keeps the folder grouping on an engine without projects', () => {
     window.localStorage.setItem('iii-chat-grouping-chosen', '1')
     window.localStorage.setItem(
       'iii-chat-list-view',

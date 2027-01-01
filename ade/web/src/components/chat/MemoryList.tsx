@@ -27,16 +27,16 @@ export function MemoryList({
   // Below 24rem the date drops under its fact instead of squeezing it.
   return (
     <div className={cn('@container', className)}>
-      <ul data-memory-list className="flex flex-col gap-3">
+      <ul data-memory-list className="flex flex-col divide-y divide-edge">
         {items.map((item) => (
           <li
             key={item.key}
-            className="grid grid-cols-1 items-baseline gap-x-4 @sm:grid-cols-[minmax(0,1fr)_auto]"
+            className="grid grid-cols-1 items-baseline gap-x-4 gap-y-1 py-3 first:pt-0 last:pb-0 @sm:grid-cols-[minmax(0,1fr)_auto]"
           >
-            <p className="text-pretty wrap-break-word font-sans text-body leading-5 text-ink">
+            <p className="text-pretty wrap-break-word font-sans text-sm text-ink">
               {item.text}
             </p>
-            <span className="font-mono text-meta leading-5 tabular-nums text-ink-ghost">
+            <span className="font-mono text-body tabular-nums text-ink-faint">
               {item.pinned ? (
                 <span data-pinned>pinned{item.date ? ' · ' : ''}</span>
               ) : null}

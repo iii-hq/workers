@@ -6,8 +6,8 @@ import type { Conversation } from '@/types/chat'
 import { ChatView } from './ChatView'
 
 // Where the tray and the view its chips open are mounted, not what they draw.
-vi.mock('./background/ConversationBackground', () => ({
-  ConversationBackground: () => <div data-conversation-background="" />,
+vi.mock('./background/ConversationWork', () => ({
+  ConversationWork: () => <div data-conversation-background="" />,
 }))
 
 const conversation: Conversation = {

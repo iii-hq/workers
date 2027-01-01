@@ -32,7 +32,7 @@ const IMAGE_CLASS: Record<PictureSize, string> = {
 
 /** The box a picture takes while its bytes load, or when they can't. */
 const BOX_CLASS: Record<PictureSize, string> = {
-  reply: 'h-40 w-64 max-w-full rounded-lg',
+  reply: 'h-33 w-full rounded-lg border border-edge',
   thumbnail: 'size-40 rounded-md',
 }
 
@@ -97,14 +97,18 @@ export function MessagePicture({
           role="group"
           aria-label={`${picture.name}: can't load this image`}
           className={cn(
-            'flex flex-col items-center justify-center gap-1.5 bg-surface px-3 text-center font-sans text-meta text-ink-faint',
+            'flex flex-col items-center justify-center gap-1.5 bg-card px-3 text-center font-sans text-sm text-ink-faint',
             BOX_CLASS[size],
           )}
         >
           <TriangleAlert aria-hidden className="size-4 text-warn" />
           <span>Can't load this image</span>
           {retry ? (
-            <Button variant="secondary" size="sm" onClick={retry}>
+            <Button
+              variant="ghost"
+              className="pointer-coarse:h-control-touch"
+              onClick={retry}
+            >
               Retry
             </Button>
           ) : null}
@@ -115,7 +119,7 @@ export function MessagePicture({
           aria-label={`${picture.name}: loading`}
           aria-busy="true"
           className={cn(
-            'flex items-center justify-center bg-surface',
+            'flex items-center justify-center bg-card',
             BOX_CLASS[size],
           )}
         >

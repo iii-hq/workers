@@ -109,9 +109,9 @@ interface ReasoningEffortSliderProps {
 
 /**
  * Reasoning effort as a pill slider: drag, click a dot, or arrow the thumb
- * across the levels. The fill and the level name take on more of the accent
- * the further right the level sits, so the scale reads at a glance; the
- * level's description is the tooltip on the thumb and the name. Only the
+ * across the levels. The fill behind the thumb is a green wash and the level
+ * is written in the same green; its description is the tooltip on the thumb
+ * and the name. Only the
  * levels the model offers are stops, so the scale never implies a level
  * the model lacks; each stop is named under the track, the current one in
  * the page ink.
@@ -152,7 +152,7 @@ export function ReasoningEffortSlider({
     >
       <label
         htmlFor={id}
-        className="reasoning-effort__label truncate font-sans text-sm font-medium text-ink sm:text-body"
+        className="reasoning-effort__label truncate font-sans text-sm font-medium text-ink"
       >
         Reasoning effort
       </label>
@@ -199,7 +199,7 @@ export function ReasoningEffortSlider({
       {/* Every level name is stacked invisibly under the visible one so the
  cell keeps the widest label's width and the track never resizes. */}
       <span
-        className="reasoning-effort__value grid font-sans text-sm font-semibold capitalize sm:text-body"
+        className="reasoning-effort__value grid font-sans text-sm font-medium capitalize"
         title={current.description}
       >
         {options.map((option) => (
@@ -239,7 +239,7 @@ export function ReasoningEffortSlider({
                   if (option.effort !== value) onChange(option.effort)
                 }}
                 className={cn(
-                  'reasoning-effort__stop font-sans text-xs',
+                  'reasoning-effort__stop font-sans text-body sm:text-xs',
                   current
                     ? 'font-medium text-ink'
                     : 'text-ink-faint hover:text-ink',

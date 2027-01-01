@@ -1,3 +1,5 @@
+import { formatTokens } from '@/lib/autocompact'
+import type { ConnectionKind } from '@/lib/provider-connection'
 import {
   CATALOG_MODEL_KEY_SEP,
   type ModelId,
@@ -134,6 +136,45 @@ export function getModelPresentation(
 export function formatEffortLabel(effort: string): string {
   if (!effort || effort === 'default') return ''
   return effort.charAt(0).toUpperCase() + effort.slice(1)
+}
+
+/** `1.25`, `0.075`: a price without the digits nobody compares. */
+function dollars(value: number): string {
+  return `$${Number(value.toPrecision(3))}`
+}
+
+/**
+ * What tells two models of a provider apart at a glance: how much they read
+ * at once and, on an API key, what a million tokens cost in and out. A plan
+ * is not billed by the token and a local model costs nothing, so neither
+ * shows a price. `null` when the catalog says nothing of either.
+ */
+export function modelFacts(
+  option: Pick<ModelOption, 'contextWindow' | 'price'>,
+  kind: ConnectionKind,
+): { short: string; spoken: string } | null {
+  const short: string[] = []
+  const spoken: string[] = []
+  if (option.contextWindow) {
+    const size = formatTokens(option.contextWindow)
+    short.push(size)
+    spoken.push(`${size} tokens of context`)
+  }
+  if (kind === 'api' && option.price) {
+    const { input, output } = option.price
+    if (input === 0 && output === 0) {
+      short.push('Free')
+      spoken.push('free')
+    } else {
+      short.push(`${dollars(input)} / ${dollars(output)}`)
+      spoken.push(
+        `${dollars(input)} in and ${dollars(output)} out per million tokens`,
+      )
+    }
+  }
+  return short.length > 0
+    ? { short: short.join(' · '), spoken: spoken.join(', ') }
+    : null
 }
 
 export interface ProviderPresentation {

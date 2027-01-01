@@ -412,19 +412,17 @@ describe('ChatAside on a phone', () => {
     window.localStorage.setItem('iii-chat-aside-tab', 'side-chat')
   })
 
-  it('is a drawer from the right: the name, close, tabs and options', () => {
+  it('is a page over the chat: what it is, whose, the way back, tabs and options', () => {
     mocks.ctx = makeCtx([main, fork])
     render()
     const panel = document.querySelector('[data-side-panel-phone]')
     expect(panel?.getAttribute('role')).toBe('dialog')
-    // A drawer (chat-projects §0.5), not the whole screen.
+    // The whole screen, so a side chat's composer has the keyboard's width.
     expect(panel?.hasAttribute('data-side-panel-drawer')).toBe(true)
-    expect(panel?.className).toContain('right-0')
-    // Named "Context" for assistive tech; nothing above the conversation's
-    // name reads "Side panel" (§1.3.6).
+    expect(panel?.className).toContain('inset-0')
     expect(panel?.getAttribute('aria-label')).toBe('Context')
     expect(panel?.textContent).not.toContain('Side panel')
-    expect(panel?.textContent?.startsWith('Main')).toBe(true)
+    expect(panel?.querySelector('header')?.textContent).toBe('ContextMain')
     expect(button('Close the context pane')).toBeDefined()
     expect(button('Side chat options')).toBeDefined()
     expect(

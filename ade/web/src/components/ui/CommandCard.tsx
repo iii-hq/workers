@@ -1,4 +1,4 @@
-import { Check, Copy, SquareTerminal } from '@iii-workers/icons'
+import { Check, Copy } from '@iii-workers/icons'
 import type * as React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
@@ -15,21 +15,17 @@ type CopyState = 'idle' | 'copied' | 'failed'
 interface CommandCardProps {
   /** The command, verbatim — shown after the `$` prompt and copied. */
   command: string
-  /** Header label beside the terminal glyph. */
-  label?: string
   /** Output lines under the command (e.g. a live install log). */
   children?: React.ReactNode
   className?: string
 }
 
 /**
- * A shell command on a card: a header strip with the terminal glyph, a
- * label and a copy button, then the command in mono with any output
- * streamed beneath it.
+ * A shell command to run elsewhere: the command in mono with its copy button
+ * beside it, and any output streamed beneath.
  */
 export function CommandCard({
   command,
-  label = 'Terminal',
   children,
   className,
 }: CommandCardProps) {
@@ -64,25 +60,17 @@ export function CommandCard({
     <div
       data-keep-mono
       className={cn(
-        'overflow-hidden rounded-xl bg-card ring-1 ring-card-edge',
+        'flex flex-col rounded-md border border-edge bg-card font-mono text-body leading-5',
         className,
       )}
     >
-      <div className="flex h-11 items-center gap-2.5 border-b border-card-edge pr-1.5 pl-3">
-        <SquareTerminal
-          className="size-4 shrink-0 text-ink-faint"
-          aria-hidden
-        />
-        <span className="font-inter text-body font-medium text-ink">
-          {label}
-        </span>
-        {/* A failed copy says so in the card, not only in a tooltip (which
- touch never shows), so the reader knows to select it by hand. */}
-        {copyState === 'failed' ? (
-          <span className="ml-auto font-inter text-body text-warn">
-            Couldn't copy, select the command instead
+      <div className="flex min-h-11 items-center pl-3">
+        <span className="min-w-0 flex-1 py-2.5 break-words text-ink">
+          <span aria-hidden className="select-none text-ink-ghost">
+            {'$ '}
           </span>
-        ) : null}
+          {command}
+        </span>
         <span role="status" className="sr-only">
           {copyState === 'copied'
             ? 'Command copied'
@@ -94,19 +82,15 @@ export function CommandCard({
           <TooltipTrigger
             render={
               <Button
-                variant="ghost"
-                size="icon-sm"
+                variant="quiet"
+                size="icon-touch"
                 aria-label="Copy command"
-                className={cn(
-                  'text-ink-faint hover:text-ink',
-                  copyState !== 'failed' && 'ml-auto',
-                )}
                 onClick={handleCopy}
               >
                 {copyState === 'copied' ? (
-                  <Check className="size-4 text-accent-ink" aria-hidden />
+                  <Check className="text-ok" aria-hidden />
                 ) : (
-                  <Copy className="size-4" aria-hidden />
+                  <Copy aria-hidden />
                 )}
               </Button>
             }
@@ -120,15 +104,14 @@ export function CommandCard({
           </TooltipContent>
         </Tooltip>
       </div>
-      <div className="px-4 py-3.5 font-mono text-body leading-[1.6]">
-        <div className="flex gap-2.5">
-          <span aria-hidden className="select-none text-ink-ghost">
-            $
-          </span>
-          <span className="min-w-0 break-all text-ink">{command}</span>
-        </div>
-        {children ? <div className="mt-2">{children}</div> : null}
-      </div>
+      {/* A failed copy says so in the card, not only in a tooltip (which
+          touch never shows), so the reader knows to select it by hand. */}
+      {copyState === 'failed' ? (
+        <span className="px-3 pb-2.5 font-inter text-ink-faint">
+          Couldn't copy, select the command instead
+        </span>
+      ) : null}
+      {children ? <div className="px-3 pb-2.5">{children}</div> : null}
     </div>
   )
 }

@@ -2,7 +2,7 @@
 
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { seedClaudeAccountsForTests } from '@/lib/backend/claude-accounts'
 import type { ChatProject } from '@/lib/backend/projects'
@@ -321,5 +321,71 @@ describe('the Claude Code account row (§4.3.5)', () => {
     seedClaudeAccountsForTests({ usage: usageFixture(NOW), gate: 'update' })
     render({ conversation: claudeCode })
     expect(row()).toBeNull()
+  })
+})
+
+describe('on a phone', () => {
+  const row = (page: string) =>
+    dialog().querySelector<HTMLButtonElement>(
+      `[data-details-row="${page}"] button`,
+    )
+  const title = () => dialog().querySelector('h2')?.textContent
+  const press = (el: Element | null | undefined) =>
+    act(async () => (el as HTMLElement | null | undefined)?.click())
+  const option = (text: string) =>
+    [...dialog().querySelectorAll('label')].find((l) =>
+      l.textContent?.startsWith(text),
+    )
+
+  beforeEach(() => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('max-width'),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('opens a page per detail, comes back, and saves them together', async () => {
+    const { onSave } = render()
+    expect(title()).toBe('Conversation details')
+    type(field('conversation-title'), 'Retry policy')
+
+    await press(row('project'))
+    expect(title()).toBe('Project')
+    await press(option('No project'))
+    await press(dialog().querySelector('[aria-label="Back"]'))
+    expect(title()).toBe('Conversation details')
+    expect(row('project')?.textContent).toContain('No project')
+    expect(field('conversation-title').value).toBe('Retry policy')
+
+    await press(button('Save'))
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Retry policy', projectId: 'none' }),
+    )
+  })
+
+  it('writes the permissions on Save, and only when they changed', async () => {
+    const onChange = vi.fn(async () => {})
+    const { onSave } = render({ permissions: { mode: 'auto', onChange } })
+    await press(row('permissions'))
+    await press(option('Manual'))
+    expect(onChange).not.toHaveBeenCalled()
+    await press(button('Save'))
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('manual')
+  })
+
+  it('asks before Full, and Cancel there keeps the mode', async () => {
+    const onChange = vi.fn(async () => {})
+    render({ permissions: { mode: 'auto', onChange } })
+    await press(row('permissions'))
+    await press(option('Full'))
+    expect(title()).toBe('Enable full permissions')
+    await press(button('Cancel'))
+    expect(title()).toBe('Permissions')
+    await press(button('Save'))
+    expect(onChange).not.toHaveBeenCalled()
   })
 })

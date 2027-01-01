@@ -29,15 +29,17 @@ import { base64ToBlob } from '@/lib/attachments/store'
 import { slashCommandLabel } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
+import { FileNameLabel } from './FileNameLabel'
+import { pillClass } from './lexical/pill'
 
-function chipIcon(type: string) {
+export function chipIcon(type: string) {
   if (type === 'text/x-skill') return Blocks
   return File
 }
 
 /* A skill chip reads `/coder/index`: the `skill:` namespace stays hidden
  here as it is in the command pill and the palette. */
-function chipName(attachment: Attachment): string {
+export function chipName(attachment: Attachment): string {
   if (attachment.type === 'text/x-skill') {
     return `/${slashCommandLabel(attachment.name)}`
   }
@@ -55,9 +57,8 @@ interface AttachmentChipProps {
   sessionId?: string
   /**
    * `composer` is the chip in a sentence, in the draft and after sending: the
-   * picture small, or a glyph, a hairline, the name, and the remove button — no
-   * size, so a row of them reads like words in the message. `default` is the transcript chip with its
-   * thumbnail, size and download.
+   * picture small, or a glyph, and the name, so it reads like a word of the
+   * message. `default` carries its thumbnail, size and download.
    */
   appearance?: 'default' | 'composer'
   /**
@@ -145,27 +146,33 @@ export function AttachmentChip({
   if (appearance === 'composer') {
     const small = image ? (thumbnail ?? drawn) : undefined
     // The same tile either way: nothing moves when the picture comes.
-    const glyph =
-      small && small !== broken ? (
-        <img
-          src={small}
-          alt=""
-          draggable={false}
-          onError={() => setBroken(small)}
-          // Its own edge, since it lies over the chip's.
-          className="size-full rounded-l-md object-cover outline -outline-offset-1 outline-foreground/15"
-        />
-      ) : image ? (
-        <ImageIcon size={16} aria-hidden className="text-ok" />
-      ) : (
-        <Icon size={16} aria-hidden className="text-ink-faint" />
-      )
+    const face = (
+      <>
+        <span className="flex size-4 shrink-0 items-center justify-center text-ink-faint">
+          {small && small !== broken ? (
+            <img
+              src={small}
+              alt=""
+              draggable={false}
+              onError={() => setBroken(small)}
+              className="size-full rounded-xs object-cover outline -outline-offset-1 outline-foreground/15"
+            />
+          ) : image ? (
+            <ImageIcon size={16} aria-hidden />
+          ) : (
+            <Icon size={16} aria-hidden />
+          )}
+        </span>
+        <FileNameLabel name={chipName(attachment)} className="leading-5" />
+      </>
+    )
     return (
       <span
         ref={lazy ? stored.ref : undefined}
         data-attachment-chip="composer"
         className={cn(
-          'inline-flex h-8 max-w-[min(28rem,100%)] items-center overflow-hidden rounded-md bg-surface font-inter text-sm text-ink ring-1 ring-inset ring-edge',
+          pillClass({}),
+          'max-w-[min(20rem,100%)]',
           (uploading || (wanted && waiting)) && 'upload-shine',
           className,
         )}
@@ -173,20 +180,14 @@ export function AttachmentChip({
       >
         {viewable ? (
           <>
-            {/* The whole chip but its X opens the picture: a tap on the
-                name is the only way to see it on a phone, which has no
-                hover preview. */}
+            {/* The whole chip opens the picture: a tap on the name is the
+                only way to see it on a phone, which has no hover preview. */}
             <ImageThumbnailButton
               title={thumbnailTitle}
               onClick={onChipClick}
-              className="h-full min-w-0 justify-start rounded-none"
+              className="h-full min-w-0 justify-start gap-1.25"
             >
-              <span className="flex size-8 shrink-0 items-center justify-center border-r border-edge">
-                {glyph}
-              </span>
-              <span className="min-w-0 truncate px-2.5" title={attachment.name}>
-                {chipName(attachment)}
-              </span>
+              {face}
             </ImageThumbnailButton>
             <ImageViewer
               open={viewer.open || (wanted && !waiting)}
@@ -206,19 +207,12 @@ export function AttachmentChip({
             />
           </>
         ) : (
-          <>
-            <span className="flex size-8 shrink-0 items-center justify-center border-r border-edge">
-              {glyph}
-            </span>
-            <span className="min-w-0 truncate px-2.5" title={attachment.name}>
-              {chipName(attachment)}
-            </span>
-          </>
+          face
         )}
         {onRemove ? (
           <Pressable
             onClick={() => onRemove(attachment.id)}
-            className="flex h-8 w-7 shrink-0 items-center justify-center text-ink-faint transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-inset"
+            className="-mr-1 flex size-5 shrink-0 items-center justify-center text-ink-faint transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-inset"
             aria-label={`remove ${attachment.name}`}
           >
             <X size={16} aria-hidden />
@@ -331,14 +325,16 @@ export async function downloadStoredAttachment(
  * `File` is gone (dropped on send, or never here after a reload), and the
  * store is the only copy.
  */
-function DownloadButton({
+export function DownloadButton({
   sessionId,
   attachmentId,
   name,
+  className,
 }: {
   sessionId: string
   attachmentId: string
   name: string
+  className?: string
 }) {
   const [state, setState] = useState<DownloadState>({ phase: 'idle' })
   const resetTimer = useRef<number | undefined>(undefined)
@@ -383,7 +379,10 @@ function DownloadButton({
           <Pressable
             onClick={() => void download()}
             disabled={state.phase === 'busy'}
-            className="text-ink-faint hover:text-accent-ink transition-colors shrink-0"
+            className={cn(
+              'text-ink-faint hover:text-accent-ink transition-colors shrink-0',
+              className,
+            )}
             aria-label={`download ${name}`}
           >
             {state.phase === 'busy' ? (
@@ -417,7 +416,7 @@ function saveBlob(blob: Blob, filename: string): void {
 }
 
 /** The preview data URL when one was kept, else an object URL over the File while the viewer is open. */
-function useImageSource(
+export function useImageSource(
   attachment: Attachment,
   open: boolean,
 ): string | undefined {

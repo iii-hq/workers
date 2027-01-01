@@ -11,16 +11,32 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
+import { MenuSheetTitle } from '@/components/sidebar/MenuSheetTitle'
 import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { refreshChatProjects } from '@/hooks/use-chat-projects'
-import { type ChatProject, deleteProject } from '@/lib/backend/projects'
+import {
+  type ChatProject,
+  deleteProject,
+  tildePath,
+} from '@/lib/backend/projects'
 
 /** "Its 4 conversations stay, under No project." */
 export function deleteProjectText(count: number): string {
   if (count === 0) return 'It has no conversations.'
   if (count === 1) return 'Its 1 conversation stays, under No project.'
   return `Its ${count} conversations stay, under No project.`
+}
+
+/** "3 conversations · ~/Projects/api", "No conversations · 2 folders" */
+function aboutProject(count: number, folders: readonly string[] = []): string {
+  const chats =
+    count === 0
+      ? 'No conversations'
+      : `${count} ${count === 1 ? 'conversation' : 'conversations'}`
+  const [only] = folders
+  if (!only) return chats
+  return `${chats} · ${folders.length === 1 ? tildePath(only) : `${folders.length} folders`}`
 }
 
 /**
@@ -38,7 +54,8 @@ export function ProjectMenu({
   remove = deleteProject,
   arrange,
 }: {
-  project: Pick<ChatProject, 'id' | 'name'>
+  project: Pick<ChatProject, 'id' | 'name'> &
+    Partial<Pick<ChatProject, 'folders'>>
   /** Conversations in the project, for the confirmation's text. */
   conversationCount: number
   onNewConversation: () => void
@@ -78,6 +95,10 @@ export function ProjectMenu({
           <TooltipContent side="bottom">More</TooltipContent>
         </Tooltip>
         <ChatMenuContent align="end" sideOffset={6} className="min-w-48">
+          <MenuSheetTitle
+            title={project.name}
+            description={aboutProject(conversationCount, project.folders)}
+          />
           <ChatMenuItem onClick={onNewConversation}>
             <SquarePen aria-hidden />
             New conversation

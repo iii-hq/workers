@@ -24,7 +24,7 @@ export function WorkersListView({
 
   if (running) {
     return (
-      <div className="border-t border-border">
+      <div className="chat-call-view">
         <ListHeader
           count={0}
           noun="workers"
@@ -42,7 +42,7 @@ export function WorkersListView({
   if (!resp) return null
 
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <ListHeader
         count={resp.workers.length}
         noun="workers"
@@ -79,7 +79,7 @@ function WorkerRow({ worker }: { worker: WorkerSummary }) {
         ) : null}
         {worker.os ? (
           <SmallChip>
-            <span className="iii-ui-eyebrow">os</span>
+            <span className="iii-ui-eyebrow">OS</span>
             <span className="ml-1 text-ink">{worker.os}</span>
           </SmallChip>
         ) : null}
@@ -90,7 +90,7 @@ function WorkerRow({ worker }: { worker: WorkerSummary }) {
           </SmallChip>
         ) : null}
       </div>
-      <div className="flex items-baseline gap-2 flex-wrap font-mono text-meta text-ink-faint">
+      <div className="flex items-baseline gap-2 flex-wrap font-mono text-xs text-ink-faint">
         <span title={worker.id}>id: {shortenId(worker.id)}</span>
         {worker.version ? <span>· v{worker.version}</span> : null}
         <span>
@@ -118,7 +118,7 @@ function WorkerRow({ worker }: { worker: WorkerSummary }) {
 function StatusBadge({ status }: { status: string }) {
   const variant = statusToVariant(status)
   return (
-    <span className={`font-mono text-meta rounded-sm px-1.5 py-0.5 ${variant}`}>
+    <span className={`font-mono text-xs rounded-sm px-1.5 py-0.5 ${variant}`}>
       {status}
     </span>
   )
@@ -137,7 +137,7 @@ function statusToVariant(status: string): string {
 
 function SmallChip({ children }: { children: ReactNode }) {
   return (
-    <span className="font-mono text-meta rounded-sm bg-paper-2 px-1.5 py-0.5">
+    <span className="font-mono text-xs rounded-sm bg-paper-2 px-1.5 py-0.5">
       {children}
     </span>
   )

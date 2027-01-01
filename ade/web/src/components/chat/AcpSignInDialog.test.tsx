@@ -270,7 +270,12 @@ describe('signing in to an ACP agent', () => {
       calls.startAcpSignIn.mock.calls[0][1],
     )
     expect(text()).toContain('Waiting for Codex…')
-    expect(dialog().contains(document.activeElement)).toBe(true)
+    // The dialog takes the focus a frame after it opens.
+    await act(() =>
+      vi.waitFor(() =>
+        expect(dialog().contains(document.activeElement)).toBe(true),
+      ),
+    )
   })
 
   it('keeps Continue focusable while it waits, so focus stays in the dialog', async () => {

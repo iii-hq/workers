@@ -1,4 +1,4 @@
-import { ArrowDown, ChevronDown } from '@iii-workers/icons'
+import { ArrowDown, Eye, LoaderCircle, TriangleAlert } from '@iii-workers/icons'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { AnimatePresence, motion } from 'motion/react'
 import {
@@ -19,18 +19,19 @@ import {
   useState,
   type WheelEvent,
 } from 'react'
+import { CallGroupHead } from '@/components/function-call/CallGroupHead'
+import { CallRowChevron } from '@/components/function-call/CallRow'
+import { CallRunCard } from '@/components/function-call/CallRunCard'
+import { callRuns } from '@/components/function-call/call-runs'
+import { isFileChange } from '@/components/function-call/call-words'
 import {
-  isErrorOutput,
+  callFailed,
+  isDeniedOutput,
   resultEnvelope,
 } from '@/components/function-call/FunctionCallCard'
 import {
-  isObserveCall,
-  ObserveRunCard,
-} from '@/components/function-call/ObserveRunCard'
-import {
   firstRendered,
   rawRedactor,
-  rowSummaryOf,
   useFunctionCallRenderers,
 } from '@/components/function-call/renderer-registry'
 import {
@@ -55,7 +56,6 @@ import {
 } from '@/components/shadcn/tooltip'
 import { ImageViewer } from '@/components/ui/ImageViewer'
 import { JumpPill } from '@/components/ui/JumpPill'
-import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
@@ -64,6 +64,7 @@ import {
   assistantCopyText,
   functionCallsByAssistant,
 } from '@/lib/function-call-copy'
+import { imageFileName } from '@/lib/markdown'
 import {
   entryIdOfMessage,
   notificationBindingId,
@@ -72,6 +73,9 @@ import {
 import {
   assistantHeaderIds,
   changedFilesFromCalls,
+  dayStarts,
+  formatDay,
+  replyEnds,
   turnDurationMs,
 } from '@/lib/turn-summary'
 import { cn } from '@/lib/utils'
@@ -283,8 +287,6 @@ const JUMP_LANDING_MS = 600
 
 /** A fast open shows nothing rather than a flash of the loading line. */
 const OPEN_INDICATOR_DELAY_MS = 150
-const HISTORY_EDGE_BUTTON_CLASS =
-  'cursor-pointer underline decoration-dotted underline-offset-2 hover:text-ink'
 
 /**
  * Transcript entry ids a placeholder row needs fetched: its own entry and,
@@ -637,6 +639,14 @@ export function MessageList({
     () => assistantHeaderIds(messages, agentName),
     [messages, agentName],
   )
+  // One foot per reply, under its last words, and none under a reply that is
+  // still being produced.
+  const turnLive = turnVisualPhase !== 'idle'
+  const replies = useMemo(
+    () => replyEnds(messages, turnLive),
+    [messages, turnLive],
+  )
+  const days = useMemo(() => dayStarts(messages), [messages])
   const rows = useMemo(
     () =>
       mergeThoughtRuns(
@@ -1554,10 +1564,12 @@ export function MessageList({
       scrollRowToCenter(container, card)
       // The answer controls first: the card's own header toggle comes before
       // them in the DOM, and landing there would not let the keyboard answer.
-      const control =
-        card.querySelector<HTMLElement>(
-          'input:not([disabled]), textarea:not([disabled]), select:not([disabled])',
-        ) ?? card.querySelector<HTMLElement>('button:not([disabled])')
+      const control = card.matches('[data-request-card]')
+        ? // Answered in the bar: the landing is for reading it.
+          card
+        : (card.querySelector<HTMLElement>(
+            'input:not([disabled]), textarea:not([disabled]), select:not([disabled])',
+          ) ?? card.querySelector<HTMLElement>('button:not([disabled])'))
       ;(control ?? card).focus({ preventScroll: true })
       if (typeof card.animate === 'function' && !reducedMotionRef.current) {
         card.animate(
@@ -1706,10 +1718,32 @@ export function MessageList({
 
   const listPad =
     density === 'dock'
-      ? 'px-3 py-5 @2xl:px-4 @2xl:py-6'
-      : 'px-3 py-5 @2xl:px-6 @2xl:py-7 @5xl:px-9 @5xl:py-8'
+      ? 'px-4 pt-4 pb-5'
+      : 'px-4 pt-4 pb-5 @2xl:px-5 @2xl:pt-6 @2xl:pb-7'
 
   const measureRow = windowed ? virtualizer.measureElement : undefined
+  /** What closes a reply: its foot, with the files its whole turn wrote. */
+  const footOf = (id: string) => {
+    const parts = replies.get(id)
+    return parts
+      ? {
+          foot: 'full' as const,
+          changedFiles: changedFilesFromCalls(
+            parts.flatMap((part) => fcallsByAssistant.get(part) ?? []),
+          ),
+        }
+      : { foot: 'part' as const }
+  }
+  /** The day, above the first message said on it. Inside the row's box, so
+   *  the window measures it with the row. */
+  const dayAbove = (id: string) => {
+    const at = days.get(id)
+    return at === undefined ? null : (
+      <div className="chat-divider chat-divider--day" data-day-divider="">
+        <span className="chat-divider__words">{formatDay(at)}</span>
+      </div>
+    )
+  }
   const renderFlatRow = (flat: FlatTimelineRow, index: number) => {
     const beforeGroup =
       isProseRow(flat) && flatRows[index + 1]?.kind === 'activity-group'
@@ -1773,13 +1807,15 @@ export function MessageList({
           animate={!reducedMotion && livePresentationKeys.has(summary.id)}
           staggerIndex={flat.staggerIndex}
         >
+          {dayAbove(summary.id)}
           <Message
             message={summary}
+            sessionId={sessionId}
             copyText={copyText}
             agentName={agentName}
             showHeader={headerIds.has(summary.id)}
             turnDurationMs={turnDurationMs(messages, summary.id)}
-            changedFiles={changedFilesFromCalls(calls ?? [])}
+            {...footOf(summary.id)}
             revealOnMount={
               !reducedMotion && livePresentationKeys.has(summary.id)
             }
@@ -1823,6 +1859,7 @@ export function MessageList({
         staggerIndex={flat.staggerIndex}
         className={cn(m.role === 'thought' && 'chat-thought-row')}
       >
+        {dayAbove(m.id)}
         <Message
           message={m}
           spawnContext={spawnContext}
@@ -1834,11 +1871,7 @@ export function MessageList({
           turnDurationMs={
             m.role === 'assistant' ? turnDurationMs(messages, m.id) : null
           }
-          changedFiles={
-            m.role === 'assistant'
-              ? changedFilesFromCalls(calls ?? [])
-              : undefined
-          }
+          {...(m.role === 'assistant' ? footOf(m.id) : {})}
           revealOnMount={
             !reducedMotion &&
             m.role === 'assistant' &&
@@ -1865,6 +1898,7 @@ export function MessageList({
         }}
         src={zoomedImage?.src}
         alt={zoomedImage?.alt ?? 'image'}
+        title={zoomedImage ? pictureTitle(zoomedImage) : undefined}
       />
       <section
         ref={containerRef}
@@ -1887,7 +1921,17 @@ export function MessageList({
           listPad,
         )}
         onScroll={handleScroll}
-        onClickCapture={pinInteractedRow}
+        onClickCapture={(event) => {
+          pinInteractedRow(event)
+          // What is opened stays where it was pressed: following the tail
+          // would push its own row off the top.
+          if (
+            (event.target as Element).closest(
+              '.chat-tool-group :is(.chat-tool-group__head, .chat-tool-row__main)[aria-expanded="false"]',
+            )
+          )
+            pauseTailFollow()
+        }}
         onFocusCapture={pinInteractedRow}
         onClick={(event) => {
           if (event.defaultPrevented) return
@@ -1921,7 +1965,7 @@ export function MessageList({
       >
         <div
           ref={contentRef}
-          className="chat-message-stack mx-auto flex max-w-180 flex-col gap-y-6 @2xl:gap-y-8"
+          className="chat-message-stack mx-auto flex flex-col gap-y-4"
         >
           {header}
           {history && messages.length > 0 ? (
@@ -1974,7 +2018,7 @@ export function MessageList({
         </div>
       ) : null}
       {tailState === 'paused' ? (
-        <div className="absolute bottom-3 left-1/2 z-10 -translate-x-1/2">
+        <div className="absolute bottom-1 left-1/2 z-10 -translate-x-1/2">
           <JumpPill
             tone={hasPendingApproval ? 'warn' : 'default'}
             onClick={
@@ -1987,7 +2031,7 @@ export function MessageList({
             }
             icon={<ArrowDown aria-hidden="true" className="text-current" />}
           >
-            {hasPendingApproval ? 'action required' : 'latest'}
+            {hasPendingApproval ? 'Action required' : 'Latest'}
           </JumpPill>
         </div>
       ) : null}
@@ -2013,6 +2057,12 @@ function TranscriptSpacer({ slot }: { slot: number }) {
  * measuring. It also carries the infinite-scroll sentinel (the forwarded
  * ref), which therefore sits exactly at the edge of what is loaded.
  */
+/** What the viewer calls a picture: its file's name, or what the text calls
+ *  one that travels in the message itself. */
+function pictureTitle({ src, alt }: { src: string; alt: string }): string {
+  return /^(data|blob):/.test(src) ? alt || 'Image' : imageFileName(src, alt)
+}
+
 const HistoryEdgeRow = forwardRef<
   HTMLDivElement,
   {
@@ -2029,37 +2079,44 @@ const HistoryEdgeRow = forwardRef<
         ? 'more'
         : 'beginning'
   return (
-    <div
-      ref={ref}
-      data-history-edge={state}
-      className="flex h-6 items-center justify-center font-mono text-meta text-ink-ghost"
-      aria-live="polite"
-    >
+    <div ref={ref} data-history-edge={state} aria-live="polite">
       {state === 'loading' ? (
-        <span className="animate-pulse">loading earlier messages…</span>
+        <>
+          <LoaderCircle
+            aria-hidden
+            className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
+          />
+          <span>Loading earlier messages…</span>
+        </>
       ) : state === 'error' ? (
-        <span className="flex items-center gap-2">
-          <span className="text-warn">earlier messages failed to load</span>
+        <>
+          <TriangleAlert aria-hidden className="size-4 shrink-0 text-warn" />
+          <span>Earlier messages failed to load</span>
           {onLoadOlder ? (
-            <Pressable
+            <Button
+              variant="ghost"
+              className="-my-3 h-control-touch"
               onClick={onLoadOlder}
-              className={HISTORY_EDGE_BUTTON_CLASS}
             >
-              retry
-            </Pressable>
+              Retry
+            </Button>
           ) : null}
-        </span>
+        </>
       ) : state === 'beginning' ? (
         <span className="truncate" title={startedBy}>
-          {startedBy ?? 'beginning of conversation'}
+          {startedBy ?? 'Beginning of conversation'}
         </span>
       ) : onLoadOlder ? (
         // The explicit path to older history: the only one when the page is
         // too short to scroll, and a visible promise that nothing loads on
         // its own while the reader sits at the tail.
-        <Pressable onClick={onLoadOlder} className={HISTORY_EDGE_BUTTON_CLASS}>
-          load earlier messages
-        </Pressable>
+        <Button
+          variant="quiet"
+          className="-my-3 h-control-touch"
+          onClick={onLoadOlder}
+        >
+          Load earlier messages
+        </Button>
       ) : null}
     </div>
   )
@@ -2167,12 +2224,12 @@ function useDwelledActivityKeys(
 }
 
 /**
- * A sequence of agent calls reads as one phase: one card whose header counts
- * the functions it called and whose rows are the calls. A batch seen live opens in full
- * until the agent moves past it; a settled batch keeps the latest call plus any
- * rich-display, approval, or live call visible, and the header chevron restores
- * every call in chronological order. The assistant's intermediate prose stays normal prose
- * after the card and doubles as the batch summary.
+ * A sequence of agent calls reads as one phase: one head that counts the
+ * steps and the calls as rows under it. A batch seen live opens in full until
+ * the agent moves past it; a settled batch is its head alone, plus any
+ * rich-display, approval, or live call, and the head opens every call in
+ * chronological order. One or two calls need no head: they are their rows. The
+ * assistant's intermediate prose stays normal prose after the batch.
  */
 function FunctionCallGroup({
   row,
@@ -2201,9 +2258,9 @@ function FunctionCallGroup({
   const liveBackgroundCalls = useLiveBackgroundCalls()
   // A batch observed live opens in full: its rows arrive one by one and the
   // reader watches them settle. Once the agent moves past it, and for a settled
-  // batch from the transcript, it folds to its latest call (plus anything a
-  // renderer keeps on display) behind the header, where "Called 11 functions"
-  // and a chevron say what is there.
+  // batch from the transcript, it folds behind its head (but for anything a
+  // renderer keeps on display), where "11 steps" and a chevron say what is
+  // there.
   const live = row.items.some(
     (item) =>
       item.kind === 'function-call' &&
@@ -2221,21 +2278,25 @@ function FunctionCallGroup({
     : row.items.length === 1
       ? 'function'
       : 'functions'
-  const failedCount = row.items.filter(
-    (item) =>
-      item.kind === 'function-call' &&
-      !item.message.running &&
-      !item.message.pendingApproval &&
-      // The same two signs the row's own status reads.
-      (isErrorOutput(item.message.output) ||
-        rowSummaryOf(renderers, item.message)?.failed === true),
-  ).length
+  const calls = useMemo(
+    () =>
+      row.items.flatMap((item) =>
+        item.kind === 'function-call' ? [item.message] : [],
+      ),
+    [row.items],
+  )
+  // Two calls stand on their own, unless one is a placeholder: a head keeps
+  // what is not read yet out of sight, and reads it when it opens.
+  const headed =
+    row.items.length > 2 ||
+    (row.items.length === 2 && calls.some((call) => call.unloaded))
   // Mounting settled means the window brought it back or history landed:
   // nothing in it is arriving, so nothing in it animates in.
   const [mountedSettled] = useState(!live)
-  const [expanded, setExpanded] = useState(
+  const [opened, setExpanded] = useState(
     () => expandedGroups.get(groupKey) ?? (!!defaultOpenCalls || live),
   )
+  const expanded = opened || !headed
   // A batch that ran live folds when it is over, as a reload would show it,
   // unless the reader chose or is in it. Read once, when it finishes. One that
   // mounted settled has nothing to fold: if open, a landing just revealed it.
@@ -2257,26 +2318,32 @@ function FunctionCallGroup({
       (renderer) =>
         renderer.isMatch(functionId) && renderer.metadata?.display === true,
     )
-  const collapsedItems = collapsedTimelineActivities(row.items, (call) => {
-    if (awaitingQuestionIds?.has(call.id)) return true
-    // A call whose shell or monitor still runs keeps its chip or live card
-    // in sight in a folded batch (acp-agents §3.4, §4).
-    if (call.functionCallId && liveBackgroundCalls.has(call.functionCallId))
-      return true
-    // Observe receipts stay visible as durable activity receipts without
-    // opting the engine renderer into the richer `display` presentation.
-    if (call.functionId === 'harness::observe') return true
-    if (call.unloaded) return hasDisplayRenderer(call.functionId)
+  const collapsedItems = collapsedTimelineActivities(
+    row.items,
+    (call) => {
+      if (awaitingQuestionIds?.has(call.id)) return true
+      // An edit's row says what its card does, and the batch's head counts it.
+      if (isFileChange(call.functionId)) return false
+      // A call whose shell or monitor still runs keeps its chip or live card
+      // in sight in a folded batch (acp-agents §3.4, §4).
+      if (call.functionCallId && liveBackgroundCalls.has(call.functionCallId))
+        return true
+      // Observe receipts stay visible as durable activity receipts without
+      // opting the engine renderer into the richer `display` presentation.
+      if (call.functionId === 'harness::observe') return true
+      if (call.unloaded) return hasDisplayRenderer(call.functionId)
 
-    const rendered = firstRendered(renderers, (renderer) => {
-      if (!renderer.isMatch(call.functionId) || call.pendingApproval)
-        return null
-      return call.running
-        ? (renderer.tryRenderRunning ?? renderer.tryRender)(call)
-        : renderer.tryRender(call)
-    })
-    return rendered?.renderer.metadata?.display === true
-  })
+      const rendered = firstRendered(renderers, (renderer) => {
+        if (!renderer.isMatch(call.functionId) || call.pendingApproval)
+          return null
+        return call.running
+          ? (renderer.tryRenderRunning ?? renderer.tryRender)(call)
+          : renderer.tryRender(call)
+      })
+      return rendered?.renderer.metadata?.display === true
+    },
+    live,
+  )
   const collapsedKeyValues = collapsedItems.map(timelineActivityPresentationKey)
   const collapsedKeySignature = collapsedKeyValues.join('\u0000')
   // biome-ignore lint/correctness/useExhaustiveDependencies: the primitive signature is the set's semantic identity.
@@ -2298,7 +2365,7 @@ function FunctionCallGroup({
   // panel. One event shows as itself: its text is the news.
   const rollsUp = observedOnly && !!onShowObservers && row.items.length > 1
   if (
-    !expanded &&
+    !opened &&
     focusMessageId != null &&
     (rollsUp || !collapsedItems.some(ownsFocusTarget)) &&
     row.items.some(ownsFocusTarget)
@@ -2381,19 +2448,26 @@ function FunctionCallGroup({
     return { item, index, key, semanticVisible, mounted, ordinal }
   })
 
-  // Consecutive observes fold into one "Observing N functions" row whose
-  // second line names them all; one observe on its own stays itself.
-  const presentedSegments: (typeof presentedItems)[] = []
-  for (const entry of presentedItems) {
-    const previous = presentedSegments.at(-1)
-    const observe =
-      entry.item.kind === 'function-call' && isObserveCall(entry.item.message)
-    const previousObserve =
-      previous?.[0].item.kind === 'function-call' &&
-      isObserveCall(previous[0].item.message)
-    if (previous && observe && previousObserve) previous.push(entry)
-    else presentedSegments.push([entry])
-  }
+  // Neighbours of one kind stand as one row: observes set up together,
+  // sub-agents sent together, attempts at the same thing, files read.
+  const didFail = (call: FunctionCallMessage) => callFailed(renderers, call)
+  const presentedSegments = callRuns(
+    presentedItems,
+    ({ item }) => (item.kind === 'function-call' ? item.message : null),
+    didFail,
+  )
+  // Attempts count by how the last one ended; a call somebody refused is no
+  // failure.
+  const failedCount = presentedSegments
+    .flatMap(({ kind, entries }) =>
+      kind === 'attempts' ? entries.slice(-1) : entries,
+    )
+    .filter(
+      ({ item }) =>
+        item.kind === 'function-call' &&
+        didFail(item.message) &&
+        !isDeniedOutput(item.message.output),
+    ).length
   const renderActivity = ({
     item,
     index,
@@ -2437,7 +2511,7 @@ function FunctionCallGroup({
     )
   }
 
-  if (rollsUp && !expanded) {
+  if (rollsUp && !opened) {
     const label = `${row.items.length} observer ${noun}`
     // Which observers the run came from, most recent first: two names, then
     // a count, so a run from several observers says so.
@@ -2463,27 +2537,23 @@ function FunctionCallGroup({
         <Tooltip>
           <TooltipTrigger
             render={
-              <Button
-                type="button"
-                variant="quiet"
+              <Pressable
                 onClick={onShowObservers}
                 aria-label={`${label}${sources ? ` from ${sources}` : ''} · show in Observers`}
-                className="-ml-3 max-w-full"
+                className="chat-tool-group__head"
               >
-                <ObserverIcon
-                  aria-hidden
-                  className="size-4 shrink-0 fill-warn"
-                />
-                <span className="font-medium text-ink tabular-nums">
-                  {row.items.length}
+                <Eye aria-hidden className="size-4 shrink-0 text-ink-faint" />
+                <span className="chat-tool-group__label">
+                  {row.items.length} {noun}
                 </span>
-                <span>{noun}</span>
-                {sources ? (
-                  <span className="min-w-0 truncate" data-observer-sources="">
-                    · {sources}
-                  </span>
-                ) : null}
-              </Button>
+                <span
+                  className="chat-tool-group__subjects"
+                  data-observer-sources=""
+                >
+                  {sources}
+                </span>
+                <CallRowChevron />
+              </Pressable>
             }
           />
           <TooltipContent side="bottom">Show in Observers</TooltipContent>
@@ -2512,53 +2582,39 @@ function FunctionCallGroup({
       data-function-call-count={row.items.length}
       data-mounted-settled={mountedSettled ? '' : undefined}
       data-expanded={expanded}
-      data-can-collapse={canCollapse}
+      data-can-collapse={headed && canCollapse}
+      data-headed={headed}
       data-live={live}
     >
-      <Pressable
-        aria-expanded={expanded}
-        aria-disabled={!canCollapse || undefined}
-        aria-label={`${observedOnly ? 'Observed' : 'Agent called'} ${row.items.length} ${noun} · ${expanded ? 'show latest' : 'show all'}`}
-        aria-controls={contentId}
-        onClick={canCollapse ? toggleExpanded : undefined}
-        tabIndex={canCollapse ? undefined : -1}
-        className="chat-tool-group__head"
-      >
-        <span className="chat-tool-group__label">
-          <span className="chat-call-disclosure-label">
-            <span data-active={live} aria-hidden={!live}>
-              {observedOnly ? 'Observing' : 'Calling'}
-            </span>
-            <span data-active={!live} aria-hidden={live}>
-              {observedOnly ? 'Observed' : 'Called'}
-            </span>
-          </span>
-          <AnimatedCount
-            value={row.items.length}
-            reducedMotion={reducedMotion}
-          />
-          {/* iii has functions, not "tools": the batch says what it called. */}
-          <span>{noun}</span>
-        </span>
-        {failedCount > 0 ? (
-          <span
-            className="chat-tool-group__failed"
-            data-failed-count={failedCount}
-          >
-            {failedCount} failed
-          </span>
-        ) : null}
-        <ChevronDown
-          aria-hidden="true"
-          className="chat-tool-group__chevron size-4"
+      {headed ? (
+        <CallGroupHead
+          calls={calls}
+          renderers={renderers}
+          live={live}
+          failed={failedCount}
+          expanded={expanded}
+          canCollapse={canCollapse}
+          label={`${observedOnly ? 'Observed' : 'Agent called'} ${row.items.length} ${noun} · ${expanded ? 'show less' : 'show all'}`}
+          controls={contentId}
+          onToggle={toggleExpanded}
+          words={
+            <>
+              {live ? (observedOnly ? 'Observing ' : 'Calling ') : null}
+              <AnimatedCount
+                value={row.items.length}
+                reducedMotion={reducedMotion}
+              />{' '}
+              {live || observedOnly ? noun : 'steps'}
+            </>
+          }
         />
-      </Pressable>
+      ) : null}
       <div
         id={contentId}
         className="chat-tool-group__list"
         data-function-call-group-calls=""
       >
-        {presentedSegments.map((segment) => {
+        {presentedSegments.map(({ kind, entries: segment }) => {
           const first = segment[0]
           const semanticVisible = segment.some((entry) => entry.semanticVisible)
           const mounted = segment.some((entry) => entry.mounted)
@@ -2578,10 +2634,11 @@ function FunctionCallGroup({
               inert={!semanticVisible ? true : undefined}
             >
               <div className="chat-activity-item-inner">
-                {!mounted ? null : segment.length === 1 ? (
+                {!mounted ? null : kind === undefined ? (
                   renderActivity(first)
                 ) : (
-                  <ObserveRunCard
+                  <CallRunCard
+                    kind={kind}
                     calls={segment.map(
                       (entry) => entry.item.message as FunctionCallMessage,
                     )}
@@ -2606,7 +2663,7 @@ function FunctionCallGroup({
                         {renderActivity(entry)}
                       </Fragment>
                     ))}
-                  </ObserveRunCard>
+                  </CallRunCard>
                 )}
               </div>
             </div>

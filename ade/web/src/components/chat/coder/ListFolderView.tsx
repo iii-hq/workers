@@ -44,7 +44,7 @@ export function ListFolderView({
     output != null ? safeParseResponse(listFolderResponseSchema, output) : null
 
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="path">{resp?.path ?? req.path ?? '.'}</Chip>
         {resp ? (
@@ -65,7 +65,7 @@ export function ListFolderView({
           </>
         )}
         {running ? (
-          <span className="font-mono text-meta text-ink-ghost animate-pulse">
+          <span className="font-mono text-xs text-ink-ghost animate-pulse">
             · listing…
           </span>
         ) : null}

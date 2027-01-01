@@ -57,7 +57,6 @@ export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
     isMatch: ObserveFunctionView.isObserveFunction,
     tryRender: ObserveFunctionView.tryRender,
     tryRenderRunning: ObserveFunctionView.tryRenderRunning,
-    tryRenderDisplay: ObserveFunctionView.tryRenderDisplay,
     FunctionIdLabel: HarnessFunctionIdLabel,
   },
   {

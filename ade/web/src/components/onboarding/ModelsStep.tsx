@@ -312,59 +312,56 @@ export function ProviderChooser({
 
   return (
     <StepLayout
+      onBack={onBack}
+      backDisabled={busy}
       footer={
-        <>
-          <Button variant="outline" onClick={onBack} disabled={busy}>
-            Back
-          </Button>
-          <span className="flex min-w-0 items-center gap-2">
-            {/* Why the primary button waits, said beside it. */}
-            {blocker && !busy ? (
-              <FooterHint target={blocker.target}>{blocker.text}</FooterHint>
-            ) : null}
-            {continuePrimary ? (
-              // A provider already serves models: Continue is the primary
-              // action and Enter takes it. After a Connect that failed on
-              // another provider, retrying sits beside it.
-              <>
-                {changes > 0 ? (
-                  <Button
-                    variant="ghost"
-                    onClick={() => void apply()}
-                    disabled={busy || incomplete}
-                  >
-                    Try again
-                  </Button>
-                ) : null}
-                <Button ref={continueRef} onClick={onNext} disabled={busy}>
-                  Continue
-                </Button>
-              </>
-            ) : (
-              <>
-                {(changes === 0 && !anyReady) || (failed && changes > 0) ? (
-                  <Button variant="ghost" onClick={onNext} disabled={busy}>
-                    Skip for now
-                  </Button>
-                ) : null}
+        <span className="flex min-w-0 items-center gap-2">
+          {/* Why the primary button waits, said beside it. */}
+          {blocker && !busy ? (
+            <FooterHint target={blocker.target}>{blocker.text}</FooterHint>
+          ) : null}
+          {continuePrimary ? (
+            // A provider already serves models: Continue is the primary
+            // action and Enter takes it. After a Connect that failed on
+            // another provider, retrying sits beside it.
+            <>
+              {changes > 0 ? (
                 <Button
+                  variant="ghost"
                   onClick={() => void apply()}
-                  disabled={busy || changes === 0 || incomplete}
+                  disabled={busy || incomplete}
                 >
-                  {running === 'models' ? (
-                    <LoaderCircle
-                      className="animate-spin motion-reduce:animate-none"
-                      aria-hidden
-                    />
-                  ) : null}
-                  {running === 'models'
-                    ? 'Connecting…'
-                    : connectLabel(selections.length, removals.length)}
+                  Try again
                 </Button>
-              </>
-            )}
-          </span>
-        </>
+              ) : null}
+              <Button ref={continueRef} onClick={onNext} disabled={busy}>
+                Continue
+              </Button>
+            </>
+          ) : (
+            <>
+              {(changes === 0 && !anyReady) || (failed && changes > 0) ? (
+                <Button variant="ghost" onClick={onNext} disabled={busy}>
+                  Skip for now
+                </Button>
+              ) : null}
+              <Button
+                onClick={() => void apply()}
+                disabled={busy || changes === 0 || incomplete}
+              >
+                {running === 'models' ? (
+                  <LoaderCircle
+                    className="animate-spin motion-reduce:animate-none"
+                    aria-hidden
+                  />
+                ) : null}
+                {running === 'models'
+                  ? 'Connecting…'
+                  : connectLabel(selections.length, removals.length)}
+              </Button>
+            </>
+          )}
+        </span>
       }
     >
       <StepHeader
@@ -554,6 +551,52 @@ export function preselected(
 }
 
 /**
+ * A provider's name with its state and checkbox on one line, and what it
+ * needs under them at the row's full width: a phone has no room for both
+ * side by side.
+ */
+function RowHead({
+  id,
+  title,
+  line,
+  disabled,
+  children,
+}: {
+  id: string
+  title: string
+  line: React.ReactNode
+  disabled: boolean
+  children: React.ReactNode
+}) {
+  const pointer = !disabled && 'cursor-pointer'
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-px">
+      <div className="flex items-start gap-3">
+        <label
+          htmlFor={id}
+          className={cn(
+            'min-w-0 flex-1 font-sans text-base font-medium leading-5 text-ink @lg:text-body',
+            pointer,
+          )}
+        >
+          {title}
+        </label>
+        <span className="flex h-5 items-center gap-3">{children}</span>
+      </div>
+      <label
+        htmlFor={id}
+        className={cn(
+          'text-pretty font-sans text-body leading-5 text-muted-foreground',
+          pointer,
+        )}
+      >
+        {line}
+      </label>
+    </div>
+  )
+}
+
+/**
  * A provider that signs in from here with a device code (GitHub Copilot).
  * Optional: ticking it opens the sign-in below the row, unticking closes it
  * (and stops asking GitHub). Once signed in it is an ordinary checked row.
@@ -576,7 +619,7 @@ function DeviceRow({
     <div
       data-setup-target={choice.providerId}
       className={cn(
-        'flex flex-col gap-1 px-3.5 py-2.5 transition-colors duration-150 ease-[var(--motion-ease-standard)]',
+        'flex flex-col gap-1 px-4 py-3 transition-colors duration-150 ease-[var(--motion-ease-standard)]',
         selected && 'bg-surface-selected',
       )}
     >
@@ -584,23 +627,14 @@ function DeviceRow({
         <ProviderIcon
           providerId={choice.providerId}
           label={choice.title}
-          className="mt-0.5 size-4 shrink-0"
+          className="mt-0.5 size-5 shrink-0"
         />
-        <label
-          htmlFor={id}
-          className={cn(
-            'flex min-w-0 flex-1 flex-col gap-px',
-            !disabled && 'cursor-pointer',
-          )}
+        <RowHead
+          id={id}
+          title={choice.title}
+          line={choice.reason}
+          disabled={disabled}
         >
-          <span className="font-sans text-body font-medium leading-5 text-ink">
-            {choice.title}
-          </span>
-          <span className="text-pretty font-sans text-body leading-5 text-muted-foreground">
-            {choice.reason}
-          </span>
-        </label>
-        <span className="flex h-5 items-center gap-3">
           <ChoiceStatus choice={choice} selected={selected} />
           <Checkbox
             id={id}
@@ -609,10 +643,10 @@ function DeviceRow({
             disabled={disabled}
             onChange={(event) => onToggle(event.currentTarget.checked)}
           />
-        </span>
+        </RowHead>
       </div>
       {choice.ready || !selected ? null : (
-        <div className="pl-7">
+        <div className="@lg:pl-8">
           <DeviceSignIn
             provider={choice.provider}
             installed={choice.installed}
@@ -711,7 +745,7 @@ function KeyCard({
         checked
         disabled={disabled}
         onChange={(event) => onToggle(event.currentTarget.checked)}
-        className="flex h-10 flex-row-reverse px-3"
+        className="flex h-12 flex-row-reverse px-3 @lg:h-10"
         label={
           <span className="flex min-w-0 items-center gap-2.5">
             <ProviderIcon
@@ -719,7 +753,7 @@ function KeyCard({
               label={choice.title}
               className="size-4 shrink-0"
             />
-            <span className="min-w-0 flex-1 truncate text-body font-medium text-ink">
+            <span className="min-w-0 flex-1 truncate font-medium text-ink">
               {choice.title}
             </span>
             <span className="hidden font-mono text-xs font-normal text-muted-foreground @sm:inline">
@@ -815,7 +849,7 @@ function ProviderTile({
       disabled={disabled}
       onChange={(event) => onToggle(event.currentTarget.checked)}
       className={cn(
-        'flex h-10 flex-row-reverse rounded-md border px-3 transition-[background-color,border-color] duration-150 ease-[var(--motion-ease-standard)]',
+        'flex h-12 flex-row-reverse rounded-md border px-3 @lg:h-10 transition-[background-color,border-color] duration-150 ease-[var(--motion-ease-standard)]',
         selected ? 'border-input bg-surface-selected' : 'border-border bg-card',
         !disabled && !selected && 'hover:bg-surface-hover',
       )}
@@ -826,7 +860,7 @@ function ProviderTile({
             label={choice.title}
             className="size-4 shrink-0"
           />
-          <span className="min-w-0 flex-1 truncate text-body font-medium text-ink">
+          <span className="min-w-0 flex-1 truncate font-medium text-ink">
             {choice.title}
           </span>
           <ChoiceStatus choice={choice} selected={selected} />
@@ -902,7 +936,7 @@ function SubscriptionRow({
     <div
       data-setup-target={choice.providerId}
       className={cn(
-        'flex flex-col gap-1 px-3.5 py-2.5 transition-colors duration-150 ease-[var(--motion-ease-standard)]',
+        'flex flex-col gap-1 px-4 py-3 transition-colors duration-150 ease-[var(--motion-ease-standard)]',
         selected && 'bg-surface-selected',
       )}
     >
@@ -910,29 +944,27 @@ function SubscriptionRow({
         <ProviderIcon
           providerId={choice.providerId}
           label={choice.title}
-          className="mt-0.5 size-4 shrink-0"
+          className="mt-0.5 size-5 shrink-0"
         />
-        <label
-          htmlFor={id}
-          className={cn(
-            'flex min-w-0 flex-1 flex-col gap-px',
-            !disabled && 'cursor-pointer',
-          )}
+        <RowHead
+          id={id}
+          title={choice.title}
+          line={
+            <>
+              {subscriptionLine(choice, rejected, installing)}
+              {tool?.signed_in && tool.credentials_path ? (
+                <span className="sr-only">
+                  {' '}
+                  Sign-in at{' '}
+                  <span className="font-mono text-xs">
+                    {tool.credentials_path}
+                  </span>
+                </span>
+              ) : null}
+            </>
+          }
+          disabled={disabled}
         >
-          <span className="font-sans text-body font-medium leading-5 text-ink">
-            {choice.title}
-          </span>
-          <span className="text-pretty font-sans text-body leading-5 text-muted-foreground">
-            {subscriptionLine(choice, rejected, installing)}
-          </span>
-          {tool?.signed_in && tool.credentials_path ? (
-            <span className="sr-only">
-              Sign-in at{' '}
-              <span className="font-mono text-xs">{tool.credentials_path}</span>
-            </span>
-          ) : null}
-        </label>
-        <span className="flex h-5 items-center gap-3">
           <ChoiceStatus
             choice={choice}
             selected={selected}
@@ -945,17 +977,17 @@ function SubscriptionRow({
             disabled={disabled}
             onChange={(event) => onToggle(event.currentTarget.checked)}
           />
-        </span>
+        </RowHead>
       </div>
       {/* Ticked but not signed in: the commands that get it there. */}
       {installing ? (
-        <div className="mt-1.5 pl-7">
+        <div className="mt-1.5 @lg:pl-8">
           {install.progress ? (
             <ClaudeInstallLine progress={install.progress} />
           ) : null}
         </div>
       ) : needsSetup && selected ? (
-        <div className="mt-1.5 flex flex-col gap-1.5 pl-7">
+        <div className="mt-1.5 flex flex-col gap-1.5 @lg:pl-8">
           {failure ? (
             <>
               <div className="flex items-center gap-3">
@@ -998,7 +1030,7 @@ function SubscriptionRow({
           {/* Flush with the terminal on both edges: the hint starts where
               it starts, and Scan again has a surface whose edge meets its
               right edge (a ghost button's glyphs sat inset). */}
-          <div className="flex min-h-7 items-center gap-3">
+          <div className="flex min-h-11 items-center gap-3 @lg:min-h-7">
             <span className="min-w-0 flex-1 text-pretty font-sans text-body text-muted-foreground">
               {deviceLogin
                 ? 'Or run this in a terminal, then scan again.'

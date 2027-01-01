@@ -186,7 +186,7 @@ function GlobList({
 }) {
   return (
     <div className="border-b border-border last:border-b-0 px-3 py-2 flex flex-col gap-1.5">
-      <div className="font-mono text-meta text-ink-faint">
+      <div className="font-mono text-xs text-ink-faint">
         <Eyebrow>{title}</Eyebrow>
         <span className="text-ink-ghost"> · {note}</span>
       </div>
@@ -218,7 +218,7 @@ export function InfoView({ input, output, running, preview }: InfoViewProps) {
       : null
 
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
         <span className="font-mono text-body text-ink">
           <span className="text-ink-faint">Coder </span>
@@ -227,7 +227,7 @@ export function InfoView({ input, output, running, preview }: InfoViewProps) {
         {resp ? <Chip label="version">{resp.version}</Chip> : null}
         {resp ? <Chip label="roots">{resp.base_paths.length}</Chip> : null}
         {running ? (
-          <span className="font-mono text-meta text-ink-ghost animate-pulse">
+          <span className="font-mono text-xs text-ink-ghost animate-pulse">
             · querying…
           </span>
         ) : null}

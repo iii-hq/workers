@@ -41,9 +41,9 @@ export function ModelsListView({
 
   if (running) {
     return (
-      <div className="border-t border-border">
+      <div className="chat-call-view">
         <MetaRow>
-          <span className="font-mono text-meta text-ink-ghost animate-pulse">
+          <span className="font-mono text-xs text-ink-ghost animate-pulse">
             listing models…
           </span>
           <RequestFilters
@@ -61,7 +61,7 @@ export function ModelsListView({
   const groups = groupByProvider(resp.models)
 
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <MetaRow>
         <StatusPill
           label={
@@ -85,7 +85,7 @@ export function ModelsListView({
           >
             <div className="flex items-baseline gap-2 px-3 py-1.5 border-b border-border">
               <span className="iii-ui-eyebrow">{provider}</span>
-              <span className="font-mono text-meta text-ink-ghost tabular-nums">
+              <span className="font-mono text-xs text-ink-ghost tabular-nums">
                 {models.length}
               </span>
             </div>
@@ -111,12 +111,12 @@ function ModelRow({ model }: { model: RouterModel }) {
           {model.display_name ?? model.id}
         </span>
         {model.display_name ? (
-          <span className="font-mono text-meta text-ink-faint break-all">
+          <span className="font-mono text-xs text-ink-faint break-all">
             {model.id}
           </span>
         ) : null}
       </div>
-      <div className="flex items-baseline gap-2 flex-wrap font-mono text-meta text-ink-faint">
+      <div className="flex items-baseline gap-2 flex-wrap font-mono text-xs text-ink-faint">
         {ctx ? <span>ctx {ctx}</span> : null}
         {out ? <span>· out {out}</span> : null}
         {CAPABILITIES.map((c) =>
@@ -140,7 +140,7 @@ function Pricing({ model }: { model: RouterModel }) {
   if (typeof p.cache_write === 'number') cache.push(`$${p.cache_write} w`)
   if (parts.length === 0 && cache.length === 0) return null
   return (
-    <div className="font-mono text-meta text-ink-ghost">
+    <div className="font-mono text-xs text-ink-ghost">
       {parts.join(' · ')}
       {parts.length > 0 ? ' ' : ''}
       <span className="text-ink-faint">per Mtok</span>

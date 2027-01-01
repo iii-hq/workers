@@ -25,13 +25,13 @@ describe('the reply footer’s harness and model (chat harnesses D7, D13)', () =
         model: 'claude-opus-5-5',
         provider: 'anthropic',
       }),
-    ).toBe('iii · Claude Opus 5.5')
+    ).toBe('iii · Opus 5.5')
     expect(
       replyRunsLabel(iii, {
         model: 'claude-opus-5-5',
         provider: 'claude-code',
       }),
-    ).toBe('iii · Claude Opus 5.5')
+    ).toBe('iii · Opus 5.5')
     expect(
       replyRunsLabel(iii, { model: 'gpt-5.6-luna', provider: 'openai' }),
     ).toBe('iii · GPT-5.6 Luna')
@@ -102,7 +102,7 @@ describe('a reply an earlier harness wrote (harness switch)', () => {
         provider: 'claude-code',
         model: 'claude-opus-5-5',
       }),
-    ).toBe('Claude Code · Claude Opus 5.5')
+    ).toBe('Claude Code · Opus 5.5')
     expect(replyRunsLabel(claude, { model: 'gpt-5.6-luna' })).toBe(
       'Claude Code · GPT-5.6 Luna',
     )

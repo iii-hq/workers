@@ -1,6 +1,9 @@
 import {
   ArrowDown,
   ArrowDownToLine,
+  Check,
+  CircleAlert,
+  CircleStop,
   Copy,
   LoaderCircle,
   Square,
@@ -15,34 +18,28 @@ import {
   useState,
 } from 'react'
 import { Button } from '@/components/shadcn/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from '@/components/shadcn/dialog'
+import { Dialog, DialogContent, DialogTitle } from '@/components/shadcn/dialog'
 import { AnsiText } from '@/components/ui/AnsiText'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { EmptyState } from '@/components/ui/EmptyState'
-import { JumpPill } from '@/components/ui/JumpPill'
+import { IconButton } from '@/components/ui/IconButton'
+import { Pressable } from '@/components/ui/Pressable'
 import { SearchField } from '@/components/ui/SearchField'
-import { TerminalCommandLine } from '@/components/ui/TerminalCommandLine'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { errText } from '@/lib/errors'
-import { BackgroundStatusDot } from './BackgroundStatusDot'
+import { cn } from '@/lib/utils'
+import { DrawnCheck } from '../ChatGlyphs'
 import {
   type BackgroundItem,
   collapseCarriageReturns,
-  formatClock,
   formatEventTime,
   isLive,
   itemName,
-  itemOutcome,
   itemSource,
+  itemStatus,
   itemTone,
   type MonitorEvent,
-  monitorOutcome,
   type ShellRead,
 } from './background-items'
 import { MonitorEventRow } from './MonitorCard'
@@ -68,24 +65,8 @@ export type ShowInTranscript = (
   item: BackgroundItem,
 ) => Promise<'shown' | 'opened' | 'missing' | 'failed'>
 
-function plural(n: number, word: string): string {
-  return `${n} ${word}${n === 1 ? '' : 's'}`
-}
-
-/** The line under the title: "shell 1 · Running · 4:12", "monitor 1 · Ended · 34 events · 12 min". */
-export function itemStatusLine(item: BackgroundItem, now: number): string {
-  const clock = formatClock(now - item.startedAtMs)
-  if (item.state === 'stopping')
-    return `${itemName(item)} · Stopping · ${clock}`
-  if (item.state === 'running') {
-    return item.kind === 'monitor'
-      ? `${itemName(item)} · live · ${plural(item.eventCount ?? 0, 'event')} · ${clock}`
-      : `${itemName(item)} · Running · ${clock}`
-  }
-  const outcome =
-    item.kind === 'monitor' ? monitorOutcome(item) : itemOutcome(item)
-  return `${itemName(item)} · ${outcome}`
-}
+// viewport: phone chrome — its foot is two buttons across a phone's sheet; see
+// viewport-breakpoint-conformance.test.ts.
 
 export interface BackgroundItemViewProps {
   /** The item open, or null: the view is closed. */
@@ -129,13 +110,11 @@ export function BackgroundItemView(props: BackgroundItemViewProps) {
       <BottomSheet open={open} onOpenChange={onOpenChange}>
         {shown ? (
           <BottomSheetContent
-            heading={title}
-            description={<StatusLine item={shown} now={props.now} />}
+            data-background-sheet=""
+            heading={<span className="line-clamp-2 break-words">{title}</span>}
             closeLabel="Close"
           >
-            <div className="flex min-h-0 flex-1 flex-col gap-3 px-4 pb-4">
-              <ViewBody {...props} item={shown} />
-            </div>
+            <ViewBody {...props} item={shown} phone />
           </BottomSheetContent>
         ) : null}
       </BottomSheet>
@@ -146,19 +125,18 @@ export function BackgroundItemView(props: BackgroundItemViewProps) {
     <Dialog open={open} onOpenChange={onOpenChange}>
       {shown ? (
         <DialogContent
-          className="flex h-[min(40rem,calc(100dvh-2rem))] w-[min(46rem,calc(100vw-2rem))] max-w-none flex-col [--dialog-max-width:none]"
+          className="flex h-[min(40rem,calc(100dvh-2rem))] w-[min(46rem,calc(100vw-2rem))] max-w-none flex-col overflow-hidden [--dialog-max-width:none]"
           data-background-view={shown.id}
         >
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
-            <div className="flex min-w-0 flex-col gap-1 pr-8">
+          <div className="-m-4 flex min-h-0 flex-1 flex-col">
+            <div className="shrink-0 px-5 pt-5 pr-14 pb-1.5">
               <DialogTitle>
-                <span className="block truncate">{title}</span>
+                <span className="block truncate" title={title ?? undefined}>
+                  {title}
+                </span>
               </DialogTitle>
-              <DialogDescription render={<div />}>
-                <StatusLine item={shown} now={props.now} />
-              </DialogDescription>
             </div>
-            <ViewBody {...props} item={shown} />
+            <ViewBody {...props} item={shown} phone={false} />
           </div>
         </DialogContent>
       ) : null}
@@ -166,27 +144,42 @@ export function BackgroundItemView(props: BackgroundItemViewProps) {
   )
 }
 
+/** How it stands: its mark and its state in words, then the facts. */
 function StatusLine({ item, now }: { item: BackgroundItem; now: number }) {
+  const { state, facts } = itemStatus(item, now)
+  const wrong = itemTone(item) === 'alert'
+  const Mark = isLive(item)
+    ? LoaderCircle
+    : wrong
+      ? CircleAlert
+      : item.state === 'stopped'
+        ? CircleStop
+        : Check
   return (
-    <span
-      className="flex min-w-0 items-center gap-2 text-xs text-ink-faint tabular-nums"
-      data-background-status=""
-    >
-      <BackgroundStatusDot item={item} />
-      {/* A nonzero exit or lost reads red, words and dot (W2-P22). */}
+    <p className="background-view__status" data-background-status="">
+      <Mark
+        aria-hidden
+        className={cn(
+          'size-4 shrink-0',
+          isLive(item) && 'animate-spin motion-reduce:animate-none',
+          wrong && 'text-alert',
+        )}
+      />
+      {/* A nonzero exit or lost reads red (W2-P22). */}
       <span
-        className={
-          itemTone(item) === 'alert' ? 'truncate text-alert' : 'truncate'
-        }
+        className={cn('font-medium', wrong ? 'text-alert' : 'text-ink')}
+        role="status"
       >
-        {itemStatusLine(item, now)}
+        {state}
       </span>
-    </span>
+      <span className="min-w-0 truncate">{facts}</span>
+    </p>
   )
 }
 
 function ViewBody({
   item,
+  now,
   epoch = 0,
   events,
   stopError,
@@ -194,15 +187,18 @@ function ViewBody({
   onClose,
   onShowInTranscript,
   readShell,
-}: BackgroundItemViewProps & { item: BackgroundItem }) {
+  phone,
+}: BackgroundItemViewProps & { item: BackgroundItem; phone: boolean }) {
   const source = itemSource(item)
   const live = isLive(item)
   const stopping = item.state === 'stopping'
+  const size = phone ? 'touch' : 'default'
   // One button in both states, so focus stays on it while it stops.
   const stop = live ? (
     <Button
       variant="secondary"
-      size="sm"
+      size={size}
+      className="max-sm:flex-1"
       data-background-action="stop"
       data-background-stopping={stopping ? '' : undefined}
       aria-disabled={stopping || undefined}
@@ -253,44 +249,118 @@ function ViewBody({
         )
       }
     : undefined
-  return (
-    <>
-      <div className="flex min-w-0 items-center gap-2">
-        {source ? (
-          <TerminalCommandLine
-            className="min-w-0 flex-1"
-            command={source}
-            copy
-          />
-        ) : (
-          <span className="flex-1" />
-        )}
+  const foot =
+    showInTranscript || stop || stopError ? (
+      <div className="background-view__foot">
+        {stopError ? (
+          <p role="alert" className="w-full text-body text-alert">
+            Couldn't stop it: {stopError}
+          </p>
+        ) : null}
+        {finding === 'missing' ? (
+          <p
+            role="status"
+            className="w-full text-body text-ink-faint"
+            data-background-call-missing=""
+          >
+            Its call isn't in this conversation's transcript.
+          </p>
+        ) : null}
+        {finding === 'failed' ? (
+          <p
+            role="status"
+            className="w-full text-body text-ink-faint"
+            data-background-call-failed=""
+          >
+            The earlier messages didn't load, so its call wasn't found.
+          </p>
+        ) : null}
+        {showInTranscript ? (
+          <Button
+            variant="secondary"
+            size={size}
+            className="max-sm:flex-[1.7]"
+            data-background-action="show-in-transcript"
+            aria-disabled={finding === 'finding' || undefined}
+            aria-busy={finding === 'finding' || undefined}
+            onClick={finding === 'finding' ? undefined : showInTranscript}
+          >
+            {finding === 'finding'
+              ? 'Finding its call'
+              : finding === 'failed'
+                ? 'Try again'
+                : 'Show in transcript'}
+          </Button>
+        ) : null}
         {stop}
       </div>
-      {stopError ? (
-        <p role="alert" className="text-xs text-alert">
-          Couldn't stop it: {stopError}
-        </p>
-      ) : null}
+    ) : null
+  return (
+    <>
+      <StatusLine item={item} now={now} />
+      {source ? <CommandBox command={source} phone={phone} /> : null}
       {item.kind === 'shell' ? (
         <ShellOutput
           key={item.id}
           item={item}
           epoch={epoch}
           readShell={readShell}
-          onShowInTranscript={showInTranscript}
-          finding={finding}
+          foot={foot}
         />
       ) : (
-        <MonitorFeed
-          key={item.id}
-          events={events}
-          onShowInTranscript={showInTranscript}
-          finding={finding}
-        />
+        <MonitorFeed key={item.id} events={events} foot={foot} />
       )}
     </>
   )
+}
+
+/** The command, whole, and its copy. */
+function CommandBox({ command, phone }: { command: string; phone: boolean }) {
+  const [copied, copy] = useCopied()
+  return (
+    <div className="background-view__command">
+      <code>
+        <span aria-hidden className="text-ink-faint select-none">
+          ${' '}
+        </span>
+        {command}
+      </code>
+      <IconButton
+        label={
+          copied === 'copied'
+            ? 'Copied'
+            : copied === 'failed'
+              ? "Couldn't copy"
+              : 'Copy the command'
+        }
+        size={phone ? 'touch' : 'lg'}
+        onClick={() => copy(command)}
+      >
+        {copied === 'copied' ? (
+          <DrawnCheck className="size-4 text-ok" />
+        ) : (
+          <Copy aria-hidden className="size-4" />
+        )}
+      </IconButton>
+    </div>
+  )
+}
+
+/** Copies, and how it went, for a moment. */
+function useCopied(): ['idle' | 'copied' | 'failed', (text: string) => void] {
+  const [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle')
+  useEffect(() => {
+    if (copied === 'idle') return
+    const timer = window.setTimeout(() => setCopied('idle'), 1500)
+    return () => window.clearTimeout(timer)
+  }, [copied])
+  return [
+    copied,
+    (text) =>
+      void copyTextToClipboard(text).then((ok) =>
+        setCopied(ok ? 'copied' : 'failed'),
+      ),
+  ]
 }
 
 /* ── following the end ───────────────────────────────────────────────── */
@@ -315,102 +385,61 @@ function useFollow(dependency: unknown) {
 
 type FindState = 'idle' | 'finding' | 'missing' | 'failed'
 
-function ViewFooter({
+/** Over the end of the output: copy it, and stay at its end. */
+function FloatingControls({
   following,
   onFollow,
+  fresh = 0,
   copyText,
-  onShowInTranscript,
-  finding = 'idle',
 }: {
   following: boolean
   onFollow: () => void
+  /** What came in while the reader was away from the end. */
+  fresh?: number
   copyText: (() => string) | null
-  onShowInTranscript?: () => void
-  finding?: FindState
 }) {
-  const [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle')
-  useEffect(() => {
-    if (copied === 'idle') return
-    const timer = window.setTimeout(() => setCopied('idle'), 1500)
-    return () => window.clearTimeout(timer)
-  }, [copied])
+  const [copied, copy] = useCopied()
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-1">
+    <div className="background-view__float">
+      {copyText ? (
+        <span className="background-view__pill">
+          <IconButton
+            label={
+              copied === 'copied'
+                ? 'Copied'
+                : copied === 'failed'
+                  ? "Couldn't copy"
+                  : 'Copy'
+            }
+            data-background-action="copy"
+            onClick={() => copy(copyText())}
+          >
+            {copied === 'copied' ? (
+              <DrawnCheck className="size-4 text-ok" />
+            ) : (
+              <Copy aria-hidden className="size-4" />
+            )}
+          </IconButton>
+        </span>
+      ) : null}
       {following ? (
         <span
-          className="flex h-7 items-center gap-1.5 px-2 text-xs text-ink"
+          className="background-view__pill px-4"
           data-background-following=""
         >
-          <ArrowDownToLine
-            aria-hidden="true"
-            className="size-4 text-ink-faint"
-          />
+          <ArrowDownToLine aria-hidden="true" className="size-4" />
           Following
         </span>
       ) : (
-        <Button
-          variant="ghost"
-          size="sm"
+        <Pressable
+          className="background-view__pill px-4"
           data-background-action="follow"
           onClick={onFollow}
         >
-          <ArrowDown aria-hidden="true" data-icon="inline-start" />
-          Follow
-        </Button>
+          <ArrowDown aria-hidden="true" className="size-4" />
+          {fresh > 0 ? `${fresh} new` : 'Follow'}
+        </Pressable>
       )}
-      <Button
-        variant="ghost"
-        size="sm"
-        data-background-action="copy"
-        disabled={!copyText}
-        onClick={() => {
-          if (copyText)
-            void copyTextToClipboard(copyText()).then((ok) =>
-              setCopied(ok ? 'copied' : 'failed'),
-            )
-        }}
-      >
-        <Copy aria-hidden="true" data-icon="inline-start" />
-        {copied === 'copied'
-          ? 'Copied'
-          : copied === 'failed'
-            ? "Couldn't copy"
-            : 'Copy'}
-      </Button>
-      {onShowInTranscript ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          data-background-action="show-in-transcript"
-          aria-disabled={finding === 'finding' || undefined}
-          aria-busy={finding === 'finding' || undefined}
-          onClick={finding === 'finding' ? undefined : onShowInTranscript}
-        >
-          {finding === 'finding'
-            ? 'Finding its call'
-            : finding === 'failed'
-              ? 'Try again'
-              : 'Show in transcript'}
-        </Button>
-      ) : null}
-      {finding === 'missing' ? (
-        <p
-          role="status"
-          className="text-xs text-ink-faint"
-          data-background-call-missing=""
-        >
-          Its call isn't in this conversation's transcript.
-        </p>
-      ) : null}
-      {finding === 'failed' ? (
-        <p
-          role="status"
-          className="text-xs text-ink-faint"
-          data-background-call-failed=""
-        >
-          The earlier messages didn't load, so its call wasn't found.
-        </p>
-      ) : null}
     </div>
   )
 }
@@ -579,14 +608,13 @@ function ShellOutput({
   item,
   epoch,
   readShell,
-  onShowInTranscript,
-  finding,
+  foot,
 }: {
   item: BackgroundItem
   epoch: number
   readShell: BackgroundItemViewProps['readShell']
-  onShowInTranscript?: () => void
-  finding: FindState
+  /** The ruled foot: to its call, and its stop. */
+  foot: ReactNode
 }) {
   const output = useShellOutput(item, readShell, epoch)
   // What a terminal shows: a progress bar's `\r` frames collapse to the
@@ -627,7 +655,7 @@ function ShellOutput({
         ref={(node) => {
           ref.current = node
         }}
-        className="background-terminal m-0 min-h-0 flex-1 overflow-auto px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-ink"
+        className="background-terminal m-0 whitespace-pre-wrap break-words"
         data-background-output={item.id}
         role="log"
         aria-label={`Output of ${itemName(item)}`}
@@ -647,14 +675,17 @@ function ShellOutput({
   }
   return (
     <>
-      {body}
-      <ViewFooter
-        following={following && !output.error}
-        onFollow={() => setFollowing(true)}
-        copyText={text ? () => text : null}
-        onShowInTranscript={onShowInTranscript}
-        finding={finding}
-      />
+      <div className="background-view__pane">
+        {body}
+        {text && !output.error ? (
+          <FloatingControls
+            following={following}
+            onFollow={() => setFollowing(true)}
+            copyText={() => text}
+          />
+        ) : null}
+      </div>
+      {foot}
     </>
   )
 }
@@ -663,12 +694,10 @@ function ShellOutput({
 
 function MonitorFeed({
   events,
-  onShowInTranscript,
-  finding,
+  foot,
 }: {
   events: readonly MonitorEvent[]
-  onShowInTranscript?: () => void
-  finding: FindState
+  foot: ReactNode
 }) {
   const [query, setQuery] = useState('')
   const needle = query.trim().toLowerCase()
@@ -686,13 +715,15 @@ function MonitorFeed({
     : shown.filter((event) => event.seq > seenSeq).length
   return (
     <>
-      <SearchField
-        value={query}
-        onChange={setQuery}
-        placeholder="Filter events"
-        aria-label="Filter events"
-      />
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div className="shrink-0 px-5 pb-3 max-sm:px-4">
+        <SearchField
+          value={query}
+          onChange={setQuery}
+          placeholder="Filter events"
+          aria-label="Filter events"
+        />
+      </div>
+      <div className="background-view__pane">
         {shown.length === 0 ? (
           <EmptyState
             compact
@@ -704,46 +735,36 @@ function MonitorFeed({
             }
           />
         ) : (
-          <ul
-            ref={(node) => {
-              ref.current = node
-            }}
-            className="background-terminal min-h-0 flex-1 overflow-auto px-3 py-2 text-ink"
-            data-background-feed=""
-            aria-label="Events"
-            onScroll={onScroll}
-          >
-            {shown.map((event) => (
-              <MonitorEventRow key={event.seq} event={event} />
-            ))}
-          </ul>
-        )}
-        {fresh > 0 ? (
-          <JumpPill
-            className="absolute bottom-2 left-1/2 -translate-x-1/2"
-            icon={<ArrowDown aria-hidden="true" className="size-4" />}
-            onClick={() => setFollowing(true)}
-          >
-            {fresh} new · jump to latest
-          </JumpPill>
-        ) : null}
-      </div>
-      <ViewFooter
-        following={following}
-        onFollow={() => setFollowing(true)}
-        copyText={
-          shown.length
-            ? () =>
+          <>
+            <ul
+              ref={(node) => {
+                ref.current = node
+              }}
+              className="background-terminal"
+              data-background-feed=""
+              aria-label="Events"
+              onScroll={onScroll}
+            >
+              {shown.map((event) => (
+                <MonitorEventRow key={event.seq} event={event} whole />
+              ))}
+            </ul>
+            <FloatingControls
+              following={following}
+              onFollow={() => setFollowing(true)}
+              fresh={fresh}
+              copyText={() =>
                 shown
                   .map(
                     (event) => `${formatEventTime(event.atMs)} ${event.line}`,
                   )
                   .join('\n')
-            : null
-        }
-        onShowInTranscript={onShowInTranscript}
-        finding={finding}
-      />
+              }
+            />
+          </>
+        )}
+      </div>
+      {foot}
     </>
   )
 }

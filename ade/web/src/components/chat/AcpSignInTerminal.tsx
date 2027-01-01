@@ -13,6 +13,7 @@ import {
   webLink,
 } from '@/lib/backend/acp-sign-in'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { useActionSize } from './ChatSheet'
 
 export interface TerminalReader {
   /** The position after the last byte shown. */
@@ -301,6 +302,7 @@ export default function AcpSignInTerminal({
     if (term.current) term.current.options.disableStdin = !live
   }, [live])
 
+  const actionSize = useActionSize()
   const appCursor = () => term.current?.modes.applicationCursorKeysMode
   const keys: [string, () => string][] = [
     ['Esc', () => '\x1b'],
@@ -324,25 +326,26 @@ export default function AcpSignInTerminal({
         aria-label={W.terminalLabel(name)}
         // tracking-normal: xterm measures its letters with the body's negative
         // letter-spacing and cuts the last column of a full row.
-        className="min-h-24 flex-1 overflow-auto rounded-md bg-terminal text-xs tracking-normal text-terminal-ink contain-size"
+        className="min-h-24 flex-1 overflow-auto rounded-lg border border-edge bg-terminal text-xs tracking-normal text-terminal-ink contain-size"
       />
       {link ? (
-        <div className="flex flex-col gap-2 rounded-md border border-edge bg-panel-raised p-3">
-          <span className="font-mono text-xs break-all text-ink">
+        <div className="flex flex-col gap-2.5 rounded-lg border border-edge bg-card p-3">
+          <span className="line-clamp-2 font-mono text-xs break-all text-ink-faint">
             {link.href}
           </span>
           <div className="flex flex-wrap items-center gap-2">
             <Button
-              size="sm"
+              size={actionSize}
+              className="min-w-0 flex-1"
               nativeButton={false}
               render={
                 <a href={link.href} target="_blank" rel="noopener noreferrer" />
               }
             >
-              {W.open(link.host)}
+              <span className="truncate">{W.open(link.host)}</span>
             </Button>
             <Button
-              size="sm"
+              size={actionSize}
               variant="secondary"
               onClick={() => {
                 const href = link.href
@@ -353,7 +356,11 @@ export default function AcpSignInTerminal({
             >
               {copied === link.href ? W.LINK_COPIED : W.COPY_LINK}
             </Button>
-            <Button size="sm" variant="secondary" onClick={() => setLink(null)}>
+            <Button
+              size={actionSize}
+              variant="quiet"
+              onClick={() => setLink(null)}
+            >
               {W.NOT_NOW}
             </Button>
           </div>
@@ -371,6 +378,7 @@ export default function AcpSignInTerminal({
             }}
           >
             <Input
+              className="h-control-touch"
               aria-label={W.TYPE_HERE}
               placeholder={W.TYPE_HERE}
               autoComplete="off"
@@ -380,15 +388,15 @@ export default function AcpSignInTerminal({
               value={text}
               onChange={(e) => setText(e.target.value)}
             />
-            <Button type="submit" variant="secondary">
+            <Button type="submit" size="touch" variant="secondary">
               {W.SEND}
             </Button>
           </form>
-          <div className="flex flex-wrap gap-2">
+          <div className="grid grid-cols-5 gap-2">
             {keys.map(([label, sequence]) => (
               <Button
                 key={label}
-                size="sm"
+                size="touch"
                 variant="secondary"
                 // The phone's keyboard stays up.
                 onPointerDown={(e) => e.preventDefault()}

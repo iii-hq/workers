@@ -1,24 +1,15 @@
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
-import {
-  Activity,
-  ArrowDown,
-  ChevronRight,
-  LoaderCircle,
-  Square,
-} from '@iii-workers/icons'
+import { Activity, ArrowDown, LoaderCircle, Square } from '@iii-workers/icons'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
-import { JumpPill } from '@/components/ui/JumpPill'
+import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
-import { cn } from '@/lib/utils'
-import { withoutSecrets } from '@/lib/without-secrets'
-import { BackgroundStatusDot } from './BackgroundStatusDot'
+import { BackgroundCallLine } from './BackgroundCallLine'
 import {
   type BackgroundItem,
   formatClock,
   formatEventTime,
   isLive,
-  itemSource,
   itemTitle,
   itemTone,
   type MonitorEvent,
@@ -36,22 +27,32 @@ function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`
 }
 
-/** One event: its time in the reader's clock, then the line. */
-export function MonitorEventRow({ event }: { event: MonitorEvent }) {
+/** One event: its time in the reader's clock, then the line, which an
+ *  opened feed shows whole. */
+export function MonitorEventRow({
+  event,
+  whole = false,
+}: {
+  event: MonitorEvent
+  whole?: boolean
+}) {
   useDateTimeFormat()
   return (
     <li
-      className="background-terminal__line flex min-w-0 gap-2.5 font-mono text-xs leading-relaxed"
+      className="background-event"
       data-stderr={event.stderr === true}
       data-event-seq={event.seq}
     >
       <time
-        className="shrink-0 text-ink-ghost tabular-nums"
+        className="shrink-0 text-ink-faint tabular-nums"
         dateTime={new Date(event.atMs).toISOString()}
       >
         {formatEventTime(event.atMs)}
       </time>
-      <span className="min-w-0 truncate" title={event.line}>
+      <span
+        className={whole ? 'min-w-0 break-words' : 'min-w-0 truncate'}
+        title={whole ? undefined : event.line}
+      >
         {event.line}
       </span>
     </li>
@@ -59,12 +60,12 @@ export function MonitorEventRow({ event }: { event: MonitorEvent }) {
 }
 
 /**
- * A monitor in the transcript (§4), under the Monitor call that started it,
- * laid out like a live feed: "Monitoring · <description>" with the live dot
- * over "20 events · 1:21 · <command>", Open and Stop, then the last events
- * with their times (five in sight, the rest of the last 50 above), and "N new" while
- * the list is scrolled away from its end. A monitor that ended folds to one
- * line: "Ended · 34 events · 12 min" and its last event.
+ * A monitor in the transcript (§4), under the Monitor call that started it:
+ * what it watches over "9 events · 3m 05s", its stop, then the last events
+ * with their times (five in sight, the rest of the last 50 above), and "3
+ * new" while the list is scrolled away from its end. The title opens the
+ * whole feed. A monitor that ended folds to the call's second line: "Ended ·
+ * 34 events · 12m 04s" and its last event.
  */
 export function MonitorCard({
   item,
@@ -90,96 +91,96 @@ export function MonitorCard({
   const clock = useClock(live && now === undefined, skewMs)
   const at = now ?? clock
   const title = itemTitle(item)
-  const source = withoutSecrets(itemSource(item) ?? '')
   const count = Math.max(item.eventCount ?? 0, events.length)
+
+  const shown = events.slice(-CARD_EVENTS)
+  const lastSeq = shown.at(-1)?.seq ?? 0
+  const [following, setFollowing] = useState(true)
+  const [seenSeq, setSeenSeq] = useState(lastSeq)
+  useEffect(() => {
+    if (following) setSeenSeq(lastSeq)
+  }, [following, lastSeq])
+  const fresh = following
+    ? 0
+    : shown.filter((event) => event.seq > seenSeq).length
 
   if (!live) {
     const last = events.at(-1)
+    const outcome = monitorOutcome(item) ?? ''
     return (
-      <Pressable
-        className="flex w-full min-w-0 flex-col gap-1 rounded-xl bg-card px-3 py-2 text-start ring-1 ring-card-edge transition-colors duration-(--motion-duration-control) hover:bg-surface-hover"
+      <BackgroundCallLine
+        item={item}
+        label={outcome}
+        action={`${title}: ${outcome}. Show its events`}
         data-monitor-card={item.id}
         data-state={item.state}
-        aria-label={`${title}: ${monitorOutcome(item)}. Show its events`}
-        onClick={() => onOpen(item.id)}
+        data-monitor-outcome={itemTone(item)}
+        onOpen={onOpen}
       >
-        <span className="flex min-w-0 items-center gap-2">
-          <Activity
-            aria-hidden="true"
-            className="size-4 shrink-0 text-ink-faint"
-          />
-          <span className="min-w-0 flex-1 truncate text-body text-ink">
-            {title}
-          </span>
-          <ChevronRight
-            aria-hidden="true"
-            className="size-4 shrink-0 text-ink-faint"
-          />
-        </span>
-        {/* Lost or a nonzero exit is red; a monitor that ended well is neutral (W2-P22). */}
-        <span
-          className={cn(
-            'truncate text-xs tabular-nums',
-            itemTone(item) === 'alert' ? 'text-alert' : 'text-ink-faint',
-          )}
-          data-monitor-outcome={itemTone(item)}
-        >
-          {monitorOutcome(item)}
-        </span>
         {last ? (
-          <ul className="min-w-0 text-ink-faint">
-            <MonitorEventRow event={last} />
-          </ul>
+          <span className="truncate font-geist-mono text-xs text-ink-faint">
+            {last.line}
+          </span>
         ) : null}
-      </Pressable>
+      </BackgroundCallLine>
     )
   }
 
   return (
     <section
-      className="flex min-w-0 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-card-edge"
+      className="background-monitor"
       data-monitor-card={item.id}
       data-state={item.state}
       aria-label={`Monitoring ${title}`}
     >
-      <div className="flex min-w-0 items-center gap-2 py-1.5 pr-1.5 pl-3">
-        <BackgroundStatusDot item={item} />
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-body text-ink" title={title}>
-            Monitoring · {title}
-          </p>
-          {/* Counts first, as the apps have it: the command is what truncates. */}
-          <p
-            className="truncate font-mono text-xs text-ink-faint tabular-nums"
-            data-monitor-meta
-          >
-            {[
-              plural(count, 'event'),
-              formatClock(at - item.startedAtMs),
-              source,
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-          </p>
-        </div>
-        <Button
-          variant="ghost"
-          size="sm"
+      <div className="flex min-w-0 items-center pr-1">
+        <Pressable
+          className="background-monitor__head"
           data-monitor-action="open"
+          aria-label={`${title}: show every event`}
           onClick={() => onOpen(item.id)}
         >
-          Open
-        </Button>
+          <Activity
+            aria-hidden="true"
+            className="size-4 shrink-0 text-ink-faint"
+          />
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span
+              className="truncate text-sm font-medium text-ink"
+              title={title}
+            >
+              {title}
+            </span>
+            <span
+              className="truncate text-body text-ink-faint tabular-nums"
+              data-monitor-meta=""
+            >
+              {stopping ? 'Stopping · ' : ''}
+              {plural(count, 'event')} · {formatClock(at - item.startedAtMs)}
+            </span>
+          </span>
+        </Pressable>
+        {fresh > 0 ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            data-monitor-new={fresh}
+            onClick={() => setFollowing(true)}
+          >
+            <ArrowDown aria-hidden="true" data-icon="inline-start" />
+            {fresh} new
+          </Button>
+        ) : null}
         {/* One button in both states, so focus stays on it while it stops. */}
-        <Button
-          variant="ghost"
-          size="sm"
-          data-monitor-action="stop"
-          aria-label={
+        <IconButton
+          label={
             stopping
               ? `Stopping the monitor ${title}`
               : `Stop the monitor ${title}`
           }
+          size="lg"
+          className="pointer-coarse:size-control-touch"
+          data-monitor-action="stop"
           aria-disabled={stopping || undefined}
           aria-busy={stopping || undefined}
           onClick={stopping ? undefined : () => onStop(item.id)}
@@ -187,38 +188,41 @@ export function MonitorCard({
           {stopping ? (
             <LoaderCircle
               aria-hidden="true"
-              data-icon="inline-start"
-              className="animate-spin motion-reduce:animate-none"
+              className="size-4 animate-spin motion-reduce:animate-none"
             />
           ) : (
-            <Square
-              aria-hidden="true"
-              data-icon="inline-start"
-              className="fill-current"
-            />
+            <Square aria-hidden="true" className="size-4 fill-current" />
           )}
-          {stopping ? 'Stopping' : 'Stop'}
-        </Button>
+        </IconButton>
       </div>
       {stopError ? (
-        <p role="alert" className="px-3 pb-1.5 text-xs text-alert">
+        <p role="alert" className="px-3.5 pb-1.5 text-body text-alert">
           Couldn't stop it: {stopError}
         </p>
       ) : null}
-      <MonitorCardEvents events={events} />
+      <MonitorCardEvents
+        events={shown}
+        following={following}
+        onFollowing={setFollowing}
+      />
     </section>
   )
 }
 
-/** The card's list: pinned to the end, "N new" once the reader scrolls up. */
-function MonitorCardEvents({ events }: { events: readonly MonitorEvent[] }) {
-  const shown = events.slice(-CARD_EVENTS)
+/** The card's list, pinned to its end until the reader scrolls up. */
+function MonitorCardEvents({
+  events,
+  following,
+  onFollowing,
+}: {
+  events: readonly MonitorEvent[]
+  following: boolean
+  onFollowing: (following: boolean) => void
+}) {
   const listRef = useRef<HTMLUListElement>(null)
-  const [following, setFollowing] = useState(true)
   // Rows above the top edge: the list fades there instead of cutting a row.
   const [clipped, setClipped] = useState(false)
-  const [seenSeq, setSeenSeq] = useState(() => shown.at(-1)?.seq ?? 0)
-  const lastSeq = shown.at(-1)?.seq ?? 0
+  const lastSeq = events.at(-1)?.seq ?? 0
 
   useLayoutEffect(() => {
     const list = listRef.current
@@ -226,48 +230,30 @@ function MonitorCardEvents({ events }: { events: readonly MonitorEvent[] }) {
     list.scrollTop = list.scrollHeight
     setClipped(list.scrollTop > 0)
   }, [following, lastSeq])
-  useEffect(() => {
-    if (following) setSeenSeq(lastSeq)
-  }, [following, lastSeq])
 
-  if (shown.length === 0) {
+  if (events.length === 0) {
     return (
-      <p className="bg-bg px-3 py-2 text-xs text-ink-faint">No events yet.</p>
+      <p className="px-3.5 pb-3 text-body text-ink-faint">No events yet.</p>
     )
   }
-  const fresh = following
-    ? 0
-    : shown.filter((event) => event.seq > seenSeq).length
   return (
-    <div className="relative bg-bg">
-      <ul
-        ref={listRef}
-        className="monitor-card__events overflow-y-auto overscroll-contain px-3 py-1.5 font-mono text-xs leading-relaxed text-ink"
-        data-clipped={clipped || undefined}
-        aria-label="Latest events"
-        onScroll={(event) => {
-          const list = event.currentTarget
-          setClipped(list.scrollTop > 0)
-          setFollowing(
-            list.scrollHeight - list.scrollTop - list.clientHeight <=
-              FOLLOW_SLACK_PX,
-          )
-        }}
-      >
-        {shown.map((event) => (
-          <MonitorEventRow key={event.seq} event={event} />
-        ))}
-      </ul>
-      {fresh > 0 ? (
-        <JumpPill
-          className={cn('absolute right-2 bottom-1.5')}
-          icon={<ArrowDown aria-hidden="true" className="size-4" />}
-          data-monitor-new={fresh}
-          onClick={() => setFollowing(true)}
-        >
-          {fresh} new
-        </JumpPill>
-      ) : null}
-    </div>
+    <ul
+      ref={listRef}
+      className="background-monitor__events"
+      data-clipped={clipped || undefined}
+      aria-label="Latest events"
+      onScroll={(event) => {
+        const list = event.currentTarget
+        setClipped(list.scrollTop > 0)
+        onFollowing(
+          list.scrollHeight - list.scrollTop - list.clientHeight <=
+            FOLLOW_SLACK_PX,
+        )
+      }}
+    >
+      {events.map((event) => (
+        <MonitorEventRow key={event.seq} event={event} />
+      ))}
+    </ul>
   )
 }

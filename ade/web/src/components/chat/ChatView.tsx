@@ -17,6 +17,18 @@ import {
 import { flushSync } from 'react-dom'
 import { FilesystemAccessDialog } from '@/components/permissions/FilesystemAccessDialog'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
+import { GrantsDialog } from '@/components/permissions/GrantsDialog'
+import { NeedsYouBar } from '@/components/permissions/NeedsYouBar'
+import { openAllowlistSettings } from '@/components/permissions/PermissionModePicker'
+import {
+  type PermissionScreens,
+  PermissionScreensContext,
+} from '@/components/permissions/permission-screens'
+import {
+  type CallHandlers,
+  NeedsYouContext,
+  useNeedsYou,
+} from '@/components/permissions/use-needs-you'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import {
@@ -139,7 +151,11 @@ import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
 import { requestChatDialog } from '@/lib/chat-requests'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
-import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
+import {
+  claimDraftSend,
+  insertIntoComposer,
+  requestComposerFocus,
+} from '@/lib/composer-insert'
 import {
   chatAccountResolution,
   lockedAccountOf,
@@ -266,7 +282,6 @@ import type {
   PageCommandsApi,
 } from '@/types/injectable-ui'
 import { AccountDot } from './AccountCard'
-import { ActiveSubagentChips } from './ActiveSubagentChips'
 import { AgentProfilePicker } from './AgentProfilePicker'
 import { subagentName } from './active-subagents'
 import { DEFAULT_AGENT_ID, idleComposerPlaceholder } from './agent-defaults'
@@ -284,7 +299,7 @@ import {
   BackgroundStoreContext,
   useBackgroundStore,
 } from './background/background-store'
-import { ConversationBackground } from './background/ConversationBackground'
+import { ConversationWork } from './background/ConversationWork'
 import { useShowBackgroundCall } from './background/use-show-background-call'
 import {
   type AsideRequest,
@@ -300,7 +315,7 @@ import {
   composerControlNodes,
   type HeldDropReason,
 } from './Composer'
-import { ContextUsage } from './ContextUsage'
+import { ContextUsage, ContextUsageRow } from './ContextUsage'
 import {
   ConversationDetailsDialog,
   type ConversationDetailsSection,
@@ -318,8 +333,10 @@ import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
+import { MessageActionsContext } from './MessageMenu'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
+import { PlaceSheet } from './PlaceSheet'
 import { QuestionNotice } from './QuestionNotice'
 import { QueuedStrip } from './QueuedStrip'
 import type { OffscreenQuestions, QuestionJumps } from './question-jump'
@@ -347,14 +364,16 @@ import {
   type AwaitingQuestion,
   useAwaitingQuestions,
 } from './use-awaiting-questions'
+import { useCompactNow } from './use-compact-now'
 import { useHarnessSwitch } from './use-harness-switch'
+import { useChatMessageActions } from './use-message-actions'
 import { useModelSwitch } from './use-model-switch'
 import {
   type KeptReason,
   type QueuedEditPayload,
   useQueuedEdits,
 } from './use-queued-edits'
-import { VoiceSetupMic } from './VoiceSetupMic'
+import { VoiceSetupFailure, VoiceSetupMic } from './VoiceSetupMic'
 import { WelcomeHandoff } from './WelcomeHandoff'
 
 /**
@@ -828,6 +847,7 @@ export function ChatView({
       })
     )
   }, [gathered, dismissedPrKeys, linkMetadata])
+  const [placeOpen, setPlaceOpen] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [detailsSection, setDetailsSection] = useState<
     ConversationDetailsSection | undefined
@@ -1569,7 +1589,7 @@ export function ChatView({
     [mergedObservers],
   )
 
-  // The strip's rows: this tab's drafts first, then server-queued rows not
+  // The strip's rows: this tab's drafts, and server-queued rows not
   // already covered by a draft or an arrived transcript row (a stale poll
   // must not re-show a message that just drained into the chat). Only the
   // person's own rows: the harness's notices to the agent (observer fires,
@@ -1586,7 +1606,10 @@ export function ChatView({
     const server = serverQueued
       .filter((row) => isPersonQueuedRow(row) && !seen.has(row.id))
       .map((row) => ({ id: row.id, text: row.text || '(attachments only)' }))
-    return [...drafts, ...server]
+    // In the order the harness delivers them: one it has not listed yet is last.
+    const place = new Map(serverQueued.map((row, index) => [row.id, index]))
+    const at = (row: { id: string }) => place.get(row.id) ?? serverQueued.length
+    return [...drafts, ...server].sort((a, b) => at(a) - at(b))
   }, [queuedDrafts, serverQueued, conversation.messages])
 
   // Rows taken out by the strip's Remove, hidden while the harness answers.
@@ -2035,7 +2058,7 @@ export function ChatView({
     if (extSessionChips.length === 0) return null
     return [...extSessionChips].sort(compareChips).map((chip) => {
       const Chip = chip.render
-      return (
+      const drawn = (
         <Chip
           key={chip.id}
           sessionId={conversation.id}
@@ -2044,9 +2067,23 @@ export function ChatView({
           isStreaming={streamingIndicator}
         />
       )
+      // A phone's header has room for the meter's ring alone: the chip
+      // measures the box it is in, and a thumb gets the whole of it.
+      return phoneViewport && chip.id === 'context' ? (
+        <div
+          key={chip.id}
+          data-phone-meter=""
+          className="@container flex size-control-touch shrink-0 items-center justify-center [&_button]:size-control-touch [&_button]:justify-center"
+        >
+          {drawn}
+        </div>
+      ) : (
+        drawn
+      )
     })
   }, [
     extSessionChips,
+    phoneViewport,
     conversation.id,
     effectiveModel,
     contextWindow,
@@ -2604,6 +2641,7 @@ export function ChatView({
       action: FilesystemAccessAction,
       namespace?: string,
       pendingAt?: number,
+      reason?: string,
     ) => {
       const requestedRoot = messagesRef.current.find(
         (m): m is FunctionCallMessage =>
@@ -2611,7 +2649,7 @@ export function ChatView({
       )?.filesystemAccess?.requestedRoot
 
       if (action === 'deny') {
-        await resolveFn(sId, functionCallId, 'deny', { pendingAt })
+        await resolveFn(sId, functionCallId, 'deny', { pendingAt, reason })
         announcer.announce(
           filesystemDecisionText(
             requestedRoot
@@ -2782,6 +2820,29 @@ export function ChatView({
     },
     [conversationsCtx, putBack, conversation.id],
   )
+  // A message's own actions: "Edit and resend" and a failed turn's "Try again".
+  const messageActions = useChatMessageActions({
+    sessionId: conversation.id,
+    viewRef,
+    canEdit: !readOnly && conversationsCtx !== null,
+    restoreDraft,
+    onMissingFiles: (names) =>
+      onAppendMessage(
+        conversation.id,
+        makeSystemNotice(
+          `Could not attach ${names.join(', ')}. Add it to the message again.`,
+          'warn',
+        ),
+      ),
+    failureId:
+      chatCaps.harnessRetry &&
+      !readOnly &&
+      !streamingIndicator &&
+      conversation.status !== 'working'
+        ? lastFailure?.id
+        : undefined,
+    retry: retryFailedTurn,
+  })
   // An engine side chat sends no model or option: the harness runs it on
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
@@ -3901,6 +3962,26 @@ export function ChatView({
     [handleSubmit, conversationsCtx, conversation.id],
   )
 
+  // "Compact now" in the context meter and the context pane.
+  const compactNow = useCompactNow({
+    sessionId: conversation.id,
+    model: effectiveModel,
+    backend,
+    command:
+      side ||
+      readOnly ||
+      conversation.draft ||
+      conversation.messages.length === 0 ||
+      !harnessControls.compact
+        ? null
+        : compactIsCommand(harnessId, harnessControls)
+          ? 'iii'
+          : 'message',
+    harnessName: harness.name,
+    compacting: conversation.statusReason === 'compacting context',
+    onSend: (text) => askAgent(text, true),
+  })
+
   const handleStop = useCallback(() => {
     if (readOnly || stopRequestedRef.current) return
     stopRequestedRef.current = true
@@ -4088,21 +4169,160 @@ export function ChatView({
   })
   // Once every question is answered or dismissed there is nothing to wait
   // on, whatever a status not yet re-projected says.
-  const showWaitingOnAnswer = waitingOnAnswer && awaitingQuestions.length > 0
-  const awaitingQuestionIds = useMemo(
-    () => awaitingQuestions.map((question) => question.messageId),
-    [awaitingQuestions],
+  const waitsOnAnswer = waitingOnAnswer && awaitingQuestions.length > 0
+  // Everything that waits on the person, held calls included: the bar in the
+  // composer's place answers it, the transcript's cards show it.
+  const conversations = conversationsCtx?.conversations
+  const subagentOf = useCallback(
+    (id: string) => {
+      const child = conversations?.find((chat) => chat.id === id)
+      return child ? subagentName(child) : null
+    },
+    [conversations],
   )
-  // Which of them the list has scrolled out of view, and its jumps: the
-  // notice in the composer's tray shows while any is hidden.
+  const heldCallHandlers = useMemo<CallHandlers>(() => {
+    const resolveFn = backend.resolveApproval
+    return {
+      resolve: resolveFn
+        ? ({ message }, decision, reason) =>
+            resolveFn(message.sessionId, message.functionCallId, decision, {
+              namespace: message.namespace,
+              pendingAt: message.pendingAt,
+              reason,
+            })
+        : undefined,
+      always: handleAlwaysAllow
+        ? ({ message }) =>
+            handleAlwaysAllow(
+              message.sessionId,
+              message.functionCallId,
+              message.functionId,
+              message.namespace,
+              message.pendingAt,
+            )
+        : undefined,
+      folder: handleFilesystemResolve
+        ? ({ message }, action, reason) =>
+            handleFilesystemResolve(
+              message.sessionId,
+              message.functionCallId,
+              action,
+              message.namespace,
+              message.pendingAt,
+              reason,
+            )
+        : undefined,
+    }
+  }, [backend, handleAlwaysAllow, handleFilesystemResolve])
+  const sendWords = useCallback(
+    (text: string) => void handleSubmit({ text, attachments: [] }),
+    [handleSubmit],
+  )
+  const needsYou = useNeedsYou({
+    backend,
+    sessionId: conversation.id,
+    messages: shownMessages,
+    waitingOnAnswer,
+    calls: heldCallHandlers,
+    sendMessage: readOnly ? undefined : sendWords,
+    announce: announcer.announceAssertive,
+    subagentOf,
+  })
+  // A question the harness has no record of is answered in its worker's own
+  // card, so the composer's tray points at it.
+  const cardQuestions = useMemo(
+    () =>
+      awaitingQuestions.filter(
+        (question) => !needsYou.entryOf(question.questionId),
+      ),
+    [awaitingQuestions, needsYou.entryOf],
+  )
+  const awaitingQuestionIds = useMemo(
+    () => [
+      ...needsYou.needs.flatMap((need) => need.messageId ?? []),
+      ...cardQuestions.map((question) => question.messageId),
+    ],
+    [needsYou.needs, cardQuestions],
+  )
+  // Which of them the list has scrolled out of view, and its jumps.
   const [offscreenQuestions, setOffscreenQuestions] = useState<{
     offscreen: OffscreenQuestions
     jumps: QuestionJumps
   } | null>(null)
   const handleQuestionsOffscreen = useCallback(
     (offscreen: OffscreenQuestions, jumps: QuestionJumps) =>
-      setOffscreenQuestions(offscreen.count > 0 ? { offscreen, jumps } : null),
+      setOffscreenQuestions({ offscreen, jumps }),
     [],
+  )
+  // What the bar asks for needs no second line in the transcript.
+  const showWaitingOnAnswer = waitsOnAnswer && cardQuestions.length > 0
+  const cardQuestionHidden = !!offscreenQuestions?.offscreen.hidden.some(
+    ({ id }) => cardQuestions.some((question) => question.messageId === id),
+  )
+  // What already runs without asking, for the mode menu to open.
+  const [grantsOpen, setGrantsOpen] = useState(false)
+  const grantsListed = approvalEnabled || harnessId === 'claude-code'
+  const permissionScreens = useMemo<PermissionScreens>(
+    () => ({
+      ...(grantsListed ? { openGrants: () => setGrantsOpen(true) } : {}),
+      ...(workingDirEnabled
+        ? { openFolders: handleManageFilesystemAccess }
+        : {}),
+    }),
+    [grantsListed, workingDirEnabled, handleManageFilesystemAccess],
+  )
+  const grantChats = useMemo(
+    () => [
+      { sessionId: conversation.id, working: false },
+      ...(conversations ?? [])
+        .filter((chat) => chat.parentId === conversation.id)
+        .map((chat) => ({
+          sessionId: chat.id,
+          subagent: subagentName(chat) ?? 'Sub-agent',
+          working: chat.status === 'working',
+        })),
+    ],
+    [conversations, conversation.id],
+  )
+  const needsYouBar = (
+    <NeedsYouBar
+      harness={harnessUi ? harness.name : 'The agent'}
+      onStop={streamingIndicator && !readOnly ? handleStop : undefined}
+      awayOf={(id) =>
+        offscreenQuestions?.offscreen.hidden.find((card) => card.id === id)
+          ?.direction ?? null
+      }
+      onShow={(id) => offscreenQuestions?.jumps.jumpTo(id)}
+      onDismiss={
+        dismissAsk && !readOnly
+          ? ({ messageId = '', entry }) =>
+              void dismissQuestion({
+                messageId,
+                questionId: entry.questionId,
+                title: '',
+                questionCount: entry.questions.length,
+                turnId: entry.turnId,
+              })
+          : undefined
+      }
+      composer={
+        readOnly
+          ? undefined
+          : {
+              isWriting: () => {
+                const field = document.activeElement
+                return (
+                  !!field?.closest('[contenteditable="true"]') &&
+                  !!viewRef.current?.contains(field) &&
+                  !!field.textContent?.trim()
+                )
+              },
+              focus: () => requestComposerFocus(composerId),
+              insert: (text) =>
+                insertIntoComposer(text, { composerId, focus: false }),
+            }
+      }
+    />
   )
 
   // Pre-content phase text for the waiting indicator. Only trusted while the transcript
@@ -4560,13 +4780,31 @@ export function ChatView({
     // the only waiting call. Two are a choice the keyboard must not make.
     const approvalButton = (action: 'approve' | 'deny' | 'always-allow') => {
       const used = usedRowRef.current
+      // The bar says which request it answers. A row that waits behind that
+      // one, or that waits for nothing, is not what it would act on.
+      const bar = viewRef.current?.querySelector<HTMLElement>(
+        '[data-needs-you="open"]',
+      )
+      if (bar) {
+        // The innermost: a group has the key of its first row.
+        const row = messageNodes()
+          .filter((node) => node.dataset.messageRow === used)
+          .at(-1)
+        if (used !== undefined && !row?.querySelector('[data-request-card]'))
+          return null
+        return bar.querySelector<HTMLButtonElement>(
+          `[data-approval-actions] [data-message-action="${action}"]`,
+        )
+      }
       const waiting = Array.from(
         viewRef.current?.querySelectorAll('[data-approval-actions]') ?? [],
       ).filter(
         (actions) =>
-          used === undefined ||
-          actions.closest<HTMLElement>('[data-message-row]')?.dataset
-            .messageRow === used,
+          // Folded away: nobody is looking at what it would answer.
+          !actions.closest('[data-needs-you]') &&
+          (used === undefined ||
+            actions.closest<HTMLElement>('[data-message-row]')?.dataset
+              .messageRow === used),
       )
       return waiting.length === 1
         ? waiting[0].querySelector<HTMLButtonElement>(
@@ -4935,7 +5173,13 @@ export function ChatView({
       </>
     ) : undefined
 
-  const view = (
+  // A row of the place sheet that leads to another sheet: one at a time.
+  const fromPlace = (open: () => void) => () => {
+    setPlaceOpen(false)
+    open()
+  }
+
+  const chat = (
     <section
       ref={viewRef}
       onFocusCapture={rememberUsedRow}
@@ -4951,6 +5195,7 @@ export function ChatView({
           onBack={onBack}
           harness={harnessUi ? harness : null}
           working={streamingIndicator}
+          waiting={needsYou.needs.length > 0 || cardQuestions.length > 0}
           failed={
             conversation.status === 'error'
               ? (conversation.statusReason ?? 'error')
@@ -4963,16 +5208,18 @@ export function ChatView({
           }
           branch={worktreeInfo?.branch ?? folderBranch}
           note={headerAside}
-          onPlace={canEditDetails ? () => openDetails() : undefined}
+          onPlace={side || readOnly ? undefined : () => setPlaceOpen(true)}
           meter={
             readOnly ? null : hasInjectedContextChip ? (
               sessionChips
             ) : (
               <ContextUsage
+                compact
                 messages={conversation.messages}
                 contextWindow={contextWindow}
                 reported={reportedContext}
                 autocompact={autocompact ?? undefined}
+                compactNow={compactNow}
               />
             )
           }
@@ -5016,6 +5263,7 @@ export function ChatView({
                       contextWindow={contextWindow}
                       reported={reportedContext}
                       autocompact={autocompact ?? undefined}
+                      compactNow={compactNow}
                     />
                   )}
                 </div>
@@ -5229,6 +5477,69 @@ export function ChatView({
           ) : null}
         </div>
       ) : null}
+      {phoneViewport && !side && !readOnly ? (
+        <PlaceSheet
+          open={placeOpen}
+          onOpenChange={setPlaceOpen}
+          project={
+            chatProjects.available && chatProjects.loaded
+              ? chatProject
+                ? { name: chatProject.name, color: chatProject.color }
+                : null
+              : undefined
+          }
+          onProject={
+            canEditDetails
+              ? fromPlace(() =>
+                  chatProject
+                    ? requestProjectDialog({
+                        mode: 'edit',
+                        projectId: chatProject.id,
+                      })
+                    : openDetails(),
+                )
+              : undefined
+          }
+          folder={conversation.workingDir ?? null}
+          folderChange={
+            workingDirEnabled
+              ? {
+                  onChange: handleWorkingDirChange,
+                  disabled: streamingIndicator,
+                  defaultDir: defaultWorkingDir,
+                  worktrees: worktreeEnabled
+                    ? { enabled: true, onPick: handlePickWorktree }
+                    : undefined,
+                  noProject: workingDirNoProject,
+                }
+              : undefined
+          }
+          branch={worktreeInfo?.branch ?? folderBranch}
+          branchControl={composerControls?.project}
+          harness={harnessUi ? harness : null}
+          harnessControl={freshChat ? harnessPicker : undefined}
+          agent={
+            harnessControls.profiles
+              ? (conversation.agentProfile?.name ?? null)
+              : undefined
+          }
+          compacts={
+            autocompact
+              ? autocompact.effective === null
+                ? "At the model's limit"
+                : autocompactChipText(autocompact.effective)
+              : undefined
+          }
+          onCompacts={
+            canEditDetails && autocompact
+              ? fromPlace(() => openDetails('autocompact'))
+              : undefined
+          }
+          onDetails={
+            canEditDetails ? fromPlace(() => openDetails()) : undefined
+          }
+        />
+      ) : null}
       {conversationsCtx && !side ? (
         <ConversationDetailsDialog
           open={detailsOpen}
@@ -5242,6 +5553,14 @@ export function ChatView({
           agentSwitch={chatCaps.setDescription && chatSettings.agentWrites}
           provider={chatProvider}
           lockedResolution={lockedAccount ? accountResolution : null}
+          permissions={
+            approvalEnabled && approvalSettings.loaded
+              ? {
+                  mode: approvalSettings.settings.mode,
+                  onChange: approvalSettings.setMode,
+                }
+              : undefined
+          }
         />
       ) : null}
       <div
@@ -5274,79 +5593,84 @@ export function ChatView({
                   <LockedAccountContext.Provider value={lockedAccount}>
                     <ReplyHarnessContext.Provider value={replyHarness}>
                       <BackgroundStoreContext.Provider value={backgroundStore}>
-                        <MessageList
-                          messages={shownMessages}
-                          header={
-                            side && shownMessages.length === 0
-                              ? side.empty
-                              : continuedEmpty
-                                ? continuedLine
+                        <MessageActionsContext.Provider value={messageActions}>
+                          <MessageList
+                            messages={shownMessages}
+                            header={
+                              side && shownMessages.length === 0
+                                ? side.empty
+                                : continuedEmpty
+                                  ? continuedLine
+                                  : undefined
+                            }
+                            startedBy={startedByLine(
+                              conversation.sessionMetadata,
+                            )}
+                            agentName={conversation.agentProfile?.name}
+                            sessionId={conversation.id}
+                            spawnContext={{
+                              title: conversation.title,
+                              model: effectiveModel,
+                              appearance: conversation.subagentAppearance && {
+                                ...conversation.subagentAppearance,
+                                name:
+                                  subagentName(conversation) ??
+                                  conversation.subagentAppearance.name,
+                              },
+                            }}
+                            transcriptHydrated={conversation.hydrated !== false}
+                            isThinking={
+                              (isThinking && !waitsOnAnswer) ||
+                              showWaitingOnAnswer
+                            }
+                            waitingOnPerson={showWaitingOnAnswer}
+                            turnVisualPhase={turnVisualState.phase}
+                            turnKey={turnVisualState.turnKey}
+                            thinkingDetail={
+                              showWaitingOnAnswer
+                                ? WAITING_ON_ANSWER_LABEL
+                                : conversation.status === 'working' &&
+                                    conversation.statusReason
+                                  ? conversation.statusReason
+                                  : (phaseDetail ?? waitingFallback)
+                            }
+                            density={density}
+                            onResolveApproval={resolveApproval}
+                            onAlwaysAllow={handleAlwaysAllow}
+                            onResolveFilesystemAccess={handleFilesystemResolve}
+                            onManageFilesystemAccess={
+                              handleManageFilesystemAccess
+                            }
+                            onConfigureProvider={handleConfigureProvider}
+                            ownModelList={ownModelList}
+                            workingDir={conversation.workingDir ?? null}
+                            onWorkingDirChange={
+                              workingDirEnabled
+                                ? handleWorkingDirChange
                                 : undefined
-                          }
-                          startedBy={startedByLine(
-                            conversation.sessionMetadata,
-                          )}
-                          agentName={conversation.agentProfile?.name}
-                          sessionId={conversation.id}
-                          spawnContext={{
-                            title: conversation.title,
-                            model: effectiveModel,
-                            appearance: conversation.subagentAppearance && {
-                              ...conversation.subagentAppearance,
-                              name:
-                                subagentName(conversation) ??
-                                conversation.subagentAppearance.name,
-                            },
-                          }}
-                          transcriptHydrated={conversation.hydrated !== false}
-                          isThinking={isThinking || showWaitingOnAnswer}
-                          waitingOnPerson={showWaitingOnAnswer}
-                          turnVisualPhase={turnVisualState.phase}
-                          turnKey={turnVisualState.turnKey}
-                          thinkingDetail={
-                            showWaitingOnAnswer
-                              ? WAITING_ON_ANSWER_LABEL
-                              : conversation.status === 'working' &&
-                                  conversation.statusReason
-                                ? conversation.statusReason
-                                : (phaseDetail ?? waitingFallback)
-                          }
-                          density={density}
-                          onResolveApproval={resolveApproval}
-                          onAlwaysAllow={handleAlwaysAllow}
-                          onResolveFilesystemAccess={handleFilesystemResolve}
-                          onManageFilesystemAccess={
-                            handleManageFilesystemAccess
-                          }
-                          onConfigureProvider={handleConfigureProvider}
-                          ownModelList={ownModelList}
-                          workingDir={conversation.workingDir ?? null}
-                          onWorkingDirChange={
-                            workingDirEnabled
-                              ? handleWorkingDirChange
-                              : undefined
-                          }
-                          defaultWorkingDir={defaultWorkingDir}
-                          worktreePicker={
-                            worktreeEnabled
-                              ? { enabled: true, onPick: handlePickWorktree }
-                              : undefined
-                          }
-                          observersById={observersById}
-                          awaitingQuestionIds={awaitingQuestionIds}
-                          onQuestionsOffscreen={handleQuestionsOffscreen}
-                          focusMessageId={quoteFocusId ?? focusMessageId}
-                          onFocusMessageHandled={() => {
-                            setQuoteFocusId(null)
-                            handleFocusMessageHandled()
-                          }}
-                          history={side ? undefined : conversation.history}
-                          onLoadOlder={side ? undefined : handleLoadOlder}
-                          onLoadActivityEntries={handleLoadActivityEntries}
-                          onShowObservers={
-                            asideEnabled ? showObservers : undefined
-                          }
-                        />
+                            }
+                            defaultWorkingDir={defaultWorkingDir}
+                            worktreePicker={
+                              worktreeEnabled
+                                ? { enabled: true, onPick: handlePickWorktree }
+                                : undefined
+                            }
+                            observersById={observersById}
+                            awaitingQuestionIds={awaitingQuestionIds}
+                            onQuestionsOffscreen={handleQuestionsOffscreen}
+                            focusMessageId={quoteFocusId ?? focusMessageId}
+                            onFocusMessageHandled={() => {
+                              setQuoteFocusId(null)
+                              handleFocusMessageHandled()
+                            }}
+                            history={side ? undefined : conversation.history}
+                            onLoadOlder={side ? undefined : handleLoadOlder}
+                            onLoadActivityEntries={handleLoadActivityEntries}
+                            onShowObservers={
+                              asideEnabled ? showObservers : undefined
+                            }
+                          />
+                        </MessageActionsContext.Provider>
                       </BackgroundStoreContext.Provider>
                     </ReplyHarnessContext.Provider>
                   </LockedAccountContext.Provider>
@@ -5365,10 +5689,11 @@ export function ChatView({
               {/* A sub-agent's transcript is read-only, and its
                   background items are its own: their tray, and the view its
                   chips and monitor cards open. */}
-              <ConversationBackground
+              <ConversationWork
                 store={backgroundStore}
                 onShowInTranscript={showBackgroundCall}
               />
+              {needsYouBar}
               <p className="text-sm text-ink-faint">
                 This conversation is read-only.
               </p>
@@ -5386,28 +5711,9 @@ export function ChatView({
             ) : null}
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
-              {conversationsCtx ? (
-                <ActiveSubagentChips
-                  className="mb-1 px-1"
-                  conversations={conversationsCtx.conversations}
-                  rootSessionId={conversation.id}
-                  connectionState={conversationsCtx.connectionState}
-                  onOpen={conversationsCtx.openConversationInPanel}
-                />
-              ) : null}
-              <ConversationBackground
-                store={backgroundStore}
-                onShowInTranscript={showBackgroundCall}
-              />
               <ChecklistStatus key={conversation.id} lists={checklists} />
-              {checklistShown(checklists.list) ? (
-                <ChecklistDock
-                  list={checklists.list}
-                  running={streamingIndicator}
-                />
-              ) : null}
               <QuestionNotice
-                questions={awaitingQuestions}
+                questions={cardQuestions}
                 onDismiss={
                   dismissAsk && !readOnly ? dismissQuestion : undefined
                 }
@@ -5417,7 +5723,7 @@ export function ChatView({
                     : null
                 }
                 notice={
-                  offscreenQuestions
+                  offscreenQuestions && cardQuestionHidden
                     ? {
                         next: offscreenQuestions.offscreen.target,
                         direction: offscreenQuestions.offscreen.direction,
@@ -5462,14 +5768,6 @@ export function ChatView({
                   }
                 />
               )}
-              {importNeedsSetup && (
-                <p role="status" className="mb-2 px-1 text-sm text-ink-faint">
-                  Choose an ADE model and working directory to continue this
-                  conversation.
-                  {!workingDirEnabled &&
-                    ' The working-directory picker requires the shell worker.'}
-                </p>
-              )}
               {/* The harness holds the session to the functions it was opened
                   with, so nothing typed here brings back another. A fork
                   carries the id of the chat it came from: it isn't held. */}
@@ -5510,16 +5808,45 @@ export function ChatView({
                   }}
                 />
               ) : null}
+              <VoiceSetupFailure />
+              <ConversationWork
+                store={backgroundStore}
+                onShowInTranscript={showBackgroundCall}
+                agents={
+                  conversationsCtx
+                    ? {
+                        conversations: conversationsCtx.conversations,
+                        rootSessionId: conversation.id,
+                        connectionState: conversationsCtx.connectionState,
+                        onOpen: conversationsCtx.openConversationInPanel,
+                      }
+                    : undefined
+                }
+                observers={{
+                  list: mergedObservers,
+                  events: observerEvents,
+                  onDispose: handleDisposeObserver,
+                }}
+                checklist={
+                  checklistShown(checklists.list) ? (
+                    <ChecklistDock
+                      list={checklists.list}
+                      running={streamingIndicator}
+                    />
+                  ) : null
+                }
+              />
               {visibleQueued.length > 0 ? (
-                /* The outermost layer of the composer's stack: tucked under the
- folder tray (or the card, with no tray), like it. The message being
- edited was taken out of the queue and lives only in the composer —
- hidden here until the edit is sent (it rejoins at the end) or it is
- removed. No edit hint while draining: the rows are being delivered,
+                /* The message being edited was taken out of the queue and lives in
+ the composer: it shows last, where it rejoins when the edit is
+ saved. No edit hint while draining: the rows are being delivered,
  so inviting an edit would be a race the user loses. */
                 <QueuedStrip
                   rows={visibleQueued}
                   draining={drainingQueue}
+                  editing={
+                    queuedStrip.find((row) => row.id === browsedQueuedId)?.text
+                  }
                   canEdit={(id) =>
                     !!backend.removeQueued &&
                     queuedForEdit.some((m) => m.id === id)
@@ -5549,6 +5876,7 @@ export function ChatView({
                   }
                 />
               ) : null}
+              {needsYouBar}
               <Composer
                 attachmentSessionId={conversation.id}
                 projectColor={composerProjectColor}
@@ -5613,6 +5941,17 @@ export function ChatView({
                 syncedAttachments={conversation.draftAttachments}
                 composerActions={composerActions}
                 agentPicker={agentPicker}
+                agentName={conversation.agentProfile?.name}
+                setupNote={
+                  importNeedsSetup ? (
+                    <>
+                      Choose an ADE model and working directory to continue this
+                      conversation.
+                      {!workingDirEnabled &&
+                        ' The working-directory picker requires the shell worker.'}
+                    </>
+                  ) : undefined
+                }
                 harnessPicker={harnessPicker}
                 harnessControls={harnessControls}
                 harness={harnessUi ? harnessId : undefined}
@@ -5714,6 +6053,31 @@ export function ChatView({
       ) : null}
     </section>
   )
+  const view = (
+    <PermissionScreensContext.Provider value={permissionScreens}>
+      <NeedsYouContext.Provider value={needsYou}>
+        {chat}
+        {grantsListed ? (
+          <GrantsDialog
+            open={grantsOpen}
+            onOpenChange={setGrantsOpen}
+            chats={grantChats}
+            claudeCode={harnessId === 'claude-code'}
+            busy={streamingIndicator || grantChats.some((chat) => chat.working)}
+            onChanged={
+              approvalEnabled
+                ? () => void approvalSettings.refresh().catch(() => {})
+                : undefined
+            }
+            onEditDefaults={() => {
+              setGrantsOpen(false)
+              openAllowlistSettings()
+            }}
+          />
+        ) : null}
+      </NeedsYouContext.Provider>
+    </PermissionScreensContext.Provider>
+  )
   if (!asideAvailable) {
     return (
       <ProviderAccountsProvider value={providerAccounts}>
@@ -5750,6 +6114,17 @@ export function ChatView({
               contextItems={contextItems.items}
               finishedChecklists={checklists.finished}
               itemCount={contextCount}
+              usage={
+                readOnly ? null : (
+                  <ContextUsageRow
+                    messages={conversation.messages}
+                    contextWindow={contextWindow}
+                    reported={reportedContext}
+                    autocompact={autocompact ?? undefined}
+                    compactNow={compactNow}
+                  />
+                )
+              }
               engineSideChats={engineSideChats}
               onSideChatsChanged={contextItems.refresh}
               onShowInConversation={showInConversation}

@@ -4,7 +4,7 @@ import { cn } from '@/lib/utils'
 /**
  * A conversation while its history loads, drawn as the shape it is about to
  * take — a user bubble on the right, the assistant's reply as lines of prose
- * and a call card, then the next exchange — in the transcript's own 720px
+ * and a call card, then the next exchange — in the transcript's own
  * column, so nothing jumps when the real messages land. The words are for
  * assistive tech only; sighted readers see the shimmer.
  */
@@ -13,7 +13,7 @@ export function ConversationSkeleton({ className }: { className?: string }) {
     <div
       aria-busy="true"
       className={cn(
-        'mx-auto flex w-full max-w-180 flex-col gap-y-8 px-4 pt-6',
+        'chat-message-stack mx-auto flex w-full flex-col gap-y-6 px-4 pt-4',
         className,
       )}
     >
@@ -42,13 +42,15 @@ function Exchange({
 }) {
   return (
     <div aria-hidden className="flex flex-col gap-y-4">
-      <Skeleton className={cn('ml-auto h-10 rounded-xl', BAR, question)} />
+      <Skeleton className={cn('ml-auto h-11 rounded-xl', BAR, question)} />
       <div className="flex flex-col gap-y-2.5">
         {lines.map((width) => (
           <Skeleton className={cn('h-4', BAR, width)} key={width} />
         ))}
       </div>
-      {card ? <Skeleton className={cn('h-12 w-full rounded-xl', BAR)} /> : null}
+      {card ? (
+        <Skeleton className={cn('h-control-touch w-full rounded-lg', BAR)} />
+      ) : null}
     </div>
   )
 }

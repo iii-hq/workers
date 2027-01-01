@@ -39,7 +39,9 @@ const render = (props: Partial<Parameters<typeof ChecklistDock>[0]> = {}) =>
 describe('ChecklistDock', () => {
   it('starts collapsed on the count and the current step', () => {
     const html = render()
-    expect(html).toContain('aria-label="checklist"')
+    expect(html).toContain(
+      'aria-label="Checklist: 1 of 4 completed. Extend the sheet. Show it"',
+    )
     expect(html).toContain('aria-expanded="false"')
     expect(html).toContain('1 of 4')
     expect(html).toContain('Extend the sheet')
@@ -47,23 +49,30 @@ describe('ChecklistDock', () => {
     expect(html).toContain('animate-spin')
   })
 
-  it('opens on the groups, their counts and the detail of the current step', () => {
-    const html = render({ defaultOpen: true })
-    expect(html).toContain('aria-expanded="true"')
-    expect(html).toContain('Rework')
-    expect(html).toContain('1/3')
-    expect(html).toContain('Verify')
-    expect(html).toContain('0/1')
-    expect(html).toContain('Both scales side by side')
-    expect(html).not.toContain('Hidden detail')
-    expect(html).toContain('>Completed<')
-    expect(html).toContain('>In progress<')
-    expect(html).toContain('>Pending<')
-    expect(html).toContain('bg-surface-selected')
+  it('opens on the groups, their counts and the detail of the current step', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    await act(async () => root.render(<ChecklistDock list={list} running />))
+    const row = host.querySelector('button')
+    await act(async () => row?.click())
+    expect(row?.getAttribute('aria-expanded')).toBe('true')
+    const text = document.body.textContent
+    expect(text).toContain('Checklist1 of 4 done')
+    expect(text).toContain('Rework1/3')
+    expect(text).toContain('Verify0/1')
+    expect(text).toContain('Both scales side by side')
+    expect(text).not.toContain('Hidden detail')
+    for (const state of ['Completed', 'In progress', 'Pending'])
+      expect(text).toContain(state)
+    expect(document.body.querySelector('.bg-surface-selected')).not.toBeNull()
+    await act(async () => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
   })
 
   it('does not spin while paused', () => {
-    const html = render({ running: false, defaultOpen: true })
+    const html = render({ running: false })
     expect(html).not.toContain('animate-spin')
     expect(html).toContain('data-iii-icon="circle-pause"')
   })
@@ -81,7 +90,7 @@ describe('ChecklistDock', () => {
     expect(html).toContain('1/3')
   })
 
-  it('keeps a long label on one truncated header line', () => {
+  it('keeps a long label on one line of the row', () => {
     const label = 'x'.repeat(500)
     const html = renderToStaticMarkup(
       <ChecklistDock
@@ -89,9 +98,7 @@ describe('ChecklistDock', () => {
         running
       />,
     )
-    expect(html).toContain(
-      `<span class="min-w-0 flex-1 truncate text-ink">${label}</span>`,
-    )
+    expect(html).toContain(`<span class="chat-work-row__words">${label}</span>`)
   })
 })
 

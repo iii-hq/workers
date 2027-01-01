@@ -71,49 +71,4 @@ describe('Stepper', () => {
     expect(html).not.toMatch(/Explore iii<[^>]*>, completed/)
     expect(html.match(/, completed/g)).toHaveLength(3)
   })
-
-  // QA 2026-11-16 F7: the current step's inline title came and went with
-  // the step, so every dot moved along the row; on a phone it cut "Judge"
-  // to "J…". Every inline title folds alike, and a caption names the step.
-  it('folds every horizontal title alike and names the current step under the dots', () => {
-    for (const current of ['welcome', 'explore'] as const) {
-      const html = renderToStaticMarkup(
-        <Stepper
-          steps={STEPS}
-          current={current}
-          reachable={new Set()}
-          onSelect={noop}
-        />,
-      )
-      expect(
-        html.match(/sr-only @md:not-sr-only @md:flex/g) ?? [],
-      ).toHaveLength(STEPS.length)
-    }
-    const html = renderToStaticMarkup(
-      <Stepper
-        steps={STEPS}
-        current="browser"
-        reachable={new Set()}
-        onSelect={noop}
-      />,
-    )
-    expect(html).toMatch(
-      /data-stepper-caption[^>]*>Step 3 of 4 · <span[^>]*>Browser<\/span>/,
-    )
-  })
-
-  it('keeps every horizontal step named for screen readers when labels fold', () => {
-    const html = renderToStaticMarkup(
-      <Stepper
-        steps={STEPS}
-        current="browser"
-        reachable={new Set(['welcome', 'models'])}
-        onSelect={noop}
-      />,
-    )
-    // Folded below @md visually only: never display:none.
-    expect(html).not.toMatch(/class="[^"]*\bhidden\b[^"]*@md:flex/)
-    expect(html).toContain('sr-only @md:not-sr-only @md:flex')
-    expect(html).toMatch(/Welcome<[^>]*>, completed/)
-  })
 })

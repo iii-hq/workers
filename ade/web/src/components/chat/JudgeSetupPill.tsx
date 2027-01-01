@@ -1,5 +1,6 @@
 import { LoaderCircle, Plus, RefreshCw, Scale } from '@iii-workers/icons'
 import {
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -8,13 +9,6 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { Button } from '@/components/shadcn/button'
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from '@/components/shadcn/empty'
 import { Input } from '@/components/shadcn/input'
 import {
   Popover,
@@ -22,6 +16,7 @@ import {
   PopoverTrigger,
 } from '@/components/shadcn/popover'
 import { ComposerPill } from '@/components/ui/ComposerPill'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   installedWorkerNames,
   readableError,
@@ -37,7 +32,12 @@ import {
   type PlanStep,
   type ProviderState,
 } from '@/lib/onboarding/plan'
+import { ComposerPickerListContext } from './ComposerPickerRow'
 import { ProviderIcon } from './ProviderIcon'
+
+// viewport: phone chrome — the popover is a bottom sheet below 640px, with
+// 44px actions and 13px second lines; see
+// viewport-breakpoint-conformance.test.ts.
 
 /** The id the judge worker's UI registers its composer picker under. */
 export const JUDGE_CONTROL_ID = 'judge-provider'
@@ -225,6 +225,9 @@ export function JudgeSetupPill({ disabled }: { disabled?: boolean }) {
       cancelled = true
     }
   }, [open])
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
+  // In the settings sheet the row already says what it is.
+  const named = useContext(ComposerPickerListContext)
   const adding = current.kind === 'adding'
   const failed = current.kind === 'failed'
   const through = (option: JudgeOption) => judgeViaReady(option, providers)
@@ -262,29 +265,30 @@ export function JudgeSetupPill({ disabled }: { disabled?: boolean }) {
         {failed ? (
           <span
             aria-hidden
-            className="size-1.5 shrink-0 rounded-full bg-warn"
+            className="size-1.5 shrink-0 rounded-full bg-attention"
           />
         ) : null}
         {/* Folds to the glyph in a tight composer row (`.composer-fold`). */}
         <span className="composer-fold-label truncate">
-          {adding ? 'Adding decision model' : 'Add a decision model'}
+          {adding ? 'Adding' : 'Add'}
+          {named ? null : adding ? ' decision model' : ' a decision model'}
         </span>
       </PopoverTrigger>
       <PopoverContent ref={popupRef} side="top" align="start" className="w-96">
-        <Empty>
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <Scale aria-hidden className="size-4" />
-            </EmptyMedia>
-            <EmptyTitle>No decision model yet</EmptyTitle>
-            <EmptyDescription>
-              A decision model is a small, fast model that answers the agent’s
-              little decisions: which function to call, how to fix a broken
-              call, what to click on a page. Choose one to add.
-            </EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-        <ul aria-label="Decision models to add" className="flex flex-col">
+        <div className="flex flex-col gap-1 px-2 pt-2 pb-3">
+          <h2 className="text-base font-semibold leading-5.5 text-ink">
+            No decision model yet
+          </h2>
+          <p className="text-pretty text-sm leading-5 text-ink-faint">
+            A decision model is a small, fast model that answers the agent’s
+            little decisions: which function to call, how to fix a broken call,
+            what to click on a page. Choose one to add.
+          </p>
+        </div>
+        <ul
+          aria-label="Decision models to add"
+          className="flex flex-col divide-y divide-edge"
+        >
           {options.map((option) => {
             const busy = adding && current.judge === option.id
             const lost = failed && current.judge === option.id
@@ -314,17 +318,17 @@ export function JudgeSetupPill({ disabled }: { disabled?: boolean }) {
             return (
               <li
                 key={option.id}
-                className="flex flex-wrap items-start gap-3 rounded-lg px-2 py-2"
+                className="flex flex-wrap items-center gap-3 px-2 py-2.5"
               >
                 <ProviderIcon
                   providerId={`judge-${option.id}`}
                   label={option.title}
                 />
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-sm font-medium text-ink">
+                  <span className="truncate text-sm font-medium text-ink max-sm:text-base">
                     {option.title}
                   </span>
-                  <span className="text-xs text-muted-foreground">
+                  <span className="text-xs text-ink-faint max-sm:text-body">
                     {viaCodex && option.via
                       ? `No key needed · uses ${option.via.plan}`
                       : option.runs}
@@ -332,20 +336,23 @@ export function JudgeSetupPill({ disabled }: { disabled?: boolean }) {
                   {busy && current.note ? (
                     <span
                       role="status"
-                      className="truncate text-xs text-muted-foreground"
+                      className="truncate text-xs text-ink-faint max-sm:text-body"
                     >
                       {current.note}
                     </span>
                   ) : null}
                   {lost ? (
-                    <span role="alert" className="text-xs text-alert">
+                    <span
+                      role="alert"
+                      className="text-xs text-alert max-sm:text-body"
+                    >
                       {current.error}
                     </span>
                   ) : null}
                 </span>
                 <Button
-                  size="sm"
-                  variant={viaCodex ? 'default' : 'secondary'}
+                  size={phone ? 'touch' : 'sm'}
+                  variant={viaCodex || asking ? 'default' : 'secondary'}
                   // The add running keeps its button focusable (a disabled
                   // one would drop focus to the page): it only ignores clicks.
                   disabled={disabled || (adding && !busy)}
@@ -371,7 +378,7 @@ export function JudgeSetupPill({ disabled }: { disabled?: boolean }) {
                   <form
                     id={`${keyId}-${option.id}`}
                     noValidate
-                    className="flex basis-full flex-col gap-1.5 pl-9"
+                    className="flex basis-full flex-col gap-1.5 sm:pl-9"
                     onSubmit={(event) => {
                       event.preventDefault()
                       add()
@@ -379,7 +386,7 @@ export function JudgeSetupPill({ disabled }: { disabled?: boolean }) {
                   >
                     <label
                       htmlFor={`${keyId}-${option.id}-field`}
-                      className="text-xs text-muted-foreground"
+                      className="text-xs text-ink-faint max-sm:text-body"
                     >
                       {option.keyOwner ?? option.title} API key
                     </label>
@@ -387,6 +394,7 @@ export function JudgeSetupPill({ disabled }: { disabled?: boolean }) {
                       ref={keyFieldRef}
                       id={`${keyId}-${option.id}-field`}
                       type="password"
+                      className="max-sm:h-11"
                       name={option.envVar}
                       value={keyValue}
                       // Read-only, never disabled, while it adds: focus stays.
@@ -402,7 +410,7 @@ export function JudgeSetupPill({ disabled }: { disabled?: boolean }) {
                         href={option.keysUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="self-start text-xs text-muted-foreground underline underline-offset-2 hover:text-ink"
+                        className="flex items-center self-start text-xs text-ink-faint underline underline-offset-2 hover:text-ink max-sm:min-h-11 max-sm:text-body"
                       >
                         Get a {option.keyOwner ?? option.title} key
                       </a>

@@ -29,6 +29,8 @@ import { ChatView } from './ChatView'
 
 const MODEL = 'openai::gpt-6-astra'
 const noop = () => {}
+const resolveApproval = vi.fn(async () => {})
+const backend = { id: 'mock', resolveApproval } as unknown as ChatBackend
 let root: Root
 let host: HTMLDivElement
 let commands: PageCommand[]
@@ -94,7 +96,7 @@ const show = (messages: Message[]) =>
             createdAt: 1,
             updatedAt: 2,
           }}
-          backend={{ id: 'mock' } as unknown as ChatBackend}
+          backend={backend}
           modelOptions={[{ id: MODEL, label: 'Astra' }]}
           catalogLoading={false}
           commands={{ register } as PageCommandsApi}
@@ -114,6 +116,7 @@ beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   mocks.answered = []
   mocks.realList = false
+  resolveApproval.mockClear()
   commands = []
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
@@ -123,6 +126,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -251,14 +255,40 @@ describe('the approve command in a group of calls', () => {
     // The message, the group, its first call and the waiting one.
     expect([down(), down(), down(), down()]).toEqual(['u', 'fc-a', 'a', 'b'])
     expect(command('approve').enabled?.()).toBe(true)
-    // The commands of the focused message act on that call, not on the first.
+    // The commands of the focused message act on that call, which has nothing
+    // to open, and not on the first.
     const toggles: Element[] = []
     host.addEventListener('click', (event) =>
       toggles.push(event.target as Element),
     )
     act(() => command('expand').run())
-    expect(toggles).toHaveLength(1)
-    expect(at(`${inGroup}="b"]`).contains(toggles[0])).toBe(true)
+    expect(toggles).toEqual([])
+  })
+
+  it('answers the request in the bar, and only once it can be read', async () => {
+    // Everything is in view: a request scrolled away folds the bar.
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
+      ...{ x: 0, y: 0, left: 0, top: 0 },
+      ...{ right: 300, bottom: 100, width: 300, height: 100 },
+      toJSON: () => null,
+    })
+    await show([said, call('a', true), call('b', true)])
+    // The bar stands on the first; the other one is not what it would answer.
+    press(at(`${inGroup}="b"]`))
+    expect(command('approve').enabled?.()).toBe(false)
+    press(at(`${inGroup}="a"]`))
+    await act(async () => command('approve').run())
+    expect(resolveApproval).not.toHaveBeenCalled()
+    await vi.waitFor(
+      async () => {
+        await act(async () => command('approve').run())
+        expect(resolveApproval).toHaveBeenCalled()
+      },
+      { timeout: 4000, interval: 100 },
+    )
+    expect(resolveApproval.mock.calls).toEqual([
+      ['s-1', 'fc-a', 'allow', expect.anything()],
+    ])
   })
 
   it.each([
@@ -266,7 +296,8 @@ describe('the approve command in a group of calls', () => {
     ['its last call waits', false, true],
     ['two calls wait', true, true],
   ])('is off when its header was used and %s', async (_, first, last) => {
-    await show([said, call('a', first), call('b', last)])
+    // A batch of three has a header.
+    await show([said, call('a', first), call('b', last), call('c', false)])
     press(at('.chat-tool-group__head'))
     expect(command('approve').enabled?.()).toBe(false)
   })

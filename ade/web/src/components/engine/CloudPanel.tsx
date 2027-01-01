@@ -1,5 +1,6 @@
 import {
   ArrowRight,
+  CircleAlert,
   Cloud,
   ExternalLink,
   LogOut,
@@ -7,6 +8,7 @@ import {
   Plus,
 } from '@iii-workers/icons'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useActionSize } from '@/components/chat/ChatSheet'
 import { Button } from '@/components/shadcn/button'
 import { Input } from '@/components/shadcn/input'
 import { Tabs, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
@@ -36,6 +38,9 @@ import {
   type SavedEngine,
   upsertSavedEngine,
 } from '@/lib/engines'
+
+// viewport: phone chrome — 44px actions and fields below 640px, where the
+// dialog is a bottom sheet; see viewport-breakpoint-conformance.test.ts.
 
 /** How often the panel reads the sign-in, and a computer that is settling. */
 const POLL_MS = 2_000
@@ -82,6 +87,7 @@ function errorText(error: unknown): string {
  * The session stays with this ADE's worker; the page never holds it.
  */
 export function CloudPanel({ onDone }: { onDone: () => void }) {
+  const actionSize = useActionSize()
   const [session, setSession] = useState<CloudSession | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -145,13 +151,15 @@ export function CloudPanel({ onDone }: { onDone: () => void }) {
           >
             {pending.user_code}
           </p>
-          <p className="text-xs text-ink-faint">
+          <p className="text-body text-ink-faint">
             {displayHost(pending.verification_uri)} · expires in{' '}
             {Math.max(1, Math.round(pending.expires_in / 60))} min
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
+              size={actionSize}
+              className="max-sm:flex-1"
               onClick={() => window.open(open, '_blank', 'noopener')}
             >
               <ExternalLink aria-hidden className="size-4" />
@@ -160,6 +168,7 @@ export function CloudPanel({ onDone }: { onDone: () => void }) {
             <Button
               type="button"
               variant="secondary"
+              size={actionSize}
               disabled={busy}
               onClick={() => void act(cloud.cancelSignIn)}
             >
@@ -183,7 +192,8 @@ export function CloudPanel({ onDone }: { onDone: () => void }) {
         {error ? <PanelAlert message={error} /> : null}
         <Button
           type="button"
-          className="self-start"
+          size={actionSize}
+          className="self-start max-sm:self-stretch"
           disabled={busy}
           onClick={() => void act(cloud.signIn)}
         >
@@ -245,11 +255,11 @@ function PanelAlert({
   onRetry?: () => void
 }) {
   return (
-    <div
-      role="alert"
-      className="flex flex-col gap-2 text-sm text-destructive text-pretty"
-    >
-      <p>{message}</p>
+    <div role="alert" className="flex flex-col gap-2 text-sm text-alert">
+      <p className="flex items-start gap-2 text-pretty">
+        <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
+        {message}
+      </p>
       {onRetry ? (
         <Button
           type="button"
@@ -279,6 +289,8 @@ function SignedIn({
   onDone: () => void
 }) {
   const ids = useId()
+  const actionSize = useActionSize()
+  const touch = actionSize === 'touch'
   const teams = session.teams ?? []
   const teamId = session.team_id ?? teams[0]?.id ?? null
   const [computers, setComputers] = useState<CloudComputer[] | null>(null)
@@ -392,8 +404,8 @@ function SignedIn({
         </span>
         <Button
           type="button"
-          variant="destructive"
-          size="sm"
+          variant="quiet"
+          size={touch ? 'touch' : 'sm'}
           disabled={busy}
           onClick={onSignOut}
         >
@@ -405,7 +417,7 @@ function SignedIn({
         <div className="flex flex-col gap-1.5">
           <label
             htmlFor={`${ids}-account`}
-            className="text-body font-medium text-ink"
+            className="text-sm font-medium text-ink"
           >
             Account
           </label>
@@ -431,14 +443,15 @@ function SignedIn({
       ) : null}
       {/* The section's label, and its main action beside it. */}
       <div className="flex min-h-control-md items-center justify-between gap-3">
-        <span
-          id={`${ids}-computers`}
-          className="text-body font-medium text-ink"
-        >
+        <span id={`${ids}-computers`} className="text-sm font-medium text-ink">
           Computers
         </span>
         {computers !== null && !creating ? (
-          <Button type="button" size="sm" onClick={() => setCreating(true)}>
+          <Button
+            type="button"
+            size={touch ? 'touch' : 'sm'}
+            onClick={() => setCreating(true)}
+          >
             <Plus aria-hidden className="size-4" />
             New computer
           </Button>
@@ -470,18 +483,20 @@ function SignedIn({
               <li
                 key={c.id}
                 data-cloud-computer={c.id}
-                className="flex min-h-11 items-center gap-3 rounded-md px-2 py-1.5"
+                className="flex min-h-11 items-center gap-3 rounded-md py-1.5"
               >
                 <Cloud aria-hidden className="size-4 shrink-0 text-ink-faint" />
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-sm text-ink">{c.name}</span>
-                  <span className="truncate text-xs text-ink-faint">
+                  <span className="truncate text-sm text-ink max-sm:text-base">
+                    {c.name}
+                  </span>
+                  <span className="truncate text-body text-ink-faint">
                     {computerStateLabel(c)} · {computerHost(c)}
                   </span>
                 </span>
                 <Button
                   type="button"
-                  size="sm"
+                  size={touch ? 'touch' : 'sm'}
                   // Secondary: New computer above is the one primary action.
                   variant="secondary"
                   disabled={!canOpen || c.state === 'stopping'}
@@ -510,11 +525,12 @@ function SignedIn({
           <div className="flex flex-col gap-1.5">
             <label
               htmlFor={`${ids}-computer`}
-              className="text-body font-medium text-ink"
+              className="text-sm font-medium text-ink"
             >
               Computer name
             </label>
             <Input
+              className="max-sm:h-11"
               id={`${ids}-computer`}
               autoComplete="off"
               autoCapitalize="off"
@@ -535,7 +551,7 @@ function SignedIn({
             />
           </div>
           <div className="flex flex-col gap-1.5">
-            <span id={`${ids}-size`} className="text-body font-medium text-ink">
+            <span id={`${ids}-size`} className="text-sm font-medium text-ink">
               Size
             </span>
             {/* Same track as Address / iii Cloud above. The sizes, and which
@@ -572,7 +588,7 @@ function SignedIn({
                 <TabsList
                   variant="default"
                   aria-labelledby={`${ids}-size`}
-                  className="w-full"
+                  className="w-full max-sm:group-data-horizontal/tabs:h-11"
                 >
                   {sizes.sizes.map((option) => (
                     <TabsTrigger
@@ -590,7 +606,7 @@ function SignedIn({
               </Tabs>
             )}
             {blocked.map((option) => (
-              <p key={option.size} className="text-xs text-ink-faint">
+              <p key={option.size} className="text-body text-ink-faint">
                 {option.name}:{' '}
                 {option.unavailable?.message ?? 'Not on this plan.'}
                 {option.unavailable?.fix ? ` ${option.unavailable.fix}` : ''}
@@ -600,6 +616,8 @@ function SignedIn({
           <div className="flex gap-2">
             <Button
               type="button"
+              size={actionSize}
+              className="max-sm:flex-1"
               disabled={submitting || !chosen || chosen.available === false}
               onClick={() => void create()}
             >
@@ -608,6 +626,7 @@ function SignedIn({
             <Button
               type="button"
               variant="secondary"
+              size={actionSize}
               disabled={submitting}
               onClick={() => setCreating(false)}
             >

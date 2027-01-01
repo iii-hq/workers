@@ -394,25 +394,15 @@ export function oldestLiveStart(
   return oldest
 }
 
-/** A running clock: `0:04`, `4:12`, `1:02:03`. */
+/** How long something has run, in the console's own words: `4s`, `4m 12s`,
+ *  `1h 02m`. */
 export function formatClock(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000))
   const h = Math.floor(total / 3600)
   const m = Math.floor((total % 3600) / 60)
-  const s = total % 60
-  const ss = String(s).padStart(2, '0')
-  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
-}
-
-/** How long something lasted, in words: `34 s`, `4 min`, `1 h 5 min`. */
-export function formatSpan(ms: number): string {
-  const total = Math.max(0, Math.round(ms / 1000))
-  if (total < 60) return `${total} s`
-  const minutes = Math.round(total / 60)
-  if (minutes < 60) return `${minutes} min`
-  const h = Math.floor(minutes / 60)
-  const m = minutes % 60
-  return m > 0 ? `${h} h ${m} min` : `${h} h`
+  const two = (n: number) => String(n).padStart(2, '0')
+  if (h > 0) return `${h}h ${two(m)}m`
+  return m > 0 ? `${m}m ${two(total % 60)}s` : `${total}s`
 }
 
 /** "shell 2", "monitor 1". */
@@ -433,7 +423,7 @@ export function itemSource(item: BackgroundItem): string | undefined {
 function lasted(item: BackgroundItem): string | null {
   return item.endedAtMs === undefined
     ? null
-    : formatSpan(item.endedAtMs - item.startedAtMs)
+    : formatClock(Math.round((item.endedAtMs - item.startedAtMs) / 1000) * 1000)
 }
 
 /**
@@ -453,44 +443,80 @@ export function stoppedWords(item: Pick<BackgroundItem, 'stoppedBy'>): string {
   }
 }
 
-/**
- * How an ended item ended: "Exited 0 · 4 min", "Exited 1", "Stopped by you ·
- * 4 min", "Lost". `null` while it runs.
- */
-export function itemOutcome(item: BackgroundItem): string | null {
-  const span = lasted(item)
-  const withSpan = (words: string) => (span ? `${words} · ${span}` : words)
+/** How an ended item ended, in a word or two: "Exited 1", "Stopped by you",
+ *  "Lost". `null` while it runs. */
+function endedWords(item: BackgroundItem): string | null {
   switch (item.state) {
     case 'running':
     case 'stopping':
       return null
     case 'exited':
-      return withSpan(
-        item.exitCode === null || item.exitCode === undefined
+      return item.kind === 'monitor'
+        ? 'Ended'
+        : item.exitCode === null || item.exitCode === undefined
           ? 'Exited'
-          : `Exited ${item.exitCode}`,
-      )
+          : `Exited ${item.exitCode}`
     case 'stopped':
-      return withSpan(stoppedWords(item))
+      return stoppedWords(item)
     case 'lost':
       return 'Lost'
   }
 }
 
-/** A monitor that ended, folded (§4.3): "Ended · 34 events · 12 min". */
+/**
+ * How an ended shell ended, and how long it ran: "Exited 0 · 4m 00s",
+ * "Exited 1", "Stopped by you · 4m 00s", "Lost". `null` while it runs.
+ */
+export function itemOutcome(item: BackgroundItem): string | null {
+  const words = endedWords(item)
+  const span = item.state === 'lost' ? null : lasted(item)
+  return words && span ? `${words} · ${span}` : words
+}
+
+/** A monitor that ended, folded (§4.3): "Ended · 34 events · 12m 04s". */
 export function monitorOutcome(item: BackgroundItem): string | null {
-  if (isLive(item)) return null
-  const parts = [
-    item.state === 'stopped'
-      ? stoppedWords(item)
-      : item.state === 'lost'
-        ? 'Lost'
-        : 'Ended',
-    plural(item.eventCount ?? 0, 'event'),
-  ]
-  const span = lasted(item)
-  if (span) parts.push(span)
-  return parts.join(' · ')
+  const words = endedWords(item)
+  if (!words) return null
+  return [words, plural(item.eventCount ?? 0, 'event'), lasted(item)]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+/** An opened item's line: how it stands, then which one it is, what it saw
+ *  and for how long ("Running", "shell 1 · 4m 12s"). */
+export function itemStatus(
+  item: BackgroundItem,
+  now: number,
+): { state: string; facts: string } {
+  const live = isLive(item)
+  return {
+    state:
+      endedWords(item) ??
+      (item.state === 'stopping'
+        ? 'Stopping'
+        : item.kind === 'monitor'
+          ? 'Monitoring'
+          : 'Running'),
+    facts: [
+      itemName(item),
+      item.kind === 'monitor' ? plural(item.eventCount ?? 0, 'event') : null,
+      live
+        ? formatClock(now - item.startedAtMs)
+        : item.state === 'lost'
+          ? null
+          : lasted(item),
+    ]
+      .filter(Boolean)
+      .join(' · '),
+  }
+}
+
+/** What just ended, in the list: "Exited 1 · 20s ago". */
+export function endedLine(item: BackgroundItem, now: number): string {
+  const words = endedWords(item) ?? ''
+  return item.endedAtMs === undefined
+    ? words
+    : `${words} · ${formatClock(now - item.endedAtMs)} ago`
 }
 
 export type ItemTone = 'live' | 'stopping' | 'ended' | 'alert'
@@ -534,32 +560,16 @@ export function chipLabel(item: BackgroundItem): string {
     : (itemOutcome(item) ?? '')
 }
 
-/** A row's second line: the command without its credentials (or how many events) and the clock or outcome. */
-export function itemMeta(item: BackgroundItem, now: number): string {
-  const { head, tail } = itemMetaParts(item, now)
-  return tail ? `${head} · ${tail}` : head
-}
-
-/**
- * `itemMeta` in its two parts, so the row can paint the status (`tail`) in
- * its tone: red for a nonzero exit or lost, as the apps do.
- */
-export function itemMetaParts(
-  item: BackgroundItem,
-  now: number,
-): { head: string; tail: string | null } {
-  const head =
+/** The second line of what runs: what it runs, or the last line a monitor
+ *  saw, then for how long. Without the command's credentials. */
+export function liveLine(item: BackgroundItem, now: number): string {
+  const clock = formatClock(now - item.startedAtMs)
+  if (item.state === 'stopping') return `Stopping · ${clock}`
+  const what =
     item.kind === 'monitor'
-      ? plural(item.eventCount ?? 0, 'event')
+      ? (item.lastLine ?? plural(item.eventCount ?? 0, 'event'))
       : withoutSecrets(itemSource(item) ?? itemName(item))
-  // A stopping item keeps its clock after the words.
-  const tail =
-    item.state === 'stopping'
-      ? `Stopping · ${formatClock(now - item.startedAtMs)}`
-      : isLive(item)
-        ? formatClock(now - item.startedAtMs)
-        : itemOutcome(item)
-  return { head, tail }
+  return `${what} · ${clock}`
 }
 
 /**

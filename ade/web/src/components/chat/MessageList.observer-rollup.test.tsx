@@ -52,7 +52,7 @@ describe('a run of observer events', () => {
     const button = container.querySelector<HTMLButtonElement>(
       '[data-observer-rollup] button',
     )
-    expect(button?.textContent).toContain('3events')
+    expect(button?.textContent).toContain('3 events')
     expect(
       container.querySelector('[data-observer-sources]')?.textContent,
     ).toContain('A send-over-time batch changed in Resend')
@@ -95,7 +95,9 @@ describe('a run of observer events', () => {
     await act(() => root.render(<MessageList messages={run} />))
     expect(container.querySelector('[data-observer-rollup]')).toBeNull()
     expect(
-      container.querySelector('.chat-tool-group__label')?.textContent,
-    ).toContain('Observed')
+      container
+        .querySelector('.chat-tool-group__head')
+        ?.getAttribute('aria-label'),
+    ).toBe('Observed 3 events · show all')
   })
 })

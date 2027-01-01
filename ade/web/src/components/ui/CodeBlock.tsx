@@ -119,7 +119,7 @@ function CodeCopyButton({ code }: { code: string }) {
     >
       <span className="chat-code-block__copy-icons" aria-hidden="true">
         <Copy className="size-4" data-icon="copy" />
-        <Check className="size-4 text-ok" data-icon="check" />
+        <Check className="size-4" data-icon="check" />
       </span>
       <span className="chat-code-block__copy-label">
         {copied ? 'Copied' : 'Copy'}

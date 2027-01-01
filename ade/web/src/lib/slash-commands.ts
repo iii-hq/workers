@@ -51,7 +51,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   {
     command: COMPACT_COMMAND,
     description:
-      'summarise this session and free up context — add text to say what to keep or drop',
+      'Summarise this session and free up context. Add text to say what to keep or drop',
   },
 ]
 

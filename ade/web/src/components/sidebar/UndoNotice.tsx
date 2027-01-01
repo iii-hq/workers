@@ -1,12 +1,13 @@
 import { useEffect, useRef } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { holdUndo, useUndoNotice } from '@/lib/undo-offers'
+import { cn } from '@/lib/utils'
 
 /**
  * What was just done to the list, and the way back. It floats over the
  * list's foot, so nothing moves when it comes and goes.
  */
-export function UndoNotice() {
+export function UndoNotice({ narrow = false }: { narrow?: boolean }) {
   const notice = useUndoNotice()
   const button = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -32,14 +33,24 @@ export function UndoNotice() {
         // biome-ignore lint/a11y/noStaticElementInteractions: it only waits while the pointer or the focus is on it; the control is the button.
         <div
           data-undo-notice=""
-          className="absolute inset-x-2 bottom-2 z-10 flex items-center justify-between gap-2 rounded-md border border-border bg-popover py-1 pr-1 pl-3 text-body text-popover-foreground shadow-md"
+          className={cn(
+            'absolute z-10 flex items-center justify-between gap-2 border border-input bg-popover text-popover-foreground shadow-floating',
+            narrow
+              ? 'inset-x-4 bottom-4 min-h-12 rounded-xl py-0.5 pr-1 pl-4 text-base'
+              : 'inset-x-2 bottom-2 rounded-lg py-1 pr-1 pl-3 text-body',
+          )}
           onMouseEnter={() => holdUndo('pointer', true)}
           onMouseLeave={() => holdUndo('pointer', false)}
           onFocus={() => holdUndo('focus', true)}
           onBlur={() => holdUndo('focus', false)}
         >
           <span className="min-w-0 truncate">{notice.text}</span>
-          <Button ref={button} variant="ghost" size="sm" onClick={notice.undo}>
+          <Button
+            ref={button}
+            variant="ghost"
+            size={narrow ? 'touch' : 'sm'}
+            onClick={notice.undo}
+          >
             Undo
           </Button>
         </div>

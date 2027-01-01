@@ -87,7 +87,7 @@ function sheet(...args: Parameters<typeof draw>) {
 const modeRow = () =>
   [
     ...document.querySelectorAll<HTMLButtonElement>(
-      '[aria-labelledby="chat-settings-behavior"] button',
+      '[aria-labelledby="chat-settings-chat"] button',
     ),
   ].find((button) => button.textContent?.startsWith('Mode'))
 
@@ -110,7 +110,7 @@ describe('the agent options on a phone', () => {
     expect(page?.textContent).toContain('Chat settings')
   })
 
-  it('is a Mode row in Behavior that opens a page with the same content', () => {
+  it('is a Mode row in This chat that opens a page with the same content', () => {
     const options = handle()
     sheet(options, { running: true })
     const row = modeRow()

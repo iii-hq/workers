@@ -23,7 +23,7 @@ export function FunctionsListView({
 
   if (running) {
     return (
-      <div className="border-t border-border">
+      <div className="chat-call-view">
         <ListHeader
           count={0}
           noun="functions"
@@ -41,7 +41,7 @@ export function FunctionsListView({
   if (!resp) return null
 
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <ListHeader
         count={resp.functions.length}
         noun="functions"
@@ -62,7 +62,7 @@ export function FunctionsListView({
                 <span className="font-mono text-body text-accent-ink break-all">
                   {fn.function_id}
                 </span>
-                <span className="iii-ui-eyebrow border border-border px-1.5 py-0.5">
+                <span className="iii-ui-eyebrow rounded-sm border border-border px-1.5 py-0.5">
                   {fn.worker_name}
                 </span>
               </div>

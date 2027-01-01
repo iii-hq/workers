@@ -9,14 +9,8 @@
 }
 
 .chat-message-stack {
-  --chat-stack-gap: 1.5rem;
-}
-
-/* Pane width, not viewport: the chat root is the container. */
-@container (min-width: 42rem) {
-  .chat-message-stack {
-    --chat-stack-gap: 2rem;
-  }
+  /* The stack's own `gap-y-4` (MessageList). */
+  --chat-stack-gap: 1rem;
 }
 
 /* Only newly observed live rows receive data-presence=entering. Rows seeded

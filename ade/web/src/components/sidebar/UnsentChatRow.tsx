@@ -1,5 +1,5 @@
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { PenLine, X } from '@iii-workers/icons'
+import { Folder, PenLine, X } from '@iii-workers/icons'
 import {
   Tooltip,
   TooltipContent,
@@ -21,13 +21,15 @@ function placeOf(
   return conversation.workingDir ? tildePath(conversation.workingDir) : null
 }
 
-/** A chat that was written but never sent: yellow, a pen, its first words. */
+/** A chat that was written but never sent: a pen, its first words, where it
+ *  would run. */
 export function UnsentChatRow({
   conversation,
   preview,
   onlyInTab = false,
   active,
   projects,
+  narrow = false,
   onSelect,
   onDiscard,
 }: {
@@ -36,6 +38,8 @@ export function UnsentChatRow({
   onlyInTab?: boolean
   active: boolean
   projects?: readonly ChatProject[]
+  /** The list is the whole phone page. */
+  narrow?: boolean
   onSelect: () => void
   /** `keyboard`: the button had the focus, and is gone with the row. */
   onDiscard?: (keyboard: boolean) => void
@@ -68,12 +72,28 @@ export function UnsentChatRow({
         onSelect()
       }}
     >
-      <span className="conversation-row__status" title={state}>
-        <PenLine aria-hidden className="unsent-chat-row__pen" />
+      <span
+        className="conversation-row__lead"
+        data-tile={narrow ? '' : undefined}
+        title={state}
+      >
+        <PenLine aria-hidden className={narrow ? 'size-4.5' : 'size-4'} />
       </span>
-      <MarqueeLabel className={uiClasses.treeItemLabel}>{preview}</MarqueeLabel>
+      <span className="conversation-row__lines">
+        <span className="conversation-row__first">
+          <MarqueeLabel className={uiClasses.treeItemLabel}>
+            {preview}
+          </MarqueeLabel>
+        </span>
+        <span className="conversation-row__second">
+          {place ? (
+            <Folder aria-hidden className="conversation-row__glyph" />
+          ) : null}
+          <span className="truncate">{state}</span>
+        </span>
+      </span>
       {onDiscard ? (
-        <span className="conversation-row__trailing">
+        <span className="conversation-row__trailing conversation-row__discard">
           <Tooltip>
             <TooltipTrigger
               render={

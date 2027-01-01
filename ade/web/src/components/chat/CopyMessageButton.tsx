@@ -71,6 +71,7 @@ export const CopyMessageButton = forwardRef<
       ref={ref}
       whileTap={reduceMotion ? undefined : { scale: 0.9 }}
       data-message-action="copy"
+      data-copied={copied || undefined}
       onClick={copy}
       className={cn(actionClassName, className)}
       aria-label={copied ? 'copied' : label}
@@ -80,7 +81,7 @@ export const CopyMessageButton = forwardRef<
         aria-hidden="true"
       />
       {copied ? (
-        <DrawnCheck className="size-4 shrink-0 text-ok" drawOnMount />
+        <DrawnCheck className="size-4 shrink-0" drawOnMount />
       ) : (
         <Copy className="size-4 shrink-0" aria-hidden />
       )}

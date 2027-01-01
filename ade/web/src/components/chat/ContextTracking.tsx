@@ -1,11 +1,13 @@
 import { formatDateTime, formatRelative } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
-import { Check, Circle, ExternalLink } from '@iii-workers/icons'
+import { Check, Circle, CircleAlert, ExternalLink } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusPanel } from '@/components/ui/StatusPanel'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import { cn } from '@/lib/utils'
 
 export interface ContextTrackingItem {
   id: string
@@ -117,29 +119,40 @@ export function ContextTrackingBody({
   onAskAgent?: (text: string, send: boolean) => void
 }) {
   useDateTimeFormat()
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
   if (loading && items.length === 0)
     return (
-      <div className="px-3 py-2" role="status" aria-label="Loading tracking">
-        <Skeleton className="h-12 w-full" />
+      <div
+        className="flex flex-col gap-3 px-2.5 py-2.5"
+        role="status"
+        aria-label="Loading tracking"
+      >
+        <Skeleton className="h-3 w-3/5" />
+        <Skeleton className="h-3 w-2/5" />
       </div>
     )
   return (
-    <div className="flex min-w-0 flex-col gap-3 px-3 py-2 font-sans text-body text-ink">
+    <div className="flex min-w-0 flex-col gap-4 px-2.5 pt-1 pb-1.5 font-inter text-sm text-ink">
       {error ? (
         <StatusPanel
-          variant="warn"
+          variant="alert"
           role="status"
+          icon={<CircleAlert className="size-full" />}
           headline="Tracking could not be loaded"
           detail="Previously loaded snapshots may be out of date."
           action={
-            <Button variant="quiet" onClick={retry}>
+            <Button
+              variant="secondary"
+              size={phone ? 'touch' : 'lg'}
+              onClick={retry}
+            >
               Retry
             </Button>
           }
         />
       ) : null}
       {!loading && !error && items.length === 0 ? (
-        <p className="text-ink-faint">
+        <p className="text-pretty text-ink-faint">
           Ask in chat to track a release, goal or checklist here.
         </p>
       ) : null}
@@ -158,13 +171,22 @@ export function ContextTrackingBody({
             aria-label={item.title}
             className="flex min-w-0 flex-col gap-2 [overflow-wrap:anywhere]"
           >
-            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-              <h3 className="min-w-0 flex-1 font-semibold">{item.title}</h3>
-              <span className="text-meta text-ink-faint">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5">
+              <h3
+                className={cn(
+                  'min-w-0 flex-1 font-semibold',
+                  phone && 'text-base leading-5',
+                )}
+              >
+                {item.title}
+              </h3>
+              <span className="text-body text-ink-faint">
                 {item.scope === 'project' ? 'Project' : 'Conversation'}
               </span>
               {progress !== null ? (
-                <span className="font-mono tabular-nums">{progress}%</span>
+                <span className="font-mono font-medium tabular-nums">
+                  {progress}%
+                </span>
               ) : null}
             </div>
             {progress !== null ? (
@@ -174,22 +196,27 @@ export function ContextTrackingBody({
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={progress}
-                className="h-1.5 overflow-hidden rounded-md bg-surface"
+                className="h-1 overflow-hidden rounded-full bg-surface-active"
               >
                 <div
-                  className="h-full bg-accent"
+                  className="h-full rounded-full bg-ink"
                   style={{ width: `${progress}%` }}
                 />
               </div>
             ) : null}
-            <p className="whitespace-pre-wrap text-ink-faint">{item.summary}</p>
+            <p className="whitespace-pre-wrap text-pretty text-ink-faint">
+              {item.summary}
+            </p>
             {item.items.length ? (
               <ul
-                className="flex flex-col gap-1"
+                className={cn(
+                  'flex flex-col gap-1.5 py-0.5',
+                  phone && 'text-base leading-5',
+                )}
                 aria-label={`${item.title} checklist`}
               >
                 {item.items.map((entry) => (
-                  <li key={entry.label} className="flex items-start gap-2">
+                  <li key={entry.label} className="flex items-start gap-2.5">
                     <span className="sr-only">
                       {entry.done ? 'Completed:' : 'Pending:'}
                     </span>
@@ -201,7 +228,7 @@ export function ContextTrackingBody({
                     ) : (
                       <Circle
                         aria-hidden
-                        className="mt-0.5 size-4 shrink-0 text-ink-faint"
+                        className="mt-0.5 size-4 shrink-0 scale-75 text-ink-faint"
                       />
                     )}
                     <span>{entry.label}</span>
@@ -215,20 +242,26 @@ export function ContextTrackingBody({
                   href={url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex min-h-11 items-center gap-2 rounded-sm text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                  className={cn(
+                    'flex items-center gap-2.5 rounded-md hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
+                    phone ? 'min-h-11 text-base' : 'min-h-9',
+                  )}
                 >
-                  <ExternalLink aria-hidden className="size-4 shrink-0" />
+                  <ExternalLink
+                    aria-hidden
+                    className="size-4 shrink-0 text-ink-faint"
+                  />
                   {item.source.label}
                 </a>
               ) : (
-                <p className="text-meta text-ink-faint">
+                <p className="text-body text-ink-faint">
                   Source: {item.source.label}
                 </p>
               )
             ) : (
-              <p className="text-meta text-ink-faint">Source not provided</p>
+              <p className="text-body text-ink-faint">Source not provided</p>
             )}
-            <p className="text-meta text-ink-faint">
+            <p className="text-body text-ink-faint">
               Snapshot ·{' '}
               <time
                 dateTime={new Date(item.updated_at).toISOString()}
@@ -238,10 +271,10 @@ export function ContextTrackingBody({
               </time>
             </p>
             {onAskAgent ? (
-              <div className="flex flex-wrap gap-1">
+              <div className="flex flex-wrap gap-2 pt-0.5">
                 <Button
-                  variant="quiet"
-                  size="lg"
+                  variant="secondary"
+                  size={phone ? 'touch' : 'lg'}
                   onClick={() =>
                     onAskAgent(
                       `Update Context tracking ${JSON.stringify(item.id)} (${JSON.stringify(item.title)}) from its source. Keep the previous snapshot if the source is unavailable.`,
@@ -252,8 +285,8 @@ export function ContextTrackingBody({
                   Update in chat
                 </Button>
                 <Button
-                  variant="quiet"
-                  size="lg"
+                  variant="secondary"
+                  size={phone ? 'touch' : 'lg'}
                   onClick={() =>
                     onAskAgent(
                       `Remove Context tracking ${JSON.stringify(item.id)} (${JSON.stringify(item.title)}).`,
@@ -268,10 +301,12 @@ export function ContextTrackingBody({
           </article>
         )
       })}
-      <p className="text-meta text-ink-faint">
-        Updated by the agent when it checks the source, not monitored live. Ask
-        in chat to edit or change scope.
-      </p>
+      {items.length > 0 ? (
+        <p className="text-body text-pretty text-ink-faint">
+          Updated by the agent when it checks the source, not monitored live.
+          Ask in chat to edit or change scope.
+        </p>
+      ) : null}
     </div>
   )
 }

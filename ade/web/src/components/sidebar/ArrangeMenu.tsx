@@ -18,6 +18,7 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
+import { MenuSheetTitle } from './MenuSheetTitle'
 
 export interface ArrangeActions {
   /** Move up / Move down, the keyboard way to rearrange. */
@@ -104,6 +105,7 @@ export function GroupArrangeMenu({
         </TooltipContent>
       </Tooltip>
       <ChatMenuContent align="end" sideOffset={6} className="min-w-44">
+        <MenuSheetTitle title={label} />
         <ArrangeMenuItems {...actions} noun="project" />
       </ChatMenuContent>
     </DropdownMenu>

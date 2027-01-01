@@ -164,10 +164,11 @@ export function FileMentionsPlugin({
           <FlipMenu
             anchorEl={anchorElementRef.current}
             frameEl={frameRef?.current ?? null}
-            header="files & folders"
+            title="Files & folders"
             footer={
-              loading && files.length === 0 ? 'searching files…' : undefined
+              loading && files.length === 0 ? 'Searching files…' : undefined
             }
+            busy
             options={options}
             selectedIndex={props.selectedIndex}
             selectOptionAndCleanUp={props.selectOptionAndCleanUp}

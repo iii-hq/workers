@@ -1,9 +1,20 @@
+import {
+  CircleAlert,
+  CircleStop,
+  LoaderCircle,
+  PackageOpen,
+  Sparkles,
+} from '@iii-workers/icons'
+import { type ReactNode, useContext } from 'react'
 import { Button } from '@/components/ui/Button'
 import { CommandCard } from '@/components/ui/CommandCard'
 import { Wordmark } from '@/components/ui/Wordmark'
 import type { HarnessAction } from '@/hooks/use-harness-status'
+import { harnessEntry } from '@/lib/harnesses'
 import { cn } from '@/lib/utils'
 import type { WorktreePickerOptions } from './DirectoryPicker'
+import { HarnessMark } from './HarnessMark'
+import { ReplyHarnessContext } from './reply-harness'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -122,11 +133,8 @@ const ACTION_COPY: Record<
   },
 }
 
-// One heading and one body style for every variant, the welcome hero's.
-const HEADING_CLASS =
-  'text-balance font-inter text-2xl font-normal tracking-tight text-ink @2xl:text-3xl'
 const BODY_CLASS =
-  'max-w-md text-pretty font-inter text-sm leading-relaxed text-ink-faint'
+  'max-w-md text-pretty font-inter text-base leading-5.5 text-ink-faint sm:text-sm sm:leading-relaxed'
 
 export function EmptyState({
   variant,
@@ -140,52 +148,110 @@ export function EmptyState({
   installNote,
   onConfigureProvider,
 }: EmptyStateProps) {
-  const emptyPad =
-    density === 'dock' ? 'px-3 @2xl:px-4' : 'px-3 @2xl:px-6 @5xl:px-9'
-  const eyebrow = variant === 'no-provider' ? 'New session' : 'Setup'
-
+  const ready = variant === 'ready'
   return (
     <div
       className={cn(
-        'flex-1 min-h-0 overflow-y-auto flex justify-center',
-        variant === 'ready' && 'chat-welcome-heading',
-        emptyPad,
+        'flex min-h-0 flex-1 justify-center overflow-y-auto',
+        ready && 'chat-welcome-heading',
+        ready
+          ? 'px-6'
+          : density === 'dock'
+            ? 'px-6 @2xl:px-4'
+            : 'px-6 @5xl:px-9',
       )}
     >
       <div
         className={cn(
           'my-auto flex w-full flex-col py-6',
-          variant === 'ready'
+          ready
             ? 'max-w-170 items-center gap-5 text-center'
-            : 'max-w-130 gap-6',
+            : 'max-w-130 gap-4',
         )}
       >
-        {variant === 'ready' ? (
-          <ReadyBody />
-        ) : (
-          <div className="font-sans text-base font-medium text-ink-faint sm:text-sm">
-            {eyebrow}
-          </div>
-        )}
+        {ready ? <ReadyBody /> : null}
         {variant === 'no-provider' ? (
-          <NoProviderBody onConfigureProvider={onConfigureProvider} />
+          <MissingBody
+            icon={<Sparkles />}
+            title="Connect a model"
+            actions={
+              <Button
+                variant="primary"
+                size="lg"
+                className="max-sm:h-12"
+                onClick={onConfigureProvider}
+              >
+                Set up a model
+              </Button>
+            }
+          >
+            The harness is running, but no model is connected yet. Setup finds
+            Claude Code, Codex or an API key already on this machine and
+            connects it in a couple of clicks.
+          </MissingBody>
         ) : null}
         {variant === 'no-harness' ? (
-          <NoHarnessBody onInstallHarness={onInstallHarness} />
+          <MissingBody
+            icon={<PackageOpen />}
+            title="Install the harness worker"
+            actions={
+              <Button
+                variant="primary"
+                size="lg"
+                className="max-sm:h-12"
+                onClick={onInstallHarness}
+              >
+                Add harness
+              </Button>
+            }
+            command={HARNESS_INSTALL_COMMAND}
+          >
+            Chat runs on the <span className="text-ink">harness</span> worker,
+            which isn't connected yet. Add it to start a chat.
+          </MissingBody>
         ) : null}
+        {/* The harness is in the compose file but its container is down.
+            Adding it again would change nothing, so the choices are a start
+            as declared, or an update to the latest release and a start. */}
         {variant === 'harness-stopped' ? (
-          <StoppedHarnessBody
-            onStartHarness={onStartHarness}
-            onUpdateHarness={onUpdateHarness}
-          />
+          <MissingBody
+            icon={<CircleStop />}
+            title="Start the harness worker"
+            actions={
+              <>
+                <Button
+                  variant="primary"
+                  size="lg"
+                  className="max-sm:h-12"
+                  onClick={onStartHarness}
+                >
+                  Start harness
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="lg"
+                  className="max-sm:h-12"
+                  onClick={onUpdateHarness}
+                >
+                  Update and start harness
+                </Button>
+              </>
+            }
+            command={HARNESS_START_COMMAND}
+          >
+            Chat runs on the <span className="text-ink">harness</span> worker.
+            It is in this project's compose file but isn't running. Start it to
+            chat, or update it to the latest release first.
+          </MissingBody>
         ) : null}
-        {variant === 'installing' || variant === 'install-failed' ? (
-          <InstallingBody
+        {variant === 'installing' ? (
+          <RunningBody action={action} note={installNote} />
+        ) : null}
+        {variant === 'install-failed' ? (
+          <FailedBody
             action={action}
-            failed={variant === 'install-failed'}
             errorMessage={errorMessage}
-            onRetryInstall={onRetryInstall}
-            installNote={installNote}
+            onRetry={onRetryInstall}
           />
         ) : null}
       </div>
@@ -198,9 +264,11 @@ export function EmptyState({
 function ReadyBody() {
   return (
     <>
-      <Wordmark appearance="inset" className="size-10 fill-ink-faint/60" />
+      <WelcomeMark />
       <div className="flex max-w-full flex-col items-center gap-3">
-        <h1 className={HEADING_CLASS}>What would you like to build?</h1>
+        <h1 className="text-balance font-inter text-2xl font-normal leading-7.5 tracking-tight text-ink @2xl:text-3xl">
+          What would you like to build?
+        </h1>
         {/* Phones drop the subline: the heading and starters say enough. */}
         <p className={cn(BODY_CLASS, 'hidden sm:block')}>
           Explore your project, fix an issue, or start something new.
@@ -210,172 +278,138 @@ function ReadyBody() {
   )
 }
 
-/* ---------------- no provider configured ---------------- */
-
-function NoProviderBody({
-  onConfigureProvider,
-}: {
-  onConfigureProvider?: () => void
-}) {
+/** What will run this chat: iii's own mark at rest, any other harness's logo. */
+function WelcomeMark() {
+  const reply = useContext(ReplyHarnessContext)
+  if (!reply || reply.id === 'iii') {
+    return <Wordmark appearance="inset" className="size-10 fill-ink-faint/60" />
+  }
   return (
-    <>
-      <h1 className={HEADING_CLASS}>Connect a model</h1>
-      <p className={BODY_CLASS}>
-        The harness is running, but no model is connected yet. Setup finds
-        Claude Code, Codex or an API key already on this machine and connects it
-        in a couple of clicks.
-      </p>
-      <div>
-        <Button variant="primary" onClick={onConfigureProvider}>
-          Set up a model
-        </Button>
-      </div>
-    </>
+    <HarnessMark
+      harness={harnessEntry(reply.catalog, reply.id)}
+      className="size-10"
+    />
   )
 }
 
-/* ---------------- harness not installed ---------------- */
-
-function NoHarnessBody({
-  onInstallHarness,
-}: {
-  onInstallHarness?: () => void
-}) {
-  return (
-    <>
-      <h1 className={HEADING_CLASS}>Install the harness worker</h1>
-      <p className={BODY_CLASS}>
-        Chat runs on the <span className="text-ink">harness</span> worker, which
-        isn't connected yet. Add it to start a chat.
-      </p>
-      <div className="flex flex-col gap-4">
-        <div>
-          <Button variant="primary" onClick={onInstallHarness}>
-            Add harness
-          </Button>
-        </div>
-        <div className="flex flex-col gap-2">
-          <span className="font-inter text-sm text-ink-faint">
-            Prefer the terminal? Run:
-          </span>
-          <CommandCard command={HARNESS_INSTALL_COMMAND} />
-        </div>
-      </div>
-    </>
-  )
-}
-
-/* ---------------- harness declared but stopped ---------------- */
+/* ---------------- what is missing before a chat can start ---------------- */
 
 /**
- * The harness is in the compose file but its container is down. Adding it
- * again would change nothing, so the choices are a start as declared, or an
- * update to the latest release followed by a start.
+ * One thing missing, said in one shape: what it is, why it matters, the
+ * button that settles it, and the same thing for a terminal.
  */
-function StoppedHarnessBody({
-  onStartHarness,
-  onUpdateHarness,
+function MissingBody({
+  icon,
+  title,
+  children,
+  detail,
+  actions,
+  command,
 }: {
-  onStartHarness?: () => void
-  onUpdateHarness?: () => void
+  icon: ReactNode
+  title: string
+  children: ReactNode
+  /** Between the words and the buttons: what the engine answered. */
+  detail?: ReactNode
+  actions?: ReactNode
+  command?: string
 }) {
   return (
     <>
-      <h1 className={HEADING_CLASS}>Start the harness worker</h1>
-      <p className={BODY_CLASS}>
-        Chat runs on the <span className="text-ink">harness</span> worker. It is
-        in this project's compose file but isn't running. Start it to chat, or
-        update it to the latest release first.
-      </p>
-      <div className="flex flex-col gap-4">
-        <div className="flex flex-wrap gap-2">
-          <Button variant="primary" onClick={onStartHarness}>
-            Start harness
-          </Button>
-          <Button variant="secondary" onClick={onUpdateHarness}>
-            Update and start harness
-          </Button>
+      <span
+        aria-hidden
+        className="flex text-ink-faint [&_svg]:size-7 [&_svg]:shrink-0"
+      >
+        {icon}
+      </span>
+      <div className="flex flex-col gap-2">
+        <h1 className="text-balance font-inter text-xl font-semibold leading-7 tracking-tight text-ink">
+          {title}
+        </h1>
+        <p className={BODY_CLASS}>{children}</p>
+      </div>
+      {detail}
+      {actions ? (
+        <div className="flex flex-col gap-2 pt-1 sm:flex-row sm:flex-wrap">
+          {actions}
         </div>
-        <div className="flex flex-col gap-2">
-          <span className="font-inter text-sm text-ink-faint">
+      ) : null}
+      {command ? (
+        <div className="flex flex-col gap-2 pt-1">
+          <span className="font-inter text-sm text-ink-faint sm:text-body">
             Prefer the terminal? Run:
           </span>
-          <CommandCard command={HARNESS_START_COMMAND} />
-        </div>
-      </div>
-    </>
-  )
-}
-
-/* ---------------- installing / install failed ---------------- */
-
-function InstallingBody({
-  action,
-  failed,
-  errorMessage,
-  onRetryInstall,
-  installNote,
-}: {
-  action: HarnessAction
-  failed: boolean
-  errorMessage?: string | null
-  onRetryInstall?: () => void
-  installNote?: string | null
-}) {
-  const copy = ACTION_COPY[action]
-  return (
-    <>
-      <h1 className={HEADING_CLASS}>
-        {failed ? copy.failed.heading : copy.running.heading}
-      </h1>
-      <p className={BODY_CLASS}>
-        {failed ? copy.failed.body : copy.running.body}
-      </p>
-      <InstallConsole action={action} running={!failed} note={installNote} />
-      {failed ? (
-        <div className="flex flex-col gap-3">
-          {errorMessage ? (
-            <span className="font-mono text-xs text-alert break-all">
-              {errorMessage}
-            </span>
-          ) : null}
-          <div>
-            <Button variant="primary" onClick={onRetryInstall}>
-              {copy.failed.retry}
-            </Button>
-          </div>
+          <CommandCard command={command} />
         </div>
       ) : null}
     </>
   )
 }
 
-/**
- * Install console — a `CommandCard` framed as the equivalent CLI run of the
- * action (`iii call compose::add worker=harness` for an add).
- */
-function InstallConsole({
+/** A compose action in flight: the same command as the CLI, and its one line. */
+function RunningBody({
   action,
-  running,
   note,
 }: {
   action: HarnessAction
-  running: boolean
   /** What the action waits on now (the Compose daemon registering), if anything. */
   note?: string | null
 }) {
   const copy = ACTION_COPY[action]
   return (
-    <CommandCard command={copy.command}>
-      <div className="flex flex-col gap-0.5 text-xs">
-        {running ? (
-          <div className="text-ink-faint italic animate-pulse">
+    <MissingBody
+      icon={
+        <LoaderCircle className="animate-spin motion-reduce:animate-none" />
+      }
+      title={copy.running.heading}
+      detail={
+        <CommandCard command={copy.command}>
+          <span role="status" className="text-ink-faint">
             {note ? `· ${note.toLowerCase()}…` : copy.running.line}
-          </div>
-        ) : (
-          <div className="text-alert">{copy.failed.line}</div>
-        )}
-      </div>
-    </CommandCard>
+          </span>
+        </CommandCard>
+      }
+    >
+      {copy.running.body}
+    </MissingBody>
+  )
+}
+
+function FailedBody({
+  action,
+  errorMessage,
+  onRetry,
+}: {
+  action: HarnessAction
+  errorMessage?: string | null
+  onRetry?: () => void
+}) {
+  const copy = ACTION_COPY[action]
+  return (
+    <MissingBody
+      icon={<CircleAlert className="text-alert" />}
+      title={copy.failed.heading}
+      detail={
+        <p
+          data-keep-mono
+          className="rounded-md border border-edge bg-card px-3 py-2.5 font-mono text-body leading-5 wrap-anywhere text-alert"
+        >
+          {errorMessage ? `× ${errorMessage}` : copy.failed.line}
+        </p>
+      }
+      actions={
+        <Button
+          variant="primary"
+          size="lg"
+          className="max-sm:h-12"
+          onClick={onRetry}
+        >
+          {copy.failed.retry}
+        </Button>
+      }
+      command={copy.command}
+    >
+      {copy.failed.body}
+    </MissingBody>
   )
 }

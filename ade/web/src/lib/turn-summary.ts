@@ -272,3 +272,81 @@ export function assistantHeaderIds(
   }
   return ids
 }
+
+/**
+ * The replies, each by the id of the assistant message that closes it: a turn
+ * can say something, work, and say something else, and only its last words get
+ * the foot. The value is every assistant message of that reply, whose calls
+ * the foot sums up. With `live`, the reply still being produced has no end yet.
+ */
+export function replyEnds(
+  messages: readonly Message[],
+  live: boolean,
+): Map<string, readonly string[]> {
+  const ends = new Map<string, readonly string[]>()
+  let parts: string[] = []
+  let turn: string | null = null
+  const close = () => {
+    const last = parts.at(-1)
+    if (last !== undefined) ends.set(last, parts)
+    parts = []
+    turn = null
+  }
+  for (const message of messages) {
+    if (message.role === 'user') {
+      // A `/compact` sent while the turn ran is not a turn of its own.
+      if (!message.command) close()
+    } else if (message.role === 'system') {
+      if (message.kind === 'turn-failure') close()
+    } else if (message.role === 'assistant') {
+      const own = harnessTurnOf(message.id)
+      // A turn with no message of its own (a retry, an observer's).
+      if (own && turn && own !== turn) close()
+      turn = own ?? turn
+      parts.push(message.id)
+    }
+  }
+  if (!live) close()
+  return ends
+}
+
+/**
+ * The messages that open a new day after another one's, each with the day to
+ * name above it. Nothing is said above the first message: with older history
+ * still to load, it is not where the day began.
+ */
+export function dayStarts(messages: readonly Message[]): Map<string, number> {
+  const starts = new Map<string, number>()
+  let day: string | null = null
+  for (const message of messages) {
+    if (message.role !== 'user' && message.role !== 'assistant') continue
+    // A copied history without times says nothing about days.
+    if (!(message.createdAt > 0)) continue
+    const next = new Date(message.createdAt).toDateString()
+    if (day !== null && next !== day) starts.set(message.id, message.createdAt)
+    day = next
+  }
+  return starts
+}
+
+/** `Today`, `Yesterday`, `Tuesday, Dec 30`, with the year of another one. */
+export function formatDay(ts: number, now = Date.now()): string {
+  const date = new Date(ts)
+  const today = new Date(now)
+  const yesterday = new Date(now)
+  yesterday.setDate(today.getDate() - 1)
+  if (date.toDateString() === today.toDateString()) return 'Today'
+  if (date.toDateString() === yesterday.toDateString()) return 'Yesterday'
+  return formatDateTime(date, {
+    locale: 'en-US',
+    time: false,
+    date: {
+      weekday: 'long',
+      month: 'short',
+      day: 'numeric',
+      ...(date.getFullYear() === today.getFullYear()
+        ? {}
+        : { year: 'numeric' as const }),
+    },
+  })
+}

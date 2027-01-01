@@ -1,4 +1,4 @@
-import { Brain, ChevronDown } from '@iii-workers/icons'
+import { Brain, ChevronRight } from '@iii-workers/icons'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
@@ -11,7 +11,6 @@ import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { getMemory, type MemoryItem } from '@/lib/memory'
-import { cn } from '@/lib/utils'
 import { MemoryList } from './MemoryList'
 
 /**
@@ -83,21 +82,15 @@ export function MemoryChip({ memory }: MemoryChipProps) {
 
   const label = `Memory fed this reply: ${counts.join(', ')} from ${memory.bank}`
   const chipClass =
-    'inline-flex h-5 min-w-0 max-w-full items-center gap-1.5 rounded-sm bg-surface pr-1 pl-1.5 font-sans text-xs text-ink-faint transition-colors duration-[var(--motion-duration-control)] hover:bg-surface-active hover:text-ink aria-expanded:bg-surface-selected aria-expanded:text-ink'
+    'relative inline-flex h-control-sm min-w-0 max-w-full items-center gap-1.5 rounded-md bg-muted px-2 font-sans text-body text-ink-faint transition-colors after:absolute after:-inset-y-2 after:inset-x-0 pointer-fine:after:hidden duration-[var(--motion-duration-control)] hover:bg-surface-active hover:text-ink aria-expanded:bg-surface-selected aria-expanded:text-ink'
   const chip = (
     <>
       <Brain aria-hidden className="size-4 shrink-0" />
       <span className="shrink-0 tabular-nums">{counts.join(' · ')}</span>
-      <span className="min-w-0 truncate font-mono text-meta text-ink-ghost">
+      <span className="min-w-0 truncate font-mono text-xs text-ink-faint">
         {memory.bank}
       </span>
-      <ChevronDown
-        aria-hidden
-        className={cn(
-          'size-4 shrink-0 text-ink-ghost transition-transform duration-[var(--motion-duration-control)]',
-          open && 'rotate-180',
-        )}
-      />
+      <ChevronRight aria-hidden className="size-3.5 shrink-0" />
     </>
   )
   const body = (
@@ -178,7 +171,7 @@ function MemoryMeta({
     truncated ? 'cut to the recall budget' : null,
   ].filter(Boolean)
   return (
-    <span className="truncate font-mono text-meta leading-4 text-ink-ghost">
+    <span className="truncate font-mono text-xs text-ink-faint">
       {meta.join(' · ')}
     </span>
   )
@@ -224,7 +217,7 @@ function MemoryChipBody({
 }) {
   const rulesLine =
     rules > 0 ? (
-      <p className="font-sans text-xs text-ink-faint">
+      <p className="border-t border-edge pt-3 font-sans text-sm text-ink-faint">
         Plus {plural(rules, 'rule')} from the bank, sent on every turn.
       </p>
     ) : null
@@ -247,10 +240,14 @@ function MemoryChipBody({
         role="alert"
         className="flex items-center justify-between gap-3 rounded-lg bg-alert-muted py-1.5 pr-1.5 pl-3"
       >
-        <p className="font-sans text-xs text-alert">
+        <p className="font-sans text-sm text-alert">
           Could not load the memories.
         </p>
-        <Button variant="ghost" size="xs" onClick={retry}>
+        <Button
+          variant="ghost"
+          className="pointer-coarse:h-control-touch"
+          onClick={retry}
+        >
           Retry
         </Button>
       </div>
@@ -259,7 +256,7 @@ function MemoryChipBody({
   if (load.memories.length === 0) {
     return (
       <>
-        <p className="font-sans text-xs text-ink-faint">
+        <p className="font-sans text-sm text-ink-faint">
           {rules > 0
             ? 'No memories were recalled for this reply.'
             : 'These memories are gone: superseded, deleted or moved to another bank.'}

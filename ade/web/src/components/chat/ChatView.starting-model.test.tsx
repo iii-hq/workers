@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
     modelOptions: { id: string }[]
     catalogLoading?: boolean
+    setupNote?: ReactNode
   },
 }))
 vi.mock('@/lib/iii-client', () => ({
@@ -75,7 +76,7 @@ vi.mock('@/hooks/use-model-picker-source', () => ({
 vi.mock('./Composer', () => ({
   Composer: (props: NonNullable<typeof mocks.composer>) => {
     mocks.composer = props
-    return <textarea />
+    return props.setupNote ? <p>{props.setupNote}</p> : <textarea />
   },
 }))
 vi.mock('./ChatAside', async (importOriginal) => ({

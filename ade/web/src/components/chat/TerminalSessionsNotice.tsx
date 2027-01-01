@@ -37,8 +37,13 @@ function SessionLine({ session }: { session: TerminalSession }) {
   const age = formatRelative(session.startedAtMs, now)
   return (
     <div className="min-w-0 flex-1">
-      <p className="truncate text-body text-ink">{session.title}</p>
-      <p className="truncate text-xs text-ink-faint" title={session.cwd}>
+      <p className="truncate text-body text-ink pointer-coarse:text-base">
+        {session.title}
+      </p>
+      <p
+        className="truncate text-xs text-ink-faint pointer-coarse:text-body"
+        title={session.cwd}
+      >
         <span className="font-mono">
           {projectName(session.cwd) ?? session.cwd}
         </span>
@@ -60,21 +65,19 @@ function Card({
   children: ReactNode
 }) {
   return (
-    <div className="flex gap-2">
-      <ProviderIcon
-        label="Claude Code"
-        providerId="claude-code"
-        className="mt-px size-4 shrink-0"
-      />
-      <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <div className="flex items-start gap-1">
-          <p className="min-w-0 flex-1 text-body font-semibold text-ink">
-            {title}
-          </p>
-          {menu}
-        </div>
-        {children}
+    <div className="flex min-w-0 flex-col gap-2">
+      <div className="flex items-start gap-2">
+        <ProviderIcon
+          label="Claude Code"
+          providerId="claude-code"
+          className="mt-0.5 size-4 shrink-0"
+        />
+        <p className="min-w-0 flex-1 text-sm font-semibold text-balance text-ink pointer-coarse:text-base">
+          {title}
+        </p>
+        {menu}
       </div>
+      {children}
     </div>
   )
 }
@@ -208,7 +211,7 @@ function Question({
       title={`${shown.length} Claude Code sessions are open in terminals`}
       menu={menu}
     >
-      <ul className="flex max-h-56 flex-col gap-2 overflow-y-auto">
+      <ul className="flex max-h-56 flex-col gap-2 overflow-y-auto overscroll-contain">
         {shown.map((session) => (
           <li key={session.id} className="flex items-center gap-2">
             <SessionLine session={session} />
@@ -266,11 +269,17 @@ export function TerminalSessionsNotice({
       className="shrink-0"
     >
       {stopped ? (
-        <p role="status" className="px-1.5 text-xs text-ink-faint">
+        <p
+          role="status"
+          className="px-1.5 text-xs text-ink-faint pointer-coarse:text-sm"
+        >
           {STOPPED}
         </p>
       ) : (
-        <div role="status" className="rounded-lg bg-surface px-3 py-2.5">
+        <div
+          role="status"
+          className="rounded-xl border border-edge bg-card px-3.5 py-3"
+        >
           <Question
             narrow={narrow}
             onOpened={onOpened}

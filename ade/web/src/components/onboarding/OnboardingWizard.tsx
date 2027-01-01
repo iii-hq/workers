@@ -7,6 +7,7 @@ import {
   useReducedMotion,
 } from 'motion/react'
 import {
+  type RefObject,
   useCallback,
   useEffect,
   useRef,
@@ -22,7 +23,9 @@ import {
   DialogTitle,
 } from '@/components/ui/Dialog'
 import { IconButton } from '@/components/ui/IconButton'
+import { PhoneHeader } from '@/components/ui/PhoneHeader'
 import { Wordmark } from '@/components/ui/Wordmark'
+import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
 import { type AgentEntry, listAgents } from '@/lib/backend/directory-prompts'
 import { requestComposerFocus } from '@/lib/composer-insert'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
@@ -80,12 +83,17 @@ import {
   SetupNotice,
 } from './SetupNotice'
 import { Stepper, type StepperStep } from './Stepper'
+import { type SetupBack, SetupBackContext } from './setup-back'
 import {
   connectedModelCount,
   type MachineSnapshot,
   useOnboarding,
 } from './use-onboarding'
 import { WelcomeStep } from './WelcomeStep'
+
+// viewport: phone chrome — below 640px setup is a screen of its own, and its
+// notices sit under the chat's header; see
+// viewport-breakpoint-conformance.test.ts.
 
 const STEPS: readonly StepperStep[] = [
   { id: 'welcome', title: 'Welcome', description: 'What the ADE does' },
@@ -669,6 +677,8 @@ export function OnboardingWizardHost() {
   )
 
   const content = useRef<HTMLDivElement>(null)
+  const [back, setBack] = useState<SetupBack | null>(null)
+  const stepNumber = steps.findIndex(({ id }) => id === step) + 1
   // A new step moves the caret to its primary action, so the keyboard path
   // through setup is Enter, Enter, Enter.
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-runs on purpose when the step changes; the DOM it reads is the new step's
@@ -740,7 +750,8 @@ export function OnboardingWizardHost() {
           disablePointerDismissal
         >
           <DialogContent
-            className=" flex h-[min(660px,calc(100dvh-32px))] max-h-none w-[min(1260px,calc(100vw-32px))] max-w-none flex-row overflow-hidden rounded-xl bg-dialog-surface p-0 font-sans text-sm font-normal leading-normal tracking-normal text-ink shadow-floating [&>button:last-child]:hidden"
+            className="@container flex h-[min(660px,calc(100dvh-32px))] max-h-none w-[min(1260px,calc(100vw-32px))] max-w-none flex-row overflow-hidden p-0 max-sm:m-0 max-sm:h-full max-sm:w-full max-sm:rounded-none max-sm:bg-background max-sm:ring-0"
+            showCloseButton={false}
             ref={popupRef}
             // Land on the step's primary action, not the first button in it.
             initialFocus={() => primaryAction(popupRef.current)}
@@ -749,7 +760,8 @@ export function OnboardingWizardHost() {
             <DialogDescription className="sr-only">
               Connect a model provider and see what the harness can do.
             </DialogDescription>
-            <aside className="hidden w-50 shrink-0 flex-col border-r border-border bg-muted px-5 pt-5 pb-5 @lg:flex">
+            <FitToViewport popup={popupRef} />
+            <aside className="hidden w-50 shrink-0 flex-col border-r border-edge bg-card px-5 pt-5 pb-5 @lg:flex">
               <div
                 aria-hidden
                 className="flex h-6 items-center gap-2 text-body font-medium leading-none text-ink"
@@ -758,7 +770,6 @@ export function OnboardingWizardHost() {
                 Set up the harness
               </div>
               <Stepper
-                orientation="vertical"
                 steps={steps}
                 current={step}
                 reachable={reachable}
@@ -771,89 +782,88 @@ export function OnboardingWizardHost() {
               <div className="hidden h-12 shrink-0 items-start justify-end px-4 pt-4 @lg:flex">
                 <CloseButton />
               </div>
-              <header className="flex shrink-0 flex-col gap-3 border-b border-border px-4 pt-3 pb-3.5 @md:px-6 @lg:hidden">
-                <div className="flex h-8 items-center gap-2 text-body font-medium leading-none text-ink">
-                  <Wordmark className="size-4" aria-hidden />
-                  <span aria-hidden>Set up the harness</span>
-                  <CloseButton className="ml-auto" />
-                </div>
-                <Stepper
-                  steps={steps}
-                  current={step}
-                  reachable={reachable}
-                  onSelect={go}
+              {/* On a phone setup is a screen: one header, with the way back. */}
+              <div className="shrink-0 @lg:hidden">
+                <PhoneHeader
+                  title="Set up the harness"
+                  subtitle={`Step ${stepNumber} of ${steps.length} · ${steps[stepNumber - 1]?.title ?? ''}`}
+                  onBack={back && !back.disabled ? back.go : undefined}
+                  actions={<CloseButton size="icon-touch" />}
                 />
-              </header>
-              <m.div
-                key={step}
-                initial={reduceMotion ? false : { opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{
-                  duration: reduceMotion ? 0 : 0.16,
-                  ease: [0.2, 0, 0, 1],
-                }}
-                className="flex min-h-0 flex-1 flex-col"
-              >
-                {step === 'welcome' ? (
-                  <WelcomeStep
-                    onStart={() => go('models')}
-                    onSkip={() => {
-                      report('welcome', { outcome: 'skipped_setup' })
-                      setOpen(false)
-                      record('dismissed')
-                    }}
-                  />
-                ) : step === 'models' ? (
-                  <ModelsStep
-                    onboarding={onboarding}
-                    onBack={() => go('welcome')}
-                    onNext={() => requestAdvance('models', visit)}
-                  />
-                ) : step === 'browser' ? (
-                  <BrowserStep
-                    onboarding={onboarding}
-                    position={stepPosition(steps, 'browser')}
-                    onBack={() => go('models')}
-                    onNext={() => requestAdvance('browser', visit)}
-                  />
-                ) : step === 'judge' ? (
-                  <JudgeStep
-                    onboarding={onboarding}
-                    position={stepPosition(steps, 'judge')}
-                    onBack={() => go(showBrowser ? 'browser' : 'models')}
-                    onNext={(choices) => {
-                      setJudges(choices)
-                      requestAdvance('judge', visit)
-                    }}
-                  />
-                ) : (
-                  <ExploreStep
-                    connected={
-                      (onboarding.snapshot.providers ?? []).filter(
-                        servesUsableModels,
-                      ).length > 0
-                    }
-                    prompts={prompts}
-                    onPrompt={(prompt) => void startPrompt(prompt)}
-                    tour={tour}
-                    onTour={() => void startTour('explore')}
-                    onOwn={() => start({ kind: 'own' })}
-                    onFinish={() => start({ kind: 'finish' })}
-                    onBack={() => go('judge')}
-                    failedKits={kits.filter(
-                      (install) => install.state === 'failed',
-                    )}
-                    onRetryKit={(kit) => retryKit(kit)}
-                  />
-                )}
-              </m.div>
+              </div>
+              <SetupBackContext.Provider value={setBack}>
+                <m.div
+                  key={step}
+                  initial={reduceMotion ? false : { opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{
+                    duration: reduceMotion ? 0 : 0.16,
+                    ease: [0.2, 0, 0, 1],
+                  }}
+                  className="flex min-h-0 flex-1 flex-col"
+                >
+                  {step === 'welcome' ? (
+                    <WelcomeStep
+                      onStart={() => go('models')}
+                      onSkip={() => {
+                        report('welcome', { outcome: 'skipped_setup' })
+                        setOpen(false)
+                        record('dismissed')
+                      }}
+                    />
+                  ) : step === 'models' ? (
+                    <ModelsStep
+                      onboarding={onboarding}
+                      onBack={() => go('welcome')}
+                      onNext={() => requestAdvance('models', visit)}
+                    />
+                  ) : step === 'browser' ? (
+                    <BrowserStep
+                      onboarding={onboarding}
+                      position={stepPosition(steps, 'browser')}
+                      onBack={() => go('models')}
+                      onNext={() => requestAdvance('browser', visit)}
+                    />
+                  ) : step === 'judge' ? (
+                    <JudgeStep
+                      onboarding={onboarding}
+                      position={stepPosition(steps, 'judge')}
+                      onBack={() => go(showBrowser ? 'browser' : 'models')}
+                      onNext={(choices) => {
+                        setJudges(choices)
+                        requestAdvance('judge', visit)
+                      }}
+                    />
+                  ) : (
+                    <ExploreStep
+                      connected={
+                        (onboarding.snapshot.providers ?? []).filter(
+                          servesUsableModels,
+                        ).length > 0
+                      }
+                      prompts={prompts}
+                      onPrompt={(prompt) => void startPrompt(prompt)}
+                      tour={tour}
+                      onTour={() => void startTour('explore')}
+                      onOwn={() => start({ kind: 'own' })}
+                      onFinish={() => start({ kind: 'finish' })}
+                      onBack={() => go('judge')}
+                      failedKits={kits.filter(
+                        (install) => install.state === 'failed',
+                      )}
+                      onRetryKit={(kit) => retryKit(kit)}
+                    />
+                  )}
+                </m.div>
+              </SetupBackContext.Provider>
             </div>
           </DialogContent>
         </Dialog>
       </MotionConfig>
       {!open ? (
-        // One corner for everything setup says once the dialog is away.
-        <div className="pointer-events-none fixed right-4 bottom-4 z-50 flex w-[min(400px,calc(100vw-32px))] flex-col gap-2 *:pointer-events-auto">
+        // One corner for everything setup says once the dialog is away. On a
+        // phone that corner is the composer's: it goes under the header.
+        <div className="app-safe-top pointer-events-none fixed right-4 bottom-4 z-50 flex w-[min(400px,calc(100vw-32px))] flex-col gap-2 *:pointer-events-auto max-sm:inset-x-3 max-sm:top-17 max-sm:bottom-auto max-sm:w-auto">
           {auto ? (
             <SetupNotice
               phase={auto.phase}
@@ -937,17 +947,25 @@ function FailedKitsNotice({
   )
 }
 
-function CloseButton({ className }: { className?: string }) {
+function CloseButton({ size = 'icon' }: { size?: 'icon' | 'icon-touch' }) {
   return (
     <DialogClose
       aria-label="Close"
-      render={
-        <SharedButton variant="quiet" size="icon" className={className} />
-      }
+      render={<SharedButton variant="quiet" size={size} />}
     >
-      <X className="size-4" aria-hidden />
+      <X className={size === 'icon' ? 'size-4' : 'size-5'} aria-hidden />
     </DialogClose>
   )
+}
+
+/**
+ * On a phone setup follows the keyboard, so the key being pasted and the
+ * button that uses it stay on screen. Mounted inside the popup: its ref is
+ * set when the hook reads it.
+ */
+function FitToViewport({ popup }: { popup: RefObject<HTMLElement | null> }) {
+  useVisualViewportFit(popup)
+  return null
 }
 
 /** The step footer's primary action (the last enabled footer button). */

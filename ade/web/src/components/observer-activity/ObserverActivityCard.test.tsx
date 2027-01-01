@@ -54,42 +54,19 @@ describe('ObserverActivityCard', () => {
         defaultOpen: true,
       }),
     )
-    expect(html).toContain('Observer fired')
+    expect(html).toContain('data-observer-activity-kind="fired"')
     expect(html).toContain('deploy-ready')
-    expect(html).toContain('this chat')
+    expect(html).toContain('Told this chat · ')
     expect(html).toContain('ONCE · consumed')
     expect(html).toContain('removed automatically')
     expect(html).toContain('&quot;build&quot;')
     expect(html).toContain('>42</span>')
-    expect(html).toContain('iii-ui-card')
-    expect(html).toContain('iii-ui-collapsible-card')
-    expect(html).toContain('iii-ui-collapsible-card__trigger')
-    expect(html).toContain('observer-activity-collapsible__trigger')
-    expect(html).toContain('iii-ui-collapsible-card__content')
     expect(html).toContain('aria-expanded="true"')
-    expect(html).toContain('aria-hidden="false"')
-    expect(html).not.toContain('<details')
-    expect(html).not.toContain('Open details')
-    expect(html).not.toContain('data-observer-activity-status')
-    expect(html).toContain('Terminal')
-    expect(html).toContain('Raw JSON')
-    expect(html).toContain('When')
-    expect(html).toContain('Then')
-    expect(html).toContain('@container')
-    expect(html).toContain('@xl:grid-cols-')
+    expect(html).toContain('data-observer-execution-trace="true"')
+    expect(html.match(/data-observer-flow-card="/g)).toHaveLength(2)
     expect(html).toContain('data-observer-flow-card="when"')
     expect(html).toContain('data-observer-flow-card="then"')
-    expect(html).toContain('data-observer-execution-trace="true"')
-    expect(html).toContain('iii-ui-card-highlight')
-    const flowCardClasses = [
-      ...html.matchAll(/class="([^"]+)" data-observer-flow-card/g),
-    ].map(([, className]) => className)
-    expect(flowCardClasses).toHaveLength(2)
-    expect(new Set(flowCardClasses).size).toBe(1)
-    expect(flowCardClasses[0]).not.toContain('border')
-    expect(flowCardClasses[0]).not.toContain('rounded')
-    expect(html).not.toContain('text-accent-ink')
-    expect(html).not.toContain('function-call-surface')
+    expect(html).toContain('Show raw')
     expect(html).not.toContain('Notification called')
   })
 
@@ -116,7 +93,7 @@ describe('ObserverActivityCard', () => {
     expect(html).not.toContain('ONCE · consumed')
   })
 
-  it('uses neutral labels and delivery copy when a fired call fails', () => {
+  it('says on its row that the call it made failed', () => {
     const html = renderToStaticMarkup(
       createElement(ObserverActivityCard, {
         record: record('e_obsfired_obs_1_1', {
@@ -139,12 +116,10 @@ describe('ObserverActivityCard', () => {
       }),
     )
 
-    expect(html).not.toContain('data-badge-variant="alert"')
-    expect(html).toContain('data-badge-variant="default"')
     expect(html).toContain('This observer fired, but its delivery failed.')
     expect(html).toContain('Attempted call payload')
-    expect(html).toContain('Delivery failed')
-    expect(html).toContain('class="activity-status-icon" data-status="error"')
+    expect(html).toContain('Delivery failed · ')
+    expect(html).toContain('data-status="error"')
     expect(html).toContain('state.created')
     expect(html).toContain('deploy::release')
   })
@@ -177,19 +152,16 @@ describe('ObserverActivityCard', () => {
       'condition',
       '`state::barrier` skipped this fire: 1/3 arrived',
     )
-    expect(waiting).toContain(
-      'class="activity-status-icon" data-status="pending"',
-    )
-    expect(waiting).toContain('Waiting on condition')
-    expect(waiting).toContain('Waiting')
+    expect(waiting).toContain('data-status="done"')
+    expect(waiting).toContain('Waiting · a condition still holds it')
     expect(waiting).toContain('1/3 arrived')
     expect(waiting).not.toContain('Delivery skipped')
     expect(waiting).not.toContain('delivery was skipped')
 
     const failed = skip('condition-error', '`state::barrier`: call failed')
-    expect(failed).toContain('class="activity-status-icon" data-status="error"')
+    expect(failed).toContain('data-status="error"')
     expect(failed).toContain('Delivery skipped')
-    expect(failed).not.toContain('Waiting on condition')
+    expect(failed).not.toContain('a condition still holds it')
   })
 
   it('shows the action the observer was created with in place of its label', () => {
@@ -265,14 +237,14 @@ describe('ObserverActivityCard', () => {
     expect(html).toContain('Observer remains active')
   })
 
-  it('uses the same Observer fired card for an unpaired notification', () => {
+  it('draws the same row for an unpaired notification', () => {
     const html = renderToStaticMarkup(
       createElement(ObserverActivityCard, {
         notification: notification('e_fire_obs_1_0'),
         defaultOpen: true,
       }),
     )
-    expect(html).toContain('Observer fired')
+    expect(html).toContain('data-observer-activity-kind="fired"')
     expect(html).toContain('deploy-ready')
     expect(html).not.toContain('Notification called')
   })
@@ -300,7 +272,7 @@ describe('ObserverActivityCard', () => {
     expect(html).not.toContain('Observer remains active')
   })
 
-  it('keeps a compact fire header while the full card stays mounted and collapsed', () => {
+  it('is one row until it is opened, and mounts nothing under it', () => {
     const html = renderToStaticMarkup(
       createElement(ObserverActivityCard, {
         record: record('e_obsfired_obs_1_1', {
@@ -319,23 +291,14 @@ describe('ObserverActivityCard', () => {
       }),
     )
     expect(html).toContain('new Explorer message received')
-    expect(html).toContain('data-iii-icon="check"')
+    expect(html).not.toContain('explorer-messages')
     expect(html).toContain('data-timeline-activity-kind="observer-fired"')
-    expect(html).toContain('data-icon="observer"')
-    expect(html).toContain('data-iii-icon="chevron-down"')
-    expect(html).not.toContain('left-full')
-    expect(html).toContain('class="activity-status-icon" data-status="done"')
-    expect(html).toContain('data-activity-status-layer="error"')
-    expect(html).toContain('data-activity-status-layer="done"')
-    expect(html.indexOf('data-iii-icon="check"')).toBeLessThan(
-      html.indexOf('data-timeline-activity-kind="observer-fired"'),
-    )
+    expect(html).toContain('data-call-glyph="event"')
+    expect(html).toContain('data-status="done"')
+    expect(html).toContain('data-iii-icon="chevron-right"')
     expect(html).toContain('data-expanded="false"')
-    expect(html).toContain('iii-ui-collapsible-card')
-    expect(html).toContain('iii-ui-collapsible-card__content')
-    expect(html).toContain('aria-hidden="true"')
-    expect(html).toContain('Observer fired')
-    expect(html).not.toContain('explorer-messages</span>')
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).not.toContain('data-observer-execution-trace')
   })
 
   it('preserves actionable non-fire notification prose', () => {
@@ -353,7 +316,7 @@ describe('ObserverActivityCard', () => {
     )
     expect(html).toContain('fired but was NOT delivered')
     expect(html).toContain('remove it and observe again')
-    expect(html).not.toContain('Observer fired</span>')
+    expect(html).not.toContain('data-observer-activity-kind')
   })
 
   it('heads a harness notice in iii words over its full prose', () => {

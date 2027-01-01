@@ -28,14 +28,6 @@
       "count": 32
     }
   },
-  "src/components/chat/AgentPicker.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 5
-    }
-  },
   "src/components/chat/AgentProfilePicker.tsx": {
     "shadcn/no-restyle": {
       "count": 14
@@ -74,12 +66,12 @@
   },
   "src/components/chat/Composer.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 2
+      "count": 1
     }
   },
   "src/components/chat/ContextSectionsMenu.tsx": {
     "shadcn/no-restyle": {
-      "count": 3
+      "count": 1
     },
     "shadcn/require-static-classes": {
       "count": 1
@@ -88,11 +80,6 @@
   "src/components/chat/ContextTracking.tsx": {
     "shadcn/no-inline-styles": {
       "count": 1
-    }
-  },
-  "src/components/chat/ContextUsage.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 2
     }
   },
   "src/components/chat/ConversationSkeleton.tsx": {
@@ -123,18 +110,15 @@
   },
   "src/components/chat/FolderBrowser.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 7
+      "count": 1
     }
   },
   "src/components/chat/ImportConversationsDialog.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 4
+      "count": 1
     },
     "shadcn/no-inline-styles": {
       "count": 3
-    },
-    "shadcn/no-restyle": {
-      "count": 24
     }
   },
   "src/components/chat/MemoryChip.tsx": {
@@ -165,9 +149,6 @@
     },
     "shadcn/no-raw-colors": {
       "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 1
     }
   },
   "src/components/chat/ModelLibraryDialog.tsx": {
@@ -192,16 +173,6 @@
     },
     "shadcn/require-static-classes": {
       "count": 1
-    }
-  },
-  "src/components/chat/NewChatDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 8
-    }
-  },
-  "src/components/chat/ObserverDetailDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 15
     }
   },
   "src/components/chat/PinnedModelMenu.tsx": {
@@ -238,11 +209,6 @@
     },
     "shadcn/no-restyle": {
       "count": 27
-    }
-  },
-  "src/components/chat/TimelineActivityTrail.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
     }
   },
   "src/components/chat/coder/DeleteFileView.tsx": {
@@ -331,17 +297,12 @@
       "count": 2
     },
     "shadcn/no-restyle": {
-      "count": 2
+      "count": 1
     }
   },
   "src/components/chat/harness/SubmitResultView.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 1
-    }
-  },
-  "src/components/chat/lexical/FlipMenu.tsx": {
-    "shadcn/no-restyle": {
-      "count": 3
     }
   },
   "src/components/chat/mentions/MentionPreviewCard.tsx": {
@@ -355,16 +316,8 @@
     }
   },
   "src/components/chat/sandbox/ErrorCard.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
     "shadcn/no-restyle": {
-      "count": 8
-    }
-  },
-  "src/components/chat/sandbox/shared.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
+      "count": 3
     }
   },
   "src/components/chat/sandbox/terminal/AnsiOutput.tsx": {
@@ -377,7 +330,7 @@
       "count": 1
     },
     "shadcn/no-restyle": {
-      "count": 4
+      "count": 1
     }
   },
   "src/components/chat/web/FetchView.tsx": {
@@ -396,11 +349,6 @@
       "count": 3
     }
   },
-  "src/components/observer-activity/ObserverActivityCard.tsx": {
-    "shadcn/no-restyle": {
-      "count": 14
-    }
-  },
   "src/components/onboarding/BrowserStep.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 1
@@ -411,7 +359,7 @@
   },
   "src/components/onboarding/ExploreStep.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 8
+      "count": 3
     },
     "shadcn/no-restyle": {
       "count": 1
@@ -427,7 +375,7 @@
   },
   "src/components/onboarding/OnboardingWizard.tsx": {
     "shadcn/no-restyle": {
-      "count": 10
+      "count": 4
     }
   },
   "src/components/onboarding/Stepper.tsx": {
@@ -453,16 +401,6 @@
       "count": 10
     }
   },
-  "src/components/permissions/FilesystemAccessDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
-  "src/components/permissions/FullModeConfirmDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "src/components/permissions/FunctionAllowlistTree.tsx": {
     "shadcn/no-inline-styles": {
       "count": 1
@@ -473,15 +411,7 @@
       "count": 1
     }
   },
-  "src/components/sidebar/ConversationFilterMenu.tsx": {
-    "shadcn/no-restyle": {
-      "count": 11
-    }
-  },
   "src/components/sidebar/ConversationSidebar.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 3
-    },
     "shadcn/no-inline-styles": {
       "count": 1
     }

@@ -289,14 +289,17 @@ export function groupTimelineActivities(
   return output
 }
 
-/** Activity items that stay visible while a phase is collapsed. */
+/** Activity items that stay visible while a phase is collapsed. The latest
+ *  one does too while the phase still runs (`keepLatest`); once it is over,
+ *  its head says what was done. */
 export function collapsedTimelineActivities(
   items: readonly TimelineActivityItem[],
   hasPersistentDisplay: (call: FunctionCallMessage) => boolean,
+  keepLatest = true,
 ): TimelineActivityItem[] {
   const lastIndex = items.length - 1
   return items.filter((item, index) => {
-    if (index === lastIndex) return true
+    if (keepLatest && index === lastIndex) return true
     if (item.kind !== 'function-call') return false
     const call = item.message
     return (

@@ -25,6 +25,8 @@ import { type RefObject, useEffect, useRef, useState } from 'react'
 
 /** Marks the chat pane. `ChatView` puts this on its root `<section>`. */
 const CHAT_PANE_SELECTOR = '[data-chat-session-id]'
+/** On the pane while it would take the drop: its ring is drawn in CSS. */
+const DROP_ATTRIBUTE = 'data-file-drop'
 
 /**
  * `true` when a drag carries files rather than selected text. During a drag
@@ -139,5 +141,13 @@ export function useFileDrop({
     }
   }, [anchorRef])
 
-  return dragging && !disabled
+  const accepting = dragging && !disabled
+  useEffect(() => {
+    if (!accepting) return
+    const pane = anchorRef.current?.closest(CHAT_PANE_SELECTOR)
+    pane?.setAttribute(DROP_ATTRIBUTE, '')
+    return () => pane?.removeAttribute(DROP_ATTRIBUTE)
+  }, [accepting, anchorRef])
+
+  return accepting
 }

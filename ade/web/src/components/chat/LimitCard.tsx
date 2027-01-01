@@ -215,23 +215,24 @@ export function LimitCard({
       data-limit-card={model.kind}
       data-limit-reset={model.reset || undefined}
       aria-labelledby={`limit-card-${model.key}`}
-      className="mb-2 flex flex-col gap-3 rounded-lg border border-border bg-popover px-4 py-3.5"
+      className="mb-2 flex flex-col gap-3 rounded-xl border border-edge bg-card p-3.5"
     >
       <div className="flex items-start gap-2.5">
         {/* The colour is on the glyph alone, like the turn-failure card. */}
-        <Clock aria-hidden className="mt-0.5 size-4 shrink-0 text-alert" />
+        <Clock aria-hidden className="mt-0.5 size-4.5 shrink-0 text-alert" />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <h3
             id={`limit-card-${model.key}`}
-            className="text-sm font-medium text-ink"
+            className="text-base leading-5.25 font-semibold text-ink"
           >
             {title}
           </h3>
-          {line ? <p className="text-body text-ink-faint">{line}</p> : null}
+          {line ? <p className="text-sm text-ink-faint">{line}</p> : null}
         </div>
         <Button
           variant="quiet"
           size="icon-sm"
+          className="-mt-1 -mr-1 pointer-coarse:-mt-2.5 pointer-coarse:-mr-2.5 pointer-coarse:size-control-touch"
           aria-label={HIDE_LIMIT}
           title={HIDE_LIMIT}
           data-limit-dismiss=""
@@ -242,7 +243,7 @@ export function LimitCard({
       </div>
 
       {locked ? null : (
-        <div className="flex flex-wrap items-center gap-2 pl-6.5">
+        <div className="flex flex-wrap items-center gap-2 pl-7 pointer-coarse:[&_button]:h-control-touch">
           {primary}
           <DropdownMenu>
             <DropdownMenuTrigger
@@ -264,7 +265,7 @@ export function LimitCard({
                   <AccountDot color={a.color} />
                   <span className="flex min-w-0 flex-1 flex-col">
                     <span className="truncate text-ink">{a.name}</span>
-                    <span className="truncate text-xs text-ink-faint">
+                    <span className="truncate text-body text-ink-faint">
                       {accountUse(a)}
                     </span>
                   </span>
@@ -294,18 +295,18 @@ export function LimitCard({
       {waitingWords && !locked ? (
         <div
           role="status"
-          className="flex flex-col gap-1 pl-6.5 text-xs text-ink"
+          className="flex flex-col gap-1 pl-7 text-body text-ink"
         >
           <p data-limit-waiting="">{waitingWords.text}</p>
           <WaitingLines lines={waitingWords.lines} />
         </div>
       ) : null}
       {error ? (
-        <p role="alert" className="pl-6.5 text-xs text-alert">
+        <p role="alert" className="pl-7 text-body text-alert">
           {error}
         </p>
       ) : null}
-      {hint ? <p className="pl-6.5 text-xs text-ink-faint">{hint}</p> : null}
+      {hint ? <p className="pl-7 text-body text-ink-faint">{hint}</p> : null}
     </section>
   )
 }

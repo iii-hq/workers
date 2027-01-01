@@ -1,14 +1,22 @@
 import {
+  Bot,
   Brain,
+  Camera,
+  Image as ImageIcon,
   Paperclip,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
+  Workflow,
+  Zap,
 } from '@iii-workers/icons'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useId, useState } from 'react'
 import { FullModeConfirmContent } from '@/components/permissions/FullModeConfirmDialog'
-import { PermissionModePickerPanel } from '@/components/permissions/PermissionModePicker'
+import {
+  PermissionModePickerPanel,
+  RunsWithoutAskingRows,
+} from '@/components/permissions/PermissionModePicker'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
+import { Switch } from '@/components/shadcn/switch'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import {
   SheetMenuGroup,
@@ -17,24 +25,32 @@ import {
   useSheetNavigation,
 } from '@/components/ui/SheetNavigation'
 import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
+import {
+  formatMegabytes,
+  MAX_ATTACHMENT_BYTES,
+} from '@/lib/attachments/from-files'
 import { requestsRule } from '@/lib/backend/acp-options'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { accountOf } from '@/lib/provider-accounts'
+import { cn } from '@/lib/utils'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
-import type {
-  ModelId,
-  ModelOption,
-  SpeedLevel,
-  ThinkingLevel,
+import {
+  type ModelId,
+  type ModelOption,
+  SPEED_STANDARD,
+  type SpeedLevel,
+  type ThinkingLevel,
 } from '@/types/chat'
 import { AddProviderPanel } from './AddProviderPanel'
 import { agentOptionsLabel } from './agent-options/AgentOptionsMenu'
 import { AgentOptionsPanel } from './agent-options/AgentOptionsPanel'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPickerPanel } from './BankPicker'
+import { ComposerPickerListContext, PickerRow } from './ComposerPickerRow'
 import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
-import { ModelIdentityMeta } from './ModelIdentity'
+import { AccountTag } from './ModelIdentity'
+import { ModelMark } from './ModelMark'
 import { ModelPickerPanel } from './ModelPicker'
 import {
   formatProviderLabel,
@@ -42,6 +58,7 @@ import {
   providerForModel,
 } from './model-picker-presentation'
 import { ProviderConfigurationPanel } from './ProviderConfigurationPanel'
+import { toggledSpeed } from './SpeedControl'
 
 type ChatSettingsPage =
   | 'settings'
@@ -53,6 +70,9 @@ type ChatSettingsPage =
   | 'memory'
   | 'agent-options'
   | 'directory'
+
+/** Where the files to add come from. */
+export type AttachSource = 'photos' | 'camera' | 'files'
 
 interface ChatSettingsSheetProps {
   open: boolean
@@ -84,15 +104,23 @@ interface ChatSettingsSheetProps {
   onThinkingLevelChange: (next: ThinkingLevel) => void
   onPermissionModeChange: (next: PermissionMode) => void
   /** A phone composer has no attach button of its own: it lives here. */
-  onAttachFiles?: () => void
+  onAttach?: (source: AttachSource) => void
   /** Attaching follows the editor, not the turn options: a queued message
  can still take files mid-stream. Defaults to `disabled`. */
   attachDisabled?: boolean
+  /** Who answers; absent without a choice of agents. */
+  agentName?: string
+  /** Opens the composer's own agent picker. */
+  onPickAgent?: () => void
+  /** The harness, in a chat whose composer has no tray for it. */
+  harnessPicker?: ReactNode
   /**
-   * A worker's per-session controls (the judge picker): on a phone they
-   * live here, under the model, instead of on the one-row toolbar.
+   * A worker's per-session controls (the decision model): on a phone they
+   * live here instead of on the one-row toolbar.
    */
   controls?: ReactNode
+  /** The same for the folder's own controls (the branch), with no tray. */
+  projectControls?: ReactNode
   /** An ACP agent's mode and other options for this chat; null hides them. */
   agentOptions?: AgentOptionsHandle | null
   /** A turn runs: an option changed now reaches the agent with the next message. */
@@ -118,7 +146,7 @@ function SettingsSection({
     <section aria-labelledby={id} className={className}>
       <h3
         id={id}
-        className="mb-2 px-1 font-sans text-meta font-medium text-ink-ghost"
+        className="mb-2 px-0.5 font-sans text-body font-normal text-ink-faint"
       >
         {label}
       </h3>
@@ -164,9 +192,13 @@ export function ChatSettingsSheet({
   onWorkingDirChange,
   onThinkingLevelChange,
   onPermissionModeChange,
-  onAttachFiles,
+  onAttach,
   attachDisabled,
+  agentName,
+  onPickAgent,
+  harnessPicker,
   controls,
+  projectControls,
   agentOptions,
   running = false,
   agentOptionsDisabled,
@@ -180,6 +212,13 @@ export function ChatSettingsSheet({
   const accounts = useModelAccounts(providers)
   const modelPresentation = getModelPresentation(model, modelOptions, providers)
   const modelProviderId = providerForModel(model ?? undefined)
+  const modelAccount = accountOf(accounts, modelProviderId)
+  const selectedModel = modelOptions.find((option) => option.id === model)
+  /** What the Fast switch goes to; null for a model without it. */
+  const otherSpeed = toggledSpeed(selectedModel, speed)
+  const fastId = useId()
+  const modelLocked = disabled || modelDisabled || catalogLoading
+  const attachLocked = attachDisabled ?? disabled
   const openProviderConfiguration = (providerId: string) => {
     setConfigurationProvider(providerId)
     navigation.push('provider-config')
@@ -212,107 +251,152 @@ export function ChatSettingsSheet({
             description="Applies to your next message."
             contentClassName="space-y-5 px-4 pb-1"
           >
-            {onAttachFiles ? (
-              <SettingsSection id="chat-settings-files" label="Files">
+            {onAttach ? (
+              <SettingsSection
+                id="chat-settings-files"
+                label="Add to the message"
+              >
                 <SheetMenuRow
-                  label="Attach files"
-                  icon={<Paperclip className="size-4.5" aria-hidden />}
-                  disabled={attachDisabled ?? disabled}
-                  onClick={onAttachFiles}
+                  label="Photos"
+                  icon={<ImageIcon className="size-5" aria-hidden />}
+                  disabled={attachLocked}
+                  onClick={() => onAttach('photos')}
+                />
+                <SheetMenuRow
+                  label="Camera"
+                  icon={<Camera className="size-5" aria-hidden />}
+                  disabled={attachLocked}
+                  onClick={() => onAttach('camera')}
+                />
+                <SheetMenuRow
+                  label="Files"
+                  value={`Up to ${formatMegabytes(MAX_ATTACHMENT_BYTES)} each`}
+                  icon={<Paperclip className="size-5" aria-hidden />}
+                  disabled={attachLocked}
+                  onClick={() => onAttach('files')}
                 />
               </SettingsSection>
             ) : null}
-            <SettingsSection id="chat-settings-model" label="Model">
+            <SettingsSection id="chat-settings-chat" label="This chat">
               <SheetMenuRow
-                label={modelPresentation.label}
+                label="Model"
                 value={
-                  modelPresentation.provider ? (
-                    <span className="inline-flex items-center gap-1.5">
-                      <ModelIdentityMeta
-                        providerId={modelProviderId}
-                        providerLabel={modelPresentation.provider}
-                        provider={providers.find(
-                          (p) => p.id === modelProviderId,
-                        )}
-                        account={accountOf(accounts, modelProviderId)}
-                      />
-                      {!catalogLoading && modelPresentation.unavailable ? (
-                        <span className="text-warn">Unavailable</span>
-                      ) : null}
+                  <span className="inline-flex max-w-full items-center gap-1.5">
+                    {!catalogLoading && modelPresentation.unavailable ? (
+                      <span className="shrink-0 text-warn">Unavailable</span>
+                    ) : null}
+                    <span className="min-w-0 truncate">
+                      {modelPresentation.label}
                     </span>
-                  ) : undefined
+                    {modelAccount ? (
+                      <AccountTag account={modelAccount} />
+                    ) : null}
+                  </span>
                 }
-                icon={<Sparkles className="size-4.5" aria-hidden />}
-                disabled={disabled || modelDisabled || catalogLoading}
+                icon={
+                  <ModelMark
+                    modelId={model}
+                    modelLabel={modelPresentation.label}
+                    providerId={modelProviderId}
+                    providerLabel={modelPresentation.provider ?? '?'}
+                    providerIconSvg={
+                      providers.find((p) => p.id === modelProviderId)?.icon_svg
+                    }
+                    className="size-5"
+                  />
+                }
+                disabled={modelLocked}
                 onClick={() => navigation.push('model')}
               />
-            </SettingsSection>
-            {controls ? (
-              <SettingsSection id="chat-settings-session" label="Session">
-                <div className="flex flex-wrap items-center gap-2 px-1 py-1">
-                  {controls}
-                </div>
-              </SettingsSection>
-            ) : null}
-
-            {showPermissionMode ||
-            (showMemoryBank && onMemoryBankChange) ||
-            agentOptions ? (
-              <SettingsSection id="chat-settings-behavior" label="Behavior">
-                {showPermissionMode ? (
-                  <SheetMenuRow
-                    label="Permissions"
-                    value={<span className="capitalize">{permissionMode}</span>}
-                    icon={<ShieldCheck className="size-4.5" aria-hidden />}
-                    disabled={disabled || permissionModeLoading}
-                    onClick={() => navigation.push('permissions')}
+              {onSpeedChange && otherSpeed && !modelDisabled ? (
+                <label
+                  htmlFor={fastId}
+                  className="flex min-h-13 items-center gap-3.5 px-4 text-base font-medium text-ink"
+                >
+                  <span
+                    className={cn(
+                      'flex flex-1 items-center gap-3.5',
+                      modelLocked && 'opacity-50',
+                    )}
+                  >
+                    <Zap className="size-5 text-ink-faint" aria-hidden />
+                    Fast
+                  </span>
+                  <Switch
+                    id={fastId}
+                    checked={otherSpeed === SPEED_STANDARD}
+                    disabled={modelLocked}
+                    onCheckedChange={() => onSpeedChange(otherSpeed)}
                   />
-                ) : null}
-                {showMemoryBank && onMemoryBankChange ? (
-                  <SheetMenuRow
-                    label="Memory"
-                    value={memoryBank ?? 'Auto'}
-                    icon={<Brain className="size-4.5" aria-hidden />}
-                    disabled={disabled}
-                    onClick={() => navigation.push('memory')}
-                  />
-                ) : null}
-                {agentOptions ? (
-                  <SheetMenuRow
-                    label="Mode"
-                    value={[
-                      agentOptionsLabel(agentOptions.view),
-                      requestsRule(agentOptions.view),
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                    icon={
-                      <SlidersHorizontal className="size-4.5" aria-hidden />
-                    }
-                    disabled={agentOptionsDisabled}
-                    onClick={() => {
-                      agentOptions.refresh()
-                      navigation.push('agent-options')
-                    }}
-                  />
-                ) : null}
-              </SettingsSection>
-            ) : null}
-
-            {showWorkingDir && onWorkingDirChange ? (
-              <SettingsSection
-                id="chat-settings-environment"
-                label="Environment"
-              >
+                </label>
+              ) : null}
+              {agentName && onPickAgent ? (
+                <SheetMenuRow
+                  label="Agent"
+                  value={agentName}
+                  icon={<Bot className="size-5" aria-hidden />}
+                  onClick={onPickAgent}
+                />
+              ) : null}
+              {harnessPicker ? (
+                <PickerRow
+                  icon={<Workflow className="size-5" aria-hidden />}
+                  label="Harness"
+                >
+                  {harnessPicker}
+                </PickerRow>
+              ) : null}
+              {showPermissionMode ? (
+                <SheetMenuRow
+                  label="Permissions"
+                  value={<span className="capitalize">{permissionMode}</span>}
+                  icon={<ShieldCheck className="size-5" aria-hidden />}
+                  disabled={disabled || permissionModeLoading}
+                  onClick={() => navigation.push('permissions')}
+                />
+              ) : null}
+              {agentOptions ? (
+                <SheetMenuRow
+                  label="Mode"
+                  value={[
+                    agentOptionsLabel(agentOptions.view),
+                    requestsRule(agentOptions.view),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  icon={<SlidersHorizontal className="size-5" aria-hidden />}
+                  disabled={agentOptionsDisabled}
+                  onClick={() => {
+                    agentOptions.refresh()
+                    navigation.push('agent-options')
+                  }}
+                />
+              ) : null}
+              {showMemoryBank && onMemoryBankChange ? (
+                <SheetMenuRow
+                  label="Memory"
+                  value={memoryBank ?? 'Auto'}
+                  icon={<Brain className="size-5" aria-hidden />}
+                  disabled={disabled}
+                  onClick={() => navigation.push('memory')}
+                />
+              ) : null}
+              <ComposerPickerListContext.Provider value>
+                {controls}
+              </ComposerPickerListContext.Provider>
+              {showWorkingDir && onWorkingDirChange ? (
                 <SheetMenuRow
                   label="Working directory"
                   value={directoryName(workingDir)}
-                  icon={<FolderGlyph className="size-4.5" />}
+                  icon={<FolderGlyph className="size-5" />}
                   disabled={disabled || workingDirLocked}
                   onClick={() => navigation.push('directory')}
                 />
-              </SettingsSection>
-            ) : null}
+              ) : null}
+              <ComposerPickerListContext.Provider value>
+                {projectControls}
+              </ComposerPickerListContext.Provider>
+            </SettingsSection>
           </SheetPage>
         ) : null}
 
@@ -402,6 +486,7 @@ export function ChatSettingsSheet({
                 navigation.back()
               }}
             />
+            <RunsWithoutAskingRows onLeave={() => onOpenChange(false)} />
           </SheetPage>
         ) : null}
 
@@ -449,16 +534,21 @@ export function ChatSettingsSheet({
             backLabel="Back to chat settings"
           >
             {agentOptions ? (
-              <AgentOptionsPanel
-                options={agentOptions}
-                running={running}
-                permissionMode={
-                  showPermissionMode && !permissionModeLoading
-                    ? permissionMode
-                    : null
-                }
-                disabled={agentOptionsDisabled}
-              />
+              <>
+                <AgentOptionsPanel
+                  options={agentOptions}
+                  running={running}
+                  permissionMode={
+                    showPermissionMode && !permissionModeLoading
+                      ? permissionMode
+                      : null
+                  }
+                  disabled={agentOptionsDisabled}
+                />
+                <div className="px-4 pb-4">
+                  <RunsWithoutAskingRows onLeave={() => onOpenChange(false)} />
+                </div>
+              </>
             ) : (
               <p className="px-5 pb-4 text-sm text-ink-faint">
                 This agent has no options now.

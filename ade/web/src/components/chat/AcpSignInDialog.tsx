@@ -1,6 +1,6 @@
 import {
   lazy,
-  type RefObject,
+  type ReactNode,
   Suspense,
   useEffect,
   useId,
@@ -10,13 +10,7 @@ import {
 import { Button } from '@/components/shadcn/button'
 import { Dialog } from '@/components/shadcn/dialog'
 import { RadioGroup, RadioGroupItem } from '@/components/shadcn/radio-group'
-import {
-  FormDialogContent,
-  FormDialogDescription,
-  FormDialogTitle,
-} from '@/components/ui/FormDialog'
 import { DESKTOP_POINTER_QUERY, useMediaQuery } from '@/hooks/use-media-query'
-import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
 import * as W from '@/lib/acp-sign-in-words'
 import {
   type AcpSignInState,
@@ -33,6 +27,16 @@ import { getIiiClient } from '@/lib/iii-client'
 import { mintId } from '@/lib/session-id'
 import { cn } from '@/lib/utils'
 import type { TerminalReader } from './AcpSignInTerminal'
+import {
+  ChatSheetActions,
+  ChatSheetBody,
+  ChatSheetContent,
+  ChatSheetHeader,
+  SheetError,
+  SheetMark,
+  SheetStatus,
+  useActionSize,
+} from './ChatSheet'
 
 function TerminalNotLoaded() {
   return (
@@ -47,10 +51,18 @@ const AcpSignInTerminal = lazy(() =>
   import('./AcpSignInTerminal').catch(() => ({ default: TerminalNotLoaded })),
 )
 
-/** Mounted inside the popup, so the ref is set when the hook reads it. */
-function FitToViewport({ popup }: { popup: RefObject<HTMLElement | null> }) {
-  useVisualViewportFit(popup)
-  return null
+/** One way to sign in: its name, and what it does. */
+function Method({ name, description }: { name: string; description?: string }) {
+  return (
+    <span className="flex min-w-0 flex-col gap-0.5">
+      <span className="text-base leading-5.5 text-ink">{name}</span>
+      {description ? (
+        <span className="text-body leading-4.5 text-ink-faint">
+          {description}
+        </span>
+      ) : null}
+    </span>
+  )
 }
 
 type View =
@@ -114,12 +126,12 @@ export function AcpSignInDialog({
   const readingRef = useRef(0)
   /** Where F6 and the first focus go while the terminal shows. */
   const leaveRef = useRef<HTMLButtonElement>(null)
-  const popupRef = useRef<HTMLDivElement>(null)
   /** This window, as a terminal's `owner` names it: new with each sign-in it reads. */
   const [me, setMe] = useState('')
   /** The sign-in this window saw before its terminal: all its output is new. */
   const [begun, setBegun] = useState<string | null>(null)
   const touch = !useMediaQuery(DESKTOP_POINTER_QUERY)
+  const actionSize = useActionSize()
   const ids = useId()
 
   const show = (run: number, next: AcpSignInState) => {
@@ -344,17 +356,6 @@ export function AcpSignInDialog({
     })
   }
 
-  const again = (
-    <div className="flex items-center justify-end gap-2">
-      <Button size="lg" variant="secondary" onClick={close}>
-        {W.CLOSE}
-      </Button>
-      <Button ref={leaveRef} size="lg" onClick={() => void begin(agent)}>
-        {W.TRY_AGAIN}
-      </Button>
-    </div>
-  )
-
   const method = s ? (chosen ?? s.methods[0]?.id ?? null) : null
   const terminal =
     s && s.cols !== null && s.rows !== null && WITH_TERMINAL.has(s.state)
@@ -363,54 +364,125 @@ export function AcpSignInDialog({
   // On touch the window fills the screen, so it can follow the keyboard.
   const fill = touch && terminal !== null
 
+  let actions: ReactNode = null
+  if (phase === 'done') {
+    actions = (
+      <Button size={actionSize} onClick={close}>
+        {W.DONE}
+      </Button>
+    )
+  } else if (
+    phase === 'failed' ||
+    phase === 'error' ||
+    phase === 'cancelled' ||
+    phase === 'over'
+  ) {
+    actions = (
+      <>
+        <Button size={actionSize} variant="secondary" onClick={close}>
+          {W.CLOSE}
+        </Button>
+        <Button
+          ref={leaveRef}
+          size={actionSize}
+          onClick={() => void begin(agent)}
+        >
+          {W.TRY_AGAIN}
+        </Button>
+      </>
+    )
+  } else if (s) {
+    actions = (
+      <>
+        {(phase === 'waiting' || phase === 'terminal') && s.otherWays ? (
+          <Button
+            size={actionSize}
+            variant="quiet"
+            className="mr-auto"
+            disabled={busy}
+            focusableWhenDisabled
+            onClick={() => void anotherWay(s)}
+          >
+            {W.OTHER_WAY}
+          </Button>
+        ) : null}
+        {/* In the check the agent has signed in: too late to cancel. */}
+        {phase === 'checking' ? (
+          <Button
+            ref={leaveRef}
+            size={actionSize}
+            variant="secondary"
+            onClick={close}
+          >
+            {W.CLOSE}
+          </Button>
+        ) : (
+          <Button
+            ref={leaveRef}
+            size={actionSize}
+            variant="secondary"
+            onClick={cancel}
+          >
+            {W.CANCEL}
+          </Button>
+        )}
+        {phase === 'choose' && method ? (
+          <Button
+            size={actionSize}
+            disabled={busy}
+            focusableWhenDisabled
+            onClick={() => void choose(s, method)}
+          >
+            {W.CONTINUE}
+          </Button>
+        ) : null}
+      </>
+    )
+  }
+  const actionRow = actions ? (
+    <ChatSheetActions inline={fill}>{actions}</ChatSheetActions>
+  ) : null
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <FormDialogContent
-        ref={popupRef}
+      <ChatSheetContent
         data-acp-sign-in={agent}
         // Not the terminal's hidden field: it would keep Escape from the window.
         initialFocus={terminal ? leaveRef : undefined}
-        variant={fill ? 'screen' : 'default'}
-        className={
-          fill
-            ? undefined
-            : terminal
-              ? 'w-[min(46rem,calc(100vw-2rem))] [--dialog-max-width:46rem]'
-              : 'w-[min(30rem,calc(100vw-2rem))] [--dialog-max-width:30rem]'
-        }
+        screen={fill}
+        width={terminal ? 'lg' : 'md'}
       >
-        {fill ? <FitToViewport popup={popupRef} /> : null}
-        <div
+        <ChatSheetHeader
+          live
+          screen={fill}
+          leading={
+            phase === 'done' ? (
+              <SheetMark kind="done" />
+            ) : phase === 'failed' || phase === 'error' ? (
+              <SheetMark kind="failed" />
+            ) : null
+          }
+          title={
+            phase === 'done'
+              ? W.signedIn(name)
+              : phase === 'failed' || phase === 'error'
+                ? W.failed(name)
+                : phase === 'cancelled'
+                  ? W.CANCELLED
+                  : W.title(name)
+          }
+          subtitle={phase === 'choose' ? W.CHOOSE : undefined}
+          subtitleId={`${ids}-choose`}
+        />
+        <ChatSheetBody
           className={cn(
-            'flex flex-col gap-4 overflow-y-auto p-5',
-            fill
-              ? // A field scrolled into view keeps the row of keys under it in view.
-                'min-h-0 flex-1 scroll-pb-12'
-              : 'max-h-[min(40rem,calc(100dvh-2rem))]',
+            // A field scrolled into view keeps the row of keys under it in view.
+            fill && 'flex-1 scroll-pb-12 px-4 pt-4 pb-0',
+            phase === 'done' && 'hidden',
           )}
         >
-          {/* The title alone says how it ended: a screen reader hears it change. */}
-          <div aria-live="polite" className="flex flex-col gap-1 pr-8">
-            <FormDialogTitle>
-              {phase === 'done'
-                ? W.signedIn(name)
-                : phase === 'failed' || phase === 'error'
-                  ? W.failed(name)
-                  : phase === 'cancelled'
-                    ? W.CANCELLED
-                    : W.title(name)}
-            </FormDialogTitle>
-            {phase === 'choose' ? (
-              <FormDialogDescription id={`${ids}-choose`}>
-                {W.CHOOSE}
-              </FormDialogDescription>
-            ) : null}
-          </div>
-
           {phase === 'starting' ? (
-            <p role="status" className="text-sm text-ink-faint">
-              {W.starting(name)}
-            </p>
+            <SheetStatus>{W.starting(name)}</SheetStatus>
           ) : null}
 
           {s && phase === 'choose' ? (
@@ -422,58 +494,44 @@ export function AcpSignInDialog({
                   onValueChange={(value) => setChosen(String(value))}
                 >
                   {s.methods.map((m) => (
-                    <div key={m.id} className="flex items-start gap-2.5">
+                    <label
+                      key={m.id}
+                      htmlFor={`${ids}-${m.id}`}
+                      className="flex min-h-12 cursor-pointer items-start gap-3 border-b border-edge pt-1 pb-3 last:border-b-0"
+                    >
                       <RadioGroupItem
                         id={`${ids}-${m.id}`}
                         value={m.id}
-                        className="mt-0.5"
+                        className="mt-1"
                       />
-                      <label
-                        htmlFor={`${ids}-${m.id}`}
-                        className="flex flex-col gap-0.5"
-                      >
-                        <span className="text-sm text-ink">{m.name}</span>
-                        {m.description ? (
-                          <span className="text-xs text-ink-faint">
-                            {m.description}
-                          </span>
-                        ) : null}
-                      </label>
-                    </div>
+                      <Method name={m.name} description={m.description} />
+                    </label>
                   ))}
                 </RadioGroup>
               ) : s.methods[0] ? (
-                <div className="flex flex-col gap-0.5">
-                  <span className="text-sm text-ink">{s.methods[0].name}</span>
-                  {s.methods[0].description ? (
-                    <span className="text-xs text-ink-faint">
-                      {s.methods[0].description}
-                    </span>
-                  ) : null}
-                </div>
+                <Method
+                  name={s.methods[0].name}
+                  description={s.methods[0].description}
+                />
               ) : null}
-              {chooseError ? (
-                <p role="alert" className="text-xs text-alert">
-                  {chooseError}
-                </p>
-              ) : null}
+              {chooseError ? <SheetError>{chooseError}</SheetError> : null}
             </>
           ) : null}
 
           {s && phase === 'waiting' ? (
-            <div className="flex flex-col gap-3">
+            <>
               {s.message ? (
-                <p className="text-sm break-words whitespace-pre-line text-ink">
+                <p className="text-base leading-5.5 break-words whitespace-pre-line text-ink">
                   {s.message}
                 </p>
               ) : null}
               {s.code ? (
-                <div className="flex items-center justify-between gap-3 rounded-md border border-edge bg-panel-raised py-1.5 pr-1.5 pl-4">
-                  <span className="select-all font-mono text-lg font-semibold tracking-widest text-ink">
+                <div className="flex min-h-16 items-center justify-between gap-3 rounded-lg border border-edge bg-card py-2.5 pr-3 pl-4">
+                  <span className="min-w-0 font-mono text-2xl font-medium tracking-wide break-all text-ink select-all">
                     {s.code}
                   </span>
                   <Button
-                    size="sm"
+                    size={actionSize}
                     variant="secondary"
                     onClick={() => copy(s.code ?? '')}
                   >
@@ -484,7 +542,8 @@ export function AcpSignInDialog({
               {s.url ? (
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
-                    size="sm"
+                    size={actionSize}
+                    className="min-w-0 flex-1"
                     nativeButton={false}
                     render={
                       <a
@@ -494,10 +553,10 @@ export function AcpSignInDialog({
                       />
                     }
                   >
-                    {W.open(s.url.host)}
+                    <span className="truncate">{W.open(s.url.host)}</span>
                   </Button>
                   <Button
-                    size="sm"
+                    size={actionSize}
                     variant="secondary"
                     onClick={() => copy(s.url?.href ?? '')}
                   >
@@ -505,11 +564,13 @@ export function AcpSignInDialog({
                   </Button>
                 </div>
               ) : null}
-              <p role="status" className="text-sm text-ink-faint">
-                {s.url ? W.WAITING_LINK : W.waiting(name, s.noDisplay)}
-              </p>
-              <p className="text-xs text-ink-faint">{W.CLOSE_GOES_ON}</p>
-            </div>
+              <div className="flex flex-col gap-1.5">
+                <SheetStatus>
+                  {s.url ? W.WAITING_LINK : W.waiting(name, s.noDisplay)}
+                </SheetStatus>
+                <p className="text-body text-ink-faint">{W.CLOSE_GOES_ON}</p>
+              </div>
+            </>
           ) : null}
 
           {terminal ? (
@@ -525,11 +586,7 @@ export function AcpSignInDialog({
                 )}
               >
                 <Suspense
-                  fallback={
-                    <p role="status" className="text-sm text-ink-faint">
-                      {W.starting(name)}
-                    </p>
-                  }
+                  fallback={<SheetStatus>{W.starting(name)}</SheetStatus>}
                 >
                   <AcpSignInTerminal
                     key={terminal.id}
@@ -547,100 +604,30 @@ export function AcpSignInDialog({
                 </Suspense>
               </div>
               {phase === 'terminal' ? (
-                <p className="text-xs text-ink-faint">{W.CLOSE_GOES_ON}</p>
+                <p className="text-body text-ink-faint">{W.CLOSE_GOES_ON}</p>
               ) : null}
             </>
           ) : null}
 
           {phase === 'checking' ? (
-            <p role="status" className="text-sm text-ink-faint">
-              {W.checking(name)}
-            </p>
+            <SheetStatus>{W.checking(name)}</SheetStatus>
           ) : null}
-
-          {s &&
-          (phase === 'starting' ||
-            phase === 'choose' ||
-            phase === 'waiting' ||
-            phase === 'terminal' ||
-            phase === 'checking') ? (
-            <div className="flex items-center justify-end gap-2">
-              {(phase === 'waiting' || phase === 'terminal') && s.otherWays ? (
-                <Button
-                  size="lg"
-                  variant="secondary"
-                  className="mr-auto"
-                  disabled={busy}
-                  focusableWhenDisabled
-                  onClick={() => void anotherWay(s)}
-                >
-                  {W.OTHER_WAY}
-                </Button>
-              ) : null}
-              {/* In the check the agent has signed in: too late to cancel. */}
-              {phase === 'checking' ? (
-                <Button
-                  ref={leaveRef}
-                  size="lg"
-                  variant="secondary"
-                  onClick={close}
-                >
-                  {W.CLOSE}
-                </Button>
-              ) : (
-                <Button
-                  ref={leaveRef}
-                  size="lg"
-                  variant="secondary"
-                  onClick={cancel}
-                >
-                  {W.CANCEL}
-                </Button>
-              )}
-              {phase === 'choose' && method ? (
-                <Button
-                  size="lg"
-                  disabled={busy}
-                  focusableWhenDisabled
-                  onClick={() => void choose(s, method)}
-                >
-                  {W.CONTINUE}
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
-
-          {phase === 'done' ? (
-            <div className="flex items-center justify-end gap-2">
-              <Button size="lg" onClick={close}>
-                {W.DONE}
-              </Button>
-            </div>
-          ) : null}
-
           {phase === 'failed' && s?.message ? (
-            <p role="alert" className="text-sm text-alert">
-              {s.message}
-            </p>
+            <SheetError>{s.message}</SheetError>
           ) : null}
           {view.kind === 'error' ? (
-            <p role="alert" className="text-sm text-alert">
-              {view.message}
-            </p>
+            <SheetError>{view.message}</SheetError>
           ) : null}
           {phase === 'over' ? (
             <p role="status" className="text-sm text-ink-faint">
               {W.OVER}
             </p>
           ) : null}
-          {phase === 'failed' ||
-          phase === 'error' ||
-          phase === 'cancelled' ||
-          phase === 'over'
-            ? again
-            : null}
-        </div>
-      </FormDialogContent>
+          {/* Over the keyboard there is no room for a fixed row as well. */}
+          {fill ? actionRow : null}
+        </ChatSheetBody>
+        {fill ? null : actionRow}
+      </ChatSheetContent>
     </Dialog>
   )
 }

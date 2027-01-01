@@ -2,7 +2,8 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ContextUsage } from './ContextUsage'
+import { ContextUsage, ContextUsageRow } from './ContextUsage'
+import type { CompactNow } from './use-compact-now'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
@@ -92,9 +93,7 @@ describe('ContextUsage auto-compact', () => {
     expect(document.querySelector('[data-autocompact-line]')?.textContent).toBe(
       'Auto-compact at 160k · acme-web rule',
     )
-    expect(
-      document.querySelector('[data-slot="fact-meter-tick"]'),
-    ).not.toBeNull()
+    expect(document.querySelector('[data-window-tick]')).not.toBeNull()
   })
 
   it("has no tick and no label at the model's limit, and says so", () => {
@@ -112,7 +111,7 @@ describe('ContextUsage auto-compact', () => {
     expect(document.querySelector('[data-autocompact-line]')?.textContent).toBe(
       "At the model's limit",
     )
-    expect(document.querySelector('[data-slot="fact-meter-tick"]')).toBeNull()
+    expect(document.querySelector('[data-window-tick]')).toBeNull()
   })
 
   it('shows nothing of it on a harness without auto-compact', () => {
@@ -121,5 +120,114 @@ describe('ContextUsage auto-compact', () => {
     expect(trigger?.querySelector('[data-ring-tick]')).toBeNull()
     act(() => trigger?.click())
     expect(document.querySelector('[data-autocompact-line]')).toBeNull()
+  })
+})
+
+describe('ContextUsage on a phone', () => {
+  it('is the ring alone, in a square a thumb can hit', () => {
+    const container = mount(
+      <ContextUsage
+        compact
+        messages={[]}
+        reported={{ total: 64_000, usable: 190_000, free: 126_000 }}
+        autocompact={{ effective: 160_000, rule: { scope: 'global' } }}
+      />,
+    )
+    const trigger = container.querySelector('button')
+    expect(trigger?.className).toContain('size-control-touch')
+    expect(trigger?.textContent).toBe('')
+    expect(trigger?.querySelector('[role="progressbar"]')).not.toBeNull()
+    // Every number is still said.
+    expect(trigger?.getAttribute('aria-label')).toContain('64,000 tokens')
+    expect(trigger?.getAttribute('aria-label')).toContain('auto 160k')
+  })
+})
+
+describe('what fills the context', () => {
+  const reported = {
+    total: 30_000,
+    usable: 200_000,
+    free: 170_000,
+    model: 'claude-opus-5-5',
+    provider: 'anthropic',
+    categories: {
+      system: 6_000,
+      summary: 0,
+      skills: 1_000,
+      tools: 4_000,
+      user: 2_000,
+      assistant: 8_000,
+      results: 9_000,
+      hooks: 0,
+      overhead: 0,
+    },
+  }
+
+  it('names each part with its tokens and share, and leaves empty ones out', () => {
+    const container = mount(<ContextUsage messages={[]} reported={reported} />)
+    act(() => container.querySelector('button')?.click())
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('claude-opus-5-5')
+    for (const part of ['System prompt', 'Skills', 'Function results', 'Free'])
+      expect(text).toContain(part)
+    expect(text).not.toContain('Summary')
+    expect(text).not.toContain('Hook')
+    expect(document.querySelectorAll('[data-window-part]')).toHaveLength(6)
+  })
+
+  const now = (state: CompactNow['state'], run = vi.fn()): CompactNow => ({
+    state,
+    run,
+  })
+
+  it('compacts on request, and waits while it runs', () => {
+    const run = vi.fn()
+    const container = mount(
+      <ContextUsage
+        messages={[]}
+        reported={reported}
+        compactNow={now({ phase: 'idle' }, run)}
+      />,
+    )
+    act(() => container.querySelector('button')?.click())
+    const button = () =>
+      [...document.querySelectorAll('button')].find((el) =>
+        el.textContent?.startsWith('Compact'),
+      )
+    expect(button()?.textContent).toBe('Compact now')
+    act(() => button()?.click())
+    expect(run).toHaveBeenCalledTimes(1)
+    act(() =>
+      root?.render(
+        <ContextUsage
+          messages={[]}
+          reported={reported}
+          compactNow={now({ phase: 'running' }, run)}
+        />,
+      ),
+    )
+    expect(button()?.textContent).toContain('Compacting')
+    expect(button()?.disabled).toBe(true)
+  })
+
+  it('says how it went, and offers nothing where no agent compacts', () => {
+    const container = mount(
+      <ContextUsageRow
+        messages={[]}
+        reported={reported}
+        compactNow={now({
+          phase: 'refused',
+          title: 'Nothing to compact yet',
+          detail: 'The conversation still fits word for word.',
+        })}
+      />,
+    )
+    expect(container.textContent).toContain('30k / 200k')
+    act(() => container.querySelector('button')?.click())
+    expect(document.body.textContent).toContain('Nothing to compact yet')
+    act(() =>
+      root?.render(<ContextUsageRow messages={[]} reported={reported} />),
+    )
+    expect(document.querySelector('[data-compact-now]')).toBeNull()
   })
 })

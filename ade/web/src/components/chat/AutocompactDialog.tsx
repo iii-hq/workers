@@ -1,3 +1,4 @@
+import { ChevronRight } from '@iii-workers/icons'
 import {
   useEffect,
   useId,
@@ -9,13 +10,14 @@ import {
 import { ProjectDialog } from '@/components/projects/ProjectDialog'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
-import { Dialog } from '@/components/shadcn/dialog'
+import { Dialog, DialogTitle } from '@/components/shadcn/dialog'
 import { Switch } from '@/components/shadcn/switch'
 import {
   PanelDialogContent,
   PanelDialogHeader,
   PanelDialogTitle,
 } from '@/components/ui/FormDialog'
+import { PhoneHeader } from '@/components/ui/PhoneHeader'
 import { Pressable } from '@/components/ui/Pressable'
 import {
   Table,
@@ -94,6 +96,7 @@ import {
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { AutocompactTokenInput } from './AutocompactTokenInput'
+import { SheetError } from './ChatSheet'
 import { ClaudeAutoCompactRow } from './ClaudeAutoCompactRow'
 import { ConversationDetailsDialog } from './ConversationDetailsDialog'
 
@@ -118,7 +121,7 @@ function errText(err: unknown): string {
 }
 
 const FIELD =
-  'w-full rounded-lg bg-muted px-3 text-sm text-foreground ring-1 ring-transparent outline-none transition-shadow duration-(--motion-duration-control) placeholder:text-ink-ghost focus-visible:ring-ring/50 aria-invalid:ring-alert/60'
+  'w-full rounded-lg border border-input bg-field px-3 text-foreground ring-1 ring-transparent outline-none transition-shadow duration-(--motion-duration-control) placeholder:text-ink-ghost focus-visible:ring-ring/50 aria-invalid:ring-alert/60'
 
 /** Where a typed rejection's words go (D167). */
 type ErrorField = 'value' | 'summary' | 'form'
@@ -272,6 +275,7 @@ export function AutocompactDialog({
   const [dragging, setDragging] = useState<number | null>(null)
   const [instructions, setInstructions] = useState(global.instructions ?? '')
   const [errors, setErrors] = useState<Partial<Record<ErrorField, string>>>({})
+  const popupRef = useRef<HTMLDivElement>(null)
   const fieldRef = useRef<HTMLInputElement>(null)
   const summaryRef = useRef<HTMLTextAreaElement>(null)
 
@@ -370,18 +374,41 @@ export function AutocompactDialog({
       <Dialog open={open} onOpenChange={onOpenChange}>
         <PanelDialogContent
           data-autocompact-dialog=""
-          className="flex max-h-[calc(100dvh-2rem)] w-[min(48rem,calc(100vw-2rem))] flex-col [--dialog-max-width:48rem]"
+          ref={popupRef}
+          variant={narrow ? 'screen' : 'default'}
+          showCloseButton={!narrow}
+          initialFocus={narrow ? popupRef : undefined}
+          className={
+            narrow
+              ? undefined
+              : 'flex max-h-[calc(100dvh-2rem)] w-[min(48rem,calc(100vw-2rem))] flex-col [--dialog-max-width:48rem]'
+          }
         >
-          <PanelDialogHeader>
-            <PanelDialogTitle>{SETTINGS_TITLE}</PanelDialogTitle>
-          </PanelDialogHeader>
-          <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-5">
-            <p className="text-body text-ink-faint">{SETTINGS_INTRO}</p>
-            {errors.form ? (
-              <p role="alert" className="text-sm text-alert">
-                {errors.form}
-              </p>
-            ) : null}
+          {narrow ? (
+            <PhoneHeader
+              onBack={() => onOpenChange(false)}
+              backLabel="Close"
+              title={
+                <DialogTitle>
+                  <span className="leading-5 font-semibold">
+                    {SETTINGS_TITLE}
+                  </span>
+                </DialogTitle>
+              }
+              subtitle="Settings"
+            />
+          ) : (
+            <PanelDialogHeader>
+              <PanelDialogTitle>{SETTINGS_TITLE}</PanelDialogTitle>
+            </PanelDialogHeader>
+          )}
+          <div
+            className={cn(
+              'flex min-h-0 flex-1 flex-col divide-y divide-edge overflow-y-auto overscroll-contain [&>*]:py-4',
+              narrow ? 'bg-background px-4' : 'px-5',
+            )}
+          >
+            {errors.form ? <SheetError>{errors.form}</SheetError> : null}
 
             <section
               className="flex flex-col gap-3"
@@ -390,7 +417,7 @@ export function AutocompactDialog({
               <div className="flex items-center gap-3">
                 <label
                   htmlFor={`${ids}-switch`}
-                  className="flex-1 text-sm font-medium text-ink"
+                  className="flex min-h-control-lg flex-1 items-center text-base font-medium text-ink pointer-coarse:min-h-control-touch"
                 >
                   {SWITCH_LABEL}
                 </label>
@@ -422,7 +449,13 @@ export function AutocompactDialog({
                   }}
                 />
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-sm text-ink">
+              <p className="text-body text-ink-faint">{SETTINGS_INTRO}</p>
+              <div
+                className={cn(
+                  'flex flex-wrap items-center gap-2 text-ink',
+                  narrow ? 'text-base' : 'text-sm',
+                )}
+              >
                 <label htmlFor={`${ids}-tokens`}>{VALUE_LEAD}</label>
                 <AutocompactTokenInput
                   ref={fieldRef}
@@ -449,7 +482,7 @@ export function AutocompactDialog({
                 <p
                   id={`${ids}-value-error`}
                   role="alert"
-                  className="text-xs text-alert"
+                  className="text-body text-alert"
                 >
                   {errors.value}
                 </p>
@@ -479,13 +512,13 @@ export function AutocompactDialog({
                     commitTokens(Math.max(AUTOCOMPACT_MIN_TOKENS, v))
                   }}
                 />
-                <div className="flex justify-between font-mono text-meta text-ink-faint tabular-nums">
+                <div className="flex justify-between font-mono text-xs text-ink-faint tabular-nums">
                   <span>0</span>
                   <span>{formatTokens(AUTOCOMPACT_SLIDER_MAX / 2)}</span>
                   <span>{formatTokens(AUTOCOMPACT_SLIDER_MAX)}</span>
                 </div>
               </div>
-              <p id={`${ids}-hint`} className="text-xs text-ink-faint">
+              <p id={`${ids}-hint`} className="text-body text-ink-faint">
                 {SETTINGS_HINT}
               </p>
             </section>
@@ -503,36 +536,44 @@ export function AutocompactDialog({
             >
               <h3
                 id={`${ids}-models`}
-                className="text-sm font-semibold text-ink"
+                className="text-base leading-5.5 font-semibold text-ink"
               >
                 {MODELS_HEADING}
               </h3>
               {models.error ? (
-                <p role="alert" className="text-xs text-alert">
+                <p role="alert" className="text-body text-alert">
                   {models.error}
                 </p>
               ) : models.rows === null ? (
-                <p className="text-xs text-ink-faint">Reading…</p>
+                <p className="text-body text-ink-faint">Reading…</p>
               ) : models.rows.length === 0 ? (
-                <p className="text-xs text-ink-faint">{MODELS_EMPTY}</p>
+                <p className="text-body text-ink-faint">{MODELS_EMPTY}</p>
               ) : (
-                <ul className="flex flex-col divide-y divide-border rounded-lg border border-border">
+                <ul className="flex flex-col divide-y divide-edge">
                   {models.rows.map((m) => (
                     <li
                       key={`${m.provider}:${m.model}`}
                       data-autocompact-model={m.model}
-                      className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-3 py-2"
+                      className="flex min-h-control-touch items-center gap-4 py-2"
                     >
-                      <span className="min-w-24 flex-1 truncate text-sm text-ink">
-                        {m.name}
-                      </span>
-                      <span className="font-mono text-xs text-ink-faint tabular-nums">
-                        {modelNumbers(m.context_window, m.usable)}
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span
+                          className={cn(
+                            'truncate font-medium text-ink',
+                            narrow ? 'text-base' : 'text-sm',
+                          )}
+                        >
+                          {m.name}
+                        </span>
+                        <span className="text-body text-ink-faint tabular-nums">
+                          {modelNumbers(m.context_window, m.usable)}
+                        </span>
                       </span>
                       <span
                         data-autocompact-outcome=""
                         className={cn(
-                          'text-xs',
+                          'text-right text-body',
+                          narrow && 'max-w-32',
                           on && tokens !== null && tokens < m.usable
                             ? 'text-ink'
                             : 'text-ink-faint',
@@ -550,12 +591,12 @@ export function AutocompactDialog({
               <div className="flex items-center gap-2">
                 <label
                   htmlFor={`${ids}-summary`}
-                  className="flex-1 text-sm font-semibold text-ink"
+                  className="flex-1 text-base leading-5.5 font-semibold text-ink"
                 >
                   {SUMMARY_LABEL}
                 </label>
                 <span
-                  className="font-mono text-meta text-ink-faint tabular-nums"
+                  className="font-mono text-xs text-ink-faint tabular-nums"
                   aria-live="polite"
                 >
                   {instructions.length}/{AUTOCOMPACT_INSTRUCTIONS_MAX}
@@ -582,21 +623,25 @@ export function AutocompactDialog({
                     setErrors((c) => ({ ...c, summary: undefined }))
                   }
                 }}
-                className={cn(FIELD, 'resize-y py-2 leading-5')}
+                className={cn(
+                  FIELD,
+                  'resize-y py-2.5',
+                  narrow ? 'text-base leading-6' : 'text-sm leading-5',
+                )}
               />
               <div className="flex flex-wrap items-center gap-3">
                 {errors.summary ? (
                   <p
                     id={`${ids}-summary-error`}
                     role="alert"
-                    className="flex-1 text-xs text-alert"
+                    className="flex-1 text-body text-alert"
                   >
                     {errors.summary}
                   </p>
                 ) : (
                   <p
                     id={`${ids}-summary-hint`}
-                    className="flex-1 text-xs text-ink-faint"
+                    className="flex-1 text-body text-ink-faint"
                   >
                     {SUMMARY_HINT}
                   </p>
@@ -604,7 +649,7 @@ export function AutocompactDialog({
                 {instructionsDirty ? (
                   <Button
                     type="button"
-                    size="sm"
+                    size={narrow ? 'touch' : 'default'}
                     variant="secondary"
                     disabled={!ready}
                     onClick={() => {
@@ -626,42 +671,52 @@ export function AutocompactDialog({
               <div className="flex flex-col gap-1">
                 <h3
                   id={`${ids}-overrides`}
-                  className="text-sm font-semibold text-ink"
+                  className="text-base leading-5.5 font-semibold text-ink"
                 >
                   {OVERRIDES_HEADING}
                 </h3>
-                <p className="text-xs text-ink-faint">{OVERRIDES_HINT}</p>
+                <p className="text-body text-ink-faint">{OVERRIDES_HINT}</p>
                 {sessionsLine ? (
                   <p
                     data-autocompact-sessions=""
-                    className="text-xs text-ink-faint"
+                    className="text-body text-ink-faint"
                   >
                     {sessionsLine}
                   </p>
                 ) : null}
               </div>
               {overrides.rows.length === 0 ? null : narrow ? (
-                <ul className="flex flex-col gap-2">
+                <ul className="flex flex-col divide-y divide-edge">
                   {overrides.rows.map((row) => (
                     <li key={row.key}>
                       <Pressable
                         data-autocompact-override={row.key}
                         disabled={!rowOpens(row)}
                         onClick={() => openRow(row)}
-                        className="flex w-full flex-col gap-1 rounded-md border border-border px-3 py-2.5 text-left text-xs text-ink-faint enabled:hover:bg-surface-hover disabled:opacity-100"
+                        className="flex min-h-14 w-full items-center gap-3 py-2 text-left enabled:hover:bg-surface-hover disabled:opacity-100"
                       >
-                        <span className="flex items-center gap-2 text-sm font-medium text-ink">
-                          {row.project ? (
-                            <ProjectDot color={row.project.color} />
-                          ) : null}
-                          <span className="min-w-0 flex-1 truncate">
-                            {row.where}
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className="flex min-w-0 items-center gap-2 text-base leading-5.5 font-medium text-ink">
+                            {row.project ? (
+                              <ProjectDot color={row.project.color} />
+                            ) : null}
+                            <span className="min-w-0 truncate">
+                              {row.where}
+                            </span>
                           </span>
-                          <span className="font-mono text-xs font-normal text-ink-faint">
-                            {row.limit}
+                          <span className="text-body text-ink-faint">
+                            {row.effective}
                           </span>
                         </span>
-                        <span>{row.effective}</span>
+                        <span className="shrink-0 text-body text-ink tabular-nums">
+                          {row.limit}
+                        </span>
+                        {rowOpens(row) ? (
+                          <ChevronRight
+                            aria-hidden
+                            className="size-5 shrink-0 text-ink-faint"
+                          />
+                        ) : null}
                       </Pressable>
                     </li>
                   ))}
@@ -732,20 +787,20 @@ export function AutocompactDialog({
             >
               <h3
                 id={`${ids}-history`}
-                className="text-sm font-semibold text-ink"
+                className="text-base leading-5.5 font-semibold text-ink"
               >
                 {HISTORY_HEADING}
               </h3>
               {log.error ? (
-                <p role="alert" className="text-xs text-alert">
+                <p role="alert" className="text-body text-alert">
                   {log.error}
                 </p>
               ) : log.rows === null ? (
-                <p className="text-xs text-ink-faint">Reading…</p>
+                <p className="text-body text-ink-faint">Reading…</p>
               ) : log.rows.length === 0 ? (
-                <p className="text-xs text-ink-faint">{HISTORY_EMPTY}</p>
+                <p className="text-body text-ink-faint">{HISTORY_EMPTY}</p>
               ) : (
-                <ul className="flex flex-col">
+                <ul className="flex flex-col divide-y divide-edge">
                   {log.rows.map((entry) => (
                     <li key={`${entry.session_id}:${entry.at_ms}`}>
                       <Pressable
@@ -755,19 +810,28 @@ export function AutocompactDialog({
                           ctx?.openConversation(entry.session_id)
                           onOpenChange(false)
                         }}
-                        className="flex min-h-control-lg w-full items-center gap-3 rounded-md px-2 text-left text-sm enabled:hover:bg-surface-hover disabled:opacity-100 pointer-coarse:min-h-control-touch"
+                        className="flex min-h-control-touch w-full items-center gap-3 py-2 text-left enabled:hover:bg-surface-hover disabled:opacity-100"
                       >
-                        <span className="min-w-0 flex-1 truncate text-ink">
-                          {entry.title}
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span
+                            className={cn(
+                              'truncate font-medium text-ink',
+                              narrow ? 'text-base' : 'text-sm',
+                            )}
+                          >
+                            {entry.title}
+                          </span>
+                          {entry.at_ms ? (
+                            <span className="text-body text-ink-faint tabular-nums">
+                              {formatRelative(entry.at_ms)}
+                            </span>
+                          ) : null}
                         </span>
-                        <span className="shrink-0 font-mono text-xs text-ink-faint tabular-nums">
+                        <span className="shrink-0 font-mono text-xs text-ink tabular-nums">
                           {historyChange(
                             entry.context_before,
                             entry.context_after,
                           )}
-                        </span>
-                        <span className="w-10 shrink-0 text-right font-mono text-meta text-ink-faint tabular-nums">
-                          {entry.at_ms ? formatRelative(entry.at_ms) : ''}
                         </span>
                       </Pressable>
                     </li>

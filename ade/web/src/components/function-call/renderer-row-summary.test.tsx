@@ -81,14 +81,32 @@ afterEach(() => {
 
 describe('rowSummary', () => {
   it('a summary names the row instead of the function id', () => {
-    register({ rowSummary: () => ({ title: 'ls -la', subtitle: 'exit 0' }) })
+    register({
+      rowSummary: () => ({ title: 'ls -la', subtitle: '12 files in src' }),
+    })
     const html = collapsedHtml()
     expect(titleOf(html)).toBe('ls -la')
     // The row cuts a long title with an ellipsis: hovering shows the text the row cut.
     expect(html).toContain('title="ls -la">ls -la</span>')
     expect(html).toContain(
-      '<span data-mono="true" title="exit 0">exit 0</span>',
+      '<span data-mono="true" title="12 files in src">12 files in src</span>',
     )
+  })
+
+  it('says an exit code as an outcome: a check for 0, red words for the rest', () => {
+    register({
+      rowSummary: () => ({ title: 'make', subtitle: 'exit 0 · 3 targets' }),
+    })
+    const passed = collapsedHtml()
+    expect(passed).toContain('d="m5 12 4 4L19 6"')
+    expect(passed).toContain('title="3 targets">3 targets</span>')
+    expect(passed).not.toContain('exit 0')
+
+    injected.length = 0
+    register({
+      rowSummary: () => ({ title: 'make', subtitle: 'exit 2', failed: true }),
+    })
+    expect(collapsedHtml()).toContain('data-tone="alert">Exited 2</span>')
   })
 
   it('a call whose result is not fetched yet has its summary', () => {
@@ -101,7 +119,7 @@ describe('rowSummary', () => {
     expect(titleOf(collapsedHtml(unread))).toBe('make')
     expect(collapsedHtml(unread)).toContain('title="ok">ok</span>')
     const failed = collapsedHtml({ ...unread, failed: true })
-    expect(failed).toContain('title="failed">failed</span>')
+    expect(failed).toContain('data-tone="alert">Failed</span>')
     // Nor are its arguments: there is nothing to name it by.
     rowSummary.mockClear()
     const html = collapsedHtml({ ...unread, input: undefined })
@@ -110,17 +128,17 @@ describe('rowSummary', () => {
   })
 
   it('a summary line is mono under a description', () => {
-    register({ rowSummary: () => ({ title: 'make', subtitle: 'exit 0' }) })
+    register({ rowSummary: () => ({ title: 'make', subtitle: 'make all' }) })
     const html = collapsedHtml({ description: 'Build it' })
     expect(html).toContain(
-      '<span data-mono="true" title="exit 0">exit 0</span>',
+      '<span data-mono="true" title="make all">make all</span>',
     )
   })
 
   it("a summary line replaces a failed call's error digest", () => {
     register({ rowSummary: () => ({ title: 'make', subtitle: 'exit 1' }) })
     const html = collapsedHtml({ output: FAILED })
-    expect(html).toContain('exit 1')
+    expect(html).toContain('data-tone="alert">Exited 1</span>')
     expect(html).not.toContain('Exit code 1')
     expect(html).toContain('data-function-status="error"')
   })
@@ -132,7 +150,7 @@ describe('rowSummary', () => {
     const html = collapsedHtml()
     expect(html).toContain('data-function-status="error"')
     expect(html).toContain('data-status="error"')
-    expect(html).toContain('exit 1')
+    expect(html).toContain('data-tone="alert">Exited 1</span>')
   })
 
   it('a failed summary leaves a pending or running row alone', () => {
@@ -160,7 +178,7 @@ describe('rowSummary', () => {
       },
     })
     expect(html).toContain('Denied by policy')
-    expect(html).not.toContain('exit 1')
+    expect(html).not.toContain('Exited 1')
   })
 
   it('a summary with no line shows no digest', () => {
@@ -172,11 +190,11 @@ describe('rowSummary', () => {
   })
 
   it("the agent's description still wins the title", () => {
-    register({ rowSummary: () => ({ title: 'make', subtitle: 'exit 0' }) })
+    register({ rowSummary: () => ({ title: 'make', subtitle: 'make all' }) })
     const html = collapsedHtml({ description: 'Build it' })
     expect(titleOf(html)).toBe('Build it')
     expect(html).not.toContain('title="make"')
-    expect(html).toContain('exit 0')
+    expect(html).toContain('>make all</span>')
   })
 
   it('a gate denial keeps its line', () => {
@@ -190,14 +208,14 @@ describe('rowSummary', () => {
       },
     })
     expect(html).toContain('Denied by policy')
-    expect(html).not.toContain('exit 1')
+    expect(html).not.toContain('Exited 1')
   })
 
   it('a pending approval keeps its line', () => {
     register({ rowSummary: () => ({ title: 'make', subtitle: 'exit 1' }) })
     const html = collapsedHtml({ pendingApproval: true, output: undefined })
     expect(html).toContain('Waiting for your approval')
-    expect(html).not.toContain('exit 1')
+    expect(html).not.toContain('Exited 1')
   })
 
   it("a throwing summary keeps the host's row", () => {

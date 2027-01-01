@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, ChevronRight } from '@iii-workers/icons'
+import { Check, ChevronLeft, ChevronRight } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
@@ -44,6 +44,8 @@ interface SheetPageProps {
   dialogSemantics?: boolean
   onBack?: () => void
   backLabel?: string
+  /** Held while the page finishes something that leaving would cut short. */
+  backDisabled?: boolean
   children: ReactNode
   className?: string
   contentClassName?: string
@@ -58,6 +60,7 @@ export function SheetPage({
   dialogSemantics = true,
   onBack,
   backLabel = 'Back',
+  backDisabled,
   children,
   className,
   contentClassName,
@@ -75,23 +78,26 @@ export function SheetPage({
 
   return (
     <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col', className)}>
-      <div className="flex shrink-0 items-start gap-2 px-4 pt-1.5 pb-3 pr-14">
+      <div
+        className={cn(
+          'flex shrink-0 items-start pr-14 pb-3',
+          onBack ? 'pl-1' : 'pt-1.5 pl-4',
+        )}
+      >
         {onBack ? (
           <button
             ref={backButtonRef}
             type="button"
             onClick={onBack}
+            disabled={backDisabled}
             aria-label={backLabel}
-            className="relative flex size-8 shrink-0 items-center justify-center rounded-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="flex size-control-touch shrink-0 items-center justify-center rounded-field text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
           >
-            <span
-              className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-              aria-hidden="true"
-            />
-            <ArrowLeft className="size-4 shrink-0" aria-hidden />
+            <ChevronLeft className="size-5.5 shrink-0" aria-hidden />
           </button>
         ) : null}
-        <div className={cn('min-w-0 flex-1', onBack && 'pt-0.5')}>
+        {/* With the arrow, the title's first line is centred on it. */}
+        <div className={cn('min-w-0 flex-1', onBack && 'pt-2')}>
           {dialogSemantics ? (
             <BottomSheetTitle {...(titleId ? { id: titleId } : {})}>
               {title}

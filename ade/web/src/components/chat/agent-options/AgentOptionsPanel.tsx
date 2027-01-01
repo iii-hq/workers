@@ -33,7 +33,7 @@ export function AgentOptionsPanel({
           const pick = (value: string) => options.pick(option.id, value)
           return (
             <fieldset key={option.id} className="min-w-0">
-              <legend className="mb-2 px-1 font-sans text-meta font-medium text-ink-ghost">
+              <legend className="mb-2 px-1 font-sans text-body font-medium text-ink-faint">
                 {option.name}
               </legend>
               <SheetOptionList

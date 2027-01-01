@@ -1,20 +1,25 @@
-import { SlidersVertical } from '@iii-workers/icons'
+import { Download, ListFilter, RotateCcw } from '@iii-workers/icons'
+import { type ReactNode, useId, useState } from 'react'
+import { ProjectSegments } from '@/components/projects/ProjectSegments'
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
-  DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
+import {
+  BottomSheet,
+  BottomSheetContent,
+  BottomSheetTrigger,
+} from '@/components/ui/BottomSheet'
+import { ChatMenuContent } from '@/components/ui/ChatMenu'
 import { IconButton } from '@/components/ui/IconButton'
+import { SheetMenuRow } from '@/components/ui/SheetNavigation'
 import {
   CONVERSATION_GROUPING_OPTIONS,
   isConversationGrouping,
@@ -27,7 +32,6 @@ import {
   describeConversationListView,
   isConversationSort,
   isDefaultConversationListView,
-  kindsLabel,
   toggleKind,
 } from '@/lib/conversation-view'
 import { cn } from '@/lib/utils'
@@ -35,8 +39,11 @@ import { cn } from '@/lib/utils'
 interface ConversationFilterMenuProps {
   view: ConversationListView
   onViewChange: (next: ConversationListView) => void
-  /** Touch-sized menu rows when the list is the whole narrow page. */
+  /** The list is the whole narrow page: a touch-sized trigger. */
   narrow?: boolean
+  /** On a phone the options are a sheet, and the chips above the list choose
+   *  whose chats it shows. */
+  phone?: boolean
   /**
    * The defaults in force: "Clear filters" goes back to them and the dot
    * marks a difference from them (Project grouping on an engine with chat
@@ -45,220 +52,192 @@ interface ConversationFilterMenuProps {
   defaults?: ConversationListView
   /** The engine runs chats on harnesses: offer Group by Harness. */
   harnesses?: boolean
-}
-
-interface SettingProps {
-  view: ConversationListView
-  onViewChange: (next: ConversationListView) => void
-  /** Classes for each choice row (touch height when narrow). */
-  className: string
-  harnesses?: boolean
-}
-
-/** A parent row: the setting's name, then its current value on the trailing edge. */
-function Setting({ label, value }: { label: string; value: string }) {
-  return (
-    <>
-      <span>{label}</span>
-      <span className="ml-auto truncate text-ink-faint">{value}</span>
-    </>
-  )
-}
-
-function KindChoices({ view, onViewChange, className }: SettingProps) {
-  return CONVERSATION_KIND_OPTIONS.map((option) => (
-    <DropdownMenuCheckboxItem
-      key={option.value}
-      checked={view.kinds.includes(option.value)}
-      onCheckedChange={(checked) =>
-        onViewChange(toggleKind(view, option.value, checked === true))
-      }
-      /* Multi-select: the menu stays open across toggles. */
-      closeOnClick={false}
-      className={className}
-    >
-      {option.label}
-    </DropdownMenuCheckboxItem>
-  ))
-}
-
-function GroupingChoices({
-  view,
-  onViewChange,
-  className,
-  harnesses = false,
-}: SettingProps) {
-  return (
-    <DropdownMenuRadioGroup
-      value={view.grouping}
-      onValueChange={(value) => {
-        if (isConversationGrouping(value))
-          onViewChange({ ...view, grouping: value })
-      }}
-    >
-      {CONVERSATION_GROUPING_OPTIONS.filter(
-        (option) => harnesses || option.value !== 'harness',
-      ).map((option) => (
-        <DropdownMenuRadioItem
-          key={option.value}
-          value={option.value}
-          className={className}
-        >
-          {option.label}
-        </DropdownMenuRadioItem>
-      ))}
-    </DropdownMenuRadioGroup>
-  )
-}
-
-function SortChoices({ view, onViewChange, className }: SettingProps) {
-  return (
-    <DropdownMenuRadioGroup
-      value={view.sort}
-      onValueChange={(value) => {
-        if (isConversationSort(value)) onViewChange({ ...view, sort: value })
-      }}
-    >
-      {CONVERSATION_SORT_OPTIONS.map((option) => (
-        <DropdownMenuRadioItem
-          key={option.value}
-          value={option.value}
-          className={className}
-        >
-          {option.label}
-        </DropdownMenuRadioItem>
-      ))}
-    </DropdownMenuRadioGroup>
-  )
+  onImport?: () => void
 }
 
 /**
- * The sidebar's quiet filter affordance: one 16px glyph beside the heading
- * that opens the list's view options — Type (multi-select), Group by and
- * Sort by (single choice), then Clear filters. The trigger wears a dot
- * while any setting differs from its default, so a hidden kind is never a
- * surprise.
- *
- * In a wide pane each setting is a row that pushes into a submenu, showing
- * its current value. On a narrow page there is no room beside the menu for
- * a submenu (Radix flips it off-screen), so the same choices are laid out
- * inline as three labelled sections in one scrolling menu.
+ * How the list is arranged: one quiet icon that opens what is listed (Type),
+ * Group by and Sort by, all on show, then Clear filters and Import chats. The
+ * trigger wears a dot while any setting differs from its default, so a hidden
+ * kind is never a surprise.
  */
 export function ConversationFilterMenu({
   view,
   onViewChange,
   narrow = false,
+  phone = false,
   defaults = DEFAULT_CONVERSATION_LIST_VIEW,
   harnesses = false,
+  onImport,
 }: ConversationFilterMenuProps) {
+  const [open, setOpen] = useState(false)
+  const ids = useId()
   const filtering = !isDefaultConversationListView(view, defaults)
-  const grouping = CONVERSATION_GROUPING_OPTIONS.find(
-    (option) => option.value === view.grouping,
+  const groupings = CONVERSATION_GROUPING_OPTIONS.filter(
+    (option) => harnesses || option.value !== 'harness',
   )
-  const sort = CONVERSATION_SORT_OPTIONS.find(
-    (option) => option.value === view.sort,
+  const trigger = (
+    <IconButton
+      label="Chat view options"
+      size={narrow ? 'touch' : 'sm'}
+      tooltip={narrow ? false : describeConversationListView(view)}
+      data-filtering={filtering || undefined}
+      className="relative shrink-0"
+    >
+      <ListFilter
+        aria-hidden
+        className={cn(narrow && 'size-5', filtering && 'text-ink')}
+      />
+      {/* A badge, not a wash: a filled button in the header reads as a stuck
+          hover. The dot says "something is hidden" and the ink glyph says it
+          is on; the tooltip says what. */}
+      {filtering ? (
+        <span
+          aria-hidden
+          className={cn(
+            'absolute size-1.5 rounded-full bg-ink',
+            narrow ? 'top-2.5 right-2' : 'top-0.5 right-0.5',
+          )}
+        />
+      ) : null}
+    </IconButton>
   )
-  /* Tighter than the stock 28px item: these are short single-line choices,
- and the whole menu should read at a glance. Narrow rows stay 40px, tall
- enough for a thumb without stretching twelve rows past the viewport. */
-  const rowClass = cn('py-1', narrow && 'min-h-10')
-  const choices = { view, onViewChange, className: rowClass, harnesses }
+
+  if (phone) {
+    return (
+      <BottomSheet open={open} onOpenChange={setOpen}>
+        <BottomSheetTrigger asChild>{trigger}</BottomSheetTrigger>
+        <BottomSheetContent heading="Chats" aria-describedby={undefined}>
+          <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-4">
+            <Choice legend="Group by">
+              <ProjectSegments
+                name={`${ids}-group`}
+                idPrefix={`${ids}-group`}
+                segments={groupings}
+                value={view.grouping}
+                onChange={(grouping) => onViewChange({ ...view, grouping })}
+              />
+            </Choice>
+            <Choice legend="Sort by">
+              <ProjectSegments
+                name={`${ids}-sort`}
+                idPrefix={`${ids}-sort`}
+                segments={CONVERSATION_SORT_OPTIONS}
+                value={view.sort}
+                onChange={(sort) => onViewChange({ ...view, sort })}
+              />
+            </Choice>
+            <div className="-mx-4 border-t border-edge pt-2">
+              <SheetMenuRow
+                icon={<RotateCcw aria-hidden className="size-4.5" />}
+                label="Clear filters"
+                showChevron={false}
+                disabled={!filtering}
+                onClick={() => onViewChange(defaults)}
+              />
+              {onImport ? (
+                <SheetMenuRow
+                  icon={<Download aria-hidden className="size-4.5" />}
+                  label={
+                    <span className="flex flex-col">
+                      Import chats
+                      <span className="text-sm font-normal text-ink-faint">
+                        From Claude Code, Codex and others
+                      </span>
+                    </span>
+                  }
+                  onClick={() => {
+                    setOpen(false)
+                    onImport()
+                  }}
+                />
+              ) : null}
+            </div>
+          </div>
+        </BottomSheetContent>
+      </BottomSheet>
+    )
+  }
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <IconButton
-            label="Chat view options"
-            tooltip={describeConversationListView(view)}
-            data-filtering={filtering || undefined}
-            className={cn(
-              'relative shrink-0',
-              narrow && 'size-11',
-              filtering && 'text-ink',
-            )}
-          />
-        }
-      >
-        <SlidersVertical aria-hidden />
-        {/* A badge, not a wash: a filled button in the header reads as a
- stuck hover. The dot says "something is hidden" and the ink
- glyph says it is on; the tooltip says what. */}
-        {filtering ? (
-          <span
-            aria-hidden
-            className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-ink"
-          />
-        ) : null}
-      </DropdownMenuTrigger>
-
-      <DropdownMenuContent
-        align="end"
-        className={cn(
-          'min-w-[12rem]',
-          narrow && 'w-[min(20rem,calc(100vw-1rem))]',
-        )}
-      >
-        {narrow ? (
-          <>
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>Type</DropdownMenuLabel>
-              <KindChoices {...choices} />
-            </DropdownMenuGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>Group by</DropdownMenuLabel>
-              <GroupingChoices {...choices} />
-            </DropdownMenuGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>Sort by</DropdownMenuLabel>
-              <SortChoices {...choices} />
-            </DropdownMenuGroup>
-          </>
-        ) : (
-          <>
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger className={rowClass}>
-                <Setting label="Type" value={kindsLabel(view.kinds)} />
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="min-w-[9rem]">
-                <KindChoices {...choices} />
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-            {/* What is listed, then how it is arranged: two questions, two blocks. */}
-            <DropdownMenuSeparator />
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger className={rowClass}>
-                <Setting
-                  label="Group by"
-                  value={grouping?.label ?? view.grouping}
-                />
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="min-w-[9rem]">
-                <GroupingChoices {...choices} />
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger className={rowClass}>
-                <Setting label="Sort by" value={sort?.label ?? view.sort} />
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="min-w-[9rem]">
-                <SortChoices {...choices} />
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          </>
-        )}
-
-        <DropdownMenuSeparator />
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger render={trigger} />
+      <ChatMenuContent align="end" className="min-w-52">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Type</DropdownMenuLabel>
+          {CONVERSATION_KIND_OPTIONS.map((option) => (
+            <DropdownMenuCheckboxItem
+              key={option.value}
+              checked={view.kinds.includes(option.value)}
+              onCheckedChange={(checked) =>
+                onViewChange(toggleKind(view, option.value, checked === true))
+              }
+              /* Multi-select: the menu stays open across toggles. */
+              closeOnClick={false}
+            >
+              {option.label}
+            </DropdownMenuCheckboxItem>
+          ))}
+        </DropdownMenuGroup>
+        {/* What is listed, then how it is arranged. */}
+        <DropdownMenuSeparator className="my-1.5" />
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Group by</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={view.grouping}
+            onValueChange={(value) => {
+              if (isConversationGrouping(value))
+                onViewChange({ ...view, grouping: value })
+            }}
+          >
+            {groupings.map((option) => (
+              <DropdownMenuRadioItem key={option.value} value={option.value}>
+                {option.label}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator className="my-1.5" />
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Sort by</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={view.sort}
+            onValueChange={(value) => {
+              if (isConversationSort(value))
+                onViewChange({ ...view, sort: value })
+            }}
+          >
+            {CONVERSATION_SORT_OPTIONS.map((option) => (
+              <DropdownMenuRadioItem key={option.value} value={option.value}>
+                {option.label}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator className="my-1.5" />
         <DropdownMenuItem
           disabled={!filtering}
           onClick={() => onViewChange(defaults)}
-          className={rowClass}
         >
+          <RotateCcw aria-hidden />
           Clear filters
         </DropdownMenuItem>
-      </DropdownMenuContent>
+        {onImport ? (
+          <DropdownMenuItem onClick={onImport}>
+            <Download aria-hidden />
+            Import chats
+          </DropdownMenuItem>
+        ) : null}
+      </ChatMenuContent>
     </DropdownMenu>
+  )
+}
+
+function Choice({ legend, children }: { legend: string; children: ReactNode }) {
+  return (
+    <fieldset className="flex min-w-0 flex-col gap-2">
+      <legend className="mb-2 text-sm text-ink-faint">{legend}</legend>
+      {children}
+    </fieldset>
   )
 }

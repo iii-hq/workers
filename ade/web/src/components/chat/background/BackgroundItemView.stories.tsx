@@ -28,7 +28,7 @@ function LiveShell(props: BackgroundItemViewProps) {
 }
 
 /* A shell's output and a monitor's events (acp-agents §3.3, §4), opened from
-   the tray, a chip or a monitor card: a dialog here, a sheet on a phone. */
+   the tray, its call or a monitor card: a dialog here, a sheet on a phone. */
 const meta = {
   title: 'Chat/Background/BackgroundItemView',
   component: BackgroundItemView,
@@ -82,7 +82,7 @@ export const ShellLost: Story = {
   },
 }
 
-/** A monitor's whole feed: the filter, stderr lines in amber. */
+/** A monitor's whole feed: the filter, stderr lines in red. */
 export const MonitorFeed: Story = {
   args: { item: items.deploy, events: deployEvents(NOW) },
 }

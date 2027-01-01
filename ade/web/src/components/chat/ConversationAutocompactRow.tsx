@@ -7,6 +7,7 @@ import {
   SelectValue,
 } from '@/components/shadcn/select'
 import { FormSelectTrigger } from '@/components/ui/FormDialog'
+import { SheetOptionList } from '@/components/ui/SheetNavigation'
 import {
   COMPACT_AT_CHOICE,
   DETAILS_HINT,
@@ -19,6 +20,82 @@ import { AutocompactTokenInput } from './AutocompactTokenInput'
 
 /** The row's three choices: the inherited value, a size, the model's limit. */
 export type AutocompactChoice = 'inherit' | 'tokens' | 'off'
+
+const autocompactChoices = (
+  inheritLabel: string,
+): { value: AutocompactChoice; label: string }[] => [
+  { value: 'inherit', label: inheritLabel },
+  { value: 'tokens', label: COMPACT_AT_CHOICE },
+  { value: 'off', label: ONLY_MODEL_LIMIT },
+]
+
+/** The page's own view of it on a phone: the choices as a list, then the size. */
+export function ConversationAutocompactPage({
+  choice,
+  text,
+  onChoiceChange,
+  onTextChange,
+  inheritLabel,
+  error,
+  lockedText,
+  fieldRef,
+}: {
+  choice: AutocompactChoice
+  text: string
+  onChoiceChange: (next: AutocompactChoice) => void
+  onTextChange: (next: string) => void
+  inheritLabel: string
+  error?: string | null
+  lockedText?: string | null
+  fieldRef?: Ref<HTMLInputElement>
+}) {
+  const ids = useId()
+  if (lockedText != null) {
+    return (
+      <div data-conversation-autocompact="">
+        <p data-autocompact-locked="" className="text-sm text-ink-faint">
+          {lockedText}
+        </p>
+      </div>
+    )
+  }
+  return (
+    <div data-conversation-autocompact="" className="flex flex-col gap-3">
+      <SheetOptionList
+        value={choice}
+        onChange={onChoiceChange}
+        options={autocompactChoices(inheritLabel)}
+      />
+      {choice === 'tokens' ? (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-2.5 text-base text-ink">
+            <label htmlFor={`${ids}-tokens`}>{VALUE_LEAD}</label>
+            <AutocompactTokenInput
+              ref={fieldRef}
+              id={`${ids}-tokens`}
+              name="conversation-autocompact-tokens"
+              className="h-control-touch w-28 text-base"
+              value={text}
+              onChange={onTextChange}
+              invalid={Boolean(error)}
+              aria-describedby={`${ids}-note`}
+            />
+            <span>{VALUE_TRAIL}</span>
+          </div>
+          <p
+            id={`${ids}-note`}
+            role={error ? 'alert' : undefined}
+            className={
+              error ? 'text-body text-alert' : 'text-body text-ink-faint'
+            }
+          >
+            {error ?? DETAILS_HINT}
+          </p>
+        </div>
+      ) : null}
+    </div>
+  )
+}
 
 /**
  * Conversation details' "Auto-compact" row (§3.3.4): the project's value
@@ -53,11 +130,7 @@ export function ConversationAutocompactRow({
 }) {
   const ids = useId()
   const readOnly = lockedText != null
-  const items: { value: AutocompactChoice; label: string }[] = [
-    { value: 'inherit', label: inheritLabel },
-    { value: 'tokens', label: COMPACT_AT_CHOICE },
-    { value: 'off', label: ONLY_MODEL_LIMIT },
-  ]
+  const items = autocompactChoices(inheritLabel)
   return (
     <div data-conversation-autocompact="" className="flex flex-col gap-1.5">
       <div className="flex flex-wrap items-center gap-3">
@@ -91,7 +164,7 @@ export function ConversationAutocompactRow({
         )}
       </div>
       {readOnly ? (
-        <p data-autocompact-locked="" className="text-xs text-ink-faint">
+        <p data-autocompact-locked="" className="text-body text-ink-faint">
           {lockedText}
         </p>
       ) : null}
@@ -111,12 +184,12 @@ export function ConversationAutocompactRow({
         </div>
       ) : null}
       {!readOnly && error ? (
-        <p id={`${ids}-error`} role="alert" className="text-xs text-alert">
+        <p id={`${ids}-error`} role="alert" className="text-body text-alert">
           {error}
         </p>
       ) : null}
       {!readOnly && choice === 'tokens' && !error ? (
-        <p id={`${ids}-hint`} className="text-xs text-ink-faint">
+        <p id={`${ids}-hint`} className="text-body text-ink-faint">
           {DETAILS_HINT}
         </p>
       ) : null}

@@ -5,6 +5,7 @@ import {
   catalogRowsToModelOptions,
   compareModelNames,
   type ProviderListEntry,
+  parseModelRows,
   parseProviderList,
   parseSpeeds,
   preferredStartingModel,
@@ -140,6 +141,18 @@ describe('speeds', () => {
       { speed: 'fast', description: 'Up to 2.5x faster' },
     ])
     expect(sonnet.speeds).toBeUndefined()
+  })
+
+  it('reads a price only when it covers both directions', () => {
+    const [both, half, none] = parseModelRows([
+      { id: 'a', provider: 'openai', pricing: { input: 2, output: 8 } },
+      { id: 'b', provider: 'openai', pricing: { input: 2 } },
+      { id: 'c', provider: 'openai' },
+    ])
+    expect(both.price).toEqual({ input: 2, output: 8 })
+    expect(half.price).toBeUndefined()
+    expect(none.price).toBeUndefined()
+    expect(catalogRowsToModelOptions([both])[0].price).toEqual(both.price)
   })
 })
 

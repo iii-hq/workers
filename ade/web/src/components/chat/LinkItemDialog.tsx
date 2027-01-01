@@ -1,14 +1,7 @@
 import { GitPullRequest, Link } from '@iii-workers/icons'
-import { type FormEvent, useEffect, useId, useState } from 'react'
+import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/shadcn/dialog'
+import { Dialog } from '@/components/shadcn/dialog'
 import {
   InputGroup,
   InputGroupAddon,
@@ -26,6 +19,13 @@ import {
   readLinkInput,
   STATE_LABEL,
 } from '@/lib/linked-items'
+import {
+  ChatSheetActions,
+  ChatSheetBody,
+  ChatSheetContent,
+  ChatSheetHeader,
+  useActionSize,
+} from './ChatSheet'
 
 /** Reads a pull request for the preview; null when it can't be read. */
 export type ReadPullRequest = (
@@ -69,16 +69,19 @@ function Preview({
   const pr = answer?.url === url ? answer.pr : null
   const state = pr && prState(pr)
   return (
-    <div className="flex min-w-0 items-center gap-2.5 rounded-lg border border-border px-3 py-2">
-      <GitPullRequest aria-hidden className="size-4 shrink-0 text-ink-faint" />
+    <div className="flex min-w-0 items-center gap-3 rounded-xl border border-edge bg-card px-3 py-2.5">
+      <GitPullRequest
+        aria-hidden
+        className="size-4.5 shrink-0 text-ink-faint"
+      />
       <div className="min-w-0 flex-1">
-        {pr ? <p className="truncate text-sm">{pr.title}</p> : null}
+        {pr ? <p className="truncate text-base leading-5">{pr.title}</p> : null}
         <p className="truncate font-mono text-xs text-ink-faint">
           {ref.repo} #{ref.number}
         </p>
       </div>
       {state ? (
-        <span className="shrink-0 text-xs text-ink-faint">
+        <span className="shrink-0 text-body text-ink-faint">
           {STATE_LABEL[state]}
         </span>
       ) : null}
@@ -104,6 +107,8 @@ export function LinkItemDialog({
   const [failure, setFailure] = useState<string | null>(null)
   const [linking, setLinking] = useState(false)
   const errorId = useId()
+  const inputRef = useRef<HTMLInputElement>(null)
+  const actionSize = useActionSize()
   const input = readLinkInput(typed, repo)
   const url = input && 'url' in input ? input.url : null
   const error = input && 'error' in input ? input.error : failure
@@ -124,61 +129,76 @@ export function LinkItemDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && !linking && onClose()}>
-      <DialogContent>
+      <ChatSheetContent width="sm" initialFocus={inputRef}>
         <form
-          className="grid min-w-0 gap-4"
+          className="flex min-h-0 min-w-0 flex-col"
           onSubmit={(event) => void submit(event)}
           noValidate
         >
-          <DialogHeader>
-            <DialogTitle>Link a pull request or issue</DialogTitle>
-            <DialogDescription>
-              {repo
-                ? `Paste its address, or type the number of a pull request in ${repo}.`
-                : 'Paste its address.'}
-            </DialogDescription>
-          </DialogHeader>
-          <InputGroup>
-            <InputGroupAddon>
-              <Link aria-hidden />
-            </InputGroupAddon>
-            <InputGroupInput
-              autoFocus
-              aria-label="Address"
-              aria-invalid={error ? true : undefined}
-              aria-describedby={error ? errorId : undefined}
-              placeholder="https://github.com/acme/shop/issues/7"
-              value={typed}
-              readOnly={linking}
-              onChange={(event) => {
-                setTyped(event.target.value)
-                setFailure(null)
-              }}
-            />
-          </InputGroup>
-          {url && readPullRequest ? (
-            <Preview url={url} readPullRequest={readPullRequest} />
-          ) : null}
-          {error ? (
-            <p id={errorId} role="alert" className="text-xs text-alert-strong">
-              {error}
-            </p>
-          ) : null}
-          <DialogFooter>
+          <ChatSheetHeader
+            title="Link a pull request or issue"
+            subtitle={
+              repo ? (
+                <>
+                  Paste its address, or type the number of a pull request in{' '}
+                  <span className="font-mono text-ink">{repo}</span>.
+                </>
+              ) : (
+                'Paste its address.'
+              )
+            }
+          />
+          <ChatSheetBody>
+            {/* Room for the focus ring: the body clips what it scrolls. */}
+            <div className="p-0.75">
+              <InputGroup className="h-control-touch">
+                <InputGroupAddon>
+                  <Link aria-hidden />
+                </InputGroupAddon>
+                <InputGroupInput
+                  ref={inputRef}
+                  aria-label="Address"
+                  aria-invalid={error ? true : undefined}
+                  aria-describedby={error ? errorId : undefined}
+                  placeholder="https://github.com/acme/shop/issues/7"
+                  value={typed}
+                  readOnly={linking}
+                  onChange={(event) => {
+                    setTyped(event.target.value)
+                    setFailure(null)
+                  }}
+                />
+              </InputGroup>
+            </div>
+            {url && readPullRequest ? (
+              <Preview url={url} readPullRequest={readPullRequest} />
+            ) : null}
+            {error ? (
+              <p
+                id={errorId}
+                role="alert"
+                className="text-body text-alert-strong"
+              >
+                {error}
+              </p>
+            ) : null}
+          </ChatSheetBody>
+          <ChatSheetActions>
             <Button
               type="button"
               variant="secondary"
+              size={actionSize}
               disabled={linking}
               onClick={onClose}
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={!url || linking}>
+            <Button type="submit" size={actionSize} disabled={!url || linking}>
               {linking ? 'Linking…' : 'Link'}
             </Button>
-          </DialogFooter>
+          </ChatSheetActions>
         </form>
-      </DialogContent>
+      </ChatSheetContent>
     </Dialog>
   )
 }

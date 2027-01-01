@@ -84,24 +84,21 @@ describe('MessageList function-call groups', () => {
       'data-timeline-activity-kind="observer-registration"',
     )
     expect(html).toContain('data-iii-icon="radio-tower"')
-    expect(html).toContain('text-ok')
     expect(html).toContain('data-timeline-activity-kind="function"')
     expect(html).not.toContain('data-function-display-slot=""')
   })
 
-  it('keeps lightweight call shells while mounting only the latest calls', () => {
+  it('folds a settled batch behind its head, and leaves one call as its row', () => {
     const html = renderToStaticMarkup(<MessageList messages={transcript()} />)
 
-    expect(html.match(/data-message-role="function-call"/g)).toHaveLength(2)
-    expect(
-      html.match(/class="chat-activity-item" data-visible="true"/g),
-    ).toHaveLength(2)
+    // The first three fold and mount nothing; the fourth is on its own.
+    expect(html.match(/data-message-role="function-call"/g)).toHaveLength(1)
+    expect(html).toContain('data-message-row="c4"')
     expect(
       html.match(/class="chat-activity-item" data-visible="false"/g),
-    ).toHaveLength(2)
-    expect(html).toContain('Agent called 3 functions')
-    expect(html).toContain('show all')
-    expect(html).toContain('data-active="false" aria-hidden="true"')
+    ).toHaveLength(3)
+    expect(html.match(/class="[^"]*chat-tool-group__head"/g)).toHaveLength(1)
+    expect(html).toContain('Agent called 3 functions · show all')
     expect(html).toContain(
       'The implementation uses one shared mapper; next I will update it.',
     )
@@ -137,7 +134,7 @@ describe('MessageList function-call groups', () => {
     expect(
       html.match(/class="chat-activity-item" data-visible="false"/g),
     ).toBeNull()
-    expect(html).toContain('show latest')
+    expect(html).toContain('show less')
   })
 
   it('reveals a collapsed call targeted by an external landing', () => {
@@ -152,7 +149,7 @@ describe('MessageList function-call groups', () => {
       html.match(/class="chat-activity-item" data-visible="false"/g),
     ).toBeNull()
     expect(html).toContain('data-message-row="c1"')
-    expect(html).toContain('show latest')
+    expect(html).toContain('show less')
   })
 
   it('keeps groups collapsed when the landing target is visible elsewhere', () => {
@@ -160,10 +157,8 @@ describe('MessageList function-call groups', () => {
       <MessageList messages={transcript()} focusMessageId="intro" />,
     )
 
-    expect(html.match(/data-message-role="function-call"/g)).toHaveLength(2)
-    expect(
-      html.match(/class="chat-activity-item" data-visible="false"/g),
-    ).toHaveLength(2)
+    expect(html.match(/data-message-role="function-call"/g)).toHaveLength(1)
+    expect(html).not.toContain('data-message-id="c1"')
     expect(html).toContain('show all')
   })
 
@@ -491,9 +486,9 @@ describe('MessageList paged history', () => {
     )
     expect(html).toContain('Agent called 3 functions')
     expect(html).toContain('show all')
-    // Collapsed: only the latest call is mounted; the placeholders wait for
-    // "show all" and are never fetched just to be hidden.
-    expect(html.match(/data-message-role="function-call"/g)).toHaveLength(1)
+    // Folded: no call is mounted; the placeholders wait for "show all" and
+    // are never fetched just to be hidden.
+    expect(html).not.toContain('data-message-role="function-call"')
     expect(html).not.toContain('data-unloaded=""')
   })
 

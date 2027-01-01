@@ -1,12 +1,10 @@
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
   ChevronRight,
-  Download,
+  CircleAlert,
   Loader2,
-  MessageSquareText,
+  MessageSquare,
   Plus,
-  Search,
-  Sidebar,
 } from '@iii-workers/icons'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
@@ -29,9 +27,10 @@ import {
 import { UsageFooter } from '@/components/chat/UsageFooter'
 import { ProjectMenu } from '@/components/projects/ProjectMenu'
 import { Button } from '@/components/shadcn/button'
-import { IconButton } from '@/components/ui/IconButton'
-import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import { Skeleton } from '@/components/ui/Skeleton'
+import { useChatListInEngine } from '@/hooks/use-chat-list-in-engine'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import type { SingleConversations } from '@/hooks/use-single-conversations'
 import { useUnsentRows, useUnsentTexts } from '@/hooks/use-unsent-rows'
 import type { ChatProject } from '@/lib/backend/projects'
@@ -41,12 +40,14 @@ import { moveBeside, useChatListArrangement } from '@/lib/chat-list-arrangement'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import {
   ARCHIVED_GROUP_KEY,
+  type ConversationGroup,
   type ConversationGrouping,
   capProjectRoots,
   groupConversationRoots,
   isProjectGroupKey,
   NO_PROJECT_GROUP_KEY,
   noProjectRowFolder,
+  normalizeProjectPath,
   PINNED_GROUP_KEY,
   PROJECT_ROOTS_SHOWN,
 } from '@/lib/conversation-groups'
@@ -64,19 +65,21 @@ import {
   parseConversationListView,
   sortConversationRoots,
 } from '@/lib/conversation-view'
+import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { harnessEntry, useHarnessCatalog } from '@/lib/harnesses'
-import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
-import {
-  bindingsFor,
-  hoverTitle,
-  type KeybindingActionId,
-} from '@/lib/keybindings/registry'
+import { useNeedsYou } from '@/lib/needs-you'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
-import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
+import { useUndoNotice } from '@/lib/undo-offers'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
+import {
+  ChatListChips,
+  ChatListPageHeader,
+  ChatListSidebarHeader,
+} from './ChatListHeader'
+import { ChatSearch } from './ChatSearch'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
 import { ConversationGroupHeader } from './ConversationGroupHeader'
 import { ConversationRow } from './ConversationRow'
@@ -86,35 +89,29 @@ import { UnsentChatRow } from './UnsentChatRow'
 import { useUndoableList } from './use-undoable-list'
 import './conversation-tree.css'
 
-// viewport: phone chrome — the sm and md utilities here are the console's
-// phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
-// not pane layout; see viewport-breakpoint-conformance.test.ts.
-
 interface ConversationSidebarProps {
   conversations: Conversation[]
   activeId: string | null
-  /** Touch-sized rows and always-visible actions when the list is the whole narrow page. */
+  /** The list is the whole narrow page: its own header, chips, tall rows and
+   *  a floating New chat. On a phone it is the chat's root screen. */
   narrow?: boolean
-  /**
-   * The host's collapse toggle sits at the right end of the first row (a
-   * PageSidebar with no title row): New chat stops short of it and the
-   * rows drop 2px so the two share one centre line.
-   */
+  /** The host's collapse toggle sits at the right end of the header (a
+   *  PageSidebar with no title row), which stops short of it. */
   toggleGutter?: boolean
-  /** Start a conversation — the New chat row at the top of the sidebar. */
   onCreate?: () => void
-  /**
-   * Close the list when it is the whole narrow page (back to the open chat).
-   * Draws the same sidebar glyph the chat header uses to open it, at the end
-   * of the New chat row.
-   */
+  /** Back from the narrow page to the open chat. A phone's list is the root
+   *  and has nowhere to close to. */
   onClose?: () => void
-  /** Browse for a folder to remember in the folder catalogue — the Add folder row. */
+  /** Browse for a folder to remember in the folder catalogue. */
   onAddProject?: () => void
-  /** Import conversations from a file — a quiet action beside the list title. */
   onImport?: () => void
-  /** Shows above the usage footer. */
+  /** Above the usage footer; above the chats on the narrow page. */
   notice?: ReactNode
+  /** The first page of chats is on its way. */
+  loading?: boolean
+  /** The chats could not be read. */
+  loadError?: string | null
+  onRetryLoad?: () => void
   /** Start a chat scoped to a project folder — a project header's plus. */
   onCreateInProject?: (path: string) => void
   onSelect: (id: string) => void
@@ -157,6 +154,10 @@ const INACTIVE_SHOWN_KEY = 'iii-chat-tree-inactive-shown'
 const GROUPS_COLLAPSED_KEY = 'iii-chat-groups-collapsed'
 const LIST_VIEW_KEY = 'iii-chat-list-view'
 /** The drag payload of a pinned chat being rearranged. */
+/** Where a phone's list was scrolled to. An open chat takes the list's place
+ *  there, and going back must not start at the top again. */
+let pageScrollTop = 0
+
 const DRAG_MIME = 'application/x-iii-chat-list-item'
 /** The drag scope of the project headers themselves. */
 const GROUPS_SCOPE = '__groups__'
@@ -205,36 +206,6 @@ function saveGroupingChosen(): void {
   }
 }
 
-/**
- * A navigation row at the top of the sidebar (New chat, Search): an icon
- * and a label on a rounded-sm wash that only paints on hover or focus.
- */
-const NAV_ROW = cn(
-  navRowVariants(),
-  'h-auto gap-2.5 rounded-sm px-2.5 font-inter font-medium',
-)
-
-/**
- * A row's shortcut, spelled plainly (⌘K, ⌃N) and shown only while the row
- * is hovered or focused: it slides in from the right so the hint reads as
- * an answer to the pointer, not as a second label.
- */
-function ShortcutHint({ id }: { id: KeybindingActionId }) {
-  const platform = shortcutPlatform()
-  const binding = bindingsFor(id, platform)[0]
-  if (!binding) return null
-  const caps = formatBinding(binding, platform)
-  return (
-    <span
-      aria-hidden
-      className="ml-auto shrink-0 translate-x-1 pl-2 font-inter text-meta font-medium text-ink-ghost opacity-0 transition-[opacity,transform] duration-[var(--motion-duration-control)] ease-[var(--motion-ease-standard)] group-hover/row:translate-x-0 group-hover/row:opacity-100 group-focus-visible/row:translate-x-0 group-focus-visible/row:opacity-100"
-    >
-      {platform === 'mac' ? caps.join('') : caps.join('+')}
-    </span>
-  )
-}
-
-/** The quiet icon buttons beside the list title and along the bottom row. */
 function loadStringSet(storageKey: string): Set<string> {
   if (typeof window === 'undefined') return new Set()
   try {
@@ -281,6 +252,9 @@ export function ConversationSidebar({
   onAddProject,
   onImport,
   notice,
+  loading = false,
+  loadError,
+  onRetryLoad,
   onCreateInProject,
   onSelect,
   onLoadMore,
@@ -297,6 +271,13 @@ export function ConversationSidebar({
   onEditProject,
   finishedUnseen,
 }: ConversationSidebarProps) {
+  const live = useConversationsCtxOptional()?.backend.id === 'real'
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY) && narrow
+  useChatListInEngine(live)
+  const needsYou = useNeedsYou(live)
+  const undoing = useUndoNotice() !== null
+  const [searching, setSearching] = useState(false)
+
   /* Per-node tree collapse state, persisted so a folded sub-agent subtree
  stays folded across reloads. Default expanded. */
   const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(() =>
@@ -725,6 +706,14 @@ export function ConversationSidebar({
     section.rows.some((row) => !isInactiveToggle(row) && row.hasChildren),
   )
 
+  /* The filter hides every chat: the list says that, and not that each
+     project is empty. */
+  const filteredOut =
+    started.length > 0 && sections.every(({ count }) => count === 0)
+  /* Until the chats are read, nobody knows that a project has none. */
+  const unread = loading || Boolean(loadError)
+  const listsSections = !filteredOut && !(unread && started.length === 0)
+
   /* Windowed: only the rows around the viewport are mounted, in normal flow,
  with a spacer for each run of the others. Sections are flattened for it, and
  a row is its own child of the list. The active row stays, as does the last
@@ -740,71 +729,82 @@ export function ConversationSidebar({
         key: draft.conversation.id,
         draft,
       })),
-      ...sections.flatMap(({ group, count, rows, hidden }) => {
-        // A project folder heads its own chats; date buckets stay labels.
-        const project =
-          Boolean(group.chatProject) ||
-          (group.key.startsWith('project:') &&
-            group.key !== NO_PROJECT_GROUP_KEY)
-        const folded = isFolded(group)
-        const expanded = projectsExpanded.has(group.key)
-        return [
-          ...(headers
-            ? [
-                {
-                  kind: 'header' as const,
-                  key: `header:${group.key}`,
-                  group,
-                  count,
-                  project,
-                },
-              ]
-            : []),
-          ...rows.map((row, position) => ({
-            kind: 'row' as const,
-            // Not by section: a chat changing bucket keeps its menu or dialog.
-            key: isInactiveToggle(row)
-              ? `inactive:${row.parentId}`
-              : row.conversation.id,
-            row,
-            group,
-            project,
-            stacked: project && position > 0,
-          })),
-          // An empty chat project still shows one row under its header.
-          ...(group.chatProject &&
-          !folded &&
-          group.roots.length === 0 &&
-          !group.archived
-            ? [
-                {
-                  kind: 'empty' as const,
-                  key: `empty:${group.key}`,
-                  group,
-                  project,
-                },
-              ]
-            : []),
-          // "N more" past a project's first three roots; "Show less" after.
-          ...(group.chatProject &&
-          !folded &&
-          !group.archived &&
-          (hidden > 0 || (expanded && group.roots.length > PROJECT_ROOTS_SHOWN))
-            ? [
-                {
-                  kind: 'more' as const,
-                  key: `more:${group.key}`,
-                  group,
-                  project,
-                  hidden,
-                  expanded,
-                },
-              ]
-            : []),
-        ]
-      }),
+      ...(listsSections ? sections : []).flatMap(
+        ({ group, count, rows, hidden }) => {
+          // A project folder heads its own chats; date buckets stay labels.
+          const project =
+            Boolean(group.chatProject) ||
+            (group.key.startsWith('project:') &&
+              group.key !== NO_PROJECT_GROUP_KEY)
+          const folded = isFolded(group)
+          const expanded = projectsExpanded.has(group.key)
+          return [
+            ...(headers
+              ? [
+                  {
+                    kind: 'header' as const,
+                    key: `header:${group.key}`,
+                    group,
+                    count,
+                    project,
+                  },
+                ]
+              : []),
+            ...rows.map((row) => ({
+              kind: 'row' as const,
+              // Not by section: a chat changing bucket keeps its menu or dialog.
+              key: isInactiveToggle(row)
+                ? `inactive:${row.parentId}`
+                : row.conversation.id,
+              row,
+              group,
+              project,
+            })),
+            // An empty chat project still shows one row under its header.
+            ...(group.chatProject &&
+            !folded &&
+            group.roots.length === 0 &&
+            !unread &&
+            !group.archived
+              ? [
+                  {
+                    kind: 'empty' as const,
+                    key: `empty:${group.key}`,
+                    group,
+                    project,
+                  },
+                ]
+              : []),
+            // "N more" past a project's first three roots; "Show less" after.
+            ...(group.chatProject &&
+            !folded &&
+            !group.archived &&
+            (hidden > 0 ||
+              (expanded && group.roots.length > PROJECT_ROOTS_SHOWN))
+              ? [
+                  {
+                    kind: 'more' as const,
+                    key: `more:${group.key}`,
+                    group,
+                    project,
+                    hidden,
+                    expanded,
+                  },
+                ]
+              : []),
+          ]
+        },
+      ),
     ],
-    [unsent, sections, headers, isFolded, projectsExpanded],
+    [
+      unsent,
+      sections,
+      listsSections,
+      unread,
+      headers,
+      isFolded,
+      projectsExpanded,
+    ],
   )
   const [focusedKey, setFocusedKey] = useState<string | null>(null)
   const heldIndexes = useMemo(() => {
@@ -829,25 +829,19 @@ export function ConversationSidebar({
   )
   const estimateItem = useCallback(
     (index: number) => {
+      // The heights of conversation-tree.css, and the list's 1px gap.
       const item = items[index]
-      // A project header has its folder line above the name.
-      if (item?.kind === 'header') return item.project ? 53 : 35
-      if (item?.kind === 'more' || item?.kind === 'empty')
-        return narrow ? 45 : 29
-      if (item?.kind === 'row' && isInactiveToggle(item.row))
-        return narrow ? 45 : 25
-      // Every chat row is one line: the state glyph and the title, with a
-      // folder line above it for a chat with a folder but no project.
-      // A stacked row sits 1px up (conversation-tree.css), and its slot counts it.
-      const folderLine =
-        item?.kind === 'row' &&
-        noProjectRowFolder(item.group, item.row, defaultFolder)
-          ? 16
-          : 0
-      const stacked = item?.kind === 'row' && item.stacked
-      return (narrow ? 45 : 33) + folderLine - (stacked ? 1 : 0)
+      if (item?.kind === 'header') return narrow ? 45 : 43
+      if (
+        item?.kind === 'more' ||
+        item?.kind === 'empty' ||
+        (item?.kind === 'row' &&
+          (isInactiveToggle(item.row) || item.row.depth > 0))
+      )
+        return narrow ? 45 : 33
+      return narrow ? 67 : 51
     },
-    [items, narrow, defaultFolder],
+    [items, narrow],
   )
   // A changed list's range still comes from the old offset, so a section moving
   // up would unmount the rows in view. They stay for that commit, for the browser
@@ -870,6 +864,7 @@ export function ConversationSidebar({
     estimateSize: estimateItem,
     overscan: LIST_OVERSCAN_ROWS,
     initialRect: { width: 0, height: windowed ? window.innerHeight : 0 },
+    initialOffset: () => (phone ? pageScrollTop : 0),
     observeElementRect: observeNonEmptyRect,
     measureElement: measureRowSlot,
     rangeExtractor: (range) =>
@@ -883,6 +878,10 @@ export function ConversationSidebar({
   // them changes; correcting too would move them by twice that.
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false
   const virtualItems = windowed ? virtualizer.getVirtualItems() : null
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (phone && !searching && list) list.scrollTop = pageScrollTop
+  }, [phone, searching])
   useLayoutEffect(() => {
     const list = listRef.current
     if (windowed && list && viewedRowsRef.current.items !== items) {
@@ -916,6 +915,7 @@ export function ConversationSidebar({
   const renderRow = ({
     row,
     group,
+    project,
   }: Extract<(typeof items)[number], { kind: 'row' }>) => {
     if (isInactiveToggle(row)) {
       return (
@@ -954,6 +954,9 @@ export function ConversationSidebar({
         conversations={conversations}
         finishedUnseen={finishedUnseen?.has(c.id) ?? false}
         unsentText={unsentText.get(c.id)}
+        needsYou={needsYou.get(c.id)}
+        narrow={narrow}
+        showFolder={!project || !namesFolder(group, c)}
         pinned={pinned.has(c.id)}
         onTogglePin={group.archived ? undefined : () => undoable.pin(c.id)}
         archived={depth === 0 && archivedChats.has(c.id)}
@@ -1031,6 +1034,13 @@ export function ConversationSidebar({
         onToggle={() => toggleGroup(group.key, group.archived)}
         narrow={narrow}
         project={item.project}
+        glyph={
+          group.key === PINNED_GROUP_KEY
+            ? 'pinned'
+            : group.key === ARCHIVED_GROUP_KEY
+              ? 'archived'
+              : undefined
+        }
         chatProject={group.chatProject}
         archived={group.archived}
         reorder={reorder}
@@ -1110,12 +1120,6 @@ export function ConversationSidebar({
       data-flip-key={item.key}
       ref={windowed ? virtualizer.measureElement : undefined}
       data-index={index}
-      className={
-        item.kind === 'row' && item.project
-          ? 'conversation-project-rows'
-          : undefined
-      }
-      data-stacked={item.kind === 'row' && item.stacked ? '' : undefined}
       onFocusCapture={() => setFocusedKey(item.key)}
     >
       {item.kind === 'unsent' ? (
@@ -1123,6 +1127,7 @@ export function ConversationSidebar({
           {...item.draft}
           active={item.key === activeId}
           projects={chatProjects}
+          narrow={narrow}
           onSelect={() => onSelect(item.key)}
           onDiscard={
             onDiscardDraft && ((keyboard) => onDiscardDraft(item.key, keyboard))
@@ -1150,113 +1155,80 @@ export function ConversationSidebar({
     </div>
   )
 
-  /* The 8px gutter plus the nav row's own 10px inset puts every glyph, the
- heading and the empty copy on one 18px column. */
-  return (
-    <div
-      className={cn('flex min-h-0 flex-1 flex-col font-inter', NEUTRAL_SURFACE)}
-    >
-      <nav
-        aria-label="Chat actions"
+  const options = (
+    <ConversationFilterMenu
+      view={effectiveView}
+      onViewChange={changeView}
+      narrow={narrow}
+      phone={phone}
+      defaults={viewDefaults}
+      harnesses={harnessesAvailable}
+      onImport={onImport}
+    />
+  )
+  /* New project picks its folder, so with projects an Add folder would be a
+ second way to the same place. */
+  const add =
+    onNewProject && projectsMode
+      ? { label: 'New project' as const, onClick: onNewProject }
+      : onAddProject
+        ? { label: 'Add folder' as const, onClick: onAddProject }
+        : undefined
+
+  if (narrow && searching) {
+    return (
+      <div
         className={cn(
-          'flex flex-col gap-1 px-2',
-          toggleGutter ? 'pt-3' : 'pt-2.5',
+          'flex min-h-0 flex-1 flex-col bg-background font-inter',
+          NEUTRAL_SURFACE,
         )}
       >
-        {onCreate || onClose ? (
-          <div className="flex items-center gap-1">
-            {onCreate ? (
-              <Pressable
-                onClick={onCreate}
-                title={hoverTitle('New chat', 'chat.new')}
-                className={cn(
-                  NAV_ROW,
-                  'min-w-0 flex-1',
-                  narrow ? 'h-12 text-base' : 'h-8 text-sm',
-                  toggleGutter && 'mr-8 w-auto',
-                )}
-              >
-                {/* The chat mark the workspace tabs wear for a chat. */}
-                <MessageSquareText className="size-4 shrink-0" aria-hidden />
-                <span className="min-w-0 flex-1 truncate">New chat</span>
-                {narrow ? null : <ShortcutHint id="chat.new" />}
-              </Pressable>
-            ) : (
-              <span className="flex-1" />
-            )}
-            {onClose ? (
-              <IconButton
-                label="Hide chats"
-                tooltip={false}
-                size="touch"
-                onClick={onClose}
-                className="shrink-0"
-              >
-                <Sidebar className="size-5" aria-hidden />
-              </IconButton>
-            ) : null}
-          </div>
-        ) : null}
-        {onNewProject && projectsMode ? (
-          <Pressable
-            onClick={onNewProject}
-            className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
-          >
-            <Plus className="size-4 shrink-0" aria-hidden />
-            <span className="min-w-0 flex-1 truncate">New project</span>
-          </Pressable>
-        ) : null}
-        {/* New project picks its folder, so with it here Add folder would be a
- second way to the same place; it stays only without projects. */}
-        {onAddProject && !(onNewProject && projectsMode) ? (
-          <Pressable
-            onClick={onAddProject}
-            title={hoverTitle('Add folder', 'project.add')}
-            className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
-          >
-            <Plus className="size-4 shrink-0" aria-hidden />
-            <span className="min-w-0 flex-1 truncate">Add folder</span>
-            {narrow ? null : <ShortcutHint id="project.add" />}
-          </Pressable>
-        ) : null}
-        {/* Search is the console's one search: the ⌘K palette, which lists
- every chat by name beside pages and commands. */}
-        <Pressable
-          onClick={() => requestPaletteOpen()}
-          aria-label="Search and commands"
-          title={hoverTitle('Search and commands', 'palette.toggle')}
-          className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
-        >
-          <Search className="size-4 shrink-0" aria-hidden />
-          <span className="min-w-0 flex-1 truncate">Search</span>
-          {narrow ? null : <ShortcutHint id="palette.toggle" />}
-        </Pressable>
-      </nav>
+        <ChatSearch
+          conversations={conversations}
+          live={live}
+          onSelect={(id) => {
+            setSearching(false)
+            onSelect(id)
+          }}
+          onCancel={() => setSearching(false)}
+        />
+      </div>
+    )
+  }
 
-      <div className="flex items-center justify-between gap-2 px-2 pt-3 pb-1 pl-4.5">
-        <h2 className="min-w-0 truncate font-inter text-base font-medium text-muted-foreground sm:text-sm">
-          Chats
-        </h2>
-        <div className="flex items-center gap-0.5">
-          {onImport ? (
-            <IconButton
-              label="Import chats"
-              tooltip={narrow ? false : undefined}
-              size={narrow ? 'touch' : 'sm'}
-              onClick={onImport}
-            >
-              <Download className="size-4" aria-hidden />
-            </IconButton>
-          ) : null}
-          <ConversationFilterMenu
+  const nothing = items.length === 0
+  return (
+    <div
+      className={cn(
+        'flex min-h-0 flex-1 flex-col font-inter',
+        // A page of its own stands on the canvas, not on a sidebar's grey.
+        narrow && 'bg-background',
+        NEUTRAL_SURFACE,
+      )}
+    >
+      {narrow ? (
+        <>
+          <ChatListPageHeader
+            phone={phone}
+            onSearch={() => setSearching(true)}
+            onClose={phone ? undefined : onClose}
+            options={options}
+          />
+          <ChatListChips
+            conversations={conversations}
             view={effectiveView}
             onViewChange={changeView}
-            narrow={narrow}
-            defaults={viewDefaults}
-            harnesses={harnessesAvailable}
+            add={add}
           />
-        </div>
-      </div>
+        </>
+      ) : (
+        <ChatListSidebarHeader
+          toggleGutter={toggleGutter}
+          options={options}
+          add={add}
+          onCreate={onCreate}
+        />
+      )}
 
       <div role="status" className="sr-only">
         {moveAnnouncement}
@@ -1268,76 +1240,247 @@ export function ConversationSidebar({
           onRetry={single.readUnread}
         />
       ) : null}
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: the drop zone of the rows' own drag, which the menus' Move up / Move down mirror for the keyboard. */}
-      <div
-        ref={listRef}
-        onDragOver={onListDragOver}
-        onDrop={onListDrop}
-        className="conversation-list-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1"
-      >
-        {items.length > 0 ? (
-          <div
-            className={cn(
-              uiClasses.tree,
-              // 14px titles on the nav rows' 36px box, 12px timestamps and
-              // the shared neutral-900 selected wash (conversation-tree.css).
-              'conversation-tree',
-            )}
-            data-narrow={narrow || undefined}
-          >
-            {virtualItems
-              ? rowsWithSpacers(
-                  virtualItems,
-                  virtualizer.getTotalSize(),
-                  (index) => renderItem(items[index], index),
-                  (key, slot) => (
-                    <div
-                      key={key}
-                      aria-hidden="true"
-                      data-list-spacer=""
-                      style={{ height: Math.max(0, slot - LIST_GAP_PX) }}
-                    />
-                  ),
-                )
-              : items.map(renderItem)}
-          </div>
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: the drop zone of the rows' own drag, which the menus' Move up / Move down mirror for the keyboard. */}
+        <div
+          ref={listRef}
+          onScroll={
+            phone
+              ? (event) => {
+                  pageScrollTop = event.currentTarget.scrollTop
+                }
+              : undefined
+          }
+          onDragOver={onListDragOver}
+          onDrop={onListDrop}
+          className={cn(
+            'flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain',
+            // The page's last row clears the floating New chat.
+            narrow ? 'pt-1 pb-20' : 'conversation-list-scroll px-2 py-1',
+          )}
+        >
+          {narrow && notice ? <div className="px-4 pb-2">{notice}</div> : null}
+          {loadError && onRetryLoad ? (
+            <LoadFailed
+              error={loadError}
+              narrow={narrow}
+              onRetry={onRetryLoad}
+            />
+          ) : null}
+          {items.length > 0 ? (
+            <div
+              className={cn(uiClasses.tree, 'conversation-tree shrink-0')}
+              data-narrow={narrow || undefined}
+            >
+              {virtualItems
+                ? rowsWithSpacers(
+                    virtualItems,
+                    virtualizer.getTotalSize(),
+                    (index) => renderItem(items[index], index),
+                    (key, slot) => (
+                      <div
+                        key={key}
+                        aria-hidden="true"
+                        data-list-spacer=""
+                        style={{ height: Math.max(0, slot - LIST_GAP_PX) }}
+                      />
+                    ),
+                  )
+                : items.map(renderItem)}
+            </div>
+          ) : null}
+          {loading && nothing ? (
+            <LoadingChats narrow={narrow} />
+          ) : loadError && started.length === 0 ? null : filteredOut ? (
+            <div
+              className={cn(
+                'flex flex-col items-start gap-3 py-5 text-ink-faint',
+                narrow ? 'px-4 text-base' : 'px-2.5 text-sm',
+              )}
+            >
+              {/* Every chat is hidden by the kind filter, not missing: say
+                  so, and put the way back one click away. */}
+              No chats match these filters.
+              <Button
+                variant="secondary"
+                size={narrow ? 'touch' : 'sm'}
+                onClick={() => changeView(viewDefaults)}
+              >
+                Clear filters
+              </Button>
+            </div>
+          ) : nothing ? (
+            <NoChats narrow={narrow} onImport={onImport} />
+          ) : null}
+          {/* Below the empty state too: the chats a filter keeps may all be
+              older than the listed ones. */}
+          {onLoadMore ? (
+            <LoadMore narrow={narrow} onLoadMore={onLoadMore} />
+          ) : null}
+          {narrow ? (
+            <div className="mt-auto pt-3">
+              <UsageFooter />
+            </div>
+          ) : null}
+        </div>
+        {narrow && onCreate && !undoing ? (
+          <NewChatPill onCreate={onCreate} />
         ) : null}
-        {sections.length === 0 &&
-        (started.length > 0 || unsent.length === 0) ? (
-          <div className="flex flex-col items-start gap-2 px-2.5 py-6 font-inter text-base text-ink-ghost sm:text-sm">
-            {started.length === 0 ? (
-              'No chats yet. Start one with New chat.'
-            ) : (
-              <>
-                {/* Every chat is hidden by the kind filter, not missing:
- say so, and put the way back one click away. */}
-                No chats match these filters.
-                <Button
-                  variant="quiet"
-                  size="sm"
-                  className="-ml-2.5"
-                  onClick={() => changeView(viewDefaults)}
-                >
-                  Clear filters
-                </Button>
-              </>
-            )}
-          </div>
-        ) : null}
-        {/* Below the empty state too: the chats a filter keeps may all be
-            older than the listed ones. */}
-        {onLoadMore ? <LoadMore onLoadMore={onLoadMore} /> : null}
       </div>
-      <UndoNotice />
+      <UndoNotice narrow={narrow} />
       {/* Claude Code accounts' week (chat-projects §4.3.3): whenever the
           list shows, on an engine with the whole feature. */}
-      <UsageFooter notice={notice} />
+      {narrow ? null : <UsageFooter notice={notice} />}
     </div>
   )
 }
 
+/** The page's one primary action, over the list's end. */
+function NewChatPill({ onCreate }: { onCreate: () => void }) {
+  return (
+    <Pressable
+      onClick={onCreate}
+      className="absolute right-4 bottom-4 z-10 flex h-12 items-center gap-2 rounded-full bg-primary pr-5 pl-4.5 text-base font-medium text-primary-foreground shadow-floating active:bg-primary/85"
+    >
+      <Plus aria-hidden className="size-4.5" />
+      New chat
+    </Pressable>
+  )
+}
+
+/** Nothing here yet: how a first chat comes to be. */
+function NoChats({
+  narrow,
+  onImport,
+}: {
+  narrow: boolean
+  onImport?: () => void
+}) {
+  return (
+    <div
+      className={cn(
+        'flex flex-col',
+        narrow
+          ? 'flex-1 items-center justify-center gap-3 px-8 py-10 text-center'
+          : 'items-start gap-3 px-2.5 py-5 text-sm text-ink-faint',
+      )}
+    >
+      {narrow ? (
+        <>
+          <MessageSquare aria-hidden className="size-6 text-ink-faint" />
+          <p className="text-lg font-semibold text-ink">No chats yet</p>
+          <p className="text-base text-balance text-ink-faint">
+            {onImport
+              ? 'Start one with New chat, or bring in your sessions from Claude Code and Codex.'
+              : 'Start one with New chat.'}
+          </p>
+        </>
+      ) : (
+        'No chats yet. Start one with New chat.'
+      )}
+      {onImport ? (
+        <Button
+          variant="secondary"
+          size={narrow ? 'touch' : 'sm'}
+          onClick={onImport}
+        >
+          Import chats
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+const LOADING_WIDTHS = ['w-3/5', 'w-4/5', 'w-1/2', 'w-2/3', 'w-3/4', 'w-2/5']
+
+/** The rows that are coming, at their own size. */
+function LoadingChats({ narrow }: { narrow: boolean }) {
+  return (
+    <div role="status" aria-label="Loading conversations…">
+      {LOADING_WIDTHS.map((width) => (
+        <div
+          key={width}
+          aria-hidden
+          className={cn(
+            'flex items-center',
+            narrow ? 'h-16.5 gap-3 px-4' : 'h-12.5 gap-2.5 px-2.5',
+          )}
+        >
+          <Skeleton
+            className={cn('shrink-0', narrow ? 'size-9' : 'size-4.5')}
+          />
+          <span className="flex min-w-0 flex-1 flex-col gap-2">
+            <span className={cn('flex', width)}>
+              <Skeleton className="h-3.5 w-full" />
+            </span>
+            <Skeleton className="h-3 w-1/3" />
+          </span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+const LOAD_FAILED = 'Unable to load conversations'
+
+/** The chats could not be read. What was read before stays under it. */
+function LoadFailed({
+  error,
+  narrow,
+  onRetry,
+}: {
+  error: string
+  narrow: boolean
+  onRetry: () => void
+}) {
+  return (
+    <div
+      role="alert"
+      className={cn(
+        'mb-2 flex shrink-0 flex-col items-start gap-2.5 rounded-xl border border-alert/40 bg-alert-muted p-3.5',
+        narrow && 'mx-4',
+      )}
+    >
+      <p className="flex items-center gap-2 text-sm font-medium text-ink">
+        <CircleAlert aria-hidden className="size-4 shrink-0 text-alert" />
+        {LOAD_FAILED}
+      </p>
+      {error.startsWith(LOAD_FAILED) ? null : (
+        <p className="text-sm wrap-anywhere text-ink-faint">{error}</p>
+      )}
+      <Button
+        variant="secondary"
+        size={narrow ? 'touch' : 'sm'}
+        onClick={onRetry}
+      >
+        Try again
+      </Button>
+    </div>
+  )
+}
+
+/** Whether a project's heading already says where the chat runs: it has the
+ *  one folder, and the chat is in it. */
+function namesFolder(
+  group: ConversationGroup,
+  chat: Pick<Conversation, 'workingDir'>,
+): boolean {
+  const folders =
+    group.chatProject?.folders ?? (group.title ? [group.title] : [])
+  return (
+    folders.length === 1 &&
+    normalizeProjectPath(folders[0]) === normalizeProjectPath(chat.workingDir)
+  )
+}
+
 /** The end of the list while older chats are left: adds the next page. */
-function LoadMore({ onLoadMore }: { onLoadMore: () => Promise<void> }) {
+function LoadMore({
+  narrow,
+  onLoadMore,
+}: {
+  narrow: boolean
+  onLoadMore: () => Promise<void>
+}) {
   const [state, setState] = useState<'idle' | 'loading' | 'failed'>('idle')
   const load = async () => {
     setState('loading')
@@ -1360,6 +1503,7 @@ function LoadMore({ onLoadMore }: { onLoadMore: () => Promise<void> }) {
       ) : null}
       <Button
         variant="quiet"
+        size={narrow ? 'touch' : undefined}
         className="w-full"
         disabled={state === 'loading'}
         focusableWhenDisabled

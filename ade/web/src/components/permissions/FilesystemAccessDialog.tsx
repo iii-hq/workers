@@ -7,10 +7,13 @@ import {
   DialogContent,
   DialogDescription,
   DialogTitle,
-} from '@/components/ui/Dialog'
+} from '@/components/shadcn/dialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { hashForWorkersConfiguration } from '@/hooks/use-hash-route'
 import { getShellHostRoots } from '@/lib/backend/shell-roots'
+
+// viewport: phone chrome — the gutters of the phone sheet vs the dialog; see
+// viewport-breakpoint-conformance.test.ts.
 
 const SHELL_HOST_ROOTS_HASH = hashForWorkersConfiguration('ide', [
   'fs',
@@ -63,129 +66,86 @@ export function FilesystemAccessDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
-        <DialogTitle className="text-sm">Filesystem access</DialogTitle>
-        <DialogDescription className="mt-1">
-          {workspaceScoped
-            ? 'folders the agent can read and write in this conversation.'
-            : 'the working directory sets where commands start; IDE configuration controls access.'}
-        </DialogDescription>
+      <DialogContent
+        variant="sheet"
+        className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-lg"
+      >
+        <div className="flex shrink-0 flex-col gap-1 pr-10 max-sm:pl-2">
+          <DialogTitle>Filesystem access</DialogTitle>
+          <DialogDescription>
+            {workspaceScoped
+              ? 'Folders the agent can read and write in this conversation.'
+              : 'The working directory sets where commands start; IDE configuration controls access.'}
+          </DialogDescription>
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain px-2 pb-2 sm:px-0">
+          {!workspaceScoped ? (
+            <p className="text-sm text-pretty text-ink-faint">
+              Filesystem approvals are off. Access uses the IDE defaults shown
+              below.
+            </p>
+          ) : null}
 
-        {!workspaceScoped ? (
-          <p className="mt-3 font-mono text-meta leading-5 text-ink-faint">
-            filesystem approvals are off. access uses the IDE defaults shown
-            below.
-          </p>
-        ) : null}
-
-        <div className="mt-5 flex flex-col gap-5">
-          <FolderGroup title="workspace">
+          <FolderGroup title="Workspace">
             {workingDir ? (
-              <div className="flex items-start gap-2 px-2 py-1.5">
-                <FolderGlyph className="mt-0.5" />
-                <div className="min-w-0 flex-1">
-                  <span
-                    dir="rtl"
-                    className="block truncate text-left font-mono text-xs text-ink"
-                    title={workingDir}
-                  >
-                    {workingDir}
-                  </span>
-                  <span className="block font-mono text-meta text-ink-ghost">
-                    {workspaceScoped
-                      ? 'Workspace boundary; change it with the directory picker'
-                      : 'Command starting folder, not an access boundary'}
-                  </span>
-                </div>
-              </div>
+              <FolderRow
+                path={workingDir}
+                note={
+                  workspaceScoped
+                    ? 'Always allowed. Change it with the directory picker.'
+                    : 'Command starting folder, not an access boundary'
+                }
+              />
             ) : (
-              <div className="px-2 py-1.5 font-mono text-meta text-ink-ghost">
-                No working directory set.
-              </div>
+              <Nothing>No working directory set.</Nothing>
             )}
           </FolderGroup>
 
           {workspaceScoped && grantsSupported ? (
-            <FolderGroup title="allowed this session">
-              {sessionBusy ? (
-                <p className="px-2 pb-1.5 font-mono text-meta text-ink-faint">
-                  the agent is running — revoking a folder it's using will make
-                  it ask again.
-                </p>
-              ) : null}
+            <FolderGroup
+              title="Allowed this session"
+              note={
+                sessionBusy && grants.length > 0
+                  ? 'The agent is running: revoking a folder it is using makes it ask again.'
+                  : undefined
+              }
+            >
               {grants.length === 0 ? (
-                <div className="px-2 py-1.5 font-mono text-meta text-ink-ghost">
-                  Nothing granted beyond the workspace.
-                </div>
+                <Nothing>Nothing granted beyond the workspace.</Nothing>
               ) : (
-                <div className="flex flex-col">
-                  {grants.map((dir) => (
-                    <div
-                      key={dir}
-                      className="group flex items-center gap-2 px-2 py-1.5 hover:bg-surface-hover"
+                grants.map((dir) => (
+                  <FolderRow key={dir} path={dir}>
+                    <IconButton
+                      label={`revoke access to ${dir}`}
+                      tooltip="Revoke this session's access"
+                      size="touch"
+                      onClick={() => void onRevoke(dir)}
                     >
-                      <FolderGlyph />
-                      <span
-                        dir="rtl"
-                        className="min-w-0 flex-1 truncate text-left font-mono text-xs text-ink"
-                        title={dir}
-                      >
-                        {dir}
-                      </span>
-                      <span className="flex shrink-0 opacity-0 transition-opacity group-hover:opacity-100 has-focus-visible:opacity-100">
-                        <IconButton
-                          label={`revoke access to ${dir}`}
-                          tooltip="Revoke this session's access"
-                          size="xs"
-                          onClick={() => void onRevoke(dir)}
-                        >
-                          <X className="size-4" aria-hidden />
-                        </IconButton>
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                      <X className="size-4" aria-hidden />
+                    </IconButton>
+                  </FolderRow>
+                ))
               )}
             </FolderGroup>
           ) : null}
 
-          <FolderGroup title="always allowed (all sessions)">
+          <FolderGroup title="Always allowed, all sessions">
             {shellRoots === null ? (
-              <div className="px-2 py-1.5 font-mono text-meta text-ink-ghost">
-                Loading…
-              </div>
+              <Nothing>Loading…</Nothing>
             ) : shellRoots.length === 0 ? (
-              <div className="px-2 py-1.5 font-mono text-meta text-ink-ghost">
-                No permanent roots configured.
-              </div>
+              <Nothing>No permanent roots configured.</Nothing>
             ) : (
-              <div className="flex flex-col">
-                {shellRoots.map((dir) => (
-                  <div
-                    key={dir}
-                    className="flex items-center gap-2 px-2 py-1.5"
-                  >
-                    <FolderGlyph />
-                    <span
-                      dir="rtl"
-                      className="min-w-0 flex-1 truncate text-left font-mono text-xs text-ink"
-                      title={dir}
-                    >
-                      {dir}
-                    </span>
-                  </div>
-                ))}
-              </div>
+              shellRoots.map((dir) => <FolderRow key={dir} path={dir} />)
             )}
-            <a
-              href={SHELL_HOST_ROOTS_HASH}
-              onClick={() => onOpenChange(false)}
-              className="mt-1 inline-block px-2 font-mono text-meta text-accent-ink hover:underline"
-            >
-              Edit in IDE configuration →
-            </a>
           </FolderGroup>
         </div>
+        <a
+          href={SHELL_HOST_ROOTS_HASH}
+          onClick={() => onOpenChange(false)}
+          className="flex min-h-11 shrink-0 items-center border-t border-edge text-sm text-accent-ink hover:underline max-sm:px-2 sm:pt-3"
+        >
+          Edit in IDE configuration
+        </a>
       </DialogContent>
     </Dialog>
   )
@@ -193,15 +153,52 @@ export function FilesystemAccessDialog({
 
 function FolderGroup({
   title,
+  note,
   children,
 }: {
   title: string
+  note?: string
   children: ReactNode
 }) {
   return (
-    <section>
-      <h3 className="mb-1 iii-ui-eyebrow">{title}</h3>
-      <div className="border border-border">{children}</div>
+    <section aria-label={title} className="flex flex-col">
+      <h3 className="text-body text-ink-faint">{title}</h3>
+      {note ? (
+        <p className="pt-0.5 text-body text-pretty text-ink-faint">{note}</p>
+      ) : null}
+      <div className="flex flex-col divide-y divide-edge">{children}</div>
     </section>
+  )
+}
+
+/** A folder, whole: what is allowed is not cut. */
+function FolderRow({
+  path,
+  note,
+  children,
+}: {
+  path: string
+  note?: string
+  children?: ReactNode
+}) {
+  return (
+    <div className="flex min-h-11 min-w-0 items-center gap-2.5 py-1">
+      <FolderGlyph className="shrink-0" />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="font-geist-mono text-body wrap-anywhere text-ink">
+          {path}
+        </span>
+        {note ? <span className="text-body text-ink-faint">{note}</span> : null}
+      </span>
+      {children}
+    </div>
+  )
+}
+
+function Nothing({ children }: { children: ReactNode }) {
+  return (
+    <p className="flex min-h-11 items-center text-sm text-ink-faint">
+      {children}
+    </p>
   )
 }

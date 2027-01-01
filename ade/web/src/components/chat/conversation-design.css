@@ -37,10 +37,25 @@
   gap: 10px;
 }
 
+/* A finger's long press opens a message's actions (MessageMenu), so its
+   words are not selected by the same press; "Select text" gives them back.
+   Links and pictures keep the system's own long press. */
+@media (pointer: coarse) {
+  .chat-message[data-long-press]:not([data-selecting]) {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  .chat-message[data-long-press] :is(a, img) {
+    -webkit-touch-callout: default;
+  }
+}
+
 /* ── the two speakers ─────────────────────────────────────────────── */
 
-/* A reply opens with the agent's name, then the model's logo and its name
-   as a quiet chip, so one line says who answered and with what. */
+/* Above a reply: an agent profile's name, what memory fed it. The harness
+   and the model are in its foot. */
 .chat-agent-header {
   display: flex;
   min-width: 0;
@@ -56,39 +71,34 @@
   color: var(--color-ink);
 }
 
-.chat-agent-model {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(var(--spacing) * 1.5);
-  min-width: 0;
-  /* Half the line for the names, and the logo with its gap. */
-  max-width: calc(50% + var(--spacing) * 5.5);
-}
+/* The person's message is a bordered surface at the right.
 
-/* The person's message is the bubble; its copy sits on the bubble's top
-   edge, inside the right corner, and shows on hover.
-
-   The row spans the column so the bubble's 80% cap resolves against the
-   transcript width. Inside a shrink-to-fit row the percentage resolved
-   against the bubble's own content, and a short message wrapped onto a
-   second line with room to spare. */
+   The row spans the column so the cap resolves against the transcript.
+   Inside a shrink-to-fit row a percentage resolved against the bubble's own
+   content, and a short message wrapped with room to spare. */
 .chat-user-row {
   display: flex;
   width: 100%;
   justify-content: flex-end;
 }
 
-.chat-user-bubble-wrap {
+.chat-user-bubble-wrap,
+.chat-user-width {
   position: relative;
   min-width: 0;
-  max-width: 80%;
+  max-width: min(80%, 34rem);
 }
 
 .chat-user-bubble {
-  padding: 10px 16px;
-  border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm)
-    var(--radius-xl);
-  background: var(--color-surface);
+  padding: 10px 14px;
+  border-radius: var(--radius-xl);
+  background: var(--muted);
+  box-shadow: inset 0 0 0 1px var(--color-edge);
+  color: var(--color-ink);
+}
+
+[data-theme="dark"] .chat-user-bubble {
+  background: var(--popover);
 }
 
 /* The bubble forms out of the composer (composer-handoff): it starts over
@@ -111,29 +121,11 @@
     box-shadow 300ms ease-out 180ms;
 }
 
-/* The bubble's padding is the whole inset: the prose's paragraph margins
-   would otherwise stack on it and float a one-line message in a tall
-   pill. A bubble reads at the tighter 1.5 leading of a speech bubble,
-   not the 1.7 of a long reply. */
-.chat-user-bubble :is(p, ul, ol, pre, blockquote):first-child {
-  margin-block-start: 0;
-}
-
-.chat-user-bubble :is(p, ul, ol, pre, blockquote):last-child {
-  margin-block-end: 0;
-}
-
 /* The bubble is itself `.chat-prose`: the compound selector outranks the
-   shared `.chat-prose :is(p, ul, ol)` 1.7 leading declared below. */
+   shared leading declared below. */
 .chat-user-bubble.chat-prose :is(p, ul, ol) {
-  line-height: 1.5;
-}
-
-/* Dark: the bubble is a wash on the canvas, a fill shape like the light
-   one (neither theme draws a line around it). */
-[data-theme="dark"] .chat-user-bubble {
-  background: var(--muted);
-  color: var(--color-ink);
+  color: inherit;
+  line-height: 22px;
 }
 
 /* Phone chat header: it continues the app bar above it on the same canvas,
@@ -155,153 +147,202 @@
   }
 }
 
-.chat-user-copy {
+/* The copy and the ⋯ of a message that has no foot: the person's own, and
+   what an agent says on the way to its answer. They stand on the message's
+   top edge for a mouse or a keyboard. A finger has the long press instead;
+   there they are out of sight, and still there for a screen reader. */
+.chat-message-aside-actions {
   position: absolute;
-  top: -12px;
-  right: 14px;
+  top: -14px;
+  right: 10px;
   z-index: 1;
-  width: 28px;
-  height: 28px;
+  display: flex;
   border-radius: var(--radius-md);
-  background: var(--color-bg);
-  box-shadow: 0 0 0 1px var(--color-rule);
-  color: var(--color-ink-faint);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .chat-user-copy:hover {
-    color: var(--color-ink);
-  }
-}
-
-[data-theme="dark"] .chat-user-copy {
   background: var(--popover);
-  box-shadow: 0 0 0 1px var(--border);
+  box-shadow: 0 0 0 1px var(--color-edge);
+}
+
+[data-foot="part"] > .chat-message-aside-actions {
+  top: -18px;
+  right: 0;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .chat-user-copy {
+  .chat-message-aside-actions {
     opacity: 0;
-    transform: translateY(2px);
-    transition:
-      opacity 140ms ease-out,
-      transform 140ms ease-out,
-      color 140ms ease-out;
+    transition: opacity 140ms ease-out;
   }
 
-  .chat-message[data-message-role="user"]:hover .chat-user-copy,
-  .chat-message[data-message-role="user"]:focus-within .chat-user-copy {
+  .chat-message:is(:hover, :focus-within) .chat-message-aside-actions,
+  .chat-message-aside-actions:has([aria-expanded="true"]) {
     opacity: 1;
-    transform: none;
   }
 }
 
-/* A finger has no hover to reveal it, so on a phone or tablet the copy
-   would sit on every sent bubble for good. It stays off there; a long
-   press still selects the text. */
 @media not ((hover: hover) and (pointer: fine)) {
-  .chat-user-copy {
-    display: none;
+  .chat-message-aside-actions {
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    box-shadow: none;
   }
 }
 
 /* ── the prose ────────────────────────────────────────────────────── */
 
-.chat-prose :is(p, ul, ol) {
-  font-family: var(--font-inter);
-  line-height: 1.7;
-  letter-spacing: -0.006em;
+.chat-prose {
+  --chat-prose-ink: color-mix(in oklab, var(--foreground) 88%, transparent);
 }
 
-/* Conversation type reads at 15px. Narrow panes (and phones) step back up
-   to the 16px floor below, alongside the other narrow-container rules. */
 .chat-prose :is(p, ul, ol) {
+  font-family: var(--font-inter);
   font-size: 15px;
+  line-height: 23px;
+  letter-spacing: -0.006em;
+  color: var(--chat-prose-ink);
+  text-wrap: pretty;
 }
 
 .chat-prose p {
   margin-block: 12px;
 }
 
+/* The message's own gap is the whole inset: a block's margins would stack
+   on it at the first and the last one. */
+.chat-prose [data-markdown] > :first-child {
+  margin-block-start: 0;
+}
+
+.chat-prose [data-markdown] > :last-child {
+  margin-block-end: 0;
+}
+
 .chat-prose :is(h1, h2, h3, h4) {
   font-family: var(--font-inter);
+  font-weight: var(--font-weight-semibold);
   color: var(--color-ink);
   text-wrap: balance;
 }
 
 .chat-prose .chat-prose-h1 {
-  margin: 28px 0 10px;
-  font-size: 22px;
-  line-height: 1.3;
-  font-weight: var(--font-weight-semibold);
-  letter-spacing: -0.02em;
+  margin: 24px 0 8px;
+  font-size: 20px;
+  line-height: 26px;
+  letter-spacing: -0.016em;
 }
 
 .chat-prose .chat-prose-h2 {
-  margin: 26px 0 8px;
-  font-size: 17px;
-  line-height: 1.35;
-  font-weight: var(--font-weight-semibold);
+  margin: 20px 0 8px;
+  font-size: 18px;
+  line-height: 24px;
   letter-spacing: -0.012em;
 }
 
 .chat-prose .chat-prose-h3 {
-  margin: 22px 0 6px;
+  margin: 18px 0 6px;
   font-size: 15px;
-  line-height: 1.4;
-  font-weight: var(--font-weight-semibold);
+  line-height: 21px;
+  letter-spacing: -0.006em;
 }
 
 .chat-prose .chat-prose-h4 {
-  margin: 18px 0 6px;
+  margin: 16px 0 6px;
   font-size: 14px;
-  line-height: 1.4;
-  font-weight: var(--font-weight-semibold);
+  line-height: 20px;
   color: var(--color-ink-faint);
 }
 
-.chat-prose :is(h1, h2, h3, h4):first-child {
-  margin-top: 0;
+.chat-prose :is(ul, ol) {
+  margin-block: 12px;
 }
 
-.chat-prose :is(ul, ol) {
-  margin-block: 10px;
+.chat-prose ul {
+  padding-left: 20px;
+}
+
+.chat-prose ol {
   padding-left: 22px;
 }
 
 .chat-prose li {
-  margin-block: 5px;
+  margin-block: 0;
   padding-left: 2px;
 }
 
+.chat-prose ul > li + li {
+  margin-top: 4px;
+}
+
+.chat-prose ol > li + li {
+  margin-top: 6px;
+}
+
 .chat-prose li > :is(ul, ol) {
-  margin-block: 4px;
+  margin-block: 4px 0;
+}
+
+.chat-prose li ul {
+  list-style: circle;
 }
 
 .chat-prose ul > li::marker {
-  color: var(--color-ink-ghost);
+  color: var(--color-ink);
 }
 
 .chat-prose ol > li::marker {
-  color: var(--color-ink-faint);
+  color: var(--color-ink);
   font-variant-numeric: tabular-nums;
+}
+
+/* A list of things to do: a box in the place of the bullet. */
+.chat-prose .contains-task-list {
+  padding-left: 0;
+  list-style: none;
+}
+
+.chat-prose .contains-task-list .contains-task-list {
+  padding-left: 30px;
+}
+
+.chat-prose .task-list-item {
+  position: relative;
+  min-height: 23px;
+  padding-left: 30px;
+}
+
+.chat-prose .task-list-item + .task-list-item {
+  margin-top: 8px;
+}
+
+.chat-prose .chat-task-box {
+  position: absolute;
+  top: 1px;
+  left: 0;
+  margin: 0;
 }
 
 .chat-prose strong {
   font-weight: var(--font-weight-semibold);
+  color: var(--color-ink);
 }
 
-/* Inline code, the shadcn typography recipe: a muted fill and a small
-   corner, no border, in both themes. Medium, not shadcn's semibold: the
-   console's weights stop at medium for running text. */
+/* Inline code: a quiet fill and a small corner, no border, in both themes. */
 .chat-prose :not(pre) > code {
-  padding: 0.2em 0.3rem;
-  border-radius: var(--radius-sm);
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 4px;
   background: var(--muted);
   font-family: var(--font-geist-mono);
-  font-size: 0.875em;
-  font-weight: var(--font-weight-medium);
+  font-size: 13px;
+  font-weight: var(--font-weight-normal);
+  color: var(--color-ink);
   overflow-wrap: anywhere;
+}
+
+/* On the bubble's own fill the chip takes the next step. */
+[data-theme="light"] .chat-user-bubble :not(pre) > code {
+  background: var(--color-surface-active);
 }
 
 .chat-prose .chat-prose-link {
@@ -342,8 +383,10 @@
    link is hovered, and never underlined with the text. */
 .chat-prose .chat-link-arrow {
   display: inline-block;
+  width: 14px;
+  height: 14px;
   margin-left: 2px;
-  vertical-align: -3px;
+  vertical-align: -2px;
   color: var(--color-ink-faint);
   transition:
     color 160ms ease-out,
@@ -366,14 +409,16 @@
 .chat-prose .chat-inline-file {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
+  padding-inline: 5px 6px;
+  border-radius: var(--radius-sm);
   vertical-align: -3px;
   max-width: 100%;
   overflow-wrap: anywhere;
 }
 .chat-prose .chat-inline-file-mark {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   flex: none;
 }
 .chat-prose .chat-inline-file-button {
@@ -392,23 +437,85 @@
 }
 
 .chat-prose .chat-prose-quote {
-  margin: 14px 0;
-  padding: 2px 0 2px 14px;
-  border-left: 2px solid color-mix(in srgb, var(--color-ink) 22%, transparent);
+  margin: 12px 0;
+  padding: 1px 0 1px 14px;
+  border-left: 2px solid var(--input);
   font-style: normal;
 }
 
+.chat-prose .chat-prose-quote :is(p, ul, ol) {
+  color: var(--color-ink-faint);
+}
+
+.chat-prose .chat-prose-quote > :first-child {
+  margin-block-start: 0;
+}
+
+.chat-prose .chat-prose-quote > :last-child {
+  margin-block-end: 0;
+}
+
 .chat-prose hr {
-  margin: 22px 0;
+  margin: 20px 0;
   border-top-color: var(--color-edge);
 }
 
+/* A picture a reply shows is the column's width, and opens full screen. */
 .chat-prose .chat-prose-image {
   display: block;
   max-width: 100%;
-  margin: 12px 0;
   border-radius: var(--radius-lg);
+}
+
+/* A picture from another origin: its name, its host, and the button that
+   asks for it. One row, which wraps when the host needs the room. */
+.chat-prose-held-picture {
+  display: inline-flex;
+  width: 100%;
+  max-width: 26rem;
+  align-items: center;
+  gap: 8px;
+  margin-block: 4px;
+  padding: 4px 4px 4px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--card);
   box-shadow: inset 0 0 0 1px var(--color-edge);
+  vertical-align: middle;
+}
+
+/* The name over the host, each on a line of its own: a name can't write the
+   second one. */
+.chat-prose-held-picture > .chat-prose-image-chip {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 12px;
+  padding: 6px 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.chat-prose-held-picture > .chat-prose-image-chip > svg {
+  grid-row: span 2;
+}
+
+.chat-prose-held-picture .chat-prose-image-chip__name {
+  font-size: 14px;
+  font-weight: var(--font-weight-medium);
+}
+
+.chat-prose-held-picture .chat-prose-image-chip__alt {
+  display: none;
+}
+
+.chat-prose-held-picture .chat-prose-image-chip__host {
+  grid-column: 2;
+  padding-left: 0;
+  border-left: 0;
+  font-weight: var(--font-weight-normal);
+  color: var(--color-ink-faint);
 }
 
 /* An image the page cannot show inline is a file chip; the picture, when
@@ -478,69 +585,83 @@
   color: var(--color-ink-faint);
 }
 
-/* Tables sit in a rounded hairline frame with a tinted header row. */
-.chat-prose .iii-ui-table-viewport {
-  margin: 14px 0;
-  border-radius: var(--radius-lg);
-  box-shadow: inset 0 0 0 1px var(--color-edge);
+/* Tables sit in a rounded hairline frame and scroll inside it: 40px rows
+   under a tinted header. */
+.chat-prose [data-slot="table-container"] {
+  margin: 12px 0;
+  overscroll-behavior-x: contain;
 }
 
-.chat-prose .iii-ui-table {
+.chat-prose [data-slot="table"] {
   font-family: var(--font-inter);
   font-size: 14px;
   line-height: 20px;
 }
 
-.chat-prose .iii-ui-table .iii-ui-table__head,
-.chat-prose .iii-ui-table .iii-ui-table__cell {
-  padding: 9px 12px;
-  border-bottom: 1px solid var(--color-edge);
+.chat-prose :is([data-slot="table-head"], [data-slot="table-cell"]) {
+  height: auto;
+  padding-block: 10px;
 }
 
-.chat-prose .iii-ui-table .iii-ui-table__head {
-  background: var(--color-surface);
-  font-size: 12px;
-  font-weight: var(--font-weight-medium);
-  color: var(--color-ink-faint);
+.chat-prose [data-slot="table-head"] {
+  background: var(--card);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-ink);
 }
 
-.chat-prose .iii-ui-table tr:last-child .iii-ui-table__cell {
-  border-bottom: 0;
+.chat-prose [data-slot="table-cell"] {
+  color: color-mix(in oklab, var(--foreground) 88%, transparent);
 }
 
-/* ── reply actions ────────────────────────────────────────────────── */
+/* ── a reply's foot and a message's actions ───────────────────────── */
 
-.chat-message-action {
+:is(.chat-reply-tools, .chat-message-aside-actions)
+  > button:not([data-bring-back]) {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
   border-radius: var(--radius-md);
+  color: var(--color-ink-faint);
+  cursor: pointer;
   transition:
     color 150ms ease-out,
     background-color 150ms ease-out;
 }
 
+.chat-reply-tools > button:not([data-bring-back]) {
+  width: 36px;
+  height: 36px;
+}
+
 @media (hover: hover) {
-  .chat-message-action:hover {
+  :is(.chat-reply-tools, .chat-message-aside-actions) > button:hover {
     background: var(--color-surface-hover);
+    color: var(--color-ink);
   }
 }
 
-.chat-message-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  margin-top: -2px;
-  color: var(--color-ink-faint);
+:is(.chat-reply-tools, .chat-message-aside-actions) > button[data-copied] {
+  color: var(--color-ink);
 }
 
-/* A reply closes with its facts and its tools on one always-visible line:
-   how long the turn took and when it landed, then copy and the more menu,
-   then a chip per file the turn wrote. */
-
-/* Under a reply the list watched being written, the line arrives once the
+/* Under a reply the list watched being written, the foot arrives once the
    last word has landed: its room opens and it rises into it, instead of
    the line and its height appearing in one frame. */
 .chat-reply-footer-slot {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 1fr;
+}
+
+.chat-reply-footer-slot[data-foot="part"] {
+  position: relative;
+  height: 0;
+  margin-top: -10px;
 }
 
 .chat-reply-footer-slot > .chat-reply-footer {
@@ -577,22 +698,39 @@
     transform: none;
     transition: none;
   }
+
+  .chat-reply-tools > button,
+  .chat-message-aside-actions,
+  .chat-message-aside-actions > button {
+    transition: none;
+  }
 }
 
+/* One line: who ran the turn, how long, when, and the tools. A wide pane
+   has room for the files after them; a narrow one gives them a row. */
 .chat-reply-footer {
   display: flex;
   min-width: 0;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  margin-top: 2px;
+  column-gap: 20px;
+}
+
+.chat-reply-line {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 8px;
+  margin-block: -6px;
 }
 
 .chat-reply-meta {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  margin-right: 2px;
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
   font-family: var(--font-inter);
   font-size: 13px;
   line-height: 20px;
@@ -601,27 +739,77 @@
   white-space: nowrap;
 }
 
-.chat-reply-meta__dot {
-  color: var(--color-ink-ghost);
+.chat-reply-meta > span {
+  flex-shrink: 0;
+}
+
+/* The mark is ink, the words are quiet, and they give way first. */
+.chat-reply-meta > .chat-reply-runs {
+  display: flex;
+  min-width: 0;
+  flex-shrink: 1;
+  align-items: center;
+  gap: 8px;
+}
+
+.chat-reply-runs > button {
+  display: flex;
+  min-width: 0;
+  height: auto;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-size: 13px;
+  font-weight: var(--font-weight-normal);
+  line-height: 20px;
+  color: inherit;
+}
+
+:is(.chat-reply-runs, .chat-reply-runs > button) > :first-child:not(button) {
+  flex-shrink: 0;
+  color: var(--color-ink);
+}
+
+@media (hover: hover) {
+  .chat-reply-runs > button:hover {
+    background: transparent;
+    color: var(--color-ink);
+  }
+}
+
+.chat-reply-tools {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+}
+
+.chat-reply-files {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .chat-reply-chip {
   display: inline-flex;
   max-width: 100%;
-  height: 28px;
+  height: 34px;
   align-items: center;
-  gap: 6px;
-  padding: 0 9px 0 8px;
+  gap: 7px;
+  padding: 0 11px 0 9px;
   border-radius: var(--radius-md);
+  background: var(--card);
   box-shadow: inset 0 0 0 1px var(--color-edge);
   font-family: var(--font-inter);
   font-size: 13px;
   line-height: 20px;
   color: var(--color-ink);
   cursor: pointer;
-  transition:
-    background-color 160ms ease-out,
-    box-shadow 160ms ease-out;
+  transition: background-color 160ms ease-out;
 }
 
 @media (hover: hover) {
@@ -635,14 +823,13 @@
   outline-offset: 1px;
 }
 
-.chat-reply-chip[data-kind="delete"] {
+.chat-reply-chip[data-kind="delete"] .chat-reply-chip__name {
   color: var(--color-ink-faint);
   text-decoration: line-through;
-  text-decoration-color: color-mix(in srgb, var(--color-ink) 40%, transparent);
 }
 
 .chat-reply-chip__name {
-  max-width: 14ch;
+  max-width: 22ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -650,7 +837,7 @@
 
 .chat-reply-chip__stat {
   font-family: var(--font-geist-mono);
-  font-size: 12px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -662,20 +849,244 @@
   color: var(--color-alert);
 }
 
-.chat-message .chat-message-action {
-  width: 28px;
-  height: 28px;
+/* A narrow pane: the tools at the line's end, the files in a row of their
+   own, the side chat and "bring back" in the ⋯. */
+@container (max-width: 480px) {
+  .chat-reply-line {
+    width: 100%;
+    margin-right: -12px;
+    max-width: calc(100% + 12px);
+    flex: 1 0 calc(100% + 12px);
+  }
+
+  .chat-reply-tools
+    > button:is([data-message-action="side-chat"], [data-bring-back]) {
+    display: none;
+  }
+
+  .chat-reply-files {
+    margin-top: 10px;
+  }
+}
+
+/* A finger's target around the drawn size. */
+@media (pointer: coarse) {
+  .chat-reply-tools > button:not([data-bring-back]) {
+    width: 44px;
+    height: 44px;
+  }
+
+  .chat-reply-line {
+    margin-block: -10px;
+  }
+
+  .chat-reply-runs > button {
+    min-height: 44px;
+  }
+
+  .chat-reply-chip {
+    position: relative;
+  }
+
+  .chat-reply-chip::after {
+    position: absolute;
+    inset: -5px -4px;
+    content: "";
+  }
+}
+
+/* ── what happened between the turns ──────────────────────────────── */
+
+/* A quiet row that opens something, as the calls are. */
+.chat-quiet-row {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
+  align-items: center;
+  gap: 10px;
   border-radius: var(--radius-md);
+  font-family: var(--font-inter);
+  font-size: 14px;
+  line-height: 20px;
+  text-align: left;
+  color: var(--color-ink-faint);
+  cursor: pointer;
+  transition: color 160ms ease-out;
+}
+
+@media (hover: hover) {
+  .chat-quiet-row:hover {
+    color: var(--color-ink);
+  }
+}
+
+@media (pointer: coarse) {
+  .chat-quiet-row {
+    min-height: 44px;
+  }
+}
+
+/* A quiet row that holds something: its words in the reply's ink, what it is
+   about fainter, and what it holds under it, past a hairline. */
+.chat-note {
+  min-width: 0;
+}
+
+/* Rows that follow each other read as one list. */
+.chat-live-row:has(> article > .chat-note) {
+  margin-block: -8px;
+}
+
+.chat-note__label {
+  color: color-mix(in oklab, var(--foreground) 88%, transparent);
+}
+
+.chat-note__chevron {
+  color: var(--color-ink-ghost);
+  transition: rotate var(--motion-duration-control, 160ms) ease-out;
+}
+
+[aria-expanded="true"] > .chat-note__chevron {
+  rotate: 90deg;
+}
+
+.chat-note__fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 250ms cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 200ms ease-out;
+}
+
+.chat-note__fold[data-open] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.chat-note__body {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+  margin-left: 7px;
+  padding-left: 18px;
+  border-left: 1px solid var(--color-edge);
+  font-family: var(--font-inter);
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--color-ink-faint);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-note__fold,
+  .chat-note__chevron {
+    transition: none;
+  }
+}
+
+/* A notice that needs a look, and a turn that failed. */
+.chat-notice__title {
+  font-size: 15px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 21px;
+}
+
+.chat-failure__words > :is(p, section) {
+  font-size: 15px;
+  line-height: 21px;
+}
+
+/* A line of the conversation's own: a day, a compaction, a change of
+   harness, between two hairlines. */
+.chat-divider {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-inter);
+  font-size: 13px;
+  line-height: 18px;
+  text-align: center;
+  color: var(--color-ink-faint);
+}
+
+.chat-divider::before,
+.chat-divider::after {
+  height: 1px;
+  min-width: 16px;
+  flex: 1;
+  background: var(--color-edge);
+  content: "";
+}
+
+.chat-divider__words {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 80%;
+  align-items: center;
+  gap: 8px;
+}
+
+.chat-divider__words > svg,
+.chat-divider__words > img {
+  color: var(--color-ink);
+}
+
+.chat-divider--day {
+  margin-bottom: var(--chat-stack-gap, 1rem);
+}
+
+.chat-divider--button {
+  min-height: 32px;
+  margin-block: -6px;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: color 160ms ease-out;
+}
+
+.chat-divider--button .chat-divider__words > svg {
+  color: inherit;
+}
+
+@media (hover: hover) {
+  .chat-divider--button:hover {
+    color: var(--color-ink);
+  }
+}
+
+@media (pointer: coarse) {
+  .chat-divider--button {
+    min-height: 44px;
+  }
+}
+
+/* What a worker, not the person, told the agent: words, not a bubble. */
+.chat-task-words {
+  overflow-wrap: break-word;
+}
+
+.chat-task-words.chat-prose :is(p, ul, ol) {
+  font-size: 14px;
+  line-height: 21px;
   color: var(--color-ink-faint);
 }
 
 /* ── the live thought ─────────────────────────────────────────────── */
 
 .chat-thought__summary {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  gap: 10px;
   font-family: var(--font-inter);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
   color: var(--color-ink-faint);
+  cursor: pointer;
   transition: color 160ms ease-out;
 }
 
@@ -685,13 +1096,20 @@
   }
 }
 
+@media (pointer: coarse) {
+  .chat-thought__summary {
+    min-height: 44px;
+    margin-block: -6px;
+  }
+}
+
 .chat-thought__body {
-  margin: 8px 0 0 7px;
-  padding-left: 14px;
+  margin: 4px 0 0 7px;
+  padding-left: 18px;
   border-left: 1px solid var(--color-edge);
   font-family: var(--font-inter);
-  font-size: 13px;
-  line-height: 1.7;
+  font-size: 14px;
+  line-height: 21px;
   color: var(--color-ink-faint);
 }
 
@@ -702,18 +1120,15 @@
 }
 
 .conversation-transcript [data-history-edge] {
-  gap: 12px;
+  display: flex;
+  min-height: 24px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   font-family: var(--font-inter);
-  font-size: 11px;
-  color: var(--color-ink-ghost);
-}
-
-.conversation-transcript [data-history-edge="beginning"]::before,
-.conversation-transcript [data-history-edge="beginning"]::after {
-  content: "";
-  height: 1px;
-  width: 32px;
-  background: var(--color-edge);
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--color-ink-faint);
 }
 
 .conversation-transcript .function-call-surface {
@@ -760,127 +1175,152 @@
 }
 
 .composer-shell .composer-card {
-  border-radius: var(--radius-composer);
-  background: var(--popover);
-  /* No edge line: the card stands on its shadow alone. A tight contact
-     shadow under the rim plus a wide, soft ambient one, both a clear
-     neutral so the white card doesn't sit in a grey smudge. */
+  position: relative;
+  z-index: 1;
+  /* In light an edge line draws the white card on the white page; in dark the
+     card lifts on its own fill, with a lit top edge. */
   box-shadow:
-    0 0 14px -2px oklch(0 0 0 / 0.06),
-    0 1px 2px -1px oklch(0 0 0 / 0.08),
-    0 4px 10px -4px oklch(0 0 0 / 0.06),
-    0 16px 36px -14px oklch(0 0 0 / 0.14);
-  transition: box-shadow 150ms ease-out;
+    0 0 0 1px var(--border),
+    0 1px 2px oklch(0 0 0 / 0.06),
+    0 12px 28px -12px oklch(0 0 0 / 0.18);
 }
 
-/* No focus state: the composer is focused most of the time, so the
-   resting shadow stays put rather than lighting up on every click. The
-   dark card lifts on its own fill; the shadow only deepens the drop. */
+/* No focus state: the composer is focused most of the time, so the resting
+   shadow stays put rather than lighting up on every click. */
 [data-theme="dark"] .composer-shell .composer-card {
   box-shadow:
     0 1px 2px oklch(0 0 0 / 0.4),
-    0 16px 36px -14px oklch(0 0 0 / 0.6);
+    0 16px 36px -14px oklch(0 0 0 / 0.6),
+    inset 0 1px 0 oklch(1 0 0 / 0.04);
 }
 
-/* The tray above the card (wider panes): a quieter band inset from the
-   card's sides, its bottom tucked under the card's rounded top, holding
-   the folder, the branch and the agent's settings. */
-.composer-shell .composer-card {
-  z-index: 1;
-}
-
+/* The tray above the card: a quieter band inset from the card's sides, its
+   bottom tucked under the card's rounded top, holding the folder, the branch
+   and the harness. */
 .composer-shell .composer-tray {
   position: relative;
   z-index: 0;
-  min-height: calc(var(--spacing-control-sm) + 1.25rem + 0.75rem);
   margin: 0 0.875rem -1.25rem;
-  padding: 0.25rem 0.5rem calc(1.25rem + 0.25rem);
+  padding: 0 0.3125rem 1.25rem;
   border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-  /* A faint wash rather than an edge line marks the tray off the page. */
-  background: color-mix(in oklab, var(--foreground) 4%, var(--background));
+  background: var(--tray);
   /* Its pickers fold against the tray's own width (`.composer-fold`). */
   container-type: inline-size;
 }
 
-/* The queued messages: one more layer on top of the stack, inset further
-   than the folder tray and tucked under it the same way (under the card
-   when there is no tray, as on a phone). */
-.composer-queue-layer {
+/* One height for its pickers, whoever renders them. */
+.composer-shell .composer-tray button {
+  height: var(--spacing-control-lg);
+  font-size: 14px;
+  font-weight: var(--font-weight-normal);
+}
+
+@media (pointer: coarse) {
+  .composer-shell .composer-tray button {
+    height: var(--spacing-control-touch);
+  }
+}
+
+/* What goes out with the draft, above its words. */
+.composer-attachments {
+  container-type: inline-size;
+  scrollbar-width: none;
+}
+
+.composer-attachments::-webkit-scrollbar {
+  display: none;
+}
+
+.composer-file-card {
+  gap: 0.5rem;
+  max-width: 26rem;
+  height: 38px;
+  padding-left: 0.625rem;
+  border-radius: var(--radius-lg);
+}
+
+.composer-file-words {
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+@container (max-width: 480px) {
+  .composer-file-card {
+    gap: 0.625rem;
+    width: 244px;
+    height: 56px;
+    padding-left: 0.6875rem;
+  }
+
+  .composer-file-tile {
+    width: 2rem;
+    height: 2rem;
+    background: var(--muted);
+  }
+
+  .composer-file-words {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+  }
+}
+
+/* Files dragged over the conversation: the whole pane takes the drop, and
+   says so with a ring. */
+[data-chat-session-id][data-file-drop] {
   position: relative;
-  z-index: 0;
-  display: flex;
-  flex-direction: column;
-  /* As wide as the folder tray under it, on the tray's own fill, outlined
-     on top and sides: the queue and the tray read as one surface, and the
-     outline runs on down the tray's sides (below) to the card. */
-  margin: 0 0.875rem;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-bottom: 0;
-  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-  background: color-mix(in oklab, var(--foreground) 4%, var(--background));
 }
 
-/* With the queue above it the tray is the surface's lower half: square on
-   top, the same side lines, no gap between them. */
-.composer-queue-layer + .composer-shell .composer-tray {
-  border-radius: 0;
-  box-shadow:
-    inset 1px 0 0 var(--border),
-    inset -1px 0 0 var(--border);
-}
-
-/* No tray (a narrow pane): the queue tucks under the card itself. */
-.composer-queue-layer:has(+ .composer-shell:not(:has(> .composer-tray))) {
-  margin-bottom: -1.25rem;
-  padding-bottom: 1.25rem;
-}
-
-/* Where a dragged row would land: a 2px line on that edge of the row. */
-.composer-queue-row[data-dragging] {
-  opacity: 0.5;
-}
-
-.composer-queue-row[data-drop]::before {
+[data-chat-session-id][data-file-drop]::after {
   content: "";
   position: absolute;
-  inset-inline: 0;
-  height: 2px;
-  background: var(--primary);
+  inset: 6px;
+  z-index: 30;
+  border: 2px solid var(--pick);
+  border-radius: 20px;
+  pointer-events: none;
 }
 
-.composer-queue-row[data-drop="before"]::before {
-  top: -1px;
-}
-
-.composer-queue-row[data-drop="after"]::before {
-  bottom: -1px;
-}
-
-/* The pickers' row is one 32px control tall whatever a worker injects: a
-   36px chip (the Directory's run settings) grew the composer by 2px the
-   moment an agent that has one was picked. */
+/* The pickers' row: + and send set its height, whatever a worker injects. */
 .composer-shell .composer-desktop-toolbar > :first-child {
-  height: 2rem;
+  height: 2.375rem;
 }
 
 .composer-shell .composer-desktop-toolbar {
   position: relative;
-  padding: 0 10px 10px;
+  padding: 0 8px 6px;
   /* The row is its own container: its pickers fold against the composer's
      width, not the pane's (the composer is capped in a wide pane). */
   container-type: inline-size;
 }
 
+/* One height for its pickers, whoever renders them. */
+.composer-shell .composer-desktop-toolbar
+  :is(
+    [data-slot="composer-pill"],
+    [data-model-trigger],
+    .composer-agent-trigger,
+    .composer-fold button:not([data-slot="button"])
+  ) {
+  height: var(--spacing-control-lg);
+}
+
 /* Every picker stays in the row and folds to its icon as the row narrows,
    least important first, so the model's name is the last to give way. The
-   choice stays in each trigger's accessible name. Order: memory and the ACP
-   agent's mode first, then the judge (the judge worker folds its own picker
-   at the same width, judge/ui/styles.css), then the agent and the harness.
+   choice stays in each trigger's accessible name. Order: an offer nobody took,
+   memory and the ACP agent's mode, the judge (the judge worker folds its own
+   picker, judge/ui/styles.css), then the agent and the harness.
    The permission mode drops its chevron, then its shield and Auto's gear (the
    allowlist stays in Settings), never its word:
    Manual, Auto or Full decides whether the agent asks, so it reads at a
    glance at any width. */
+@container (max-width: 48rem) {
+  /* What a worker offers and nobody chose yet ("Add a decision model"). */
+  .composer-fold[data-fold="controls"] .composer-fold-label {
+    display: none;
+  }
+}
+
 @container (max-width: 40rem) {
   .composer-fold[data-fold="memory"]
     :is([data-slot="select-label"], [data-slot="select-chevron"]),
@@ -890,12 +1330,6 @@
 
   .composer-fold[data-fold="agent-options"]
     :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
-    display: none;
-  }
-}
-
-@container (max-width: 36rem) {
-  .composer-fold[data-fold="controls"] .composer-fold-label {
     display: none;
   }
 }
@@ -941,18 +1375,76 @@
   position: relative;
 }
 
-.composer-shell
-  .composer-desktop-toolbar
-  [data-iii-ui="voice"]
-  .voice-recording-bar {
-  inset: 0 8px 8px;
+.composer-mobile-toolbar [data-model-trigger] {
+  height: var(--spacing-control-touch);
+}
+
+.composer-shell [data-iii-ui="voice"] .voice-recording-bar {
+  inset: 0 8px 6px;
+  gap: 2px;
+  background: var(--field);
 }
 
 .composer-shell
   .composer-mobile-toolbar
   [data-iii-ui="voice"]
   .voice-recording-bar {
-  inset: 0 8px 8px;
+  inset: 0 4px 4px;
+}
+
+.composer-shell [data-iii-ui="voice"] .voice-recording-track {
+  height: 36px;
+}
+
+.composer-shell [data-iii-ui="voice"] .voice-recording-time {
+  font-size: var(--text-body);
+}
+
+/* The check is send's own face, and spins without one while it finishes. */
+.composer-shell [data-iii-ui="voice"] .voice-recording-done {
+  color: var(--primary-foreground);
+  background: var(--primary);
+  background-clip: content-box;
+  border-radius: 15px;
+}
+
+@media (pointer: coarse) {
+  .composer-shell [data-iii-ui="voice"] .voice-recording-done {
+    padding: 5px;
+  }
+}
+
+.composer-shell [data-iii-ui="voice"] .voice-recording-done.is-stopping {
+  color: transparent;
+  background: transparent;
+}
+
+.composer-shell [data-iii-ui="voice"] .voice-recording-done.is-stopping::after {
+  inset: 25%;
+  border-radius: 999px;
+  border-top-color: var(--foreground);
+}
+
+/* What is heard, and the way back to it, over the field. */
+.conversation-surface [data-iii-ui="voice"] .voice-live {
+  padding: 4px 4px 8px;
+  font-size: var(--text-sm);
+  line-height: 22px;
+}
+
+.conversation-surface [data-iii-ui="voice"] .voice-live-partial {
+  font-style: normal;
+}
+
+.conversation-surface [data-iii-ui="voice"] .voice-turn-summary {
+  justify-content: flex-end;
+  padding: 0;
+}
+
+.conversation-surface [data-iii-ui="voice"] .voice-turn-action {
+  color: var(--foreground);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
 }
 
 /* The New chat dialog's toolbar hosts the same mic: the bar covers the row
@@ -971,16 +1463,9 @@
 }
 
 @container (max-width: 480px) {
-  .chat-user-bubble-wrap {
-    max-width: 94%;
-  }
-
-  .chat-user-bubble {
-    padding: 9px 14px;
-  }
-
-  .chat-prose :is(p, ul, ol) {
-    font-size: 16px;
+  .chat-user-bubble-wrap,
+  .chat-user-width {
+    max-width: min(300px, 100%);
   }
 
   .chat-tool-group__list {
@@ -988,32 +1473,11 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .chat-message-action,
-  .chat-message-actions,
-  .chat-user-copy,
-  .composer-shell .composer-card {
-    transition: none;
-  }
-}
-
-/* The arrows step through the swipe row; a wide pane shows every card. */
-.composer-starters-nav {
-  display: none;
-}
-
 /* The mic matches send's glyph beside it (the voice worker's own 16px
    reads small in the composer), and grows under a finger. */
 .composer-shell .voice-composer-btn svg {
   width: 18px;
   height: 18px;
-}
-
-@media (pointer: coarse) {
-  .composer-shell .voice-composer-btn svg {
-    width: 22px;
-    height: 22px;
-  }
 }
 
 /* Starter prompts fade out under a draft rather than unmount (see Composer):
@@ -1105,10 +1569,6 @@
    toolbar); on a pointer the welcome sits centred, on touch it keeps to
    the top (the keyboard takes the bottom half). */
 @container (max-width: 480px) {
-  .composer-shell .composer-card {
-    border-radius: var(--radius-2xl);
-  }
-
   .composer-shell .composer-card .composer-placeholder {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1126,12 +1586,6 @@
   }
 
   @media (pointer: fine) {
-    .composer-shell
-      .composer-card
-      :is(.composer-editor, .composer-placeholder) {
-      padding: 10px 14px 6px;
-    }
-
     .chat-conversation-body[data-welcome] {
       justify-content: safe center;
       padding-block: 16px 48px;
@@ -1175,14 +1629,12 @@
        margin; it still snaps to the margin. */
     .composer-shell[data-composer-welcome] .composer-starters {
       display: flex;
-      gap: 0.75rem;
-      /* Room for the cards' outline ring, which the scroller would clip. */
-      margin: -2px calc(var(--spacing) * -3);
-      padding: 2px calc(var(--spacing) * 3);
-      scroll-padding-inline: calc(var(--spacing) * 3);
+      margin-inline: calc(var(--spacing) * -3);
+      padding-inline: calc(var(--spacing) * 4);
+      scroll-padding-inline: calc(var(--spacing) * 4);
       overflow-x: auto;
       overscroll-behavior-x: contain;
-      scroll-snap-type: x mandatory;
+      scroll-snap-type: x proximity;
       scrollbar-width: none;
     }
 
@@ -1191,15 +1643,12 @@
       display: none;
     }
 
-    /* A card fills most of the row and snaps to its middle, so the ones
-       either side peek in at the edges: the row reads as one you swipe. */
+    /* One width for every card, its mark beside the words. The next one
+       peeks in at the edge, so the row reads as one that scrolls. */
     .composer-shell[data-composer-welcome] .composer-starters > * {
-      flex: 0 0 80%;
-      scroll-snap-align: center;
-    }
-
-    .composer-shell[data-composer-welcome] .composer-starters-nav {
-      display: flex;
+      flex: 0 0 min(17rem, 80%);
+      flex-direction: row;
+      scroll-snap-align: start;
     }
   }
 }

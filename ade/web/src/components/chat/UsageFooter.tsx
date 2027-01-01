@@ -73,23 +73,23 @@ export function SuggestionCard({
     <div
       role="status"
       data-suggestion={s.id}
-      className="flex flex-col gap-2 rounded-lg bg-warn-muted px-3 py-2.5"
+      className="flex flex-col gap-2 rounded-xl border border-attention-edge bg-attention-surface px-3.5 py-3"
     >
       <div className="flex gap-2">
         <TriangleAlert
           aria-hidden
-          className="mt-px size-4 shrink-0 text-warn"
+          className="mt-0.5 size-4 shrink-0 text-attention"
         />
         <div className="flex min-w-0 flex-col gap-0.5">
-          <p className="text-body font-semibold text-ink">
+          <p className="text-sm font-semibold text-ink">
             {suggestionTitle(data.account(s.from), s.from, s.reason)}
           </p>
-          <p className="text-xs text-ink-faint">
+          <p className="text-body text-ink-faint">
             {suggestionBody(to, s.to, isMostRoom, s.following, true)}
           </p>
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2 pl-6">
+      <div className="flex flex-wrap items-center gap-2 pl-6 pointer-coarse:[&_button]:h-control-touch">
         <Button
           size="sm"
           data-suggestion-use={to.id}

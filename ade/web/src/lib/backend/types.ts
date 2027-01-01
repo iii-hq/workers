@@ -2,6 +2,7 @@ import type { ChecklistState } from '@/components/chat/checklist/checklist'
 import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
 import type { ModelId, ObserverWaiting } from '@/types/chat'
+import type { AskEntry, AskReply } from './ask-entries'
 import type { HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
 
@@ -332,6 +333,26 @@ export interface ContextUsageReport {
    * them. Absent from an older harness.
    */
   autocompact?: SnapshotAutocompact | null
+  /** What the window holds, by origin; absent when the agent only says a total. */
+  categories?: ContextCategories
+  /** The model the request ran on, as its provider names it. */
+  model?: string
+  provider?: string
+}
+
+/** Tokens by origin in the last request (`harness::status`, verbose). */
+export interface ContextCategories {
+  system: number
+  /** The summary a compaction left in the system prompt. */
+  summary: number
+  skills: number
+  tools: number
+  /** What the person wrote, what the agent answered, what functions returned. */
+  user: number
+  assistant: number
+  results: number
+  hooks: number
+  overhead: number
 }
 
 export interface ChatBackend {
@@ -363,12 +384,14 @@ export interface ChatBackend {
      * Filesystem access duration: sent only for filesystem_access
      * resolutions. Namespace: the held call's, which the gate requires to
      * allow a call held in another namespace. Pending at: the hold the person
-     * was shown, the only one the answer settles.
+     * was shown, the only one the answer settles. Reason: what to do instead,
+     * sent with a denial, which the agent reads in the call's result.
      */
     opts?: {
       accessDuration?: 'once' | 'session' | 'always'
       namespace?: string
       pendingAt?: number
+      reason?: string
     },
   ): Promise<void>
   /**
@@ -469,6 +492,21 @@ export interface ChatBackend {
    * Rejects when neither can be read.
    */
   askStates?(sessionId: string): Promise<ReadonlyMap<string, boolean>>
+  /** The session's cards in full (`harness::ask::list`), open and settled. */
+  askEntries?(sessionId: string): Promise<readonly AskEntry[]>
+  /** Answer a card (`harness::ask::answer`): resolves with the card as the
+   *  harness has it then, and rejects when the answer changed nothing. */
+  answerAsk?(
+    sessionId: string,
+    questionId: string,
+    reply: AskReply,
+  ): Promise<AskEntry | null>
+  /** Hand an answer that did not reach Claude Code to it again
+   *  (`claude-code::permissions::retry-relay`). */
+  retryAskRelay?(
+    sessionId: string,
+    questionId: string,
+  ): Promise<'applied' | 'failed'>
   /**
    * Observe `harness::on-ask` / `harness::on-ask-settled` and
    * `harness::ask::settle` for a session: the signal to refetch `askStates`. Also fires on every reconnect, since

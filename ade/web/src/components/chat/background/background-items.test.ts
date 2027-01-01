@@ -6,13 +6,14 @@ import {
   backgroundHarness,
   chipLabel,
   collapseCarriageReturns,
+  endedLine,
   formatClock,
-  formatSpan,
-  itemMeta,
   itemOutcome,
   itemSource,
+  itemStatus,
   itemTitle,
   itemTone,
+  liveLine,
   MONITOR_EVENTS_KEPT,
   mergeListed,
   mergeNotice,
@@ -222,31 +223,28 @@ describe('the tray', () => {
     expect(oldestLiveStart([])).toBeUndefined()
   })
 
-  it('formats a clock and a span', () => {
-    expect(formatClock(4_000)).toBe('0:04')
-    expect(formatClock(252_000)).toBe('4:12')
-    expect(formatClock(3_723_000)).toBe('1:02:03')
-    expect(formatClock(-5)).toBe('0:00')
-    expect(formatSpan(34_000)).toBe('34 s')
-    expect(formatSpan(240_000)).toBe('4 min')
-    expect(formatSpan(3_900_000)).toBe('1 h 5 min')
-    expect(formatSpan(7_200_000)).toBe('2 h')
+  it('formats how long something has run', () => {
+    expect(formatClock(4_000)).toBe('4s')
+    expect(formatClock(252_000)).toBe('4m 12s')
+    expect(formatClock(125_000)).toBe('2m 05s')
+    expect(formatClock(3_723_000)).toBe('1h 02m')
+    expect(formatClock(-5)).toBe('0s')
   })
 
   it('says how it ended', () => {
     const ended = { startedAtMs: T0, endedAtMs: T0 + 240_000 }
     expect(itemOutcome(item())).toBeNull()
     expect(itemOutcome(item({ ...ended, state: 'exited', exitCode: 0 }))).toBe(
-      'Exited 0 · 4 min',
+      'Exited 0 · 4m 00s',
     )
     expect(itemOutcome(item({ ...ended, state: 'exited', exitCode: 1 }))).toBe(
-      'Exited 1 · 4 min',
+      'Exited 1 · 4m 00s',
     )
     expect(
       itemOutcome(item({ ...ended, state: 'exited', exitCode: null })),
-    ).toBe('Exited · 4 min')
+    ).toBe('Exited · 4m 00s')
     expect(itemOutcome(item({ ...ended, state: 'stopped' }))).toBe(
-      'Stopped · 4 min',
+      'Stopped · 4m 00s',
     )
     expect(itemOutcome(item({ state: 'lost' }))).toBe('Lost')
     expect(
@@ -260,7 +258,7 @@ describe('the tray', () => {
           endedAtMs: T0 + 720_000,
         }),
       ),
-    ).toBe('Ended · 34 events · 12 min')
+    ).toBe('Ended · 34 events · 12m 00s')
   })
 
   it('tones (W2-P22): green only while it runs, red for a nonzero exit or lost, the rest neutral', () => {
@@ -273,7 +271,7 @@ describe('the tray', () => {
     expect(itemTone(item({ state: 'lost' }))).toBe('alert')
   })
 
-  it('labels the chip on the call (§3.4)', () => {
+  it('words the line under the call (§3.4)', () => {
     expect(chipLabel(item({ n: 2 }))).toBe('Running in background · shell 2')
     expect(chipLabel(item({ state: 'stopping' }))).toBe('Stopping · shell 1')
     expect(chipLabel(item({ kind: 'monitor', eventCount: 34 }))).toBe(
@@ -288,7 +286,7 @@ describe('the tray', () => {
           endedAtMs: T0 + 240_000,
         }),
       ),
-    ).toBe('Exited 0 · 4 min')
+    ).toBe('Exited 0 · 4m 00s')
   })
 
   it('titles a row by its description, else its command', () => {
@@ -302,22 +300,51 @@ describe('the tray', () => {
     expect(itemTitle(item({ command: undefined, n: 3 }))).toBe('shell 3')
   })
 
-  it("gives a row its command and clock, or a monitor's events", () => {
-    expect(itemMeta(item(), T0 + 252_000)).toBe('npm run dev · 4:12')
+  it('says what runs and for how long, or the last line a monitor saw', () => {
+    const now = T0 + 252_000
+    expect(liveLine(item(), now)).toBe('npm run dev · 4m 12s')
     // The row's button turns into a spinner; the words say it, the clock runs on.
-    expect(itemMeta(item({ state: 'stopping' }), T0 + 252_000)).toBe(
-      'npm run dev · Stopping · 4:12',
+    expect(liveLine(item({ state: 'stopping' }), now)).toBe('Stopping · 4m 12s')
+    const monitor = item({ kind: 'monitor', eventCount: 1 })
+    expect(liveLine(monitor, T0 + 5_000)).toBe('1 event · 5s')
+    expect(liveLine({ ...monitor, lastLine: 'rollout 2/3' }, now)).toBe(
+      'rollout 2/3 · 4m 12s',
     )
-    expect(itemMeta(item({ kind: 'monitor', eventCount: 1 }), T0 + 5_000)).toBe(
-      '1 event · 0:05',
-    )
+  })
+
+  it('says how long ago what just ended did', () => {
+    const ended = { endedAtMs: T0 + 60_000, startedAtMs: T0 }
+    const now = T0 + 80_000
+    expect(
+      endedLine(item({ ...ended, state: 'exited', exitCode: 1 }), now),
+    ).toBe('Exited 1 · 20s ago')
+    expect(endedLine(item({ state: 'lost' }), now)).toBe('Lost')
+  })
+
+  it('says how an opened item stands, then which one it is', () => {
+    const now = T0 + 252_000
+    expect(itemStatus(item(), now)).toEqual({
+      state: 'Running',
+      facts: 'shell 1 · 4m 12s',
+    })
+    expect(itemStatus(item({ state: 'stopping' }), now).state).toBe('Stopping')
+    expect(itemStatus(item({ kind: 'monitor', eventCount: 7 }), now)).toEqual({
+      state: 'Monitoring',
+      facts: 'monitor 1 · 7 events · 4m 12s',
+    })
+    expect(
+      itemStatus(
+        item({ state: 'exited', exitCode: 1, endedAtMs: T0 + 60_000 }),
+        now,
+      ),
+    ).toEqual({ state: 'Exited 1', facts: 'shell 1 · 1m 00s' })
   })
 
   it('leaves the credentials of a command out of both lines of its row', () => {
     const command = 'API_KEY=hunter2 make'
     // The command stands under a description too.
     const described = item({ command, description: 'Build it' })
-    expect(itemMeta(described, T0 + 5_000)).toBe('API_KEY=••• make · 0:05')
+    expect(liveLine(described, T0 + 5_000)).toBe('API_KEY=••• make · 5s')
     expect(itemTitle(item({ command }))).toBe('API_KEY=••• make')
     const socket = { command: undefined, wsUrl: 'wss://x.dev/?token=hunter2' }
     expect(itemTitle(item(socket))).toBe('wss://x.dev/?token=•••')
@@ -391,14 +418,14 @@ describe("the wire's additions (W1: transcript_session_id, stopped_by, now_ms, s
   it('says who stopped it: you, Claude, the deadline, or just stopped', () => {
     const stopped = (stoppedBy?: StoppedBy) =>
       item({ state: 'stopped', endedAtMs: T0 + 240_000, stoppedBy })
-    expect(itemOutcome(stopped('user'))).toBe('Stopped by you · 4 min')
-    expect(itemOutcome(stopped('agent'))).toBe('Stopped by Claude · 4 min')
-    expect(itemOutcome(stopped('timeout'))).toBe('Timed out · 4 min')
-    expect(itemOutcome(stopped())).toBe('Stopped · 4 min')
-    expect(chipLabel(stopped('user'))).toBe('Stopped by you · 4 min')
+    expect(itemOutcome(stopped('user'))).toBe('Stopped by you · 4m 00s')
+    expect(itemOutcome(stopped('agent'))).toBe('Stopped by Claude · 4m 00s')
+    expect(itemOutcome(stopped('timeout'))).toBe('Timed out · 4m 00s')
+    expect(itemOutcome(stopped())).toBe('Stopped · 4m 00s')
+    expect(chipLabel(stopped('user'))).toBe('Stopped by you · 4m 00s')
     expect(
       monitorOutcome({ ...stopped('timeout'), kind: 'monitor', eventCount: 3 }),
-    ).toBe('Timed out · 3 events · 4 min')
+    ).toBe('Timed out · 3 events · 4m 00s')
   })
 
   it("reads list's now_ms and each item's stop_error", () => {

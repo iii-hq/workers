@@ -1,35 +1,35 @@
 import {
-  Activity,
   ArrowRight,
-  BrainCircuit,
+  Check,
+  ChevronRight,
   CircleAlert,
-  CircleDashed,
   CircleStop,
+  Clock,
   LoaderCircle,
   type LucideIcon,
-  Send,
   WifiOff,
 } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useState } from 'react'
-import { SUBAGENT_ICON_COMPONENTS } from '@/components/chat/ActiveSubagentChips'
 import { subagentName } from '@/components/chat/active-subagents'
+import { HarnessMark } from '@/components/chat/HarnessMark'
 import {
   ActionLine,
   Chip,
   MetaRow,
   StatusPill,
 } from '@/components/chat/sandbox/shared'
-import { ActivityMetadata } from '@/components/ui/ActivityMetadata'
-import {
-  ActivityStatus,
-  type ActivityStatusMotion,
-  type ActivityStatusTone,
-} from '@/components/ui/ActivityStatus'
+import { SUBAGENT_ICON_COMPONENTS } from '@/components/chat/subagent-icons'
 import { Eyebrow } from '@/components/ui/Eyebrow'
-import { OpenDetailsAffordance } from '@/components/ui/OpenDetailsAffordance'
 import { Pressable } from '@/components/ui/Pressable'
 import { useRelativeClock } from '@/hooks/use-relative-clock'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import {
+  conversationHarnessId,
+  DEFAULT_HARNESS_ID,
+  type HarnessEntry,
+  harnessEntry,
+  useHarnessCatalog,
+} from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 import { Markdown } from '@/lib/markdown'
 import { formatElapsed } from '@/lib/relative-time'
@@ -59,10 +59,6 @@ import {
   type SubagentActivitySignal,
 } from './subagent-activity'
 
-// viewport: phone chrome — the sm and md utilities here are the console's
-// phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
-// not pane layout; see viewport-breakpoint-conformance.test.ts.
-
 interface SpawnViewProps {
   input: unknown
   /** Already unwrapped once by the dispatcher — never `unwrapEnvelope` here
@@ -86,7 +82,7 @@ export function SpawnView({ input, output, running }: SpawnViewProps) {
 
   if (running) {
     return (
-      <div className="border-t border-border">
+      <div className="chat-call-view">
         <MetaRow>
           <StatusPill label="spawning" variant="default" />
           <SpawnChips req={req} />
@@ -100,7 +96,7 @@ export function SpawnView({ input, output, running }: SpawnViewProps) {
   }
 
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <MetaRow>
         <StatusPill label="spawned" variant="accent" />
         <SpawnChips req={req} />
@@ -116,6 +112,7 @@ interface SpawnActivityDisplayProps {
   output?: unknown
   parentSessionId?: string
   functionCallId?: string
+  /** When it was sent, for the clock until the child is known. */
   createdAt?: number
 }
 
@@ -156,6 +153,12 @@ export function SpawnActivityDisplay({
     child?.createdAt ?? createdAt ?? signal?.timestamp ?? child?.updatedAt,
   )
 
+  const harnessId = child && conversationHarnessId(child)
+  const catalog = useHarnessCatalog(
+    harnessId !== undefined && harnessId !== DEFAULT_HARNESS_ID,
+  )
+  const harness = harnessId ? harnessEntry(catalog, harnessId) : undefined
+
   if (!req) return null
   const task = taskText(req.task) ?? 'Waiting for the assigned task.'
   const display = child?.subagentAppearance ?? req.display ?? undefined
@@ -176,7 +179,7 @@ export function SpawnActivityDisplay({
       sessionId={childSessionId}
       icon={(display?.icon ?? 'agent') as SubagentIcon}
       color={(display?.color ?? 'neutral') as SubagentColor}
-      createdAt={child?.createdAt ?? createdAt}
+      harness={harness}
       activityAt={
         activity === 'disconnected'
           ? undefined
@@ -249,14 +252,18 @@ interface SpawnActivityCardProps {
   sessionId?: string | null
   icon?: SubagentIcon
   color?: SubagentColor
-  createdAt?: number
+  /** What it runs on, for an agent with no face of its own. */
+  harness?: Pick<HarnessEntry, 'id' | 'name' | 'mark' | 'icon_svg'>
   activityAt?: number
   /** Deterministic clock for stories/tests; live surfaces provide a timer. */
   now?: number
   onOpen?: () => void
 }
 
-/** Props-only presentation exported for fixtures and deterministic state tests. */
+/**
+ * One sub-agent as a row: who it is, what it is doing now, and the way into
+ * its conversation. Props-only, for fixtures and deterministic state tests.
+ */
 export function SpawnActivityCard({
   title,
   task,
@@ -264,7 +271,7 @@ export function SpawnActivityCard({
   sessionId,
   icon = 'agent',
   color = 'neutral',
-  createdAt,
+  harness,
   activityAt,
   now = Date.now(),
   onOpen,
@@ -272,61 +279,57 @@ export function SpawnActivityCard({
   const activityAge =
     status === 'disconnected' ? null : formatElapsed(activityAt, now)
   const AgentIcon = SUBAGENT_ICON_COMPONENTS[icon]
+  const copy = SUBAGENT_STATUS_COPY[status]
+  const StatusIcon = copy.icon
   const content = (
-    <div className="grid min-w-0 gap-4 @xl:grid-cols-[minmax(0,1fr)_auto] @xl:items-center">
-      <div className="flex min-w-0 items-start gap-3">
-        <div
-          className="active-subagent-chip flex size-10 shrink-0 items-center justify-center rounded-md sm:size-9"
-          data-color={color}
-        >
-          <AgentIcon aria-hidden className="size-5" strokeWidth={2.25} />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <div className="font-sans text-base font-semibold text-ink sm:text-sm">
-              {title}
-            </div>
-            <span className="rounded-md bg-accent-muted px-2 py-0.5 font-sans text-sm font-medium text-accent-ink sm:text-xs">
-              Sub-agent
-            </span>
-          </div>
+    <>
+      <span className="chat-agent-row__mark" data-color={color}>
+        {/* A face of its own says more than the harness it runs on. */}
+        {harness && icon === 'agent' ? (
+          <HarnessMark harness={harness} className="size-4.5" />
+        ) : (
+          <AgentIcon aria-hidden className="size-4.5" />
+        )}
+      </span>
+      <span className="chat-agent-row__text">
+        <span className="chat-agent-row__line">
+          <span className="chat-agent-row__name">{title}</span>
           {task !== title ? (
-            <div className="mt-1 line-clamp-2 text-pretty font-sans text-base leading-6 text-ink-faint sm:text-sm sm:leading-5">
-              {task}
-            </div>
+            <span className="chat-agent-row__task">{task}</span>
           ) : null}
-          <ActivityMetadata
-            className="mt-3"
-            createdAt={createdAt}
-            identifier={sessionId}
-            now={now}
+        </span>
+        <span
+          className="chat-agent-row__status"
+          role="status"
+          data-activity-status-tone={copy.tone}
+        >
+          <StatusIcon
+            aria-hidden
+            className={cn(
+              'size-4 shrink-0',
+              copy.spins && 'animate-spin motion-reduce:animate-none',
+            )}
           />
-        </div>
-      </div>
-
-      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-t border-border pt-3 @xl:flex @xl:flex-col @xl:items-stretch @xl:border-t-0 @xl:pt-0">
-        <SubagentStatus status={status} activityAge={activityAge} />
-        {onOpen ? (
-          <OpenDetailsAffordance
-            className="group-hover/subagent:bg-surface-active"
-            data-subagent-open=""
-          >
-            Open chat
-          </OpenDetailsAffordance>
-        ) : null}
-      </div>
-    </div>
-  )
-  const className = cn(
-    '@container w-full rounded-xl bg-card px-4 py-4 text-left ring-1 ring-card-edge sm:px-3 sm:py-3',
-    onOpen &&
-      'group/subagent cursor-pointer transition-colors hover:bg-surface-hover',
+          <span className="truncate">
+            {subagentStatusDetail(status, copy.label, activityAge) ??
+              copy.label}
+          </span>
+        </span>
+      </span>
+      {onOpen ? (
+        <ChevronRight
+          aria-hidden
+          className="size-4 shrink-0 text-ink-ghost"
+          data-subagent-open=""
+        />
+      ) : null}
+    </>
   )
 
   if (onOpen) {
     return (
       <Pressable
-        className={className}
+        className="chat-agent-row"
         data-subagent-status={status}
         aria-label={`Open ${title} sub-agent in a new panel`}
         title={sessionId ? `${title} · ${sessionId}` : title}
@@ -337,7 +340,7 @@ export function SpawnActivityCard({
     )
   }
   return (
-    <div className={className} data-subagent-status={status}>
+    <div className="chat-agent-row" data-subagent-status={status}>
       {content}
     </div>
   )
@@ -346,66 +349,41 @@ export function SpawnActivityCard({
 interface SubagentStatusCopy {
   label: string
   icon: LucideIcon
-  tone: ActivityStatusTone
-  motion: ActivityStatusMotion
+  tone: 'neutral' | 'danger'
+  spins?: boolean
 }
 
 /**
- * One badge per lifecycle state, and no success claim anywhere: the harness
+ * One mark per lifecycle state, and no success claim anywhere: the harness
  * only knows whether the child is still working or has ended its turn.
  * Whether the task itself came out right is for the reader to judge from
  * the child's chat, so nothing here is green or says "completed".
  */
 const SUBAGENT_STATUS_COPY: Record<SubagentActivityKind, SubagentStatusCopy> = {
-  queued: { label: 'Queued', icon: Activity, tone: 'warning', motion: 'none' },
-  waiting: {
-    label: 'Waiting',
-    icon: Activity,
-    tone: 'warning',
-    motion: 'none',
-  },
+  queued: { label: 'Queued', icon: Clock, tone: 'neutral' },
+  waiting: { label: 'Waiting', icon: Clock, tone: 'neutral' },
   working: {
     label: 'Working',
     icon: LoaderCircle,
     tone: 'neutral',
-    motion: 'spin',
+    spins: true,
   },
   thinking: {
     label: 'Thinking',
-    icon: BrainCircuit,
-    tone: 'accent',
-    motion: 'pulse',
+    icon: LoaderCircle,
+    tone: 'neutral',
+    spins: true,
   },
   messaging: {
     label: 'Sending a message',
-    icon: Send,
-    tone: 'accent',
-    motion: 'pulse',
-  },
-  ended: {
-    label: 'Ended',
-    icon: CircleDashed,
+    icon: LoaderCircle,
     tone: 'neutral',
-    motion: 'none',
+    spins: true,
   },
-  stopped: {
-    label: 'Stopped',
-    icon: CircleStop,
-    tone: 'warning',
-    motion: 'none',
-  },
-  error: {
-    label: 'Needs attention',
-    icon: CircleAlert,
-    tone: 'danger',
-    motion: 'none',
-  },
-  disconnected: {
-    label: 'Disconnected',
-    icon: WifiOff,
-    tone: 'neutral',
-    motion: 'none',
-  },
+  ended: { label: 'Ended', icon: Check, tone: 'neutral' },
+  stopped: { label: 'Stopped', icon: CircleStop, tone: 'neutral' },
+  error: { label: 'Needs attention', icon: CircleAlert, tone: 'danger' },
+  disconnected: { label: 'Disconnected', icon: WifiOff, tone: 'neutral' },
 }
 
 /** Terminal states read as a moment in the past; live ones as a duration. */
@@ -422,25 +400,6 @@ function subagentStatusDetail(
   return terminal
     ? `${label} ${activityAge} ago`
     : `${label} for ${activityAge}`
-}
-
-function SubagentStatus({
-  status,
-  activityAge,
-}: {
-  status: SubagentActivityKind
-  activityAge: string | null
-}) {
-  const copy = SUBAGENT_STATUS_COPY[status]
-  return (
-    <ActivityStatus
-      label={copy.label}
-      detail={subagentStatusDetail(status, copy.label, activityAge)}
-      icon={copy.icon}
-      tone={copy.tone}
-      motion={copy.motion}
-    />
-  )
 }
 
 /** Compact preview rendered while a `harness::spawn` call sits in the

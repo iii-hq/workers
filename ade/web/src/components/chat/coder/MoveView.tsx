@@ -51,11 +51,11 @@ export function MoveView({ input, output, running, preview }: MoveViewProps) {
   const pending = preview || running
 
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="files">{req.files.length}</Chip>
         {running ? (
-          <span className="font-mono text-meta text-ink-ghost animate-pulse">
+          <span className="font-mono text-xs text-ink-ghost animate-pulse">
             · moving…
           </span>
         ) : null}
@@ -108,7 +108,7 @@ export function MoveView({ input, output, running, preview }: MoveViewProps) {
                         ) : null}
                       </div>
                       {result?.error ? (
-                        <div className="mt-1 break-words text-meta text-warn">
+                        <div className="mt-1 break-words text-xs text-warn">
                           {result.error.message}
                         </div>
                       ) : null}

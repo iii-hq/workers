@@ -1,19 +1,17 @@
 import {
-  AlertCircle,
-  ArrowLeft,
+  ChevronLeft,
   ChevronRight,
   ChevronUp,
   CornerDownLeft,
   HardDrive,
-  Search,
 } from '@iii-workers/icons'
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
-import { KeyHint } from '@/components/ui/KeyHint'
 import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { Pressable } from '@/components/ui/Pressable'
+import { SearchField } from '@/components/ui/SearchField'
 import { tildePath } from '@/lib/backend/projects'
 import { getIiiClient } from '@/lib/iii-client'
 import { cn } from '@/lib/utils'
@@ -22,19 +20,19 @@ import {
   WORKSPACE_LIST_FUNCTION_ID,
   WORKSPACE_ROOTS_FUNCTION_ID,
 } from '@/lib/working-dir'
+import { asSentence, FolderNotice, type FolderProblem } from './FolderNotice'
 
 /**
- * Folder browsing for "Add folder", one shell workspace listing per level.
+ * Folder browsing for "Add folder" in the picker's sheet: one folder at a
+ * time, one shell workspace listing per level, and the button that uses it
+ * always in reach at the foot. (With a pointer, Add folder is
+ * `OpenFolderPicker`.)
  *
- * Wide (the desktop dialog) shows the current folder next to its two parents,
- * Finder column style; narrow (the phone sheet) shows the current folder only.
- * The search box drives everything from the keyboard: ↑/↓ move, ↵ or → open,
- * ← goes up, Cmd/Ctrl+↵ uses the highlighted folder (or the current one when
- * nothing is highlighted). Typing filters the current folder and highlights
- * the first match; an absolute path jumps there on ↵ or is used on Cmd/Ctrl+↵.
- *
- * Styled on the shadcn tokens (`muted`, `border`, `foreground`), so it reads
- * the same inside the neutral dialog and the picker's own sheet.
+ * A tap opens a folder. The search box also drives it from a keyboard: ↑/↓
+ * move, ↵ or → open, ← goes up, Cmd/Ctrl+↵ uses the highlighted folder (or
+ * the current one when nothing is highlighted). Typing filters the current
+ * folder and highlights the first match; an absolute path jumps there on ↵
+ * or is used on Cmd/Ctrl+↵.
  */
 
 interface DirEntry {
@@ -87,27 +85,18 @@ async function listDirs(dir: string): Promise<DirEntry[]> {
 }
 
 export function FolderBrowser({
-  wide,
-  keyboard,
   busy,
-  error,
+  problem,
   onUse,
   onBack,
-  onCancel,
 }: {
-  /** Desktop dialog: parent columns and compact rows. */
-  wide: boolean
-  /** A physical keyboard is there: key hints, and focus returns to search. */
-  keyboard: boolean
   /** The picker is validating a folder. */
   busy: boolean
   /** Why the picker refused the last folder. */
-  error: string | null
+  problem: FolderProblem | null
   onUse: (dir: string) => void
-  /** Back to the project list (the sheet has no dialog close). */
+  /** Back to the folder list, when the sheet's own header doesn't offer it. */
   onBack?: () => void
-  /** Dismiss without choosing; shown as a Cancel button beside Use. */
-  onCancel?: () => void
 }) {
   const [roots, setRoots] = useState<string[] | null>(null)
   const [rootsError, setRootsError] = useState<string | null>(null)
@@ -150,23 +139,18 @@ export function FolderBrowser({
     }
   }, [])
 
-  const trail = path && root ? trailOf(path, root, wide ? 3 : 1) : []
-  const trailKey = trail.join('\n')
-
   useEffect(() => {
-    for (const dir of trailKey ? trailKey.split('\n') : []) {
-      if (requested.current.has(dir)) continue
-      requested.current.add(dir)
-      listDirs(dir).then(
-        (dirs) => setListings((current) => ({ ...current, [dir]: { dirs } })),
-        (err) =>
-          setListings((current) => ({
-            ...current,
-            [dir]: { dirs: [], error: errMsg(err) },
-          })),
-      )
-    }
-  }, [trailKey])
+    if (!path || requested.current.has(path)) return
+    requested.current.add(path)
+    listDirs(path).then(
+      (dirs) => setListings((current) => ({ ...current, [path]: { dirs } })),
+      (err) =>
+        setListings((current) => ({
+          ...current,
+          [path]: { dirs: [], error: errMsg(err) },
+        })),
+    )
+  }, [path])
 
   const q = query.trim().toLowerCase()
   const filtering = q !== '' && !isAbsPath(query)
@@ -180,18 +164,16 @@ export function FolderBrowser({
   // Typing highlights the first match until an arrow key picks another.
   const activeIndex = found === -1 && filtering && rows.length ? 0 : found
   const target = rows[activeIndex]?.path ?? path
+  const unreadable = current?.error !== undefined
+  const canGoUp = path !== null && (path !== root || (roots?.length ?? 0) > 1)
 
-  // Keep the highlighted row and each parent column's open folder in view.
+  // Keep the highlighted row in view.
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-run when rows move under the anchors
   useEffect(() => {
-    for (const el of bodyRef.current?.querySelectorAll('[data-anchor]') ?? []) {
-      el.scrollIntoView({ block: 'nearest' })
-    }
-  }, [activePath, trailKey, listings])
-
-  const focusSearch = () => {
-    if (keyboard) inputRef.current?.focus()
-  }
+    bodyRef.current
+      ?.querySelector('[data-anchor]')
+      ?.scrollIntoView({ block: 'nearest' })
+  }, [activePath, path, listings])
 
   const enter = (dir: string, highlight: string | null = null) => {
     if (path === null) setRoot(dir)
@@ -223,7 +205,8 @@ export function FolderBrowser({
   }
 
   const use = (dir: string | null) => {
-    if (dir && !busy) onUse(dir.trim())
+    if (!dir || busy || (unreadable && dir === path)) return
+    onUse(dir.trim())
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -260,20 +243,12 @@ export function FolderBrowser({
     }
   }
 
-  /* One row recipe for every column: a rounded wash on hover, a filled
- wash when open or highlighted, the glyph in the muted ink. */
-  const rowClass = cn(
-    'group/row flex w-full min-w-0 items-center gap-2 rounded-md text-left font-inter transition-colors duration-[var(--motion-duration-control)]',
-    wide ? 'min-h-8 px-2 py-1 text-body' : 'min-h-11 gap-3 px-3 py-2 text-base',
-  )
-  const noteClass = cn(
-    'px-3 py-8 text-center font-inter text-muted-foreground',
-    wide ? 'text-body' : 'text-base',
-  )
-  const iconSize = wide ? 'lg' : 'touch'
-  const banner = error ?? rootsError
-  const crumbs =
-    path && root ? trailOf(path, root, wide ? Number.POSITIVE_INFINITY : 3) : []
+  const crumbs = path && root ? trailOf(path, root, 3) : []
+  const refused =
+    problem ??
+    (rootsError
+      ? { title: "Can't list folders", detail: asSentence(rootsError) }
+      : null)
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: key routing for the search box and Cmd/Ctrl+Enter anywhere inside
@@ -281,121 +256,81 @@ export function FolderBrowser({
       className="flex min-h-0 min-w-0 flex-1 flex-col font-inter"
       onKeyDown={onKeyDown}
     >
-      {/* The search box: a bordered field in the dialog, the same filled
- field as the folder list on the phone sheet. The back arrow's glyph
- lines up with the sheet title. */}
-      <div
-        className={cn(
-          'flex shrink-0 items-center px-4',
-          wide ? 'gap-1.5 pt-4 pb-3' : 'gap-1 pb-1',
-        )}
-      >
+      <div className="flex shrink-0 items-center px-4 pb-1">
         {onBack ? (
           <IconButton
             label="Back to folders"
-            aria-label="back to folders"
-            tooltip={keyboard ? undefined : false}
-            size={iconSize}
+            tooltip={false}
+            size="touch"
             onClick={onBack}
-            className={cn('shrink-0', !wide && '-ml-3.5')}
+            className="-ml-3"
           >
-            <ArrowLeft className="size-4" aria-hidden />
+            <ChevronLeft className="size-5.5" aria-hidden />
           </IconButton>
         ) : null}
-        {!wide && path !== null ? (
-          <IconButton
-            label="Up one level"
-            aria-label="up one level"
-            tooltip={keyboard ? undefined : false}
-            size={iconSize}
-            onClick={goUp}
-            className="shrink-0"
-          >
-            <ChevronUp className="size-4" aria-hidden />
-          </IconButton>
-        ) : null}
-        <div
-          className={cn(
-            'flex min-w-0 flex-1 items-center gap-2 px-3',
-            wide
-              ? 'h-9 rounded-lg border border-input bg-transparent shadow-xs dark:bg-input/30 transition-[border-color,box-shadow] duration-[var(--motion-duration-control)] focus-within:border-foreground/40 focus-within:ring-3 focus-within:ring-foreground/10'
-              : 'min-h-11 rounded-md bg-surface focus-within:ring-3 focus-within:ring-ring/50',
-          )}
-        >
-          <Search
-            className="size-4 shrink-0 text-muted-foreground"
-            aria-hidden
-          />
-          <input
-            ref={inputRef}
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value)
-              setActivePath(null)
-            }}
-            placeholder={
-              path
-                ? `Filter ${basename(path)} or paste a path…`
-                : 'Filter roots or paste a path…'
-            }
-            aria-label="filter folders or paste a path"
-            name="folder-search"
-            autoCapitalize="none"
-            autoCorrect="off"
-            autoComplete="off"
-            spellCheck={false}
-            className={cn(
-              'min-w-0 flex-1 bg-transparent text-foreground placeholder:text-muted-foreground focus:outline-none',
-              wide ? 'text-body' : 'text-base',
-            )}
-          />
-        </div>
+        <SearchField
+          ref={inputRef}
+          value={query}
+          onChange={(next) => {
+            setQuery(next)
+            setActivePath(null)
+          }}
+          placeholder={
+            path
+              ? `Filter ${basename(path)} or paste a path…`
+              : 'Filter roots or paste a path…'
+          }
+          aria-label="Filter folders or paste a path"
+          name="folder-search"
+          autoCapitalize="none"
+          autoCorrect="off"
+          autoComplete="off"
+          spellCheck={false}
+          enterKeyHint="go"
+          className="flex-1"
+        />
       </div>
 
-      {/* Where you are: the path as crumbs, each ancestor a button. */}
-      <div
-        className={cn(
-          'flex min-w-0 shrink-0 items-center',
-          wide ? 'px-4 pb-3' : 'px-5.5 pt-1 pb-1',
-        )}
-      >
+      {/* Where you are: one level up, then the path as crumbs. */}
+      <div className="flex min-h-11 min-w-0 shrink-0 items-center px-4">
+        {canGoUp ? (
+          <IconButton
+            label="Up one level"
+            tooltip={false}
+            size="touch"
+            onClick={goUp}
+            className="-ml-3"
+          >
+            <ChevronUp className="size-5" aria-hidden />
+          </IconButton>
+        ) : null}
         {crumbs.length > 0 ? (
           <nav
             aria-label="Breadcrumb"
             className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
-            <ol className="flex items-center gap-0.5">
+            <ol className="flex items-center font-mono text-sm">
               {crumbs.map((p, index, all) => {
                 const last = index === all.length - 1
                 const label = p === root ? tildePath(p) : basename(p)
                 return (
-                  <li key={p} className="flex min-w-0 items-center gap-0.5">
+                  <li key={p} className="flex min-w-0 items-center">
                     {index > 0 ? (
-                      <ChevronRight
-                        aria-hidden
-                        className="size-4 shrink-0 text-muted-foreground/60"
-                      />
+                      <span aria-hidden className="px-0.5 text-ink-ghost">
+                        /
+                      </span>
                     ) : null}
                     {last ? (
                       <span
                         aria-current="page"
-                        className={cn(
-                          'inline-flex h-6 max-w-[20rem] items-center truncate rounded-md px-1.5 font-medium text-foreground',
-                          wide ? 'text-xs' : 'text-sm',
-                        )}
+                        className="max-w-80 truncate px-1 font-medium text-ink"
                       >
                         {label}
                       </span>
                     ) : (
                       <Pressable
-                        onClick={() => {
-                          enter(p)
-                          focusSearch()
-                        }}
-                        className={cn(
-                          'inline-flex h-6 max-w-[14rem] items-center truncate rounded-md px-1.5 text-muted-foreground transition-colors duration-[var(--motion-duration-control)] hover:bg-surface-hover hover:text-foreground',
-                          wide ? 'text-xs' : 'text-sm',
-                        )}
+                        onClick={() => enter(p)}
+                        className="h-11 min-w-8 max-w-56 truncate rounded-md px-1 text-ink-faint hover:text-ink"
                       >
                         {label}
                       </Pressable>
@@ -406,226 +341,123 @@ export function FolderBrowser({
             </ol>
           </nav>
         ) : (
-          <span
-            className={cn(
-              'inline-flex h-6 items-center px-1.5 font-medium text-muted-foreground',
-              wide ? 'text-xs' : 'text-sm',
-            )}
-          >
-            Workspace roots
-          </span>
+          <span className="text-sm text-ink-faint">Workspace roots</span>
         )}
       </div>
 
-      {banner ? (
-        <div
-          role="alert"
-          className={cn(
-            'mx-4 mb-3 flex shrink-0 items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive',
-            wide ? 'text-xs' : 'text-sm',
-          )}
-        >
-          <AlertCircle className="mt-px size-4 shrink-0" aria-hidden />
-          <span className="min-w-0 [overflow-wrap:anywhere]">{banner}</span>
+      {refused ? (
+        <div className="shrink-0 px-4 pb-2">
+          <FolderNotice problem={refused} />
         </div>
       ) : null}
 
       <div
         ref={bodyRef}
-        className={cn(
-          'flex min-h-0 min-w-0 flex-1',
-          wide && 'border-t border-border',
-        )}
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2"
       >
-        {trail.slice(0, -1).map((dir, index) => {
-          const open = trail[index + 1]
-          return (
-            <div
-              key={dir}
-              className="w-56 shrink-0 space-y-px overflow-y-auto overscroll-contain border-r border-border p-1.5"
-            >
-              {(listings[dir]?.dirs ?? []).map((e) => (
-                <Pressable
-                  key={e.path}
-                  data-anchor={e.path === open ? '' : undefined}
-                  aria-current={e.path === open ? 'true' : undefined}
-                  onClick={() => {
-                    enter(e.path)
-                    focusSearch()
-                  }}
-                  title={e.path}
-                  className={cn(
-                    rowClass,
-                    e.path === open
-                      ? 'bg-surface-selected text-foreground hover:bg-surface-active'
-                      : 'text-muted-foreground hover:bg-surface-hover hover:text-foreground',
-                  )}
-                >
-                  <FolderGlyph />
-                  <span className="min-w-0 flex-1 truncate">{e.name}</span>
-                  {e.path === open ? (
-                    <ChevronRight
-                      className="size-4 shrink-0 text-muted-foreground"
-                      aria-hidden
-                    />
-                  ) : null}
-                </Pressable>
-              ))}
-            </div>
-          )
-        })}
+        {isAbsPath(query) ? (
+          <Pressable
+            onClick={() => jumpTo(query)}
+            className={cn(ROW, 'bg-surface-selected')}
+          >
+            <CornerDownLeft
+              className="size-5 shrink-0 text-ink-faint"
+              aria-hidden
+            />
+            <span className="min-w-0 truncate">
+              Go to <span className="font-mono text-sm">{query.trim()}</span>
+            </span>
+          </Pressable>
+        ) : null}
 
-        <div
-          className={cn(
-            'min-w-0 flex-1 space-y-px overflow-y-auto overscroll-contain',
-            wide ? 'p-1.5' : 'space-y-0.5 px-4 pb-2',
-          )}
-        >
-          {isAbsPath(query) ? (
-            <Pressable
-              onClick={() => {
-                jumpTo(query)
-                focusSearch()
+        {roots === null || (path !== null && !current) ? (
+          <p role="status" className={NOTE}>
+            Loading folders…
+          </p>
+        ) : unreadable ? (
+          <div className="px-2 pt-1">
+            <FolderNotice
+              tone="alert"
+              problem={{
+                title: "This folder can't be read",
+                detail: `${asSentence(current?.error ?? '')} ${
+                  canGoUp
+                    ? 'Go up one level, or choose another folder.'
+                    : 'Choose another folder.'
+                }`,
               }}
-              className={cn(rowClass, 'bg-muted text-foreground')}
-            >
-              <CornerDownLeft
-                className="size-4 shrink-0 text-muted-foreground"
-                aria-hidden
-              />
-              <span className="truncate">
-                Go to{' '}
-                <span className="font-mono text-[0.95em]">{query.trim()}</span>
-              </span>
-            </Pressable>
-          ) : null}
-
-          {roots === null || (path !== null && !current) ? (
-            <div className={noteClass}>Loading folders…</div>
-          ) : current?.error ? (
-            <div
+              action={
+                canGoUp ? (
+                  <Button variant="secondary" size="touch" onClick={goUp}>
+                    Up one level
+                  </Button>
+                ) : null
+              }
+            />
+          </div>
+        ) : rows.length > 0 ? (
+          rows.map((e, index) => (
+            <Pressable
+              key={e.path}
+              data-anchor={index === activeIndex ? '' : undefined}
+              onClick={() => enter(e.path)}
+              title={e.path}
               className={cn(
-                noteClass,
-                'flex items-start gap-2 text-left text-destructive',
+                ROW,
+                index === activeIndex
+                  ? 'bg-surface-hover'
+                  : 'hover:bg-surface-hover',
               )}
             >
-              <AlertCircle className="mt-px size-4 shrink-0" aria-hidden />
-              <span className="min-w-0 [overflow-wrap:anywhere]">
-                {current.error}
-              </span>
-            </div>
-          ) : rows.length > 0 ? (
-            rows.map((e, index) => (
-              <Pressable
-                key={e.path}
-                data-anchor={index === activeIndex ? '' : undefined}
-                onClick={() => {
-                  enter(e.path)
-                  focusSearch()
-                }}
-                title={e.path}
-                className={cn(
-                  rowClass,
-                  'text-foreground',
-                  index === activeIndex
-                    ? 'bg-surface-hover'
-                    : 'hover:bg-surface-hover',
-                )}
-              >
-                {path === null ? (
-                  <HardDrive
-                    className="size-4 shrink-0 text-muted-foreground"
-                    aria-hidden
-                  />
-                ) : (
-                  <FolderGlyph />
-                )}
-                {path === null ? (
-                  <MiddleTruncatePath
-                    path={tildePath(e.name)}
-                    title={e.path}
-                    className="min-w-0 flex-1"
-                  />
-                ) : (
-                  <span className="min-w-0 flex-1 truncate">{e.name}</span>
-                )}
-                {/* Touch has no hover: the drill-in arrow always shows there. */}
-                <ChevronRight
-                  className={cn(
-                    'size-4 shrink-0 text-muted-foreground',
-                    wide &&
-                      'opacity-0 transition-opacity duration-[var(--motion-duration-control)] group-hover/row:opacity-100',
-                  )}
+              {path === null ? (
+                <HardDrive
+                  className="size-5 shrink-0 text-ink-faint"
                   aria-hidden
                 />
-              </Pressable>
-            ))
-          ) : isAbsPath(query) ? null : (
-            <div className={noteClass}>
-              {filtering
-                ? 'No matching folders.'
-                : 'No subfolders. You can use this folder.'}
-            </div>
-          )}
-        </div>
+              ) : (
+                <FolderGlyph className="size-5" />
+              )}
+              {path === null ? (
+                <MiddleTruncatePath
+                  path={tildePath(e.name)}
+                  title={e.path}
+                  className="min-w-0 flex-1"
+                />
+              ) : (
+                <span className="min-w-0 flex-1 truncate">{e.name}</span>
+              )}
+              <ChevronRight
+                className="size-4 shrink-0 text-ink-ghost"
+                aria-hidden
+              />
+            </Pressable>
+          ))
+        ) : isAbsPath(query) ? null : (
+          <p className={NOTE}>
+            {filtering
+              ? 'No matching folders.'
+              : 'No subfolders. You can use this folder.'}
+          </p>
+        )}
       </div>
 
-      {/* The footer: how the keys work on the left, the decision on the
- right. The same bar the shadcn dialog footer draws. */}
-      <div
-        className={cn(
-          'flex shrink-0 items-center gap-3 border-t border-border bg-muted/50',
-          wide
-            ? 'px-4 py-3'
-            : 'px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]',
-        )}
-      >
-        {keyboard ? (
-          <span className="flex min-w-0 items-center gap-3 text-xs text-muted-foreground">
-            <span className="flex items-center gap-1.5">
-              <span className="flex items-center gap-0.5">
-                <KeyHint binding="ArrowUp" />
-                <KeyHint binding="ArrowDown" />
-              </span>
-              Move
-            </span>
-            <span className="flex items-center gap-1.5">
-              <KeyHint binding="Enter" />
-              Open
-            </span>
-            <span className="flex items-center gap-1.5">
-              <KeyHint binding="ArrowLeft" />
-              Up
-            </span>
-          </span>
-        ) : null}
-        <span
-          className={cn(
-            'ml-auto flex min-w-0 items-center gap-2',
-            !wide && 'flex-1',
-          )}
+      <div className="flex shrink-0 border-t border-edge px-4 pt-3">
+        <Button
+          size="touch"
+          disabled={busy || !target || unreadable}
+          onClick={() => use(target)}
+          title={target ?? undefined}
+          className="min-w-0 flex-1"
         >
-          {onCancel && wide ? (
-            <Button type="button" variant="secondary" onClick={onCancel}>
-              Cancel
-            </Button>
-          ) : null}
-          <Button
-            size={wide ? 'default' : 'lg'}
-            disabled={busy || !target}
-            onClick={() => use(target)}
-            title={target ?? undefined}
-            className={cn('min-w-0 shrink', !wide && 'flex-1')}
-          >
-            <span className="truncate">
-              {target ? `Use ${basename(target)}` : 'Use folder'}
-            </span>
-            {keyboard && target ? (
-              <KeyHint binding="Mod+Enter" tone="on-primary" />
-            ) : null}
-          </Button>
-        </span>
+          <span className="truncate">
+            {target ? `Use ${basename(target)}` : 'Use folder'}
+          </span>
+        </Button>
       </div>
     </div>
   )
 }
+
+const ROW =
+  'flex min-h-12.5 w-full min-w-0 items-center gap-3 rounded-md px-2 py-1 text-left text-base text-ink transition-colors duration-[var(--motion-duration-control)]'
+const NOTE = 'px-2 py-8 text-center text-sm text-ink-faint'

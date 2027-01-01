@@ -142,7 +142,7 @@ export function SlashCommandsPlugin({
     [query, dynamic, compact],
   )
 
-  /* What the menu lists, as its 14px title: the skills on iii, another
+  /* What the menu lists, as its title: the skills on iii, another
  harness's own commands there, built-ins only until the list lands. */
   const title = own
     ? `${harnessEntry(getHarnessCatalog(), own).name} commands`
@@ -222,7 +222,6 @@ export function SlashCommandsPlugin({
             frameEl={frameRef?.current ?? null}
             title={title}
             titleMeta={options.length}
-            rowSize="md"
             options={options}
             selectedIndex={props.selectedIndex}
             selectOptionAndCleanUp={props.selectOptionAndCleanUp}

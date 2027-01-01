@@ -1,5 +1,6 @@
 import type * as React from 'react'
-import { Badge } from '@/components/ui/Badge'
+import { PILL_TONE } from '@/components/chat/sandbox/shared'
+import { Chip as ToneChip } from '@/components/ui/Chip'
 import { Prompt } from '@/components/ui/Prompt'
 import { cn } from '@/lib/utils'
 
@@ -16,8 +17,8 @@ export function Chip({ label, children, className }: ChipProps) {
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 border border-border px-1.5 py-0.5',
-        'font-mono text-meta text-ink',
+        'inline-flex items-center gap-1.5 rounded-sm border border-border px-1.5 py-0.5',
+        'font-mono text-xs text-ink',
         className,
       )}
     >
@@ -56,7 +57,7 @@ export function Terminal({
   className,
 }: TerminalProps) {
   return (
-    <div className={cn('border-t border-border', className)} data-keep-mono>
+    <div className={cn('chat-call-view', className)} data-keep-mono>
       {command !== undefined ? (
         <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <span className="font-mono text-body text-ink whitespace-pre-wrap break-all">
@@ -92,16 +93,16 @@ export function Terminal({
   )
 }
 
-/** Standardised footer pill — like a Badge but always tabular-nums. */
+/** Standardised footer pill — like a chip, but always tabular-nums. */
 interface FooterPillProps {
-  tone?: 'accent' | 'warn' | 'alert' | 'default'
+  tone?: keyof typeof PILL_TONE
   children: React.ReactNode
 }
 
 export function FooterPill({ tone = 'default', children }: FooterPillProps) {
   return (
-    <Badge variant={tone} className="tabular-nums normal-case tracking-normal">
-      {children}
-    </Badge>
+    <ToneChip tone={PILL_TONE[tone]}>
+      <span className="tabular-nums">{children}</span>
+    </ToneChip>
   )
 }

@@ -49,6 +49,15 @@ describe('approval::resolve request', () => {
     ])
   })
 
+  it('sends the person’s reason with a denial, and with nothing else', async () => {
+    await resolve('s', 'c', 'deny', { reason: 'Use staging' })
+    await resolve('s', 'c', 'allow', { reason: 'Use staging' })
+    expect(call.mock.calls.map(([, body]) => body.reason)).toEqual([
+      'Use staging',
+      undefined,
+    ])
+  })
+
   it('rejects when the answer decided nothing', async () => {
     call.mockResolvedValue({ resolved: false })
     await expect(resolve('s', 'c', 'allow', { pendingAt: 7 })).rejects.toThrow(

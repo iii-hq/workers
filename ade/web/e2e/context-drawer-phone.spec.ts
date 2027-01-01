@@ -54,7 +54,7 @@ test.describe('the context drawer on a phone', () => {
 
     const button = page.locator('[data-context-pane-button]')
     const drawer = page.locator('[data-side-panel-drawer]')
-    await expect(button).toHaveAttribute('aria-label', 'Show context pane')
+    await expect(button).toHaveAttribute('aria-label', /^Context/)
     await button.click()
     await expect(drawer).toBeVisible()
     await expect(drawer).toHaveAttribute('aria-label', 'Context')
@@ -106,13 +106,13 @@ test.describe('the context drawer on a phone', () => {
     const landed = samples.findIndex((s) => s.flash)
     expect(landed, JSON.stringify(samples)).toBeGreaterThan(0)
     // The first frame with the flash already has the drawer gone and the
-    // button back to Show.
+    // button back to naming it.
     expect(samples[landed]).toMatchObject({
       drawer: 'gone',
-      label: 'Show context pane',
+      label: expect.stringMatching(/^Context/),
     })
     await expect(drawer).toHaveCount(0)
-    await expect(button).toHaveAttribute('aria-label', 'Show context pane')
+    await expect(button).toHaveAttribute('aria-label', /^Context/)
     await expect(target).toHaveAttribute('data-flash', 'true')
     await expect(target).toBeInViewport()
     // The 1.2 s flash ends.

@@ -230,56 +230,53 @@ export function JudgeStep({
 
   return (
     <StepLayout
+      onBack={onBack}
+      backDisabled={busy}
       footer={
-        <>
-          <Button variant="outline" onClick={onBack} disabled={busy}>
-            Back
-          </Button>
-          <span ref={footerRef} className="flex min-w-0 items-center gap-2">
-            {plan.length === 0 ? (
-              <Button onClick={() => onNext(answering)} disabled={busy}>
-                {answering.length > 0 ? 'Continue' : 'Skip'}
-              </Button>
-            ) : (
-              <>
-                {/* A key the person does not have never blocks setup: the
+        <span ref={footerRef} className="flex min-w-0 items-center gap-2">
+          {plan.length === 0 ? (
+            <Button onClick={() => onNext(answering)} disabled={busy}>
+              {answering.length > 0 ? 'Continue' : 'Skip'}
+            </Button>
+          ) : (
+            <>
+              {/* A key the person does not have never blocks setup: the
                     hint says what Apply waits on, and Skip goes on without it. */}
-                {missingKey && !busy ? (
-                  <FooterHint target={`judge-${missingKey.option.id}`}>
-                    Paste your{' '}
-                    {missingKey.option.keyOwner ?? missingKey.option.title} key
-                    to apply
-                  </FooterHint>
-                ) : null}
-                {!anyInstalled || incomplete ? (
-                  <Button
-                    variant="ghost"
-                    onClick={() => onNext(answering)}
-                    disabled={busy}
-                  >
-                    Skip
-                  </Button>
-                ) : null}
+              {missingKey && !busy ? (
+                <FooterHint target={`judge-${missingKey.option.id}`}>
+                  Paste your{' '}
+                  {missingKey.option.keyOwner ?? missingKey.option.title} key to
+                  apply
+                </FooterHint>
+              ) : null}
+              {!anyInstalled || incomplete ? (
                 <Button
-                  onClick={() => void apply()}
-                  disabled={busy || incomplete}
+                  variant="ghost"
+                  onClick={() => onNext(answering)}
+                  disabled={busy}
                 >
-                  {running === 'judge' ? (
-                    <LoaderCircle
-                      className="animate-spin motion-reduce:animate-none"
-                      aria-hidden
-                    />
-                  ) : null}
-                  {running === 'judge'
-                    ? 'Setting up'
-                    : anyInstalled
-                      ? 'Apply changes'
-                      : 'Set up a decision model'}
+                  Skip
                 </Button>
-              </>
-            )}
-          </span>
-        </>
+              ) : null}
+              <Button
+                onClick={() => void apply()}
+                disabled={busy || incomplete}
+              >
+                {running === 'judge' ? (
+                  <LoaderCircle
+                    className="animate-spin motion-reduce:animate-none"
+                    aria-hidden
+                  />
+                ) : null}
+                {running === 'judge'
+                  ? 'Setting up'
+                  : anyInstalled
+                    ? 'Apply changes'
+                    : 'Set up a decision model'}
+              </Button>
+            </>
+          )}
+        </span>
       }
     >
       <StepHeader
@@ -476,7 +473,7 @@ function JudgeRow({
               providerId={`judge-${option.id}`}
               label={option.title}
             />
-            <span className="font-sans text-sm font-medium leading-5 text-ink">
+            <span className="font-sans text-base font-medium leading-5 text-ink @lg:text-sm">
               {option.title}
             </span>
             {running && !checked ? (

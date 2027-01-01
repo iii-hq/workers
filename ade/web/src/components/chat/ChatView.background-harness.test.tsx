@@ -18,8 +18,8 @@ import type { BackgroundStore } from './background/background-store'
 // The store the composer's tray gets: which harness it reads, and through
 // which functions (chat harnesses H26). A static render runs no effect, so
 // the store is made and never started: nothing is called.
-vi.mock('./background/ConversationBackground', () => ({
-  ConversationBackground: ({ store }: { store: BackgroundStore | null }) =>
+vi.mock('./background/ConversationWork', () => ({
+  ConversationWork: ({ store }: { store: BackgroundStore | null }) =>
     store ? (
       <div
         data-background-harness={store.harness}

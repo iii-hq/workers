@@ -153,8 +153,10 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 const click = async (label: string) => {
-  const button = [...container.querySelectorAll('button')].find((node) =>
-    node.textContent?.trim().startsWith(label),
+  const button = [...container.querySelectorAll('button')].find(
+    (node) =>
+      node.textContent?.trim().startsWith(label) ||
+      node.getAttribute('aria-label') === label,
   )
   expect(button, label).toBeDefined()
   await act(() => button?.click())
@@ -394,12 +396,11 @@ describe('DecisionSideChat', () => {
       [0, { option: 'Allow once' }],
       [0, { option: 'Always allow' }],
     ])
-    expect(
-      container.querySelector('.decision-side-chat-heading'),
-    ).not.toBeNull()
-    expect(
-      container.querySelector('.decision-side-chat-actions'),
-    ).not.toBeNull()
+    for (const label of ['Keep this side chat', 'Close the side chat'])
+      expect(
+        container.querySelector(`[aria-label="${label}"]`),
+        label,
+      ).not.toBeNull()
   })
 
   it('does not use selected refusal text or fall back to the latest reply', async () => {

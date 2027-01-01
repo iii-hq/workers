@@ -94,6 +94,7 @@ export function KeyChoice({
           onChange={(next) => onChange(defaultKeyInput(detection, next))}
           options={STORE_OPTIONS}
           className="mb-1 w-fit"
+          itemClassName="pointer-coarse:h-11"
         />
       ) : null}
       {store === 'env' ? (
@@ -299,7 +300,7 @@ function PasteInput({
           href={keysUrl}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex w-fit items-center gap-1 rounded-sm font-sans text-xs text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="inline-flex w-fit items-center gap-1 rounded-sm font-sans text-xs text-ink-faint pointer-coarse:min-h-11 pointer-coarse:text-body hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
         >
           Create an API key
           <ExternalLink className="size-4" aria-hidden />

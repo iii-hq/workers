@@ -42,6 +42,8 @@ export function browserListState<T>(
   }
   return {
     read,
+    /** Hear every change, outside React. */
+    listen: subscribe,
     update(change: (current: T) => T): void {
       const next = change(read())
       if (next === value) return

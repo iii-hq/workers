@@ -102,7 +102,7 @@ const settle = () => act(async () => {})
 const input = () =>
   document.body.querySelector('input[name="project-path"]') as HTMLInputElement
 const footer = () =>
-  document.body.querySelector('[role="dialog"] .border-t')?.textContent ?? ''
+  document.body.querySelector('[role="dialog"] footer')?.textContent ?? ''
 /** The highlighted rows by folder name (each row's title is its path). */
 const highlighted = () =>
   [...document.body.querySelectorAll('[data-active="true"]')].map((el) =>

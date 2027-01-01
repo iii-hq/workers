@@ -91,9 +91,7 @@ function GenericObserverSource({
           </div>
         ) : null}
         {empty ? (
-          <span className="font-mono text-meta text-ink-ghost">
-            · every call
-          </span>
+          <span className="font-sans text-xs text-ink-faint">· every call</span>
         ) : null}
       </div>
       {nestedEntries.length > 0 ? (
@@ -207,7 +205,7 @@ export function ObserverSourceSection({
 }) {
   return (
     <>
-      <div className="border-b border-border bg-paper-2 px-3 py-1.5 font-sans text-meta font-semibold text-ink-faint">
+      <div className="border-b border-border bg-paper-2 px-3 py-1.5 font-sans text-xs font-medium text-ink-faint">
         {label}
       </div>
       <ObserverSource activity={activity} />

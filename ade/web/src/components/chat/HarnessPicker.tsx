@@ -1,4 +1,10 @@
-import { Check, ChevronDown, Lock, SlidersHorizontal } from '@iii-workers/icons'
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Lock,
+  SlidersHorizontal,
+} from '@iii-workers/icons'
 import { useState } from 'react'
 import {
   Popover,
@@ -42,7 +48,7 @@ export interface HarnessPickerProps {
 function stateClass(entry: HarnessEntry): string {
   switch (entry.state) {
     case 'sign_in':
-      return 'text-warn'
+      return 'text-attention'
     case 'install':
       return 'text-ink'
     default:
@@ -50,11 +56,17 @@ function stateClass(entry: HarnessEntry): string {
   }
 }
 
+/** A harness a person can get ready: its row leads to where that is done. */
+function canSetUp(entry: HarnessEntry): boolean {
+  return entry.state === 'sign_in' || entry.state === 'install'
+}
+
 /**
  * The composer's Harness chip, first in its bar (chat harnesses M2): who
  * runs this conversation. Its menu lists the catalogue, iii first. On a
  * draft a ready row can be picked; on a started chat `switchBlock` decides
- * each row.
+ * each row. A row that needs a sign-in or an install opens Settings ›
+ * Harnesses, where that is done.
  */
 export function HarnessPicker({
   catalog,
@@ -92,12 +104,24 @@ export function HarnessPicker({
     setOpen(false)
     openGeneralSettingsRow([GENERAL_ANCHOR.harnesses])
   }
-  const lockedNote = locked ? (
-    <span className="flex items-center gap-1 text-xs text-ink-faint">
+  const started = switchBlock !== undefined
+  const canLeave = current.capabilities.switch_from
+  const heading = started && canLeave ? 'Move this chat to' : 'Harness'
+  // What choosing means, as it is true for the harness chosen now.
+  const note = locked ? (
+    <span className="flex items-center gap-1.5">
       <Lock aria-hidden className="size-4 shrink-0" />
       Fixed for this chat
     </span>
-  ) : null
+  ) : started ? (
+    canLeave ? (
+      'Between turns. The new agent gets the earlier messages as text.'
+    ) : null
+  ) : canLeave ? (
+    'You can move the chat later, between turns.'
+  ) : (
+    'Fixed once the chat starts.'
+  )
   const list = (
     <fieldset
       className={cn(
@@ -109,72 +133,98 @@ export function HarnessPicker({
       {catalog.harnesses.map((entry) => {
         const active = entry.id === current.id
         const pickable = harnessPickable(entry)
+        const setUp = canSetUp(entry)
         const state = harnessStateLabel(entry, catalog.default)
         // A ready harness needs no word; one that isn't says why.
         const status = entry.state === 'ready' ? null : state
         const block = switchBlock && !active ? switchBlock(entry) : null
         const reason = !pickable ? entry.detail || null : block
+        const line = reason ?? entry.description
+        const off =
+          locked ||
+          (!setUp && (!pickable || (started && (active || block !== null))))
         return (
           <Pressable
             key={entry.id}
-            aria-label={`Run this chat on ${entry.name} (${state})${reason ? `. ${reason}` : ''}`}
+            aria-label={`${setUp ? `Set up ${entry.name} in Settings` : `Run this chat on ${entry.name}`} (${state})${reason ? `. ${reason}` : ''}`}
             aria-description={
               reason ? undefined : (entry.description ?? undefined)
             }
-            aria-pressed={active}
-            disabled={
-              locked ||
-              !pickable ||
-              (switchBlock !== undefined && (active || block !== null))
-            }
+            aria-pressed={setUp && !active ? undefined : active}
+            disabled={off}
             data-harness-row={entry.id}
             data-harness-state={entry.state}
             className={cn(
-              // A locked or unpickable row stays legible: only `soon` dims.
-              'flex w-full items-center rounded-md text-left transition-colors duration-100 disabled:cursor-default',
+              'flex w-full shrink-0 items-center rounded-md text-left transition-colors duration-100 disabled:cursor-default',
               sheet
-                ? 'min-h-11 gap-3 px-3 py-2'
-                : 'min-h-9 gap-2.5 px-2.5 py-1.5',
+                ? 'min-h-14 gap-3.5 px-3 py-2'
+                : 'min-h-11 gap-3 px-2.5 py-1.5',
               active
                 ? 'bg-surface-selected hover:bg-surface-active'
                 : 'hover:bg-surface-hover disabled:hover:bg-transparent',
-              entry.state === 'soon'
-                ? 'opacity-60 disabled:opacity-60'
-                : 'disabled:opacity-100',
+              // The harness in use stays in full ink; one that can't take the
+              // chat steps back, with its reason under the name.
+              active ? 'disabled:opacity-100' : 'disabled:opacity-60',
             )}
             onClick={() => {
+              if (setUp) {
+                manageHarnesses()
+                return
+              }
               if (entry.id !== current.id) onChange(entry.id)
               setOpen(false)
             }}
           >
-            <span
-              aria-hidden
-              className="flex size-4 shrink-0 items-center justify-center text-ink"
-            >
-              <HarnessMark harness={entry} />
-            </span>
+            <HarnessMark
+              harness={entry}
+              className={sheet ? 'size-5' : undefined}
+            />
             <span className="flex min-w-0 flex-1 flex-col">
               <span
                 className={cn(
                   'truncate text-ink',
-                  sheet ? 'text-base' : 'text-sm leading-5',
+                  sheet ? 'text-base leading-5.5' : 'text-sm leading-5',
                 )}
               >
                 {entry.name}
               </span>
-              {reason ? (
-                <span className="truncate text-xs leading-4 text-ink-faint">
-                  {reason}
+              {line ? (
+                <span
+                  className={cn(
+                    'truncate text-ink-faint',
+                    sheet ? 'text-body leading-4.5' : 'text-xs leading-4',
+                  )}
+                >
+                  {line}
                 </span>
               ) : null}
             </span>
             {status ? (
-              <span className={cn('shrink-0 text-xs', stateClass(entry))}>
+              <span
+                className={cn(
+                  'shrink-0',
+                  sheet ? 'text-sm' : 'text-xs',
+                  stateClass(entry),
+                )}
+              >
                 {status}
               </span>
             ) : null}
             {active ? (
-              <Check aria-hidden className="size-4 shrink-0 text-ink" />
+              <>
+                {started && sheet ? (
+                  <span className="shrink-0 text-body text-ink-faint">
+                    Runs this chat
+                  </span>
+                ) : null}
+                <Check
+                  aria-hidden
+                  className={cn(
+                    'shrink-0 text-ink',
+                    sheet ? 'size-5' : 'size-4',
+                  )}
+                />
+              </>
             ) : null}
           </Pressable>
         )
@@ -197,27 +247,29 @@ export function HarnessPicker({
         </ComposerPill>
         <BottomSheet open={open} onOpenChange={handleOpenChange}>
           <BottomSheetContent
-            heading="Harness"
+            heading={heading}
+            description={note}
             closeLabel="Close harness picker"
             className="max-h-[min(82dvh,720px)]"
           >
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col px-4">
-              {lockedNote ? (
-                <div className="px-3 pb-2">{lockedNote}</div>
-              ) : null}
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col px-2">
               {list}
               {/* The way to Settings stays under the list, like the folder
  sheet's Add folder. */}
-              <div className="mt-1 shrink-0 border-t border-border pt-1">
+              <div className="mt-1 shrink-0 border-t border-edge pt-1">
                 <Pressable
                   onClick={manageHarnesses}
-                  className="flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2 text-left text-base font-medium text-ink hover:bg-surface-hover"
+                  className="flex min-h-12 w-full items-center gap-3.5 rounded-md px-3 py-2 text-left text-base text-ink hover:bg-surface-hover"
                 >
                   <SlidersHorizontal
                     aria-hidden
-                    className="size-4 shrink-0 text-ink-faint"
+                    className="size-5 shrink-0 text-ink-faint"
                   />
-                  Manage harnesses
+                  <span className="min-w-0 flex-1">Manage harnesses</span>
+                  <ChevronRight
+                    aria-hidden
+                    className="size-5 shrink-0 text-ink-faint"
+                  />
                 </Pressable>
               </div>
             </div>
@@ -244,13 +296,15 @@ export function HarnessPicker({
         aria-label="Harness"
         className="max-h-[min(28rem,var(--available-height))] w-80 max-w-[calc(100vw-2rem)]"
       >
-        {/* A heading like the folder picker's, with the way to Settings
- beside it rather than a footer row. */}
-        <div className="flex shrink-0 items-center gap-2 pl-1.5">
-          <span className="flex-1 text-xs font-medium text-ink-faint">
-            Harness
+        {/* The way to Settings sits beside the heading rather than in a
+ footer row. */}
+        <div className="flex shrink-0 items-start gap-2 pl-1.5">
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="text-sm font-medium text-ink">{heading}</span>
+            {note ? (
+              <span className="text-xs leading-4 text-ink-faint">{note}</span>
+            ) : null}
           </span>
-          {lockedNote}
           <IconButton
             label="Manage harnesses"
             size="xs"

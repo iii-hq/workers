@@ -6,8 +6,8 @@
 
 import { useEffect, useState } from 'react'
 
-/** Twice the chip's height, for a dense screen. */
-const EDGE = 64
+/** Twice the composer's square, for a dense screen. */
+const EDGE = 112
 
 const made = new WeakMap<File, Promise<string | undefined>>()
 

@@ -39,7 +39,7 @@ export function TreeView({ input, output, running }: TreeViewProps) {
   const summary = resp ? summariseTree(resp.root) : null
 
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="path">{resp?.path ?? req.path ?? '.'}</Chip>
         {req.max_depth != null ? (
@@ -65,7 +65,7 @@ export function TreeView({ input, output, running }: TreeViewProps) {
           </>
         ) : null}
         {running ? (
-          <span className="font-mono text-meta text-ink-ghost animate-pulse">
+          <span className="font-mono text-xs text-ink-ghost animate-pulse">
             · scanning…
           </span>
         ) : null}

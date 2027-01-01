@@ -1,3 +1,4 @@
+import { Zap } from '@iii-workers/icons'
 import { useId } from 'react'
 import { Switch } from '@/components/shadcn/switch'
 import { formatBinding } from '@/lib/keybindings/bindings'
@@ -62,9 +63,8 @@ interface SpeedControlProps {
 
 /**
  * Fast for the selected model, beside reasoning effort: one row with the
- * chord and a switch. On, the request takes the provider's high-priority
- * inference route; what that trades, in the provider's words, is the row's
- * description for hover and assistive tech.
+ * chord, what it trades in the provider's words, and a switch. On, the
+ * request takes the provider's high-priority inference route.
  */
 export function SpeedControl({
   speeds,
@@ -88,39 +88,53 @@ export function SpeedControl({
       data-speed-control
       title={description}
       className={cn(
-        'flex min-h-8 items-center justify-between gap-3 font-inter',
+        'flex min-h-11 items-center justify-between gap-3 font-inter pointer-fine:min-h-8',
         disabled && 'pointer-events-none',
         className,
       )}
     >
       {/* The switch dims itself. */}
-      <label
-        htmlFor={id}
-        className={cn('text-sm font-medium text-ink', disabled && 'opacity-50')}
+      <span
+        className={cn(
+          'flex min-w-0 flex-1 flex-col text-sm',
+          disabled && 'opacity-50',
+        )}
       >
-        Fast
-      </label>
-      <span className="flex items-center gap-3">
-        <span
-          aria-hidden
-          data-speed-shortcut
-          className={cn(
-            'text-sm tracking-wide text-ink-faint',
-            disabled && 'opacity-50',
-          )}
-        >
-          {formatBinding(TOGGLE_FAST_BINDING).join('')}
+        <span className="flex items-center gap-1.5">
+          <Zap
+            aria-hidden
+            className={cn(
+              'size-4 shrink-0',
+              on ? 'text-ink' : 'text-ink-faint',
+            )}
+          />
+          <label htmlFor={id} className="font-medium text-ink">
+            Fast
+          </label>
+          {/* No chord where there is no keyboard. */}
+          <span
+            aria-hidden
+            data-speed-shortcut
+            className="ml-1 tracking-wide text-ink-faint pointer-coarse:hidden"
+          >
+            {formatBinding(TOGGLE_FAST_BINDING).join('')}
+          </span>
         </span>
-        <Switch
-          id={id}
-          checked={on}
-          disabled={disabled}
-          aria-description={description}
-          onCheckedChange={(checked) =>
-            onChange(checked ? SPEED_FAST : SPEED_STANDARD)
-          }
-        />
+        {fast.description ? (
+          <span aria-hidden className="text-body text-ink-faint">
+            {fast.description.replace(/\.$/, '')}.
+          </span>
+        ) : null}
       </span>
+      <Switch
+        id={id}
+        checked={on}
+        disabled={disabled}
+        aria-description={description}
+        onCheckedChange={(checked) =>
+          onChange(checked ? SPEED_FAST : SPEED_STANDARD)
+        }
+      />
     </div>
   )
 }

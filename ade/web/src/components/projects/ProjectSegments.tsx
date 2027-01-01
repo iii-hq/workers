@@ -8,7 +8,7 @@ export interface ProjectSegment<T extends string> {
 
 /**
  * The project dialog's segmented choice (Auto-compact, Permission prompts):
- * one row of equal segments on a muted track, the checked one raised.
+ * one row of equal segments in a hairline track, the checked one raised.
  *
  * Each segment is a label around a visually hidden native radio sharing one
  * `name`, so assistive tech reads a group of exactly as many choices and
@@ -40,7 +40,7 @@ export function ProjectSegments<T extends string>({
   wrap?: boolean
 }) {
   return (
-    <div className="grid auto-cols-fr grid-flow-col gap-0.5 rounded-lg bg-muted p-0.5">
+    <div className="grid auto-cols-fr grid-flow-col gap-0.5 rounded-lg border border-edge bg-background p-0.75">
       {segments.map((segment) => {
         const checked = value === segment.value
         return (
@@ -48,10 +48,10 @@ export function ProjectSegments<T extends string>({
             key={segment.value}
             data-checked={checked || undefined}
             className={cn(
-              'relative flex cursor-pointer items-center justify-center rounded-md px-2 text-center text-body font-medium text-ink-faint transition-colors duration-(--motion-duration-control) hover:text-ink has-focus-visible:ring-3 has-focus-visible:ring-ring/50 data-checked:bg-background dark:data-checked:bg-input/30 data-checked:text-ink data-checked:shadow-xs data-checked:ring-1 data-checked:ring-border',
+              'relative flex cursor-pointer items-center justify-center rounded-md px-2 text-center text-body font-medium text-ink-faint transition-colors duration-(--motion-duration-control) hover:text-ink has-focus-visible:ring-3 has-focus-visible:ring-ring/50 data-checked:bg-surface-selected data-checked:text-ink',
               wrap
-                ? 'min-h-8 py-1 pointer-coarse:min-h-11'
-                : 'h-8 pointer-coarse:h-11',
+                ? 'min-h-7.5 py-1 pointer-coarse:min-h-11'
+                : 'h-7.5 pointer-coarse:h-11 pointer-coarse:text-sm',
             )}
           >
             <input

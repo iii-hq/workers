@@ -1,9 +1,11 @@
 import {
-  AlertCircle,
   ChevronRight,
+  Folder,
+  FolderGit2,
   FolderPlus,
   History,
   Loader2,
+  X,
 } from '@iii-workers/icons'
 import {
   type KeyboardEvent,
@@ -14,17 +16,21 @@ import {
   useRef,
   useState,
 } from 'react'
-import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
-import { Dialog } from '@/components/shadcn/dialog'
+import { Dialog, DialogClose } from '@/components/shadcn/dialog'
 import {
   PanelDialogContent,
   PanelDialogDescription,
   PanelDialogTitle,
 } from '@/components/ui/FormDialog'
+import { IconButton } from '@/components/ui/IconButton'
 import { KeyHint } from '@/components/ui/KeyHint'
 import { Pressable } from '@/components/ui/Pressable'
-import { DESKTOP_POINTER_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import {
+  DESKTOP_POINTER_QUERY,
+  MOBILE_LAYOUT_QUERY,
+  useMediaQuery,
+} from '@/hooks/use-media-query'
 import {
   listSavedFolders,
   type SavedFolder,
@@ -45,7 +51,13 @@ import {
 } from '@/lib/project-index'
 import { cn } from '@/lib/utils'
 import { errMsg, validateWorkspaceDir } from '@/lib/working-dir'
+import { KeyboardLift } from './ChatSheet'
 import { basename, parentOf } from './FolderBrowser'
+import { asSentence, FolderNotice, type FolderProblem } from './FolderNotice'
+
+// viewport: phone chrome — the sm utilities here are the dialog's
+// phone-vs-desktop presentation (sheet, touch sizes, 16px text), not pane
+// layout; see viewport-breakpoint-conformance.test.ts.
 
 interface OpenFolderPickerProps {
   open: boolean
@@ -122,6 +134,8 @@ export function OpenFolderPicker({
   onAdded,
 }: OpenFolderPickerProps) {
   const pointerFine = useMediaQuery(DESKTOP_POINTER_QUERY)
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
+  const popupRef = useRef<HTMLDivElement>(null)
   const [text, setText] = useState('')
   const [index, setIndex] = useState<ProjectIndex | null>(cachedProjectIndex)
   const [recent, setRecent] = useState<SavedFolder[]>([])
@@ -133,7 +147,7 @@ export function OpenFolderPicker({
   // `/`) and that folder, not its first child, is what Add folder adds.
   const [active, setActive] = useState(0)
   const [busyPath, setBusyPath] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [problem, setProblem] = useState<FolderProblem | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   // New folder: the name being typed in the listing's inline row (null when
@@ -154,7 +168,7 @@ export function OpenFolderPicker({
     if (!open) return
     setText('')
     setActive(0)
-    setError(null)
+    setProblem(null)
     setListings({})
     setNewFolder(null)
     setSavedLoaded(false)
@@ -373,18 +387,26 @@ export function OpenFolderPicker({
     async (raw: string | null) => {
       if (!raw || busyPath) return
       const path = raw.trim().replace(/\/+$/, '') || '/'
-      setError(null)
+      setProblem(null)
       setBusyPath(path)
       const res = await validateWorkspaceDir(path)
       if (!res.ok) {
-        setError(`Can't add ${tildify(path, home)}: ${res.error}`)
+        setProblem({
+          title: "Can't add this folder",
+          path: tildify(path, home),
+          detail: asSentence(res.error),
+        })
         setBusyPath(null)
         return
       }
       try {
         await upsertSavedFolder(res.path)
       } catch (err) {
-        setError(`Can't save this folder: ${errMsg(err)}`)
+        setProblem({
+          title: "Can't save this folder",
+          path: tildify(res.path, home),
+          detail: asSentence(errMsg(err)),
+        })
         setBusyPath(null)
         return
       }
@@ -401,7 +423,7 @@ export function OpenFolderPicker({
     setText(shown === '/' ? '/' : `${shown}/`)
     // Stepping into a folder picks it; the listing is for going further.
     setActive(NONE)
-    setError(null)
+    setProblem(null)
     if (pointerFine) inputRef.current?.focus()
   }
 
@@ -414,11 +436,14 @@ export function OpenFolderPicker({
     const name = raw.trim()
     if (!dir || !name || creating) return
     if (name === '.' || name === '..' || /[/\\]/.test(name)) {
-      setError('A folder name can’t contain / or be . or ..')
+      setProblem({
+        title: 'Choose another name',
+        detail: 'A folder name can’t contain / or be . or ..',
+      })
       return
     }
     const path = dir === '/' ? `/${name}` : `${dir}/${name}`
-    setError(null)
+    setProblem(null)
     setCreating(true)
     try {
       const client = await getIiiClient()
@@ -428,7 +453,11 @@ export function OpenFolderPicker({
       )
       if (res?.code) throw new Error(res.message ?? res.code)
     } catch (err) {
-      setError(`Can't create ${tildify(path, home)}: ${errMsg(err)}`)
+      setProblem({
+        title: "Can't create this folder",
+        path: tildify(path, home),
+        detail: asSentence(errMsg(err)),
+      })
       setCreating(false)
       return
     }
@@ -440,7 +469,7 @@ export function OpenFolderPicker({
   }
   const startNewFolder = (name = '') => {
     if (!pathMode || !dir) return
-    setError(null)
+    setProblem(null)
     setNewFolder(name)
   }
 
@@ -498,10 +527,25 @@ export function OpenFolderPicker({
   let note: ReactNode = null
   if (!loading && rows.length === 0) {
     note = listingError ? (
-      <span className="flex items-start gap-2 text-left text-destructive">
-        <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
-        <span className="min-w-0 [overflow-wrap:anywhere]">{listingError}</span>
-      </span>
+      <FolderNotice
+        tone="alert"
+        problem={{
+          title: "This folder can't be read",
+          detail: `${asSentence(listingError)} Go up one level, or choose another folder.`,
+        }}
+        action={
+          dir && dir !== '/' ? (
+            <Button
+              type="button"
+              variant="secondary"
+              className="max-sm:h-control-touch"
+              onClick={() => go(parentOf(dir))}
+            >
+              Up one level
+            </Button>
+          ) : null
+        }
+      />
     ) : !pathMode && !segment ? (
       <>
         Start with <Mono>~/</Mono> or <Mono>/</Mono> to browse, or type a folder
@@ -513,11 +557,11 @@ export function OpenFolderPicker({
         <Button
           type="button"
           variant="secondary"
-          size="sm"
+          className="max-sm:h-control-touch"
           disabled={creating}
           onClick={() => void createFolder(segment)}
         >
-          <FolderPlus className="mr-0.5 size-4" aria-hidden />
+          <FolderPlus aria-hidden />
           Create “{segment}” here
         </Button>
       </span>
@@ -537,7 +581,10 @@ export function OpenFolderPicker({
       }}
     >
       <PanelDialogContent
-        className="flex h-[min(34rem,calc(100dvh-2rem))] w-[min(38rem,calc(100vw-2rem))] max-w-none flex-col overflow-hidden [--dialog-max-width:none]"
+        ref={popupRef}
+        variant="sheet"
+        showCloseButton={!phone}
+        className="flex h-[min(38rem,calc(100dvh-2rem))] flex-col overflow-hidden [--dialog-max-width:40rem] max-sm:h-[calc(100dvh-1.5rem)]"
         initialFocus={pointerFine ? inputRef : () => false}
         onKeyDown={(event) => {
           if (bindingMatchesEvent(NEW_FOLDER_BINDING, event)) {
@@ -546,31 +593,50 @@ export function OpenFolderPicker({
           }
         }}
       >
-        <div className="flex shrink-0 flex-col gap-1 px-5 pt-5 pr-12">
-          <PanelDialogTitle>Add folder</PanelDialogTitle>
-          <PanelDialogDescription>
+        <KeyboardLift popup={popupRef} />
+        {phone ? (
+          <DialogClose
+            render={
+              <IconButton
+                label="Close"
+                size="touch"
+                tooltip={false}
+                className="absolute top-3 right-1.5"
+              />
+            }
+          >
+            <X className="size-5" aria-hidden />
+          </DialogClose>
+        ) : null}
+        <div className="shrink-0 pt-1.5 pr-14 pl-2 sm:pt-5 sm:pl-5">
+          <PanelDialogTitle>
+            <span className="block max-sm:text-lg max-sm:leading-6 max-sm:font-semibold">
+              Add folder
+            </span>
+          </PanelDialogTitle>
+          <PanelDialogDescription className="sr-only">
             Choose the folder a chat works in: a saved folder, or type a path to
             browse.
           </PanelDialogDescription>
         </div>
 
         {/* The path field: the surface's one control. */}
-        <div className="shrink-0 px-5 pt-4">
-          <div className="relative flex h-11 items-center gap-2.5 rounded-md border border-input bg-transparent px-3.5 shadow-xs dark:bg-input/30 transition duration-(--motion-duration-control) focus-within:border-foreground/30 focus-within:ring-3 focus-within:ring-foreground/10">
+        <div className="shrink-0 px-2 pt-4 sm:px-5">
+          <div className="relative flex h-11 items-center gap-2.5 rounded-md border border-input bg-field px-3.5 transition duration-(--motion-duration-control) focus-within:border-foreground/30 focus-within:ring-3 focus-within:ring-foreground/10">
             {busyPath ? (
               <Loader2
                 className="size-4 shrink-0 animate-spin text-muted-foreground"
                 aria-hidden
               />
             ) : (
-              <FolderGlyph />
+              <Folder className="size-4 shrink-0 text-ink-faint" aria-hidden />
             )}
             <div className="relative min-w-0 flex-1">
               {/* Ghost text: the typed path, invisible, then the completion. */}
               {ghost ? (
                 <div
                   aria-hidden
-                  className="pointer-events-none absolute inset-0 flex items-center overflow-hidden font-mono text-sm whitespace-pre"
+                  className="pointer-events-none absolute inset-0 flex items-center overflow-hidden font-mono text-base whitespace-pre sm:text-sm"
                 >
                   <span className="invisible">{text}</span>
                   <span className="text-muted-foreground/60">{ghost}</span>
@@ -582,7 +648,7 @@ export function OpenFolderPicker({
                 onChange={(event) => {
                   setText(event.target.value)
                   setActive(highlightFor(event.target.value))
-                  setError(null)
+                  setProblem(null)
                 }}
                 onKeyDown={onKeyDown}
                 disabled={busyPath !== null}
@@ -602,7 +668,7 @@ export function OpenFolderPicker({
                 autoCorrect="off"
                 autoComplete="off"
                 spellCheck={false}
-                className="relative h-10 w-full bg-transparent font-mono text-sm text-foreground placeholder:font-inter placeholder:text-muted-foreground focus:outline-none disabled:opacity-60"
+                className="relative h-10 w-full bg-transparent font-mono text-base text-foreground sm:text-sm placeholder:font-inter placeholder:text-muted-foreground focus:outline-none disabled:opacity-60"
               />
             </div>
             {ghost && pointerFine ? (
@@ -611,19 +677,15 @@ export function OpenFolderPicker({
           </div>
         </div>
 
-        {error ? (
-          <div
-            role="alert"
-            className="mx-5 mt-3 flex shrink-0 items-start gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive"
-          >
-            <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
-            <span className="min-w-0 [overflow-wrap:anywhere]">{error}</span>
+        {problem ? (
+          <div className="shrink-0 px-2 pt-3 sm:px-5">
+            <FolderNotice problem={problem} />
           </div>
         ) : null}
 
         {recentChips.length ? (
-          <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto px-5 pt-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            <span className="mr-1 shrink-0 text-xs font-medium text-muted-foreground">
+          <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto px-2 pt-3 [scrollbar-width:none] sm:px-5 [&::-webkit-scrollbar]:hidden">
+            <span className="mr-1 shrink-0 text-body text-ink-faint">
               Recent
             </span>
             {recentChips.map((project) => (
@@ -631,11 +693,11 @@ export function OpenFolderPicker({
                 key={project.path}
                 type="button"
                 variant="secondary"
-                size="sm"
+                size="lg"
                 title={tildify(project.path, home)}
                 disabled={busyPath !== null}
                 onClick={() => void add(project.path)}
-                className="max-w-44"
+                className="max-w-44 max-sm:h-control-touch"
               >
                 <History
                   className="size-4 shrink-0 text-muted-foreground"
@@ -650,17 +712,17 @@ export function OpenFolderPicker({
         ) : null}
 
         {/* Where the listing is: crumbs that jump, and what it holds. */}
-        <div className="flex min-h-9 shrink-0 items-center gap-2 px-5 pt-4 pb-1.5">
+        <div className="mt-3 flex min-h-12 shrink-0 items-center gap-2 border-t border-edge px-2 sm:px-5">
           {pathMode ? (
             <nav
               aria-label="Folder"
               className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             >
-              <ol className="flex items-center gap-0.5">
+              <ol className="-ml-1 flex items-center font-mono">
                 {crumbs.map((crumb, i) => {
                   const last = i === crumbs.length - 1
                   return (
-                    <li key={crumb.path} className="flex items-center gap-0.5">
+                    <li key={crumb.path} className="flex items-center">
                       {i > 0 ? (
                         <ChevronRight
                           className="size-4 shrink-0 text-muted-foreground/50"
@@ -671,7 +733,7 @@ export function OpenFolderPicker({
                         onClick={() => go(crumb.path)}
                         aria-current={last ? 'location' : undefined}
                         className={cn(
-                          'inline-flex h-6 items-center rounded-md px-1.5 text-sm transition-colors duration-(--motion-duration-control) hover:bg-surface-hover',
+                          'inline-flex h-7 items-center rounded-md px-1 text-sm transition-colors duration-(--motion-duration-control) hover:bg-surface-hover max-sm:h-11',
                           last
                             ? 'font-medium text-foreground'
                             : 'text-muted-foreground hover:text-foreground',
@@ -689,7 +751,7 @@ export function OpenFolderPicker({
               {segment ? `Folders named “${segment}”` : 'Saved folders'}
             </span>
           )}
-          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+          <span className="shrink-0 text-body text-ink-faint tabular-nums max-sm:hidden">
             {pathMode && folderListing
               ? countLabel(folderListing.folders)
               : !pathMode && segment
@@ -702,12 +764,11 @@ export function OpenFolderPicker({
             <Button
               type="button"
               variant="quiet"
-              size="sm"
-              className="-mr-2 shrink-0"
+              className="-mr-2 max-sm:h-control-touch"
               disabled={busyPath !== null}
               onClick={() => go(home)}
             >
-              <FolderGlyph />
+              <Folder aria-hidden />
               Browse
             </Button>
           ) : null}
@@ -715,13 +776,12 @@ export function OpenFolderPicker({
             <Button
               type="button"
               variant="quiet"
-              size="sm"
-              className="-mr-2 shrink-0"
+              className="-mr-2 max-sm:h-control-touch"
               disabled={busyPath !== null || creating}
               onClick={() => startNewFolder()}
               title={`New folder in ${tildify(dir, home)}`}
             >
-              <FolderPlus className="size-4" aria-hidden />
+              <FolderPlus aria-hidden />
               New folder
               {pointerFine ? <KeyHint binding={NEW_FOLDER_BINDING} /> : null}
             </Button>
@@ -733,11 +793,11 @@ export function OpenFolderPicker({
           id="add-project-list"
           role="listbox"
           aria-label="Folders"
-          className="mx-3 mb-3 min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-lg border border-border p-1"
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-2 sm:px-3"
         >
           {newFolder !== null && dir ? (
             <form
-              className="mb-0.5 flex h-9 items-center gap-2.5 rounded-md bg-muted px-2.5"
+              className="mb-0.5 flex h-12 items-center gap-3 rounded-md bg-muted px-2 sm:h-11"
               onSubmit={(event) => {
                 event.preventDefault()
                 void createFolder(newFolder)
@@ -775,11 +835,17 @@ export function OpenFolderPicker({
                 spellCheck={false}
                 autoCapitalize="off"
                 autoComplete="off"
-                className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
+                className="min-w-0 flex-1 bg-transparent text-base text-foreground outline-none placeholder:text-muted-foreground sm:text-sm"
               />
-              <span className="shrink-0 text-xs text-muted-foreground">
-                {creating ? 'Creating…' : '↵ create · esc cancel'}
-              </span>
+              {pointerFine ? (
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  {creating ? 'Creating…' : '↵ create · esc cancel'}
+                </span>
+              ) : (
+                <Button type="submit" disabled={creating || !newFolder.trim()}>
+                  {creating ? 'Creating…' : 'Create'}
+                </Button>
+              )}
             </form>
           ) : null}
           {loading ? (
@@ -794,7 +860,7 @@ export function OpenFolderPicker({
                   <div
                     key={fade}
                     className={cn(
-                      'h-9 animate-pulse rounded-lg bg-muted/60',
+                      'h-11 animate-pulse rounded-md bg-muted/60 motion-reduce:animate-none',
                       fade,
                     )}
                   />
@@ -802,7 +868,7 @@ export function OpenFolderPicker({
               )}
             </div>
           ) : note ? (
-            <div className="flex h-full min-h-32 items-center justify-center px-6 text-center text-sm text-muted-foreground">
+            <div className="flex h-full min-h-32 items-center justify-center px-3 text-center text-sm text-muted-foreground">
               <span>{note}</span>
             </div>
           ) : (
@@ -812,10 +878,10 @@ export function OpenFolderPicker({
                 key={section.id}
                 role="group"
                 aria-label={section.label ?? undefined}
-                className="space-y-0.5 pb-1 last:pb-0"
+                className="pb-1 last:pb-0"
               >
                 {section.label ? (
-                  <div className="px-2.5 pt-2 pb-1 text-xs font-medium text-muted-foreground">
+                  <div className="px-2 pt-2 pb-1 text-body text-ink-faint">
                     {section.label}
                   </div>
                 ) : null}
@@ -844,24 +910,21 @@ export function OpenFolderPicker({
         </div>
 
         {/* The decision: exactly which folder, then Cancel / Add. */}
-        <div className="flex shrink-0 items-center gap-3 border-t border-border bg-muted/40 px-5 py-3">
-          <span className="flex min-w-0 flex-1 items-center gap-2 text-sm text-muted-foreground">
+        <footer className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-t border-edge px-2 pt-3 sm:px-5 sm:pb-3">
+          <span className="min-w-0 flex-1 truncate text-sm text-ink-faint max-sm:basis-full">
             {target ? (
-              <>
-                <FolderGlyph />
-                <span className="truncate font-mono text-body text-foreground">
-                  {tildify(target, home)}
-                </span>
-              </>
+              <span className="font-mono text-body">
+                {tildify(target, home)}
+              </span>
             ) : (
-              <span className="truncate">Pick a folder to add</span>
+              'Pick a folder to add'
             )}
           </span>
           <Button
             type="button"
             variant="secondary"
-            size="sm"
-            className="pointer-coarse:hidden"
+            size="lg"
+            className="max-sm:hidden"
             disabled={busyPath !== null}
             onClick={() => onOpenChange(false)}
           >
@@ -869,7 +932,8 @@ export function OpenFolderPicker({
           </Button>
           <Button
             type="button"
-            size="sm"
+            size="lg"
+            className="max-sm:h-12 max-sm:flex-1"
             disabled={!target || busyPath !== null}
             onClick={() => void add(target)}
           >
@@ -881,7 +945,7 @@ export function OpenFolderPicker({
               </span>
             ) : null}
           </Button>
-        </div>
+        </footer>
       </PanelDialogContent>
     </Dialog>
   )
@@ -906,6 +970,7 @@ function FolderRow({
   onOpen: () => void
   onAdd: () => void
 }) {
+  const RowIcon = row.git ? FolderGit2 : Folder
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the path field owns the keys (aria-activedescendant); the row only takes the pointer
     <div
@@ -920,7 +985,7 @@ function FolderRow({
         // Hover is only a wash: it never moves the selection, so passing
         // over a subfolder on the way to "Add folder" can't change what
         // it adds. The arrows and the search move the selection.
-        'group/row flex min-h-12 w-full cursor-pointer scroll-my-1 items-center gap-3 rounded-md pr-1.5 pl-2.5 transition-colors duration-(--motion-duration-control) hover:bg-surface-hover pointer-fine:min-h-9',
+        'group/row flex min-h-12 w-full cursor-pointer scroll-my-1 items-center gap-3 rounded-md px-2 transition-colors duration-(--motion-duration-control) hover:bg-surface-hover sm:min-h-11',
         active && 'bg-surface-hover',
       )}
     >
@@ -930,14 +995,17 @@ function FolderRow({
           aria-hidden
         />
       ) : (
-        <FolderGlyph />
+        <RowIcon
+          className="size-5 shrink-0 text-ink-faint sm:size-4.5"
+          aria-hidden
+        />
       )}
       <span className="flex min-w-0 flex-1 items-baseline gap-2">
-        <span className="max-w-[65%] shrink-0 truncate text-sm text-foreground">
+        <span className="max-w-[65%] shrink-0 truncate text-base text-foreground sm:text-sm">
           <Highlighted text={row.name} ranges={row.ranges} />
         </span>
         {row.showWhere ? (
-          <span className="min-w-0 truncate text-sm text-muted-foreground">
+          <span className="min-w-0 truncate text-body text-ink-faint">
             {tildify(parentOf(row.path), home)}
           </span>
         ) : null}
@@ -955,7 +1023,7 @@ function FolderRow({
         <Button
           type="button"
           variant="secondary"
-          size="xs"
+          size="sm"
           tabIndex={-1}
           disabled={disabled}
           onClick={(event) => {

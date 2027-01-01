@@ -641,7 +641,7 @@ describe('the last auto-compactions', () => {
     const entry = dialog().querySelector(
       '[data-autocompact-log="s-ledger"]',
     ) as HTMLButtonElement
-    expect(entry.textContent).toBe('Ledger reconciliation601k → 40k5m')
+    expect(entry.textContent).toBe('Ledger reconciliation5m601k → 40k')
     await act(async () => entry.click())
     expect(mocks.openConversation).toHaveBeenCalledWith('s-ledger')
     expect(onOpenChange).toHaveBeenCalledWith(false)

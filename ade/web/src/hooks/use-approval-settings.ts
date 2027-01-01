@@ -18,6 +18,8 @@ interface UseApprovalSettingsResult {
   addAlwaysAllow(functionId: string): Promise<void>
   removeAlwaysAllow(functionId: string): Promise<void>
   approveAlways(functionId: string, namespace?: string): Promise<void>
+  /** Takes what the gate has now, after something else wrote it. */
+  refresh(): Promise<void>
 }
 
 /**
@@ -112,9 +114,8 @@ export function useApprovalSettings(
         if (activeRef.current === sessionId) setSettings(next)
       } catch (err) {
         console.error('[approval-settings] set_mode failed', err)
-        if (activeRef.current === sessionId && previous) {
-          setSettings(previous)
-        }
+        // Read by the updater: the one above may not have run yet.
+        if (activeRef.current === sessionId) setSettings((s) => previous ?? s)
       }
     },
     [sessionId],
@@ -143,9 +144,8 @@ export function useApprovalSettings(
         if (activeRef.current === sessionId) setSettings(next)
       } catch (err) {
         console.error('[approval-settings] add_always_allow failed', err)
-        if (activeRef.current === sessionId && previous) {
-          setSettings(previous)
-        }
+        // Read by the updater: the one above may not have run yet.
+        if (activeRef.current === sessionId) setSettings((s) => previous ?? s)
       }
     },
     [sessionId],
@@ -168,9 +168,8 @@ export function useApprovalSettings(
         if (activeRef.current === sessionId) setSettings(next)
       } catch (err) {
         console.error('[approval-settings] remove_always_allow failed', err)
-        if (activeRef.current === sessionId && previous) {
-          setSettings(previous)
-        }
+        // Read by the updater: the one above may not have run yet.
+        if (activeRef.current === sessionId) setSettings((s) => previous ?? s)
       }
     },
     [sessionId],
@@ -207,18 +206,23 @@ export function useApprovalSettings(
         if (activeRef.current === sessionId) setSettings(next)
       } catch (err) {
         console.error('[approval-settings] approve_always failed', err)
-        if (activeRef.current === sessionId && previous) {
-          setSettings(previous)
-        }
+        // Read by the updater: the one above may not have run yet.
+        if (activeRef.current === sessionId) setSettings((s) => previous ?? s)
         throw err
       }
     },
     [sessionId],
   )
 
+  const refresh = useCallback(async () => {
+    const next = await getApprovalSettings(sessionId)
+    if (activeRef.current === sessionId) setSettings(next)
+  }, [sessionId])
+
   return {
     settings,
     loaded,
+    refresh,
     setMode,
     addAlwaysAllow,
     removeAlwaysAllow,

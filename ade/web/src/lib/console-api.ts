@@ -184,7 +184,7 @@ import {
 import { SettingsDeck } from '@/components/ui/SettingsDeck'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { LiveBadge } from '@/components/ui/LiveBadge'
-import { ProjectDot as ProjectFolder } from '@/components/projects/ProjectDot'
+import { FolderGlyph as ProjectFolder } from '@/components/projects/ProjectDot'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import {

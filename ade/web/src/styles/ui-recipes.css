@@ -695,66 +695,6 @@ a.iii-ui-tree-item {
   transition-delay: 0s;
 }
 
-/* A fired observer uses the same CollapsibleCard while compact and expanded.
- * The transparent state is only presentation; the mounted disclosure content
- * remains available for the existing grid-track expansion transition. */
-.observer-activity-collapsible--compact {
-  overflow: visible;
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-}
-
-.observer-activity-collapsible {
-  transition:
-    border-color var(--motion-duration-control) var(--motion-ease-standard),
-    background-color var(--motion-duration-control) var(--motion-ease-standard),
-    box-shadow var(--motion-duration-panel) var(--motion-ease-standard);
-}
-
-/* Compact, the row's hover is a rounded wash that reaches 8px past the
-   glyph and the text on both sides (the negative margin keeps the glyph
-   on the column of the rows around it), so the fill never butts against
-   the icon. Open, the trigger is the card's own padded head. */
-.observer-activity-collapsible > .observer-activity-collapsible__trigger {
-  width: calc(100% + 1rem);
-  margin-inline: -0.5rem;
-  padding: 0.375rem 0.5rem;
-  border-radius: var(--radius-md);
-  transition:
-    padding var(--motion-duration-panel) var(--motion-ease-standard),
-    margin var(--motion-duration-panel) var(--motion-ease-standard),
-    width var(--motion-duration-panel) var(--motion-ease-standard),
-    background-color var(--motion-duration-control) var(--motion-ease-standard);
-}
-
-.observer-activity-collapsible[data-state="open"]
-  > .observer-activity-collapsible__trigger {
-  width: 100%;
-  margin-inline: 0;
-  padding: 1rem;
-  border-radius: 0;
-  transition-timing-function: var(--motion-ease-enter);
-}
-
-/* viewport: phone chrome — touch padding on phones */
-@media (max-width: 640px) {
-  .observer-activity-collapsible > .observer-activity-collapsible__trigger {
-    padding-block: 0.25rem;
-  }
-
-  .observer-activity-collapsible[data-state="open"]
-    > .observer-activity-collapsible__trigger {
-    width: 100%;
-    margin-inline: 0;
-  }
-
-  .observer-activity-collapsible[data-state="open"]
-    > .observer-activity-collapsible__trigger {
-    padding: 0.75rem;
-  }
-}
-
 .function-call-active-collapsible[data-disabled="true"] {
   opacity: 1;
 }
@@ -1944,9 +1884,7 @@ a.iii-ui-tree-item {
 
 @media (prefers-reduced-motion: reduce) {
   .activity-status-icon > [data-activity-status-layer],
-  .function-call-status-copy > [data-function-status-text],
-  .observer-activity-collapsible,
-  .observer-activity-collapsible > .observer-activity-collapsible__trigger {
+  .function-call-status-copy > [data-function-status-text] {
     filter: none;
     transform: none;
     transition: none;

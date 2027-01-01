@@ -2,12 +2,18 @@ import { formatRelative } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
+  ArrowDown,
+  ArrowUp,
   BookmarkPlus,
+  Bot,
+  Check,
   ChevronDown,
   ChevronRight,
   ChevronsUp,
   ChevronUp,
+  CircleAlert,
   CircleCheck,
+  CircleX,
   Copy,
   EllipsisVertical,
   ExternalLink,
@@ -26,16 +32,13 @@ import {
   ImageIcon,
   Layers,
   MessagesSquare,
-  Plus,
   SquareTerminal,
   Ticket,
   Trash2,
   TriangleAlert,
-  X,
 } from '@iii-workers/icons'
 import {
   type ButtonHTMLAttributes,
-  type CSSProperties,
   createContext,
   Fragment,
   forwardRef,
@@ -49,6 +52,7 @@ import {
   useState,
 } from 'react'
 import { observerDisplayName } from '@/components/observer-activity/model'
+import { observerTrigger } from '@/components/observer-activity/observer-words'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
 import {
@@ -56,6 +60,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
+import { MenuSheetTitle } from '@/components/sidebar/MenuSheetTitle'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import {
   DropdownMenu,
@@ -78,7 +83,6 @@ import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
-import { TreeItemAction } from '@/components/ui/TreeItemAction'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
@@ -142,6 +146,11 @@ import {
   useHiddenSections,
 } from '@/lib/context-groups'
 import { openChatFile } from '@/lib/file-navigation'
+import {
+  DEFAULT_HARNESS_ID,
+  harnessEntry,
+  useHarnessCatalog,
+} from '@/lib/harnesses'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import {
   githubPullRequest,
@@ -167,7 +176,6 @@ import {
 import { cn } from '@/lib/utils'
 import type { Attachment, Conversation, SystemMessage } from '@/types/chat'
 import type { ContextSectionSummary } from '@/types/injectable-ui'
-import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import {
   downloadStoredAttachment,
   formatSize,
@@ -189,34 +197,36 @@ import {
 import {
   attachmentSize,
   copyLinkEntry,
+  Failed,
   fileIconFor,
   type GridImage,
   ImageGrid,
   ItemMenu,
   type ItemMenuEntry,
   menuIcons,
+  Running,
+  SectionButton,
+  StatePill,
   shareEntry,
   subagentStatusText,
 } from './context-items-rows'
+import { HarnessMark } from './HarnessMark'
 import type { ReadPullRequest } from './LinkItemDialog'
 import {
   LinkedItemMenu,
   LinkItemButton,
   linkedItemRow,
 } from './linked-item-rows'
-import {
-  ObserverDetailDialog,
-  ObserverStatus,
-  observerTrigger,
-} from './ObserverDetailDialog'
+import { ObserverDetailDialog, ObserverStatus } from './ObserverDetailDialog'
 import { ReorderHandle, type ReorderTarget } from './ReorderHandle'
+import { SUBAGENT_ICON_COMPONENTS } from './subagent-icons'
 import { WorktreeOf } from './WorktreeOf'
 
 /**
  * Coloured trailing text is a plain span: the tree recipe's `__meta` class
  * sets its own colour unlayered, so a colour utility on it would lose.
  */
-const deltaClassName = 'font-mono text-meta leading-4 tabular-nums'
+const deltaClassName = 'font-mono text-body leading-4.5 tabular-nums'
 
 /** Sub-agents are what people come here for; every other section shows less. */
 const SUBAGENT_CAP = 5
@@ -274,8 +284,11 @@ interface ChatContextPanelProps {
     entryId?: string
     messageId?: string
   }) => void
-  /** The phone drawer: the filter chips under the header. */
+  /** A phone's Context page: the filter chips, and rows for a thumb. */
   phone?: boolean
+  /** What fills the context (`ContextUsageRow`), above a phone's sections:
+   *  beside the chat, the header's meter already says it in numbers. */
+  usage?: ReactNode
   /**
    * The engine's side chats (chat-projects §2.3): the Sidechats section,
    * after Checklists, with "+ New". Absent: no section (the pane's own side chat tab).
@@ -303,7 +316,7 @@ interface LinkRow {
   sessionId?: string
 }
 
-/** The phone drawer's filter chips (§1.3.6), and the sections each shows. */
+/** The Context page's filter chips (§1.3.6), and the sections each shows. */
 type ContextFilter =
   | 'all'
   | 'checklists'
@@ -339,14 +352,6 @@ const PR_STATE_LABEL: Record<PullRequestRow['state'], string> = {
   draft: 'Draft',
   merged: 'Merged',
   closed: 'Closed',
-}
-
-/** The pull request icon's tint by state (open, merged, closed; a draft stays quiet). */
-const PR_STATE_COLOR: Record<PullRequestRow['state'], string | undefined> = {
-  open: 'green',
-  draft: undefined,
-  merged: 'purple',
-  closed: 'rose',
 }
 
 function openSourceControl(cwd: string) {
@@ -393,9 +398,16 @@ export function ChatContextPanel({
   finishedChecklists = [],
   onShowInConversation,
   phone = false,
+  usage,
   sideChats,
 }: ChatContextPanelProps) {
   useDateTimeFormat()
+  const capabilities = useKnownChatCapabilities()
+  const harnesses = useHarnessCatalog(capabilities.harnesses)
+  const harnessOf = (child: Conversation) =>
+    capabilities.harnesses
+      ? harnessEntry(harnesses, child.harness ?? DEFAULT_HARNESS_ID)
+      : null
   const [filter, setFilter] = useState<ContextFilter>('all')
   const workingDir = conversation.workingDir ?? null
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
@@ -1073,7 +1085,7 @@ export function ChatContextPanel({
   const prRows = capRows(listedPrs, SECTION_CAP, !!expanded.prs)
   const linkedRows = capRows(otherLinked, SECTION_CAP, !!expanded.linked)
   // Links can be written once the chat is on the server.
-  const canLink = useKnownChatCapabilities().links && !conversation.draft
+  const canLink = capabilities.links && !conversation.draft
   // The newest one: it adds to what was dismissed when it is called.
   const dismiss = useRef(onDismissPullRequest)
   useEffect(() => {
@@ -1145,7 +1157,7 @@ export function ChatContextPanel({
           label="Checklists"
           count={finishedChecklists.length}
           brief={
-            <span className="truncate text-ink">
+            <span className="truncate">
               {checklistTitle(finishedChecklists[0] as FinishedChecklist)}
             </span>
           }
@@ -1154,10 +1166,7 @@ export function ChatContextPanel({
             const open = listOpen[list.finishedAt] ?? index === 0
             const ago = formatRelative(list.finishedAt)
             return (
-              <div
-                key={list.finishedAt}
-                className={cn(open && 'rounded-sm bg-surface pb-1')}
-              >
+              <div key={list.finishedAt} className={cn(open && 'pb-2')}>
                 <Row
                   icon={<CircleCheck aria-hidden className="text-ok" />}
                   label={checklistTitle(list)}
@@ -1180,7 +1189,7 @@ export function ChatContextPanel({
                   }
                 />
                 {open ? (
-                  <div className="pl-5">
+                  <div className="pl-7.5">
                     <ChecklistGroups
                       groups={checklistProgress(list).groups}
                       running={false}
@@ -1206,7 +1215,7 @@ export function ChatContextPanel({
         label="Tracking"
         count={tracking.items.length}
         brief={
-          <span className="truncate text-ink-faint">
+          <span className="truncate">
             {tracking.items[0]
               ? `${tracking.items[0].title}${tracking.items[0].progress !== null ? ` · ${tracking.items[0].progress}%` : ''}`
               : 'Ask in chat to add tracking'}
@@ -1222,7 +1231,7 @@ export function ChatContextPanel({
         label="Project"
         brief={
           workingDir ? (
-            <span className="truncate font-mono text-ink-ghost">
+            <span className="truncate font-mono text-xs">
               {branch ?? basename(workingDir)}
               {summary && summary.changed > 0
                 ? ` · ${summary.changed} changed`
@@ -1291,12 +1300,7 @@ export function ChatContextPanel({
                 ) : null}
               </DropdownMenuContent>
             </DropdownMenu>
-            {gitLoading ? (
-              <div className="flex flex-col gap-2 px-3 py-1.5" aria-hidden>
-                <Skeleton className="h-3 w-40" />
-                <Skeleton className="h-3 w-28" />
-              </div>
-            ) : null}
+            {gitLoading ? <SectionSkeleton /> : null}
             {branch ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -1308,9 +1312,7 @@ export function ChatContextPanel({
                     meta={
                       <>
                         {summary && summary.ahead > 0 ? (
-                          <span className={uiClasses.treeItemMeta}>
-                            {summary.ahead} ahead
-                          </span>
+                          <span>{summary.ahead} ahead</span>
                         ) : null}
                         <ChevronDown aria-hidden className="size-4" />
                       </>
@@ -1380,9 +1382,7 @@ export function ChatContextPanel({
                     false,
                   )
                 }
-                meta={
-                  <span className={uiClasses.treeItemMeta}>draft in chat</span>
-                }
+                meta="draft in chat"
               />
             ) : null}
           </>
@@ -1403,7 +1403,7 @@ export function ChatContextPanel({
           label="Changes"
           count={changedFiles}
           brief={
-            <span className="truncate text-ink-faint">
+            <span className="truncate">
               {changedRepos.length > 1
                 ? `${changedFiles} files in ${changedRepos.length} repositories`
                 : `${changedFiles} ${changedFiles === 1 ? 'file' : 'files'}`}
@@ -1430,7 +1430,7 @@ export function ChatContextPanel({
                     ariaLabel={`${basename(root)}, ${repoSummary.files.length} changed`}
                     onActivate={() => openSourceControl(root)}
                     meta={
-                      <span className={uiClasses.treeItemMeta}>
+                      <span className="font-mono">
                         {repoSummary.files.length}
                       </span>
                     }
@@ -1453,10 +1453,7 @@ export function ChatContextPanel({
       ) : null,
     tickets: ticketsLoading ? (
       <Section id="tickets" label="Tickets">
-        <div className="flex flex-col gap-2 px-3 py-1.5" aria-hidden>
-          <Skeleton className="h-3 w-44" />
-          <Skeleton className="h-3 w-28" />
-        </div>
+        <SectionSkeleton />
       </Section>
     ) : tickets.length > 0 ? (
       <Section
@@ -1489,6 +1486,7 @@ export function ChatContextPanel({
           action={
             canLink ? (
               <LinkItemButton
+                phone={phone}
                 sessionId={conversation.id}
                 repo={repo}
                 readPullRequest={ghVia ? readPullRequest : undefined}
@@ -1497,13 +1495,10 @@ export function ChatContextPanel({
           }
           brief={
             failingPrs > 0 ? (
-              <>
-                <StatusDot tone="alert" />
-                <span className="text-ink">{failingPrs} failing</span>
-              </>
+              <span className="text-alert-strong">{failingPrs} failing</span>
             ) : runningPrs.length > 0 ? (
               <>
-                <StatusDot tone="accent" pulse />
+                <Running />
                 <span className="text-ink">
                   {runningPrs.length === 1
                     ? checksText(runningPrs[0])
@@ -1519,10 +1514,9 @@ export function ChatContextPanel({
               <Row
                 key={`${pr.repo}#${pr.number}`}
                 icon={<GitPullRequest aria-hidden />}
-                color={stateRead ? PR_STATE_COLOR[pr.state] : undefined}
                 label={
                   <>
-                    <span className="mr-1.5 font-mono text-xs text-ink-faint">
+                    <span className="mr-1.5 font-mono text-body text-ink-faint">
                       #{pr.number}
                     </span>
                     {pr.title}
@@ -1558,12 +1552,9 @@ export function ChatContextPanel({
                 }
                 meta={
                   stateRead ? (
-                    <span
-                      data-pr-state={pr.state}
-                      className="rounded-sm bg-surface px-1.5 text-meta leading-4 text-ink-faint"
-                    >
+                    <StatePill data-pr-state={pr.state}>
                       {PR_STATE_LABEL[pr.state]}
-                    </span>
+                    </StatePill>
                   ) : null
                 }
                 actions={
@@ -1648,15 +1639,14 @@ export function ChatContextPanel({
             onToggle={() => toggle('linked')}
           />
           {listedPrs.length + otherLinked.length === 0 ? (
-            <p className="px-2 py-1.5 font-inter text-xs text-ink-faint">
-              Nothing linked yet.
-            </p>
+            <SectionNote>Nothing linked yet.</SectionNote>
           ) : null}
           {prError ? (
             <StatusPanel
               variant="alert"
               role="alert"
-              className="mx-2 mt-1"
+              className="mx-2.5 my-1"
+              icon={<CircleAlert className="size-full" />}
               headline="Not changed"
               detail={prError}
               action={
@@ -1675,8 +1665,10 @@ export function ChatContextPanel({
           label="Images"
           count={images.length}
           extra={
-            <span className="flex items-center gap-1 text-meta font-normal text-ink-faint">
-              <span aria-hidden>· ↑</span> Sent <span aria-hidden>· ↓</span>{' '}
+            <span className="flex shrink-0 items-center gap-1 text-body">
+              <ArrowUp aria-hidden className="size-3.5" />
+              Sent
+              <ArrowDown aria-hidden className="ml-1 size-3.5" />
               Received
             </span>
           }
@@ -1684,6 +1676,7 @@ export function ChatContextPanel({
           <ImageGrid
             images={imageRows.shown}
             sessionId={conversation.id}
+            phone={phone}
             hidden={imageRows.hidden}
             onShowMore={() => toggle('images')}
           />
@@ -1730,17 +1723,12 @@ export function ChatContextPanel({
                     ariaLabel={`Open ${item.name}`}
                     onActivate={open}
                     meta={
-                      size ? (
-                        <span
-                          className={cn(uiClasses.treeItemMeta, 'font-mono')}
-                        >
-                          {size}
-                        </span>
-                      ) : null
+                      size ? <span className="font-mono">{size}</span> : null
                     }
                     actions={
                       <ItemMenu
                         label={`Actions for ${item.name}`}
+                        title={item.name}
                         entries={[
                           ...(open
                             ? [
@@ -1785,29 +1773,26 @@ export function ChatContextPanel({
         count={sideChats.rows.length || undefined}
         extra={
           sideChats.rows.some((row) => row.running) ? (
-            <span className="flex items-center gap-1.5 text-meta font-normal text-ink">
-              <StatusDot tone="accent" pulse />
+            <RunningCount>
               {sideChats.rows.filter((row) => row.running).length} running
-            </span>
+            </RunningCount>
           ) : null
         }
         action={
-          <Button
-            variant="quiet"
-            size="sm"
+          <SectionButton
+            phone={phone}
             data-side-chat-new=""
             disabled={sideChats.opening}
             onClick={sideChats.onNew}
           >
-            <Plus aria-hidden className="size-4" />
             New
-          </Button>
+          </SectionButton>
         }
       >
         {sideChats.rows.length === 0 ? (
-          <p className="px-2 py-1.5 font-inter text-xs text-ink-faint">
+          <SectionNote>
             No side chats yet. “Side chat” on a reply, or New, starts one.
-          </p>
+          </SectionNote>
         ) : null}
         {sideChats.rows.map((row) => (
           <Row
@@ -1815,7 +1800,7 @@ export function ChatContextPanel({
             data-side-chat-row={row.id}
             icon={
               row.running ? (
-                <StatusDot tone="accent" pulse />
+                <Running className="text-ink" />
               ) : (
                 <MessagesSquare aria-hidden />
               )
@@ -1825,13 +1810,14 @@ export function ChatContextPanel({
             ariaLabel={`Open side chat ${row.title}${row.running ? ' (running)' : ''}`}
             onActivate={() => sideChats.onOpen(row.id)}
             meta={
-              <span className={uiClasses.treeItemMeta} data-keep-mono="">
+              <span className="font-mono" data-keep-mono="">
                 {sideChatRowMeta(row, (at) => shortAge(at))}
               </span>
             }
             actions={
               <ItemMenu
                 label={`Actions for ${row.title}`}
+                title={row.title}
                 entries={[
                   {
                     label: 'Open',
@@ -1850,9 +1836,8 @@ export function ChatContextPanel({
                   },
                   {
                     label: 'Delete…',
-                    icon: (
-                      <Trash2 aria-hidden className="size-4 text-ink-faint" />
-                    ),
+                    icon: <Trash2 aria-hidden />,
+                    destructive: true,
                     onSelect: () => sideChats.onDelete(row.id),
                   },
                 ]}
@@ -1870,24 +1855,32 @@ export function ChatContextPanel({
           count={subagentTotal}
           extra={
             activeCount > 0 ? (
-              <span className="flex items-center gap-1.5 text-meta font-normal text-ink">
-                <StatusDot tone="accent" pulse />
-                {activeCount} active
-              </span>
+              <RunningCount>{activeCount} active</RunningCount>
             ) : null
           }
         >
           {subagentRows.shown.map(({ child, status, appearance }) => {
             const Icon = SUBAGENT_ICON_COMPONENTS[appearance.icon]
+            // An icon it was given says more than the harness that runs it;
+            // without one, the harness's mark tells the agents apart.
+            const harness = child.subagentAppearance?.icon
+              ? null
+              : harnessOf(child)
             return (
               <Row
                 key={child.id}
-                icon={<Icon aria-hidden />}
+                icon={
+                  harness ? (
+                    <HarnessMark harness={harness} className="size-4" />
+                  ) : (
+                    <Icon aria-hidden />
+                  )
+                }
                 color={appearance.color}
                 label={
                   <>
                     {appearance.name !== child.title ? (
-                      <span className="mr-1.5 font-mono text-xs text-ink-faint">
+                      <span className="mr-1.5 font-mono text-body text-ink-faint">
                         {appearance.name}
                       </span>
                     ) : null}
@@ -1905,6 +1898,12 @@ export function ChatContextPanel({
                 actions={
                   <ItemMenu
                     label={`Actions for ${appearance.name}`}
+                    title={child.title}
+                    detail={
+                      appearance.name === child.title
+                        ? undefined
+                        : appearance.name
+                    }
                     entries={[
                       {
                         label: 'Open',
@@ -1939,15 +1938,18 @@ export function ChatContextPanel({
                   <Row
                     key={item.session_id}
                     icon={
-                      <StatusDot
-                        tone={failed ? 'alert' : running ? 'warn' : 'ok'}
-                        pulse={running}
-                      />
+                      running ? (
+                        <Running className="text-ink" />
+                      ) : failed ? (
+                        <CircleX aria-hidden className="text-alert" />
+                      ) : (
+                        <Bot aria-hidden />
+                      )
                     }
                     label={
                       <>
                         {item.display && item.display !== item.title ? (
-                          <span className="mr-1.5 font-mono text-xs text-ink-faint">
+                          <span className="mr-1.5 font-mono text-body text-ink-faint">
                             {item.display}
                           </span>
                         ) : null}
@@ -1958,7 +1960,7 @@ export function ChatContextPanel({
                     ariaLabel={`Open ${item.title} in a new panel`}
                     onActivate={() => onOpenConversation(item.session_id)}
                     meta={
-                      <span className={uiClasses.treeItemMeta}>
+                      <span className={cn(failed && 'text-alert-strong')}>
                         {subagentStatusText(
                           item.status,
                           item.started_at_ms,
@@ -1986,7 +1988,7 @@ export function ChatContextPanel({
           label="Observers"
           count={observerListing.rows.length}
           brief={
-            <span className="truncate font-mono text-ink-ghost">
+            <span className="truncate font-mono text-xs">
               {[...new Set(observerListing.rows.map((t) => t.functionId))].join(
                 ' · ',
               )}
@@ -2014,19 +2016,13 @@ export function ChatContextPanel({
                 key={observer.id}
                 data-observer-row={ended ? 'ended' : 'live'}
                 icon={
-                  // The icon slot paints ended rows in the ghost ink; a live
-                  // observer is the warning colour.
-                  <span className={cn('flex', !ended && 'text-warn')}>
-                    <ObserverIcon size={16} aria-hidden />
+                  <span className={cn('flex', !ended && 'text-ink')}>
+                    <ObserverIcon size={phone ? 18 : 16} aria-hidden />
                   </span>
                 }
                 label={label}
                 mono={label === observer.functionId}
-                description={
-                  <span className="truncate text-xs text-ink-faint">
-                    {summary}
-                  </span>
-                }
+                description={<span className="truncate">{summary}</span>}
                 onActivate={() => setOpenObserverId(observer.id)}
                 aria-current={
                   openObserverId === observer.id ? 'true' : undefined
@@ -2034,26 +2030,26 @@ export function ChatContextPanel({
                 ariaLabel={`Show ${label}`}
                 meta={<ObserverStatus ended={ended} />}
                 actions={
-                  !removable ? undefined : (
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <TreeItemAction
-                            data-tone="alert"
-                            aria-label={`Remove ${label}`}
-                            disabled={busyObserverId === observer.id}
-                            onClick={(event) => {
-                              event.stopPropagation()
-                              setConfirmObserver(observer)
-                            }}
-                          >
-                            <X aria-hidden />
-                          </TreeItemAction>
-                        }
-                      />
-                      <TooltipContent side="bottom">Remove</TooltipContent>
-                    </Tooltip>
-                  )
+                  removable ? (
+                    <ItemMenu
+                      label={`Actions for ${label}`}
+                      title={label}
+                      entries={[
+                        {
+                          label: 'Open',
+                          icon: menuIcons.open,
+                          onSelect: () => setOpenObserverId(observer.id),
+                        },
+                        {
+                          label: 'Remove…',
+                          icon: <Trash2 aria-hidden />,
+                          destructive: true,
+                          disabled: busyObserverId === observer.id,
+                          onSelect: () => setConfirmObserver(observer),
+                        },
+                      ]}
+                    />
+                  ) : undefined
                 }
               />
             )
@@ -2074,7 +2070,7 @@ export function ChatContextPanel({
           label="Links"
           count={links.length}
           brief={
-            <span className="truncate font-mono text-ink-ghost">
+            <span className="truncate font-mono text-xs">
               {[...new Set(links.map((link) => link.host))]
                 .slice(0, 2)
                 .join(' · ')}
@@ -2089,13 +2085,13 @@ export function ChatContextPanel({
               title={link.url}
               onActivate={() => openExternal(link.url)}
               description={
-                <span className="truncate font-mono text-ink-ghost">
-                  {link.url}
-                </span>
+                <span className="truncate font-mono text-xs">{link.url}</span>
               }
               actions={
                 <ItemMenu
                   label={`Actions for ${link.url}`}
+                  title={link.title ?? link.host}
+                  detail={link.url}
                   entries={[
                     {
                       label: 'Open',
@@ -2123,7 +2119,7 @@ export function ChatContextPanel({
         </Section>
       ) : null,
   }
-  // The common sections' counts: the empty pane, and the phone drawer's chips.
+  // The common sections' counts: the empty pane, and the phone's chips.
   const commonCounts = {
     checklists: finishedChecklists.length,
     sidechats: sideChats?.rows.length ?? 0,
@@ -2162,12 +2158,8 @@ export function ChatContextPanel({
   }
 
   return (
-    <SectionMover.Provider value={onMove}>
-      <div
-        ref={panelRef}
-        data-reorder-list=""
-        className="@container/context flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pt-1 pb-3"
-      >
+    <PhonePanel.Provider value={phone}>
+      <SectionMover.Provider value={onMove}>
         {phone && commonCounts.total > 0 ? (
           <div
             role="toolbar"
@@ -2177,7 +2169,7 @@ export function ChatContextPanel({
             // chip says it too, with aria-pressed; each section is a region
             // named by its label).
             data-context-filter={filter}
-            className="-mx-2 flex shrink-0 gap-1.5 overflow-x-auto px-2 pb-1"
+            className="flex shrink-0 gap-1.5 overflow-x-auto overscroll-x-contain px-4 pb-1 [scrollbar-width:none]"
           >
             {(['all', ...COMMON_SECTIONS] as const).map((id) => {
               const count = id === 'all' ? null : commonCounts[id]
@@ -2190,91 +2182,130 @@ export function ChatContextPanel({
                   // and folds the section: chips sit in the "Show" toolbar.
                   data-context-chip={id}
                   aria-pressed={selected}
-                  onClick={() => setFilter(id)}
-                  className={cn(
-                    'flex h-control-lg shrink-0 items-center gap-1.5 rounded-md px-3 text-sm',
-                    selected
-                      ? 'bg-surface-selected text-ink hover:bg-surface-active'
-                      : 'bg-surface text-ink-faint hover:bg-surface-active',
-                  )}
+                  onClick={(event) => {
+                    setFilter(id)
+                    event.currentTarget.scrollIntoView?.({
+                      block: 'nearest',
+                      inline: 'center',
+                    })
+                  }}
+                  // A thumb's height around a pill of 36px.
+                  className="group/chip flex h-control-touch shrink-0 items-center rounded-lg"
                 >
-                  {id === 'all' ? 'All' : FILTER_LABELS[id]}
-                  {count !== null ? (
-                    <span className="font-mono text-xs tabular-nums">
-                      {count}
-                    </span>
-                  ) : null}
+                  <span
+                    className={cn(
+                      'flex h-control-lg min-w-11 items-center justify-center gap-1.5 rounded-lg px-3 text-sm',
+                      selected
+                        ? 'bg-surface-selected text-ink'
+                        : 'bg-card text-ink-faint group-hover/chip:bg-surface-hover',
+                    )}
+                  >
+                    {id === 'all' ? 'All' : FILTER_LABELS[id]}
+                    {count !== null ? (
+                      <span className="font-mono text-xs tabular-nums">
+                        {count}
+                      </span>
+                    ) : null}
+                  </span>
                 </Pressable>
               )
             })}
           </div>
         ) : null}
-        {commonCounts.total === 0 && filter === 'all' ? (
-          <EmptyState
-            compact
-            icon={Layers}
-            title="Nothing gathered yet"
-            description="Links, files, images, agents and pull requests from this conversation show up here."
-          />
-        ) : null}
-        {landBlocked && workingDir ? (
-          <StatusPanel
-            variant="warn"
-            role="status"
-            icon={<TriangleAlert className="h-full w-full" />}
-            headline="Landing blocked"
-            detail="The worktree conflicts with its base. Resolve the conflicts, then land again."
-            action={
-              <Button
-                variant="secondary"
-                onClick={() => openSourceControl(workingDir)}
-              >
-                Open changes
-              </Button>
+        <div
+          ref={panelRef}
+          data-reorder-list=""
+          // Numbers, refs and paths stay monospaced in the chat's own pane.
+          data-keep-mono=""
+          className={cn(
+            '*:font-inter @container/context flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pb-8 *:first:border-t-0',
+            // Under the chips, and it stays there while the sections scroll.
+            // A swipe to the right is the page's: it leaves (`ChatAside`).
+            phone && 'mt-1 touch-pan-y touch-pinch-zoom border-edge border-t',
+          )}
+        >
+          {landBlocked && workingDir ? (
+            <div
+              role="status"
+              className="mx-4 my-3 flex shrink-0 gap-3 rounded-xl border border-attention-edge bg-attention-surface p-3.5 font-inter text-sm"
+            >
+              <TriangleAlert
+                aria-hidden
+                className="mt-0.5 size-4.5 shrink-0 text-attention"
+              />
+              <div className="flex min-w-0 flex-col items-start gap-0.5">
+                <p className="font-semibold text-ink">Landing blocked</p>
+                <p className="text-pretty text-ink-faint">
+                  The worktree conflicts with its base. Resolve the conflicts,
+                  then land again.
+                </p>
+                <Button
+                  variant="secondary"
+                  size={phone ? 'touch' : 'lg'}
+                  className="mt-2.5"
+                  onClick={() => openSourceControl(workingDir)}
+                >
+                  Open changes
+                </Button>
+              </div>
+            </div>
+          ) : null}
+          {phone && filter === 'all' ? usage : null}
+          {commonCounts.total === 0 && filter === 'all' ? (
+            <div className="flex shrink-0 flex-col items-center border-edge border-t px-8 pt-6 pb-7 text-center">
+              <Layers aria-hidden className="size-6 text-ink-faint" />
+              <p className="mt-3 text-base font-semibold text-ink">
+                Nothing gathered yet
+              </p>
+              <p className="mt-0.5 text-sm text-balance text-ink-faint">
+                Links, files, images, agents and pull requests from this
+                conversation show up here.
+              </p>
+            </div>
+          ) : null}
+
+          {order.map((section) =>
+            hiddenSections.has(section.id) ||
+            (filter !== 'all' && section.id !== filter) ? null : (
+              <Fragment key={section.id}>{groups[section.id] ?? null}</Fragment>
+            ),
+          )}
+
+          <ObserverDetailDialog
+            observer={openObserver}
+            ended={
+              openObserver !== null &&
+              observerListing.ended.has(openObserver.id)
             }
+            events={
+              openObserver
+                ? (observerListing.eventsOf.get(openObserver.id) ?? [])
+                : []
+            }
+            busy={openObserver !== null && busyObserverId === openObserver.id}
+            onOpenChange={(open) => {
+              if (!open) setOpenObserverId(null)
+            }}
+            onDispose={(id) => void dispose(id)}
           />
-        ) : null}
-
-        {order.map((section) =>
-          hiddenSections.has(section.id) ||
-          (filter !== 'all' && section.id !== filter) ? null : (
-            <Fragment key={section.id}>{groups[section.id] ?? null}</Fragment>
-          ),
-        )}
-
-        <ObserverDetailDialog
-          observer={openObserver}
-          ended={
-            openObserver !== null && observerListing.ended.has(openObserver.id)
-          }
-          events={
-            openObserver
-              ? (observerListing.eventsOf.get(openObserver.id) ?? [])
-              : []
-          }
-          busy={openObserver !== null && busyObserverId === openObserver.id}
-          onOpenChange={(open) => {
-            if (!open) setOpenObserverId(null)
-          }}
-          onDispose={(id) => void dispose(id)}
-        />
-        <ConfirmDialog
-          open={confirmObserver !== null}
-          onOpenChange={(open) => {
-            if (!open) setConfirmObserver(null)
-          }}
-          title="Remove this observer?"
-          description="Nothing will notify this chat from it afterwards."
-          confirmLabel="Remove"
-          tone="danger"
-          onConfirm={() => {
-            if (confirmObserver) void dispose(confirmObserver.id)
-            setConfirmObserver(null)
-          }}
-        />
-        <LiveRegion announcement={announcement} />
-      </div>
-    </SectionMover.Provider>
+          <ConfirmDialog
+            open={confirmObserver !== null}
+            onOpenChange={(open) => {
+              if (!open) setConfirmObserver(null)
+            }}
+            title="Remove this observer?"
+            description="Nothing will notify this chat from it afterwards."
+            confirmLabel="Remove"
+            tone="danger"
+            onConfirm={() => {
+              if (confirmObserver) void dispose(confirmObserver.id)
+              setConfirmObserver(null)
+            }}
+          />
+          <LiveRegion announcement={announcement} />
+        </div>
+      </SectionMover.Provider>
+    </PhonePanel.Provider>
   )
 }
 
@@ -2297,40 +2328,16 @@ function SubagentStatus({
   status: SubagentVisualStatus
   at: number
 }) {
-  // An ended child is not a success claim and not live: the sub-agent card
-  // in the chat says "Ended" with no green anywhere (SpawnView's
-  // SUBAGENT_STATUS_COPY), so the row's dot is the quiet ghost, not the
-  // green that reads as "active".
-  if (status === 'completed') {
-    return (
-      <>
-        <StatusDot tone="ghost" />
-        <span className={uiClasses.treeItemMeta}>{formatRelative(at)}</span>
-      </>
-    )
-  }
-  const tone =
-    status === 'working'
-      ? 'accent'
-      : status === 'failed'
-        ? 'alert'
-        : status === 'waiting'
-          ? 'warn'
-          : 'ink'
+  // An ended child is not a success claim and not live (the sub-agent card
+  // in the chat says "Ended" with no green anywhere): its age is enough.
+  if (status === 'completed') return <span>{formatRelative(at)}</span>
+  if (status === 'failed') return <Failed>{status}</Failed>
   return (
     <>
-      <StatusDot tone={tone} pulse={status === 'working'} />
-      <span className="text-meta leading-4 text-ink">{status}</span>
+      {status === 'working' ? <Running /> : null}
+      <span className={cn(status === 'working' && 'text-ink')}>{status}</span>
     </>
   )
-}
-
-/** The status dot of a board column: the default columns' meaning. */
-function columnTone(status: string): 'accent' | 'warn' | 'ok' | 'ink' {
-  if (status === 'in_progress') return 'accent'
-  if (status === 'in_review') return 'warn'
-  if (status === 'done') return 'ok'
-  return 'ink'
 }
 
 /**
@@ -2341,6 +2348,8 @@ function TicketItem({ row }: { row: TicketRow }) {
   const { ticket } = row
   const deleted = ticket.deletedAt !== null
   const status = deleted ? 'Deleted' : row.status
+  const open = () =>
+    requestPanelOpen({ pageId: 'kanban-ticket', context: { id: ticket.key } })
   return (
     <Row
       icon={<Ticket aria-hidden />}
@@ -2360,17 +2369,11 @@ function TicketItem({ row }: { row: TicketRow }) {
           ? `, ${ticket.priority} priority`
           : ''
       })`}
-      onActivate={() =>
-        requestPanelOpen({
-          pageId: 'kanban-ticket',
-          context: { id: ticket.key },
-        })
-      }
+      onActivate={open}
       description={
         <>
-          <span className="font-mono">{ticket.key} ·</span>
-          {deleted ? null : <StatusDot tone={columnTone(ticket.status)} />}
-          <span className="text-ink">{status}</span>
+          <span className="shrink-0 font-mono">{ticket.key}</span>
+          <span className="shrink-0 text-ink">{status}</span>
           <span className="truncate">· {ticketTouchText(row)}</span>
         </>
       }
@@ -2379,17 +2382,31 @@ function TicketItem({ row }: { row: TicketRow }) {
           <ChevronsUp
             role="img"
             aria-label="Urgent priority"
-            className="size-4 text-alert"
+            className="size-4.5 text-alert"
           />
         ) : ticket.priority === 'high' ? (
           <ChevronUp
             role="img"
             aria-label="High priority"
-            className="size-4 text-warn"
+            className="size-4.5 text-ink"
           />
         ) : null
       }
-      actions={<CopyAction text={ticket.key} label={`Copy ${ticket.key}`} />}
+      actions={
+        <ItemMenu
+          label={`Actions for ${ticket.key}`}
+          title={ticket.title}
+          detail={ticket.key}
+          entries={[
+            { label: 'Open', icon: menuIcons.open, onSelect: open },
+            {
+              label: `Copy ${ticket.key}`,
+              icon: menuIcons.copy,
+              onSelect: () => void copyTextToClipboard(ticket.key),
+            },
+          ]}
+        />
+      }
     />
   )
 }
@@ -2426,38 +2443,43 @@ function PullRequestFacts({
     <>
       {/* First: the line is cut at its end, and this is what changes. */}
       {pr.checks ? (
-        <>
-          <StatusDot
-            tone={
-              pr.checksOld
-                ? 'ghost'
-                : pr.checks === 'fail'
-                  ? 'alert'
-                  : pr.checks === 'pending'
-                    ? 'accent'
-                    : 'ok'
-            }
-            pulse={
-              !pr.checksOld &&
-              (pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0)
-            }
-          />
-          <span className="text-ink tabular-nums">{checksText(pr)}</span>
-        </>
+        <span className="flex shrink-0 items-center gap-1.5">
+          {pr.checksOld ? null : pr.checks === 'fail' ? (
+            <CircleX aria-hidden className="size-3.5 text-alert" />
+          ) : pr.checks === 'pending' ? (
+            <Running />
+          ) : (
+            <Check aria-hidden className="size-3.5 text-ok" />
+          )}
+          <span
+            className={cn(
+              'tabular-nums',
+              pr.checks === 'fail' && !pr.checksOld
+                ? 'text-alert-strong'
+                : 'text-ink',
+            )}
+          >
+            {checksText(pr)}
+          </span>
+        </span>
       ) : null}
-      <span className="font-mono">
-        #{pr.number} · {pr.state}
-        {linked ? ' · linked' : pr.mentioned ? ' · mentioned' : ''}
-      </span>
+      {linked || pr.mentioned ? (
+        <span className="min-w-0 truncate">
+          {pr.checks ? '· ' : ''}
+          {linked ? 'linked' : 'mentioned'}
+        </span>
+      ) : null}
       {pr.additions !== null && pr.deletions !== null ? (
-        <>
+        <span className="flex shrink-0 items-center gap-1.5">
           <span className={cn(deltaClassName, 'text-ok')}>+{pr.additions}</span>
           <span className={cn(deltaClassName, 'text-alert-strong')}>
             −{pr.deletions}
           </span>
-        </>
+        </span>
       ) : null}
-      {pr.autoMerge ? <span>· merge when ready</span> : null}
+      {pr.autoMerge ? (
+        <span className="min-w-0 truncate">· merge when ready</span>
+      ) : null}
     </>
   )
 }
@@ -2526,16 +2548,20 @@ function PullRequestMenu({
         <TooltipContent side="bottom">More actions</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end">
+        <MenuSheetTitle
+          title={pr.title}
+          description={`${pr.repo}#${pr.number}`}
+        />
         <DropdownMenuItem onSelect={() => openExternal(pr.url)}>
-          <ExternalLink aria-hidden className="size-4 text-ink-faint" />
+          <ExternalLink aria-hidden className="text-ink-faint" />
           Open on GitHub
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => void copyTextToClipboard(pr.url)}>
-          <Copy aria-hidden className="size-4 text-ink-faint" />
+          <Copy aria-hidden className="text-ink-faint" />
           Copy link
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={onViewChanges}>
-          <FileDiff aria-hidden className="size-4 text-ink-faint" />
+          <FileDiff aria-hidden className="text-ink-faint" />
           View changes
         </DropdownMenuItem>
         {onShow ? (
@@ -2578,12 +2604,9 @@ function PullRequestMenu({
               onSelect={() => onAction(draft ? 'ready' : 'draft')}
             >
               {draft ? (
-                <GitPullRequest aria-hidden className="size-4 text-ink-faint" />
+                <GitPullRequest aria-hidden className="text-ink-faint" />
               ) : (
-                <GitPullRequestDraft
-                  aria-hidden
-                  className="size-4 text-ink-faint"
-                />
+                <GitPullRequestDraft aria-hidden className="text-ink-faint" />
               )}
               {draft ? 'Ready for review' : 'Convert to draft'}
             </DropdownMenuItem>
@@ -2593,7 +2616,7 @@ function PullRequestMenu({
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={onDismiss}>
-              <EyeOff aria-hidden className="size-4 text-ink-faint" />
+              <EyeOff aria-hidden className="text-ink-faint" />
               {linked ? 'Unlink' : 'Dismiss'}
             </DropdownMenuItem>
           </>
@@ -2617,11 +2640,26 @@ const SectionMover = createContext<
   ((id: string, target: ReorderTarget) => void) | null
 >(null)
 
+/** The panel is a phone's Context page: rows a thumb can hit, 16px names. */
+const PhonePanel = createContext(false)
+
 /**
- * A section card whose header folds it. Folded, the header keeps a one-line
- * brief of what is inside, so a failing check or a running agent stays in
- * sight. Its handle moves it among the others. Which sections are folded,
- * and where they go, is remembered in this browser, for every chat.
+ * The tree's measures here. `data-narrow` on the container keeps each row's
+ * menu in sight beside its status, at every width; these give it the pane's
+ * density, or a thumb's.
+ */
+const TREE_MEASURES = {
+  wide: '[--context-row-tall:3rem] [--iii-ui-tree-control:2rem]! [--iii-ui-tree-row:2.25rem]!',
+  phone:
+    '[--context-row-tall:3.375rem] [--iii-ui-tree-control:2.75rem]! [--iii-ui-tree-row:2.75rem]!',
+}
+
+/**
+ * A flat section under a hairline, whose header folds it. Folded, the header
+ * keeps a one-line brief of what is inside, so a failing check or a running
+ * agent stays in sight. Its handle moves it among the others. Which sections
+ * are folded, and where they go, is remembered in this browser, for every
+ * chat.
  */
 function Section({
   id,
@@ -2652,42 +2690,41 @@ function Section({
 }) {
   const open = !useFoldedGroups().has(id)
   const onMove = useContext(SectionMover)
+  const phone = useContext(PhonePanel)
   return (
     <section
       aria-label={label}
       data-reorder-item={id}
       hidden={hidden}
       className={cn(
-        'group/section flex shrink-0 flex-col rounded-lg border border-card-edge bg-card data-[dragging]:relative data-[dragging]:z-10 data-[dragging]:shadow-floating data-[dragging]:ring-1 data-[dragging]:ring-ring/50',
-        open && 'pb-1',
+        'group/section relative flex shrink-0 flex-col border-edge border-t py-0.5 data-[dragging]:z-10 data-[dragging]:rounded-lg data-[dragging]:bg-popover data-[dragging]:shadow-floating',
+        open && 'pb-1.5',
       )}
     >
-      <div className="flex items-center gap-0.5 pr-1">
+      <div className="flex items-center">
         <Pressable
           aria-expanded={open}
           onClick={() => toggleGroup(id)}
           className={cn(
-            uiClasses.listGroupLabel,
-            'flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left hover:text-ink pointer-coarse:min-h-control-touch',
-            // Folded, the header is the whole card: room to read and to hit.
-            // Important: the recipe's padding is unlayered and would win.
-            !open && 'py-2.5!',
+            'flex min-w-0 flex-1 items-center gap-2.5 rounded-md pl-4 text-left font-inter text-sm text-ink-faint hover:text-ink',
+            phone ? 'min-h-control-touch' : 'min-h-control-lg',
+            action ? 'pr-2' : 'pr-4',
           )}
         >
-          <span className="min-w-0 truncate">{label}</span>
+          <span className="min-w-0 shrink-0 truncate font-semibold">
+            {label}
+          </span>
           {source ? (
-            <span className="shrink-0 font-mono text-meta font-normal text-ink-ghost">
+            <span className="shrink-0 font-mono text-xs text-ink-ghost">
               {source}
             </span>
           ) : null}
-          <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-meta font-normal whitespace-nowrap">
+          <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-body whitespace-nowrap">
             {open ? null : brief}
           </span>
           {extra}
           {count !== undefined ? (
-            <span className="font-mono text-meta font-normal text-ink-ghost tabular-nums">
-              {count}
-            </span>
+            <span className="font-mono text-body tabular-nums">{count}</span>
           ) : null}
           <ChevronDown
             aria-hidden
@@ -2698,33 +2735,69 @@ function Section({
           />
         </Pressable>
         {action}
-        {onMove ? (
-          // The grip shows on the section's hover, while it drags, or when
-          // the keyboard lands on it.
-          <span className="flex opacity-0 group-hover/section:opacity-100 group-data-[dragging]/section:opacity-100 has-focus-visible:opacity-100 pointer-coarse:hidden">
-            <ReorderHandle
-              label={label}
-              onMove={(target) => onMove(id, target)}
-              className="size-7"
-            />
-          </span>
-        ) : null}
       </div>
+      {onMove && !phone ? (
+        // In the margin the titles leave, so it costs the header no width.
+        // It shows on the section's hover, while it drags, or when the
+        // keyboard lands on it.
+        <span className="absolute top-0.5 left-0 flex h-9 items-center opacity-0 group-hover/section:opacity-100 group-data-[dragging]/section:opacity-100 has-focus-visible:opacity-100 pointer-coarse:hidden">
+          <ReorderHandle
+            label={label}
+            onMove={(target) => onMove(id, target)}
+            className="h-7 w-4"
+          />
+        </span>
+      ) : null}
       {open || keepMounted ? (
-        // Rows sit 6px in from the card's edge, so a hover or selected wash
-        // never touches its border; the inset tokens give the 6px back, so
-        // the text still lines up with the header above it.
+        // Rows sit 6px in from the pane's edge, so a hover or selected wash
+        // reads as a row; the inset gives the 6px back, so the text lines up
+        // with the header above it.
         <div
           hidden={!open}
+          data-narrow=""
           className={cn(
             uiClasses.tree,
-            'mx-1.5 [--iii-ui-tree-inset:4px] [--iii-ui-tree-trailing:6px]',
+            phone ? TREE_MEASURES.phone : TREE_MEASURES.wide,
+            'mx-1.5 [--iii-ui-tree-gap:0.75rem] [--iii-ui-tree-inset:0.625rem] [--iii-ui-tree-trailing:0.625rem]',
           )}
         >
           {children}
         </div>
       ) : null}
     </section>
+  )
+}
+
+/** A section's one line of words, where its rows would be. */
+function SectionNote({ children }: { children: ReactNode }) {
+  return (
+    <p className="px-2.5 pt-1 pb-2.5 font-inter text-sm text-pretty text-ink-faint">
+      {children}
+    </p>
+  )
+}
+
+/** Two rows' worth of something still being read. */
+function SectionSkeleton() {
+  return (
+    <div
+      className="flex flex-col gap-3 py-2.5 pr-2.5 pl-10"
+      aria-hidden
+      data-section-loading=""
+    >
+      <Skeleton className="h-3 w-3/5" />
+      <Skeleton className="h-3 w-2/5" />
+    </div>
+  )
+}
+
+/** "2 active": how many of a section's rows are working now. */
+function RunningCount({ children }: { children: ReactNode }) {
+  return (
+    <span className="flex shrink-0 items-center gap-1.5 text-body whitespace-nowrap text-ink">
+      <Running />
+      {children}
+    </span>
   )
 }
 
@@ -2757,14 +2830,7 @@ function WorkerSection({
       count={summary.count}
       hidden={summary.empty === true}
       keepMounted
-      extra={
-        summary.live ? (
-          <span className="flex items-center gap-1.5 text-meta font-normal text-ink">
-            <StatusDot tone="accent" pulse />
-            {summary.live}
-          </span>
-        ) : null
-      }
+      extra={summary.live ? <RunningCount>{summary.live}</RunningCount> : null}
       brief={
         summary.brief ? (
           <>
@@ -2808,14 +2874,15 @@ interface RowProps
   onActivate?: () => void
 }
 
-/** A two-line row keeps the recipe's padding and grows to the list height. */
-const TWO_LINE_ROW = { '--iii-ui-tree-row': '2.75rem' } as CSSProperties
+/** A two-line row grows to the pane's tall height. */
+const TALL_ROW = '[--iii-ui-tree-row:var(--context-row-tall)]'
+/** A row's menu sits against the pane's edge, under the header's own. */
+const MENU_ROW = '[--iii-ui-tree-trailing:0px]'
 
 /**
  * One tree row. Without actions it is the button itself (and can be a menu
  * trigger). With actions the row is a plain frame holding the activating
- * button and the action buttons side by side: buttons never nest, and the
- * recipe's hover hides only the metadata the actions replace.
+ * button and the action buttons side by side: buttons never nest.
  */
 const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
   {
@@ -2833,24 +2900,22 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
     onActivate,
     onClick,
     className,
-    style,
     ...rest
   },
   ref,
 ) {
+  const phone = useContext(PhonePanel)
+  const text = cn(
+    'font-normal text-ink',
+    mono
+      ? cn('font-mono', phone ? 'text-sm' : 'text-body')
+      : cn('leading-5', phone ? 'text-base' : 'text-sm'),
+  )
   const labelNode = (
-    <span
-      className={cn(
-        uiClasses.treeItemLabel,
-        'text-ink',
-        mono && 'font-mono text-xs',
-      )}
-    >
+    <span className={cn(uiClasses.treeItemLabel, text)}>
       {label}
       {suffix ? (
-        <span className="ml-2 font-mono text-meta font-normal text-ink-ghost">
-          {suffix}
-        </span>
+        <span className="ml-2 font-mono text-xs text-ink-faint">{suffix}</span>
       ) : null}
     </span>
   )
@@ -2861,7 +2926,8 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
       <span
         className={cn(
           uiClasses.treeItemLabel,
-          'flex min-w-0 items-baseline gap-2 text-ink',
+          'flex min-w-0 items-baseline gap-2',
+          text,
         )}
       >
         <span className="min-w-0 shrink-0 truncate">{label}</span>
@@ -2875,13 +2941,19 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
     ) : null
   const body = (
     <>
-      <span className={uiClasses.treeItemIcon} data-color={color}>
+      <span
+        className={cn(
+          uiClasses.treeItemIcon,
+          phone && 'size-4.5! [&>svg]:size-4.5!',
+        )}
+        data-color={color}
+      >
         {icon}
       </span>
       {description ? (
         <span className="flex min-w-0 flex-1 flex-col">
           {pathLabelNode ?? labelNode}
-          <span className="flex min-w-0 items-center gap-1.5 truncate text-meta font-normal text-ink-faint">
+          <span className="flex min-w-0 items-center gap-1.5 truncate text-body leading-4.5 font-normal text-ink-faint">
             {description}
           </span>
         </span>
@@ -2894,69 +2966,52 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
     onClick?.(event)
     if (!event.defaultPrevented) onActivate?.()
   }
+  const row = cn(
+    uiClasses.treeItem,
+    description && TALL_ROW,
+    actions && MENU_ROW,
+    className,
+  )
+  const status = meta ? (
+    <span
+      data-row-status=""
+      className="ml-auto flex shrink-0 items-center gap-1.5 pl-2 text-body font-normal text-ink-faint"
+    >
+      {meta}
+    </span>
+  ) : null
   if (!actions) {
     return (
       <Pressable
         ref={ref}
         title={title}
         aria-label={ariaLabel}
-        className={cn(uiClasses.treeItem, className)}
-        style={description ? { ...TWO_LINE_ROW, ...style } : style}
+        className={row}
         onClick={activate}
         {...rest}
       >
         {body}
-        {meta ? (
-          <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-2 text-ink-ghost">
-            {meta}
-          </span>
-        ) : null}
+        {status}
       </Pressable>
     )
   }
   return (
-    <div
-      className={cn(uiClasses.treeItem, className)}
-      style={description ? { ...TWO_LINE_ROW, ...style } : style}
-    >
+    <div className={row}>
       <Pressable
         ref={ref}
         title={title}
         aria-label={ariaLabel}
-        className="flex min-w-0 flex-1 items-center self-stretch rounded-sm text-left"
+        className="flex min-w-0 flex-1 items-center self-stretch rounded-md text-left"
         onClick={activate}
         {...rest}
       >
         {body}
+        {status}
       </Pressable>
-      <span className={cn(uiClasses.treeItemTrailing, 'text-ink-ghost')}>
-        {meta}
-        <span className={uiClasses.treeItemActions}>{actions}</span>
-      </span>
+      <span className={uiClasses.treeItemActions}>{actions}</span>
     </div>
   )
 })
-
-function CopyAction({ text, label }: { text: string; label: string }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <TreeItemAction
-            aria-label={label}
-            onClick={(event) => {
-              event.stopPropagation()
-              void copyTextToClipboard(text)
-            }}
-          >
-            <Copy aria-hidden />
-          </TreeItemAction>
-        }
-      />
-      <TooltipContent side="bottom">{label}</TooltipContent>
-    </Tooltip>
-  )
-}
 
 /** How each change reads: its letter, tone and word. */
 const CHANGE_STATUS: Record<
@@ -2964,9 +3019,9 @@ const CHANGE_STATUS: Record<
   { letter: string; tone: string; word: string }
 > = {
   created: { letter: 'A', tone: 'text-ok', word: 'created' },
-  modified: { letter: 'M', tone: 'text-warn', word: 'modified' },
+  modified: { letter: 'M', tone: 'text-ink', word: 'modified' },
   deleted: { letter: 'D', tone: 'text-alert-strong', word: 'deleted' },
-  renamed: { letter: 'R', tone: 'text-accent-ink', word: 'renamed' },
+  renamed: { letter: 'R', tone: 'text-ink', word: 'renamed' },
 }
 
 /**
@@ -2985,7 +3040,7 @@ function ChangeRow({ file, root }: { file: GitFileChange; root: string }) {
         <span
           aria-hidden
           className={cn(
-            'inline-flex size-4 items-center justify-center font-mono text-xs font-medium',
+            'inline-flex items-center justify-center font-mono text-sm font-medium',
             status.tone,
           )}
         >
@@ -2993,6 +3048,7 @@ function ChangeRow({ file, root }: { file: GitFileChange; root: string }) {
         </span>
       }
       label={name}
+      mono
       suffix={folder}
       title={file.from ? `${file.from} → ${file.path}` : file.path}
       ariaLabel={`${file.path}, ${status.word}`}
@@ -3037,6 +3093,7 @@ function ShowMore({
   cap: number
   onToggle: () => void
 }) {
+  const phone = useContext(PhonePanel)
   // "Show less" only once something was actually folded away.
   if (hidden === 0 && !(expanded && total > cap + 1)) return null
   return (
@@ -3045,16 +3102,16 @@ function ShowMore({
       aria-expanded={expanded}
       onClick={onToggle}
     >
-      <span className={uiClasses.treeItemIcon} />
-      <span className={cn(uiClasses.treeItemLabel, 'text-xs')}>
+      <span className={cn(uiClasses.treeItemIcon, phone && 'size-4.5!')} />
+      <span
+        className={cn(uiClasses.treeItemLabel, 'flex-1! text-sm font-normal')}
+      >
         {expanded ? 'Show less' : `Show ${hidden} more`}
       </span>
-      <span className={uiClasses.treeItemTrailing}>
-        <ChevronDown
-          aria-hidden
-          className={cn('size-4 text-ink-ghost', expanded && 'rotate-180')}
-        />
-      </span>
+      <ChevronDown
+        aria-hidden
+        className={cn('size-4 text-ink-ghost', expanded && 'rotate-180')}
+      />
     </Pressable>
   )
 }
@@ -3084,7 +3141,7 @@ function FileRow({
   const stored = file.attachment?.attachmentId
   const size =
     file.size !== null ? (
-      <span className={uiClasses.treeItemMeta}>{formatSize(file.size)}</span>
+      <span className="font-mono">{formatSize(file.size)}</span>
     ) : null
   if (file.attachment) {
     const open = stored
@@ -3113,7 +3170,11 @@ function FileRow({
         meta={size}
         actions={
           entries.length > 0 ? (
-            <ItemMenu label={`Actions for ${file.name}`} entries={entries} />
+            <ItemMenu
+              label={`Actions for ${file.name}`}
+              title={file.name}
+              entries={entries}
+            />
           ) : undefined
         }
       />
@@ -3131,7 +3192,7 @@ function FileRow({
           <span className="shrink-0">
             Written {ago === 'just now' ? ago : `${ago} ago`} ·
           </span>
-          <span className="truncate font-mono text-ink-ghost">
+          <span className="truncate font-mono text-xs">
             {parentDir(file.path)}
           </span>
         </>
@@ -3139,12 +3200,24 @@ function FileRow({
       onActivate={() => openChatFile({ path: file.path }, null)}
       meta={size}
       actions={
-        <>
-          <CopyAction text={file.path} label="Copy path" />
-          {menu.length > 0 ? (
-            <ItemMenu label={`Actions for ${file.name}`} entries={menu} />
-          ) : null}
-        </>
+        <ItemMenu
+          label={`Actions for ${file.name}`}
+          title={file.name}
+          detail={parentDir(file.path)}
+          entries={[
+            {
+              label: 'Open',
+              icon: menuIcons.open,
+              onSelect: () => openChatFile({ path: file.path }, null),
+            },
+            {
+              label: 'Copy path',
+              icon: menuIcons.copy,
+              onSelect: () => void copyTextToClipboard(file.path),
+            },
+            ...menu,
+          ]}
+        />
       }
     />
   )

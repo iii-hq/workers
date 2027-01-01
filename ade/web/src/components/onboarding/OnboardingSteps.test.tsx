@@ -290,7 +290,7 @@ function explore(
 describe('ExploreStep', () => {
   it('offers the examples, the tour and exploring alone as one pick', () => {
     const html = explore(true)
-    expect(html).toContain('Explore iii')
+    expect(html).toContain('Choose where to start')
     expect(html).toContain('Build an example project')
     expect(html).toContain('Take the learn-iii tour')
     expect(html).toContain('Explore on my own')
@@ -308,9 +308,6 @@ describe('ExploreStep', () => {
     expect(offline).toMatch(/<footer[\s\S]*Explore on my own[\s\S]*<\/footer>/)
   })
 
-  // QA 2026-11-16 F6: the picks drew round radio dots while Models and
-  // Judge use checkboxes. Every choice list is a checkbox (single choice
-  // ticks one).
   it('names a template kit that failed to install and offers a retry', () => {
     const html = renderToStaticMarkup(
       <ExploreStep
@@ -333,10 +330,18 @@ describe('ExploreStep', () => {
     expect(html).toContain('Try again')
   })
 
-  it('draws each pick as a checkbox, never a radio dot', () => {
+  // One of three: a radio. Models and Judge keep checkboxes, where more
+  // than one can be on.
+  it('draws each pick as a radio', () => {
     const html = explore(true)
-    expect(html.match(/data-pick-mark="checkbox"/g)).toHaveLength(3)
-    expect(html).not.toMatch(/data-pick-mark="[^"]*"[^>]*rounded-full/)
+    expect(html.match(/data-pick-mark="radio"/g)).toHaveLength(3)
+  })
+
+  // On a phone the footer holds only what moves on: Back is in the header.
+  it('hands its way back to the wizard, and names it in the footer too', () => {
+    expect(explore(true)).toMatch(
+      /<footer[\s\S]*@max-lg:hidden[^>]*>Back<\/button>[\s\S]*<\/footer>/,
+    )
   })
 
   // QA 2026-11-16 F17: choosing the tour added registry workers while the

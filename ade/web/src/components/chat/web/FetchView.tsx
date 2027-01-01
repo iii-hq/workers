@@ -44,7 +44,7 @@ export function FetchView({ input, output, running }: FetchViewProps) {
 
   if (running) {
     return (
-      <div className="border-t border-border">
+      <div className="chat-call-view">
         <MetaRow>
           <StatusPill label="fetching…" variant="default" />
           <Chip>{method}</Chip>
@@ -114,7 +114,7 @@ export function FetchPreview({ input }: { input: unknown }) {
         ) : null}
         {req.follow_redirects === false ? (
           <Chip>
-            <Eyebrow className="text-warn">no-redirect</Eyebrow>
+            <Eyebrow className="text-warn">no redirects</Eyebrow>
           </Chip>
         ) : null}
       </div>
@@ -134,7 +134,7 @@ function FetchSuccessPane({ req, method, result }: FetchSuccessPaneProps) {
   const contentType = result.headers['content-type']
   const statusVariant = statusToVariant(result.status)
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <MetaRow>
         <StatusPill
           label={`${result.status} ${result.status_text}`}
@@ -210,7 +210,7 @@ function ResponseHeaders({ headers }: { headers: Record<string, string> }) {
         <span
           aria-hidden
           className={cn(
-            'text-ink-ghost transition-transform duration-(--motion-duration-control) inline-block text-meta',
+            'text-ink-ghost transition-transform duration-(--motion-duration-control) inline-block text-xs',
             open && 'rotate-90',
           )}
         >
@@ -255,7 +255,7 @@ function Body({ result }: { result: Extract<FetchResult, { ok: true }> }) {
           <Chip>
             <span>Base64</span>
           </Chip>
-          <span className="font-mono text-meta text-ink-faint tabular-nums">
+          <span className="font-mono text-xs text-ink-faint tabular-nums">
             {result.body.length} chars
           </span>
         </div>
@@ -332,7 +332,7 @@ interface FetchErrorPaneProps {
 
 function FetchErrorPane({ req, method, error }: FetchErrorPaneProps) {
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <MetaRow>
         <StatusPill
           label={fetchErrorVariantLabel(error.error)}

@@ -15,8 +15,9 @@ import type { AssistantMessage, Message } from '@/types/chat'
 
 /** A chat this short keeps every row mounted: windowing it saves nothing. */
 export const WINDOW_MIN_ROWS = 20
-/** Rows kept mounted past each edge of the viewport. */
-export const WINDOW_OVERSCAN_ROWS = 6
+/** Rows kept mounted past each edge of the viewport. A call is one line, so a
+ *  turn's rows are short: fewer than this and a flick outruns them. */
+export const WINDOW_OVERSCAN_ROWS = 12
 /** Rows mounted at the tail while there is no scroll offset to compute from. */
 export const WINDOW_OPENING_ROWS = 12
 /**

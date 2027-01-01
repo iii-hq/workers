@@ -33,7 +33,7 @@ export function ClaudeAutoCompactRow({
       aria-label={CLAUDE_COMPACT_TITLE}
     >
       <div className="flex flex-wrap items-center gap-3">
-        <span id={id} className="flex-1 text-sm font-medium text-ink">
+        <span id={id} className="flex-1 text-base font-medium text-ink">
           {CLAUDE_COMPACT_TITLE}
         </span>
         <Select
@@ -62,9 +62,9 @@ export function ClaudeAutoCompactRow({
           </SelectContent>
         </Select>
       </div>
-      <p className="text-xs text-ink-faint">{CLAUDE_COMPACT_HINT}</p>
+      <p className="text-body text-ink-faint">{CLAUDE_COMPACT_HINT}</p>
       {error ? (
-        <p role="alert" className="text-xs text-alert">
+        <p role="alert" className="text-body text-alert">
           {error}
         </p>
       ) : null}

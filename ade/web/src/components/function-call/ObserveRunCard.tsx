@@ -1,23 +1,10 @@
-import { ChevronDown } from '@iii-workers/icons'
-import { Fragment, type ReactNode, useId, useState } from 'react'
-import { TimelineActivityTrail } from '@/components/chat/TimelineActivityTrail'
-import { Pressable } from '@/components/ui/Pressable'
-import { cn } from '@/lib/utils'
+import { Fragment } from 'react'
 import { withoutSecrets } from '@/lib/without-secrets'
 import type { FunctionCallMessage } from '@/types/chat'
-import {
-  type FunctionCallStatus,
-  FunctionCallStatusIcon,
-  isErrorOutput,
-} from './FunctionCallCard'
-import { OBSERVE_FUNCTION_ID, observeRowTitle } from './observe-title'
-
-/** A run collapses from two consecutive observes up. */
-export const OBSERVE_RUN_MIN = 2
-
-export function isObserveCall(message: { functionId?: string }): boolean {
-  return message.functionId === OBSERVE_FUNCTION_ID
-}
+import { CallFold, type CallFoldProps } from './CallFold'
+import type { FunctionCallStatus } from './CallRow'
+import { isErrorOutput } from './FunctionCallCard'
+import { observeRowTitle } from './observe-title'
 
 /** What one observe watches, in its row's words: the function id, else the
  * intent its description names, else nothing yet. */
@@ -108,109 +95,43 @@ export function observeRunSubtext(summary: ObserveRunSummary): string {
   return summary.failed > 0 ? `${list} · ${summary.failed} failed` : list
 }
 
-interface ObserveRunCardProps {
-  calls: readonly FunctionCallMessage[]
-  /** The individual observe rows, shown when the run opens. */
-  children: ReactNode
-  /** Open on mount (showcase surfaces, `defaultOpenCalls`). */
-  defaultOpen?: boolean
-  /** A member needs the reader (an approval, a landing): open and stay open. */
-  forceOpen?: boolean
-  /** Called when the reader opens the run, to fetch placeholder members. */
-  onOpen?: () => void
-}
-
 /**
  * Consecutive `harness::observe` calls as one row: "Observing 6 functions"
- * over a line that names every observed function. The chevron opens the
- * individual rows, each still its own card with its own details.
+ * over a line that names every observed function. It opens to the individual
+ * rows, each still its own card with its own details.
  */
 export function ObserveRunCard({
   calls,
   children,
-  defaultOpen,
-  forceOpen,
-  onOpen,
-}: ObserveRunCardProps) {
-  const [open, setOpen] = useState(!!defaultOpen || !!forceOpen)
-  // Render-phase latch, like the group's landing reveal: the member's DOM
-  // row must exist in the same render the request resolves.
-  if (forceOpen && !open) setOpen(true)
-  const listId = useId()
+  ...fold
+}: {
+  calls: readonly FunctionCallMessage[]
+} & Pick<CallFoldProps, 'children' | 'defaultOpen' | 'forceOpen' | 'onOpen'>) {
   const summary = summarizeObserveRun(calls)
   const title = observeRunTitle(summary)
-  const subtext = observeRunSubtext(summary)
-  const names = observeRunNames(summary)
-  const toggle = () => {
-    if (!open) onOpen?.()
-    setOpen((value) => !value)
-  }
   return (
-    <section
-      className="function-call-surface chat-tool-row chat-observe-run"
-      data-message-role="observe-run"
-      data-observe-run-count={calls.length}
-      data-expanded={open}
-      data-function-status={summary.status}
+    <CallFold
+      {...fold}
+      kind="observe-run"
+      count={calls.length}
+      status={summary.status}
+      glyph="observe"
+      activity="observer-registration"
+      title={title}
+      line={
+        <span data-observe-run-list="">
+          {observeRunNames(summary).map((name, index) => (
+            <Fragment key={name}>
+              {index > 0 ? ', ' : null}
+              <span className="chat-observe-run__name">{name}</span>
+            </Fragment>
+          ))}
+          {summary.failed > 0 ? ` · ${summary.failed} failed` : null}
+        </span>
+      }
+      label={`${title}: ${observeRunSubtext(summary)} · show each observe`}
     >
-      <div className="chat-tool-row__head">
-        <Pressable
-          onClick={toggle}
-          aria-expanded={open}
-          aria-controls={listId}
-          aria-label={`${title}: ${subtext} · ${open ? 'hide' : 'show'} each observe`}
-          className="chat-tool-row__main"
-          data-message-action="toggle-observe-run"
-        >
-          <TimelineActivityTrail kind="observer-registration" />
-          <div className="chat-tool-row__text">
-            <div className="chat-tool-row__title">
-              <span
-                className={cn(
-                  summary.status === 'running' && 'function-call-shimmer',
-                )}
-              >
-                {title}
-              </span>
-            </div>
-            <div
-              className="chat-tool-row__subtitle chat-tool-row__subtitle--wrap"
-              data-visible="true"
-            >
-              <span data-observe-run-list="">
-                {names.map((name, index) => (
-                  <Fragment key={name}>
-                    {index > 0 ? ', ' : null}
-                    <span className="chat-observe-run__name">{name}</span>
-                  </Fragment>
-                ))}
-                {summary.failed > 0 ? ` · ${summary.failed} failed` : null}
-              </span>
-            </div>
-          </div>
-          <FunctionCallStatusIcon status={summary.status} />
-        </Pressable>
-        <Pressable
-          aria-hidden="true"
-          tabIndex={-1}
-          onClick={toggle}
-          className="chat-tool-row__caret"
-        >
-          <ChevronDown
-            className="chat-tool-row__chevron size-4"
-            data-open={open ? 'true' : undefined}
-          />
-        </Pressable>
-      </div>
-      {open ? (
-        <div
-          id={listId}
-          className="chat-tool-row__body chat-observe-run__list"
-          data-observe-run-members=""
-        >
-          {children}
-        </div>
-      ) : null}
-    </section>
+      {children}
+    </CallFold>
   )
 }

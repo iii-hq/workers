@@ -26,17 +26,15 @@ export function RegisteredObserverStatusProvider({
   )
 }
 
-export function useRegisteredObserverActive({
-  observerId,
-  registered,
-}: {
-  observerId?: string
-  registered: boolean
-}): boolean {
+/**
+ * Whether an observer still listens. `unknown` outside a chat, and until the
+ * chat's observers are read: nothing says then that it does.
+ */
+export function useRegisteredObserver(
+  observerId: string,
+): 'active' | 'ended' | 'unknown' {
   const snapshot = useContext(RegisteredObserverStatusContext)
-
-  if (!registered || !observerId || !snapshot?.loaded) return registered
-
+  if (!snapshot?.loaded) return 'unknown'
   const observer = snapshot.observersById.get(observerId)
-  return Boolean(observer && observer.fired !== true)
+  return observer && observer.fired !== true ? 'active' : 'ended'
 }

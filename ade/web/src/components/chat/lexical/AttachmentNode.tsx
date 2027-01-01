@@ -206,6 +206,18 @@ export function $insertAttachmentNodes(
   else paragraph.append(...nodes)
 }
 
+/** Take the chips of these attachments out of the draft. */
+export function $removeAttachmentNodes(ids: ReadonlySet<string>): void {
+  const remove = (node: LexicalNode) => {
+    if ($isAttachmentNode(node)) {
+      if (ids.has(node.getId())) node.remove()
+    } else if ($isElementNode(node)) {
+      node.getChildren().forEach(remove)
+    }
+  }
+  if (ids.size > 0) remove($getRoot())
+}
+
 /**
  * Where each chip in `selection` sits in the plain text a copy of it puts on
  * the clipboard, by chip id. That text is `RangeSelection.getTextContent`,
@@ -326,9 +338,8 @@ function AttachmentPreview({
 
 /**
  * The chip in the editor: selectable like the mention pills (click, then
- * Backspace or Delete removes it; the arrows step off it), with the
- * attachment's own remove button. Clicks on the chip's buttons are theirs —
- * the thumbnail opens the viewer, the X removes — and do not select.
+ * Backspace or Delete removes it; the arrows step off it). A picture's own
+ * click opens the viewer and does not select; its × is in the strip above.
  */
 function EditableAttachmentChip({
   id,
@@ -387,27 +398,18 @@ function EditableAttachmentChip({
 
   if (!attachment) return null
 
-  const remove = () => {
-    editor.update(() => {
-      $getNodeByKey(nodeKey)?.remove()
-    })
-  }
-
   return (
     <span
       ref={ref}
       contentEditable={false}
       data-attachment-node={id}
-      // A little air around each chip, so a run of them (or a wrapped
-      // line) never sits edge to edge.
-      className="mx-0.5 my-0.5 inline-flex select-none align-middle"
+      className="inline-flex max-w-full align-middle select-none"
     >
       <AttachmentPreview attachment={attachment}>
         <AttachmentChip
           attachment={attachment}
           appearance="composer"
-          onRemove={remove}
-          className={cn(isSelected && 'ring-ring/50')}
+          className={cn(isSelected && 'bg-foreground/20')}
         />
       </AttachmentPreview>
     </span>

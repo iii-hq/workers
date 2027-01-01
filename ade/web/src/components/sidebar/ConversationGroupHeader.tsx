@@ -1,20 +1,15 @@
-import { ChevronRight, Plus } from '@iii-workers/icons'
+import { Archive, ChevronRight, Pin, Plus } from '@iii-workers/icons'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { HarnessMark } from '@/components/chat/HarnessMark'
 import { FolderGlyph, ProjectDot } from '@/components/projects/ProjectDot'
-import { Button } from '@/components/shadcn/button'
 import {
   DropdownMenu,
   DropdownMenuGroup,
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/shadcn/tooltip'
 import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
+import { IconButton } from '@/components/ui/IconButton'
 import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { Pressable } from '@/components/ui/Pressable'
 import { type ChatProject, tildePath } from '@/lib/backend/projects'
@@ -33,16 +28,15 @@ interface ConversationGroupHeaderProps {
   onToggle: () => void
   /** Touch-sized header when the list is the whole narrow page. */
   narrow?: boolean
-  /**
-   * A project folder rather than a date bucket: drawn as the folder's own
-   * row (tile, name, new-chat action) with its chats nested under it.
-   */
+  /** A project folder rather than a date bucket: a folder, and a new chat. */
   project?: boolean
+  /** What the section is, when its name alone wouldn't say. */
+  glyph?: 'pinned' | 'archived'
   /** Start a chat in this project; the project header's trailing plus. */
   onCreate?: () => void
   /**
    * A chat project (chat-projects §1.3.1): drawn with its colour dot, the
-   * folder count (the conversation count on a phone), the "+" and its menu.
+   * conversation count, the "+" and its menu.
    */
   chatProject?: ChatProject
   /** Start a chat in one of the chat project's folders. */
@@ -59,10 +53,9 @@ interface ConversationGroupHeaderProps {
 }
 
 /**
- * A section label in the conversation tree: quiet ghost ink, the disclosure
- * caret right after the label the way a tree row carries it, and the section
- * count on the trailing edge. Reads as chrome rather than as another row — it
- * is shorter than the 28px row and never takes the selected wash.
+ * A section of the chat list: its mark, its name and how many chats it has. A
+ * press folds or unfolds it. A project's also starts a chat there ("+", which
+ * asks for the folder when there are several) and has its own menu.
  */
 export function ConversationGroupHeader({
   label,
@@ -72,6 +65,7 @@ export function ConversationGroupHeader({
   onToggle,
   narrow = false,
   project = false,
+  glyph,
   onCreate,
   chatProject,
   onCreateIn,
@@ -80,314 +74,152 @@ export function ConversationGroupHeader({
   reorder,
   harness,
 }: ConversationGroupHeaderProps) {
-  if (chatProject) {
-    return (
-      <ChatProjectHeader
-        reorder={reorder}
-        archived={archived}
-        project={chatProject}
-        count={count}
-        collapsed={collapsed}
-        onToggle={onToggle}
-        narrow={narrow}
-        onCreateIn={onCreateIn}
-        menu={menu}
-      />
-    )
-  }
-  if (project) {
-    return (
-      <ProjectHeader
-        reorder={reorder}
-        archived={archived}
-        menu={menu}
-        label={label}
-        title={title}
-        count={count}
-        collapsed={collapsed}
-        onToggle={onToggle}
-        narrow={narrow}
-        onCreate={onCreate}
-      />
-    )
-  }
-  if (harness) {
-    // A harness's section: its logo in the rows' glyph column, so it sits
-    // right above the chats' state dots, then its name in full ink.
-    return (
-      <Pressable
-        aria-expanded={!collapsed}
-        onClick={onToggle}
-        data-harness-section={harness.id}
-        className={cn(
-          'conversation-group-header iii-ui-motion-control mt-2 flex w-full min-w-0 items-center gap-2.5 rounded-sm border-0 bg-transparent pr-3 pl-3 text-left font-inter text-sm font-medium text-ink transition-colors hover:bg-surface-hover',
-          narrow ? 'min-h-11' : 'min-h-8',
-        )}
-      >
-        <HarnessMark harness={harness} />
-        <span className="truncate">{label}</span>
-        <ChevronRight
-          aria-hidden
-          className={cn(
-            'iii-ui-motion-control -ml-1 size-4 shrink-0 text-ink-ghost transition-transform',
-            !collapsed && 'rotate-90',
-          )}
-        />
-        <span
-          aria-hidden
-          className="ml-auto pl-2 font-normal text-xs text-ink-ghost tabular-nums"
-        >
-          {count}
-        </span>
-      </Pressable>
-    )
-  }
-  return (
+  const name = chatProject?.name ?? label
+  const lead = chatProject ? (
+    <ProjectDot color={chatProject.color} />
+  ) : project ? (
+    <span data-project-icon="" className="inline-flex">
+      <FolderGlyph />
+    </span>
+  ) : harness ? (
+    <HarnessMark harness={harness} />
+  ) : glyph === 'pinned' ? (
+    <Pin aria-hidden className="size-4 shrink-0 text-ink-faint" />
+  ) : glyph === 'archived' ? (
+    <Archive aria-hidden className="size-4 shrink-0 text-ink-faint" />
+  ) : null
+  const fold = (
+    <ChevronRight
+      aria-hidden
+      className={cn(
+        'iii-ui-motion-control size-4 shrink-0 text-ink-faint transition',
+        !collapsed && 'rotate-90',
+        // At the desk the mark leads, and the fold shows when it is of use.
+        !narrow &&
+          !collapsed &&
+          'pointer-fine:opacity-0 group-hover/section:opacity-100 group-focus-within/section:opacity-100',
+      )}
+    />
+  )
+  const toggle = (
     <Pressable
       aria-expanded={!collapsed}
-      title={title}
+      title={chatProject ? undefined : title}
       onClick={onToggle}
+      data-harness-section={harness?.id}
       className={cn(
-        'conversation-group-header iii-ui-motion-control mt-1.5 flex w-full min-w-0 items-center rounded-sm border-0 bg-transparent pr-3 pl-2.5 text-left font-inter font-medium text-ink-ghost transition-colors hover:bg-surface-hover hover:text-ink-faint',
-        narrow ? 'min-h-11 text-sm' : 'min-h-7 text-sm',
+        'flex min-w-0 flex-1 items-center self-stretch rounded-md text-left font-inter font-medium',
+        narrow
+          ? 'gap-2 pl-3 text-sm text-ink'
+          : 'gap-1.5 pl-2.5 text-body text-ink-faint',
       )}
     >
-      <span className="truncate">{label}</span>
-      <ChevronRight
-        aria-hidden
-        className={cn(
-          'iii-ui-motion-control ml-0.5 size-4 shrink-0 transition-transform',
-          !collapsed && 'rotate-90',
-        )}
-      />
+      {narrow ? fold : null}
+      {lead}
+      <span className="min-w-0 truncate">{name}</span>
       <span
         aria-hidden
-        className="ml-auto pl-2 font-normal text-xs text-ink-ghost tabular-nums"
+        className="shrink-0 pl-0.5 font-normal text-ink-faint tabular-nums"
       >
         {count}
       </span>
+      {narrow ? null : fold}
     </Pressable>
   )
+  return (
+    <div
+      data-chat-project={chatProject?.id}
+      {...dragProps(reorder)}
+      data-archived={archived || undefined}
+      className={cn(
+        project || chatProject
+          ? 'conversation-project-header'
+          : 'conversation-group-header',
+        'group/section flex w-full min-w-0 items-center rounded-md',
+        narrow ? 'min-h-11 pr-1' : 'min-h-9 pr-1',
+      )}
+    >
+      {reorder ? <span aria-hidden className="reorder-grip" /> : null}
+      {chatProject ? (
+        <FolderHoverCard
+          name={chatProject.name}
+          folders={chatProject.folders}
+          color={chatProject.color}
+          count={count}
+          disabled={narrow}
+          trigger={toggle}
+        />
+      ) : (
+        toggle
+      )}
+      {/* The plus ends the header, where every project has it. */}
+      {menu}
+      {chatProject && onCreateIn ? (
+        <NewInProject
+          project={chatProject}
+          narrow={narrow}
+          onCreateIn={onCreateIn}
+        />
+      ) : project && onCreate ? (
+        <IconButton
+          label={`New chat in ${label}`}
+          tooltip={narrow ? false : undefined}
+          size={narrow ? 'touch' : 'sm'}
+          data-project-new=""
+          onClick={onCreate}
+        >
+          <Plus aria-hidden />
+        </IconButton>
+      ) : null}
+    </div>
+  )
 }
 
-/**
- * A chat project's header (chat-projects §1.3.1): an 8px colour dot, the
- * name, then "3 folders" (a phone shows the conversation count instead), a
- * "+" for a new conversation in the project — on hover with a mouse, always
- * on touch — and the "⋯" menu. A tap folds or unfolds the project. With
- * several folders the "+" asks which one.
- */
-function ChatProjectHeader({
+/** A chat project's "+": with several folders it asks which one. */
+function NewInProject({
   project,
-  count,
-  collapsed,
-  onToggle,
   narrow,
   onCreateIn,
-  menu,
-  reorder,
-  archived,
 }: {
-  reorder?: ReorderHandlers
-  archived?: boolean
   project: ChatProject
-  count: number
-  collapsed: boolean
-  onToggle: () => void
   narrow: boolean
-  onCreateIn?: (folder: string) => void
-  menu?: ReactNode
+  onCreateIn: (folder: string) => void
 }) {
-  const folders = project.folders.length
-  // The header shows it with the pointer on the project (conversation-tree.css).
-  const plus = (
-    <Button
-      variant="quiet"
-      size={narrow ? 'icon-touch' : 'icon-sm'}
+  const label = `New conversation in ${project.name}`
+  const [only, ...others] = project.folders
+  if (!only) return null
+  const button = (
+    <IconButton
+      label={label}
+      tooltip={narrow ? false : undefined}
+      size={narrow ? 'touch' : 'sm'}
       data-project-new=""
-    />
-  )
-  const plusLabel = `New conversation in ${project.name}`
-  return (
-    <div
-      data-chat-project={project.id}
-      {...dragProps(reorder)}
-      data-archived={archived || undefined}
-      className={cn(
-        'conversation-project-header group/project flex w-full min-w-0 items-center gap-0.5 rounded-sm pr-1',
-        narrow ? 'min-h-12' : 'min-h-8',
-      )}
+      onClick={others.length === 0 ? () => onCreateIn(only) : undefined}
     >
-      {reorder ? <span aria-hidden className="reorder-grip" /> : null}
-      <FolderHoverCard
-        name={project.name}
-        folders={project.folders}
-        color={project.color}
-        count={count}
-        disabled={narrow}
-        trigger={
-          <Pressable
-            aria-expanded={!collapsed}
-            onClick={onToggle}
-            className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-sm border-0 bg-transparent pl-3 text-left font-inter"
-          >
-            <ProjectDot color={project.color} />
-            <span
-              className={cn(
-                'min-w-0 truncate font-medium text-ink',
-                narrow ? 'text-base' : 'text-sm',
-              )}
-            >
-              {project.name}
-            </span>
-            {/* The name gets the width; the folders are in the tooltip. A phone
-                row has room for the chat count. */}
-            {narrow ? (
-              <span className="shrink-0 text-xs text-ink-faint tabular-nums">
-                {count}
-              </span>
-            ) : null}
-            <ChevronRight
-              aria-hidden
-              className={cn(
-                'iii-ui-motion-control size-4 shrink-0 text-ink-ghost transition-transform',
-                !collapsed && 'rotate-90',
-              )}
-            />
-          </Pressable>
-        }
-      />
-      {onCreateIn && folders === 1 ? (
-        <Tooltip disabled={narrow}>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="quiet"
-                data-project-new=""
-                size={narrow ? 'icon-touch' : 'icon-sm'}
-                aria-label={plusLabel}
-                onClick={() => onCreateIn(project.folders[0])}
-              >
-                <Plus className="size-4" aria-hidden />
-              </Button>
-            }
-          />
-          <TooltipContent side="bottom" sideOffset={8}>
-            {plusLabel}
-          </TooltipContent>
-        </Tooltip>
-      ) : onCreateIn && folders > 1 ? (
-        <DropdownMenu>
-          <Tooltip disabled={narrow}>
-            <TooltipTrigger
-              render={
-                <DropdownMenuTrigger aria-label={plusLabel} render={plus}>
-                  <Plus className="size-4" aria-hidden />
-                </DropdownMenuTrigger>
-              }
-            />
-            <TooltipContent side="bottom" sideOffset={8}>
-              {plusLabel}
-            </TooltipContent>
-          </Tooltip>
-          <ChatMenuContent align="end" sideOffset={6} className="min-w-56">
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>Choose a folder</DropdownMenuLabel>
-              {project.folders.map((folder) => (
-                <ChatMenuItem key={folder} onClick={() => onCreateIn(folder)}>
-                  <FolderGlyph color={project.color} />
-                  <MiddleTruncatePath
-                    keepMono
-                    path={tildePath(folder)}
-                    title={folder}
-                    variant="menu"
-                  />
-                </ChatMenuItem>
-              ))}
-            </DropdownMenuGroup>
-          </ChatMenuContent>
-        </DropdownMenu>
-      ) : null}
-      {menu}
-    </div>
+      <Plus aria-hidden />
+    </IconButton>
   )
-}
-
-/**
- * A project in the conversation tree, the way a workspace app lists repos:
- * a quiet outline folder (open while its chats show), the folder name in
- * full ink, and a plus that starts a chat already scoped to the folder. The
- * chats sit indented under it (`.conversation-project-rows`).
- */
-function ProjectHeader({
-  label,
-  title,
-  count,
-  collapsed,
-  onToggle,
-  narrow,
-  onCreate,
-  menu,
-  reorder,
-  archived,
-}: Omit<ConversationGroupHeaderProps, 'project'>) {
+  if (others.length === 0) return button
   return (
-    <div
-      {...dragProps(reorder)}
-      data-archived={archived || undefined}
-      className={cn(
-        'conversation-project-header group/project flex w-full min-w-0 items-center gap-1 rounded-sm pr-1',
-        narrow ? 'min-h-12' : 'min-h-8',
-      )}
-    >
-      {reorder ? <span aria-hidden className="reorder-grip" /> : null}
-      <Pressable
-        aria-expanded={!collapsed}
-        title={title}
-        onClick={onToggle}
-        className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-sm border-0 bg-transparent pl-2.5 text-left font-inter"
-      >
-        <span data-project-icon="" className="inline-flex">
-          <FolderGlyph />
-        </span>
-        <span
-          className={cn(
-            'min-w-0 truncate font-medium text-ink',
-            narrow ? 'text-base' : 'text-sm',
-          )}
-        >
-          {label}
-        </span>
-        <span
-          aria-hidden
-          className="shrink-0 text-xs text-ink-faint tabular-nums"
-        >
-          {count}
-        </span>
-      </Pressable>
-      {onCreate ? (
-        <Tooltip disabled={narrow}>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="quiet"
-                data-project-new=""
-                size={narrow ? 'icon-touch' : 'icon-sm'}
-                onClick={onCreate}
-                aria-label={`New chat in ${label}`}
-              >
-                <Plus className="size-4" aria-hidden />
-              </Button>
-            }
-          />
-          <TooltipContent
-            side="bottom"
-            sideOffset={8}
-          >{`New chat in ${label}`}</TooltipContent>
-        </Tooltip>
-      ) : null}
-      {menu}
-    </div>
+    <DropdownMenu>
+      <DropdownMenuTrigger render={button} />
+      <ChatMenuContent align="end" sideOffset={6} className="min-w-56">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Choose a folder</DropdownMenuLabel>
+          {project.folders.map((folder) => (
+            <ChatMenuItem key={folder} onClick={() => onCreateIn(folder)}>
+              <FolderGlyph color={project.color} />
+              <MiddleTruncatePath
+                keepMono
+                path={tildePath(folder)}
+                title={folder}
+                variant="menu"
+              />
+            </ChatMenuItem>
+          ))}
+        </DropdownMenuGroup>
+      </ChatMenuContent>
+    </DropdownMenu>
   )
 }
 

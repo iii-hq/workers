@@ -58,9 +58,9 @@ async function press(key: string, init: KeyboardEventInit = {}) {
     )
   })
 }
-const columns = () =>
-  [...host.querySelectorAll('.overflow-y-auto')].map((col) =>
-    [...col.querySelectorAll('button')].map((b) => b.textContent),
+const folders = () =>
+  [...host.querySelectorAll('.overflow-y-auto button')].map(
+    (b) => b.textContent,
   )
 
 describe('FolderBrowser keyboard', () => {
@@ -77,19 +77,16 @@ describe('FolderBrowser keyboard', () => {
 
   it('arrows move, Enter opens, ← goes up, Cmd/Ctrl+Enter uses', async () => {
     act(() =>
-      root.render(
-        <FolderBrowser wide keyboard busy={false} error={null} onUse={onUse} />,
-      ),
+      root.render(<FolderBrowser busy={false} problem={null} onUse={onUse} />),
     )
     await settle()
-    expect(columns()).toEqual([['api', 'web']])
+    expect(folders()).toEqual(['api', 'web'])
 
     await press('ArrowDown')
     await press('ArrowDown')
     await press('Enter')
     await settle()
-    // parent column keeps web open next to its children
-    expect(columns()).toEqual([['api', 'web'], ['src']])
+    expect(folders()).toEqual(['src'])
 
     // nothing highlighted: Cmd+Enter uses the folder you are in
     await press('Enter', { metaKey: true })
@@ -99,7 +96,7 @@ describe('FolderBrowser keyboard', () => {
     await press('ArrowDown')
     await press('ArrowRight')
     await settle()
-    expect(columns()).toEqual([['api', 'web'], ['src'], []])
+    expect(folders()).toEqual([])
 
     // ← returns with the folder you came from highlighted
     await press('ArrowLeft')

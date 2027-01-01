@@ -1,5 +1,9 @@
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { SlidersHorizontal } from '@iii-workers/icons'
+import {
+  ChevronsDownUp,
+  ChevronsUpDown,
+  SlidersHorizontal,
+} from '@iii-workers/icons'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
@@ -11,7 +15,6 @@ import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { Checkbox } from '@/components/ui/Checkbox'
 import { IconButton } from '@/components/ui/IconButton'
 import { LiveRegion } from '@/components/ui/LiveRegion'
-import { Pressable } from '@/components/ui/Pressable'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import {
   allGroupsFolded,
@@ -29,8 +32,8 @@ import { ReorderHandle, type ReorderTarget } from './ReorderHandle'
 /**
  * Which Context sections show, and in what order: every section the panel
  * can show, the panel's own and the workers', ticked when shown, with a
- * handle to move it. A popover on a desktop, a sheet on a phone (where the
- * sheet also folds every section, and dragging in the panel would scroll).
+ * handle to move it, and folding them all at once. A popover on a desktop, a
+ * sheet on a phone.
  */
 export function ContextSectionsMenu({ phone }: { phone: boolean }) {
   const [open, setOpen] = useState(false)
@@ -61,7 +64,7 @@ export function ContextSectionsMenu({ phone }: { phone: boolean }) {
           <ReorderHandle
             label={section.label}
             onMove={(target) => onMove(section.id, target)}
-            className={phone ? 'size-11' : 'h-7 w-6'}
+            className={phone ? 'size-11' : 'size-8'}
           />
         )
         return (
@@ -69,19 +72,24 @@ export function ContextSectionsMenu({ phone }: { phone: boolean }) {
             key={section.id}
             data-reorder-item={section.id}
             className={cn(
-              'flex items-center gap-1 rounded-sm data-[dragging]:relative data-[dragging]:z-10 data-[dragging]:bg-panel-raised data-[dragging]:shadow-floating data-[dragging]:ring-1 data-[dragging]:ring-ring/50',
-              phone ? 'h-12 pl-3' : 'h-8 pr-2',
+              'flex items-center gap-1 rounded-lg pl-2 data-[dragging]:relative data-[dragging]:z-10 data-[dragging]:bg-surface-selected data-[dragging]:shadow-floating',
+              phone ? 'h-12' : 'h-control-lg',
             )}
           >
-            {phone ? null : handle}
             <Checkbox
               checked={!hidden.has(section.id)}
               onChange={(event) =>
                 setSectionHidden(section.id, !event.target.checked)
               }
-              className="min-w-0 flex-1"
+              className="min-w-0 flex-1 self-stretch"
               label={
-                <span className="flex min-w-0 items-center gap-2">
+                <span
+                  className={cn(
+                    'flex min-w-0 items-center gap-2',
+                    phone ? 'text-base' : 'text-sm',
+                    hidden.has(section.id) && 'text-ink-faint',
+                  )}
+                >
                   <span className="min-w-0 flex-1 truncate">
                     {section.label}
                   </span>
@@ -93,22 +101,34 @@ export function ContextSectionsMenu({ phone }: { phone: boolean }) {
                 </span>
               }
             />
-            {phone ? handle : null}
+            {handle}
           </li>
         )
       })}
     </ul>
   )
-  const reset = (
-    <Pressable
-      onClick={resetSectionOrder}
-      className={cn(
-        'flex items-center rounded-sm px-2 text-left text-ink-faint hover:bg-surface-hover hover:text-ink',
-        phone ? 'h-12 px-3' : 'h-8',
-      )}
-    >
-      Reset to default order
-    </Pressable>
+  const actions = (
+    <div className={cn('flex flex-wrap gap-2', phone ? 'px-2 pb-2' : 'px-1.5')}>
+      <Button
+        variant="secondary"
+        size={phone ? 'touch' : 'default'}
+        onClick={() => foldAllGroups(!allFolded, ids)}
+      >
+        {allFolded ? (
+          <ChevronsUpDown aria-hidden className="text-ink-faint" />
+        ) : (
+          <ChevronsDownUp aria-hidden className="text-ink-faint" />
+        )}
+        {allFolded ? 'Expand all' : 'Collapse all'}
+      </Button>
+      <Button
+        variant="secondary"
+        size={phone ? 'touch' : 'default'}
+        onClick={resetSectionOrder}
+      >
+        Reset to default order
+      </Button>
+    </div>
   )
 
   if (phone) {
@@ -120,7 +140,7 @@ export function ContextSectionsMenu({ phone }: { phone: boolean }) {
           className="shrink-0"
           onClick={() => setOpen(true)}
         >
-          <SlidersHorizontal aria-hidden />
+          <SlidersHorizontal aria-hidden className="size-5" />
         </IconButton>
         <BottomSheet open={open} onOpenChange={setOpen}>
           <BottomSheetContent
@@ -128,17 +148,9 @@ export function ContextSectionsMenu({ phone }: { phone: boolean }) {
             description="Hold a handle to move a section."
             className="mx-auto max-w-115 font-inter"
           >
-            <div className="flex flex-col gap-1 px-2 pb-1">
-              <Button
-                variant="muted"
-                size="touch"
-                onClick={() => foldAllGroups(!allFolded, ids)}
-                className="self-start"
-              >
-                {allFolded ? 'Expand all' : 'Collapse all'}
-              </Button>
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-2 pb-1">
+              {actions}
               {list}
-              {reset}
             </div>
             <LiveRegion announcement={announcement} />
           </BottomSheetContent>
@@ -163,16 +175,17 @@ export function ContextSectionsMenu({ phone }: { phone: boolean }) {
         aria-label="Sections"
         className={cn(
           uiClasses.panel,
-          'w-72 max-w-[calc(100vw-1rem)] gap-0 p-1.5',
+          'max-h-(--available-height) w-86 max-w-[calc(100vw-1rem)] overflow-y-auto',
         )}
       >
-        <div className="flex items-baseline gap-2 px-2 pt-1 pb-1.5">
+        <div className="flex flex-col px-1.5 pt-0.5">
           <span className="font-semibold">Sections</span>
-          <span className="text-xs text-ink-faint">Drag to reorder</span>
+          <span className="text-body text-ink-faint">
+            Drag a handle to move a section.
+          </span>
         </div>
+        {actions}
         {list}
-        <div className="-mx-1.5 my-1 h-px bg-border" />
-        {reset}
         <LiveRegion announcement={announcement} />
       </PopoverContent>
     </Popover>

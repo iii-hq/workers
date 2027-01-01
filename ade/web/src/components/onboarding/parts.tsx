@@ -10,7 +10,14 @@ import {
 } from '@iii-workers/icons'
 import { useReducedMotion } from 'motion/react'
 import type * as React from 'react'
-import { useEffect, useId, useRef, useState } from 'react'
+import {
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { KeyChoice } from '@/components/secrets/KeyChoice'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
@@ -27,7 +34,9 @@ import {
 } from '@/lib/secrets'
 import { cn } from '@/lib/utils'
 import { Button } from './controls'
+import { SetupBackContext } from './setup-back'
 import { type ActivityEntry, SLOW_STEP_MS } from './use-onboarding'
+import './setup.css'
 
 /** Where a step sits among the setup steps (Welcome and Ready not counted). */
 export interface StepPosition {
@@ -70,9 +79,9 @@ export function StepHeader({
 }) {
   const tag = badge ?? (eyebrow?.includes('Optional') ? 'Optional' : null)
   return (
-    <header className="flex flex-col gap-1">
+    <header className="flex flex-col gap-2 @lg:gap-1">
       <div className="flex min-h-8 items-center justify-between gap-3">
-        <h2 className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-balance font-sans text-xl font-semibold leading-6 tracking-[-0.01em] text-ink">
+        <h2 className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-balance font-sans text-2xl font-semibold leading-8 tracking-[-0.01em] text-ink @lg:text-xl @lg:leading-6">
           {eyebrow ? <span className="sr-only">{eyebrow}. </span> : null}
           {title}
           {tag ? <StatusChip tone="neutral">{tag}</StatusChip> : null}
@@ -80,7 +89,7 @@ export function StepHeader({
         {action}
       </div>
       {lead ? (
-        <p className="max-w-[60ch] text-pretty font-sans text-sm leading-5 text-muted-foreground">
+        <p className="max-w-[60ch] text-pretty font-sans text-base leading-6 text-muted-foreground @lg:text-sm @lg:leading-5">
           {lead}
         </p>
       ) : null}
@@ -128,16 +137,7 @@ export function Rows({
   className?: string
   as?: 'div' | 'ul'
 }) {
-  return (
-    <Tag
-      className={cn(
-        'flex flex-col divide-y divide-border overflow-hidden rounded-xl border border-border bg-card',
-        className,
-      )}
-    >
-      {children}
-    </Tag>
-  )
+  return <Tag className={cn('setup-rows', className)}>{children}</Tag>
 }
 
 export type Tone = 'ok' | 'warn' | 'neutral' | 'accent'
@@ -227,7 +227,7 @@ export function Disclosure({
         aria-expanded={open}
         aria-controls={body}
         onClick={toggle}
-        className="group -mx-1.5 flex h-8 items-center gap-1.5 rounded-md px-1.5 text-left font-sans text-body font-medium text-muted-foreground transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
+        className="group -mx-1.5 flex h-11 items-center gap-1.5 rounded-md px-1.5 text-left @lg:h-8 font-sans text-body font-medium text-muted-foreground transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
       >
         <ChevronRight
           aria-hidden
@@ -910,20 +910,19 @@ export function FooterHint({
       )
     }
   }
-  // On a phone the footer has room for the buttons only: the words stay
-  // for a screen reader, the arrow stays for everyone.
   const body = (
     <>
-      <span className="min-w-0 truncate @max-md:sr-only">{children}</span>
+      <span className="min-w-0 text-left leading-4">{children}</span>
       {target ? <ArrowUp className="size-4 shrink-0" aria-hidden /> : null}
     </>
   )
   return (
-    <span aria-live="polite" className="flex min-w-0">
+    // On a phone the hint has the row above the buttons to itself.
+    <span aria-live="polite" className="flex min-w-0 @max-lg:basis-full">
       {target ? (
         <Pressable
           onClick={go}
-          className="flex min-w-0 items-center gap-1.5 rounded-sm font-sans text-body text-muted-foreground transition-colors duration-150 hover:text-ink"
+          className="flex min-w-0 items-center gap-1.5 rounded-sm font-sans text-body text-muted-foreground transition-colors duration-150 hover:text-ink @max-lg:h-11"
         >
           {body}
         </Pressable>
@@ -936,33 +935,62 @@ export function FooterHint({
   )
 }
 
-/** A step: scrolling body over a footer that keeps its actions in reach. */
+/**
+ * A step: scrolling body over a footer that keeps its actions in reach. On a
+ * phone the way back is in setup's header, and the footer's buttons fill its
+ * width, the one that moves on widest.
+ */
 export function StepLayout({
   children,
   footer,
+  onBack,
+  backDisabled = false,
   centered = false,
 }: {
   children: React.ReactNode
   footer: React.ReactNode
+  /** The step before this one; a step without it is the first. */
+  onBack?: () => void
+  backDisabled?: boolean
   /** Sit a short step in the middle of the dialog instead of at the top. */
   centered?: boolean
 }) {
+  const publishBack = useContext(SetupBackContext)
+  const back = useRef(onBack)
+  back.current = onBack
+  const hasBack = onBack !== undefined
+  useLayoutEffect(() => {
+    publishBack?.(
+      hasBack ? { go: () => back.current?.(), disabled: backDisabled } : null,
+    )
+    return () => publishBack?.(null)
+  }, [publishBack, hasBack, backDisabled])
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div
         data-setup-scroll
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-5 pb-5 [scrollbar-gutter:stable] [scrollbar-width:thin] @md:px-6 @lg:pt-1"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-6 [scrollbar-width:thin] @lg:px-6 @lg:pt-1 @lg:pb-5 @lg:[scrollbar-gutter:stable]"
       >
         <div
           className={cn(
             'flex w-full flex-col gap-5',
-            centered && 'min-h-full justify-center',
+            centered && '@lg:min-h-full @lg:justify-center',
           )}
         >
           {children}
         </div>
       </div>
-      <footer className="flex h-14 shrink-0 items-center justify-between gap-2 border-t border-border bg-card px-4 @md:px-5">
+      <footer className="setup-footer">
+        {onBack ? (
+          <Button
+            variant="outline"
+            onClick={onBack}
+            disabled={backDisabled}
+            className="@max-lg:hidden"
+          >
+            Back
+          </Button>
+        ) : null}
         {footer}
       </footer>
     </div>

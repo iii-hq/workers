@@ -45,30 +45,27 @@ export function WelcomeStep({
         </>
       }
     >
-      {/* Sized by the dialog, not the window: the points go three across
-          once the step itself is wide enough. */}
-      <div className="@container flex flex-col gap-5">
+      <div className="flex flex-col gap-5">
+        <span aria-hidden className="flex @lg:hidden">
+          <Wordmark className="mx-0 h-11" />
+        </span>
         <Hero />
         <StepHeader
           title="Welcome to iii's ADE"
           lead="iii makes software easy to compose, observe, discover, extend, and react to."
         />
-        {/* Three across: the points fill the dialog's width instead of
-          leaving a column of short lines with empty space beside it. */}
-        <ul className="grid grid-cols-1 gap-x-5 gap-y-4 @md:grid-cols-3">
+        <ul className="flex flex-col gap-5 @lg:gap-4">
           {POINTS.map(({ icon: Icon, title, line }) => (
-            <li
-              key={title}
-              className="flex min-w-0 items-start gap-3 @md:flex-col"
-            >
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-ink">
-                <Icon className="size-4" strokeWidth={1.75} aria-hidden />
-              </span>
-              <span className="flex min-w-0 flex-col gap-1">
-                <span className="text-sm font-medium leading-5 text-ink">
+            <li key={title} className="flex min-w-0 items-start gap-3.5">
+              <Icon
+                className="mt-0.5 size-5 shrink-0 text-ink-faint"
+                aria-hidden
+              />
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-base font-semibold leading-5.5 text-ink @lg:text-sm @lg:leading-5">
                   {title}
                 </span>
-                <span className="text-pretty text-sm leading-5 text-muted-foreground">
+                <span className="text-pretty text-base leading-5.5 text-muted-foreground @lg:text-sm @lg:leading-5">
                   {line}
                 </span>
               </span>
@@ -92,7 +89,7 @@ function Chip({ id, outer = false }: { id: string; outer?: boolean }) {
       className={cn(
         'shrink-0',
         // The outer pair only shows where all four fit.
-        outer ? 'hidden @md:flex' : 'flex',
+        outer ? 'hidden @2xl:flex' : 'flex',
       )}
     >
       <span className="flex items-center gap-1.5 rounded-md border border-border bg-background py-1 pr-2 pl-1.5 font-mono text-xs leading-4 text-muted-foreground shadow-2xs">
@@ -107,7 +104,7 @@ function Hero() {
   return (
     <div
       aria-hidden
-      className="relative h-28 shrink-0 overflow-hidden rounded-xl border border-border bg-muted bg-[radial-gradient(var(--border)_1px,transparent_1px)] [background-size:16px_16px] @md:h-36"
+      className="relative hidden h-36 shrink-0 overflow-hidden rounded-xl border border-border bg-muted bg-[radial-gradient(var(--border)_1px,transparent_1px)] [background-size:16px_16px] @lg:block"
     >
       {/* Line and chips fade out together at the panel's edges, so nothing
           is cut mid-word and the wire never outruns the fade. */}

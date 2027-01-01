@@ -39,7 +39,7 @@ export function SearchView({ input, output, running }: SearchViewProps) {
   const ignoreCase = !!req.ignore_case
 
   return (
-    <div className="border-t border-border">
+    <div className="chat-call-view">
       <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="query">{`"${req.query}"`}</Chip>
         <RequestChips req={req} />
@@ -52,14 +52,14 @@ export function SearchView({ input, output, running }: SearchViewProps) {
           <FooterPill tone="warn">Results truncated</FooterPill>
         ) : null}
         {running ? (
-          <span className="font-mono text-meta text-ink-ghost animate-pulse">
+          <span className="font-mono text-xs text-ink-ghost animate-pulse">
             · searching…
           </span>
         ) : null}
       </div>
 
       {resp?.truncated ? (
-        <div className="border-b border-border px-3 py-1.5 font-mono text-meta text-warn">
+        <div className="border-b border-border px-3 py-1.5 font-mono text-xs text-warn">
           results truncated — refine the query or add include_globs rather than
           paginating
         </div>

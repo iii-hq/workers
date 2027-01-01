@@ -10,11 +10,6 @@ import { Button } from '@/components/shadcn/button'
 import { Checkbox } from '@/components/shadcn/checkbox'
 import { Dialog } from '@/components/shadcn/dialog'
 import { Input } from '@/components/shadcn/input'
-import {
-  FormDialogContent,
-  FormDialogDescription,
-  FormDialogTitle,
-} from '@/components/ui/FormDialog'
 import { Pressable } from '@/components/ui/Pressable'
 import {
   addAccount,
@@ -45,6 +40,14 @@ import {
 } from '@/lib/claude-accounts-words'
 import { cn } from '@/lib/utils'
 import { AccountDot } from './AccountCard'
+import {
+  ChatSheetActions,
+  ChatSheetBody,
+  ChatSheetContent,
+  ChatSheetHeader,
+  SheetError,
+  useActionSize,
+} from './ChatSheet'
 
 /** The five colours as swatches, the chosen one ringed (ColorChoice). */
 function ColorChoice({
@@ -60,7 +63,7 @@ function ColorChoice({
     <div
       role="radiogroup"
       aria-labelledby={labelledBy}
-      className="flex items-center gap-2"
+      className="-ml-2 flex items-center gap-1"
     >
       {ACCOUNT_COLORS.map((token) => {
         const selected = token === value
@@ -72,14 +75,15 @@ function ColorChoice({
             aria-label={colorName(token)}
             data-account-swatch={token}
             onClick={() => onChange(token)}
-            className={cn(
-              'flex size-control-md items-center justify-center rounded-md pointer-coarse:size-control-touch',
-              selected
-                ? 'bg-surface-selected hover:bg-surface-active'
-                : 'hover:bg-surface-hover',
-            )}
+            className="flex size-control-lg items-center justify-center rounded-md hover:bg-surface-hover pointer-coarse:size-control-touch"
           >
-            <AccountDot color={token} className="size-4" />
+            <AccountDot
+              color={token}
+              className={cn(
+                'size-5',
+                selected && 'outline-2 outline-offset-3 outline-ink',
+              )}
+            />
           </Pressable>
         )
       })}
@@ -93,35 +97,77 @@ function Shell({
   title,
   description,
   children,
+  actions,
   initialFocus,
   name,
+  centred = false,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   title: string
   description?: string
   children: ReactNode
+  actions: ReactNode
   initialFocus?: RefObject<HTMLInputElement | null>
   name: string
+  centred?: boolean
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <FormDialogContent
+      <ChatSheetContent
         data-account-dialog={name}
-        className="w-[min(28rem,calc(100vw-2rem))] [--dialog-max-width:28rem]"
+        width="sm"
+        centred={centred}
         initialFocus={initialFocus}
       >
-        <div className="flex flex-col gap-4 p-5">
-          <div className="flex flex-col gap-1 pr-8">
-            <FormDialogTitle>{title}</FormDialogTitle>
-            {description ? (
-              <FormDialogDescription>{description}</FormDialogDescription>
-            ) : null}
-          </div>
-          {children}
-        </div>
-      </FormDialogContent>
+        <ChatSheetHeader title={title} subtitle={description} />
+        <ChatSheetBody>{children}</ChatSheetBody>
+        <ChatSheetActions>{actions}</ChatSheetActions>
+      </ChatSheetContent>
     </Dialog>
+  )
+}
+
+/** The account's name, with what is wrong with it under the field. */
+function NameField({
+  ref,
+  id,
+  value,
+  problem,
+  placeholder,
+  onChange,
+}: {
+  ref: RefObject<HTMLInputElement | null>
+  id: string
+  value: string
+  problem: string | null
+  placeholder?: string
+  onChange: (name: string) => void
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label htmlFor={id} className="text-body font-medium text-ink">
+        {NAME_LABEL}
+      </label>
+      <Input
+        ref={ref}
+        id={id}
+        name="account-name"
+        value={value}
+        className="h-control-touch"
+        maxLength={MAX_NAME + 8}
+        autoComplete="off"
+        spellCheck={false}
+        placeholder={placeholder}
+        aria-invalid={problem ? true : undefined}
+        onChange={(e) => onChange(e.currentTarget.value)}
+      />
+      {problem ? (
+        <p role="alert" className="text-body text-alert">
+          {problem}
+        </p>
+      ) : null}
+    </div>
   )
 }
 
@@ -146,6 +192,7 @@ export function AddAccountDialog({
   const [busy, setBusy] = useState(false)
   const ref = useRef<HTMLInputElement>(null)
   const ids = useId()
+  const actionSize = useActionSize()
   // biome-ignore lint/correctness/useExhaustiveDependencies: seeded once per open
   useEffect(() => {
     if (!open) return
@@ -177,8 +224,28 @@ export function AddAccountDialog({
       title={ADD_TITLE}
       initialFocus={ref}
       name="add"
+      actions={
+        <>
+          <Button
+            size={actionSize}
+            variant="secondary"
+            onClick={() => onOpenChange(false)}
+          >
+            Cancel
+          </Button>
+          <Button
+            size={actionSize}
+            type="submit"
+            form={`${ids}-form`}
+            disabled={busy || !name.trim() || Boolean(problem)}
+          >
+            {CONTINUE_TO_SIGN_IN}
+          </Button>
+        </>
+      }
     >
       <form
+        id={`${ids}-form`}
         noValidate
         className="flex flex-col gap-4"
         onSubmit={(e) => {
@@ -186,31 +253,14 @@ export function AddAccountDialog({
           void submit()
         }}
       >
-        <div className="flex flex-col gap-1.5">
-          <label
-            htmlFor={`${ids}-name`}
-            className="text-body font-medium text-ink"
-          >
-            {NAME_LABEL}
-          </label>
-          <Input
-            ref={ref}
-            id={`${ids}-name`}
-            name="account-name"
-            value={name}
-            maxLength={MAX_NAME + 8}
-            autoComplete="off"
-            spellCheck={false}
-            placeholder={NAME_PLACEHOLDER}
-            aria-invalid={problem ? true : undefined}
-            onChange={(e) => setName(e.currentTarget.value)}
-          />
-          {problem ? (
-            <p role="alert" className="text-xs text-alert">
-              {problem}
-            </p>
-          ) : null}
-        </div>
+        <NameField
+          ref={ref}
+          id={`${ids}-name`}
+          value={name}
+          problem={problem}
+          placeholder={NAME_PLACEHOLDER}
+          onChange={setName}
+        />
         <div className="flex flex-col gap-2">
           <span id={`${ids}-color`} className="text-body font-medium text-ink">
             {COLOR_LABEL}
@@ -221,29 +271,8 @@ export function AddAccountDialog({
             labelledBy={`${ids}-color`}
           />
         </div>
-        <p className="text-xs text-ink-faint">{ADD_EXPLAIN}</p>
-        {error ? (
-          <p role="alert" className="text-sm text-alert">
-            {error}
-          </p>
-        ) : null}
-        <div className="flex items-center justify-end gap-2">
-          <Button
-            size="lg"
-            type="button"
-            variant="secondary"
-            onClick={() => onOpenChange(false)}
-          >
-            Cancel
-          </Button>
-          <Button
-            size="lg"
-            type="submit"
-            disabled={busy || !name.trim() || Boolean(problem)}
-          >
-            {CONTINUE_TO_SIGN_IN}
-          </Button>
-        </div>
+        <p className="text-body text-ink-faint">{ADD_EXPLAIN}</p>
+        {error ? <SheetError>{error}</SheetError> : null}
       </form>
     </Shell>
   )
@@ -264,6 +293,7 @@ export function RenameAccountDialog({
   const [busy, setBusy] = useState(false)
   const ref = useRef<HTMLInputElement>(null)
   const ids = useId()
+  const actionSize = useActionSize()
   useEffect(() => {
     if (!account) return
     setName(account.name)
@@ -296,51 +326,37 @@ export function RenameAccountDialog({
       title={RENAME_TITLE}
       initialFocus={ref}
       name="rename"
+      actions={
+        <>
+          <Button size={actionSize} variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            size={actionSize}
+            type="submit"
+            form={`${ids}-form`}
+            disabled={busy || !name.trim() || Boolean(problem)}
+          >
+            {RENAME_BUTTON}
+          </Button>
+        </>
+      }
     >
       <form
+        id={`${ids}-form`}
         noValidate
-        className="flex flex-col gap-4"
         onSubmit={(e) => {
           e.preventDefault()
           void submit()
         }}
       >
-        <div className="flex flex-col gap-1.5">
-          <label
-            htmlFor={`${ids}-name`}
-            className="text-body font-medium text-ink"
-          >
-            {NAME_LABEL}
-          </label>
-          <Input
-            ref={ref}
-            id={`${ids}-name`}
-            name="account-name"
-            value={name}
-            maxLength={MAX_NAME + 8}
-            autoComplete="off"
-            spellCheck={false}
-            aria-invalid={problem || error ? true : undefined}
-            onChange={(e) => setName(e.currentTarget.value)}
-          />
-          {problem || error ? (
-            <p role="alert" className="text-xs text-alert">
-              {problem ?? error}
-            </p>
-          ) : null}
-        </div>
-        <div className="flex items-center justify-end gap-2">
-          <Button size="lg" type="button" variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            size="lg"
-            type="submit"
-            disabled={busy || !name.trim() || Boolean(problem)}
-          >
-            {RENAME_BUTTON}
-          </Button>
-        </div>
+        <NameField
+          ref={ref}
+          id={`${ids}-name`}
+          value={name}
+          problem={problem ?? error}
+          onChange={setName}
+        />
       </form>
     </Shell>
   )
@@ -356,6 +372,7 @@ export function AccountColorDialog({
 }) {
   const [error, setError] = useState<string | null>(null)
   const ids = useId()
+  const actionSize = useActionSize()
   useEffect(() => {
     if (account) setError(null)
   }, [account])
@@ -366,6 +383,11 @@ export function AccountColorDialog({
       onOpenChange={(open) => !open && onClose()}
       title={colorTitle(account.name)}
       name="color"
+      actions={
+        <Button size={actionSize} variant="secondary" onClick={onClose}>
+          Cancel
+        </Button>
+      }
     >
       <span id={`${ids}-color`} className="sr-only">
         {COLOR_LABEL}
@@ -383,16 +405,7 @@ export function AccountColorDialog({
             .catch((err: unknown) => setError(parseAccountsError(err).message))
         }}
       />
-      {error ? (
-        <p role="alert" className="text-sm text-alert">
-          {error}
-        </p>
-      ) : null}
-      <div className="flex justify-end">
-        <Button size="lg" variant="secondary" onClick={onClose}>
-          Cancel
-        </Button>
-      </div>
+      {error ? <SheetError>{error}</SheetError> : null}
     </Shell>
   )
 }
@@ -409,6 +422,7 @@ export function RemoveAccountDialog({
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const ids = useId()
+  const actionSize = useActionSize()
   useEffect(() => {
     if (!account) return
     setDeleteFiles(false)
@@ -421,51 +435,64 @@ export function RemoveAccountDialog({
       open
       onOpenChange={(open) => !open && !busy && onClose()}
       title={removeTitle(account.name)}
-      description={removeDescription(deleteFiles)}
+      description={deleteFiles ? undefined : removeDescription(false)}
       name="remove"
+      centred
+      actions={
+        <>
+          <Button
+            size={actionSize}
+            variant="secondary"
+            disabled={busy}
+            onClick={onClose}
+          >
+            Cancel
+          </Button>
+          <Button
+            size={actionSize}
+            variant="destructive"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true)
+              setError(null)
+              removeAccount(account.id, deleteFiles)
+                .then(onClose)
+                .catch((err: unknown) =>
+                  setError(parseAccountsError(err).message),
+                )
+                .finally(() => setBusy(false))
+            }}
+          >
+            {removeButton(deleteFiles)}
+          </Button>
+        </>
+      }
     >
-      <div className="flex items-start gap-2.5 text-sm text-ink">
+      <label
+        htmlFor={`${ids}-delete`}
+        className="flex min-h-control-touch cursor-pointer items-start gap-3 border-y border-edge py-3 text-sm text-ink"
+      >
         <Checkbox
           id={`${ids}-delete`}
           checked={deleteFiles}
+          className="mt-0.5"
           onCheckedChange={(checked) => setDeleteFiles(checked === true)}
         />
-        <label htmlFor={`${ids}-delete`} className="flex min-w-0 flex-col">
+        <span className="flex min-w-0 flex-col gap-1">
           <span>{DELETE_FOLDER}</span>
           {account.dirDisplay ? (
-            <span className="truncate font-mono text-xs text-ink-faint">
+            <span className="font-mono text-xs break-all text-ink-faint">
               {account.dirDisplay}
             </span>
           ) : null}
-        </label>
-      </div>
-      {error ? (
-        <p role="alert" className="text-sm text-alert">
-          {error}
-        </p>
-      ) : null}
-      <div className="flex items-center justify-end gap-2">
-        <Button size="lg" variant="secondary" disabled={busy} onClick={onClose}>
-          Cancel
-        </Button>
-        <Button
-          size="lg"
-          variant="destructive"
-          disabled={busy}
-          onClick={() => {
-            setBusy(true)
-            setError(null)
-            removeAccount(account.id, deleteFiles)
-              .then(onClose)
-              .catch((err: unknown) =>
-                setError(parseAccountsError(err).message),
-              )
-              .finally(() => setBusy(false))
-          }}
-        >
-          {removeButton(deleteFiles)}
-        </Button>
-      </div>
+          {deleteFiles ? (
+            <span role="status" className="text-body text-alert">
+              {removeDescription(true)}
+            </span>
+          ) : null}
+        </span>
+      </label>
+      {error ? <SheetError>{error}</SheetError> : null}
     </Shell>
   )
 }

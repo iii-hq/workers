@@ -8,6 +8,7 @@ import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
   ArrowDown,
   ArrowUp,
+  CircleX,
   Copy,
   Download,
   EllipsisVertical,
@@ -18,14 +19,18 @@ import {
   FileText,
   ImageIcon,
   ListTree,
+  LoaderCircle,
+  Plus,
   Share,
 } from '@iii-workers/icons'
-import type { ReactNode } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
+import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
+import { MenuSheetTitle } from '@/components/sidebar/MenuSheetTitle'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -52,15 +57,71 @@ export interface ItemMenuEntry {
   label: string
   icon: ReactNode
   onSelect: () => void
+  destructive?: boolean
+  disabled?: boolean
+}
+
+/** Something at work: it turns, where a dot would only say "live". */
+export function Running({ className }: { className?: string }) {
+  return (
+    <LoaderCircle
+      aria-hidden
+      data-running=""
+      className={cn(
+        'size-3.5 shrink-0 text-ink-faint motion-safe:animate-spin',
+        className,
+      )}
+    />
+  )
+}
+
+export function Failed({ children }: { children: ReactNode }) {
+  return (
+    <span className="flex items-center gap-1 text-alert-strong">
+      <CircleX aria-hidden className="size-3.5 shrink-0 text-alert" />
+      {children}
+    </span>
+  )
+}
+
+/** What state an item is in where it lives: Open, Merged, In review. */
+export function StatePill(props: ComponentProps<'span'>) {
+  return (
+    <span
+      {...props}
+      className="rounded-full bg-muted px-2.5 py-0.5 text-xs leading-4 font-medium text-ink"
+    />
+  )
+}
+
+/** "+ New", "+ Link": what a section's header adds to it. */
+export function SectionButton({
+  phone,
+  children,
+  ...props
+}: Omit<ComponentProps<typeof Button>, 'size' | 'variant' | 'className'> & {
+  phone: boolean
+}) {
+  return (
+    <Button variant="ghost" size={phone ? 'touch' : 'lg'} {...props}>
+      <Plus aria-hidden className="size-4" />
+      {children}
+    </Button>
+  )
 }
 
 /** A row's ⋮ menu: its entries in the order the spec's table gives them. */
 export function ItemMenu({
   label,
+  title,
+  detail,
   entries,
 }: {
   /** The accessible name of the trigger (`Actions for …`). */
   label: string
+  /** What it is about, where the menu is a phone's sheet over the row. */
+  title: string
+  detail?: string
   entries: readonly ItemMenuEntry[]
 }) {
   if (entries.length === 0) return null
@@ -83,8 +144,14 @@ export function ItemMenu({
         <TooltipContent side="bottom">More actions</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end">
+        <MenuSheetTitle title={title} description={detail} />
         {entries.map((entry) => (
-          <DropdownMenuItem key={entry.label} onSelect={entry.onSelect}>
+          <DropdownMenuItem
+            key={entry.label}
+            variant={entry.destructive ? 'destructive' : undefined}
+            disabled={entry.disabled}
+            onSelect={entry.onSelect}
+          >
             {entry.icon}
             {entry.label}
           </DropdownMenuItem>
@@ -94,7 +161,7 @@ export function ItemMenu({
   )
 }
 
-const ICON = 'size-4 text-ink-faint'
+const ICON = 'text-ink-faint'
 
 export const menuIcons = {
   open: <ExternalLink aria-hidden className={ICON} />,
@@ -182,34 +249,44 @@ export interface GridImage {
 }
 
 /**
- * "Images 4 · Sent · Received": square thumbnails, three across in the drawer
- * and four in a pane 400px or wider, each with a corner mark (↑ sent, ↓
- * received). A tile opens the viewer; its ⋮ holds the row menu.
+ * "Images 4 · Sent · Received": square thumbnails, three across on a phone
+ * and four in the pane, each with a corner mark (↑ sent, ↓ received). A tile
+ * opens the viewer; its ⋮ holds the row menu.
  */
 export function ImageGrid({
   images,
   sessionId,
   hidden = 0,
   onShowMore,
+  phone = false,
 }: {
   images: readonly GridImage[]
   sessionId: string
+  phone?: boolean
   hidden?: number
   onShowMore?: () => void
 }) {
   return (
     <div
       data-image-grid=""
-      className="grid grid-cols-3 gap-1.5 px-2.5 pt-1 pb-1 @min-[25rem]/context:grid-cols-4"
+      className={cn(
+        'grid gap-1.5 px-2.5 pt-1 pb-2',
+        phone ? 'grid-cols-3' : 'grid-cols-4',
+      )}
     >
       {images.map((image) => (
-        <ImageGridTile key={image.key} image={image} sessionId={sessionId} />
+        <ImageGridTile
+          key={image.key}
+          image={image}
+          sessionId={sessionId}
+          phone={phone}
+        />
       ))}
       {hidden > 0 && onShowMore ? (
         <Pressable
           aria-label={`Show ${hidden} more images`}
           onClick={onShowMore}
-          className="flex aspect-square items-center justify-center rounded-sm bg-surface font-mono text-xs text-ink-faint hover:bg-surface-active hover:text-ink"
+          className="flex aspect-square items-center justify-center rounded-md bg-surface font-mono text-sm text-ink hover:bg-surface-active"
         >
           +{hidden}
         </Pressable>
@@ -221,9 +298,11 @@ export function ImageGrid({
 function ImageGridTile({
   image,
   sessionId,
+  phone,
 }: {
   image: GridImage
   sessionId: string
+  phone: boolean
 }) {
   const storedId = image.image?.attachmentId ?? image.attachmentId
   const lazy = image.image
@@ -244,7 +323,7 @@ function ImageGridTile({
     <div
       ref={lazy ? stored.ref : undefined}
       data-direction={image.direction}
-      className="group/tile relative aspect-square min-w-0 overflow-hidden rounded-sm bg-surface"
+      className="group/tile relative aspect-square min-w-0 overflow-hidden rounded-md bg-surface"
     >
       <ImageThumbnailButton
         title={image.name}
@@ -270,10 +349,19 @@ function ImageGridTile({
       </span>
       <span
         className={cn(
-          'absolute top-0.5 right-0.5 rounded-sm bg-background/80 opacity-0 group-hover/tile:opacity-100 group-focus-within/tile:opacity-100 pointer-coarse:opacity-100',
+          'absolute',
+          // On a phone the menu takes a thumb's square in the corner; what
+          // shows of it is the small plate under the dots.
+          phone
+            ? 'top-0 right-0 [--iii-ui-tree-control:2.75rem] before:absolute before:inset-2 before:rounded-sm before:bg-background/80 [&_button]:text-ink!'
+            : 'top-0.5 right-0.5 rounded-sm bg-background/80 opacity-0 group-hover/tile:opacity-100 group-focus-within/tile:opacity-100 pointer-coarse:opacity-100',
         )}
       >
-        <ItemMenu label={`Actions for ${image.name}`} entries={menu} />
+        <ItemMenu
+          label={`Actions for ${image.name}`}
+          title={image.name}
+          entries={menu}
+        />
       </span>
       <ImageViewer
         open={viewer.open}

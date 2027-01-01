@@ -1,164 +1,140 @@
-import { ArrowDown, ArrowRight, Braces, Check, Copy } from '@iii-workers/icons'
+import { Check, CircleAlert, CircleDashed, Copy } from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
-import { Pressable } from '@/components/ui/Pressable'
-import { CardHighlight } from '@/components/ui/Surface'
+import { IconButton } from '@/components/ui/IconButton'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { JsonHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
 
-// viewport: phone chrome — the sm and md utilities here are the console's
-// phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
-// not pane layout; see viewport-breakpoint-conformance.test.ts.
+// viewport: phone chrome — on a phone these details are a sheet, which scrolls
+// as one: a payload there has no second scroll of its own. See
+// viewport-breakpoint-conformance.test.ts.
 
 /*
- * Shared vocabulary for observer detail surfaces (observe receipts and
- * fired/retired activity). Every piece follows the function-call card chrome
- * it sits inside: `label-caps-sm` eyebrows in mono, sans copy, machine values
- * in mono, one 16 px Lucide glyph on a 32 px neutral tile, and accent reserved
- * for live activity.
+ * What an observer's details are made of, wherever they show (the receipt of
+ * `harness::observe`, an event in the transcript, the observer's own sheet):
+ * its rule as steps on a line (when, only if, then), facts as rows with a
+ * hairline between them, and payloads under a plain heading.
  */
 
-/** The card chrome's `function` / `request` / `response` eyebrow recipe. */
-export const OBSERVER_EYEBROW_CLASS = 'iii-ui-eyebrow'
+export type ObserverStepTone = 'ok' | 'alert' | 'waiting'
 
-export function ObserverEyebrow({
-  className,
-  children,
-}: {
-  className?: string
-  children: ReactNode
-}) {
-  return <div className={cn(OBSERVER_EYEBROW_CLASS, className)}>{children}</div>
+const STEP_TONE: Record<
+  ObserverStepTone,
+  { icon: typeof Check; className: string }
+> = {
+  ok: { icon: Check, className: 'text-ok' },
+  alert: { icon: CircleAlert, className: 'text-alert' },
+  waiting: { icon: CircleDashed, className: 'text-ink-faint' },
 }
 
-export type ObserverGlyphTone = 'neutral' | 'accent' | 'warn'
-
-const glyphTone: Record<ObserverGlyphTone, string> = {
-  neutral: 'bg-surface [&_svg]:text-ink-faint',
-  accent: 'bg-accent-muted [&_svg]:text-accent-ink',
-  warn: 'bg-warn-muted [&_svg]:text-warn',
-}
-
-/** 32 px tile holding one 16 px glyph. Neutral by default; `accent` marks
- * live activity and `warn` a failed or skipped outcome. */
-export function ObserverGlyph({
-  tone = 'neutral',
-  className,
-  children,
-}: {
-  tone?: ObserverGlyphTone
-  className?: string
-  children: ReactNode
-}) {
+/** The rule, step by step. */
+export function ObserverSteps({ children }: { children: ReactNode }) {
   return (
-    <div
-      aria-hidden
-      className={cn(
-        'flex size-8 shrink-0 items-center justify-center rounded-md [&_svg]:size-4 [&_svg]:shrink-0',
-        glyphTone[tone],
-        className,
-      )}
-    >
+    <ol className="min-w-0" data-observer-execution-trace="true">
       {children}
-    </div>
+    </ol>
   )
 }
 
-export function ObserverTrace({
-  when,
-  then,
-}: {
-  when: ReactNode
-  then: ReactNode
-}) {
-  return (
-    <CardHighlight data-observer-execution-trace>
-      <div className="grid min-w-0 @xl:grid-cols-[minmax(0,1fr)_3rem_minmax(0,1fr)] @xl:items-stretch">
-        {when}
-        <ObserverTraceConnector />
-        {then}
-      </div>
-    </CardHighlight>
-  )
-}
-
-export function ObserverTraceNode({
+export function ObserverStep({
   kind,
-  icon,
   label,
   title,
   mono = false,
+  state,
   children,
 }: {
-  kind: 'when' | 'then'
-  icon: ReactNode
+  kind: 'when' | 'if' | 'then'
   label: string
   title: string
   /** The title is a machine identifier (a function id). */
   mono?: boolean
+  /** How this step went, for an event. */
+  state?: { text: string; tone: ObserverStepTone }
   children?: ReactNode
 }) {
+  const tone = state ? STEP_TONE[state.tone] : null
   return (
-    <div
-      className="flex min-w-0 items-start gap-3 p-3 @xl:p-4"
+    <li
+      className="group/step relative flex min-w-0 flex-col gap-0.5 pb-4 pl-7 last:pb-0"
       data-observer-flow-card={kind}
     >
-      <ObserverGlyph>{icon}</ObserverGlyph>
-      <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <ObserverEyebrow>{label}</ObserverEyebrow>
-          <div
+      <span
+        aria-hidden
+        className="absolute top-1.5 left-1 size-2 rounded-full bg-ink-ghost group-last/step:bg-ink"
+      />
+      <span
+        aria-hidden
+        className="absolute top-5 -bottom-0.5 left-2 w-px -translate-x-1/2 bg-edge group-last/step:hidden"
+      />
+      <div className="text-body text-ink-faint">{label}</div>
+      <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+        <span
+          className={cn(
+            'min-w-0 wrap-anywhere text-ink',
+            mono ? 'font-geist-mono text-body' : 'text-sm',
+          )}
+        >
+          {title}
+        </span>
+        {state && tone ? (
+          <span
             className={cn(
-              'min-w-0 break-all text-ink',
-              mono
-                ? 'font-mono text-body'
-                : 'font-sans text-base font-medium sm:text-sm',
+              'inline-flex shrink-0 items-center gap-1.5 text-body',
+              tone.className,
             )}
+            data-observer-step-state={state.tone}
           >
-            {title}
-          </div>
-        </div>
-        {children}
+            <tone.icon aria-hidden className="size-4 self-center" />
+            {state.text}
+          </span>
+        ) : null}
       </div>
-    </div>
+      {children}
+    </li>
   )
 }
 
-export interface ObserverStat {
+export interface ObserverFact {
   label: string
-  value: string
-  /** Machine-produced value (id, path): mono, and truncated with the full
-   * value in `title` instead of orphaning its tail on a narrow pane. */
+  value: ReactNode
+  /** Machine-produced value (an id, a path). */
   mono?: boolean
+  /** The machine name under the words (a function id). */
+  detail?: string
 }
 
-export function ObserverStats({ items }: { items: readonly ObserverStat[] }) {
+/** Facts, one row each, with a hairline between them. */
+export function ObserverFacts({
+  items,
+  className,
+}: {
+  items: readonly ObserverFact[]
+  className?: string
+}) {
   return (
-    <dl className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-      {items.map((item, index) => (
+    <dl className={cn('min-w-0 divide-y divide-edge text-sm', className)}>
+      {items.map((item) => (
         <div
           key={item.label}
-          className="flex min-w-0 items-baseline gap-1.5"
+          className="grid grid-cols-[6rem_minmax(0,1fr)] gap-3 py-2"
           data-observer-activity-stat={item.label.toLowerCase()}
         >
-          {index > 0 ? (
-            <span aria-hidden className="shrink-0 text-ink-ghost">
-              ·
-            </span>
-          ) : null}
-          <dt className={cn('shrink-0', OBSERVER_EYEBROW_CLASS)}>
-            {item.label}
-          </dt>
+          <dt className="text-ink-faint">{item.label}</dt>
           <dd
             className={cn(
               'min-w-0 text-ink tabular-nums',
               item.mono
-                ? 'truncate font-mono text-body'
-                : 'wrap-anywhere font-sans text-base sm:text-sm',
+                ? 'self-center font-geist-mono text-body break-all'
+                : 'wrap-anywhere',
             )}
-            title={item.mono ? item.value : undefined}
           >
             {item.value}
+            {item.detail ? (
+              <div className="mt-0.5 font-geist-mono text-xs break-all text-ink-faint">
+                {item.detail}
+              </div>
+            ) : null}
           </dd>
         </div>
       ))}
@@ -166,106 +142,48 @@ export function ObserverStats({ items }: { items: readonly ObserverStat[] }) {
   )
 }
 
-/** Sits on the WHEN/THEN tiles' axis: under the tile when stacked, level
- * with the tile centre in the wide two-column layout. */
-function ObserverTraceConnector() {
-  return (
-    <div
-      aria-hidden
-      className="flex min-w-0 items-center px-3 @xl:items-start @xl:px-0 @xl:pt-4"
-    >
-      <div className="flex size-8 shrink-0 items-center justify-center @xl:hidden">
-        <ArrowDown className="size-4 shrink-0 text-ink-ghost" />
-      </div>
-      <div className="hidden h-8 min-w-0 flex-1 items-center @xl:flex">
-        <span className="h-px min-w-0 flex-1 border-t border-dashed border-edge" />
-        <ArrowRight className="size-4 shrink-0 text-ink-ghost" />
-        <span className="h-px min-w-0 flex-1 border-t border-dashed border-edge" />
-      </div>
-    </div>
-  )
-}
-
+/** A payload under its name, with a way to copy it. */
 export function ObserverJsonPane({
   label,
   value,
-  variant = 'panel',
 }: {
   label: string
   value: unknown
-  variant?: 'panel' | 'secondary'
 }) {
   const json = safeJson(value)
-  const secondary = variant === 'secondary'
-  return (
-    <div
-      className={cn(
-        'min-w-0 overflow-hidden',
-        secondary
-          ? 'border-t border-edge'
-          : 'rounded-xl border border-card-edge bg-surface',
-      )}
-      data-function-pane={label.toLowerCase().replaceAll(' ', '-')}
-    >
-      <ObserverPaneHeader label={label} copyText={json} secondary={secondary} />
-      <div
-        className={cn(
-          'max-h-64 overflow-auto',
-          secondary && 'rounded-md bg-muted',
-        )}
-      >
-        <JsonHighlight code={json} wrap />
-      </div>
-    </div>
-  )
-}
-
-function ObserverPaneHeader({
-  label,
-  copyText,
-  secondary = false,
-}: {
-  label: string
-  copyText: string
-  secondary?: boolean
-}) {
   const [copied, setCopied] = useState(false)
   return (
-    <div
-      className={cn(
-        'flex min-w-0 items-center gap-2 font-sans text-base font-medium text-ink-faint sm:text-sm',
-        secondary ? 'py-3' : 'border-b border-edge bg-surface px-3 py-2',
-      )}
+    <section
+      className="min-w-0"
+      data-function-pane={label.toLowerCase().replaceAll(' ', '-')}
     >
-      <Braces
-        aria-hidden
-        className="size-5 shrink-0 text-ink-ghost sm:size-4"
-      />
-      <div className="min-w-0 flex-1 truncate">{label}</div>
-      <Pressable
-        onClick={() => {
-          void copyTextToClipboard(copyText).then((ok) => {
-            if (!ok) return
-            setCopied(true)
-            window.setTimeout(() => setCopied(false), 1200)
-          })
-        }}
-        className="relative flex shrink-0 cursor-pointer items-center gap-1.5 font-sans text-base text-ink-ghost hover:text-ink sm:text-xs"
-        aria-label={copied ? 'copied' : `copy ${label}`}
-        title={copied ? 'copied' : 'copy'}
-      >
-        <span
-          aria-hidden
-          className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
-        />
-        {copied ? (
-          <Check aria-hidden className="size-5 shrink-0 sm:size-4" />
-        ) : (
-          <Copy aria-hidden className="size-5 shrink-0 sm:size-4" />
-        )}
-        <span>{copied ? 'Copied' : 'Copy'}</span>
-      </Pressable>
-    </div>
+      <div className="flex min-w-0 items-center gap-2 pb-1">
+        <h4 className="min-w-0 flex-1 truncate text-sm font-medium text-ink">
+          {label}
+        </h4>
+        <IconButton
+          label={copied ? 'copied' : `copy ${label}`}
+          tooltip={copied ? 'Copied' : 'Copy'}
+          className="pointer-coarse:size-control-touch"
+          onClick={() => {
+            void copyTextToClipboard(json).then((ok) => {
+              if (!ok) return
+              setCopied(true)
+              window.setTimeout(() => setCopied(false), 1200)
+            })
+          }}
+        >
+          {copied ? (
+            <Check aria-hidden className="size-4" />
+          ) : (
+            <Copy aria-hidden className="size-4" />
+          )}
+        </IconButton>
+      </div>
+      <div className="max-h-64 overflow-auto rounded-lg border border-edge max-sm:max-h-none">
+        <JsonHighlight code={json} wrap />
+      </div>
+    </section>
   )
 }
 

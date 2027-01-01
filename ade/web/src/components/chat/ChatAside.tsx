@@ -6,6 +6,8 @@ import {
   Check,
   ChevronsDownUp,
   ChevronsUpDown,
+  CircleAlert,
+  CircleCheck,
   Clock,
   Copy,
   EllipsisVertical,
@@ -23,7 +25,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Badge } from '@/components/shadcn/badge'
 import { Button } from '@/components/shadcn/button'
-import { Sheet, SheetClose, SheetPortal } from '@/components/shadcn/sheet'
+import { Sheet, SheetPortal } from '@/components/shadcn/sheet'
 import { Tabs, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
 import {
   Tooltip,
@@ -34,8 +36,8 @@ import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { PageSidebar } from '@/components/ui/PageChrome'
+import { PhoneHeader } from '@/components/ui/PhoneHeader'
 import { Pressable } from '@/components/ui/Pressable'
-import { SheetScrim } from '@/components/ui/SheetScrim'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
@@ -91,6 +93,7 @@ import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
+import { usePhoneBack } from '@/lib/phone-shell'
 import {
   deleteSession,
   setSessionDraft,
@@ -108,6 +111,7 @@ import {
   ConfirmSideChatDelete,
   forkStripText,
   lockPresentation,
+  PHONE_PAGE,
   SideChatForkStrip,
   SideChatHeader,
   SideChatMenu,
@@ -220,7 +224,9 @@ interface ChatAsideProps {
   finishedChecklists?: readonly FinishedChecklist[]
   /** How many items the pane lists, beside "Context" (0 hides it). */
   itemCount?: number
-  /** "Show in conversation" from a pane row; the phone drawer closes first. */
+  /** What fills the context, above the pane's sections (`ContextUsageRow`). */
+  usage?: ReactNode
+  /** "Show in conversation" from a pane row; the phone page closes first. */
   onShowInConversation?: (target: {
     entryId?: string
     messageId?: string
@@ -263,6 +269,7 @@ export function ChatAside({
   contextItems = null,
   finishedChecklists,
   itemCount = 0,
+  usage,
   onShowInConversation,
   onVisibleChange,
   engineSideChats = false,
@@ -298,9 +305,9 @@ export function ChatAside({
   const onVisibleChangeRef = useRef(onVisibleChange)
   onVisibleChangeRef.current = onVisibleChange
 
-  // "Show in conversation" from the phone drawer: the drawer closes first
+  // "Show in conversation" from a phone's Context page: the page closes first
   // and the transcript lands once it has gone (§1.3.6), so the row's 1.2 s
-  // flash is all in sight, not under the drawer sliding out. The fallback
+  // flash is all in sight, not under the page sliding out. The fallback
   // timer lands it should the close never report its end.
   const onShowInConversationRef = useRef(onShowInConversation)
   onShowInConversationRef.current = onShowInConversation
@@ -450,6 +457,10 @@ export function ChatAside({
   const [openId, setOpenId] = useState<string | null>(null)
   const openIdRef = useRef(openId)
   openIdRef.current = openId
+  // A phone: opened from the Context page, a side chat is a page over it and
+  // its Back returns there; opened from a reply, it is over the conversation.
+  const [fromContext, setFromContext] = useState(false)
+  const overContext = phone && fromContext && sheetOpen
   const [opening, setOpening] = useState(false)
   const openingRef = useRef(false)
   const [sideError, setSideError] = useState<{
@@ -653,11 +664,26 @@ export function ChatAside({
         seq: (current?.seq ?? 0) + 1,
         text: `Added to the ${conversation.title} composer`,
         ...(phone
-          ? { action: { label: 'Open', run: () => leaveRef.current() } }
+          ? {
+              action: {
+                label: 'Open',
+                run: () => {
+                  leaveRef.current()
+                  onSheetOpenChange(false)
+                },
+              },
+            }
           : {}),
       }))
     },
-    [conversation.id, conversation.title, phone, getDraftText, setDraftText],
+    [
+      conversation.id,
+      conversation.title,
+      phone,
+      getDraftText,
+      setDraftText,
+      onSheetOpenChange,
+    ],
   )
 
   // Auto-fix rounds while this chat is open: one tab at a time (a Web Lock
@@ -749,10 +775,12 @@ export function ChatAside({
     if (!request || request.seq === handledRequest.current) return
     handledRequest.current = request.seq
     if (engine && request.tab === 'side-chat') {
-      // The side-chat view: in the pane (wide) or a page (phone), never the
-      // drawer.
-      if (phone) onSheetOpenChange(false)
-      else setExpandSeq((seq) => seq + 1)
+      // The side-chat view: in the pane (wide), or a page over the
+      // conversation (phone).
+      if (phone) {
+        setFromContext(false)
+        onSheetOpenChange(false)
+      } else setExpandSeq((seq) => seq + 1)
       if (request.openId) openExistingSideChat(request.openId)
       else if (request.fork) {
         void openNewSideChat({ entryId: request.fork.entryId })
@@ -890,6 +918,17 @@ export function ChatAside({
 
   // On a phone the clock says what the dropped "Temporary" row did.
   const SideChatIcon = phone ? Clock : MessagesSquare
+  const countLabel =
+    itemCount > 0 ? (
+      <span
+        data-context-count=""
+        data-keep-mono=""
+        className="font-mono text-body font-normal text-ink-faint tabular-nums"
+      >
+        {itemCount}
+        <span className="sr-only">{itemCount === 1 ? ' item' : ' items'}</span>
+      </span>
+    ) : null
   const tabs = (
     <Tabs
       value={tab}
@@ -904,18 +943,7 @@ export function ChatAside({
         <TabsTrigger value="context" className={ASIDE_TAB}>
           <Layers aria-hidden className="size-4" />
           Context
-          {itemCount > 0 ? (
-            <span
-              data-context-count=""
-              data-keep-mono=""
-              className="font-mono text-meta font-normal text-ink-faint tabular-nums"
-            >
-              {itemCount}
-              <span className="sr-only">
-                {itemCount === 1 ? ' item' : ' items'}
-              </span>
-            </span>
-          ) : null}
+          {countLabel}
         </TabsTrigger>
         <TabsTrigger value="side-chat" className={ASIDE_TAB}>
           <SideChatIcon aria-hidden className="size-4" />
@@ -963,11 +991,11 @@ export function ChatAside({
               rows: sideRows,
               opening,
               onOpen: (id) => {
-                if (phone) onSheetOpenChange(false)
+                setFromContext(true)
                 openExistingSideChat(id)
               },
               onNew: () => {
-                if (phone) onSheetOpenChange(false)
+                setFromContext(true)
                 void openNewSideChat({})
               },
               onKeep: (id) => void keepSide(id),
@@ -1003,6 +1031,7 @@ export function ChatAside({
       items={contextItems}
       finishedChecklists={finishedChecklists}
       phone={phone}
+      usage={usage}
       onShowInConversation={
         onShowInConversation
           ? (target) => {
@@ -1010,7 +1039,7 @@ export function ChatAside({
                 onShowInConversation(target)
                 return
               }
-              // On a phone the drawer closes first (§1.3.6).
+              // On a phone the page closes first (§1.3.6).
               pendingShowRef.current = target
               if (pendingShowTimerRef.current !== null)
                 window.clearTimeout(pendingShowTimerRef.current)
@@ -1033,27 +1062,17 @@ export function ChatAside({
           <StatusPanel
             variant="alert"
             role="alert"
-            className="mx-2 mb-2"
+            className="mx-4 my-3"
+            icon={<CircleAlert className="size-full" />}
             headline={actionError.headline}
             detail={actionError.detail}
           />
         ) : null}
         {kept ? (
-          <StatusPanel
-            variant="success"
-            role="status"
-            className="mx-2 mb-2"
-            headline="Kept as a conversation"
+          <KeptNotice
             detail="It is in the sidebar with the other chats."
-            action={
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => ctx.openConversationInPanel(kept.id)}
-              >
-                Open
-              </Button>
-            }
+            phone={phone}
+            onOpen={() => ctx.openConversationInPanel(kept.id)}
           />
         ) : null}
         {fork ? (
@@ -1112,13 +1131,14 @@ export function ChatAside({
           <StatusPanel
             variant="alert"
             role="alert"
-            className="mx-2"
+            className="mx-4 my-3"
+            icon={<CircleAlert className="size-full" />}
             headline="Side chat not started"
             detail={forkError}
             action={
               <Button
-                variant="ghost"
-                size="sm"
+                variant="secondary"
+                size={phone ? 'touch' : 'lg'}
                 onClick={() => void ensureFork()}
               >
                 Retry
@@ -1130,6 +1150,7 @@ export function ChatAside({
             <SideChatIntro
               action={{
                 label: 'Start side chat',
+                phone,
                 onClick: () => void ensureFork(),
               }}
             />
@@ -1192,6 +1213,8 @@ export function ChatAside({
     : null
   const sideMenu = (id: string) => (
     <SideChatMenu
+      title={openChat?.title ?? 'Side chat'}
+      parentTitle={conversation.title}
       busy={busyId === id}
       onSummarize={() => void summarizeSide(id)}
       onKeep={() => void keepSide(id)}
@@ -1203,7 +1226,8 @@ export function ChatAside({
     <StatusPanel
       variant="alert"
       role="alert"
-      className="mx-2 mb-2"
+      className="mx-4 my-3 shrink-0"
+      icon={<CircleAlert className="size-full" />}
       headline={sideError.headline}
       detail={sideError.detail}
     />
@@ -1286,21 +1310,13 @@ export function ChatAside({
     <div className="flex min-h-0 flex-1 flex-col">
       {sideOpen ? null : sideErrorPanel}
       {kept ? (
-        <StatusPanel
-          variant="success"
-          role="status"
-          className="mx-2 mb-2"
-          headline="Kept as a conversation"
+        <KeptNotice
           detail="It is in the list with the other chats, in this chat's project."
-          action={
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => ctx.openConversationInPanel(kept.id)}
-            >
-              Open
-            </Button>
-          }
+          phone={phone}
+          onOpen={() => {
+            if (phone) onSheetOpenChange(false)
+            ctx.openConversationInPanel(kept.id)
+          }}
         />
       ) : null}
       {contextPanel}
@@ -1311,22 +1327,10 @@ export function ChatAside({
   const contextHeading = (
     <div
       data-context-heading=""
-      className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch px-2 font-inter text-body font-medium text-foreground"
+      className="flex min-w-0 flex-1 items-center gap-2 self-stretch px-2 font-inter text-base font-semibold text-ink"
     >
-      <Layers aria-hidden className="size-4" />
       Context
-      {itemCount > 0 ? (
-        <span
-          data-context-count=""
-          data-keep-mono=""
-          className="font-mono text-meta font-normal text-ink-faint tabular-nums"
-        >
-          {itemCount}
-          <span className="sr-only">
-            {itemCount === 1 ? ' item' : ' items'}
-          </span>
-        </span>
-      ) : null}
+      {countLabel}
     </div>
   )
   const sideExtras = engine ? (
@@ -1345,18 +1349,36 @@ export function ChatAside({
   ) : null
 
   if (phone) {
+    const sidePage = (over: boolean) => (
+      <SideChatPage
+        open={sideOpen && overContext === over}
+        onBack={leaveSideChat}
+        backLabel={over ? 'Back to context' : `Back to ${conversation.title}`}
+        parentTitle={conversation.title}
+        title={openChat?.title ?? 'Side chat'}
+        menu={openChat ? sideMenu(openChat.id) : null}
+      >
+        {sideView}
+      </SideChatPage>
+    )
     return (
       <>
         <PhonePanel
           open={sheetOpen}
-          onOpenChange={onSheetOpenChange}
+          onOpenChange={(open) => {
+            // Its own way out takes the side chat over it along.
+            if (!open && sideOpen && overContext) leaveSideChat()
+            onSheetOpenChange(open)
+          }}
           onClosed={landPendingShow}
-          title={conversation.title}
-          tabs={engine ? contextHeading : tabs}
+          title="Context"
+          count={engine ? countLabel : null}
+          subtitle={conversation.title}
+          tabs={engine ? null : tabs}
           options={
-            engine ? (
+            engine || tab === 'context' ? (
               <ContextSectionsMenu phone />
-            ) : tab === 'side-chat' && fork ? (
+            ) : fork ? (
               <SideChatOptions
                 since={since}
                 keeping={keeping}
@@ -1367,24 +1389,13 @@ export function ChatAside({
                     : discard()
                 }
               />
-            ) : tab === 'context' ? (
-              <ContextSectionsMenu phone />
             ) : null
           }
         >
           {engine ? listView : content}
+          {engine ? sidePage(true) : null}
         </PhonePanel>
-        {engine ? (
-          <SideChatPage
-            open={sideOpen}
-            onBack={leaveSideChat}
-            parentTitle={conversation.title}
-            title={openChat?.title ?? 'Side chat'}
-            menu={openChat ? sideMenu(openChat.id) : null}
-          >
-            {sideView}
-          </SideChatPage>
-        ) : null}
+        {engine ? sidePage(false) : null}
         {sideExtras}
       </>
     )
@@ -1400,13 +1411,13 @@ export function ChatAside({
           side === 'left' ? 'border-r border-edge' : 'border-l border-edge'
         }
         storageKey={ASIDE_STORAGE_KEY}
-        defaultWidth={340}
+        defaultWidth={360}
         minWidth={280}
         maxWidth={480}
         width={widen ? SIDE_CHAT_PANE_WIDTH : undefined}
         collapsible
         resizable
-        // Inline only while the chat keeps its own 560px beside the panel's 340.
+        // Inline only while the chat keeps its own 540px beside the panel's 360.
         narrowBelow={900}
         narrowMode="drawer"
         closeDrawerOnSelect={false}
@@ -1475,6 +1486,36 @@ export function ChatAside({
       </PageSidebar>
       {sideExtras}
     </>
+  )
+}
+
+/** A side chat became a conversation: where it went, and the way there. */
+function KeptNotice({
+  detail,
+  phone,
+  onOpen,
+}: {
+  detail: string
+  phone: boolean
+  onOpen: () => void
+}) {
+  return (
+    <StatusPanel
+      role="status"
+      className="mx-4 my-3 shrink-0"
+      icon={<CircleCheck className="size-full text-ok" />}
+      headline="Kept as a conversation"
+      detail={detail}
+      action={
+        <Button
+          variant="secondary"
+          size={phone ? 'touch' : 'lg'}
+          onClick={onOpen}
+        >
+          Open
+        </Button>
+      }
+    />
   )
 }
 
@@ -1569,7 +1610,7 @@ function SideChatIntro({
   action,
 }: {
   since?: number
-  action?: { label: string; onClick: () => void }
+  action?: { label: string; onClick: () => void; phone: boolean }
 }) {
   useDateTimeFormat()
   const facts: { icon: typeof History; label: string; value: string }[] = [
@@ -1636,7 +1677,7 @@ function SideChatIntro({
       {action ? (
         <Button
           variant="secondary"
-          size="sm"
+          size={action.phone ? 'touch' : 'lg'}
           className="mt-5"
           onClick={action.onClick}
         >
@@ -1661,7 +1702,7 @@ export function QuoteChip({
   if (compact) {
     return (
       <div
-        className="flex h-10 items-center gap-2 border-b border-edge bg-muted/40 pl-3 font-inter"
+        className="flex h-11 items-center gap-2.5 pl-4 font-inter"
         data-side-chat-quote=""
       >
         <MessageSquareQuote
@@ -1687,7 +1728,7 @@ export function QuoteChip({
   }
   return (
     <div
-      className="flex items-start gap-2 border-b border-edge bg-muted/40 py-2 pr-1.5 pl-3 font-inter"
+      className="flex items-start gap-2.5 pt-2.5 pr-1.5 pb-0.5 pl-3.5 font-inter"
       data-side-chat-quote=""
     >
       <MessageSquareQuote
@@ -1860,32 +1901,26 @@ export function SelectionToolbar({
 }
 
 /**
- * The side panel on a phone (max-width 639px): a drawer from the right
- * (chat-projects §0.5), min(screen width − 48, 380) wide on the popover
- * surface over the sheet scrim. It slides in over 220 ms (none with reduced
- * motion) and closes on a tap on the scrim, a swipe to the right, Escape or
- * its close button. It names the conversation above the tabs, and the
- * Context tab carries the item count. It follows the visual viewport, so a
- * raised keyboard shrinks it instead of covering the side chat's composer.
+ * The side panel on a phone (max-width 639px): a page over the conversation,
+ * named "Context" with the item count and the conversation under it. It
+ * slides in from the right (not with reduced motion) and closes with its back
+ * button, the phone's own back, a swipe to the right or Escape. It follows
+ * the visual viewport, so a raised keyboard shrinks it instead of covering a
+ * side chat's composer.
  */
 function PhonePanel({
   open,
   onOpenChange,
   onClosed,
-  title,
-  tabs,
-  options,
-  children,
-}: {
+  ...page
+}: PhonePanelPage & {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** The close has finished: its slide out is over, the drawer is gone. */
+  /** The close has finished: its slide out is over, the page is gone. */
   onClosed?: () => void
-  title: string
-  tabs: ReactNode
-  options: ReactNode
-  children: ReactNode
 }) {
+  const close = () => onOpenChange(false)
+  usePhoneBack(open, close)
   return (
     <Sheet
       open={open}
@@ -1896,37 +1931,35 @@ function PhonePanel({
     >
       <SheetPortal>
         <PortalScope>
-          <SheetScrim />
-          <PhonePanelContent
-            title={title}
-            tabs={tabs}
-            options={options}
-            onClose={() => onOpenChange(false)}
-          >
-            {children}
-          </PhonePanelContent>
+          <PhonePanelContent {...page} onClose={close} />
         </PortalScope>
       </SheetPortal>
     </Sheet>
   )
 }
 
-/** How far a finger travels right before the drawer follows it shut. */
+interface PhonePanelPage {
+  title: string
+  count: ReactNode
+  subtitle: string
+  /** An engine without side chats of its own: Context and Side chat. */
+  tabs: ReactNode
+  options: ReactNode
+  children: ReactNode
+}
+
+/** How far a finger travels right before the page follows it shut. */
 const SWIPE_CLOSE_PX = 64
 
 function PhonePanelContent({
   title,
+  count,
+  subtitle,
   tabs,
   options,
   onClose,
   children,
-}: {
-  title: string
-  tabs: ReactNode
-  options: ReactNode
-  onClose: () => void
-  children: ReactNode
-}) {
+}: PhonePanelPage & { onClose: () => void }) {
   // Mounted only while open, so the fit starts with the panel on screen.
   const ref = useRef<HTMLDivElement>(null)
   useVisualViewportFit(ref)
@@ -1935,13 +1968,11 @@ function PhonePanelContent({
     <DialogPrimitive.Popup
       ref={ref}
       aria-describedby={undefined}
-      // The drawer's accessible name; nothing above the conversation's
-      // name is shown (§1.3.6: the name, then "Context" and the count).
-      aria-label="Context"
+      aria-label={title}
       data-side-panel-phone=""
       data-side-panel-drawer=""
       onKeyDown={(event) => {
-        // The drawer is portaled out of the chat's workspace pane, where
+        // The page is portaled out of the chat's workspace pane, where
         // the pane's own commands listen: its shortcut closes it here.
         if (bindingMatchesEvent(CONTEXT_PANE_SHORTCUT, event)) {
           event.preventDefault()
@@ -1950,6 +1981,8 @@ function PhonePanelContent({
       }}
       onPointerDown={(event) => {
         if (event.pointerType === 'mouse') return
+        // A sheet or a side chat over this page hears its own fingers.
+        if (!event.currentTarget.contains(event.target as Node)) return
         swipe.current = {
           x: event.clientX,
           y: event.clientY,
@@ -1967,28 +2000,27 @@ function PhonePanelContent({
       onPointerCancel={() => {
         swipe.current = null
       }}
-      className="fixed top-0 right-0 z-50 flex h-dvh w-[min(calc(100vw-48px),380px)] flex-col bg-popover font-sans text-ink shadow-floating transition-transform duration-(--motion-duration-panel) ease-(--motion-ease-enter) focus:outline-none side-panel-safe-area data-ending-style:translate-x-full data-starting-style:translate-x-full motion-reduce:transition-none"
+      className={`${PHONE_PAGE} touch-pan-y touch-pinch-zoom`}
     >
-      <div className="flex h-12 shrink-0 items-center gap-1 pr-1 pl-4">
-        <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">
-          {title}
-        </span>
-        <SheetClose
-          render={
-            <IconButton
-              label="Close the context pane"
-              size="touch"
-              className="shrink-0"
-            >
-              <X aria-hidden />
-            </IconButton>
-          }
-        />
-      </div>
-      <div className="flex h-11 shrink-0 items-center gap-1 px-1">
-        <div className="flex min-w-0 flex-1 self-stretch">{tabs}</div>
-        {options ?? null}
-      </div>
+      <PhoneHeader
+        onBack={onClose}
+        backLabel="Close the context pane"
+        title={
+          <>
+            {title}
+            {count}
+          </>
+        }
+        subtitle={<span className="truncate">{subtitle}</span>}
+        actions={options}
+        // The line is under the tabs or the chips, which belong to the top.
+        className="border-b-0"
+      />
+      {tabs ? (
+        <div className="flex h-11 shrink-0 border-b border-edge px-2">
+          {tabs}
+        </div>
+      ) : null}
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>
     </DialogPrimitive.Popup>
   )
@@ -2012,7 +2044,7 @@ function SideChatOptions({
   useDateTimeFormat()
   const [open, setOpen] = useState(false)
   const row =
-    'flex h-12 w-full items-center gap-3 rounded-md px-3 text-left text-base hover:bg-surface-hover [&>svg]:size-4.5 [&>svg]:shrink-0'
+    'flex h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-base hover:bg-surface-hover [&>svg]:size-4.5 [&>svg]:shrink-0'
   return (
     <>
       <IconButton
@@ -2027,7 +2059,7 @@ function SideChatOptions({
         <BottomSheetContent
           heading="Temporary side chat"
           description={`Sees the chat up to ${clockTime(since)}. ${SIDE_CHAT_LIFETIME}`}
-          className="mx-auto max-w-115 font-sans"
+          className="mx-auto max-w-115"
         >
           <div className="flex flex-col gap-1 px-2 pb-1">
             <Pressable

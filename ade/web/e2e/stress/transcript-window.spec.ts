@@ -669,10 +669,11 @@ test.describe('transcript window', () => {
     await open(page, 'turns=100')
     await scrollTo(page, 0)
     const names = await page.evaluate(() => {
-      const icon = document.querySelector('.chat-tool-group__icon')
-      return icon ? getComputedStyle(icon).animationName : 'missing'
+      const head = document.querySelector('.chat-tool-group__head')
+      const drawn = head ? [head, ...head.querySelectorAll('*')] : []
+      return [...new Set(drawn.map((el) => getComputedStyle(el).animationName))]
     })
-    expect(names).toBe('none')
+    expect(names).toEqual(['none'])
   })
 
   test('a pending approval far above stays mounted and reachable', async ({
@@ -1159,7 +1160,7 @@ test.describe('sidebar window', () => {
     )
     expect(margins[0]).toBe('0px')
     expect(margins.length).toBeGreaterThan(1)
-    expect(margins[1]).toBe('8px')
+    expect(margins[1]).toBe('6px')
   })
 
   test('a chat changing section keeps its open dialog', async ({ page }) => {
@@ -1270,7 +1271,7 @@ test.describe('sidebar window', () => {
     expect(Math.abs((top ?? -1e9) - (viewed?.top ?? 0))).toBeLessThan(2)
   })
 
-  test('project sections keep their nesting and rhythm', async ({ page }) => {
+  test('project sections keep their rhythm', async ({ page }) => {
     await page.addInitScript(() => {
       localStorage.setItem(
         'iii-chat-list-view',
@@ -1286,7 +1287,7 @@ test.describe('sidebar window', () => {
       const items = [...document.querySelectorAll<HTMLElement>(item)]
       const firstHeader = items[0].querySelector('.conversation-project-header')
       const rows = items.filter((el) =>
-        el.classList.contains('conversation-project-rows'),
+        el.querySelector('[data-conversation-id]'),
       )
       const inner = (el: Element) =>
         (el.firstElementChild as Element).getBoundingClientRect()
@@ -1294,16 +1295,12 @@ test.describe('sidebar window', () => {
         firstMargin: firstHeader
           ? getComputedStyle(firstHeader).marginTop
           : 'missing',
-        // Rows of one project touch, as they did inside their shared wrapper.
         rowGap: inner(rows[1]).top - inner(rows[0]).bottom,
-        inset: getComputedStyle(rows[0]).getPropertyValue(
-          '--iii-ui-tree-inset',
-        ),
       }
     }, ITEM)
     expect(shape.firstMargin).toBe('0px')
-    expect(shape.rowGap).toBe(0)
-    expect(shape.inset).toBe('calc(10px + 14px)')
+    // The list's own hairline between two washes.
+    expect(shape.rowGap).toBe(1)
     // A project's section outruns the window: walk to the next heading.
     let margin: string | null = null
     for (let top = 400; top < 12000 && !margin; top += 400) {
@@ -1316,6 +1313,6 @@ test.describe('sidebar window', () => {
         return header ? getComputedStyle(header).marginTop : null
       }, ITEM)
     }
-    expect(margin).toBe('12px')
+    expect(margin).toBe('6px')
   })
 })

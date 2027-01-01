@@ -598,7 +598,7 @@ describe('composer keyboard submission with a typeahead', () => {
       content: () => $paragraph('/comp'),
     })
     await settle()
-    expect(document.body.textContent).toContain('summarise this session')
+    expect(document.body.textContent).toContain('Summarise this session')
     await pressEnter(editable, {})
     await settle()
 
@@ -612,7 +612,7 @@ describe('composer keyboard submission with a typeahead', () => {
       content: () => $paragraph('/comp'),
     })
     await settle()
-    expect(document.body.textContent).not.toContain('summarise this session')
+    expect(document.body.textContent).not.toContain('Summarise this session')
     await pressEnter(editable, {})
 
     expect(onSubmit).toHaveBeenCalledTimes(1)
@@ -657,7 +657,7 @@ describe('composer keyboard submission with a typeahead', () => {
       })
       await settle()
       expect(document.body.textContent).toContain('the agent compacts')
-      expect(document.body.textContent).not.toContain('summarise this session')
+      expect(document.body.textContent).not.toContain('Summarise this session')
     })
 
     it('a / that matches none of them sends on Enter', async () => {
@@ -695,7 +695,7 @@ describe('composer keyboard submission with a typeahead', () => {
         content: () => $paragraph('/comp'),
       })
       await settle()
-      expect(document.body.textContent).toContain('summarise this session')
+      expect(document.body.textContent).toContain('Summarise this session')
       expect(harnessCommands).not.toHaveBeenCalled()
     })
   })

@@ -1,10 +1,10 @@
 import { useMemo } from 'react'
-import { browserListState } from './browser-list-state'
+import { sharedListState } from './shared-list-state'
 
 /**
- * Pinned chats: a per-browser list of conversation ids the reader keeps at
- * the top of the sidebar. A UI affordance like the list view, so it lives
- * in localStorage beside it rather than in session metadata.
+ * Pinned chats: the conversation ids the reader keeps at the top of the
+ * list. Held by the engine, so a phone has the pins made at the desk, with a
+ * copy in this browser (`sharedListState`).
  */
 export const PINNED_CONVERSATIONS_KEY = 'iii-chat-pinned'
 
@@ -72,14 +72,31 @@ export function movePinnedId(
   return next.every((x, i) => x === ids[i]) ? ids : next
 }
 
-const pins = browserListState<readonly string[]>(
-  PINNED_CONVERSATIONS_KEY,
-  loadPinnedConversationIds,
-  savePinnedConversationIds,
-)
+const strings = (value: unknown): string[] =>
+  Array.isArray(value)
+    ? value.filter((id): id is string => typeof id === 'string')
+    : []
 
-const togglePin = (id: string) =>
-  pins.update((current) => togglePinnedId(current, id))
+const pins = sharedListState<readonly string[]>({
+  storageKey: PINNED_CONVERSATIONS_KEY,
+  load: loadPinnedConversationIds,
+  save: savePinnedConversationIds,
+  stateKey: 'pins',
+  parse: strings,
+  adopt: (engine, browser) => [...new Set([...engine, ...browser])],
+  isEmpty: (ids) => ids.length === 0,
+})
+
+/** Keep the pins in step with the engine's while a list shows them. */
+export const connectPinnedConversations = pins.connect
+
+const togglePin = (id: string) => {
+  // Decided here: the change may be made again on another browser's pins.
+  const pinned = !pins.read().includes(id)
+  pins.update((current) =>
+    current.includes(id) === pinned ? current : togglePinnedId(current, id),
+  )
+}
 /** Put a pin back where it was, or take it off with `null`. */
 const setPin = (id: string, at: number | null) =>
   pins.update((current) => setPinnedAt(current, id, at))
