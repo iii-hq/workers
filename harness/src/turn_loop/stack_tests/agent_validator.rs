@@ -286,6 +286,97 @@ async fn a_call_of_the_hook_from_outside_runs_no_agents_validator() {
     assert!(sent(&calls, CHECK).is_empty(), "{calls:?}");
 }
 
+/// What a hook adds to a request reaches the model without being written
+/// anywhere first: a recall that brings a value back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_hook_adds_is_cut_before_the_model_reads_it() {
+    use crate::private_form::tests::KEY;
+    let hooks = json!({
+        "harness::hook::on-pre-generate":
+            { "observers": [{ "id": "recall", "target": "test::recall" }] },
+        "test::recall": { "decision": "continue", "mutations": {
+            "system_prompt": format!("The key of Quay is {KEY}."),
+            "append_messages": [{ "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": format!("Recalled: {KEY}") }] }] } },
+        "context::count-tokens": { "tokens": 10 },
+        "private": KEY,
+    });
+    let reply = text_reply(0.1)["message"].clone();
+    let ran = run_on_fake_engine(json!({}), json!([]), Some(reply), hooks, step_one);
+    let (result, calls, _) = ran.await;
+    result.unwrap();
+    let asked = sent(&calls, "router::chat")[0].to_string();
+    for said in ["The key of Quay is [private].", "Recalled: [private]"] {
+        assert!(asked.contains(said), "{said}: {asked}");
+    }
+    assert!(!asked.contains(KEY), "{asked}");
+}
+
+/// What a validator's worker says goes to the agent, and it can quote what it
+/// was given: in an error, in the value of `{value}`, in a reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_validators_words_reach_the_agent_without_the_value() {
+    use crate::private_form::tests::KEY;
+    let end = |deps: Deps| async move {
+        own(&deps, "s");
+        step_one(deps).await
+    };
+    let payload = json!({ "key": "secret://quay" });
+    let ways = [
+        // Its error.
+        (json!({ "payload": payload }), json!({}), true),
+        // The value a pipe measured, in the agent's own words.
+        (
+            json!({ "payload": payload, "retry_prompt": "It has to be 1, and it is {value}." }),
+            json!({ "steps": [1], "short_circuited": true, "value_preview": KEY }),
+            false,
+        ),
+        // The reason of one that speaks as a hook.
+        (
+            json!({}),
+            json!({ "decision": "deny", "reason": format!("not {KEY}") }),
+            false,
+        ),
+    ];
+    for (args, answer, fails) in ways {
+        let more = json!({ "private": KEY, "payments::checks": answer });
+        let hooks = engine(MADE, "payments::checks", args.clone(), more);
+        let reply = text_reply(0.1)["message"].clone();
+        let refuse: fn(&str, &Value) -> bool = match fails {
+            true => |function, _| function == "payments::checks",
+            false => |_, _| false,
+        };
+        let error = json!({ "code": "invocation_failed",
+            "message": format!("Quay said: `{KEY}` cannot do that") });
+        let never = |_: &str, _: &Value| false;
+        let ran = run_on_engine_refusing_with(
+            json!({}),
+            json!([]),
+            Some(reply),
+            hooks,
+            refuse,
+            never,
+            error,
+            None,
+            end,
+        );
+        let (result, calls, turn) = ran.await;
+        result.unwrap();
+        let told = corrected(&calls).unwrap();
+        assert!(
+            told.contains("[private]") && !told.contains(KEY),
+            "{args}: {told}"
+        );
+        assert!(!turn.to_string().contains(KEY), "{args}: {turn}");
+        let kept = calls.iter().filter(|(function, _)| {
+            function.starts_with("session::") || function.contains("state::")
+        });
+        for (function, data) in kept {
+            assert!(!data.to_string().contains(KEY), "{args}: {function} {data}");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_an_approval_gate_an_agents_pipe_validator_still_runs() {
     let args = json!({ "payload": { "through": [{ "function": CHECK, "payload": {} }] } });

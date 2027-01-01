@@ -50,6 +50,8 @@ use tokio::sync::RwLock;
 
 /// The descriptor format this crate writes (`native_ui.v`).
 pub const DESCRIPTOR_VERSION: u32 = 1;
+/// The `v` of a descriptor with `replaces`: an iii app from before it refuses the whole descriptor.
+pub const REPLACES_VERSION: u32 = 2;
 /// The error code of a fetch for a path this worker does not serve.
 pub const UNKNOWN_ASSET: &str = "UNKNOWN_NATIVE_UI_ASSET";
 /// `limits.maxBundleBytes` of the catalogue: the app refuses a larger bundle.
@@ -126,6 +128,7 @@ pub struct NativeUi {
     bundle_path: Option<String>,
     source: Option<String>,
     catalog: u32,
+    replaces: Option<String>,
     declared: Declared,
 }
 
@@ -158,6 +161,7 @@ impl NativeUi {
             bundle_path: None,
             source: None,
             catalog: 1,
+            replaces: None,
             declared: Declared::default(),
         }
     }
@@ -196,6 +200,23 @@ impl NativeUi {
     pub fn catalog(mut self, min: u32) -> Self {
         assert!(min >= 1, "native ui catalog version must be at least 1");
         self.catalog = min;
+        self
+    }
+
+    /// The worker's own UI takes the place of something the iii app has built
+    /// in, by its key there (`storage`). The descriptor is then `v: 2`: an iii
+    /// app that can't draw this UI's catalogue keeps its own and has only the
+    /// worker's messages; one from before catalogue 10 refuses it whole.
+    ///
+    /// Panics on what is no key: `^[a-z][a-z0-9-]{0,31}$`. An app with nothing
+    /// built in by that name reads the descriptor as any other.
+    pub fn replaces(mut self, built_in: impl Into<String>) -> Self {
+        let key = built_in.into();
+        assert!(
+            is_widget_key(&key),
+            "native ui replaces '{key}' must match [a-z][a-z0-9-]{{0,31}}"
+        );
+        self.replaces = Some(key);
         self
     }
 
@@ -260,6 +281,7 @@ impl NativeUi {
         let (app, path, source) = self.parts();
         metadata(
             app,
+            self.replaces.as_deref(),
             path,
             &BundleState::of(source.to_string(), false, self.declared.clone()),
             self.catalog,
@@ -268,6 +290,11 @@ impl NativeUi {
 
     fn parts(&self) -> (Option<&AppInfo>, &str, &str) {
         let app = self.app.as_ref();
+        assert!(
+            app.is_some() || self.replaces.is_none(),
+            "NativeUi::new(\"{}\").replaces needs .app(title, icon, blurb): what takes a built-in's place opens",
+            self.ns
+        );
         assert!(
             app.is_some() || self.declared.only_in_conversations(),
             "NativeUi::new(\"{}\") needs .app(title, icon, blurb): only a worker with nothing but messages and widgets of the Context goes without",
@@ -302,6 +329,7 @@ impl NativeUi {
             app: app.cloned(),
             path: path.to_string(),
             catalog: self.catalog,
+            replaces: self.replaces.clone(),
         });
         let function = register_content_function(iii, &spec, &served, &state);
         tracing::info!(
@@ -361,6 +389,7 @@ struct Spec {
     app: Option<AppInfo>,
     path: String,
     catalog: u32,
+    replaces: Option<String>,
 }
 
 /// What the build declared beside the bundle, as the descriptor carries it (None: nothing of it).
@@ -459,13 +488,22 @@ pub fn sha256_hex(content: &str) -> String {
         .collect()
 }
 
-fn metadata(app: Option<&AppInfo>, path: &str, state: &BundleState, catalog: u32) -> Value {
+fn metadata(
+    app: Option<&AppInfo>,
+    replaces: Option<&str>,
+    path: &str,
+    state: &BundleState,
+    catalog: u32,
+) -> Value {
     let mut native_ui = json!({
-        "v": DESCRIPTOR_VERSION,
+        "v": if replaces.is_some() { REPLACES_VERSION } else { DESCRIPTOR_VERSION },
         "bundle": { "path": path, "hash": state.hash, "size": state.size },
         "catalog": catalog,
         "dev": state.dev,
     });
+    if let Some(key) = replaces {
+        native_ui["replaces"] = json!(key);
+    }
     if let Some(app) = app {
         native_ui["app"] = json!({ "title": app.title, "icon": app.icon, "blurb": app.blurb });
     }
@@ -752,7 +790,13 @@ fn register_content_function(
             spec.ns
         ))
         // App plumbing, not an API for agents or other workers.
-        .metadata(metadata(spec.app.as_ref(), &spec.path, state, spec.catalog)),
+        .metadata(metadata(
+            spec.app.as_ref(),
+            spec.replaces.as_deref(),
+            &spec.path,
+            state,
+            spec.catalog,
+        )),
     )
 }
 
@@ -1026,6 +1070,54 @@ mod tests {
                 }
             })
         );
+    }
+
+    /// The descriptors an iii app is held to (`vectors/message.json`): this crate writes those of `v` 1 and 2 alike.
+    #[test]
+    fn a_descriptor_that_replaces_a_built_in_is_v2() {
+        let vectors: Value = serde_json::from_str(include_str!(
+            "../../../packages/native-ui/vectors/message.json"
+        ))
+        .unwrap();
+        let mut seen = 0;
+        for case in vectors["descriptors"].as_array().unwrap() {
+            let want = &case["descriptor"];
+            // What this crate never writes: a replaces with v 1, one that is no key, and a v nobody knows.
+            let replaces = want["replaces"].as_str();
+            if replaces.is_some() != (want["v"] == 2) || want["app"] != true {
+                continue;
+            }
+            seen += 1;
+            let mut ui = browser().catalog(want["catalog"].as_u64().unwrap() as u32);
+            if want["messages"] == 1 {
+                ui = ui.messages(MESSAGES);
+            }
+            if let Some(key) = replaces {
+                ui = ui.replaces(key);
+            }
+            let is = &ui.metadata()["native_ui"];
+            for key in ["v", "replaces", "catalog"] {
+                assert_eq!(is.get(key), want.get(key), "{}: {key}", case["name"]);
+            }
+            assert!(is.get("app").is_some());
+        }
+        assert_eq!(seen, 6);
+    }
+
+    #[test]
+    #[should_panic(expected = "must match [a-z][a-z0-9-]{0,31}")]
+    fn replaces_that_is_no_key_panics() {
+        let _ = browser().replaces("Storage app");
+    }
+
+    #[test]
+    #[should_panic(expected = ".replaces needs .app")]
+    fn replaces_without_an_app_panics() {
+        let _ = NativeUi::new("browser")
+            .bundle("browser/native.js", BUNDLE)
+            .messages(MESSAGES)
+            .replaces("storage")
+            .metadata();
     }
 
     const WIDGETS: &str = r#"[{"id":"machine","title":"Machine","icon":"cpu","blurb":"","sizes":["S","M","XL"],"size":"M","catalog":4,
@@ -1389,7 +1481,7 @@ mod tests {
         let next = poll_once(&file, &sha256_hex(BUNDLE)).await.unwrap();
         assert_eq!(next.hash, sha256_hex("(()=>{})();"));
         assert!(next.dev);
-        let meta = metadata(browser().app.as_ref(), "browser/native.js", &next, 1);
+        let meta = metadata(browser().app.as_ref(), None, "browser/native.js", &next, 1);
         assert_eq!(meta["native_ui"]["dev"], json!(true));
         assert_eq!(meta["native_ui"]["bundle"]["hash"], json!(next.hash));
 
