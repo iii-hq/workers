@@ -1096,11 +1096,13 @@ async fn a_chat_is_named_to_another_without_the_value_in_its_title() {
     let rows = fake.calls_to("session::append");
     let row = rows.iter().find(|row| !row["sender"].is_null()).unwrap();
     assert_eq!(row["sender"]["title"], "Pay with [private]");
-    let data = fake.data.lock().unwrap();
-    let mut others = (data.calls.iter()).filter(|(function, _)| function != "secrets::form::scrub");
-    let told = others.find(|(_, sent)| sent.to_string().contains(KEY));
-    assert!(told.is_none(), "{told:?}");
-    drop(data);
+    {
+        let data = fake.data.lock().unwrap();
+        let asks = "secrets::form::scrub";
+        let mut others = (data.calls.iter()).filter(|(function, _)| function != asks);
+        let told = others.find(|(_, sent)| sent.to_string().contains(KEY));
+        assert!(told.is_none(), "{told:?}");
+    }
 
     // Nobody can check it: the chat is named all the same, and at once.
     let unchecked = named("Pay with a card", Some("VAULT_ERROR")).await;
