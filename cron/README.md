@@ -816,6 +816,15 @@ it needs a newer one.
   A line it does not understand says so and changes nothing.
 - **Widgets for Home**: the next run, today on one axis, what comes next,
   how a schedule's last run went, and today around a clock.
+- **In the Chat**: where a schedule was made or changed
+  (`cron::schedules::create`, `update`, `pause`, `resume`, `skip`; also
+  `iii call` in a shell), the Chat shows it instead of the call: what runs and
+  how often, when it runs next, and the runs of its day, an i each, with
+  Pause or Resume and Open. What it calls with, and what it asks an agent,
+  are never in it. Several of one answer are a list. The Chat shows it in an
+  app with catalogue 10. An agent of the iii harness cannot make a schedule yet
+  (`HARNESS_OUTDATED`, see [Saved schedules](#saved-schedules)): today it is
+  there for one that runs `iii call` in a shell.
 
 Times are the device's, from the `clock` the functions answer. The app
 follows `cron::on-run` and `cron::on-schedule-changed` while it is on screen.
