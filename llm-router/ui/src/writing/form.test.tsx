@@ -202,6 +202,8 @@ it('shows a name that nobody has as it is saved', async () => {
 it('saves only filled examples and words, including edits after a blank line', async () => {
   const { page, click, type, saved } = await show(PROVIDER)
   expect(page.textContent).toContain('go to the model provider')
+  // The field's label names what has this id. On a button it would press it too.
+  expect(page.querySelector('[id="examples"]')?.getAttribute('role')).toBe('group')
   await click('Add example')
   expect(saved()).toEqual(PROVIDER)
   await type('examples.0', 'Morning Ada\nCan we move the call?')
@@ -230,7 +232,7 @@ it('shows the limits beside the lists and makes room when an example is removed'
   const { page, click } = await show({ writing: { examples, never: ['indeed'] } }, ANSWERS, { errors })
   expect(page.textContent).toContain('Example too long')
   expect(page.textContent).toContain('Phrase too long')
-  const add = page.querySelector<HTMLButtonElement>('[id="examples"]')
+  const add = [...page.querySelectorAll('button')].find((button) => button.textContent === 'Add example')
   expect(add?.disabled).toBe(true)
   await click('Remove example 1')
   expect(add?.disabled).toBe(false)

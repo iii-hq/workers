@@ -1,6 +1,6 @@
 import { Button, SettingsField, ShadcnTextarea } from '@iii-dev/console-ui'
 import { useRef, useState } from 'react'
-import { type Draft, TextField, Variables } from './fields'
+import { type Draft, TextField, Variables, withoutName } from './fields'
 import { at, errorAt, type Path, put } from './value'
 import { keepAsText } from './variables'
 
@@ -54,7 +54,16 @@ export function StyleLists({ base, ...draft }: Draft & { base: Path }) {
         layout="stacked"
         controlSize="full"
         renderControl={(props) => (
-          <div ref={box} className="llmr-txt-text">
+          // The field's label would name one button, and press it: the group has it instead.
+          // biome-ignore lint/a11y/useSemanticElements: a fieldset would add a frame.
+          <div
+            {...withoutName(props)}
+            ref={box}
+            role="group"
+            aria-label="Examples"
+            tabIndex={-1}
+            className="llmr-txt-text"
+          >
             {rows.map(({ id, text }, index) => {
               const update = (next: string) => change(rows.map((row) => (row.id === id ? { id, text: next } : row)))
               return (
@@ -84,7 +93,6 @@ export function StyleLists({ base, ...draft }: Draft & { base: Path }) {
               )
             })}
             <Button
-              {...props}
               type="button"
               variant="secondary"
               className="llmr-txt-start"

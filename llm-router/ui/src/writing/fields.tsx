@@ -118,7 +118,7 @@ function modelShown(saved: string, asked: string | null | undefined, models: rea
 }
 
 /** A `div` takes no `name`. */
-function withoutName<T extends { name?: string }>({ name: _, ...props }: T) {
+export function withoutName<T extends { name?: string }>({ name: _, ...props }: T) {
   return props
 }
 
