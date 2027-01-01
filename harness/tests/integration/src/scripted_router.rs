@@ -496,6 +496,24 @@ const SKILLS_DELTA_NOTICE_END: &str =
 const TODAY_NOTICE_START: &str = "NOTE: today is ";
 const TODAY_NOTICE_END: &str = "The latest note like this one is right: go by it wherever anything else in this conversation gives another date for today.";
 
+/// The harness's note of the day, which a compaction takes and a later request
+/// gets again.
+fn is_today_notice(text: &str) -> bool {
+    text.starts_with(TODAY_NOTICE_START) && text.ends_with(TODAY_NOTICE_END)
+}
+
+/// A request's messages without the note of the day, for a scenario that
+/// compares them by their place.
+pub fn without_today(messages: &Value) -> Vec<Value> {
+    let is_today = |message: &&Value| {
+        message["content"][0]["text"]
+            .as_str()
+            .is_some_and(is_today_notice)
+    };
+    let all = messages.as_array().into_iter().flatten();
+    all.filter(|message| !is_today(message)).cloned().collect()
+}
+
 /// True for the hint / registry / runtime-context notice user messages the
 /// harness appends to a generation. They are persisted as `model_notice`
 /// entries and replayed where they were first sent, so every later request
@@ -512,7 +530,7 @@ pub fn is_advisory_message(message: &Value) -> bool {
             .is_some_and(|text| {
                 text.starts_with("<discovery_assist")
                     || text.starts_with("NOTE: the function registry changed")
-                    || (text.starts_with(TODAY_NOTICE_START) && text.ends_with(TODAY_NOTICE_END))
+                    || is_today_notice(text)
                     || text.starts_with(RUNTIME_CONTEXT_NOTICE)
                     || text.starts_with(SKILLS_CHANGED_NOTICE)
                     || text == SKILLS_REMOVED_NOTICE

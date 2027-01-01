@@ -1357,6 +1357,7 @@ async fn a_message_that_waited_brings_its_zone_to_the_turn_it_opens() {
                         written_at,
                         turn_opts: None,
                         voice: None,
+                        sender: None,
                         time_zone: time_zone.map(str::to_string),
                         queued_at: n as i64,
                     };

@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use super::ScenarioDriver;
 use super::dsl::{Generation, Message, Model, Request, Response, Scenario, Send};
 use crate::fixtures::ScenarioFixture;
+use crate::scripted_router::without_today;
 use crate::types::script::ModelFixtureV1;
 
 const ID: &str = "INT-079";
@@ -146,10 +147,11 @@ pub(super) fn scenario() -> ScenarioFixture {
             note("a_1", "home page.png", 2),
             { "type": "image", "mime": "image/png", "data": "QUFB" },
         ]);
-        let sent = &requests[1]["messages"][2]["content"];
+        let messages = |request: usize| without_today(&requests[request]["messages"]);
+        let sent = &messages(1)[2]["content"];
         anyhow::ensure!(sent == &expected, "the model got {sent:#}");
         run.expect_request_fingerprints()?;
-        let (compacted, next) = (&requests[2]["messages"], &requests[3]["messages"]);
+        let (compacted, next) = (messages(2), messages(3));
         anyhow::ensure!(
             next[0] == compacted[4],
             "the compaction changed what it kept: {}",
