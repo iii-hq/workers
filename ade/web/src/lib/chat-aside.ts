@@ -1007,21 +1007,28 @@ type Call = IiiClient['call']
 export async function githubRepository(
   call: Call,
   cwd: string,
-  /** Of the project a fork comes from; an older worker says `origin`'s. */
-  upstream = false,
+  /** In a fork, that of the project it comes from. */
+  upstreamFirst = false,
 ): Promise<string | null> {
-  const remote = await call<{
-    repository: string | null
-    host?: string | null
-  }>(
-    'shell::scm::repository',
-    upstream ? { path: cwd, upstream } : { path: cwd },
-    { timeoutMs: 5_000 },
-  )
-  return remote.host === 'github.com'
+  const origin = await call<
+    // An older worker names `origin` alone.
+    Remote & { remotes?: ({ name: string } & Remote)[] }
+  >('shell::scm::repository', { path: cwd }, { timeoutMs: 5_000 })
+  const upstream = upstreamFirst
+    ? origin.remotes?.find(({ name }) => name === 'upstream')
+    : undefined
+  return onGithub(upstream) ?? onGithub(origin)
+}
+
+interface Remote {
+  repository: string | null
+  host?: string | null
+}
+
+const onGithub = (remote?: Remote) =>
+  remote?.host === 'github.com'
     ? (remote.repository?.toLowerCase() ?? null)
     : null
-}
 
 /** One read of the folder's git state; `null` when it is not a repository. */
 export async function readGitSummary(

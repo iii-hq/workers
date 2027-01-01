@@ -46,13 +46,13 @@ interface Remote {
 function engine(
   github: (functionId: string) => unknown,
   origin: Remote | Error = { repository: 'O/r', host: 'github.com' },
-  upstream: Remote = NOWHERE,
+  remotes?: ({ name: string } & Remote)[],
 ) {
   return vi.fn(
-    async (functionId: string, payload: unknown, _options?: unknown) => {
+    async (functionId: string, _payload: unknown, _options?: unknown) => {
       if (functionId !== REPOSITORY) return github(functionId)
       if (origin instanceof Error) throw origin
-      return (payload as { upstream?: true }).upstream ? upstream : origin
+      return { ...origin, remotes }
     },
   )
 }
@@ -151,7 +151,6 @@ describe('createPullRequestSearch', () => {
     }))
     expect(await createPullRequestSearch('/w', call).list()).toEqual([pull(5)])
     expect(call.mock.calls).toEqual([
-      [REPOSITORY, { path: '/w', upstream: true }, { timeoutMs: 5_000 }],
       [REPOSITORY, { path: '/w' }, { timeoutMs: 5_000 }],
       [PULL_REQUEST_LIST_ID, { repo: 'o/r', limit: PULL_REQUEST_LIMIT }],
     ])
@@ -168,7 +167,7 @@ describe('createPullRequestSearch', () => {
     await createPullRequestSearch('/w', call).list()
     expect((await search.find(9))?.state).toBe('merged')
     await search.find(9)
-    expect(asked(REPOSITORY)).toBe(2)
+    expect(asked(REPOSITORY)).toBe(1)
     expect(asked(PULL_REQUEST_LIST_ID)).toBe(1)
     expect(asked(PULL_REQUEST_VIEW_ID)).toBe(1)
     vi.advanceTimersByTime(61_000)
@@ -199,10 +198,11 @@ describe('createPullRequestSearch', () => {
     ["a fork's upstream before its origin", 'github.com', 'acme/r'],
     ['the origin when upstream is not on GitHub', 'gitlab.com', 'o/r'],
   ])('takes %s', async (_, host, repo) => {
-    const call = engine(() => ({ value: [] }), undefined, {
-      repository: 'Acme/r',
-      host,
-    })
+    const call = engine(() => ({ value: [] }), undefined, [
+      { name: 'friend', repository: 'friend/r', host: 'github.com' },
+      { name: 'origin', repository: 'O/r', host: 'github.com' },
+      { name: 'upstream', repository: 'Acme/r', host },
+    ])
     await createPullRequestSearch('/w', call).list()
     expect(call).toHaveBeenLastCalledWith(
       PULL_REQUEST_LIST_ID,

@@ -1,8 +1,8 @@
 /**
  * The pull requests of the chat's repository, for the composer's `#` menu.
  *
- * The repository is the one `gh` would take in the folder: its `upstream` on
- * GitHub before its `origin`, so a fork offers the pull requests it works on.
+ * The repository is the folder's `upstream` on GitHub before its `origin`, so
+ * a fork offers the pull requests it works on.
  * The `ide` worker names it: a remote's address can hold a password. Its open
  * pull requests are one `github::pr::list` call (one run of `gh`), kept for a
  * minute and filtered here, so typing asks for nothing. A number that is not
@@ -126,11 +126,8 @@ export function createPullRequestSearch(
     what: string,
     ask: (repo: string) => Promise<T | null>,
   ): Promise<T | null> => {
-    const repo = await cached(
-      `repo\n${workingDir}`,
-      async () =>
-        (await githubRepository(typed, workingDir, true)) ??
-        githubRepository(typed, workingDir),
+    const repo = await cached(`repo\n${workingDir}`, () =>
+      githubRepository(typed, workingDir, true),
     )
     return repo ? cached(`${what}\n${repo}`, () => ask(repo)) : null
   }
