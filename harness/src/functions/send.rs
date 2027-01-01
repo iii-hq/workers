@@ -1062,6 +1062,7 @@ async fn queue_command(
         turn_opts: None,
         voice: None,
         carry_on: false,
+        carry_on_at: None,
         hold_on_restart: options.is_some_and(|options| options.hold_on_restart),
         held: arrives_held,
         held_for: match at_limit {
@@ -1980,6 +1981,7 @@ pub async fn inject(
             // Its message asked for that, not this notification.
             carry_on: false,
             news: false,
+            carry_on_at: None,
             ..rec.options
         })
         .ok_or_else(|| {
@@ -2496,6 +2498,7 @@ async fn try_enqueue(
         held_for: None,
         editors: Vec::new(),
         carry_on: options.carry_on,
+        carry_on_at: options.carry_on_at,
         queued_at: place.unwrap_or_else(AgentMessage::now_ms),
     };
     let topology = deps.topology.lock().await;
@@ -3056,6 +3059,7 @@ fn queue_behind_held<'a>(
             turn_opts: None,
             voice: None,
             carry_on: options.carry_on,
+            carry_on_at: options.carry_on_at,
             hold_on_restart: d.hold_on_restart || after_turn,
             held: false,
             held_for: None,
@@ -3363,6 +3367,7 @@ fn build_options(
         agent_extensions: Vec::new(),
         carry_on: opts.carry_on.unwrap_or_default(),
         news: false,
+        carry_on_at: opts.carry_on.unwrap_or_default().then(AgentMessage::now_ms),
         // Resolved in `start` once the message is normalised.
         response_language: None,
         composer_args: None,
@@ -4135,7 +4140,7 @@ async fn seed_or_merge(
                     let changed = r.options.refresh_filesystem_root_from(&options)
                         | r.options.adopt_response_language_from(&options)
                         | crate::side_chat::voice::adopt(&mut r.options, &options)
-                        | (!queued && r.options.carry_on_with(options.carry_on))
+                        | (!queued && r.options.carry_on_with(options.carry_on_at))
                         | merge_explicit_skill_filter(&mut r.options, &options, skills_explicit)?
                         | crate::bindings::note_fired_observer(
                             &mut r,
@@ -4173,7 +4178,7 @@ async fn seed_or_merge(
                 recheck => {
                     let previous = latest_seed_record(&rec, recheck.as_ref());
                     if news {
-                        options.carry_on_news();
+                        options.carry_on_news(AgentMessage::now_ms());
                     }
                     rebase_seed_options(&mut options, Some(previous), d)?;
                     boxed(|| {
@@ -4193,7 +4198,7 @@ async fn seed_or_merge(
         }
         previous => {
             if news {
-                options.carry_on_news();
+                options.carry_on_news(AgentMessage::now_ms());
             }
             rebase_seed_options(&mut options, previous.as_ref(), d)?;
             boxed(|| {
@@ -5417,6 +5422,7 @@ mod tests {
                 turn_opts: None,
                 voice: None,
                 carry_on: false,
+                carry_on_at: None,
                 queued_at: 0,
                 hold_on_restart: false,
                 held: false,
@@ -5449,6 +5455,7 @@ mod tests {
                 turn_opts: None,
                 voice: None,
                 carry_on: false,
+                carry_on_at: None,
                 queued_at: at,
                 hold_on_restart: false,
                 held: false,
@@ -5502,6 +5509,7 @@ mod tests {
             turn_opts: None,
             voice: None,
             carry_on: false,
+            carry_on_at: None,
             queued_at: 4242,
             hold_on_restart: false,
             held: false,
@@ -5605,6 +5613,7 @@ mod tests {
             composer_args: None,
             carry_on: false,
             news: false,
+            carry_on_at: None,
         }
     }
 

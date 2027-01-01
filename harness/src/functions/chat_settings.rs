@@ -255,7 +255,7 @@ fn merge_claude_code(chat: &mut Map<String, Value>, value: &Value) -> Result<(),
                         claude_code.insert(field.clone(), value.clone())
                     }
                     Err(_) => {
-                        return Err(bad_claude_code(
+                        return Err(bad_setting(
                             "claude_code.auto_compact",
                             "Claude Code compacts at \"default\" (400k) or \"model_limit\".",
                             value,

@@ -3999,13 +3999,16 @@ fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage])
     let counts = |row: &&crate::state::QueuedMessage| {
         record.stopped_at.is_none() || row.written_at >= record.stopped_at
     };
-    let carry_on = rows.iter().filter(counts).any(|row| row.carry_on);
+    // As it was queued: delivered twice, a message asks for nothing anew.
+    let asked_at = (rows.iter().filter(counts))
+        .filter_map(crate::state::QueuedMessage::carry_on_asked_at)
+        .max();
     let somebodys = |row: &crate::state::QueuedMessage| row.written_at.is_some() && !row.carry_on;
     let asked_now = rows.iter().filter(counts).any(somebodys);
     record.asked_now |= asked_now;
     note_written(record, rows)
         | crate::side_chat::voice::mark_delivered(&mut record.options, rows)
-        | record.options.carry_on_with(carry_on)
+        | record.options.carry_on_with(asked_at)
         | rows.iter().fold(false, |new, row| {
             crate::bindings::note_fired_observer(record, &row.entry_id, row.origin.as_ref()) | new
         })
@@ -4069,8 +4072,7 @@ async fn drain_queued_best_effort(
     note_delivered(record, &rows);
     if sweep == Sweep::OwnTurn {
         // Whatever Stop came before: they go on because the person let them.
-        record.options.carry_on = rows.iter().any(|row| row.carry_on);
-        record.options.news = false;
+        record.options.carry_on_only_for(&rows);
         record.asked_now |= rows
             .iter()
             .any(|row| row.written_at.is_some() && !row.carry_on);
@@ -4088,7 +4090,8 @@ async fn drain_queued_best_effort(
         && rows.iter().all(news)
         && boxed(|| crate::limit_wait::may_wait(deps, &record.session_id)).await
     {
-        record.options.carry_on_news();
+        let came_at = rows.iter().map(|row| row.queued_at).max();
+        record.options.carry_on_news(came_at.unwrap_or_default());
     }
     if let Err(error) = drained {
         tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
@@ -4561,7 +4564,9 @@ async fn finalize_completed_unboxed(
     // strand — queued against a turn that will never drain again. It runs
     // before the completion event so `terminal` and `continues` count its row.
     let late = drain_queued_best_effort(deps, session, record, None, Sweep::Second).await;
-    if late && (!drained_message || record.queue_next) {
+    // Written also when the first sweep had it continue: this one may have brought what
+    // the next turn goes by.
+    if late {
         record.continues = true;
         record.queue_next = false;
         // Best effort: failing the step here would skip the reseed below.
@@ -4997,7 +5002,7 @@ async fn finalize_failed_unboxed(
         crate::limit_wait::queue::hold(deps, &record.session_id).await;
     }
     let late = drain_queued_best_effort(deps, session, record, Some(failure), Sweep::Second).await;
-    if late && (!drained_message || record.queue_next) {
+    if late {
         terminal = false;
         record.exchange_finished = false;
         record.continues = true;
@@ -9776,6 +9781,7 @@ mod tests {
             turn_opts: None,
             voice: None,
             carry_on: false,
+            carry_on_at: None,
             queued_at: 0,
             hold_on_restart: false,
             held: false,
@@ -9848,6 +9854,41 @@ mod tests {
             super::note_delivered(&mut record, &[row]);
             let carried_on = record.options.carry_on;
             assert_eq!(carried_on, expected, "{stopped_at:?}, {written_at:?}");
+        }
+        // Asked when it was sent, wherever it stands in the queue now.
+        let mut record = crate::types::turn::tests::record();
+        let row = crate::state::QueuedMessage {
+            carry_on: true,
+            carry_on_at: Some(3),
+            queued_at: 8,
+            ..queued(AgentMessage::user_text("every morning"))
+        };
+        super::note_delivered(&mut record, &[row]);
+        assert_eq!(record.options.carry_on_at, Some(3));
+    }
+
+    // Prevents: a turn the queue starts that is carried on for the turn before it, or that
+    // counts as news because that one did.
+    #[test]
+    fn a_turn_of_its_own_goes_by_its_own_messages() {
+        let asks = |asked_at: Option<i64>| crate::state::QueuedMessage {
+            carry_on: asked_at.is_some(),
+            carry_on_at: asked_at,
+            queued_at: 20,
+            ..queued(AgentMessage::user_text("every morning"))
+        };
+        for (rows, expected) in [
+            (vec![asks(None)], (false, false, None)),
+            (vec![asks(Some(3)), asks(None)], (true, false, Some(3))),
+            (vec![asks(Some(3)), asks(Some(5))], (true, false, Some(5))),
+        ] {
+            for news in [true, false] {
+                let mut options = crate::types::turn::tests::record().options;
+                (options.carry_on, options.news, options.carry_on_at) = (true, news, Some(9));
+                options.carry_on_only_for(&rows);
+                let now = (options.carry_on, options.news, options.carry_on_at);
+                assert_eq!(now, expected, "{news}");
+            }
         }
     }
 

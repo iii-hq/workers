@@ -1086,6 +1086,7 @@ async fn run_on(
         && (by == crate::limit_wait::Trier::Harness
             || Box::pin(crate::limit_wait::for_a_send(deps, session_id)).await);
     options.news = options.carry_on && last.options.news;
+    options.carry_on_at = last.options.carry_on_at;
     let lineage = crate::functions::send::TurnLineage::continuing(last);
     // A sub-agent's parent heard the turn end: it hears this one's end too.
     let readded = if report_to_parent {

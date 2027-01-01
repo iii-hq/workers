@@ -80,22 +80,20 @@ pub(crate) fn hold<'a>(deps: &'a Deps, session_id: &'a str) -> BoxFuture<'a, boo
 /// The send of something that is held asked to be carried on (`options.carry_on`): the chat
 /// waits for that send too then, and tries as long as it does for one. Else what it wrote
 /// would stay paused once the chat gives up, and nobody would know. Not for news, which
-/// nobody sent: it leaves the wait as it was, and the setting still ends it.
+/// nobody sent: it leaves the wait as it was, and the setting still ends it. Nor for a send
+/// that came before the person ended the wait.
 async fn wait_for_sends(deps: &Deps, session_id: &str) {
-    let asked = |row: &QueuedMessage| {
-        row.held_for == Some(HeldFor::Limit)
-            && (row.carry_on
-                || (row.turn_opts.as_ref()).is_some_and(|opts| opts.carry_on && !opts.news))
-    };
     let marked = async {
         let timeout = deps.cfg().await.session_timeout_ms;
         let rows = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
-        if !rows.iter().any(asked) {
+        let held = (rows.iter()).filter(|row| row.held_for == Some(HeldFor::Limit));
+        let asked_at = held.filter_map(QueuedMessage::carry_on_asked_at).max();
+        if asked_at.is_none() {
             return Ok(());
         }
         let by_send = |wait: Option<&Wait>| {
             Ok(wait.cloned().map(|mut wait| {
-                if wait.shown.state == WaitState::Waiting {
+                if wait.shown.state == WaitState::Waiting && !wait.ended_since(asked_at, false) {
                     wait.shown.by = AskedBy::Send;
                 }
                 wait

@@ -2744,8 +2744,10 @@ that comes while the chat waits is answered together with it, so the wait goes o
 that turn fail too. Another message whose send asked for it is held in the queue and
 follows the answer; the chat then tries as long as that send does, also when only the
 setting had it wait. News is held there too and leaves the wait as it was: when that ends
-without an answer, it stays paused. After `dont-wait` they start none. A `harness::send`
-that itself answers with an error leaves no wait behind.
+without an answer, it stays paused. A `harness::send` that itself answers with an error
+leaves no wait behind.
+What was sent before somebody ended the wait is over with it, also where it still stood
+in the queue then; what is sent after that has its own word.
 
 `harness::status` and `harness::on-turn-completed` carry `waiting_for_provider: {
 reason, until_ms, since_ms, tries }` while the chat waits for its provider or a

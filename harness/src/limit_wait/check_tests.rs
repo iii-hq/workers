@@ -349,3 +349,15 @@ async fn only_a_limit_that_holds_is_known() {
         "nobody named a time"
     );
 }
+
+// Prevents: a schedule that is told for ever of a limit nobody gave a time.
+#[test]
+fn a_limit_without_a_time_is_forgotten_after_a_month() {
+    let met = [wait(json!({ "resets_at_ms": null, "met_at_ms": NOW }))];
+    let day = 24 * HOUR;
+    for (after, known) in [(day, true), (31 * day, true), (33 * day, false)] {
+        let said = answer(&met, asked(json!({})), NOW + after);
+        assert!(said.ready);
+        assert_eq!(said.met_at_ms.is_some(), known, "{after}");
+    }
+}
