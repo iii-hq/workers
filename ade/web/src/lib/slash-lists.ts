@@ -1,7 +1,9 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { serialRefresh } from '@/lib/backend/serial-refresh'
 import { onCatalog } from '@/lib/chat-capabilities'
 import { isFunctionNotFound } from '@/lib/errors'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
+import { getIiiClient } from '@/lib/iii-client'
 import {
   COMPACT_COMMAND,
   fetchHarnessCommands,
@@ -168,6 +170,42 @@ async function readList(
     // What it answered before no longer counts: it may have started again.
     put(source, { ...NOTHING, entries: list.entries, failed: !never })
   }
+}
+
+function readSkills(): Promise<void> {
+  return refresh(SKILLS, fetchSkillEntries)
+}
+
+const SKILLS_ON_CHANGE = 'directory::skills::on-change'
+const SKILLS_CHANGED = 'ade::slash-skills'
+
+/** Reads the skills again, whatever their age. */
+async function readChangedSkills(): Promise<void> {
+  // One that runs already can be from before the change.
+  await reading.get(SKILLS)
+  put(SKILLS, { readAt: NOTHING.readAt })
+  await readSkills()
+}
+
+let following = false
+
+/** From the first menu on, a skill that somebody has just written, changed or
+ *  removed is in the menus at once. One observer for the whole page. */
+function followSkills() {
+  if (following) return
+  following = true
+  void getIiiClient()
+    .then((client) => {
+      // A download changes many at once: one read at a time, and one after it.
+      const { refresh: changed } = serialRefresh(readChangedSkills, () => {})
+      client.on(SKILLS_CHANGED, changed)
+      client.observe(
+        { function_id: SKILLS_ON_CHANGE },
+        `${SKILLS_CHANGED}::${client.browserId}`,
+      )
+    })
+    // Without it, a menu that opens still reads a list that is old.
+    .catch(() => {})
 }
 
 /** `source` holds entries of this kind only: each is filled by one reader. */
@@ -382,7 +420,8 @@ export function useSlashEntries({
     leads,
   ])
   const refreshAll = useCallback(() => {
-    void refresh(SKILLS, fetchSkillEntries)
+    followSkills()
+    void readSkills()
     void readCommands(other)
   }, [other])
   const missing = [
