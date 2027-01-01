@@ -15,6 +15,15 @@
   `next_cursor` says where to go on. Folders more than 64 deep aren't named: `deeper` says there are some.
   Agents may call it without asking.
 
+### Fixed
+
+- **A confirmed upload to a local bucket survives a power cut.** The worker had the disk write the
+  bytes of a file before it answered, but not its metadata file nor the names of both. For some
+  seconds a power cut could take an upload that was answered, and with an overwrite the version
+  before it too. The same goes for `copyObject`, `moveObject`, `uploadFinish`, signed uploads and
+  `deleteObject`, which also left an object that could be neither read nor deleted when it was
+  interrupted halfway. An upload takes one write of the disk more for its metadata and one for its folder.
+
 ## 0.4.0
 
 ### Added

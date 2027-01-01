@@ -23,7 +23,7 @@ use hmac::{Hmac, Mac};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Display;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -55,6 +55,9 @@ const STALE_UPLOAD_AGE: std::time::Duration = std::time::Duration::from_secs(2 *
 struct RootState {
     commit_lock: Mutex<()>,
     read_only: std::sync::atomic::AtomicBool,
+    /// The shards whose own names are on the disk, as far as this process
+    /// has seen to it.
+    named_shards: std::sync::Mutex<HashSet<PathBuf>>,
 }
 
 impl RootState {
@@ -543,6 +546,12 @@ impl LocalService {
                 bucket_root.display()
             ))
         })?;
+        // The names of the folders above the objects, which may be new.
+        for folder in bucket_root.ancestors().take(5) {
+            if let Err(error) = sync_folder(folder) {
+                tracing::debug!(folder = %folder.display(), %error, "could not sync a folder");
+            }
+        }
         sweep_stale_uploads(bucket_root.join(OBJECTS_DIR));
         let canonical = std::fs::canonicalize(&bucket_root).unwrap_or_else(|_| bucket_root.clone());
         let root = self
@@ -862,7 +871,7 @@ impl LocalBackend {
                 .metadata_path
                 .with_extension(format!("json-{}-{TMP_SUFFIX}", rand::random::<u64>())),
         );
-        tokio::fs::write(metadata_temp.path(), encoded)
+        write_synced(metadata_temp.path(), encoded)
             .await
             .map_err(|error| {
                 provider_error(format!(
@@ -871,12 +880,12 @@ impl LocalBackend {
                 ))
             })?;
 
-        let _guard = self.store.root.commit_lock.lock().await;
+        let guard = self.store.root.commit_lock.lock().await;
         if self.store.root.read_only() {
             return Err(BackendError::ReadOnly);
         }
-        if if_none_match && self.exists(&pending.metadata_path).await? {
-            return Err(BackendError::AlreadyExists);
+        if if_none_match {
+            self.refuse_taken(&pending.metadata_path).await?;
         }
         let previous = tokio::fs::read(&pending.metadata_path)
             .await
@@ -900,12 +909,12 @@ impl LocalBackend {
                 ))
             })?;
         metadata_temp.commit();
-        if let Some(previous) = previous
-            && previous.data_file != stored.data_file
-        {
-            let _ = tokio::fs::remove_file(self.store.data_path(&previous.data_file)).await;
-        }
         self.emit_created(&stored);
+        drop(guard);
+        let replaced = previous.filter(|previous| previous.data_file != stored.data_file);
+        self.store
+            .sync_shard(&pending.metadata_path, replaced.map(|old| old.data_file))
+            .await?;
         Ok(stored)
     }
 
@@ -947,6 +956,16 @@ impl LocalBackend {
         let _ = tokio::fs::remove_file(temp.path()).await;
     }
 
+    /// Refuse a key that holds an object. Who wrote it and got no answer
+    /// takes this for one, so the disk has to hold it first.
+    async fn refuse_taken(&self, metadata_path: &Path) -> Result<(), BackendError> {
+        if self.exists(metadata_path).await? {
+            self.store.sync_shard(metadata_path, None).await?;
+            return Err(BackendError::AlreadyExists);
+        }
+        Ok(())
+    }
+
     /// Whether a metadata file is there.
     async fn exists(&self, metadata_path: &Path) -> Result<bool, BackendError> {
         tokio::fs::try_exists(metadata_path)
@@ -968,8 +987,8 @@ impl LocalBackend {
     {
         // Refuse before reading a byte when the key is already taken; the
         // commit checks again under the lock.
-        if if_none_match && self.exists(&self.store.metadata_path(&key)).await? {
-            return Err(BackendError::AlreadyExists);
+        if if_none_match {
+            self.refuse_taken(&self.store.metadata_path(&key)).await?;
         }
         let mut pending = self.begin_upload(&key).await?;
         futures_util::pin_mut!(stream);
@@ -1090,6 +1109,44 @@ impl LocalStore {
             .join(data_file)
     }
 
+    /// Have the disk hold what was renamed or removed in the shard of
+    /// `metadata_path`, and the name of the shard itself, which may be new.
+    /// Only then `retired` goes, a data file that no metadata names any more:
+    /// a power cut before could bring back the metadata that did. All of it
+    /// is done when the caller goes away in the middle, too.
+    async fn sync_shard(
+        &self,
+        metadata_path: &Path,
+        retired: Option<String>,
+    ) -> Result<(), BackendError> {
+        let Some(shard) = metadata_path.parent().map(Path::to_path_buf) else {
+            return Ok(());
+        };
+        let retired = retired.map(|data_file| self.data_path(&data_file));
+        let root = self.root.clone();
+        let synced = tokio::task::spawn_blocking(move || {
+            match sync_folder(&shard) {
+                // Nothing was ever in it.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                synced => synced?,
+            }
+            let named = || root.named_shards.lock().expect("named shards poisoned");
+            if !named().contains(&shard) {
+                sync_folder(shard.parent().unwrap_or(&shard))?;
+                named().insert(shard);
+            }
+            if let Some(retired) = retired {
+                let _ = std::fs::remove_file(retired);
+            }
+            Ok::<_, std::io::Error>(())
+        });
+        synced
+            .await
+            .map_err(std::io::Error::from)
+            .and_then(|synced| synced)
+            .map_err(|error| provider_error(format!("sync local object folder: {error}")))
+    }
+
     async fn all_metadata(&self) -> Result<Vec<StoredMetadata>, BackendError> {
         let root = self.bucket_root.join(OBJECTS_DIR);
         tokio::task::spawn_blocking(move || scan_metadata(&root))
@@ -1197,29 +1254,24 @@ impl Backend for LocalBackend {
     async fn delete(&self, req: DeleteReq) -> Result<DeleteResp, BackendError> {
         reject_version(req.version_id.as_deref())?;
         let metadata_path = self.store.metadata_path(&req.key);
-        let _guard = self.store.root.commit_lock.lock().await;
+        let guard = self.store.root.commit_lock.lock().await;
         if self.store.root.read_only() {
             return Err(BackendError::ReadOnly);
         }
-        let existed = tokio::fs::try_exists(&metadata_path)
-            .await
-            .map_err(|error| provider_error(format!("stat local object: {error}")))?;
-        if !existed {
+        if !self.exists(&metadata_path).await? {
+            // An earlier delete may have got no answer.
+            self.store.sync_shard(&metadata_path, None).await?;
             return Ok(DeleteResp { deleted: false });
         }
         let metadata = self.metadata(&req.key).await?;
-        let data_path = self.store.data_path(&metadata.data_file);
-        tokio::fs::remove_file(&data_path).await.map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                BackendError::NotFound
-            } else {
-                provider_error(format!("delete object {}: {error}", data_path.display()))
-            }
-        })?;
         tokio::fs::remove_file(&metadata_path)
             .await
             .map_err(|error| provider_error(format!("delete object metadata: {error}")))?;
         self.emit_deleted(req.key);
+        drop(guard);
+        self.store
+            .sync_shard(&metadata_path, Some(metadata.data_file))
+            .await?;
         Ok(DeleteResp { deleted: true })
     }
 
@@ -1482,8 +1534,8 @@ impl Backend for LocalBackend {
             return Err(BackendError::ReadOnly);
         }
         let source = self.metadata(&req.source_key).await?;
-        if req.if_none_match && self.exists(&target_path).await? {
-            return Err(BackendError::AlreadyExists);
+        if req.if_none_match {
+            self.refuse_taken(&target_path).await?;
         }
         let previous = tokio::fs::read(&target_path)
             .await
@@ -1512,7 +1564,7 @@ impl Backend for LocalBackend {
         let metadata_temp = TempFile::new(
             target_path.with_extension(format!("json-{}-{TMP_SUFFIX}", rand::random::<u64>())),
         );
-        tokio::fs::write(metadata_temp.path(), encoded)
+        write_synced(metadata_temp.path(), encoded)
             .await
             .map_err(|error| provider_error(format!("write metadata temp file: {error}")))?;
         tokio::fs::rename(metadata_temp.path(), &target_path)
@@ -1525,16 +1577,23 @@ impl Backend for LocalBackend {
             })?;
         metadata_temp.commit();
         linked.commit();
-        if let Some(previous) = previous {
-            let _ = tokio::fs::remove_file(self.store.data_path(&previous.data_file)).await;
-        }
+        self.emit_created(&stored);
+        // Before the source goes.
+        self.store
+            .sync_shard(&target_path, previous.map(|old| old.data_file))
+            .await?;
         // Still under the lock: the source is the version that was linked.
         let source_removal = match tokio::fs::remove_file(&source_path).await {
             Ok(()) => {
-                let _ = tokio::fs::remove_file(self.store.data_path(&source.data_file)).await;
+                self.emit_deleted(req.source_key.clone());
+                let gone = self.store.sync_shard(&source_path, Some(source.data_file));
+                if let Err(error) = gone.await {
+                    tracing::warn!(%error, "a power cut may bring a moved object's source back");
+                }
                 SourceRemoval::deleted(SourceCheck::Conditional)
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.emit_deleted(req.source_key.clone());
                 SourceRemoval::deleted(SourceCheck::Conditional)
             }
             Err(error) => SourceRemoval::failed(
@@ -1542,10 +1601,6 @@ impl Backend for LocalBackend {
                 provider_error(format!("remove the moved source's metadata: {error}")),
             ),
         };
-        self.emit_created(&stored);
-        if source_removal.deleted {
-            self.emit_deleted(req.source_key.clone());
-        }
         drop(guard);
         Ok(Some(MoveResp {
             etag: stored.etag,
@@ -2083,6 +2138,50 @@ fn each_in_shard(
         }
     }
     whole
+}
+
+/// Write a new file whose bytes are on the disk when this returns. A rename
+/// can reach the disk before the bytes do, and would name an empty file.
+async fn write_synced(path: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let mut file = std::fs::File::create(path)?;
+        file.write_all(&bytes)?;
+        file.sync_data()
+    })
+    .await?
+}
+
+/// Have the disk hold the names in `folder`. A rename is atomic, but it is
+/// lost in a power cut until then.
+#[cfg(unix)]
+fn sync_folder(folder: &Path) -> std::io::Result<()> {
+    /// From a filesystem that cannot do this for a folder (some network
+    /// disks) and decides itself when.
+    const CANNOT: [i32; 5] = [
+        libc::EINVAL,
+        libc::ENOSYS,
+        libc::ENOTSUP,
+        libc::ENOTTY,
+        libc::EOPNOTSUPP,
+    ];
+    match std::fs::File::open(folder)?.sync_all() {
+        Err(error)
+            if error
+                .raw_os_error()
+                .is_some_and(|code| CANNOT.contains(&code)) =>
+        {
+            Ok(())
+        }
+        synced => synced,
+    }
+}
+
+/// Only Unix opens a folder like a file.
+#[cfg(not(unix))]
+fn sync_folder(_: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Remove the staging files (`*.upload`) older than [`STALE_UPLOAD_AGE`]
@@ -2644,6 +2743,94 @@ mod tests {
             .await
             .unwrap();
         assert!(copied.is_none());
+    }
+
+    /// A folder that lets nobody list it takes new names and cannot be
+    /// synced. So these calls come as far as the sync, which a test cannot
+    /// see otherwise: they answer with an error, and nothing that a power cut
+    /// may bring back has lost its bytes yet.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nothing_is_confirmed_or_replaced_before_the_folder_is_synced() {
+        use std::os::unix::fs::PermissionsExt;
+        let (temp, backend, _prepared) = backend(false).await;
+        let store = &backend
+            .as_any()
+            .downcast_ref::<LocalBackend>()
+            .unwrap()
+            .store;
+        let mode = |folder: &Path, mode| {
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let data = || files_ending(temp.path(), ".data");
+        let put = async |key: &str, body: &[u8]| {
+            let req = PutReq {
+                key: key.into(),
+                body: body.to_vec(),
+                content_type: "text/plain".into(),
+                cache_control: None,
+                metadata: HashMap::new(),
+                if_none_match: false,
+            };
+            backend.put(req).await
+        };
+        let delete = async || {
+            let req = DeleteReq {
+                key: "a".into(),
+                version_id: None,
+            };
+            backend.delete(req).await
+        };
+        put("a", b"first").await.unwrap();
+        let first = data();
+        let shard = store.metadata_path("a").parent().unwrap().to_path_buf();
+        mode(&shard, 0o300);
+        // Root lists it all the same.
+        if std::fs::read_dir(&shard).is_ok() {
+            mode(&shard, 0o755);
+            return;
+        }
+
+        let replaced = put("a", b"second").await;
+        mode(&shard, 0o755);
+        assert!(replaced.is_err());
+        assert_eq!(data().len(), 2);
+        assert!(data().contains(&first[0]), "the replaced version is gone");
+
+        mode(&shard, 0o300);
+        // Nor is it confirmed the second time, when it is gone already.
+        let deleted = [delete().await, delete().await];
+        mode(&shard, 0o755);
+        assert!(deleted.iter().all(Result::is_err), "{deleted:?}");
+        assert_eq!(data().len(), 2, "the deleted object's bytes are gone");
+        assert!(!delete().await.unwrap().deleted);
+
+        // A new shard's own name is in the folder above.
+        let objects = shard.parent().unwrap();
+        let new = (0..).map(|n| format!("new-{n}"));
+        let mut new = new.filter(|key| !store.metadata_path(key).parent().unwrap().exists());
+        let key = new.next().unwrap();
+        mode(objects, 0o300);
+        let first_there = put(&key, b"x").await;
+        mode(objects, 0o755);
+        assert!(first_there.is_err());
+        put(&key, b"x").await.unwrap();
+
+        // A move keeps its source until the new name is there.
+        let target = new.next().unwrap();
+        let folder = store.metadata_path(&target).parent().unwrap().to_path_buf();
+        std::fs::create_dir(&folder).unwrap();
+        mode(&folder, 0o300);
+        let moved = backend
+            .move_object(&MoveReq {
+                source_key: key.clone(),
+                key: target,
+                if_none_match: false,
+            })
+            .await;
+        mode(&folder, 0o755);
+        assert!(moved.is_err());
+        assert_eq!(body_of(&backend, &key).await.unwrap(), b"x");
     }
 
     async fn put_text(backend: &Arc<dyn Backend>, key: &str, body: &[u8]) {
