@@ -11,7 +11,13 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { canReadLimits, carriesOnByItself, limitBells, limitRecord, useLimitWatch } from '@/hooks/use-limit-waits'
+import {
+  canReadLimits,
+  carriesOnByItself,
+  limitBells,
+  limitRecord,
+  useLimitWatch,
+} from '@/hooks/use-limit-waits'
 import {
   listNeedsYou,
   subscribeWakesSnoozed,
@@ -205,15 +211,19 @@ export function useChatPlacement({
       const wait = limitRecord(id)
       limitBells.status(event, wait, asleep)
       if (!asleep) return false
-      if (isLimited({ status, statusFailure: statusFailureOf(status_failure) })) {
+      if (
+        isLimited({ status, statusFailure: statusFailureOf(status_failure) })
+      ) {
         if (event.previous_status === 'working')
           limitBells.hold(event, wait, canReadLimits(), () => {
             if (!isArchived(id)) ring()
           })
         return true
       }
-      return (status === 'error' && carriesOnByItself(id)) ||
-        !endWakes({status, statusReason: status_reason})
+      return (
+        (status === 'error' && carriesOnByItself(id)) ||
+        !endWakes({ status, statusReason: status_reason })
+      )
     },
     [now, isArchived],
   )

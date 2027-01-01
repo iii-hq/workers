@@ -316,7 +316,9 @@ export function ConversationRow({
             archived={archived}
             onToggleArchive={onToggleArchive}
             archivedWith={archivedWith}
-            onDiscardDraft={(!card || view.touch) && unsentText ? onDiscardDraft : undefined}
+            onDiscardDraft={
+              (!card || view.touch) && unsentText ? onDiscardDraft : undefined
+            }
             onRemove={onRemove}
             onDetails={() => setRenaming(true)}
           />

@@ -2696,9 +2696,9 @@ export function useConversations(
   /** Where the person put their chats: told of every read and event. */
   const places = useChatPlaces()
   /** Set by `useChatPlacement` below, for the events above it. */
-  const sleepsThroughRef = useRef<ReturnType<typeof useChatPlacement>['sleepsThrough']>(
-    () => false,
-  )
+  const sleepsThroughRef = useRef<
+    ReturnType<typeof useChatPlacement>['sleepsThrough']
+  >(() => false)
   const [listReads, setListReads] = useState(0)
   /** Set by `useArchivedConversations` below, for the effects above it. */
   const archiveOutweighsRef = useRef(
@@ -3219,8 +3219,12 @@ export function useConversations(
                 const merged = existing
                   ? mergeConversationMeta(existing, meta)
                   : conversationFromMeta(meta)
-                const before = conversationBeforeQueuedCompletion(merged, pending)
-                const ring = () => void ringForCompletionEvent(pending.event, before)
+                const before = conversationBeforeQueuedCompletion(
+                  merged,
+                  pending,
+                )
+                const ring = () =>
+                  void ringForCompletionEvent(pending.event, before)
                 if (!sleepsThroughRef.current(pending.event, ring)) ring()
               }
             }
