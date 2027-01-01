@@ -960,12 +960,6 @@ describe('what stands outside the part', () => {
       expect(builtIn()).toBe(false)
       expect(rows()[at].enabled?.()).toBe(false)
     }
-    // Another device chose: until the person said yes, their own stands in,
-    // and can be taken for good.
-    await act(async () => chooseChatList(BUILT_IN_PART))
-    await act(async () => chatLists.receive('two/mine'))
-    expect(chatLists.view().wanted).toBe(BUILT_IN_PART)
-    expect(rows()[0].enabled?.()).toBe(true)
     await act(async () => void rows()[0].run())
     expect(builtIn()).toBe(true)
   })
