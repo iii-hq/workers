@@ -593,6 +593,7 @@ dependencies = [
  "iii-console-ui",
  "iii-harness-accounts",
  "iii-helpers",
+ "iii-renamed-functions",
  "iii-sdk",
  "iii-worker-paths",
  "jsonschema",
@@ -909,6 +910,10 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "iii-renamed-functions"
+version = "0.1.0"
 
 [[package]]
 name = "iii-sdk"

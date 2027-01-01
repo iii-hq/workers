@@ -1,0 +1,65 @@
+[workspace]
+
+[package]
+name = "cockpit"
+version = "0.1.0"
+edition = "2024"
+description = "What people and agents arrange in the iii app, kept on the engine: the Dashboard, what shows beside a conversation, and the widgets that agents write"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+publish = false
+
+[lib]
+name = "cockpit"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cockpit"
+path = "src/main.rs"
+
+[dependencies]
+iii-sdk = "=0.27.0"
+iii-helpers = "=0.27.0"
+iii-config-client = { path = "../crates/config-client" }
+# What only reads runs without a touch (src/widgets/lists.rs).
+iii-read-functions = { path = "../crates/read-functions" }
+# The ids of before, which are served too (src/dashboard/served.rs).
+iii-renamed-functions = { path = "../crates/renamed-functions" }
+iii-worker-paths = { path = "../crates/worker-paths" }
+# What reads, checks and compiles a widget; the only user of OXC.
+iii-widget-compiler = { path = "../crates/widget-compiler" }
+async-trait = "0.1"
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_path_to_error = "0.1"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+clap = { version = "4", features = ["derive", "env"] }
+# The same major as iii-sdk's, so that the derived schemas line up.
+schemars = "0.8"
+sha2 = "0.10"
+hex = "0.4"
+uuid = { version = "1", features = ["v4", "v5"] }
+
+[dev-dependencies]
+futures-util = { version = "0.3", features = ["sink"] }
+iii-function-titles = { path = "../crates/function-titles" }
+serial_test = "3"
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+tokio-tungstenite = "0.28"
+
+# Release profile for published binaries. Thin LTO with 16 codegen units, not one
+# as in other workers here: the release builds in 41 s instead of 89 s, and after
+# a change of one line in 22 s instead of 71 s (16 cores). What a person could feel
+# is the same within what two runs differ by, each binary in turn (medians): a
+# widget of 300 rows compiles in 4.3 ms, and one dashboard::apply on 1,200 widgets
+# with 200 changes kept takes some 100 ms. The four small widgets of tests/widgets
+# take 6.3 ms together instead of 6.2 ms. The binary has 17.6 MB instead of
+# 14.5 MB. strip drops the symbol table.
+[profile.release]
+lto = "thin"
+codegen-units = 16
+strip = true

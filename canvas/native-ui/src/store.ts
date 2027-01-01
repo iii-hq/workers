@@ -58,18 +58,26 @@ export const FN = {
 
 /** Whether the calling page is on screen: not under another one. */
 export const OnScreen = createContext<Accessor<boolean>>(() => true)
+type Place = { apart: boolean }
 /** The pages open now, the one on top last. */
-const [pages, setPages] = createSignal<readonly symbol[]>([])
+const [pages, setPages] = createSignal<readonly Place[]>([])
 
-/** The page on top: what took long is only said to who is still there. */
-export const onTop = (): symbol | undefined => untrack(pages)[untrack(pages).length - 1]
+/** The page opened last, whatever its deck: what took long is only said to who is still there. */
+export const onTop = (): Place | undefined => untrack(pages)[untrack(pages).length - 1]
 
-/** In a page: whether it is the one on top. */
-export function usePlace(): Accessor<boolean> {
-  const me = Symbol()
+/**
+ * In a page: whether it is the one on top. One in a deck of its own (`apart`: a tab beside a conversation) covers nothing
+ * here, and nothing here covers it.
+ */
+export function usePlace(apart = false): Accessor<boolean> {
+  const me: Place = { apart }
   setPages((all) => [...all, me])
   onCleanup(() => setPages((all) => all.filter((page) => page !== me)))
-  return () => pages()[pages().length - 1] === me
+  return () =>
+    apart ||
+    pages()
+      .filter((page) => !page.apart)
+      .pop() === me
 }
 
 const [listing, setListing] = createSignal<Listing | null>(null)
@@ -222,7 +230,9 @@ export async function readWhole(payload: JsonObject): Promise<Listing> {
 export function useListing(): void {
   const shown = useContext(OnScreen)
   createEffect(() => {
-    if (!shown() || !iii.env.visible) return
+    if (!iii.env.visible) return
+    // Until it was read once it is wanted under another page too: that one may be over nothing the person sees.
+    if (!shown() && listing()) return
     // Until it is followed, following it reads it.
     wanted++
     if (following && stale) void load()

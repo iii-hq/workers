@@ -51,7 +51,7 @@ export const screen = (View: Component<{ params: JsonObject }>) => (props: { par
   // Each page learns it: the next one may come with the keyboard open.
   createEffect(pageTall)
   return (
-    <OnScreen.Provider value={usePlace()}>
+    <OnScreen.Provider value={usePlace(props.params.alone === true)}>
       <View params={props.params} />
     </OnScreen.Provider>
   )
