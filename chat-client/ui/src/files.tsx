@@ -1,5 +1,4 @@
 import { Button, IconButton, ImageViewer } from '@iii-dev/console-ui'
-import { formatBytes } from '@iii-dev/console-ui/format'
 import { Download, FileArchive, FileCode, File as FileIcon, FileText, Film, ImageOff, Music } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import type { FileInfo, Message } from './api'
@@ -7,19 +6,20 @@ import { Tile } from './bits'
 import { CodeBlock } from './code'
 import { say } from './say'
 import { useScreen } from './screen'
+import { sizeOf } from './size'
 import { content, isPicture, save } from './transfer'
 
 export const MAX_PICTURE = 20 * 1024 * 1024
 
-export function FileGlyph({ file }: { file: Pick<FileInfo, 'mime' | 'name'> }) {
+export function FileGlyph({ file, size = 16 }: { file: Pick<FileInfo, 'mime' | 'name'>; size?: number }) {
   const { mime, name } = file
-  if (mime.startsWith('video/')) return <Film size={16} />
-  if (mime.startsWith('audio/')) return <Music size={16} />
-  if (/zip|tar|gzip|7z|rar/.test(mime)) return <FileArchive size={16} />
+  if (mime.startsWith('video/')) return <Film size={size} />
+  if (mime.startsWith('audio/')) return <Music size={size} />
+  if (/zip|tar|gzip|7z|rar/.test(mime)) return <FileArchive size={size} />
   if (/\.(ts|tsx|js|jsx|rs|py|go|java|c|h|cpp|sh|json|ya?ml|toml|css|html|sql)$/i.test(name))
-    return <FileCode size={16} />
-  if (/pdf|text|word|document/.test(mime)) return <FileText size={16} />
-  return <FileIcon size={16} />
+    return <FileCode size={size} />
+  if (/pdf|text|word|document/.test(mime)) return <FileText size={size} />
+  return <FileIcon size={size} />
 }
 
 /** A picture's own size, no larger than the room it gets, so nothing moves when it arrives. */
@@ -100,7 +100,7 @@ function Picture({ message, file }: { message: Message; file: FileInfo }) {
             </IconButton>
           }
           alt={file.name}
-          description={formatBytes(file.size)}
+          description={sizeOf(file.size)}
           onOpenChange={setOpen}
           open
           src={url}
@@ -118,14 +118,14 @@ function Attachment({ message, file }: { message: Message; file: FileInfo }) {
   return (
     <div className="tc-file">
       <Tile>
-        <FileGlyph file={file} />
+        <FileGlyph file={file} size={20} />
       </Tile>
       <span className="tc-file__about">
         <span className="tc-file__name" title={file.name}>
           {file.name}
         </span>
         <span className="tc-file__size">
-          {progress === null ? formatBytes(file.size) : `Downloading, ${Math.round(progress * 100)}%`}
+          {progress === null ? sizeOf(file.size) : `Downloading, ${Math.round(progress * 100)}%`}
         </span>
       </span>
       <Button
@@ -141,10 +141,12 @@ function Attachment({ message, file }: { message: Message; file: FileInfo }) {
             }
           })
         }
+        className="tc-file__get"
         size="icon-sm"
+        title="Download"
         variant="quiet"
       >
-        <Download size={16} />
+        <Download size={18} />
       </Button>
     </div>
   )
@@ -180,10 +182,12 @@ function Beginning({ message, file }: { message: Message; file: FileInfo }) {
 }
 
 export function Files({ message }: { message: Message }) {
-  if (message.files.length === 0) return null
+  // What was spoken has a player.
+  const files = message.files.filter((file) => file.id !== message.voice?.file.id)
+  if (files.length === 0) return null
   return (
     <div className="tc-files">
-      {message.files.map((file) =>
+      {files.map((file) =>
         isPicture(file) && file.size <= MAX_PICTURE ? (
           <Picture file={file} key={file.id} message={message} />
         ) : isText(file) ? (

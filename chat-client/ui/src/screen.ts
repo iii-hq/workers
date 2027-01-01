@@ -47,6 +47,8 @@ export interface Screen {
   openPerson(name: string): void
   openDirect(name: string): Promise<void>
   show(side: Side | null): void
+  /** Opens the search, with a filter that is set in it: `in:#launch`. */
+  search(filter?: string): void
   /** Asks what a new channel, or a message to somebody, is to be. */
   create(what: 'channel' | 'direct'): void
   /** A dialog that a menu opens, which is gone by then. Null closes it. */

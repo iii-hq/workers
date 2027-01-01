@@ -160,6 +160,7 @@ of every pull request for that card so the control plane can link it.
 - `kanban::question::list` — page question comments and their derived state, optionally narrowed by state, project or release.
 - `kanban::question::record` — append a material question and its answer together when an agent made the choice without asking.
 - `kanban::sessions::links` — which agent sessions changed which tickets (first and latest change, how many, the latest kind and turn), by project, ticket, session, or up to 50 sessions at once (`session_ids`: a conversation and its subagents). Each change records the session of the agent turn that made it.
+- `kanban::sessions::project` — the project a conversation works on (the one of the ticket it wrote on last), with its milestones, the ticket it is on and `more`; `null` when it wrote on none. The iii app shows it beside the conversation: you have nothing to do for that but to write on your tickets as you work.
 - `kanban::agent::list` — assignable agent profiles and their ids.
 - `kanban::member::list` — who works on a board (`board: "team"` or `"local"`): the `id` to use as `assignee`, name, and whether they are connected. `team: false` means only the person of this machine.
 - `kanban::inbox::list` — what waits for the person of this machine on either board: assignments, questions, mentions, replies, comments. What they have read is theirs to say (`kanban::inbox::read`).

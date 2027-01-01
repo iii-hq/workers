@@ -14,6 +14,7 @@ use iii_chat_protocol::entry::{
     Content, MAX_PREVIEW_IMAGE, MAX_PREVIEW_TEXT, MAX_PREVIEWS, MAX_SITE, MAX_TITLE, MAX_URL,
     Preview, line,
 };
+use iii_chat_protocol::parts::said;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, LOCATION};
 use reqwest::{StatusCode, Url, redirect};
 use tokio::time::{Instant, timeout_at};
@@ -125,8 +126,9 @@ impl Session {
     ) -> Res<Saying<'_>> {
         let id = id.unwrap_or_else(new_id);
         let links = match &content {
+            // Those of its words: the link of a card has the card.
             Content::Text(text) if text.previews.is_empty() && text.forward.is_none() => {
-                links(&text.text)
+                links(text.said())
             }
             _ => Vec::new(),
         };
@@ -155,19 +157,20 @@ impl Session {
         text: &str,
         stay: Option<&[String]>,
     ) -> Res<()> {
+        let ending = message.more.ending();
         let before = self.as_it_is(&message.id)?;
         let before = before.map_or((Vec::new(), Vec::new()), |now| {
-            (links(&now.text), now.previews)
+            (links(said(&now.text, &ending)), now.previews)
         });
-        let text = self.with_emoji(text.trim_end());
-        let now = links(&text);
+        let (text, mentions) = self.words_again(message, text);
+        let now = links(said(&text, &ending));
         let mut kept = before.1.clone();
         kept.retain(|preview| {
             now.contains(&preview.url) && stay.is_none_or(|stay| stay.contains(&preview.url))
         });
         let content = Content::Edit {
             target: message.id.clone(),
-            mentions: crate::view::mentions(&self.core(), &text),
+            mentions,
             text,
             previews: (kept.len() != before.1.len()).then_some(kept),
         };
