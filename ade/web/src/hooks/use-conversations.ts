@@ -5655,7 +5655,11 @@ export function useConversations(
       // in-tab switches keep it, and in localStorage to outlive the browser.
       // Also right after it got one, until its record was handed over.
       if (conv) keepUnsentText(id, text)
-      if (!isChatStarting(id)) keepReturned(id, { text })
+      if (!isChatStarting(id) && isReturned(id)) {
+        const chips = placedDraft(id, text)
+        const places = chips.length > 0 ? placesOf(chips) : undefined
+        keepReturned(id, { text, places })
+      }
       // After it was kept: a row says so when the browser has no room for it.
       publishLiveDraft(id, text)
       if (!serverEnabled) return
@@ -5827,7 +5831,11 @@ export function useConversations(
       // Local drafts have no session to store into; their chips wait in the
       // ref map and are uploaded by the first send, as before.
       if (!conv) return
-      if (!isChatStarting(id)) keepReturned(id, { attachments: next })
+      if (!isChatStarting(id))
+        keepReturned(id, {
+          attachments: next,
+          places: draftPlacingRef.current.get(id)?.places,
+        })
       if (conv.draft) return
       // Hydration only put bytes behind chips the server already lists.
       if (change.reason === 'hydrate') return
@@ -5857,13 +5865,10 @@ export function useConversations(
     (id: string) => {
       const chat = conversationsRef.current.find((c) => c.id === id)
       if (!chat || chat.draft) return null
-      const held = () => ({
-        text: getDraftText(id) ?? '',
-        files:
-          draftAttachmentsRef.current.get(id) ??
-          conversationsRef.current.find((c) => c.id === id)?.draftAttachments ??
-          [],
-      })
+      const held = () => {
+        const text = getDraftText(id) ?? ''
+        return { text, files: placedDraft(id, text) }
+      }
       const { text, files } = held()
       if (!text.trim() && files.length === 0) return null
       const fill = (words: string, chips: Attachment[]) => {
@@ -5891,13 +5896,19 @@ export function useConversations(
           const back = [{ id, text, attachments: files }]
           fill(
             draftWithPulledBack(now.text, back),
-            filesWithPulledBack(now.files, back),
+            filesWithPulledBack(now.files, back, now.text),
           )
         },
         commit: release,
       }
     },
-    [serverEnabled, getDraftText, setDraftText, setDraftAttachments],
+    [
+      serverEnabled,
+      getDraftText,
+      placedDraft,
+      setDraftText,
+      setDraftAttachments,
+    ],
   )
   const discardUnsent = useCallback(
     (id: string) => discardDraft(id) ?? emptyComposer(id),
@@ -5921,10 +5932,7 @@ export function useConversations(
       draftTextsRef.current.set(chatId, now)
       returnMessage(chatId, { text: now })
       void heldFiles(chatId).then((found) => {
-        const files =
-          draftAttachmentsRef.current.get(chatId) ??
-          chat?.draftAttachments ??
-          []
+        const files = placedDraft(chatId, now)
         if (found.length > 0 || (files.length > 0 && !returned)) {
           setDraftAttachments(
             chatId,

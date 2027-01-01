@@ -2494,6 +2494,31 @@ describe('something unsent in a chat that was started', () => {
     off()
   })
 
+  it('keeps each file where it stood in its own words', async () => {
+    const at = (id: string, offset: number) => ({
+      id,
+      name: `${id}.txt`,
+      size: 1,
+      type: 'text/plain',
+      offset,
+    })
+    await act(async () => {
+      api.setDraftText('s1', 'look here first')
+      api.setDraftAttachments('s1', [at('old', 5)])
+    })
+    const discarded = await discard()
+    await act(async () => {
+      api.setDraftText('s1', 'something new')
+      api.setDraftAttachments('s1', [at('new', 10)])
+    })
+    await act(async () => discarded.undo())
+    expect(api.getDraftText('s1')).toBe('look here first\n\nsomething new')
+    expect(api.getDraftAttachments('s1')).toMatchObject([
+      { id: 'old', offset: 5 },
+      { id: 'new', offset: 'look here first\n\n'.length + 10 },
+    ])
+  })
+
   it('has nothing to discard when its composer is empty', async () => {
     await discard()
     expect(await discard()).toBeNull()

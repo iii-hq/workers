@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-import { beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Attachment, Conversation } from '@/types/chat'
 import {
   filesWithNext,
   forgetPageForTests,
+  heldFiles,
   holdMessage,
+  keepReturned,
+  returnMessage,
   takeWhole,
 } from './held-message'
 
@@ -16,6 +19,7 @@ beforeEach(() => {
   forgetPageForTests()
   holdMessage({ id: 'c' } as Conversation, text, [file('a', 8), file('b', 13)])
 })
+afterEach(() => vi.unstubAllGlobals())
 
 it('is the message as it was sent, with its files in their places', () => {
   // The composer gives them back in no order, and without a place.
@@ -54,5 +58,54 @@ it('keeps the files of the next message behind those of the one that was stopped
   expect(filesWithNext(first, { text: 'Go', files: [next] })[1].offset).toBe(3)
   expect(filesWithNext(first, { ...now, files: all }).map((a) => a.id)).toEqual(
     ['a', 'n'],
+  )
+})
+
+/** One store, and as much of it as a held message's files use. */
+function stubStore(): void {
+  const rows = new Map<string, unknown>()
+  const ask = <T>(result: T) => {
+    const request = { result, onsuccess: () => {} }
+    queueMicrotask(() => request.onsuccess())
+    return request
+  }
+  const store = {
+    put: (row: unknown, key: string) => ask(void rows.set(key, row)),
+    get: (key: string) => ask(rows.get(key)),
+  }
+  const transaction = () => ({ objectStore: () => store })
+  vi.stubGlobal('indexedDB', {
+    open: () => ask({ transaction, close: () => {} }),
+  })
+}
+
+it('has each file where it stands by now, once the message is a draft again', async () => {
+  stubStore()
+  const found = async () =>
+    (await heldFiles('c')).map(({ id, offset }) => [id, offset])
+  returnMessage('c', { text, attachments: [file('a', 8), file('b', 13)] })
+  await vi.waitFor(async () =>
+    expect(await found()).toEqual([
+      ['a', 8],
+      ['b', 13],
+    ]),
+  )
+  // Words typed ahead of them, as the draft says it: the files stay as stored.
+  const places = new Map([
+    ['a', 12],
+    ['b', 17],
+  ])
+  keepReturned('c', { text: `Now ${text}`, places })
+  expect(await found()).toEqual([
+    ['a', 12],
+    ['b', 17],
+  ])
+  // The chips of the composer say nothing of a place themselves.
+  keepReturned('c', { attachments: [file('a'), file('b')], places })
+  await vi.waitFor(async () =>
+    expect(await found()).toEqual([
+      ['a', 12],
+      ['b', 17],
+    ]),
   )
 })

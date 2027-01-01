@@ -8,6 +8,11 @@
  * Everything here is best effort: without storage only a reload in the middle
  * of a start loses the message.
  */
+import {
+  type DraftPlaces,
+  placedChips,
+  placesOf,
+} from '@/lib/attachments/draft-attachments'
 import { shiftOffsets } from '@/lib/attachments/placement'
 import { isChatStarting } from '@/lib/chat-start'
 import type { Attachment, Conversation, UserMessage } from '@/types/chat'
@@ -225,12 +230,17 @@ export function keepReturned(
   change: {
     text?: string
     attachments?: readonly Attachment[]
+    /** Where the files stand in the words; else as `attachments` say. */
+    places?: DraftPlaces
     chat?: Conversation
   },
 ): void {
   if (!returned.has(chatId)) return
   const { text, attachments, chat } = change
   if (attachments) holdFiles(chatId, attachments)
+  // Beside the words, which change with every key: the files stay stored.
+  const places = change.places ?? (attachments && placesOf(attachments))
+  if (places) mark(chatId, { places: [...places] })
   // Written on, it is not the message that may have arrived any more.
   const another = text !== undefined && text !== heldText(chatId)
   if (text !== undefined) {
@@ -382,7 +392,9 @@ export async function heldFiles(chatId: string): Promise<Attachment[]> {
     const found = await files<KeptFiles | undefined>('readonly', (store) =>
       store.get(chatId),
     )
-    return found?.files ?? []
+    const stored = found?.files ?? []
+    const { places } = JSON.parse(sessionStorage.getItem(KEY + chatId) ?? '{}')
+    return places ? placedChips(stored, new Map(places)) : stored
   } catch {
     return []
   }
