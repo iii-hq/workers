@@ -11,6 +11,7 @@ import {
   listSessions,
   setSessionDraft,
 } from '@/lib/sessions/api'
+import { subscribeSessionDirectory } from '@/lib/sessions/events'
 import type { SessionMeta } from '@/lib/sessions/types'
 import type { Attachment } from '@/types/chat'
 import { type ConversationsApi, useConversations } from './use-conversations'
@@ -616,6 +617,135 @@ describe('an open composer, once its words were sent elsewhere', () => {
     expect(text()).toBe('water the beds')
     sentElsewhere('water the beds')
     await wait(2_000)
+    expect(text()).toBeUndefined()
+  })
+
+  /** Another window of this browser wrote the next words, and saved them. */
+  const otherWindow = (words: string) => {
+    elsewhere(words)
+    return act(async () =>
+      api.heardDraft({
+        id: 's_1',
+        page: 'other-window',
+        n: 1,
+        // It opened after the last save from here, so it knows that one.
+        since: Date.now(),
+        heard: {},
+        savedAt: Date.now(),
+        text: words,
+        files: [],
+        over: { text: '', attachmentIds: [] },
+      }),
+    )
+  }
+
+  it('keeps the next words another window wrote while it looked', async () => {
+    await show('water')
+    sentElsewhere('water the beds')
+    const answer = answersLater()
+    await comeBack()
+    await otherWindow('water')
+    await answer(session())
+    await wait(5_000)
+    expect(text()).toBe('water')
+  })
+
+  it('keeps them also when they came while it read the messages', async () => {
+    await show('water')
+    elsewhere()
+    let tell = (_page: unknown) => {}
+    vi.mocked(fetchTranscriptTail).mockReturnValue(
+      new Promise((resolve) => {
+        tell = resolve as typeof tell
+      }),
+    )
+    await comeBack()
+    await otherWindow('water')
+    await act(async () =>
+      tell({ items: [message('water the beds')], hasMore: false }),
+    )
+    await wait(5_000)
+    expect(text()).toBe('water')
+  })
+
+  it('keeps them when they came before it looked once more', async () => {
+    await show('water')
+    elsewhere()
+    await comeBack()
+    const answer = answersLater()
+    await wait(2_000)
+    await otherWindow('water')
+    vi.mocked(fetchTranscriptTail).mockResolvedValue({
+      items: [message('water the beds')],
+      hasMore: false,
+    } as never)
+    await answer(session())
+    await wait(5_000)
+    expect(text()).toBe('water')
+  })
+
+  /** The chat is asked what it holds then. */
+  const turnBegins = async () => {
+    const [, handlers] =
+      vi.mocked(subscribeSessionDirectory).mock.lastCall ?? []
+    await act(async () =>
+      handlers?.onStatusChanged?.({
+        session_id: 's_1',
+        status: 'working',
+        previous_status: 'done',
+        timestamp: 2,
+      } as never),
+    )
+    await wait(2_000)
+  }
+
+  it('stays empty when it was cleared and closed before an old answer', async () => {
+    await show('water')
+    const old = answersLater()
+    await turnBegins()
+    await type('')
+    elsewhere()
+    await wait(600)
+    await act(async () => close())
+    await old(session('water'))
+    await wait(5_000)
+    expect(text() ?? '').toBe('')
+  })
+
+  it('keeps the next words of another window in a closed chat', async () => {
+    await show('water')
+    await type('water the beds')
+    await wait(600)
+    await act(async () => close())
+    elsewhere()
+    let tell = (_page: unknown) => {}
+    vi.mocked(fetchTranscriptTail).mockReturnValue(
+      new Promise((resolve) => {
+        tell = resolve as typeof tell
+      }),
+    )
+    await turnBegins()
+    expect(fetchTranscriptTail).toHaveBeenCalled()
+    await otherWindow('and the roses')
+    await act(async () =>
+      tell({ items: [message('water the beds')], hasMore: false }),
+    )
+    await wait(5_000)
+    expect(text()).toBe('and the roses')
+  })
+
+  it('is empty also when an older answer fills it after the send', async () => {
+    await show('water')
+    const older = answersLater()
+    await comeBack()
+    sentElsewhere('water the beds')
+    const empty = answersLater()
+    await turnBegins()
+    await older(session('water the beds'))
+    expect(text()).toBe('water the beds')
+    elsewhere()
+    await empty(session())
+    await wait(5_000)
     expect(text()).toBeUndefined()
   })
 

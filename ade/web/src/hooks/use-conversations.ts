@@ -2825,6 +2825,8 @@ export function useConversations(
     },
     [draftSync],
   )
+  /** Set below: what was read before newer news is read again. */
+  const readAgainRef = useRef((_id: string) => {})
   /** Set where newer drafts are looked for, below. */
   const catchUpRef = useRef<ReturnType<typeof useDraftCatchUp>>(null)
   /**
@@ -2857,16 +2859,24 @@ export function useConversations(
       const here = shown()
       if (isOurs() || (!here.text.trim() && here.files.length === 0)) return
       if (meta.draft?.trim() || meta.draft_attachments?.length) return
+      const turn = draftSync.turnOf(id)
       const tail = await fetchTranscriptTail(id, { limit: SENT_READ_LIMIT })
+      if (isOurs()) return
+      if (draftSync.turnOf(id) !== turn) return readAgainRef.current(id)
       const now = shown()
-      if (isOurs() || now.text !== here.text || !sameIds(now.files, here.files))
-        return
+      if (now.text !== here.text || !sameIds(now.files, here.files)) return
       if (!wasSent(here, tail.items)) {
         // The message may still be on its way into the chat.
         if (looksAgain)
           setTimeout(() => {
+            const turn = draftSync.turnOf(id)
             getSession(id)
-              .then((later) => later && emptySentBox(id, later, false))
+              .then((later) => {
+                if (!later) return
+                if (draftSync.turnOf(id) !== turn)
+                  return readAgainRef.current(id)
+                return emptySentBox(id, later, false)
+              })
               .catch(() => undefined)
           }, SENT_LOOK_AGAIN_MS)
         return
@@ -2910,7 +2920,10 @@ export function useConversations(
         // Still as it was saved from here.
         if (here.text === there.text && sameIds(here.files, there.files)) return
         if (!isDraftIn(here, there)) {
+          const turn = draftSync.turnOf(id)
           const tail = await fetchTranscriptTail(id, { limit: SENT_READ_LIMIT })
+          // Another window saved the next words meanwhile: `meta` is older.
+          if (draftSync.turnOf(id) !== turn) return readAgainRef.current(id)
           const sent = sentMessages(tail.items)
           // Written on here meanwhile, or not sent yet: it stays.
           if (savesDraft(id) || !isDraftIn(here, there, ...sent)) return
@@ -2925,7 +2938,7 @@ export function useConversations(
       publishLiveDraft(id, undefined)
       patchConversation(id, (c) => withServerDraft(c, meta))
     },
-    [patchConversation, savesDraft, emptySentBox],
+    [patchConversation, savesDraft, emptySentBox, draftSync],
   )
   const readUpdatedAt = useCallback(
     (sessionId: string, after = UPDATED_AT_READ_DELAY_MS) => {
@@ -2937,16 +2950,20 @@ export function useConversations(
         key,
         setTimeout(() => {
           timers.delete(key)
-          const saved = !savesDraft(sessionId)
+          const wasClear = !savesDraft(sessionId)
+          const turn = draftSync.turnOf(sessionId)
           void getSession(sessionId).then(
             (meta) => {
               if (!meta) return
               patchConversation(sessionId, (conversation) =>
                 withServerUpdatedAt(conversation, meta),
               )
-              // A read that left before a save landed knows the older draft.
-              if (saved && !savesDraft(sessionId))
-                followServerDraft(sessionId, meta).catch(() => undefined)
+              if (savesDraft(sessionId)) return
+              // It left before a save landed, or before another window told of
+              // one. That can be the older of the two: it is asked again.
+              if (!wasClear || draftSync.turnOf(sessionId) !== turn)
+                return readAgainRef.current(sessionId)
+              followServerDraft(sessionId, meta).catch(() => undefined)
             },
             // The next list read or event brings the time; nothing to show.
             () => undefined,
@@ -2954,8 +2971,11 @@ export function useConversations(
         }, after),
       )
     },
-    [patchConversation, savesDraft, followServerDraft],
+    [patchConversation, savesDraft, followServerDraft, draftSync],
   )
+  useEffect(() => {
+    readAgainRef.current = readUpdatedAt
+  }, [readUpdatedAt])
   useEffect(() => {
     const timers = updatedAtReadTimersRef.current
     return () => {
