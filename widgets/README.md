@@ -121,8 +121,9 @@ RegisterFunction::new_async(where_is)
 Without a touch a widget then makes the same read once as it opens and once a minute
 from there, and the widgets of a conversation have 30 of them in five minutes, all
 together. The finger isn't held back. Of iii's own, these are most of `github::*`,
-`storage::listObjects` and `storage::headObject`. Those two don't say where a bucket
-is, so one on this computer is held back like one in a cloud.
+`storage::listObjects`, `storage::findObjects` and `storage::headObject`. Those of
+`storage` don't say where a bucket is, so one on this computer is held back like one
+in a cloud.
 
 A read that does more when it is asked to names what it is asked with:
 

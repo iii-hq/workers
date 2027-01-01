@@ -81,6 +81,7 @@ pub const READ: &[&str] = &[
     "engine::queue::dlq_topics",
     "storage::listBuckets",
     "storage::listObjects",
+    "storage::findObjects",
     "storage::headObject",
     "database::listDatabases",
     "database::listTables",
@@ -250,7 +251,7 @@ const MORE_WITH: &[(&str, &[&str])] = &[
 /// calls or charges for them, and keep no answer for the next one. Whoever calls them
 /// by itself holds them back: GitHub's are the person's, for all their tools.
 ///
-/// The two of `storage` don't say where the bucket is, so one on this computer is held
+/// Those of `storage` don't say where the bucket is, so one on this computer is held
 /// back as one in a cloud. `iii-cloud::environments::options` keeps its answer for a
 /// minute, and none while one of the person's teams doesn't answer.
 pub const SPENDS: &[&str] = &[
@@ -275,6 +276,7 @@ pub const SPENDS: &[&str] = &[
     "github::search::prs",
     "github::search::code",
     "storage::listObjects",
+    "storage::findObjects",
     "storage::headObject",
     "iii-cloud::environments::options",
 ];
