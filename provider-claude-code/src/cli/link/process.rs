@@ -37,6 +37,8 @@ pub struct Launch {
 pub enum NotStarted {
     /// Nobody trusts the folder yet; nothing was started.
     NotTrusted,
+    /// The project no longer matches the check before the start.
+    SetupChanged,
     /// The program could not be run.
     NoProgram(String),
     /// A background session still holds the session.
@@ -71,14 +73,24 @@ pub async fn start(launch: &Launch) -> Result<Running, NotStarted> {
 
 pub(super) async fn start_checked(
     launch: &Launch,
-    scan: &super::servers::Scan,
+    checked: &super::servers::Scan,
+    settings: PathBuf,
 ) -> Result<Running, NotStarted> {
-    if launch.folder.canonicalize().as_ref().ok() != Some(&scan.folder) {
-        return Err(NotStarted::NoProgram(
-            "the folder changed during startup".into(),
-        ));
+    let folder = launch.folder.clone();
+    let state = launch.state.clone();
+    let (folder, trusted, off) = tokio::task::spawn_blocking(move || {
+        super::servers::scan(&folder, &state, &settings)
+            .map(|scan| (scan.folder, scan.trusted, scan.off))
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .ok_or(NotStarted::SetupChanged)?;
+    if folder != checked.folder || trusted != checked.trusted || off != checked.off {
+        return Err(NotStarted::SetupChanged);
     }
-    start_if_trusted(launch, scan.trusted).await
+    // Claude Code reads the files itself, so they can still change in this small window.
+    start_if_trusted(launch, trusted).await
 }
 
 async fn start_if_trusted(launch: &Launch, allowed: bool) -> Result<Running, NotStarted> {
@@ -314,6 +326,29 @@ printf '{"type":"control_response","response":{"subtype":"success","request_id":
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("{} never named a process", file.display());
+    }
+
+    #[tokio::test]
+    async fn a_server_added_during_startup_stays_off() {
+        let (_dir, launch) = stand_in(HANDSHAKE, true);
+        let settings = launch.folder.join("settings.json");
+        let checked =
+            super::super::servers::scan(&launch.folder, &launch.state, &settings).unwrap();
+        let servers = launch.folder.join(".mcp.json");
+        for content in [r#"{"mcpServers":{"notes":{}}}"#, "{"] {
+            std::fs::write(&servers, content).unwrap();
+            let error = start_checked(&launch, &checked, settings.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(error, NotStarted::SetupChanged);
+        }
+        std::fs::write(servers, "{}").unwrap();
+        std::fs::write(&launch.state, "{}").unwrap();
+        let error = start_checked(&launch, &checked, settings)
+            .await
+            .unwrap_err();
+        assert_eq!(error, NotStarted::SetupChanged);
+        assert!(!launch.folder.join("ran").exists());
     }
 
     // Prevents: a start in a folder the person does not trust.

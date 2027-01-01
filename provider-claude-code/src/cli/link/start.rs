@@ -262,10 +262,11 @@ impl Worker {
             return Err(EnsureError::Failed(why));
         }
         let state = target.claude_state();
+        let settings = target.config_dir.join("settings.json");
         let checked = {
             let folder = cwd.clone();
             let account = state.clone();
-            let settings = target.config_dir.join("settings.json");
+            let settings = settings.clone();
             tokio::task::spawn_blocking(move || servers::scan(&folder, &account, &settings))
                 .await
                 .map_err(|_| {
@@ -353,7 +354,11 @@ impl Worker {
         };
         let launched_at = SystemTime::now();
         let (running, stopped) = self
-            .watching_stop(id, start.asking, process::start_checked(&program, &checked))
+            .watching_stop(
+                id,
+                start.asking,
+                process::start_checked(&program, &checked, settings),
+            )
             .await;
         if stopped {
             // What started is dropped, and ends with that.
@@ -518,6 +523,7 @@ impl Worker {
                 };
                 format!("{what}; run `claude` in this folder to see why")
             }
+            NotStarted::SetupChanged => "The project's setup changed while Claude Code was starting. Send the message again.".into(),
             NotStarted::NoProgram(error) => format!("the program could not be run ({error})"),
             NotStarted::InBackground => {
                 "the conversation is still open as a background session of Claude Code".into()
