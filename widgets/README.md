@@ -174,7 +174,9 @@ notification.
 `dashboard`, `page`. A page opens beside its conversation, as large as the person
 makes it, and has a card there: a small picture of itself with `Open`. Its blocks
 have a `testTag` each, by which they are spoken of; `warnings` says so when none
-has one.
+has one. The person points at one, to ask for a change or about it, and their
+message quotes it: `> [what it says](iii://widget/<widget_id>#<testTag>)`, or
+without `#<testTag>` for the whole page.
 
 `can` says each function of the widget's lists, for the person: `{ function_id,
 does: "reads" | "changes" | "observes", title?, here }`. `here: false`: no worker
@@ -485,6 +487,7 @@ like it.
 | A page and its card are two places | Each has a VM and a pass of its own, and one goes on when the other crashes. `Stop it` is of the widget: both end, wherever it was said |
 | The card of a page changes nothing | A touch on a button in it opens the page, and the script hears nothing |
 | A page says something over the app only after the finger | A `toast` from a timer, or 6 s after the touch and the answer to what it asked for, isn't shown |
+| While the person points at the page, a press is the app's | A press on a button of the page puts the block's quote in the message, and the script hears nothing |
 | A question is the harness's | A card whose `by` is another widget isn't shown |
 
 Every host already lets a script reach the functions of its own namespace and

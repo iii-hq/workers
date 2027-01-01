@@ -15,6 +15,11 @@ how a sale went. For one answer write a widget in the conversation, and never bo
 - A `Band` has a colour of the widget's own, which you don't choose and which may be the blue of a chart. A bar `Chart` on
   it has `tones` with `'accent'` for each bar, which is the Band's ink there.
 - Give each block a `testTag` of its own, like `testTag="steps"`. It is the name of the block, and it stays the same in the
-  versions after.
+  versions after. What is in none of them can only be pointed at as the page.
+- The person can point at blocks. Their message then begins with a quote for each,
+  `> [Where people leave](iii://widget/w_…#steps)`. After `iii://widget/` is the `widget_id`, after `#` the `testTag` of
+  the block in your file, and in the brackets what the person reads on it. Without `#…` they mean the whole page.
+- Do what they ask of it. Asked a question, answer in words and change nothing. Asked for a change, read the widget and
+  change that block alone, or what they name of the page, and say in words only what the page doesn't show.
 - A page stays open for days: `useObserve` what it shows, so that it is never old.
 - A new version starts the page again. Change what was asked, and leave the other blocks as they are.
