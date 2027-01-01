@@ -17,9 +17,10 @@ use tokio::time::Instant;
 pub(crate) const FIRST_LOOK: Duration = Duration::from_secs(5);
 const LONGEST: Duration = Duration::from_secs(60);
 const TARGET: &str = "cron::on-chat-changed";
+pub(crate) const TURN_COMPLETED: &str = "harness::on-turn-completed";
 const EVENTS: [&str; 5] = [
     "harness::on-turn-started",
-    "harness::on-turn-completed",
+    TURN_COMPLETED,
     "harness::on-observers-changed",
     "harness::on-ask-settled",
     "session::on-deleted",
@@ -30,7 +31,12 @@ struct Chat {
     session_id: String,
 }
 
-type Listeners = HashMap<String, Vec<Arc<Notify>>>;
+struct Listener {
+    turn_end_only: bool,
+    changed: Notify,
+}
+
+type Listeners = HashMap<String, Vec<Arc<Listener>>>;
 
 #[derive(Clone, Default)]
 pub struct ChatChanges(Arc<Mutex<Listeners>>);
@@ -42,7 +48,7 @@ impl ChatChanges {
             TARGET,
             RegisterFunction::new(move |event: Observed<Value, Chat>| {
                 if let Some(chat) = event.output {
-                    changes.signal(&chat.session_id);
+                    changes.signal(&chat.session_id, &event.function_id);
                 }
                 Ok::<_, Error>(())
             })
@@ -58,10 +64,12 @@ impl ChatChanges {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(crate) fn signal(&self, session_id: &str) {
+    pub(crate) fn signal(&self, session_id: &str, source: &str) {
         if let Some(waiting) = self.listeners().get(session_id) {
-            for changes in waiting {
-                changes.notify_one();
+            for listener in waiting {
+                if !listener.turn_end_only || source == TURN_COMPLETED {
+                    listener.changed.notify_one();
+                }
             }
         }
     }
@@ -69,7 +77,18 @@ impl ChatChanges {
     /// Subscribe before asking. A change during the call stays unread until
     /// the next wait, and a hundred such changes still mean one more look.
     pub(crate) fn listen(&self, session_id: &str) -> ChatWait {
-        let changes = Arc::new(Notify::new());
+        self.subscribe(session_id, false)
+    }
+
+    pub(crate) fn listen_for_turn_end(&self, session_id: &str) -> ChatWait {
+        self.subscribe(session_id, true)
+    }
+
+    fn subscribe(&self, session_id: &str, turn_end_only: bool) -> ChatWait {
+        let changes = Arc::new(Listener {
+            turn_end_only,
+            changed: Notify::new(),
+        });
         self.listeners()
             .entry(session_id.to_owned())
             .or_default()
@@ -86,7 +105,7 @@ impl ChatChanges {
 pub(crate) struct ChatWait {
     chats: ChatChanges,
     pub(crate) session_id: String,
-    changes: Arc<Notify>,
+    changes: Arc<Listener>,
     delay: Duration,
 }
 
@@ -118,7 +137,7 @@ impl ChatWait {
                 .min((left / 2).max(Duration::from_millis(250)))
                 .min(left);
         }
-        self.delay = if tokio::time::timeout(wait, self.changes.notified())
+        self.delay = if tokio::time::timeout(wait, self.changes.changed.notified())
             .await
             .is_ok()
         {

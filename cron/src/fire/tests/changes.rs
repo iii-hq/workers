@@ -24,12 +24,14 @@ async fn a_turn_ending_does_not_answer_for_the_prompt_in_the_queue() {
     let mut run = std::pin::pin!(run(&harness, &saved));
     let moment = Duration::from_millis(100);
     assert!(tokio::time::timeout(moment, &mut run).await.is_err());
-    harness.changes.signal("elsewhere");
+    harness
+        .changes
+        .signal("elsewhere", crate::chats::TURN_COMPLETED);
     assert!(tokio::time::timeout(moment, &mut run).await.is_err());
     assert_eq!(looks(&harness), 0);
 
     // The earlier turn's completion can arrive before status catches up.
-    harness.changes.signal("ours");
+    harness.changes.signal("ours", crate::chats::TURN_COMPLETED);
     assert!(tokio::time::timeout(moment, &mut run).await.is_err());
     assert_eq!(looks(&harness), 1);
     assert!(harness.taken_back().is_empty());
@@ -56,15 +58,15 @@ async fn changes_during_send_and_during_a_look_are_not_lost_or_counted_twice() {
     let mut run = std::pin::pin!(run(&harness, &saved));
     let second = Duration::from_secs(1);
     assert!(tokio::time::timeout(second / 2, &mut run).await.is_err());
-    harness.changes.signal("chat");
+    harness.changes.signal("chat", crate::chats::TURN_COMPLETED);
     assert!(tokio::time::timeout(second, &mut run).await.is_err());
     assert_eq!(looks(&harness), 1);
     for _ in 0..100 {
-        harness.changes.signal("chat");
+        harness.changes.signal("chat", crate::chats::TURN_COMPLETED);
     }
     assert!(tokio::time::timeout(second * 2, &mut run).await.is_err());
     assert_eq!(looks(&harness), 2);
-    harness.changes.signal("chat");
+    harness.changes.signal("chat", crate::chats::TURN_COMPLETED);
     assert_eq!(
         tokio::time::timeout(second * 2, run).await.unwrap(),
         Outcome::Ok

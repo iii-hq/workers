@@ -45,7 +45,7 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 /// this: the answer could come too late to know that it was sent.
 const LAST_TRY: Duration = Duration::from_secs(15);
 /// How often to try a send the harness refused because the chat was busy.
-const FOLLOW_EVERY: Duration = Duration::from_secs(5);
+const RETRY_SEND: Duration = Duration::from_secs(5);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 /// For what is only asked to say better how a run ended, whose time may be up.
 const LAST_LOOK_TIMEOUT: Duration = Duration::from_secs(2);
@@ -534,9 +534,8 @@ impl Firing<'_> {
         {
             return outcome;
         }
-        let mut changes = bus.chat_changes().listen(&session_id);
         let mut waiting_for_answer = None;
-        let (sent, asked_at, prompt, before) = loop {
+        let (sent, asked_at, prompt, before, mut changes) = loop {
             let answering = waiting_for_answer == Some(true);
             if let Some(why) = (self.newer)(answering) {
                 return Outcome::Failed(why.into());
@@ -577,6 +576,7 @@ impl Firing<'_> {
             request["message"] = json!(message);
             let call =
                 Outgoing::new(HARNESS_SEND_FN, request.clone(), patience).traced(self.run_id);
+            let changes = bus.chat_changes().listen(&session_id);
             let sent = match bus.call(call).await {
                 Ok(sent) => sent,
                 Err(error) if request["harness"].is_string() && moved_elsewhere(&error) => {
@@ -615,13 +615,13 @@ impl Firing<'_> {
                 }));
             }
             if !busy {
-                break (sent, asked_at, message, before);
+                break (sent, asked_at, message, before, changes);
             }
             if let Some(why) = (self.newer)(question) {
                 return Outcome::Failed(why.into());
             }
             waiting_for_answer = Some(question);
-            tokio::time::sleep(within(FOLLOW_EVERY)).await;
+            tokio::time::sleep(within(RETRY_SEND)).await;
         };
         // The prompt waits behind another turn of its chat. An older harness
         // does not say as what: it stays there.
@@ -2584,7 +2584,7 @@ mod tests {
         };
         let began = Instant::now();
         assert_eq!(firing.run(&harness).await, Outcome::Ok);
-        assert!(began.elapsed() >= 5 * FOLLOW_EVERY);
+        assert!(began.elapsed() >= 5 * RETRY_SEND);
         assert!(harness.taken_back().is_empty());
         let told = told.into_inner().unwrap();
         assert_eq!(&told[..2], &[Some(Reason::Answer), None]);
@@ -2642,7 +2642,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn when_free_checks_before_the_first_send_and_after_the_last_pause() {
-        for stop_after in [Duration::ZERO, FOLLOW_EVERY] {
+        for stop_after in [Duration::ZERO, RETRY_SEND] {
             let mut saved = schedule(Some("chosen"), None);
             saved.timeout_ms = 5000;
             let harness = Harness {

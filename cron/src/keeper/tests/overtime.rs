@@ -190,11 +190,17 @@ async fn a_restart_checks_at_once_and_a_late_run_hears_when_to_ask_again() {
     let from = tokio::time::Instant::now();
     let keeper = start(&world).await;
     until("the first look", || !world.calls_of(STATUS).is_empty()).await;
-    keeper.bus.chat_changes().signal(&chat);
+    keeper
+        .bus
+        .chat_changes()
+        .signal(&chat, crate::chats::TURN_COMPLETED);
     until("it asks again", || world.calls_of(STATUS).len() == 2).await;
     assert_eq!(sent(&world), 0);
     stands(&world, "completed");
-    keeper.bus.chat_changes().signal(&chat);
+    keeper
+        .bus
+        .chat_changes()
+        .signal(&chat, crate::chats::TURN_COMPLETED);
     until("it sends the late prompt", || sent(&world) == 1).await;
     assert!(from.elapsed() < Duration::from_secs(5));
     keeper.shutdown();

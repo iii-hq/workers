@@ -466,10 +466,11 @@ sending the prompt, within the same time limit. This has the same effect as
 `/clear`. If the harness refuses right away, the run fails without sending
 the prompt. If the prompt fails after the reset, the chat stays fresh.
 
-Cron waits until the chat is free, checking every five seconds. A running
-turn or a message in the queue, even one on hold, keeps it busy. If time
-runs out while it waits, the run fails without a reset or a prompt. The
-reset and prompt are separate. If a person writes in between, cron waits again
+A running turn or a message in the queue, even one on hold, keeps the chat
+busy. Cron tries the reset again when a turn ends. Without an event it tries
+after 5 seconds, then 10, 20, 40 and once a minute, sooner near the end
+of the run. If time runs out while it waits, the run fails without a reset
+or a prompt. The reset and prompt are separate. If a person writes in between, cron waits again
 and sends the prompt without a second reset.
 
 Each run needs a harness with `harness::schedules::start_fresh`. Cron checks

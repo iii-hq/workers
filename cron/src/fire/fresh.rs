@@ -1,7 +1,7 @@
 //! A schedule's own chat, with a fresh session each run.
 
 use super::{
-    AgentWork, Bus, Error, FOLLOW_EVERY, FUNCTION_INFO_FN, Firing, HARNESSES_FN, Instant, Outcome,
+    AgentWork, Bus, Error, FIRST_LOOK, FUNCTION_INFO_FN, Firing, HARNESSES_FN, Instant, Outcome,
     Outgoing, SEND_TIMEOUT, STATUS_TIMEOUT, Value, failed, json, no_answer, spoken,
 };
 
@@ -89,6 +89,7 @@ pub(super) async fn start(
     }
 
     let request = json!({ "session_id": session_id, "schedule_id": firing.definition.id });
+    let mut turns = bus.chat_changes().listen_for_turn_end(session_id);
     loop {
         if let Some(why) = (firing.newer)(false) {
             return Err(Outcome::Failed(why.into()));
@@ -101,7 +102,17 @@ pub(super) async fn start(
             }
             _ => return Err(Outcome::Failed(format!("unexpected answer from {START}"))),
         }
-        tokio::time::sleep_until((Instant::now() + FOLLOW_EVERY).min(up)).await;
+        // A pause, edit or deletion still stops the run within five seconds.
+        // Checking the schedule locally must not restart the wait for the chat.
+        let mut changed = std::pin::pin!(turns.wait(Some(up)));
+        while tokio::time::timeout(FIRST_LOOK, &mut changed)
+            .await
+            .is_err()
+        {
+            if let Some(why) = (firing.newer)(false) {
+                return Err(Outcome::Failed(why.into()));
+            }
+        }
         if up.duration_since(Instant::now()).as_millis() == 0 {
             return Err(Outcome::Failed(format!(
                 "the prompt was not started: its chat was still busy after {}",

@@ -237,8 +237,8 @@ async fn a_busy_chat_is_asked_again_before_sending_one_prompt() {
     };
     let started = Instant::now();
     assert_eq!(run(&harness, &own()).await, Outcome::Ok);
-    // Two waits for the chat, then one look at the turn.
-    assert!((FOLLOW_EVERY * 3..FOLLOW_EVERY * 4).contains(&started.elapsed()));
+    // Without events, wait five then ten seconds, then five for the first look.
+    assert_eq!(started.elapsed().as_secs(), 20);
     let sent = messages(&harness);
     let request = json!({ "session_id": "cron-s1", "schedule_id": "s1" });
     assert_eq!(
@@ -266,13 +266,14 @@ async fn a_chat_that_stays_busy_gets_no_prompt_or_queue_changes() {
         );
         assert_eq!(started.elapsed(), Duration::from_secs(seconds));
         let calls = harness.calls.lock().unwrap();
-        assert_eq!(
-            calls
-                .iter()
-                .filter(|call| call.function_id == fresh::START)
-                .count(),
-            if seconds == 10 { 2 } else { 3 }
-        );
+        // Leave room for one last answer even on a short run.
+        let tries: Vec<_> = calls
+            .iter()
+            .filter(|call| call.function_id == fresh::START)
+            .collect();
+        assert!(tries.len() > 2 && tries.len() < 10);
+        let last = tries.last().unwrap().timeout;
+        assert!(last > Duration::ZERO && last <= Duration::from_millis(250));
         assert!(calls.iter().all(|call| matches!(
             call.function_id.as_str(),
             FUNCTION_INFO_FN | "session::get" | fresh::START
@@ -398,4 +399,69 @@ async fn a_busy_send_repeats_neither_the_check_nor_the_reset() {
             assert_eq!(text.matches("Nothing to report.").count(), 1);
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_turn_ending_in_this_chat_brings_the_reset_forward() {
+    let harness = Harness {
+        clear_busy: Mutex::new(1),
+        ..done()
+    };
+    let saved = own();
+    let mut run = std::pin::pin!(run(&harness, &saved));
+    let moment = Duration::from_millis(100);
+    assert!(tokio::time::timeout(moment, &mut run).await.is_err());
+    assert_eq!(messages(&harness).len(), 1);
+    harness
+        .changes
+        .signal("elsewhere", crate::chats::TURN_COMPLETED);
+    harness
+        .changes
+        .signal("cron-s1", "harness::on-turn-started");
+    assert!(tokio::time::timeout(moment, &mut run).await.is_err());
+    assert_eq!(messages(&harness).len(), 1);
+    harness
+        .changes
+        .signal("cron-s1", crate::chats::TURN_COMPLETED);
+    assert!(tokio::time::timeout(moment, &mut run).await.is_err());
+    assert_eq!(messages(&harness).len(), 3);
+    assert_eq!(messages(&harness)[2], harness.sent());
+    harness
+        .changes
+        .signal("cron-s1", crate::chats::TURN_COMPLETED);
+    assert_eq!(
+        tokio::time::timeout(moment, run).await.unwrap(),
+        Outcome::Ok
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pause_stops_the_wait_without_another_reset_attempt() {
+    let harness = Harness {
+        clear_busy: Mutex::new(usize::MAX),
+        ..done()
+    };
+    let definition = own();
+    let began = Instant::now();
+    let why = "the schedule was paused before its message was sent";
+    let firing = Firing {
+        definition: &definition,
+        authority: None,
+        run_id: "r1",
+        chat: Some("cron-s1"),
+        scheduled_at: Utc::now().timestamp_millis(),
+        waited: false,
+        by_hand: false,
+        newer: &|_| (began.elapsed() >= Duration::from_secs(36)).then_some(why),
+        on_carried: &|_| (),
+    };
+    assert_eq!(firing.run(&harness).await, Outcome::Failed(why.into()));
+    assert_eq!(began.elapsed().as_secs(), 40);
+    // Only at 0, 5, 15 and 35 seconds.
+    assert_eq!(messages(&harness).len(), 4);
+    assert!(
+        messages(&harness)
+            .iter()
+            .all(|call| call.get("message").is_none())
+    );
 }
