@@ -3488,7 +3488,7 @@ gets only the refusal; update approval-gate with this harness.
 ### Agent observers
 
 An agent observes with `harness::observe` and removes an observer with
-`harness::unobserve { id }`; the harness intercepts both in the turn loop and
+`harness::unobserve { id }` (`observer_id` is taken too); the harness intercepts both in the turn loop and
 creates the observer itself, for the calling session. A direct call (the iii
 CLI, a worker, an agent another harness runs) names the session with
 `session_id` and is refused without it; the observer is the one a turn would
@@ -3552,8 +3552,12 @@ The request:
   conditions?: { function_id: string; config?: object }[]
   lifecycle?: { once?: boolean; max_fires?: number; expires_in_ms?: number }
 }
-→ { observer_id: string; once: boolean; note?: string }
+→ { observer_id: string; once: boolean; now: string; ends_at?: string; note?: string }
 ```
+
+`now` and `ends_at` are written out in UTC (`2027-01-01T08:16:00Z`), so an agent
+that had to work the end out sees whether it is the one the user asked for, and
+can say it. An observer without an end has no `ends_at`.
 
 **A rule.** "Every time the build fails, look why" is an observer with
 `once: false`, the user's sentence as `rule.text` and an end in

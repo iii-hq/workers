@@ -255,6 +255,14 @@ pub fn day_label(day: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// `ms` since 1970-01-01 as a date and time with its zone: `2027-01-01T08:16:00Z`.
+pub fn utc_label(ms: i64) -> String {
+    let second = ms.div_euclid(1_000).rem_euclid(DAY_MS / 1_000);
+    let (hour, minute) = (second / 3_600, second / 60 % 60);
+    let day = day_label(ms.div_euclid(DAY_MS));
+    format!("{day}T{hour:02}:{minute:02}:{:02}Z", second % 60)
+}
+
 /// `yyyy-mm-dd` back to days since 1970-01-01; `None` when it is not one.
 pub fn parse_day(label: &str) -> Option<i64> {
     let mut parts = label.splitn(3, '-');
