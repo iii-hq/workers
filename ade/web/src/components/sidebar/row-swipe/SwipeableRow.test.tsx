@@ -230,6 +230,11 @@ describe('a swipe on a chat', () => {
     draw()
     swipe(110)
     expect(swiped()).toBe(OPEN)
+    // A little to and fro on the open row is no long swipe.
+    swipe(20)
+    pass(300)
+    expect(did).not.toHaveBeenCalled()
+    expect(swiped()).toBe(OPEN)
     tap()
     pass(300)
     swipe(138)
