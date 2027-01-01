@@ -346,6 +346,12 @@ async fn a_validator_that_would_be_refused_is_not_made() {
         ),
         (
             "fp::pipe",
+            json!({ "through": [{ "function": "harness::spawn", "payload": {} }] }),
+            "allow",
+            "not as a step",
+        ),
+        (
+            "fp::pipe",
             pipe,
             "allow",
             "`test::check` does not run by itself",

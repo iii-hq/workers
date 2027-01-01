@@ -137,6 +137,11 @@ pub async fn check(deps: &Deps, req: CheckRequest) -> Result<CheckResponse, Harn
         },
         Reading::Help => CheckResponse::new(Decision::Allow, None),
         Reading::Tangled => CheckResponse::new(Decision::Deny, Some(HOW_TO_CALL.into())),
+        Reading::Other | Reading::Unnamed
+            if shell::named(&req.command).iter().any(|id| of_one(id)) =>
+        {
+            CheckResponse::new(Decision::Deny, Some(HOW_TO_CALL.into()))
+        }
         Reading::Other => {
             let ids = shell::named(&req.command);
             let refused = |id: &String| match never_called(id) {
@@ -154,7 +159,11 @@ pub async fn check(deps: &Deps, req: CheckRequest) -> Result<CheckResponse, Harn
                 tracing::warn!(session_id, %error, "could not read what a conversation always allows; the person is asked");
                 Vec::new()
             });
-            let mut answer = match judge(&policy, &call, &always) {
+            let judged = match judge(&policy, &call, &always) {
+                Judged::Refused(reason) => Judged::Refused(reason),
+                judged => anothers(&call, session_id).map_or(judged, Judged::Refused),
+            };
+            let mut answer = match judged {
                 Judged::Runs => CheckResponse::new(Decision::Allow, None),
                 Judged::Refused(reason) => CheckResponse::new(Decision::Deny, Some(reason)),
                 Judged::Asks(asks) => CheckResponse {
@@ -241,6 +250,26 @@ pub(crate) async fn functions_now(
     let timeout = deps.cfg().await.session_timeout_ms;
     let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
     Ok(turn.map(|turn| turn.options.functions))
+}
+
+/// Whether `function_id` is about the conversation its caller says it is: the
+/// guide of `widgets` is the same for all.
+fn of_one(function_id: &str) -> bool {
+    super::function_of("widgets::", function_id).is_some_and(|function| function != "guide")
+}
+
+/// Why a call typed in a shell of the conversation `session_id` doesn't run, when
+/// it says that it is another's. Its function gets the agent's word alone; here it
+/// is known who asks.
+fn anothers(call: &Call, session_id: &str) -> Option<String> {
+    let id = &call.function_id;
+    let said = of_one(id).then(|| call.payload()["session_id"].take())?;
+    (said != session_id).then(|| {
+        format!(
+            "{id} was not called: in a command it has to say which conversation makes it, and yours is \
+             {session_id}. Put `\"session_id\": \"{session_id}\"` in its payload."
+        )
+    })
 }
 
 fn name_of(call: &Call) -> String {

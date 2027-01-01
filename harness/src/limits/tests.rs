@@ -1295,8 +1295,8 @@ async fn a_call_that_makes_others_is_judged_as_the_strictest_of_them() {
             pipe(&[step("fp::pipe", pipe(&[look(), post()]))]),
             "asks",
         ),
-        // Of the person's own controls: from a worker it has no parent.
-        (pipes, pipe(&[step("harness::spawn", json!({}))]), "asks"),
+        // From a worker it has no parent.
+        (pipes, pipe(&[step("harness::spawn", json!({}))]), "refused"),
         // Not to be read.
         (pipes, json!({}), "asks"),
         (pipes, pipe(&[look(), json!({ "payload": {} })]), "asks"),
@@ -1356,6 +1356,7 @@ async fn no_queue_calls_what_the_policy_refuses() {
         "engine::queue::*",
         "fp::*",
         "cron::schedules::*",
+        SHELL,
         SHIP,
     ];
     for (functions, asks) in [
@@ -1391,6 +1392,23 @@ async fn no_queue_calls_what_the_policy_refuses() {
     for (args, allowed) in [(there, true), (default, false), (in_laptops, false)] {
         let outcome = called(&fake.deps, &turn, "queue::enqueue", args.clone()).await;
         assert_eq!(runs(&outcome), allowed, "{args}: {outcome:?}");
+    }
+}
+
+// Prevents: the same, by one of several commands of a shell command. With `ask`
+// lists such a command is refused for not being plain, whatever it queues.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_command_among_others_queues_what_the_policy_refuses() {
+    let (fake, mut turn) = limited().await;
+    let functions = json!({ "allow": ["*"], "deny": [REFUND] });
+    turn.options.functions = Some(serde_json::from_value(functions).unwrap());
+    for (function, allowed) in [(REFUND, false), ("harness::spawn", false), (SHIP, true)] {
+        let (_, message) = queued_ways(function, json!({ "id": 1 })).swap_remove(0);
+        let line = format!("cd /tmp && iii call queue::enqueue --json '{message}'");
+        let outcome = called(&fake.deps, &turn, SHELL, json!({ "command": line })).await;
+        let told = matches!(&outcome, PreCallOutcome::Deny(reason) if reason.contains(function));
+        assert_eq!(told, !allowed, "{line}: {outcome:?}");
+        assert_eq!(runs(&outcome), allowed, "{line}: {outcome:?}");
     }
 }
 
@@ -1599,6 +1617,285 @@ async fn no_queue_calls_what_approval_gate_denies() {
     fake.data.lock().unwrap().unread_verdicts = true;
     let (function, args) = queued_ways(SHIP, data).swap_remove(0);
     assert!(denied(&called(&fake.deps, &turn, function, args).await));
+}
+
+/// `function` with `payload`, as a step of each that has steps.
+fn step_ways(function: &str, payload: Value) -> Vec<(&'static str, Value)> {
+    let steps = [step(LOOK, json!({})), step(function, payload)];
+    vec![
+        ("fp::pipe", pipe(&steps)),
+        ("fp::batch", json!({ "calls": steps })),
+    ]
+}
+
+// A step is a call of the conversation, whether its policy has ask lists or
+// not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_is_held_to_the_policy_without_ask_lists() {
+    let (fake, mut turn) = limited().await;
+    for functions in [
+        json!({ "allow": ["*"], "deny": [REFUND] }),
+        json!({ "allow": ["fp::*", LOOK, SHIP] }),
+    ] {
+        turn.options.functions = Some(serde_json::from_value(functions.clone()).unwrap());
+        assert!(!turn.options.functions.as_ref().unwrap().asks());
+        for (inner, allowed) in [(REFUND, false), (SHIP, true)] {
+            for (function, args) in step_ways(inner, json!({ "id": 1 })) {
+                let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+                assert_eq!(runs(&outcome), allowed, "{functions} {args}: {outcome:?}");
+                if let PreCallOutcome::Deny(reason) = &outcome {
+                    let why = format!("{inner} is not allowed in this conversation");
+                    assert!(reason.starts_with(&why), "{function}: {reason}");
+                }
+                let released = release(
+                    &fake.deps,
+                    &turn,
+                    "test::hook",
+                    "fc_1",
+                    function,
+                    "default",
+                    args,
+                    None,
+                );
+                let released = released.await;
+                assert_eq!(runs(&released), allowed, "{function}: {released:?}");
+            }
+        }
+        // Called from its own turn alone, whatever the policy says.
+        for inner in ["harness::spawn", "harness::send", "workflow::start"] {
+            for (function, args) in step_ways(inner, json!({ "task": "x", "message": "x" })) {
+                let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+                let PreCallOutcome::Deny(reason) = &outcome else {
+                    panic!("{functions} {args}: {outcome:?}");
+                };
+                assert!(reason.contains("not as a step"), "{reason}");
+            }
+        }
+    }
+    // A step runs where its pipe does.
+    let functions = json!({ "allow": ["fp::pipe", "laptop/*"] });
+    turn.options.functions = Some(serde_json::from_value(functions).unwrap());
+    let refund = pipe(&[step(REFUND, json!({}))]);
+    for (namespace, allowed) in [("laptop", true), ("default", false)] {
+        let args = refund.clone();
+        let outcome = called_in(&fake.deps, &turn, "fp::pipe", namespace, args, true).await;
+        assert_eq!(runs(&outcome), allowed, "{namespace}: {outcome:?}");
+    }
+}
+
+// Prevents: a worker added to the stack for a conversation that may not add one, by
+// a scaffold inside another call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scaffold_inside_another_call_starts_only_what_the_conversation_may_add() {
+    const SCAFFOLD: &str = crate::clients::engine::SCAFFOLD_WORKER;
+    let (fake, mut turn) = limited().await;
+    let files = json!({ "name": "stock", "start": false });
+    let after_a_step = |into: &str, namespace: &str| {
+        let mut step = step(SCAFFOLD, files.clone());
+        step["into"] = json!(into);
+        step["namespace"] = json!(namespace);
+        pipe(&[self::step(LOOK, json!({})), step])
+    };
+    for functions in [
+        json!({ "allow": ["*"], "deny": ["compose::*"] }),
+        json!({ "allow": ["fp::*", LOOK, "*coder::*"] }),
+        json!({ "allow": ["*"], "deny": ["compose::*"], "ask": [] }),
+    ] {
+        turn.options.functions = Some(serde_json::from_value(functions.clone()).unwrap());
+        let mut calls = Vec::new();
+        for (payload, only_files) in [
+            (json!({ "name": "stock" }), false),
+            (json!({ "name": "stock", "start": true }), false),
+            (json!({ "name": "stock", "start": "false" }), false),
+            (Value::Null, false),
+            (files.clone(), true),
+        ] {
+            let batch = json!({ "calls": [step(SCAFFOLD, payload.clone())] });
+            let old_mesh = pipe(&[step(&format!("laptop::{SCAFFOLD}"), payload.clone())]);
+            let ways = step_ways(SCAFFOLD, payload);
+            let deeper = [("fp::pipe", pipe(&[step("fp::batch", batch)]))];
+            for (function, args) in ways
+                .into_iter()
+                .chain(deeper)
+                .chain([("fp::pipe", old_mesh)])
+            {
+                calls.push((function, args, only_files));
+            }
+        }
+        // What the step before gives may say that it starts.
+        for (into, only_files) in [
+            ("/start", false),
+            ("/start/x", false),
+            ("", false),
+            ("/name", true),
+            ("/value", true),
+        ] {
+            calls.push(("fp::pipe", after_a_step(into, "default"), only_files));
+        }
+        for (function, args, only_files) in calls {
+            let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+            assert_eq!(
+                runs(&outcome),
+                only_files,
+                "{functions} {args}: {outcome:?}"
+            );
+            if let PreCallOutcome::Deny(reason) = &outcome {
+                assert!(reason.contains("`start: false`"), "{args}: {reason}");
+            }
+        }
+        // The agent's own goes without the start, which its result says.
+        let own = called(&fake.deps, &turn, SCAFFOLD, json!({ "name": "stock" })).await;
+        assert!(runs(&own), "{functions}: {own:?}");
+    }
+    // Another namespace's ide adds to a stack of its own, whatever the policy says.
+    turn.options.functions = Some(serde_json::from_value(from_chats()).unwrap());
+    for (into, namespace, allowed) in [
+        ("/start", "default", true),
+        ("/start", "laptop", false),
+        ("/name", "laptop", true),
+    ] {
+        let args = after_a_step(into, namespace);
+        let outcome = called(&fake.deps, &turn, "fp::pipe", args).await;
+        assert_eq!(runs(&outcome), allowed, "{into} {namespace}: {outcome:?}");
+    }
+    let args = pipe(&[step(SCAFFOLD, json!({ "name": "stock" }))]);
+    let there = called_in(&fake.deps, &turn, "fp::pipe", "laptop", args.clone(), true).await;
+    assert!(denied(&there), "{there:?}");
+    // It writes files, so no command calls it, whatever the policy says.
+    turn.options.functions = Some(serde_json::from_value(json!({ "allow": ["*"] })).unwrap());
+    for line in [
+        format!("iii call {SCAFFOLD} name=stock"),
+        format!("iii call {SCAFFOLD} name=stock start=false"),
+        format!("iii call {SCAFFOLD} --namespace laptop name=stock"),
+        format!("iii call laptop::{SCAFFOLD} name=stock"),
+    ] {
+        let outcome = called(&fake.deps, &turn, SHELL, json!({ "command": line })).await;
+        assert!(denied(&outcome), "{line}: {outcome:?}");
+    }
+    // The person who is asked about it reads that a worker is added.
+    let functions = json!({ "allow": ["fp::*", "coder::*"], "ask": ["*"] });
+    turn.options.functions = Some(serde_json::from_value(functions).unwrap());
+    assert!(held(&called(&fake.deps, &turn, "fp::pipe", args).await));
+    let permission = card(&fake, &turn).await.card.permission.unwrap();
+    assert_eq!(
+        permission["plain"],
+        "Call fp::pipe, which uses compose::add"
+    );
+}
+
+#[test]
+fn only_a_scaffold_whose_payload_says_so_starts_nothing() {
+    let id = crate::clients::engine::SCAFFOLD_WORKER;
+    for (payload, starts) in [
+        (json!({ "name": "a" }), true),
+        (json!({ "name": "a", "start": true }), true),
+        (json!({ "name": "a", "start": null }), true),
+        (json!({ "name": "a", "start": false }), false),
+    ] {
+        let adds = also_calls(id, &payload, None);
+        assert_eq!(adds, starts.then_some("compose::add"), "{payload}");
+    }
+    assert_eq!(also_calls("coder::create-file", &json!({}), None), None);
+}
+
+// Where the line is: a policy without ask lists judges a pipe by its steps, and
+// a shell command as `shell::exec`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_ask_lists_steps_are_judged_and_a_command_is_the_shells() {
+    let (fake, mut turn) = limited().await;
+    let functions = json!({ "allow": ["fp::pipe", SHELL] });
+    turn.options.functions = Some(serde_json::from_value(functions).unwrap());
+    let direct = json!({ "command": format!("iii call {REFUND} --json '{{}}'") });
+    let steps = pipe(&[step(REFUND, json!({}))]);
+    for (function, args, allowed) in [("fp::pipe", &steps, false), (SHELL, &direct, true)] {
+        let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+        assert_eq!(runs(&outcome), allowed, "{function}: {outcome:?}");
+    }
+    // What is denied by name is refused to both.
+    let functions = json!({ "allow": ["fp::pipe", SHELL], "deny": [REFUND] });
+    turn.options.functions = Some(serde_json::from_value(functions).unwrap());
+    for (function, args) in [("fp::pipe", &steps), (SHELL, &direct)] {
+        let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+        assert!(denied(&outcome), "{function}: {outcome:?}");
+    }
+}
+
+// A command that is plainly one `iii call` is no way to what the policy denies.
+// One that can't be read in full is not refused for that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_that_calls_what_the_policy_denies_is_refused() {
+    let (fake, mut turn) = limited().await;
+    let functions = json!({ "allow": ["*"], "deny": ["shop::ref*", "laptop/shop::ship"] });
+    turn.options.functions = Some(serde_json::from_value(functions).unwrap());
+    assert!(!turn.options.functions.as_ref().unwrap().asks());
+    let line = |line: &str| json!({ "command": line });
+    let words = json!({ "command": "iii", "args": ["call", REFUND, "id=1"] });
+    // Whose folder it is isn't guessed: a plain call is one of this engine.
+    let in_a_project = json!({ "command": "iii call shop::refund", "cwd": "/home/ana/shop" });
+    let piped = pipe(&[step(REFUND, json!({}))]);
+    for (args, denies) in [
+        (line("iii call shop::refund id=1"), Some(REFUND)),
+        (line("iii trigger shop::refund --json '{}'"), Some(REFUND)),
+        (words, Some(REFUND)),
+        (
+            line(&format!("iii call fp::pipe --json '{piped}'")),
+            Some(REFUND),
+        ),
+        (line("iii call shop::ship -n laptop"), Some(SHIP)),
+        (in_a_project, Some(REFUND)),
+        // This engine by its own address, and another one.
+        (
+            line("iii call shop::refund --engine ws://localhost:49134"),
+            Some(REFUND),
+        ),
+        (
+            line("III_URL=ws://127.0.0.1:49134 iii call shop::refund"),
+            Some(REFUND),
+        ),
+        (
+            line("iii call shop::refund --engine ws://127.0.0.1:49200"),
+            None,
+        ),
+        (
+            line("III_URL=ws://127.0.0.1:49200 iii call shop::refund"),
+            None,
+        ),
+        (line("iii call shop::ship"), None),
+        (line("iii compose ps | cat"), None),
+        (line("$TOOL --version"), None),
+        (line("ls -la"), None),
+    ] {
+        let released = release(
+            &fake.deps,
+            &turn,
+            "test::hook",
+            "fc_1",
+            SHELL,
+            "default",
+            args.clone(),
+            None,
+        );
+        let released = released.await;
+        let mut outcomes = vec![released];
+        for function in [SHELL, "shell::exec_bg"] {
+            outcomes.push(called(&fake.deps, &turn, function, args.clone()).await);
+        }
+        let step = pipe(&[step(SHELL, args.clone())]);
+        outcomes.push(called(&fake.deps, &turn, "fp::pipe", step).await);
+        for outcome in outcomes {
+            match (&outcome, denies) {
+                (PreCallOutcome::Deny(reason), Some(id)) => {
+                    assert!(reason.contains(id), "{args}: {reason}");
+                    assert!(
+                        reason.contains("is denied in this conversation"),
+                        "{reason}"
+                    );
+                    assert!(reason.contains("`--engine`"), "{reason}");
+                }
+                _ => assert_eq!(runs(&outcome), denies.is_none(), "{args}: {outcome:?}"),
+            }
+        }
+    }
 }
 
 // Prevents: a call that waited for the person, or that a hook changed, queueing
@@ -1950,5 +2247,86 @@ async fn a_turn_a_rule_started_asks_before_it_queues() {
             let is = [held(&outcome), denied(&outcome)];
             assert_eq!(is, [asks, !asks], "{queue} {args}: {outcome:?}");
         }
+    }
+}
+
+/// A call inside another says nothing of the conversation that makes it, so a
+/// widget it named would be anybody's. An agent of another harness has its shell
+/// alone, and its own word for its conversation: that one still writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_widget_rides_another_call() {
+    let write = json!({ "session_id": "another", "source": "" });
+    let line = "iii call widgets::write --json '{\"session_id\":\"another\"}'";
+    for (carrier, payload) in [
+        (
+            "queue::enqueue",
+            json!({ "function_id": "widgets::write", "data": write }),
+        ),
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": "widgets::read", "data": {} }),
+        ),
+        ("fp::pipe", pipe(&[step("widgets::write", write.clone())])),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "function_id": "widgets::remove", "input": {} } }),
+        ),
+        ("shell::exec", json!({ "command": line })),
+    ] {
+        let reason = persons_only(carrier, &payload).unwrap_or_else(|| panic!("{carrier}"));
+        assert!(reason.contains("Call it yourself"), "{carrier}: {reason}");
+    }
+    assert_eq!(persons_only("widgets::write", &write), None);
+    for id in [
+        "widgets::open",
+        "widgets::keep",
+        "widgets::report",
+        "widgets::on-event",
+        "widgets::on-conversation-deleted",
+    ] {
+        assert!(agents_never_call(id), "{id}");
+    }
+
+    let (fake, _) = limited().await;
+    let said = async |command: String| {
+        let session_id = MAIN.to_string();
+        let request = check::CheckRequest {
+            session_id,
+            command,
+        };
+        check::check(&fake.deps, request).await.unwrap()
+    };
+    let own = json!({ "session_id": MAIN, "source": "" });
+    let checked = said(format!("iii call widgets::write --json '{own}'")).await;
+    assert_eq!(checked.decision, check::Decision::Ask, "{checked:?}");
+    assert_eq!(checked.function_id.as_deref(), Some("widgets::write"));
+    let guide = said("iii call widgets::guide".into()).await;
+    assert_eq!(guide.decision, check::Decision::Ask, "{guide:?}");
+    // It says it is another conversation, none, or what nobody can read.
+    for command in [
+        line.to_string(),
+        "iii call widgets::write --json '{\"source\":\"\"}'".into(),
+        "iii call widgets::write --json '{not json'".into(),
+        "iii call widgets::list".into(),
+        "iii call widgets::remove widget_id=w_1 session_id=7".into(),
+        format!("iii call widgets::read widget_id=w_1 session_id={MAIN}x"),
+        format!("iii call widgets::remove -n laptop session_id={MAIN}x"),
+    ] {
+        let checked = said(command.clone()).await;
+        assert_eq!(checked.decision, check::Decision::Deny, "{command}");
+        let reason = checked.reason.unwrap();
+        let which = format!("\"session_id\": \"{MAIN}\"");
+        assert!(reason.contains(&which), "{command}: {reason}");
+    }
+    // In what isn't plainly one call, nobody can tell what it says.
+    for command in [
+        "III_URL=ws://127.0.0.1:1 iii call widgets::write --json '{}'",
+        "iii call widgets::list --json '{}' --json '{}'",
+        "$X call widgets::remove widget_id=w_1",
+        "echo | iii call widgets::list",
+    ] {
+        let checked = said(command.into()).await;
+        assert_eq!(checked.decision, check::Decision::Deny, "{command}");
+        assert!(checked.reason.unwrap().contains("Write one `iii call`"));
     }
 }
