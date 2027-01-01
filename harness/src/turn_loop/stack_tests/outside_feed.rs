@@ -661,13 +661,16 @@ async fn a_call_is_asked_about_again_when_the_rules_change_meanwhile() {
                 // This answer is a yes, and the rules change before it is heard. From
                 // then on the call is refused.
                 if data["arguments"] == *CHANGE_AT.lock().unwrap() {
-                    crate::state::turn_changes("s").fetch_add(1, Ordering::SeqCst);
+                    crate::state::turn_changes("s_asked").fetch_add(1, Ordering::SeqCst);
                     CHANGED.store(true, Ordering::SeqCst);
                 }
                 refused
             },
             |deps| async move {
-                observes_reads(&deps, judged_for).await;
+                // By a name of its own, as in the test below: each question is then asked
+                // exactly once.
+                let args = json!({ "function_id": READ, "session_id": "s_asked" });
+                observes_judging_every(&deps, args, judged_for).await;
                 *CHANGE_AT.lock().unwrap() = at;
                 come(&deps, &[event]).await;
                 assert!(deps.iii.is_observed(FEED_ID));
@@ -675,12 +678,8 @@ async fn a_call_is_asked_about_again_when_the_rules_change_meanwhile() {
         )
         .await;
         assert_eq!(passed_on(&calls), [] as [Value; 0], "{change_at}");
-        let mut asked = asked_of_reads(&calls);
-        // A test beside this one may write the record of an `s` of its own: the same
-        // question is then asked twice in a row.
-        asked.dedup();
         let expected = [&function, &call, &function, &call, &function];
-        assert_eq!(asked, expected, "{change_at}");
+        assert_eq!(asked_of_reads(&calls), expected, "{change_at}");
     }
 }
 
