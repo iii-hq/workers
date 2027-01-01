@@ -118,7 +118,7 @@ denylist.
 | `fs.allow_unjailed` | `false` | explicit opt-in to running with an empty `host_roots` |
 | `fs.max_read_bytes` | `0` (unlimited) | pre-flight cap via `fs::metadata` (`S218`) |
 | `fs.max_write_bytes` | `0` (unlimited) | mid-stream cap during write (`S218`) |
-| `fs.denylist_paths` | `[]` | absolute-prefix denylist; rejected with `S215` |
+| `fs.denylist_paths` | `[]` | absolute-prefix denylist; rejected with `S211`. Where the `secrets` worker keeps its values and keys is always on it |
 | `fs.allow_special_bits` | `false` | setuid/setgid/sticky bits in `mkdir`/`chmod`/`write` modes are rejected with `S210` unless `true` |
 | `fs.exec_confinement` | `off` | `landlock`: a host `exec`/`exec_bg` carrying `fs_scope` may write only under its root, grants, the root's git dir and `fs.exec_writable` (Landlock in `pre_exec`); fails closed with `S222` without Landlock |
 | `fs.exec_writable` | `[/tmp, /dev, ~/.cache, ~/.cargo, ~/.local/share/pnpm, ~/.gnupg]` | extra writable paths for a confined exec; `~/` = `$HOME`, missing paths skipped |

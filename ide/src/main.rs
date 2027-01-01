@@ -23,6 +23,7 @@ mod functions;
 mod git_events;
 mod job_events;
 mod jobs;
+mod kept_secrets;
 mod observed;
 mod path;
 mod pty;
