@@ -13,6 +13,7 @@ import { notificationsWorker, withWorker } from '@/lib/notices/worker'
 import { getSession } from '@/lib/sessions/api'
 import { NoticeToasts } from './NoticeToasts'
 import { SwitchedToasts } from './SwitchedToasts'
+import { WayToasts } from './WayToasts'
 
 /**
  * What the harness has to say about chats, and what anybody sends with
@@ -27,20 +28,22 @@ export function NoticesHost(props: {
   uncover: () => void
 }) {
   const real = getDefaultBackend().id === 'real'
-  const { notices, notifications } = useChatCapabilities(real)
+  const { notices, notifications, notificationWays } = useChatCapabilities(real)
   const { conversations, conversationRecords } = useConversationsCtx()
   const titleOf = (session_id: string) =>
     noticeName({ session_id }, conversationRecords ?? conversations)
-  if (!notices && !notifications) return null
   return (
     <>
-      <NoticesOfThisWindow
-        // The harness tells of chats from now on, or no longer.
-        key={String(notices)}
-        {...props}
-        chats={notices}
-        sent={notifications}
-      />
+      {notices || notifications ? (
+        <NoticesOfThisWindow
+          // The harness tells of chats from now on, or no longer.
+          key={String(notices)}
+          {...props}
+          chats={notices}
+          sent={notifications}
+        />
+      ) : null}
+      {notificationWays ? <WayToasts /> : null}
       {notifications ? <SwitchedToasts name={titleOf} /> : null}
     </>
   )

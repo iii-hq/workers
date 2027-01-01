@@ -68,6 +68,7 @@ describe('chat capabilities (spec §0.2)', () => {
       sessionPreview: false,
       agentSignIn: false,
       notices: false,
+      notificationWays: false,
       notifications: false,
       quietNotices: false,
       adoptHarnesses: [],
@@ -106,6 +107,7 @@ describe('chat capabilities (spec §0.2)', () => {
       sessionPreview: false,
       agentSignIn: false,
       notices: false,
+      notificationWays: false,
       notifications: false,
       quietNotices: false,
       adoptHarnesses: [],
@@ -133,6 +135,14 @@ describe('chat capabilities (spec §0.2)', () => {
       capabilitiesFromCatalog({ functions: [{ function_id }] }).notices
     expect(having('harness::notices::list')).toBe(true)
     expect(having('harness::needs-you::list')).toBe(false)
+  })
+
+  it('offers ways only when the notifications worker can list them', () => {
+    const having = (function_id: string) =>
+      capabilitiesFromCatalog({ functions: [{ function_id }] }).notificationWays
+    expect(having('notifications::ways::list')).toBe(true)
+    expect(having('notifications::present')).toBe(false)
+    expect(having('notifications::ways::set')).toBe(false)
   })
 
   it('turns the ACP sign-in buttons on with acp-client::sign_in::start', () => {

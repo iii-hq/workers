@@ -340,6 +340,7 @@ export function Configuration({
       harnesses: chatCaps.harnesses,
       notices: chatCaps.notices,
       notifications: chatCaps.notifications,
+      notificationWays: chatCaps.notificationWays,
       phoneNotices,
     }),
     [
@@ -352,6 +353,7 @@ export function Configuration({
       chatCaps.harnesses,
       chatCaps.notices,
       chatCaps.notifications,
+      chatCaps.notificationWays,
       phoneNotices,
     ],
   )

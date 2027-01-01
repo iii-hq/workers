@@ -23,6 +23,7 @@ import {
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { NotificationSettings } from './NotificationSettings'
+import { NotificationWays } from './NotificationWays'
 import { PhoneNoticeRows } from './PhoneNoticeRows'
 
 /**
@@ -31,7 +32,8 @@ import { PhoneNoticeRows } from './PhoneNoticeRows'
  */
 export function NotificationsSection() {
   const realBackend = getDefaultBackend().id === 'real'
-  const { notices, notifications } = useChatCapabilities(realBackend)
+  const { notices, notifications, notificationWays } =
+    useChatCapabilities(realBackend)
   const any = notices || notifications
   const { phoneNotices, setPhoneNotices } = useChatSettings(realBackend)
   const [completionBellEnabled, setCompletionBellEnabled] = useState(
@@ -73,11 +75,13 @@ export function NotificationsSection() {
       id={GENERAL_ANCHOR.notifications}
       title="Notifications"
       description={
-        !any
-          ? 'Sounds only. No browser permission needed.'
-          : (phoneNotices?.phone ?? 'off') === 'off'
-            ? 'With the ADE closed on every device, nothing arrives.'
-            : undefined
+        notificationWays
+          ? undefined
+          : !any
+            ? 'Sounds only. No browser permission needed.'
+            : (phoneNotices?.phone ?? 'off') === 'off'
+              ? 'With the ADE closed on every device, nothing arrives.'
+              : undefined
       }
     >
       <SettingsList>
@@ -131,6 +135,7 @@ export function NotificationsSection() {
           }
         />
       </SettingsList>
+      {notificationWays ? <NotificationWays /> : null}
     </SettingsSection>
   )
 }

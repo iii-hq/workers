@@ -8,6 +8,7 @@ import type { ChatWindows } from '@/lib/chat-windows'
 import { ringForCompletionEvent } from '@/lib/completion-bell'
 import type { Notice } from '@/lib/notices/harness'
 import { noticeDeviceId, updateNoticeSettings } from '@/lib/notices/settings'
+import { setWay } from '@/lib/notices/ways'
 import { NoticesHost } from './NoticesHost'
 import { DONE_TOAST_MS, TOLD_TOAST_MS } from './NoticeToasts'
 ;(
@@ -34,8 +35,10 @@ vi.mock('@/lib/iii-client', () => ({
         mocks.handlers = mocks.handlers.filter((other) => other !== handler)
       }
     },
-    observe: (source: string) => {
-      mocks.observed.push(source)
+    observe: (source: string | { function_id: string }) => {
+      mocks.observed.push(
+        typeof source === 'string' ? source : source.function_id,
+      )
       return () => {}
     },
     addConnectionStateListener: (listener: (state: string) => void) => {
@@ -495,5 +498,101 @@ describe('what agents and programs send', () => {
       'notifications::on-changed',
       'notifications::on-settings-changed',
     ])
+  })
+})
+
+describe('a way to reach me away from every console', () => {
+  const on = {
+    worker: 'ntfy',
+    function_id: 'ntfy::tell',
+    namespace: 'local',
+    name: 'ntfy',
+    titles: false,
+    fixed_words: false,
+    since_ms: 42,
+  }
+  const open = async () => {
+    setChatCapabilitiesForTests({ notificationWays: true })
+    await mount()
+    expect(mocks.observed).toEqual(['notifications::on-ways-changed'])
+  }
+  const hear = (event: unknown) => act(async () => mocks.handlers[0](event))
+  const writes = () =>
+    mocks.call.mock.calls.filter(([id]) => id === 'notifications::ways::set')
+
+  it('offers Undo on another console and switches the way off', async () => {
+    await open()
+    await hear({ now: on })
+    expect(readable()[0]).toContain('Your notices now go to “ntfy” too')
+    expect(readable()[0]).toContain('Changed in the app or by a program.')
+    mocks.call
+      .mockResolvedValueOnce({ offered: [on], on })
+      .mockResolvedValue({ offered: [on] })
+    await click('Undo')
+    expect(writes()).toEqual([['notifications::ways::set', { on: false }]])
+    await pass(300)
+    expect(readable()).toEqual([])
+  })
+
+  it('never undoes a later activation, even after a missed event', async () => {
+    await open()
+    await hear({ now: on })
+    mocks.call.mockResolvedValue({ offered: [on], on: { ...on, since_ms: 43 } })
+    await click('Undo')
+    expect(writes()).toEqual([])
+  })
+
+  it('says what happened when Undo failed', async () => {
+    await open()
+    await hear({ now: on })
+    mocks.call
+      .mockResolvedValueOnce({ offered: [on], on })
+      .mockRejectedValueOnce(new Error())
+    await click('Undo')
+    expect(readable()[0]).toContain(
+      'This was not saved. Try again in a moment.',
+    )
+  })
+
+  it('replaces Undo with the reason it went off and leaves when the capability goes', async () => {
+    await open()
+    await hear({ now: on })
+    await hear({ before: on, why: 'other-worker' })
+    await pass(300)
+    expect(readable()[0]).toContain(
+      '“ntfy” is off: another worker answers under its function',
+    )
+    expect(readable()[0]).toContain('Changed in the app or by a program.')
+    expect(button('Undo')).toBeUndefined()
+    await act(async () =>
+      setChatCapabilitiesForTests({ notificationWays: false }),
+    )
+    await pass(300)
+    expect(mocks.handlers).toEqual([])
+    expect(readable()).toEqual([])
+  })
+
+  it('does not announce title changes, ordinary switch-off or malformed events', async () => {
+    await open()
+    await hear({ now: { ...on, titles: true }, before: on })
+    await hear({ before: on })
+    await hear({ now: { name: 'ntfy' } })
+    expect(readable()).toEqual([])
+  })
+
+  it('knows its own change both before and after the switch answers', async () => {
+    await open()
+    const local = { ...on, since_ms: 90 }
+    mocks.call.mockImplementationOnce(async () => {
+      mocks.handlers[0]({ now: local })
+      return { offered: [on], on: local }
+    })
+    await act(async () => {
+      await setWay(on)
+    })
+    await hear({ now: local })
+    expect(readable()).toEqual([])
+    await hear({ now: { ...on, since_ms: 91 } })
+    expect(readable()[0]).toContain('Your notices now go to “ntfy” too')
   })
 })

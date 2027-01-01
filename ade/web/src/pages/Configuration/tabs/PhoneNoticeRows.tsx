@@ -24,7 +24,7 @@ const CHOICES = Object.entries(PHONE_LABELS).map(([value, label]) => ({
   value: value as PhoneChoice,
   label,
 }))
-const NIGHT = { from: '22:00', to: '07:00' }
+export const NIGHT = { from: '22:00', to: '07:00' }
 
 /** Notices on the phone, the same on every device. */
 export function PhoneNoticeRows({
@@ -106,10 +106,14 @@ export function PhoneNoticeRows({
   )
 }
 
-function QuietTimes({
+export function QuietTimes({
   quiet,
   save,
+  readOnly,
+  label = 'Quiet',
 }: {
+  readOnly?: boolean
+  label?: string
   quiet: QuietHours
   save: (next: QuietHours) => void
 }) {
@@ -127,7 +131,8 @@ function QuietTimes({
     <>
       <Input
         type="time"
-        aria-label="Quiet from"
+        aria-label={`${label} from`}
+        readOnly={readOnly}
         className="w-28"
         value={from}
         onChange={(event) => setTyped({ from: event.target.value })}
@@ -136,7 +141,8 @@ function QuietTimes({
       <span className="text-muted-foreground">to</span>
       <Input
         type="time"
-        aria-label="Quiet until"
+        aria-label={`${label} until`}
+        readOnly={readOnly}
         className="w-28"
         value={to}
         onChange={(event) => setTyped({ to: event.target.value })}

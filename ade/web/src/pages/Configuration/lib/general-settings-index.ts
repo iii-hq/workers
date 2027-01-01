@@ -17,6 +17,11 @@ export const GENERAL_ANCHOR = {
   noticesOnlyNeedsYou: 'settings-general-notifications-only-needs-you',
   noticesNames: 'settings-general-notifications-names',
   noticesWords: 'settings-general-notifications-words',
+  notificationWays: 'settings-general-notifications-ways',
+  wayTest: 'settings-general-notifications-way-test',
+  wayTitles: 'settings-general-notifications-way-titles',
+  wayQuiet: 'settings-general-notifications-way-quiet',
+  wayNeedsYou: 'settings-general-notifications-way-needs-you',
   noticesPhone: 'settings-general-notifications-phone',
   noticesQuietHours: 'settings-general-notifications-quiet-hours',
   uiSounds: 'settings-general-ui-sounds',
@@ -164,6 +169,49 @@ const PHONE_NOTICE_FIELDS: SettingsSearchField[] = [
     keywords: ['night', 'do not disturb', 'phone', 'sleep'],
     anchor: A.noticesQuietHours,
     fallbackAnchor: A.noticesPhone,
+  },
+]
+
+const AWAY = ['Notifications', 'Away from the ADE']
+const WAY_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'notifications-ways',
+    label: 'Away from the ADE',
+    trail: ['Notifications'],
+    keywords: ['ways', 'push', 'phone', 'mobile', 'worker', 'console'],
+    anchor: A.notificationWays,
+  },
+  {
+    key: 'notifications-way-test',
+    label: 'Send a test',
+    trail: AWAY,
+    keywords: ['phone', 'delivery'],
+    anchor: A.wayTest,
+    fallbackAnchor: A.notificationWays,
+  },
+  {
+    key: 'notifications-way-titles',
+    label: 'Show titles there',
+    trail: AWAY,
+    keywords: ['phone', 'privacy', 'locked'],
+    anchor: A.wayTitles,
+    fallbackAnchor: A.notificationWays,
+  },
+  {
+    key: 'notifications-way-quiet',
+    label: 'Quiet hours',
+    trail: AWAY,
+    keywords: ['night', 'phone', 'do not disturb', 'sleep', 'time zone'],
+    anchor: A.wayQuiet,
+    fallbackAnchor: A.notificationWays,
+  },
+  {
+    key: 'notifications-way-needs-you',
+    label: 'Questions and approvals still get through',
+    trail: AWAY,
+    keywords: ['quiet hours', 'needs-you', 'exception'],
+    anchor: A.wayNeedsYou,
+    fallbackAnchor: A.notificationWays,
   },
 ]
 
@@ -441,6 +489,7 @@ export function generalSearchFields(
     harnesses?: boolean
     notices?: boolean
     notifications?: boolean
+    notificationWays?: boolean
     phoneNotices?: boolean
   } = {},
 ): SettingsSearchField[] {
@@ -450,6 +499,7 @@ export function generalSearchFields(
     ...(chat.notices ? CHAT_NOTICE_FIELDS : []),
     ...(chat.notifications ? SENT_FIELDS : []),
     ...(chat.notices && chat.phoneNotices ? PHONE_NOTICE_FIELDS : []),
+    ...(chat.notificationWays ? WAY_FIELDS : []),
     ...SOUND_AND_CHAT_FIELDS,
     ...(chat.harnesses ? HARNESS_FIELDS : []),
     ...(chat.projects ? PROJECT_FIELDS : []),

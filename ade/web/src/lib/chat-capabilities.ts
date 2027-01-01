@@ -26,6 +26,7 @@
  * | `sessionPreview` | `acp-client::sessions::preview` | a listed agent's session shows "No preview" |
  * | `agentSignIn`    | `acp-client::sign_in::start` | no Sign in or Sign out on an ACP agent's row in Settings |
  * | `notices`        | `harness::notices::list`    | every browser rings its own bell; no notices and no settings for them |
+ * | `notificationWays` | `notifications::ways::list` | no choice of a way to reach you away from the ADE |
  * | `notifications`  | `notifications::present`    | nobody sends the person anything; no "Notifications" in a chat's menu |
  * | `quietNotices`   | `harness::notices::on-switched` | iii's own notices ring also where notifications are off, and the menu says so |
  *
@@ -84,6 +85,8 @@ export interface ChatCapabilities {
   agentSignIn: boolean
   /** `harness::notices::list`: the harness decides who hears of a chat, and where. */
   notices: boolean
+  /** A worker can offer a way to reach the person away from every console. */
+  notificationWays: boolean
   /** `notifications::present`: agents, rules and workers can send the person something. */
   notifications: boolean
   /** `harness::notices::on-switched`: what is off also covers iii's own notices. */
@@ -137,6 +140,7 @@ export const CAPABILITY_FUNCTIONS = {
   sessionPreview: 'acp-client::sessions::preview',
   agentSignIn: 'acp-client::sign_in::start',
   notices: 'harness::notices::list',
+  notificationWays: 'notifications::ways::list',
   notifications: 'notifications::present',
   quietNotices: 'harness::notices::on-switched',
 } as const satisfies Record<FunctionCapability, string>
@@ -160,6 +164,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   sessionPreview: false,
   agentSignIn: false,
   notices: false,
+  notificationWays: false,
   notifications: false,
   quietNotices: false,
   adoptHarnesses: [],
@@ -256,6 +261,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     sessionPreview: ids.has(CAPABILITY_FUNCTIONS.sessionPreview),
     agentSignIn: ids.has(CAPABILITY_FUNCTIONS.agentSignIn),
     notices: ids.has(CAPABILITY_FUNCTIONS.notices),
+    notificationWays: ids.has(CAPABILITY_FUNCTIONS.notificationWays),
     notifications: ids.has(CAPABILITY_FUNCTIONS.notifications),
     quietNotices: ids.has(CAPABILITY_FUNCTIONS.quietNotices),
     adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
