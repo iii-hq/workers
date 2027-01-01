@@ -167,6 +167,15 @@ it('shows web pages beside the other pages of the panel', async () => {
   expect(onClosePane).toHaveBeenCalledOnce()
 })
 
+it("names the page of every tab, which its keys go by", async () => {
+  await show()
+  expect(tabs().map((tab) => tab.dataset.paneTabId)).toEqual([
+    'ide',
+    'web',
+    'web',
+  ])
+})
+
 it('is there for one page alone once that lends, not before', async () => {
   await show([PAGES[0]], 'ide')
   expect(host.querySelector('[role="tablist"]')).toBeNull()
