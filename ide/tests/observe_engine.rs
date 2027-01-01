@@ -1,4 +1,4 @@
-//! The worker's four observable functions against a live engine.
+//! The worker's observable functions against a live engine.
 //!
 //! Each test hosts a function on one connection, observes it from another
 //! with args, filters and both `capture` shapes, produces the event and
@@ -24,6 +24,10 @@ use iii_sdk::{
 use serde_json::{Value, json};
 
 const DEFAULT_WS_URL: &str = "ws://127.0.0.1:49134";
+
+/// Both tests of the repository feed register the same functions in one
+/// namespace, each with its own allowed folder: one at a time.
+static GIT_FEED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// How long a target is given to receive what it is owed.
 const DELIVERY: Duration = Duration::from_secs(15);
@@ -607,6 +611,7 @@ fn mentions_index(event: &Value) -> bool {
 /// observer once it is disposed.
 #[tokio::test]
 async fn on_git_changed_reaches_the_observers_of_its_repository_until_disposed() {
+    let _alone = GIT_FEED.lock().await;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let (one, two): (PathBuf, PathBuf) = (root.join("one"), root.join("two"));
@@ -674,6 +679,66 @@ async fn on_git_changed_reaches_the_observers_of_its_repository_until_disposed()
         "two heard a change in one: {:?}",
         two_envelope.all()
     );
+
+    consumer.shutdown_async().await;
+    owner.shutdown_async().await;
+}
+
+/// One watch serves both git functions: a new worktree reaches the observer
+/// of `shell::on-worktree-changed` as one event, also after the observer of
+/// `shell::on-git-changed` that opened the watch is gone.
+#[tokio::test]
+async fn on_worktree_changed_shares_the_watch_of_on_git_changed() {
+    let _alone = GIT_FEED.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+    let commit = [
+        "commit",
+        "-q",
+        "--allow-empty",
+        "--no-gpg-sign",
+        "-m",
+        "one",
+    ];
+    git(&repo, &[&identity[..], &commit[..]].concat());
+    let Some(owner) = connect("ide-e2e-worktree-owner").await else {
+        return;
+    };
+    ide::git_events::register_git_changed(&owner, resolver_rooted_at(&root));
+    let Some(consumer) = connect("ide-e2e-worktree-consumer").await else {
+        return;
+    };
+    let _git = output_recorder(&consumer, "e2e::worktree::git");
+    let worktrees = output_recorder(&consumer, "e2e::worktree::worktrees");
+    let git_handle = observe(&consumer, git_changed(&repo), "e2e::worktree::git").await;
+    observe(
+        &consumer,
+        Source::function("shell::on-worktree-changed")
+            .args(json!({ "path": path_str(&repo) }))
+            .capture([Capture::Output]),
+        "e2e::worktree::worktrees",
+    )
+    .await;
+    git_handle.dispose().await.unwrap();
+
+    let folder = root.join("w1");
+    git(
+        &repo,
+        &["worktree", "add", "-b", "topic", &path_str(&folder)],
+    );
+    worktrees
+        .wait_until("the new worktree", |all| !all.is_empty())
+        .await;
+    tokio::time::sleep(QUIET).await;
+    let events = worktrees.all();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["change"], "created");
+    assert_eq!(events[0]["path"], path_str(&repo));
+    assert_eq!(events[0]["folder"], path_str(&folder));
 
     consumer.shutdown_async().await;
     owner.shutdown_async().await;

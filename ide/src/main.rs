@@ -37,6 +37,7 @@ mod turn_snapshot;
 mod turns;
 mod ui;
 mod ui_state;
+mod worktree_events;
 mod worktree_follow;
 
 use configuration::AppState;
@@ -530,7 +531,8 @@ async fn main() -> Result<()> {
     // The repository state feed: HEAD, index, refs and worktrees of the
     // repository an observed directory sits in — what shell::on-changed
     // leaves out (.git), so the branch chip and the Git window never re-read
-    // on a timer or on focus.
+    // on a timer or on focus. Its watches also tell of worktrees made, moved
+    // or removed (shell::on-worktree-changed).
     git_events::register_git_changed(&iii, watch_resolver.clone());
 
     // The background-job completion feed: observers name a job_id in their

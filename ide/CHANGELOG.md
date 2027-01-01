@@ -63,6 +63,11 @@
   starts
   instead of polling `compose::operation` and `compose::status` every
   second.
+- **An event for every git worktree.** `shell::on-worktree-changed` (observe
+  with args `{ path }`, any folder in the repository) is called once for each
+  worktree that was made, moved or removed, whether by a terminal, an editor,
+  an agent or a worker, with its folder and branch. A new one is told once its
+  checkout is complete, so that a setup finds the files.
 - **Branch actions in the branch menu.** The IDE header's branch chip (the
   chat's keeps its plain list, each row with its Merge and Delete) opens with
   Update Project, Push…, New Branch… and Checkout Tag or Revision…, then

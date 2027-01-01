@@ -535,7 +535,7 @@ directory is overridden.
 
 ## Observable functions
 
-The worker hosts four event functions for observers (a fifth,
+The worker hosts five event functions for observers (a sixth,
 `shell::background::on-changed`, is [the harness's](#background-jobs-in-the-chat-shellbackground)). Each is private (only this worker
 calls it) and its handler returns the event it is called with, so its
 observers observe the event. iii delivers each call to the observers that
@@ -546,12 +546,35 @@ want it.
 | `shell::on-job-finished` | A background job finishes, is killed, or fails. An observer with a `job_id` added after its job finished receives the retained completion once it is accepted, from a call only that observer receives. | `{ job_id? }` | `{ job_id, argv, status, exit_code, started_at_ms, finished_at_ms, duration_ms }` |
 | `shell::on-changed` | A file or directory under the observed directory changes. | `{ path, include_ignored? }` | `{ path, kind, root, dir, ignored }` |
 | `shell::on-git-changed` | The repository `args.path` sits in changes state: HEAD, the index, refs, another worktree, or the repository itself appearing or going (a path in no repository is watched for a `.git`). One call per ~200 ms batch. `.git` is what `shell::on-changed` leaves out. | `{ path }` | `{ path, worktree?, git_dir?, common_dir?, changes: ["head" \| "index" \| "refs" \| "worktrees" \| "repository"] }` |
+| `shell::on-worktree-changed` | A linked git worktree of the repository `args.path` sits in was made (its checkout is complete), moved or removed, by whatever way: a terminal, an editor, an agent, a worker. One call per worktree. | `{ path }` | `{ event_id, path, change: "created" \| "moved" \| "removed", name, folder, previous_folder?, branch?, head?, repository }` |
 | `shell::turns::on-changed` | A session's change history (`shell::turns::list`) is stored again: a turn opened or closed, a change recorded. At most one call per session per ~200 ms. | none; filter on `input.session_id` | `{ session_id }` |
 
-An observer of `shell::on-changed` or `shell::on-git-changed` whose `path`
-the path policy refuses, or that is not a directory, is rejected with
-`INVALID_PATH`; one whose watcher does not start is rejected with
-`WATCH_FAILED`.
+An observer of `shell::on-changed`, `shell::on-git-changed` or
+`shell::on-worktree-changed` whose `path` the path policy refuses, or that is
+not a directory, is rejected with `INVALID_PATH`; one whose watcher does not
+start is rejected with `WATCH_FAILED`.
+
+`shell::on-worktree-changed` follows git's own list of worktrees:
+
+- Names, branches and folders come from the repository. Characters that show
+  nothing or turn the text around them are written out (`\u{202e}`).
+- An observer of a repository with more than 500 linked worktrees, or whose list
+  can't be read, is rejected with `WATCH_FAILED`, which says what helps. One that
+  grows past that while it is observed stays observed. When the list can't be read
+  later, or another repository takes its place that can't be followed, the worker's
+  log has a warning.
+- `removed` comes when git drops the entry: at once with `git worktree remove`,
+  but for a folder deleted by hand only when `git worktree prune` runs (`git gc`
+  runs it too, for entries older than three months). In the same way, a folder
+  moved by hand counts as `moved` once git knows, for example after
+  `git worktree repair`.
+- Worktrees made before the watch opened are not told, and neither is what
+  happens while the worker is away. Observe first, then read
+  `git worktree list`.
+- Observe with the main checkout's folder. A watch on a worktree's own folder
+  may end with that folder, before git drops the entry.
+- `event_id` is the same for every observer of the repository. An observer that
+  must act once skips an id it has seen.
 
 One observer per consumer pattern:
 
@@ -569,6 +592,17 @@ iii.observe(
 iii.observe(
   { function_id: 'shell::on-changed', args: { path: '/some/dir' }, capture: ['output'] },
   'indexer::on-file-changed',
+)
+
+// set up every new worktree of a repository
+iii.observe(
+  {
+    function_id: 'shell::on-worktree-changed',
+    args: { path: '/some/repo' },
+    filters: { 'input.change': { $eq: 'created' } },
+    capture: ['output'],
+  },
+  'setup::on-worktree', // gets { output: { folder, branch, ... } }, e.g. to install packages in `folder`
 )
 
 // follow one session's change history
