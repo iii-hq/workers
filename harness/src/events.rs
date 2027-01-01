@@ -200,6 +200,8 @@ pub struct ObserversChangedEvent {
 /// `harness::waiting::list`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WaitingChangedEvent {
+    /// This ring's.
+    pub event_id: String,
     pub session_id: String,
     pub timestamp: i64,
 }
@@ -605,6 +607,7 @@ impl TurnEvents {
         }
         for session_id in session_ids {
             let payload = serde_json::json!({
+                "event_id": crate::ids::new_event_id(),
                 "session_id": session_id,
                 "timestamp": now_ms(),
             });

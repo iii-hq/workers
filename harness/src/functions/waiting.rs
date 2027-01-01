@@ -28,8 +28,9 @@ mod commands;
 mod heard;
 mod person;
 
+pub(crate) use commands::job_id;
 use commands::{Running, ask};
-pub(crate) use heard::run_ended;
+pub(crate) use heard::job_ended;
 pub use heard::{Ears, ON_WORK_CHANGED_DESC, ON_WORK_CHANGED_ID, on_work_changed};
 pub(crate) use person::{
     Mark, SCOPE as PERSON_SCOPE, clear as clear_needs_person, clear_after_a_repeat,
@@ -139,6 +140,10 @@ pub struct Entry {
     #[serde(skip)]
     #[schemars(skip)]
     observer: Option<String>,
+    /// The id its agent has of a job: `id` has the run in it.
+    #[serde(skip)]
+    #[schemars(skip)]
+    job_id: Option<String>,
 }
 
 /// Who ends an entry.
@@ -175,6 +180,7 @@ impl Entry {
             stop_error: None,
             end,
             observer: None,
+            job_id: None,
         }
     }
 }

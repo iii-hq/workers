@@ -1089,6 +1089,7 @@ async fn a_sandbox_job_shows_its_output_when_it_ends() {
         item["id"],
         json!(format!("{}@{}", job.job_id, item["started_at_ms"]))
     );
+    assert_eq!(item["job_id"], json!(job.job_id));
     go.notify_one();
     let item = job.ended().await;
     assert_eq!(

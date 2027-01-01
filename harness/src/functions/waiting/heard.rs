@@ -102,12 +102,6 @@ impl Ears {
         chats
     }
 
-    /// Nothing of the run `id` of a shell job runs any more, also not what its command had
-    /// left: its end was told before that ([`crate::background`] hears of this one).
-    fn run_ended(&self, id: &str, started_at_ms: u64) -> BTreeSet<String> {
-        self.ended(super::commands::job_id(id, started_at_ms as i64))
-    }
-
     /// Another harness's command changed there. As in [`Self::ended`].
     fn changed(&self, session_id: &str) {
         let mut known = self.known();
@@ -325,9 +319,10 @@ pub async fn on_work_changed(
     Ok(WorkChangedResponse { ok: true })
 }
 
-/// The run `id` of a shell job ended, with all it had left running.
-pub(crate) async fn run_ended(deps: &Deps, id: &str, started_at_ms: u64) {
-    ring(deps, deps.ears.run_ended(id, started_at_ms)).await;
+/// Nothing of the shell job `id` runs any more, also not what its command had left: its end
+/// was told before that ([`crate::background`] hears of this one).
+pub(crate) async fn job_ended(deps: &Deps, id: &str) {
+    ring(deps, deps.ears.ended(id)).await;
 }
 
 async fn ring(deps: &Deps, chats: BTreeSet<String>) {

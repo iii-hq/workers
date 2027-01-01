@@ -266,13 +266,12 @@ fn hangs_on(items: &[Entry], ids: &[String]) -> Hung {
         let is = |own: &str| {
             let short = own.split_once(':').map_or(own, |(_, short)| short);
             let run = short.rsplit('/').next().unwrap_or(short);
-            // An agent knows its job by the id it chose, without the start of this run.
-            let job = entry
-                .since_ms
-                .map(|since| super::commands::job_id(run, since));
-            [own, short, run].contains(&id) || job == Some(id)
+            [own, short, run].contains(&id)
         };
-        is(&entry.id) || entry.observer.as_deref().is_some_and(is)
+        // An agent knows its job by the id it chose, without the start of this run.
+        is(&entry.id)
+            || entry.observer.as_deref().is_some_and(is)
+            || entry.job_id.as_deref() == Some(id)
     };
     let can: Vec<&Entry> = items.iter().filter(|entry| wakes(entry)).collect();
     let (matched, unmatched): (Vec<String>, Vec<String>) = ids
@@ -563,7 +562,7 @@ mod tests {
         let job = Entry {
             observer: Some("observer:o1".into()),
             // The agent called it `build`.
-            since_ms: Some(1800),
+            job_id: Some("build".into()),
             ..entry("command:build@1800", Kind::Command, State::Waiting)
         };
         let sign_in = Entry {

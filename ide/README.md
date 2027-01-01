@@ -859,9 +859,10 @@ leaves argv out because a command line can hold a secret, and these carry it.
 | `shell::background::stop { session_ids, id }` | `{ id, state: "stopping", via }` at once. `SIGTERM` goes to the job's process group, and `SIGKILL` once nothing runs in it or 3 s later. `via` is `pending` for a stop already on its way, for a sandbox job, which gets no signal (it stays `stopping`, and runs on in its microVM until it ends, its `timeout_ms` or `sandbox::stop`), and for a job whose command ended and left only a process outside its group: no signal reaches that one, and the job ends as `exited`. |
 | `shell::background::on-changed` | Observed only: a job, with `change` (`added`, `output`, `state`) and `now_ms`, at most 4 times a second while it only writes. |
 
-A job is `{ id, session_id, tool_call_id?, command, program, group?, description?, state,
-exit_code?, stopped_by?, started_at_ms, ended_at_ms?, stop_requested_at_ms?,
-last_line?, bytes, rev }`. `state` is `running`, `stopping`, `exited` (with
+A job is `{ id, job_id, session_id, tool_call_id?, command, program, group?, description?,
+state, exit_code?, stopped_by?, started_at_ms, ended_at_ms?, stop_requested_at_ms?,
+last_line?, bytes, rev }`. `id` is this run's, and `job_id` what `shell::status` and
+`shell::on-job-finished` call the job. `state` is `running`, `stopping`, `exited` (with
 `exit_code`, 128 + the signal for one a signal ended) or `stopped` (with
 `stopped_by`). `rev` goes up with every change. `description` is what the
 caller of `shell::exec_bg` said the job is, for the person ("Dev server"), and

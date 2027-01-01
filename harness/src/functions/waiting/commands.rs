@@ -31,6 +31,9 @@ const READ_TIMEOUT_MS: u64 = 5_000;
 struct Job {
     /// This run's: the job's own id, with when it started if the agent chose that id.
     id: String,
+    /// The job's own. Absent from a shell that doesn't say it.
+    #[serde(default)]
+    job_id: Option<String>,
     session_id: String,
     state: String,
     #[serde(default)]
@@ -44,8 +47,9 @@ struct Job {
     group: Option<String>,
 }
 
-/// The job's id as its agent, an observer of its end and `shell::servers::list` have it.
-pub(super) fn job_id(run: &str, started_at_ms: i64) -> &str {
+/// The job's id as its agent, an observer of its end and `shell::servers::list` have it, cut
+/// out of its run's: for a shell that doesn't say it.
+pub(crate) fn job_id(run: &str, started_at_ms: i64) -> &str {
     let chosen = run.strip_suffix(&*started_at_ms.to_string());
     chosen.and_then(|id| id.strip_suffix('@')).unwrap_or(run)
 }
@@ -56,7 +60,8 @@ fn is_live(state: &str) -> bool {
 
 impl Job {
     fn job_id(&self) -> &str {
-        job_id(&self.id, self.started_at_ms)
+        let cut = || job_id(&self.id, self.started_at_ms);
+        self.job_id.as_deref().unwrap_or_else(cut)
     }
 
     /// Whether `server` is this job, and ends with it. What the job started in another
@@ -358,6 +363,7 @@ fn jobs(
             },
         };
         let stands_for = observer.as_ref().map(|o| o.id.clone());
+        let job_id = Some(job.job_id().to_string());
         let words = |words: Option<String>| words.filter(|words| !words.trim().is_empty());
         let state = observer.as_ref().map_or(State::Running, |o| o.state);
         Entry {
@@ -370,6 +376,7 @@ fn jobs(
             since_ms: Some(job.started_at_ms),
             session_id: Some(job.session_id).filter(|owner| owner != session_id),
             observer: stands_for,
+            job_id,
             server_id: server.map(|server| server.id.clone()),
             ask_first: server.is_some_and(|server| server.ask_first),
             ..Entry::new(id, kind, state, Some(end))
@@ -786,6 +793,11 @@ mod tests {
         assert_eq!(job_id("dev@home", 1800), "dev@home");
         assert_eq!(job_id("dev@1800", 1801), "dev@1800");
         assert_eq!(job_id("5f1c", 1800), "5f1c");
+        // What the shell says counts.
+        let job = json!({ "id": "dev@1800", "job_id": "dev@1800", "session_id": "s",
+            "state": "running", "started_at_ms": 1800 });
+        let job: Job = serde_json::from_value(job).unwrap();
+        assert_eq!(job.job_id(), "dev@1800");
     }
 
     // Prevents: an answer of another shape taken for "nothing runs", or a panic on it.

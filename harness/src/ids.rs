@@ -37,6 +37,11 @@ pub fn new_call_id() -> String {
     format!("fc_{}", short_uuid())
 }
 
+/// A fresh id of an event that stands for no record (`ev_<uuid>`).
+pub fn new_event_id() -> String {
+    format!("ev_{}", short_uuid())
+}
+
 /// A fresh queued-message id (`q_<uuid>`), minted when a message is enqueued
 /// while a step is streaming.
 pub fn new_queued_id() -> String {

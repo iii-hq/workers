@@ -174,6 +174,28 @@ fn a_running_job_its_shell_no_longer_has_is_lost_and_stays_listed_a_while() {
     assert_eq!(later(6_000 + KEPT_MS), (0, 0));
 }
 
+// Prevents: a chat that shows a command for good, because the one that was listed again
+// ended under the name of its item.
+#[test]
+fn a_job_that_is_listed_again_ends_by_its_own_id() {
+    let ids = sessions(&[ROOT]);
+    let later = NOW + KEPT_MS;
+    for said in [json!("dev"), Value::Null] {
+        let mut run = job("dev@1000", ROOT, "running", 10);
+        run["started_at_ms"] = json!(1_000);
+        run["job_id"] = said;
+        let mut c = conversation();
+        let asked = Instant::now();
+        c.compare(&ids, answer("default", &[run.clone()]), asked, later);
+        run["state"] = json!("exited");
+        run["rev"] = json!(11);
+        let at = asked + Duration::from_secs(1);
+        let (item, change) = c.apply("default", parsed(run), at, later).unwrap();
+        assert_eq!(item, format!("dev@1000~{later}"));
+        assert_eq!(notice(&c, &item, change, later).unwrap().job_id, "dev");
+    }
+}
+
 /// A shell that stops ends its jobs, says so, and comes back without them.
 #[test]
 fn what_ended_stays_listed_when_its_shell_no_longer_has_it() {

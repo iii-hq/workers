@@ -272,6 +272,11 @@ pub struct Notice {
     pub change: Change,
     /// The worker's clock.
     pub now_ms: u64,
+    /// The shell's id of the job, for this harness alone: an item's has its run in it, and
+    /// when it was listed again.
+    #[serde(skip)]
+    #[schemars(skip)]
+    job_id: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -287,7 +292,11 @@ fn known_stopper<'de, D: Deserializer<'de>>(from: D) -> Result<Option<StoppedBy>
 /// A job as `shell::background::list` answers it and a notice carries it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Job {
+    /// This run's.
     id: String,
+    /// The job's own. An older shell doesn't say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    job_id: Option<String>,
     session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tool_call_id: Option<String>,
@@ -314,6 +323,13 @@ pub struct Job {
     #[serde(default)]
     bytes: u64,
     rev: u64,
+}
+
+impl Job {
+    fn job_id(&self) -> &str {
+        let cut = || crate::functions::waiting::job_id(&self.id, self.started_at_ms as i64);
+        self.job_id.as_deref().unwrap_or_else(cut)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -876,11 +892,13 @@ async fn refresh(
 }
 
 fn notice(c: &Conversation, id: &str, change: Change, now_ms: u64) -> Option<Notice> {
+    let known = c.jobs.get(id)?;
     Some(Notice {
-        item: c.jobs.get(id)?.item(id, &c.session_id),
+        item: known.item(id, &c.session_id),
         session_id: c.session_id.clone(),
         change,
         now_ms,
+        job_id: known.job.job_id().to_string(),
     })
 }
 
@@ -889,12 +907,11 @@ async fn announce(deps: &Deps) {
     loop {
         let next = deps.background.world().outbox.pop_front();
         let Some(notice) = next else { return };
-        let item = &notice.item;
-        let ended = (!item.state.is_live()).then(|| (item.id.clone(), item.started_at_ms));
+        let ended = (!notice.item.state.is_live()).then(|| notice.job_id.clone());
         let payload = serde_json::to_value(notice).expect("a notice serializes");
         crate::events::emit_void(&deps.iii, ON_CHANGED_ID, payload).await;
-        if let Some((id, started_at_ms)) = ended {
-            crate::functions::waiting::run_ended(deps, &id, started_at_ms).await;
+        if let Some(job_id) = ended {
+            crate::functions::waiting::job_ended(deps, &job_id).await;
         }
     }
 }

@@ -83,6 +83,8 @@ pub struct BackgroundJob {
     /// This run's id: the job's, with its start time when the caller chose
     /// the job's (a chosen id is free again once its record is pruned).
     pub id: String,
+    /// The job's own, as its agent, `shell::status` and `shell::on-job-finished` have it.
+    pub job_id: String,
     /// The session that owns it.
     pub session_id: String,
     /// The agent's call that started it, when the harness said it.
@@ -396,6 +398,7 @@ impl Background {
         );
         BackgroundJob {
             id: self.id.clone(),
+            job_id: record.id.clone(),
             session_id: self.owner.session_id.clone(),
             tool_call_id: self.owner.function_call_id.clone(),
             command: self.command.clone(),
