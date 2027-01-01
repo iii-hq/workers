@@ -178,7 +178,7 @@ iii call cron::schedules::create --json '{
 | Function | Answers |
 |---|---|
 | `cron::schedules::create { … }` | `{ schedule, durable }` |
-| `cron::schedules::update { id, revision?, … }` | `{ schedule, durable }`. An agent update keeps omitted each_run and quiet unless you choose a chat with session_id. Changes the fields it is given; `max_fires: null` and `expires_at: null` take the limit away. `at` with an offset needs `timezone` here, and `missed` and `overlap` stay as they are. With `revision`, refused if the schedule changed since it was read. |
+| `cron::schedules::update { id, revision?, … }` | `{ schedule, durable }`. An agent update keeps omitted harness, each_run and quiet unless you choose a chat with session_id. Send harness: 'iii' to return to iii's own agent. Changes the fields it is given; `max_fires: null` and `expires_at: null` take the limit away. `at` with an offset needs `timezone` here, and `missed` and `overlap` stay as they are. With `revision`, refused if the schedule changed since it was read. |
 | `cron::schedules::pause { id }`, `resume { id }` | `{ schedule, durable }`. What passes while it is paused is not missed. A run in progress goes on, but for one that waits for its model: that one ends. |
 | `cron::schedules::skip { id, scheduled_at, undo? }` | `{ schedule, durable }`. The next fire, the one at `scheduled_at`, [does not run](#saved-schedules); with `undo`, it does after all. |
 | `cron::schedules::delete { id }` | `{ deleted, id }`. Its history goes too; a run in progress goes on, but for one that waits for its model: that one ends. |
