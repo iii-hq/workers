@@ -378,6 +378,32 @@ it('looks after the connection was gone, and fills the open composer', async () 
   off()
 })
 
+// Prevents: a Stop after an outage whose message shows before it is out of the
+// queue, and then a second time.
+it('does not take what a Stop is about to bring back for another browser’s', async () => {
+  const back = 'one\n\nqueued'
+  await boot('one')
+  await open()
+  await act(async () => connect('reconnecting'))
+  const answer = answersLater()
+  vi.mocked(getSession).mockClear()
+  await act(async () => connect('connected'))
+  expect(getSession).toHaveBeenCalled()
+  await act(async () => {
+    await api.saveDraftNow('s_1', { text: back, attachments: [] })
+  })
+  await answer(session(back))
+  expect(text()).toBe('one')
+  // Nor is it looked up before the composer has it.
+  vi.mocked(getSession).mockClear()
+  await comeBack()
+  expect(getSession).not.toHaveBeenCalled()
+  await type(back)
+  await wait(600)
+  expect(text()).toBe(back)
+  expect(setSessionDraft).toHaveBeenCalledExactlyOnceWith('s_1', back, [])
+})
+
 it('looks at the first key after a pause, in a window that kept the focus', async () => {
   await boot()
   await open()
