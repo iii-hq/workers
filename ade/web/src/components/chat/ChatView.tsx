@@ -4641,12 +4641,7 @@ export function ChatView({
     // be new.
     await metadataStored?.(conversation.id)
     await retryTurn(conversation.id)
-  }, [
-    conversation.id,
-    conversation.workingDir,
-    folderForSend,
-    metadataStored,
-  ])
+  }, [conversation.id, conversation.workingDir, folderForSend, metadataStored])
 
   // "No project" in a new chat's folder picker: the chat starts unscoped,
   // and so does the next new chat until a folder is picked again. A chat
