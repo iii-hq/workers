@@ -227,6 +227,9 @@ fn coded(error: Error) -> ObserveRejection {
 /// it is cut here.
 async fn heard_here(deps: &Deps, args: &FeedArgs, heard: Heard) -> Option<Value> {
     let Heard { event, origin } = heard;
+    if crate::clients::session::is_person_only(&event) {
+        return None;
+    }
     if let Some(origin) = &origin
         && heard_by(deps, origin, &args.session_id).await.is_err()
     {
@@ -425,5 +428,33 @@ impl AddedHook for Feeds {
 impl RemovedHook for Feeds {
     async fn on_removed(&self, observer: Observer) {
         self.ends(observer.id()).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::functions::ext_turn::tests::Stack;
+
+    // Prevents: a widget that shows its agent a message before the person lets
+    // it through.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_widget_hears_nothing_of_a_message_that_waits_for_the_person() {
+        let stack = Stack::new().await;
+        let args = json!({ "session_id": "s1", "by": "widget:w@1",
+            "function_id": "session::on-message-added" });
+        let args: FeedArgs = serde_json::from_value(args).unwrap();
+        for (person_only, heard) in [(true, false), (false, true)] {
+            let event = json!({ "session_id": "s1", "origin": { "person_only": person_only } });
+            let event = heard_here(
+                &stack.deps,
+                &args,
+                Heard {
+                    event,
+                    origin: None,
+                },
+            );
+            assert_eq!(event.await.is_some(), heard);
+        }
     }
 }

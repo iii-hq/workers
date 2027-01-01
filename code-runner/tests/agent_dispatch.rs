@@ -2,7 +2,7 @@
 //! must happen before a guest's request can cross the worker boundary.
 //! A guest's `harness::send` also reads the target session's harness, which
 //! `guest_send_check` takes as a reader the tests answer.
-use code_runner::agent_dispatch::{guest_send_check, validate_observer_call};
+use code_runner::agent_dispatch::{guest_send_check, validate_observer_call, without_person_only};
 use code_runner::{node_bus::IIIEngine, python_bus::IIIBridge};
 use iii_node_core::engine::Engine;
 use iii_python_core::runner::GuestBridge;
@@ -163,6 +163,8 @@ const FORBIDDEN: &[&str] = &[
     "harness::filesystem::grant",
     "harness::filesystem::revoke",
     "harness::link-card",
+    "harness::tell",
+    "harness::peers",
     "harness::budget::raise",
     "harness::observe",
     "harness::unobserve",
@@ -752,4 +754,27 @@ async fn a_guest_writes_state_only_in_the_scope_for_scripts() {
         assert!(error.contains(id) && error.contains("scope"), "{error}");
     }
     validate_observer_call("state::get").expect("a read is allowed");
+}
+
+/// Prevents: a message that waits for the person's answer read by a script
+/// before they give it.
+#[test]
+fn a_session_read_has_no_entry_only_the_person_sees() {
+    let card = json!({ "entry_id": "e_1", "origin": { "person_only": true } });
+    let said = json!({ "entry_id": "e_2" });
+    let page = json!({ "messages": [card, said], "has_more": false });
+    assert_eq!(
+        without_person_only("session::messages-tail", page.clone()),
+        json!({ "messages": [said], "has_more": false })
+    );
+    assert_eq!(without_person_only("shop::list", page.clone()), page);
+    let one = |entry: &Value| json!({ "entry": entry });
+    assert_eq!(
+        without_person_only("session::get-message", one(&card)),
+        Value::Null
+    );
+    assert_eq!(
+        without_person_only("session::get-message", one(&said)),
+        one(&said)
+    );
 }

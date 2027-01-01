@@ -408,7 +408,7 @@ describe('what a message may ask', () => {
 })
 
 describe('message.json', () => {
-  const { descriptors, folds, heights, crews, rules } = JSON.parse(
+  const { descriptors, folds, shell, heights, crews, rules } = JSON.parse(
     readFileSync(join(pkg, 'vectors/message.json'), 'utf8'),
   )
 
@@ -419,6 +419,26 @@ describe('message.json', () => {
       if (beside) expect(has, name).toBe(d.messages ? 'messages' : 'nothing')
     }
     expect(new Set(descriptors.map((c: { has: string }) => c.has))).toEqual(new Set(['all', 'messages', 'nothing']))
+  })
+
+  it('takes a command for a call only when it begins with iii, and names another engine in none', () => {
+    type Case = { engine: { port: number; namespace: string } | null; command: string; call: { fn: string } | null }
+    expect(new Set(shell.map((c: Case) => JSON.stringify([c.engine, c.command]))).size).toBe(shell.length)
+    for (const { engine, command, call } of shell as Case[]) {
+      if (!call) continue
+      expect(command).toMatch(/^(\/\S+\/)?(iii|(bash|zsh) -l?c ['"]iii) /)
+      expect(command).toContain(`call ${call.fn}`)
+      for (const [, port] of command.matchAll(/(?:--port[= ]|:)(\d{5})\b/g))
+        expect(Number(port), command).toBe(engine?.port)
+      for (const [, name] of command.matchAll(/(?:--namespace[= ]| -n ?)(\w+)/g))
+        expect(name, command).toBe(engine?.namespace)
+    }
+    for (const way of ['--engine', '--address', '--port', '--namespace', '-n ', 'III_URL']) {
+      expect(
+        shell.some((c: Case) => !c.call && c.command.includes(way)),
+        way,
+      ).toBe(true)
+    }
   })
 
   it('lets nothing out of a message that neither its declaration names nor a press asked for', () => {
