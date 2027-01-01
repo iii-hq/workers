@@ -186,6 +186,7 @@ export function ConversationDetailsDialog({
   const [autocompactError, setAutocompactError] = useState<string | null>(null)
   /** Everything the person can change, as it was on opening. */
   const openedWith = useRef('')
+  const opened = useRef(draft)
   const editable = (
     details: ConversationDetailsDraft,
     choice: AutocompactChoice,
@@ -216,7 +217,8 @@ export function ConversationDetailsDialog({
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-seeded per open, not on every live update
   useEffect(() => {
     if (!open) return
-    setDraft(detailsDraftOf(conversation))
+    opened.current = detailsDraftOf(conversation)
+    setDraft(opened.current)
     setError(null)
     setSaving(false)
     const own = autocompactOf(conversation)
@@ -225,11 +227,7 @@ export function ConversationDetailsDialog({
     setAutocompactSeed(seed)
     setAutocompactText(formatTokens(seed))
     setAutocompactError(null)
-    openedWith.current = editable(
-      detailsDraftOf(conversation),
-      own.mode,
-      formatTokens(seed),
-    )
+    openedWith.current = editable(opened.current, own.mode, formatTokens(seed))
     const frame = requestAnimationFrame(() => {
       if (openOnAutocompact && autocompactRef.current) {
         autocompactRef.current.focus()
@@ -264,11 +262,18 @@ export function ConversationDetailsDialog({
 
   const submit = async () => {
     if (!canSave) return
-    let next = draft
+    // What the person left alone can have changed elsewhere since: that stays.
+    const { title, projectId } = opened.current
+    const now = detailsDraftOf(conversation)
+    let next = {
+      ...draft,
+      ...(draft.title === title ? { title: now.title } : {}),
+      ...(draft.projectId === projectId ? { projectId: now.projectId } : {}),
+    }
     if (showAutocompact && !autocompactLocked) {
       const autocompact = autocompactDraft()
       if (!autocompact) return
-      next = { ...draft, autocompact }
+      next = { ...next, autocompact }
     }
     setSaving(true)
     setError(null)
