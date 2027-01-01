@@ -121,7 +121,7 @@ report changes.
   worker's content function, returning `{ content, content_type? }` for
   `{ path }`. Once the observer is active the ADE worker calls the function
   with `{ path }` for that observer alone, and its deliver hook calls the
-  content function through the observer. A later observer of the same path
+  content function through the observer. A later observer of the same path and target
   supersedes the earlier one (`UI_ASSET_SUPERSEDED`); a content fetch that
   fails rejects the observer (`UI_ASSET_FETCH_FAILED`).
 - `ade::ui::on-assets-changed` — a tab's live-update feed, no args. Each

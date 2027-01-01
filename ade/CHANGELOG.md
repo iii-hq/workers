@@ -335,3 +335,4 @@
   `attached-file` tag, iii's source code for example, reaches the agent whole. The tag is written with a
   backslash there (`<\/attached-file>`), and a `<` in a file's name no longer reads as a tag. The chip
   and the stored original are as before.
+- A worker's page comes back when another worker that served the same file is gone.
