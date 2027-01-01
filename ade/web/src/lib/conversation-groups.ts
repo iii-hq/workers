@@ -71,6 +71,8 @@ export interface ConversationGroup {
   noProject?: boolean
   /** Filed under Archived: the Archived section itself, or a project in it. */
   archived?: boolean
+  /** What stands aside below the others, folded at first (`list-sections`). */
+  shelf?: 'working' | 'snoozed'
   /** A harness's section (Group by Harness): the harness that runs its chats. */
   harnessId?: string
 }
@@ -347,6 +349,21 @@ function containsConversation(node: ConvNode, id: string): boolean {
   )
 }
 
+/** Whether a chat stands under Archived: by itself, or with its project. */
+export function isFiledAway(
+  arrangement: ChatListArrangement,
+  chatProjects?: readonly ChatProject[],
+): (node: ConvNode) => boolean {
+  const chats = new Set(arrangement.archivedChats)
+  const groups = new Set(arrangement.archivedGroups)
+  return (node) => {
+    if (chats.has(node.conversation.id)) return true
+    if (groups.size === 0) return false
+    const projectKey = projectGroupKeyOf(node, chatProjects)
+    return projectKey !== null && groups.has(projectKey)
+  }
+}
+
 export function groupConversationRoots(
   roots: ConvNode[],
   grouping: ConversationGrouping,
@@ -375,6 +392,14 @@ export function groupConversationRoots(
       pinnedRoots.push(node)
     else rest.push(node)
   }
+  // The one archived last leads. A chat of an archived project was not filed
+  // itself and follows.
+  const filedAt = new Map(
+    arrangement.archivedChats.map((id, index) => [id, index]),
+  )
+  const place = (node: ConvNode) =>
+    filedAt.get(node.conversation.id) ?? filedAt.size
+  archivedRoots.sort((a, b) => place(a) - place(b))
   // The set iterates in pin order, which the reader arranges by dragging.
   const pinOrder = new Map([...pinned].map((id, index) => [id, index]))
   pinnedRoots.sort(

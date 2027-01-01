@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { rowActivity, rowActivityLabel } from './chat-row-activity'
+import { chatStance, rowActivity, rowActivityLabel } from './chat-row-activity'
 
 describe('rowActivity', () => {
   it('maps every harness working phase', () => {
@@ -64,6 +64,15 @@ describe('rowActivity', () => {
     expect(rowActivity({ status: 'done', needsYou: 'approval' })).toBe(
       'approval',
     )
+  })
+
+  it('is no failure at a limit that the chat goes on after by itself', () => {
+    const waits = { status: 'error', carriesOn: { untilMs: 9 } } as const
+    expect(rowActivity(waits)).toBe('limit-wait')
+    expect(chatStance(waits)).toBe('works')
+    expect(rowActivity({ ...waits, needsYou: 'question' })).toBe('question')
+    // It goes on already, and the wait's end wasn't heard yet.
+    expect(rowActivity({ ...waits, status: 'working' })).toBe('thinking')
   })
 
   it('tells a used-up limit from any other failure by its code', () => {

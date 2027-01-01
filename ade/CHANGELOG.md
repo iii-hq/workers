@@ -81,6 +81,34 @@
   the badges, the Context panel and links in a reply show it too, for every service whose worker says
   it, not only GitHub. The list asks nobody by itself: it shows what was read last and says so when
   you rest on it, and a grey dot means that checks ran then and nobody has looked since.
+- **Archive in the chat list archives the chat, on every device.** It only filed the chat in that
+  browser. Archive, Unarchive and Undo now go through `session::archive` and `session::unarchive`, and
+  the Archived section shows what any device archived, the last one first. A chat that works, or whose
+  sub-agent does, can't be archived; one that waits for you asks first, and the folded section says
+  when a chat in it waits. Writing in an archived chat brings it back. What a browser had filed by
+  itself stays there: a line in the section counts it and offers to archive it everywhere. Archived
+  projects are still per browser. A session-manager without the two functions: as before.
+- **A Working section, if you want one.** "Working section" in the list's view options moves the chats
+  at work into a folded section below the others, the one you wrote to last on top. A chat comes back
+  two seconds after its turn, so the list stays still between two turns, and at once when it needs you
+  or failed. Pinned and snoozed chats stay where they are, and a chat that only waits for an observer
+  is not at work. Off at first; needs a harness with the Needs-you index.
+- **Snooze a chat.** The clock on its row, its menu or the command palette puts it aside for an hour,
+  until this evening, tomorrow, next week, a time of your own, or until you wake it. It stands under
+  "Snoozed" at the end of the list, folded, the first to wake on top, and comes back to its place by
+  itself, on every device. It comes back early when it needs you: an approval, a new question or a
+  failure. A turn that merely ends leaves it asleep, and a question that was open before stays put
+  off. Undo gives an earlier time back, unless the chat needs you by then or was changed elsewhere;
+  with the list out of sight it is above the message. Snoozing the open chat goes on to the next one;
+  a sleeping chat you open says how long is left, with "Wake now", and does not ring when its turn
+  ends. "Woke" stays on a row until you open the chat. Needs a session-manager with `session::snooze`
+  and a harness that wakes a snoozed chat when it needs you; with older ones nothing changes.
+- **A chat at its usage limit says when it carries on.** Where it goes on by itself once the limit is
+  back, its row says "Waits until 23:00" in grey instead of "Limited", and resting on the row says it in
+  full. It counts as a chat at work for the Working section, and a snooze holds, since nobody is needed.
+  Until the time is known it says "Waiting". A sleeping chat that stops at its limit does not ring.
+  Needs a harness with
+  `harness::usage-limits::list`; with an older one the row says "Limited", or "Failed", as before.
 - **An ACP agent's requests follow the permission mode in the composer.** With an acp-client
   that follows it, Manual, Auto and Full count for the requests Codex and the other ACP agents send. Codex in its
   default mode, Auto review, sends none. Where

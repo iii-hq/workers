@@ -4,10 +4,10 @@
  *
  * Changed for iii: everything comes in as props, nothing from a store; the
  * console's tokens and tooltip. The list around it keeps its own ways, so the
- * row takes them in: `controls` (its pin and ⋯, where T3 has snooze and
- * settle), `tag`, `caret`, `surfaceProps` (drag, names, test hooks). Renaming
- * opens the details dialog, so there is no field in the row. Left out: outline
- * rows, selecting several, jump hints, snooze and settle.
+ * row takes them in: `controls` (its pin, clock, archive and ⋯, where T3 has
+ * snooze and settle), `tag`, `caret`, `surfaceProps` (drag, names, test hooks).
+ * Renaming opens the details dialog, so there is no field in the row. Left out:
+ * outline rows, selecting several, jump hints and settle.
  */
 import { Pin, PinOff, SquarePen } from '@iii-workers/icons'
 import {
@@ -16,6 +16,7 @@ import {
   type MouseEvent,
   useState,
 } from 'react'
+import { SnoozeWakeLabel } from '@/components/chat/SnoozeMenu'
 import type { SidebarRowItemId } from '@/lib/sidebar-row-layout'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
@@ -36,6 +37,7 @@ import {
   RelativeTimeLabel,
   resolveSidebarThreadStatus,
   ThreadTopStatusLabel,
+  WokeLabel,
 } from './ThreadTopStatus'
 import {
   resolveThreadActivityTimestamp,
@@ -132,13 +134,18 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
     </span>
   )
   // The status takes the time's place, wherever the layout puts the time.
-  const time = topStatus ? (
+  const saysMore = Boolean(props.snooze || topStatus || props.hasWoken)
+  const time = props.snooze ? (
+    <SnoozeWakeLabel until={props.snooze.until} />
+  ) : topStatus ? (
     <ThreadTopStatusLabel
       topStatus={topStatus}
       status={status}
       thread={thread}
       iconOnly={props.signOnly}
     />
+  ) : props.hasWoken ? (
+    <WokeLabel iconOnly={variant !== 'card'} />
   ) : (
     <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
   )
@@ -199,7 +206,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
   // One-line rows always show it there. A hidden time leaves the status in the corner, so a status
   // never goes missing.
   const ownsTime = variant !== 'card' || slotTime !== undefined
-  const slot = ownsTime || (topStatus && !shows('time')) ? time : null
+  const slot = ownsTime || (saysMore && !shows('time')) ? time : null
   const statusSlot = <SidebarStatusSlot row={props}>{slot}</SidebarStatusSlot>
 
   const metaLine =

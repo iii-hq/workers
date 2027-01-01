@@ -270,6 +270,120 @@ function eachOnce(
   return [...byId.values()]
 }
 
+const ARCHIVE_PAGE_LIMIT = 50
+
+/**
+ * A page of the archived conversations, the one archived last first. Ask only
+ * an engine with `session::archive`: one from before it ignores `archived`
+ * and answers with every chat.
+ */
+export async function listArchivedSessions(
+  cursor?: string,
+): Promise<{ sessions: SessionMeta[]; end: string | null }> {
+  const client = await getIiiClient()
+  const resp = await client.call<{
+    sessions?: SessionMeta[]
+    next_cursor?: string | null
+  }>(
+    'session::list',
+    {
+      limit: ARCHIVE_PAGE_LIMIT,
+      order: 'archived_desc',
+      archived: 'only',
+      roots: true,
+      side_chats: false,
+      ...(cursor ? { cursor } : {}),
+    },
+    { timeoutMs: 10_000 },
+  )
+  return { sessions: resp?.sessions ?? [], end: resp?.next_cursor || null }
+}
+
+/** Archive a conversation for every device, or bring it back. */
+export async function setSessionArchived(
+  sessionId: string,
+  archived: boolean,
+): Promise<void> {
+  const client = await getIiiClient()
+  await client.call(
+    archived ? 'session::archive' : 'session::unarchive',
+    { session_id: sessionId },
+    { timeoutMs: 10_000 },
+  )
+}
+
+/** A reader of what a filter leaves takes this many pages at most. */
+const PLACED_PAGES = 20
+
+/**
+ * The main chats a person put aside, wherever they stand in the list: the
+ * snoozed ones, the first to wake first. Ask only an engine with
+ * `session::snooze`: another ignores the filter and answers with every chat.
+ */
+export function listSnoozedSessions(): Promise<PlacedSessions> {
+  return listPlaced({ snoozed: 'only', order: 'snoozed_asc' })
+}
+
+export interface PlacedSessions {
+  sessions: SessionMeta[]
+  /** Every one of them is here: what is missing isn't one any more. */
+  complete: boolean
+}
+
+async function listPlaced(
+  filter: Record<string, unknown>,
+): Promise<PlacedSessions> {
+  const client = await getIiiClient()
+  const sessions: SessionMeta[] = []
+  let cursor: string | null = null
+  for (let page = 0; page < PLACED_PAGES; page++) {
+    const resp: {
+      sessions?: SessionMeta[]
+      next_cursor?: string | null
+    } | null = await client.call(
+      'session::list',
+      {
+        limit: LIST_PAGE_LIMIT,
+        archived: 'exclude',
+        roots: true,
+        side_chats: false,
+        ...filter,
+        ...(cursor ? { cursor } : {}),
+      },
+      { timeoutMs: 10_000 },
+    )
+    sessions.push(...(resp?.sessions ?? []))
+    cursor = resp?.next_cursor || null
+    if (cursor === null) return { sessions, complete: true }
+  }
+  return { sessions, complete: false }
+}
+
+/** Put a main chat to sleep until `until` (epoch ms), or for good without. */
+export async function snoozeSession(
+  sessionId: string,
+  until?: number,
+): Promise<SessionMeta> {
+  const client = await getIiiClient()
+  const { meta } = await client.call<{ meta: SessionMeta }>(
+    'session::snooze',
+    { session_id: sessionId, ...(until === undefined ? {} : { until }) },
+    { timeoutMs: 10_000 },
+  )
+  return meta
+}
+
+/** Wake it. Nothing happens to one that is awake. */
+export async function unsnoozeSession(sessionId: string): Promise<SessionMeta> {
+  const client = await getIiiClient()
+  const { meta } = await client.call<{ meta: SessionMeta }>(
+    'session::unsnooze',
+    { session_id: sessionId },
+    { timeoutMs: 10_000 },
+  )
+  return meta
+}
+
 /** A half-open `[start, end)` slice of a string, in UTF-16 code units. */
 export type TextRange = readonly [number, number]
 

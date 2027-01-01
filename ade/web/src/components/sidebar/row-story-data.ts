@@ -84,6 +84,14 @@ export const EVERY_STATUS: readonly {
     }),
   },
   {
+    conversation: storyChat('limit-wait', 'Port the test suite', {
+      status: 'error',
+      statusReason: "The provider's plan reached its usage limit.",
+      statusFailure: { code: 'llm.usage_limit' },
+      carriesOn: { untilMs: Date.now() + 3 * 3_600_000 },
+    }),
+  },
+  {
     conversation: storyChat('failed', 'Benchmark the cache', {
       status: 'error',
       statusReason: 'model unavailable',

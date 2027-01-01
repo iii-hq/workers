@@ -39,6 +39,8 @@ export interface ThreadRuntimeSummary {
   readonly lastErrorClass: 'usage_limit' | null
   /** When a used-up limit resets (ISO), when the provider said it. */
   readonly limitResetsAt?: string | null
+  /** When it goes on by itself (ISO), for one that waits for its limit. */
+  readonly carriesOnAt?: string | null
 }
 
 interface ThreadRunSummary {

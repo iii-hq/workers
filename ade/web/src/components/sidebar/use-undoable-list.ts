@@ -1,5 +1,8 @@
 import { useCallback } from 'react'
+import type { ArchivedConversations } from '@/hooks/use-archived-conversations'
 import type { useChatListArrangement } from '@/lib/chat-list-arrangement'
+import { errText } from '@/lib/errors'
+import { tellListFailure } from '@/lib/list-failure'
 import type { usePinnedConversations } from '@/lib/pinned-conversations'
 import { offerUndo } from '@/lib/undo-offers'
 
@@ -31,6 +34,8 @@ export function useUndoableList(
     ReturnType<typeof useChatListArrangement>,
     'archivedChats' | 'archivedGroups' | 'archiveChat' | 'archiveGroup'
   >,
+  /** The archive the engine keeps; without it chats are filed in this browser. */
+  engine?: Pick<ArchivedConversations, 'chats' | 'set'>,
 ) {
   const pin = useCallback(
     (id: string) => {
@@ -46,21 +51,37 @@ export function useUndoableList(
   )
   const archive = useCallback(
     (id: string) => {
-      const archived = archivedChats.has(id)
+      const inEngine = engine?.chats.some((chat) => chat.id === id) ?? false
+      const archived = inEngine || archivedChats.has(id)
       // An archived chat leaves Pinned too: it is out of the way.
       const at = archived ? -1 : pinnedIds.indexOf(id)
       if (at !== -1) setPin(id, null)
-      archiveChat(id, !archived)
-      offerUndo({
+      const move = async (to: boolean) => {
+        // On its way there or back it may be filed here as well.
+        if (!to && inEngine) archiveChat(id, false)
+        // One filed only in this browser is taken out of it only here.
+        const result = archived && !inEngine ? null : await engine?.set(id, to)
+        if (!result) archiveChat(id, to)
+        else if (result.error !== undefined && result.archived !== to) {
+          takeBack()
+          if (at !== -1) setPin(id, at)
+          tellListFailure(
+            `The chat was not ${to ? 'archived' : 'unarchived'}: ${errText(result.error)}`,
+          )
+        }
+      }
+      tellListFailure(null)
+      const takeBack = offerUndo({
         kind: archived ? 'unarchive' : 'archive',
         summary: said(archived ? 'unarchived' : 'archived', 'chat'),
         undo: () => {
-          archiveChat(id, archived)
+          void move(archived)
           if (at !== -1) setPin(id, at)
         },
       })
+      void move(!archived)
     },
-    [archivedChats, pinnedIds, setPin, archiveChat],
+    [archivedChats, pinnedIds, setPin, archiveChat, engine],
   )
   const archiveProject = useCallback(
     (key: string) => {

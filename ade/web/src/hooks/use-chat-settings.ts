@@ -25,6 +25,7 @@ import {
   parseClaudeAutoCompact,
 } from '@/lib/claude-auto-compact'
 import { getIiiClient } from '@/lib/iii-client'
+import { parseCarryOnSetting } from '@/lib/limit-waits'
 import {
   type ClaudeCodeSettings,
   parseClaudeCodeSettings,
@@ -215,6 +216,11 @@ export interface ChatSettingsApi {
   claudeAutoCompact: ClaudeAutoCompact | null
   /** A rejection is thrown back with the shown value restored. */
   setClaudeAutoCompact: (value: ClaudeAutoCompact) => Promise<void>
+  /**
+   * Chats carry on by themselves after a usage limit (`limits.carry_on`): null
+   * until the settings are read, and on a harness without it.
+   */
+  carryOn: boolean | null
 }
 
 export function useChatSettings(enabled = true): ChatSettingsApi {
@@ -262,6 +268,7 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       setSkipPermissions,
       claudeAutoCompact: parseClaudeAutoCompact(current.settings),
       setClaudeAutoCompact,
+      carryOn: parseCarryOnSetting(current.settings),
     }),
     [available, current],
   )

@@ -18,6 +18,8 @@ export type ConversationRowActions = {
   toggleTree: (id: string) => void
   togglePin: (id: string) => void
   toggleArchive: (id: string) => void
+  snooze: (id: string, to: { until?: number }, keyboard: boolean) => void
+  wake: (id: string, keyboard: boolean) => void
   /** The handlers to rearrange a chat in its section, as it stands now. */
   reorder: (groupKey: string, id: string) => ReorderHandlers | undefined
 }
@@ -28,7 +30,7 @@ interface ListedConversationRowProps {
   /** What this list can do at all. */
   can: Readonly<
     Record<
-      'saveDetails' | 'moveToProject' | 'discardDraft' | 'dropFiles',
+      'saveDetails' | 'moveToProject' | 'discardDraft' | 'dropFiles' | 'snooze',
       boolean
     >
   >
@@ -47,6 +49,13 @@ interface ListedConversationRowProps {
   pinned: boolean
   canPin: boolean
   archived: boolean
+  /** Why it can't be archived by itself, for a child that stands alone. */
+  archivedWith: string | undefined
+  asleep: boolean
+  wakesAt: number | undefined
+  woke: boolean
+  /** Why it can't be snoozed. */
+  snoozeHold: string | undefined
   /** The section it can be rearranged in. */
   reorderIn: string | undefined
   dragging: boolean
@@ -66,6 +75,8 @@ export const ListedConversationRow = memo(function ListedConversationRow({
   view,
   depth,
   canPin,
+  asleep,
+  snoozeHold,
   reorderIn,
   dragging,
   canMoveUp,
@@ -105,7 +116,21 @@ export const ListedConversationRow = memo(function ListedConversationRow({
       onToggleTree={() => actions.toggleTree(id)}
       onTogglePin={canPin ? () => actions.togglePin(id) : undefined}
       onToggleArchive={
-        depth === 0 ? () => actions.toggleArchive(id) : undefined
+        depth === 0 && !row.archivedWith
+          ? () => actions.toggleArchive(id)
+          : undefined
+      }
+      snooze={
+        can.snooze && depth === 0 && !row.archived
+          ? {
+              asleep,
+              hold: snoozeHold,
+              onSnooze: (to, keyboard) => actions.snooze(id, to, keyboard),
+              onWake: snoozeHold
+                ? undefined
+                : (keyboard) => actions.wake(id, keyboard),
+            }
+          : undefined
       }
       reorder={
         reorderIn === undefined

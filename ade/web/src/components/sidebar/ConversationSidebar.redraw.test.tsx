@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -9,6 +9,7 @@ import {
   waitingCopies,
   withObserverWaiting,
 } from '@/hooks/use-observer-waiting'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { noteChecks, resetKnownChecksForTests } from '@/lib/known-checks'
 import { PINNED_CONVERSATIONS_KEY } from '@/lib/pinned-conversations'
 import type { Conversation } from '@/types/chat'
@@ -56,6 +57,7 @@ let host: HTMLElement
 const render = (
   conversations: Conversation[],
   onSelect: (id: string) => void = () => {},
+  can: Partial<ComponentProps<typeof ConversationSidebar>> = {},
 ) => {
   drawn.length = 0
   act(() =>
@@ -71,6 +73,7 @@ const render = (
           onDiscardDraft={() => {}}
           onDropFiles={() => {}}
           badgesOf={conversationBadges}
+          {...can}
         />
       </TooltipProvider>,
     ),
@@ -210,6 +213,41 @@ it('draws only the row whose linked item stands otherwise', () => {
     ),
   )
   expect(drawn).toEqual(['streaming'])
+})
+
+it('draws only that row where chats sleep and work', async () => {
+  vi.useFakeTimers()
+  setChatCapabilitiesForTests({ needsYou: true })
+  localStorage.setItem('iii-chat-list-view', '{"workingSection":true}')
+  localStorage.setItem(
+    'iii-chat-groups-collapsed',
+    '["open:snoozed","open:working"]',
+  )
+  const placed = [
+    ...chats,
+    chat('sleeps', { snoozed: { at: 1, until: Date.now() + 9 * 60_000 } }),
+    chat('works', { status: 'working' }),
+  ]
+  const can = {
+    needsKnown: true,
+    snooze: { available: true, snooze: () => {}, wake: () => {} },
+  }
+  render(placed, undefined, can)
+  expect(new Set(drawn).size).toBe(24)
+  const next = placed.map((c) =>
+    c.id === 'streaming' ? { ...c, updatedAt: 2 } : c,
+  )
+  render(next, undefined, can)
+  expect(drawn).toEqual(['streaming'])
+  // The clock ticks: a label may change, no row is drawn for it.
+  drawn.length = 0
+  await act(async () => void (await vi.advanceTimersByTimeAsync(5 * 60_000)))
+  expect(drawn).toEqual([])
+  // One is due: that one.
+  await act(async () => void (await vi.advanceTimersByTimeAsync(5 * 60_000)))
+  expect(drawn).toEqual(['sleeps'])
+  setChatCapabilitiesForTests(null)
+  vi.useRealTimers()
 })
 
 it('leaves the rows alone that wait on the reader or an observer', () => {

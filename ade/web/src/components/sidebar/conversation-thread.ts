@@ -93,6 +93,14 @@ function runOf(
         runtime: runtime('idle'),
         latestRun: { status: 'completed', completedAt: since },
       }
+    case 'limit-wait':
+      return {
+        ...rest,
+        runtime: {
+          ...runtime('idle'),
+          carriesOnAt: isoOrNull(conversation.carriesOn?.untilMs),
+        },
+      }
     // It stays until the chat goes on: opening it doesn't give the plan back.
     case 'limited':
       return {
@@ -290,7 +298,7 @@ export function rowProject(
 
 /** Where a chat stands in the list. */
 export interface ConversationRowPlace {
-  group: Pick<ConversationGroup, 'archived'>
+  group: Pick<ConversationGroup, 'archived' | 'shelf'>
   underProject: boolean
   depth: number
   runningSubagentCount: number
@@ -339,7 +347,7 @@ export function conversationRowView(
   // Compact, every sub-agent and what is filed away is one line whatever the
   // layout says. Every other chat is a card, so that its title never shares a
   // line with its status.
-  const filed = place.group.archived
+  const filed = place.group.archived || place.group.shelf === 'snoozed'
   const variant =
     context.rows === 'compact' || place.depth > 0 || (filed && underProject)
       ? 'folder'
@@ -432,6 +440,7 @@ export function conversationRowViews(context: ConversationRowContext) {
   ): ConversationRowView => {
     const at = [
       place.group.archived,
+      place.group.shelf,
       place.underProject,
       place.depth > 0,
       place.runningSubagentCount,

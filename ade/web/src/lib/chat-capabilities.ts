@@ -7,6 +7,9 @@
  * | Capability       | Function                    | Without it                                   |
  * |------------------|-----------------------------|----------------------------------------------|
  * | `patchMeta`      | `session::patch-meta`       | read-modify-write through `session::set-meta` |
+ * | `archive`        | `session::archive`          | chats are archived per browser                |
+ * | `snooze`         | `session::snooze`           | no Snooze anywhere                            |
+ * | `needsYou`       | `harness::needs-you::list`  | no Working section and no Snooze              |
  * | `folders`        | `harness::folders::list`    | the old `harness::projects::*` folder catalogue |
  * | `projects`       | `harness::projects::create` | no projects UI; the list groups by folder     |
  * | `setDescription` | `harness::set-description`  | descriptions by hand; no agent switch         |
@@ -16,6 +19,7 @@
  * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
+ * | `limits`         | `harness::usage-limits::list`     | a chat at its usage limit only shows its failure |
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |
  * | `tmuxCredential` | `tmux::accounts::credential`| "Update tmux" (with the two above)            |
  * | `autocompact`    | `harness::autocompact::models` | no Auto-compact setting, section, row, tick or chip (phase 3, D168) |
@@ -55,6 +59,12 @@ export interface ChatCapabilities {
   /** The catalogue has been read at least once. */
   loaded: boolean
   patchMeta: boolean
+  /** `session::archive`: chats are archived for every device, not per browser. */
+  archive: boolean
+  /** `session::snooze`: chats can be put to sleep, for every device. */
+  snooze: boolean
+  /** `harness::needs-you::list`: which chats wait on the person. */
+  needsYou: boolean
   folders: boolean
   projects: boolean
   setDescription: boolean
@@ -67,6 +77,8 @@ export interface ChatCapabilities {
   sideChats: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
   harnessRetry: boolean
+  /** `harness::usage-limits::list`: chats wait at a usage limit and say so. */
+  limits: boolean
   /** `tmux::accounts::list`: a tmux worker with Claude Code accounts. */
   tmuxAccounts: boolean
   /** `tmux::accounts::credential`: a tmux worker new enough for the Chat. */
@@ -122,6 +134,9 @@ type FunctionCapability = Exclude<
 
 export const CAPABILITY_FUNCTIONS = {
   patchMeta: 'session::patch-meta',
+  archive: 'session::archive',
+  snooze: 'session::snooze',
+  needsYou: 'harness::needs-you::list',
   folders: 'harness::folders::list',
   projects: 'harness::projects::create',
   setDescription: 'harness::set-description',
@@ -131,6 +146,7 @@ export const CAPABILITY_FUNCTIONS = {
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
   harnessRetry: 'harness::retry',
+  limits: 'harness::usage-limits::list',
   tmuxAccounts: 'tmux::accounts::list',
   tmuxCredential: 'tmux::accounts::credential',
   autocompact: 'harness::autocompact::models',
@@ -144,6 +160,9 @@ export const CAPABILITY_FUNCTIONS = {
 export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   loaded: false,
   patchMeta: false,
+  archive: false,
+  snooze: false,
+  needsYou: false,
   folders: false,
   projects: false,
   setDescription: false,
@@ -153,6 +172,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   chatSettings: false,
   sideChats: false,
   harnessRetry: false,
+  limits: false,
   tmuxAccounts: false,
   tmuxCredential: false,
   claudeAccounts: false,
@@ -237,6 +257,9 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
   return {
     loaded: true,
     patchMeta: ids.has(CAPABILITY_FUNCTIONS.patchMeta),
+    archive: ids.has(CAPABILITY_FUNCTIONS.archive),
+    snooze: ids.has(CAPABILITY_FUNCTIONS.snooze),
+    needsYou: ids.has(CAPABILITY_FUNCTIONS.needsYou),
     folders: ids.has(CAPABILITY_FUNCTIONS.folders),
     projects: ids.has(CAPABILITY_FUNCTIONS.projects),
     setDescription: ids.has(CAPABILITY_FUNCTIONS.setDescription),
@@ -246,6 +269,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
+    limits: ids.has(CAPABILITY_FUNCTIONS.limits),
     tmuxAccounts: ids.has(CAPABILITY_FUNCTIONS.tmuxAccounts),
     tmuxCredential: ids.has(CAPABILITY_FUNCTIONS.tmuxCredential),
     claudeAccounts:
@@ -275,7 +299,10 @@ export async function refreshChatCapabilities(): Promise<ChatCapabilities> {
       'engine::functions::list',
       CATALOG_REQUEST,
     )
-    if (seq === readSeq && !frozen) set(capabilitiesFromCatalog(response))
+    // The first answer counts even when a newer read has begun: until then
+    // nothing is known at all.
+    if ((seq === readSeq || !current.loaded) && !frozen)
+      set(capabilitiesFromCatalog(response))
   } catch {
     // keep the last known answer
   }
