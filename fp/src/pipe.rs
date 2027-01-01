@@ -819,6 +819,7 @@ fn forbidden_unprefixed_step(
     if function_id.starts_with("shell::scm::")
         || function_id.starts_with("github::webhooks::")
         || function_id.starts_with("ade::conversations::")
+        || function_id.starts_with("directory::mine::")
         || matches!(
             function_id,
             "directory::pre-generate"

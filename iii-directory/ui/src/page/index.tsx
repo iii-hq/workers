@@ -1,12 +1,11 @@
 /**
  * The directory page (page `directory`): everything that shapes what an
  * agent knows and does, in one place — agent profiles, the skills they
- * read, and kits that install both together.
+ * read, kits that install both together, and your own setup.
  *
- * One layout for every section: a library column (section tabs, search,
- * grouped entries) beside the open document. All three sections stay
- * MOUNTED (the inactive ones are hidden) so an unsaved draft survives
- * switching between them.
+ * The editors share a library column (section tabs, search,
+ * grouped entries) beside the open document. They stay mounted so an
+ * unsaved draft survives switching tabs. My setup reads afresh on open.
  */
 
 import {
@@ -25,6 +24,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { kitsApi, useKitsChange } from '../kits/api'
 import { type KitsRoute, KitsView } from '../kits/KitsView'
 import { ago } from '../lib/format'
+import { MineView } from '../mine/MineView'
 import { AgentForm, AgentFormSkeleton, TokenIcon } from './agent-fields'
 import { type BrowserAdapter, CollectionBrowser } from './browser'
 import { PAGE_TITLE } from './title'
@@ -252,8 +252,8 @@ export const agentsAdapter: BrowserAdapter = {
   },
 }
 
-type Collection = 'skills' | 'agents' | 'kits'
-type FileCollection = Exclude<Collection, 'kits'>
+type FileCollection = 'skills' | 'agents'
+type Collection = FileCollection | 'kits' | 'mine'
 
 interface PendingCollectionAction {
   id: number
@@ -263,11 +263,12 @@ interface PendingCollectionAction {
 }
 
 /** The sections, in tab order: who the agent is, what it knows, and
- * bundles of both. */
+ * bundles of both, then the personal overview. */
 export const COLLECTIONS: { value: Collection; label: string }[] = [
   { value: 'agents', label: 'Agents' },
   { value: 'skills', label: 'Skills' },
   { value: 'kits', label: 'Kits' },
+  { value: 'mine', label: 'My setup' },
 ]
 
 const FILE_COLLECTIONS: FileCollection[] = ['agents', 'skills']
@@ -314,7 +315,12 @@ function SectionTabs({
   return (
     <div ref={wrapRef} className="dir-sections-wrap">
       <ShadcnTabs value={value} onValueChange={(next) => onChange(next as Collection)} className="dir-sections-root">
-        <ShadcnTabsList variant="line" activateOnFocus className="dir-sections" aria-label="Agents, skills and kits">
+        <ShadcnTabsList
+          variant="line"
+          activateOnFocus
+          className="dir-sections"
+          aria-label="Agents, skills, kits and my setup"
+        >
           {COLLECTIONS.map((c) => {
             const count = counts[c.value]
             return (
@@ -337,7 +343,7 @@ function SectionTabs({
   )
 }
 
-/** The `directory` page: section tabs over three always-mounted sections (agents, skills, kits), routed by panel context. */
+/** The directory page, routed by panel context. */
 export function DirectoryPage({
   host,
   panelSide = 'left',
@@ -387,6 +393,10 @@ export function DirectoryPage({
     if (!context || typeof collectionValue !== 'string' || !COLLECTIONS.some((c) => c.value === collectionValue)) {
       return
     }
+    if (collectionValue === 'mine') {
+      setCollection('mine')
+      return
+    }
     if (collectionValue === 'kits') {
       setCollection('kits')
       setKitsRoute(kitsRouteFromContext(context))
@@ -405,7 +415,7 @@ export function DirectoryPage({
     })
   }, [panelContext, setCollection])
 
-  // Kits screens open a profile or skill in its own section.
+  // Kits and My setup open a profile or skill in its own section.
   const openEntry = useCallback(
     (target: FileCollection, key: string) => {
       setCollection(target)
@@ -438,7 +448,7 @@ export function DirectoryPage({
       <PageHeader
         icon={<LibraryIcon />}
         title={PAGE_TITLE}
-        description="Agent profiles, the skills they read, and kits that install both"
+        description="Agent profiles, skills, kits and your setup"
         onClose={onRequestClose}
       />
       {FILE_COLLECTIONS.map((c) => (
@@ -467,6 +477,11 @@ export function DirectoryPage({
           active={collection === 'kits'}
         />
       </div>
+      {collection === 'mine' ? (
+        <div className="dir-shell-body">
+          <MineView host={host} nav={switcher} onOpenEntry={openEntry} />
+        </div>
+      ) : null}
     </PageShell>
   )
 }

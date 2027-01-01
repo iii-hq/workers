@@ -11,6 +11,7 @@
 //!   * `directory::registry::*` — workers registry listing and metadata.
 //!   * `directory::download-kit` / `directory::kits::*` — kit install,
 //!     update and removal through reviewed plans (see [`crate::kits`]).
+//!   * `directory::mine::list` — what in this iii is the person's own.
 //!
 //! Engine introspection is native, with one narrow wrapper retained for
 //! restricted callers: `directory::engine::functions::info`.
@@ -23,6 +24,7 @@ pub mod embed_provider;
 pub mod engine_fn;
 pub mod error;
 pub mod kits;
+pub mod mine;
 pub mod prompts;
 pub mod registry;
 pub mod search;
@@ -56,6 +58,7 @@ pub fn register_all(iii: &Arc<IIIClient>, cfg: &SharedConfig, sources: &ChangeSo
     kits::register(iii, cfg, sources, &cache);
     registry::register(iii, cfg);
     engine_fn::register(iii);
+    mine::register(iii, cfg);
 }
 
 pub fn register_all_with_cache(
@@ -73,6 +76,7 @@ pub fn register_all_with_cache(
     kits::register(iii, cfg, sources, cache);
     registry::register_with_cache(iii, cfg, registry_cache);
     engine_fn::register(iii);
+    mine::register(iii, cfg);
 }
 
 /// One-shot diagnostic of the configured `skills_folder`. Called from

@@ -163,6 +163,8 @@ rules:
   - '!directory::pre-generate'
   - '!directory::on-functions-change'
   - '!directory::hint-preview'
+  # The person's own page: what in this iii is theirs.
+  - '!directory::mine::*'
   - directory::search_functions
   # Internal hot-reload handlers — must not be agent-callable; each is the
   # target of its worker's observer of `configuration::on-updated`.

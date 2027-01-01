@@ -374,11 +374,15 @@
 /* section tabs: line tabs (the agent page's pattern) — the 2px underline
    is the cue, the label stays readable, counts trail */
 [data-iii-ui="iii-directory"] .dir-sections-wrap {
+  container-type: inline-size;
   display: flex;
   flex: 1;
   min-width: 0;
 }
 [data-iii-ui="iii-directory"] .dir-sections-root {
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-block: 4px;
   flex: 1;
   min-width: 0;
   gap: 0;
@@ -430,6 +434,45 @@
   line-height: 18px;
   text-align: center;
   font-variant-numeric: tabular-nums;
+}
+
+/* Leave the section names and any pending review visible before counts. */
+@container (max-width: 350px) {
+  [data-iii-ui="iii-directory"] .dir-section-count {
+    display: none;
+  }
+}
+@container (max-width: 262px) {
+  [data-iii-ui="iii-directory"] .dir-section {
+    font-size: 13px;
+    padding-inline: 3px;
+    gap: 2px;
+  }
+}
+
+/* My setup uses the Kits reading column with no document to drill into. */
+[data-iii-ui="iii-directory"] .dir-mine-tabs {
+  display: flex;
+  flex: none;
+  padding-inline: 12px;
+  background: var(--color-sidebar);
+  border-block-end: 1px solid var(--color-edge);
+}
+[data-iii-ui="iii-directory"] .dir-mine .dir-ui-kit-scroll > * {
+  flex: none;
+  width: 100%;
+  max-width: var(--dir-column);
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="iii-directory"] .dir-mine .iii-ui-list-item__title,
+[data-iii-ui="iii-directory"] .dir-mine .iii-ui-list-item__description {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="iii-directory"] .dir-mine .dir-ui-kit-lede,
+[data-iii-ui="iii-directory"] .dir-mine h2 {
+  margin-block: 0 4px;
 }
 
 /* ── library column ── */

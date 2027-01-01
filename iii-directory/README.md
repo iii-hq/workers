@@ -955,6 +955,7 @@ other adapter.
 | `directory::kits::discard` | `{ plan_id }` — drop a pending plan. |
 | `directory::kits::ignore` | `{ kit, version, ignore? }` — add a version to (or with `ignore: false` remove it from) `ignored_versions`. |
 | `directory::kits::diff` | `{ kit, path }` → `{ base, local, state }` — what the kit installed and what is on disk, for "view my changes". |
+| `directory::mine::list` | *(the person's page only)* What in this iii is the person's own and not a project's or this machine's: standing instructions, what `memory` learned by itself, memories (their number), skills and agent profiles from the home folder, listed settings, names of secrets. Names and places, no contents. `unread` names workers that did not answer. A setting is listed only when it stands in `SETTINGS` (`src/functions/mine.rs`) and differs from the default in its worker's schema; `entry` names the configuration entry it is in. |
 
 Errors: `D510` unknown kit or version, `D511` malformed kit ref, `D512`
 expired or unknown plan, `D513` missing or invalid decisions, `D514` blocked
