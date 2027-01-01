@@ -1,4 +1,4 @@
-//! INT-060 — an observer hears only the calls the approval gate allows, asked
+//! INT-106 — an observer hears only the calls the approval gate allows, asked
 //! with each call's own arguments, by the real gate.
 //!
 //! The gate runs beside the stack with a rule that allows `mail::search` only
@@ -27,7 +27,7 @@ const STATE_GET: &str = "state::get";
 const GATE_SETTINGS: &str = "approval_settings";
 
 pub(super) fn scenario() -> ScenarioFixture {
-    const ID: &str = "INT-060";
+    const ID: &str = "INT-106";
 
     let request = |step| {
         Request::new()
@@ -71,7 +71,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     .probe_after(2, SEARCH, json!({ "query": "invoice", "account": "work" }))
     .probe_after(2, SEARCH, json!({ "query": "report", "account": "work" }))
     .probe_after(2, SEARCH, json!({ "query": "report" }))
-    .probe_after(3, STATE_GET, json!({ "scope": "int-060", "key": "note" }))
+    .probe_after(3, STATE_GET, json!({ "scope": "int-106", "key": "note" }))
     .generation(
         Generation::new(1)
             .expect(request(0))
