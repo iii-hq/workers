@@ -38,7 +38,7 @@ export interface ToastData {
   leadingIcon?: ReactNode
   /** Closes by itself after this long in front of the person. */
   dismissAfterVisibleMs?: number
-  /** Asked when that time is over: without a yes it begins again. */
+  /** Asked every second of that time: with a no it begins again. */
   staysUnless?: () => boolean
   /** Whether it lies in front, or behind another one. */
   onReadable?: (readable: boolean) => void

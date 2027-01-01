@@ -10,7 +10,7 @@ import type { Notice } from '@/lib/notices/harness'
 import { noticeDeviceId, updateNoticeSettings } from '@/lib/notices/settings'
 import { setWay } from '@/lib/notices/ways'
 import { NoticesHost } from './NoticesHost'
-import { DONE_TOAST_MS, TOLD_TOAST_MS } from './NoticeToasts'
+import { DONE_TOAST_MS, LONG_TOAST_MS } from './NoticeToasts'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -93,6 +93,12 @@ async function mount({ covered = false } = {}) {
 const pass = (ms: number) =>
   act(async () => {
     await vi.advanceTimersByTimeAsync(ms)
+  })
+
+/** Somebody is here. */
+const used = () =>
+  act(async () => {
+    window.dispatchEvent(new Event('pointerdown'))
   })
 
 let revision = 0
@@ -340,8 +346,9 @@ describe('NoticesHost', () => {
     expect(readable()).toEqual(['A chat needs youOpen chat'])
   })
 
-  it('N36: "done" goes by itself, what needs the person stays', async () => {
+  it('N36: "done" goes soon, what needs the person a little later', async () => {
     await mount()
+    await used()
     await show(notice())
     await show(notice({ id: 'n-b', session_id: 'chat-b', kind: 'done' }))
     expect(region()?.textContent).toContain('Chat completed')
@@ -351,6 +358,40 @@ describe('NoticesHost', () => {
     await pass(DONE_TOAST_MS + 1_000)
     expect(region()?.textContent).not.toContain('Chat completed')
     expect(region()?.textContent).toContain('A chat needs you')
+    await pass(LONG_TOAST_MS)
+    expect(region()?.textContent ?? '').not.toContain('A chat needs you')
+  })
+
+  it.each(['needs-you', 'failed', 'limit'] as const)(
+    '%s: waits for somebody, and has its whole time once they are back',
+    async (kind) => {
+      await mount()
+      const told = notice({ kind })
+      // The harness goes on naming it: nobody has settled it.
+      mocks.call.mockResolvedValue({ ok: true, open: [told] })
+      await show(told)
+      await pass(LONG_TOAST_MS * 3 + 700)
+      expect(readable()).toHaveLength(1)
+      await used()
+      await pass(LONG_TOAST_MS - 1_000)
+      expect(readable()).toHaveLength(1)
+      await pass(2_500)
+      expect(readable()).toEqual([])
+    },
+  )
+
+  it('gone by its time it stays gone, until there is news of that chat', async () => {
+    await mount()
+    await used()
+    const asked = notice()
+    mocks.call.mockResolvedValue({ ok: true, open: [asked] })
+    await show(asked)
+    await pass(LONG_TOAST_MS + 1_500)
+    expect(readable()).toEqual([])
+    await show(asked)
+    expect(readable()).toEqual([])
+    await show(notice({ kind: 'failed' }))
+    expect(readable()).toEqual(['Chat failedGroceriesOpen chat'])
   })
 
   it('N15: four chats are one line, with nothing to open', async () => {
@@ -471,17 +512,25 @@ describe('what agents and programs send', () => {
     setChatCapabilitiesForTests({ notices: true, notifications: true })
     answers([sent])
     await mount()
-    await pass(TOLD_TOAST_MS * 3)
+    await pass(LONG_TOAST_MS * 3)
     // Nobody has touched anything: its words wait.
     expect(readable()).toHaveLength(1)
     expect(closed()).toEqual([])
-    await act(async () => {
-      window.dispatchEvent(new Event('pointerdown'))
-    })
-    await pass(TOLD_TOAST_MS + 500)
+    await used()
+    await pass(LONG_TOAST_MS + 1_500)
     expect(closed()).toEqual([
       ['notifications::close', { id: 'x' }, { timeoutMs: 4_000 }],
     ])
+  })
+
+  it('stays until it is closed where it is urgent', async () => {
+    setChatCapabilitiesForTests({ notices: true, notifications: true })
+    answers([{ ...sent, urgency: 'urgent' }])
+    await mount()
+    await used()
+    await pass(LONG_TOAST_MS * 3)
+    expect(readable()).toHaveLength(1)
+    expect(closed()).toEqual([])
   })
 
   it('comes when the worker does, without starting the harness’s anew', async () => {
