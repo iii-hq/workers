@@ -826,6 +826,11 @@ off unless you set it.
 - **A message sent into a running turn** goes to Claude at its next step. When a
   single command holds it back for more than 3 seconds, that command moves to the
   background and goes on there.
+- **Pictures in a message**, also one sent into a running turn, go to Claude
+  with the text. The paths stay there too, for editing. PNG, JPEG, GIF and
+  WebP, up to 2 MiB each and 3 MiB in all before base64, at most 20. Other
+  files and copies that changed or cannot be read go by path alone, as do
+  files in delegated conversations and conversations with limits.
 - **A restart of the worker** ends the process, and the turn goes on by itself:
   with the message when Claude Code never got it, else with `continue`; a command
   that was cut is not run again by itself. Once for each turn, and not for a

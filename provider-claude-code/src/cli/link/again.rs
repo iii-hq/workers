@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
 
-/// How much of a transcript's end is looked at.
-const LAST: u64 = 4 * 1024 * 1024;
+/// Room for a prompt with 4 MiB of base64 and the lines after it.
+const LAST: u64 = 8 * 1024 * 1024;
 
 /// The message Claude Code got for the running turn. Saved, so a worker that
 /// starts again knows what to go on with.
@@ -25,6 +25,9 @@ pub struct Began {
     /// The Chat's entry of the message, if it has one.
     pub entry: Option<String>,
     pub message: Value,
+    /// The prompt and paths to send again if its line never arrived.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prepared: Option<crate::cli::attachments::MessageText>,
     pub want: Want,
     /// It was a command: `continue` would not run it again.
     pub command: bool,
@@ -141,6 +144,9 @@ impl Worker {
     /// one Claude Code began by itself.
     pub(crate) fn began_now(&self, s: &Sess) -> Option<Began> {
         let mut began = s.began.clone()?;
+        if began.prepared.is_some() {
+            super::pictures::omit_data(&mut began.message);
+        }
         if began.between
             || !s.asks.is_empty()
             || began.cards.iter().any(|card| card.answered.is_none())
@@ -239,6 +245,9 @@ impl Worker {
             s.failure = None;
             if let Some(began) = &mut s.began {
                 began.again = true;
+                if arrived {
+                    began.prepared = None;
+                }
             }
             if let Some(turn) = s.turn.as_mut().filter(|t| t.id == turn_id) {
                 turn.prompt_seen = false;
@@ -265,7 +274,11 @@ impl Worker {
 }
 
 pub(super) fn note(s: &mut Sess, turn: &str, entry: Option<&str>, message: &Value, unsent: bool) {
-    let again = s.began.as_ref().is_some_and(|b| b.turn == turn && b.again);
+    let previous = s.began.as_ref().filter(|b| b.turn == turn);
+    let again = previous.is_some_and(|b| b.again);
+    let prepared = previous
+        .filter(|b| &b.message == message)
+        .and_then(|b| b.prepared.clone());
     let command = s.turn.as_ref().is_some_and(|t| t.slash)
         || crate::cli::delegated::message_words(message)
             .trim_start()
@@ -274,6 +287,7 @@ pub(super) fn note(s: &mut Sess, turn: &str, entry: Option<&str>, message: &Valu
         turn: turn.into(),
         entry: entry.map(str::to_string),
         message: message.clone(),
+        prepared,
         want: s
             .turn
             .as_ref()

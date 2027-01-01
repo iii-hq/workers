@@ -167,12 +167,22 @@ impl Worker {
             let on_its_way = |s: &mut Sess| s.steers.iter().any(|p| p.entry_id == entry_id);
             self.with(id, on_its_way) != Some(true) || files && self.stopped_since(id, before)
         };
-        let said = crate::cli::turns::unless(given_up, self.prompt_for(id, message)).await;
+        let said = crate::cli::turns::unless(given_up, self.message_text(id, message)).await;
         let Some(said) = said else {
             self.drop_stopped(id, entry_id).await;
             return;
         };
-        let text = pane::typed_text(&said);
+        let text = pane::typed_text(&said.prompt);
+        let pictures = if self.links.get(id).is_some() {
+            let pictures = self.pictures(id, &said.files).await;
+            if given_up() {
+                self.drop_stopped(id, entry_id).await;
+                return;
+            }
+            pictures
+        } else {
+            Vec::new()
+        };
         let ready = self.with(id, |s| {
             match s.steers.iter_mut().find(|p| p.entry_id == entry_id) {
                 Some(p) => {
@@ -203,7 +213,8 @@ impl Worker {
         };
         let typed = match (self.links.get(id), self.pane(id).filter(|p| p.alive())) {
             (Some(open), _) => {
-                let said = self.say_steer(id, &open, entry_id, &text);
+                let content = crate::cli::link::pictures::with_text(pictures, text, None);
+                let said = self.say_steer(id, &open, entry_id, content);
                 match said {
                     Ok(false) => return, // Already reported lost.
                     Ok(true) => self.make_room(id, &open),
@@ -264,7 +275,7 @@ impl Worker {
         id: &str,
         open: &crate::cli::link::open::Open,
         entry_id: &str,
-        text: &str,
+        text: impl Into<Value>,
     ) -> Result<bool, crate::cli::link::connection::Failed> {
         open.say(None, text, || {
             self.with(id, |s| s.steers.iter().any(|p| p.entry_id == entry_id)) == Some(true)

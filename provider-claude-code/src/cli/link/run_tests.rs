@@ -83,7 +83,7 @@ stop) touch "$root/stopped" ;;
         sleep 0.5 ;;
       esac
       printf '{"type":"command_lifecycle","state":"started","command_uuid":"%s"}\n' "$uuid"
-      printf '{"type":"user","uuid":"%s","message":{"role":"user","content":"%s"}}\n' "$uuid" "$(field content)" >> "$file"
+      printf '%s\n' "$line" >> "$file"
       case "$line" in *wait-card*)
         printf '%s\n' '{"type":"assistant","uuid":"in","message":{"id":"ask","content":[{"type":"tool_use","id":"call1","name":"Bash","input":{"command":"touch rye"}}]}}' >> "$file"
         echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_use_id":"call1","tool_name":"Bash","input":{"command":"touch rye"}}}' ;;
@@ -180,6 +180,10 @@ async fn worker_again(root: &Path) -> Arc<Worker> {
 
 async fn send(w: &Arc<Worker>, turn: &str, text: &str) {
     let message = json!({ "role": "user", "content": [{ "type": "text", "text": text }] });
+    send_message(w, turn, message).await;
+}
+
+async fn send_message(w: &Arc<Worker>, turn: &str, message: Value) {
     let mut own = Turn::new(turn, 0);
     own.want = Some(Want::default());
     own.untyped = true;
@@ -875,6 +879,8 @@ async fn a_session_open_in_a_terminal_as_well_goes_on_in_the_background() {
 
 #[path = "after_tests.rs"]
 mod after_tests;
+#[path = "picture_tests.rs"]
+mod picture_tests;
 
 /// The harness still runs `turn` when the next worker asks.
 fn still_runs(w: &Worker, turn: &'static str) {

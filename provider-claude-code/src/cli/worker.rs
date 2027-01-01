@@ -196,7 +196,8 @@ impl Worker {
         self.world().deleted = saved.deleted;
         *self.terminals() = saved.terminals;
         let mut restored = 0;
-        for saved in saved.sessions {
+        for mut saved in saved.sessions {
+            self.restore_inline(&mut saved).await;
             let mut s = Sess::new(&saved.session_id, &saved.cwd);
             s.bg = saved.bg;
             s.claude_session_id = saved.claude_session_id;
@@ -476,9 +477,14 @@ impl Worker {
                 outside: s.outside,
             });
         }
+        let deleted = w.deleted.clone();
+        drop(w);
+        for session in &mut sessions {
+            self.keep_inline(session);
+        }
         SavedState {
             sessions,
-            deleted: w.deleted.clone(),
+            deleted,
             terminals,
         }
     }

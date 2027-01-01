@@ -42,6 +42,7 @@ pub(crate) mod left;
 pub mod message;
 pub mod open;
 pub mod own_skills;
+pub(crate) mod pictures;
 pub mod process;
 pub(crate) mod servers;
 pub mod skill;

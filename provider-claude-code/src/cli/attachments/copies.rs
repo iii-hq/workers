@@ -54,7 +54,7 @@ pub struct SavedCopy {
 }
 
 impl SavedCopy {
-    fn of(path: &Path) -> std::io::Result<SavedCopy> {
+    pub(super) fn of(path: &Path) -> std::io::Result<SavedCopy> {
         let meta = path.symlink_metadata()?;
         Ok(SavedCopy {
             path: path.to_path_buf(),
@@ -64,12 +64,42 @@ impl SavedCopy {
         })
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Only the saved file, also when it was replaced between checks.
+    pub(crate) fn read_copy(&self, limit: usize) -> Option<Vec<u8>> {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        if self.size > limit as u64 {
+            return None;
+        }
+        let file = std::fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&self.path)
+            .ok()?;
+        let same = || file.metadata().is_ok_and(|m| self.matches(&m));
+        if !same() {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(self.size as usize);
+        (&file).take(self.size).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 == self.size && same()).then_some(bytes)
+    }
+
+    fn matches(&self, meta: &std::fs::Metadata) -> bool {
+        meta.is_file()
+            && meta.len() == self.size
+            && (meta.ctime(), meta.ctime_nsec()) == self.changed
+    }
+
     /// Whether the file is still the one that was saved.
     async fn untouched(&self) -> std::io::Result<bool> {
         match tokio::fs::symlink_metadata(&self.path).await {
-            Ok(meta) => Ok(meta.is_file()
-                && meta.len() == self.size
-                && (meta.ctime(), meta.ctime_nsec()) == self.changed),
+            Ok(meta) => Ok(self.matches(&meta)),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
             Err(error) => Err(error),
         }
@@ -187,7 +217,7 @@ impl Worker {
 
     /// Whether every folder of `path` below `/tmp`, or below the state
     /// folder, is a real one of this user, none a symbolic link.
-    fn is_ours(&self, path: &Path) -> bool {
+    pub(crate) fn is_ours(&self, path: &Path) -> bool {
         let claude_tmp = self.config.claude_tmp();
         let roots = [claude_tmp.parent(), Some(&self.config.state_dir)];
         let root = roots.into_iter().flatten().find(|r| path.starts_with(r));

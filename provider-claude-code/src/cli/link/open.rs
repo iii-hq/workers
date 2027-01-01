@@ -421,7 +421,7 @@ impl Open {
         id: &str,
         turn: &str,
         entry: Option<&str>,
-        message: &Value,
+        message: (&Value, crate::cli::attachments::MessageText),
         content: Value,
     ) -> Result<bool, Failed> {
         let mut course = self.course();
@@ -437,9 +437,13 @@ impl Open {
                     .as_array()
                     .is_some_and(|blocks| super::skill::needs_own_turn(blocks));
                 self.queue(&mut course, Some(turn), content)?;
+                let (message, said) = message;
                 super::again::note(s, turn, entry, message, false);
                 if let Some(began) = &mut s.began {
                     began.command |= command;
+                    if !said.files.is_empty() {
+                        began.prepared = Some(said);
+                    }
                 }
                 Ok(true)
             })

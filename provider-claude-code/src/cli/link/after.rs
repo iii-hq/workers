@@ -66,6 +66,7 @@ pub(crate) fn ended(s: &mut Sess, turn: &Turn, keep_cards: bool) {
     if let Some(began) = &mut s.began {
         began.between = true;
         began.message = retry_message();
+        began.prepared = None;
         began.entry = None;
         began.want = Default::default();
         began.lines.clear();

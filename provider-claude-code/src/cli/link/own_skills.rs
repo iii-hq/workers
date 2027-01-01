@@ -138,6 +138,12 @@ mod tests {
             .map(|block| block["text"].clone())
             .collect();
         assert_eq!(texts, ["two loaves", "Attached: a.png", "/rye two loaves"]);
+        let image = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"abc"}});
+        let mixed =
+            super::super::pictures::with_text(vec![image.clone()], String::new(), send(&named));
+        assert_eq!(mixed[0], image);
+        assert_eq!(mixed[2]["text"], "Attached: a.png");
+        assert_eq!(mixed[3]["text"], "/rye two loaves");
         // Claude Code says it is another one's, which is not there.
         assert_eq!(send(&handshake("project")), None);
         assert_eq!(send(&[]), None);

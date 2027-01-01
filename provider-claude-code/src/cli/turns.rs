@@ -1852,7 +1852,19 @@ impl Worker {
         // Stopped while Claude Code started or the files came: nothing is
         // typed, and the Stop's grace ends the turn as cancelled.
         let stopped = || !self.turn_runs(id, &turn_id);
-        let Some(said) = unless(stopped, self.message_text(id, message)).await else {
+        let saved = self
+            .with(id, |s| {
+                let began = s.began.as_ref()?;
+                (began.again && began.turn == turn_id && &began.message == message)
+                    .then(|| began.prepared.clone())
+                    .flatten()
+            })
+            .flatten();
+        let said = match saved {
+            Some(said) => Some(said),
+            None => unless(stopped, self.message_text(id, message)).await,
+        };
+        let Some(said) = said else {
             return;
         };
         let text = pane::typed_text(&said.prompt);
@@ -1909,16 +1921,23 @@ impl Worker {
         let link = self.links.get(id);
         let typed = match (link, self.pane(id)) {
             (Some(open), _) => {
-                let content = self.content_for(id, &open, said, prompt).await;
-                open.say_turn(self, id, &turn_id, entry.as_deref(), message, content)
-                    .map(|sent| {
-                        if sent {
-                            Entered::Pressed
-                        } else {
-                            Entered::Stopped
-                        }
-                    })
-                    .map_err(|_| "it just ended".to_string())
+                let content = self.content_for(id, &open, &said, prompt).await;
+                open.say_turn(
+                    self,
+                    id,
+                    &turn_id,
+                    entry.as_deref(),
+                    (message, said),
+                    content,
+                )
+                .map(|sent| {
+                    if sent {
+                        Entered::Pressed
+                    } else {
+                        Entered::Stopped
+                    }
+                })
+                .map_err(|_| "it just ended".to_string())
             }
             (None, Some(pane)) => {
                 let stopped = || !self.turn_runs(id, &turn_id);
