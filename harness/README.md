@@ -1361,15 +1361,29 @@ value in its memory. The engine is asked whether `secrets` is there
 behind; when it does not say, answers are held back as while `secrets` does not
 answer.
 
-An engine that never had `secrets` is asked once, when this worker starts, and
-not in any turn. It is asked again when it says that `secrets` came: this worker
-observes `secrets::form::on-changed`, which `secrets` registers ahead of the
-function that gives values out, and the state of that observer comes on the same
-connection as the workers' answers, before any that can have a value in it. It is
-also asked again after the connection was over, since another engine may be behind
-the next one. The start waits two seconds for the answer. An engine that takes
-longer holds nothing else up: each message then asks for itself until one is
+An engine that never had `secrets` is asked when this worker starts, and not in
+any turn: whether the function is there, and whether this worker's observer of
+`secrets::form::on-changed` waits because nobody hosts that
+(`engine::observers::get`, `OWNER_UNAVAILABLE`). Only that reason counts. With no
+answer, without a reason or with another one nothing is believed, and each message
+asks. What the engine says of that observer comes on the same connection as the
+workers' answers, and whatever it says next ends the belief. `secrets` registers
+that function first, and everything that gives a value out once the engine has the
+observer active, so this worker hears of it before any answer with a value in it.
+The engine is also asked again after the connection was over, since another one may
+be behind the next. The start waits two seconds for the answers. An engine that
+takes longer holds nothing else up: each message then asks for itself until one is
 answered.
+
+Three times this worker may hear of `secrets` after an answer with a value in it,
+which then goes on as it is in a conversation without a form. `secrets` waits two
+seconds for the observer to be active, and then starts all the same, with a line in
+its log. A `secrets` that stays connected while the engine restarts registers all
+its functions again at once, in no order; a harness that heard before that
+something is stored still knows it and asks. And while more than 64 messages wait
+for this worker on its connection, the engine sends a notice behind them, and an
+answer may pass it.
+
 A value cut in pieces or rewritten is not recognised, and neither is one that a
 hook puts in a call's `arguments`.
 

@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use futures_util::future::BoxFuture;
 use iii_sdk::errors::Error;
-use iii_sdk::{Capture, ObserverState, RegisterFunction, Source};
+use iii_sdk::{Capture, RegisterFunction, Source};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -46,7 +46,7 @@ use crate::discovery::FunctionsSnapshot;
 use crate::error::HarnessError;
 use crate::locks::SessionLocks;
 use crate::observed::Delivered;
-use crate::observers::Kept;
+use crate::observers::{Kept, OWNER_UNAVAILABLE, Pending};
 use crate::policy::CompiledPolicy;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
@@ -63,7 +63,9 @@ const ON_CHANGED_FN: &str = "secrets::form::on-changed";
 /// How long `secrets`, or the engine, may take to say that it is there.
 const THERE_IN_MS: u64 = 2_000;
 /// How often this harness looks whether its connection is over, in its own memory.
-/// The SDK waits two seconds before it connects again, so it sees each time.
+/// The SDK (iii-sdk 0.27.0) waits two seconds before it connects again, so it sees
+/// each time. Nothing says so outside of it: look at `ConnTimings::retry_delay` in
+/// its `iii.rs` whenever its version changes.
 const CONNECTION_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
 /// The observer target of [`ON_CHANGED_FN`].
 pub const ON_FORM_ID: &str = "harness::private-form::on-changed";
@@ -133,26 +135,30 @@ impl Forms {
         change(&mut self.inner.lock().unwrap_or_else(|p| p.into_inner()))
     }
 
-    /// The engine has no `secrets` and will say so when it comes.
-    fn waited_for(&self) -> bool {
-        let state = self.watches.get().map(Kept::state);
-        state == Some(ObserverState::Pending)
+    /// What the engine last said of the observer that waits for `secrets`.
+    /// `None`: it does not wait.
+    fn waits(&self) -> Option<Pending> {
+        self.watches.get().and_then(Kept::pending)
     }
 
-    /// `secrets` was not there when the engine was asked, and the engine has not
-    /// said since that it came. It says so before any worker can have a value from
-    /// it, and on the connection that the workers' answers come by: the function
-    /// that is observed is registered ahead of those that give values out.
+    /// The engine said that nobody hosts what is observed, and has not said
+    /// anything else of it since. It says that on the connection that the workers'
+    /// answers come by. The first time it is that `secrets` took the observer in,
+    /// for which `secrets` waits before it registers what gives a value out; after
+    /// that, already that it registered the event.
     /// That holds for one connection ([`watch_the_connection`]).
     fn never_here(&self) -> bool {
-        self.with(|inner| matches!(inner.known, Known::Never)) && self.waited_for()
+        let waits = self.waits();
+        waits.is_some()
+            && self
+                .with(|inner| matches!(inner.known, Known::Never { said } if Some(said) == waits))
     }
 
     /// The engine said something of it: whoever believed that it never was there
     /// asks again, and the log has no errors of workers in it until somebody did.
     fn came(&self) {
         self.with(|inner| {
-            if matches!(inner.known, Known::Never) {
+            if matches!(inner.known, Known::Never { .. }) {
                 inner.know(Known::Unsure);
             }
         });
@@ -246,6 +252,22 @@ async fn is_there(deps: &Deps, function_id: &str) -> Result<(), Failed> {
         Some(false) => Err(Failed::Absent),
         None => Err(Failed::Late),
     }
+}
+
+/// Whether the engine says that nobody hosts what the observer waits for. It is
+/// asked because its first answer to an observer never says why that waits.
+async fn no_host(deps: &Deps) -> bool {
+    let Some(id) = deps.private_forms.watches.get().and_then(Kept::id) else {
+        return false;
+    };
+    let asked = deps.iii.call(iii_sdk::protocol::CallRequest {
+        function_id: "engine::observers::get".into(),
+        payload: json!({ "id": id }),
+        action: None,
+        timeout_ms: Some(THERE_IN_MS),
+    });
+    let observer = crate::trace_tags::run_hidden("private values", asked).await;
+    observer.is_ok_and(|observer| observer["reason"]["code"] == OWNER_UNAVAILABLE)
 }
 
 /// What `secrets::form::get` says that the harness acts on.
@@ -732,7 +754,7 @@ async fn run(deps: Arc<Deps>) {
 }
 
 /// Before the first turn can run: observe `secrets::form::on-changed` with
-/// [`ON_FORM_ID`], and ask once whether `secrets` is there, so that no
+/// [`ON_FORM_ID`], and ask whether `secrets` is there, so that no
 /// conversation has to. An engine that takes longer than [`THERE_IN_MS`] to
 /// say holds nothing up: until it does each message asks for itself.
 ///
@@ -785,8 +807,8 @@ pub async fn at_start(deps: &Arc<Deps>) {
         );
         let (forms, rounds) = (forms.clone(), rounds.clone());
         // The listener lives as long as the observer.
-        let _ = handle.on_state_change(move |state, _| {
-            if *state != ObserverState::Pending {
+        let _ = handle.on_state_change(move |_, reason| {
+            if reason.is_none_or(|reason| reason.code != OWNER_UNAVAILABLE) {
                 forms.came();
                 rounds.notify_one();
             }

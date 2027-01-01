@@ -30,10 +30,11 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
 use super::lists::{self, Known as Lists, NOBODY, Place};
-use super::{Failed, Inner, SCRUB_ID, THERE_IN_MS, away, call, call_within};
+use super::{Failed, Inner, SCRUB_ID, THERE_IN_MS, away, call, call_within, no_host};
 use crate::call::ResultData;
 use crate::deps::Deps;
 use crate::hooks::runner::HookChainOutcome;
+use crate::observers::Pending;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 
@@ -74,8 +75,11 @@ pub enum Known {
     None {
         at: Instant,
     },
-    /// This engine never had it, as far as anybody knows ([`Forms::never_here`]).
-    Never,
+    /// This engine never had it, as far as anybody knows, and what it had said
+    /// until then of the observer that waits for it ([`Forms::never_here`]).
+    Never {
+        said: Pending,
+    },
     Some,
 }
 
@@ -88,7 +92,7 @@ impl Known {
 impl Inner {
     pub(super) fn know(&mut self, known: Known) {
         self.known = known;
-        let none = matches!(known, Known::None { .. } | Known::Never);
+        let none = matches!(known, Known::None { .. } | Known::Never { .. });
         MAY_HOLD.store(!none, Ordering::Relaxed);
     }
 
@@ -341,12 +345,23 @@ pub(super) async fn probe(deps: &Deps) {
 /// and nobody filled a form in. That is believed until the engine says that it
 /// came, so that an engine without it is asked once, and not about each answer.
 async fn never_had_it(deps: &Deps) -> bool {
+    if deps.private_forms.never_here() {
+        return true;
+    }
     let read = away::read(deps).await && filled_in(deps).await.is_some_and(|all| all.is_empty());
-    let waited_for = deps.private_forms.waited_for();
-    read && deps.private_forms.with(|inner| {
+    let forms = &deps.private_forms;
+    let said = match forms.waits() {
+        Some(Pending::Unsaid) if !no_host(deps).await => None,
+        waits => waits,
+    };
+    read && forms.with(|inner| {
         let never = !matches!(inner.known, Known::Some);
-        if never && waited_for {
-            inner.know(Known::Never);
+        // Else something was said of it meanwhile.
+        if let Some(said) = said
+            && never
+            && forms.waits() == Some(said)
+        {
+            inner.know(Known::Never { said });
         }
         never
     })

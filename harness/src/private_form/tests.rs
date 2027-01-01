@@ -440,7 +440,10 @@ async fn an_engine_without_secrets_is_asked_once_and_heard_when_it_comes() {
             reconcile(&fake.deps).await;
             away::round(&fake.deps, 1_000).await;
         }
-        assert_eq!(fake.calls_to("engine::functions::info").len(), 1);
+        // Whether it is there, and whether its observer waits for that.
+        for asked in ["engine::functions::info", "engine::observers::get"] {
+            assert_eq!(fake.calls_to(asked).len(), 1, "{asked}");
+        }
         // The SDK calls every listener on one thread.
         let (goes_on, waits) = std::sync::mpsc::channel::<()>();
         let waits = Mutex::new(waits);
@@ -448,18 +451,16 @@ async fn an_engine_without_secrets_is_asked_once_and_heard_when_it_comes() {
             let hold = move |_| _ = waits.lock().unwrap().recv();
             fake.deps.iii.on_engine_supports_observe(hold)
         });
-        fake.data.lock().unwrap().comes_with = Some(("payments::reads", KEY));
-        let reads = iii_sdk::protocol::CallRequest {
-            function_id: "payments::reads".into(),
-            payload: json!({}),
-            action: None,
-            timeout_ms: Some(5_000),
-        };
-        let answer = fake.deps.iii.call(reads).await.unwrap();
+        {
+            let mut data = fake.data.lock().unwrap();
+            (data.scrub_fails, data.private) = (None, Some(KEY));
+            data.says = vec![json!({ "state": "active" })];
+        }
+        let answer = reads(&fake).await;
         assert_eq!(answer, said());
         let never = || {
             let known = fake.deps.private_forms.with(|inner| inner.known);
-            matches!(known, Known::Never)
+            matches!(known, Known::Never { .. })
         };
         if !behind {
             until(|| !never()).await;
@@ -470,6 +471,94 @@ async fn an_engine_without_secrets_is_asked_once_and_heard_when_it_comes() {
             fails(None);
         }
         assert_eq!(never(), behind);
+        let read = clean_value(&fake.deps, Reader::agent(MAIN), answer).await;
+        assert_eq!(read, Ok(json!("Paid with [private].")));
+        drop(goes_on);
+    }
+}
+
+/// An answer of a worker, which has the value in it.
+async fn reads(fake: &crate::side_chat::tests::Fake) -> Value {
+    let reads = iii_sdk::protocol::CallRequest {
+        function_id: "payments::reads".into(),
+        payload: json!({}),
+        action: None,
+        timeout_ms: Some(5_000),
+    };
+    fake.deps.iii.call(reads).await.unwrap()
+}
+
+/// An observer that is `pending` says nothing of whether `secrets` is there, but
+/// for the one reason of the engine. While it has no answer yet, and while
+/// `secrets` has yet to take the observer in, nothing is believed and each message
+/// asks. So the value is cut that comes with a `secrets` of which nobody heard.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_an_engine_that_says_that_nobody_hosts_it_is_believed() {
+    use crate::side_chat::tests::{Fake, MAIN};
+    for what in ["no answer yet", "not taken in yet"] {
+        let fake = Fake::with_conversation().await;
+        {
+            let mut data = fake.data.lock().unwrap();
+            data.scrub_fails = Some("function_not_found");
+            match what {
+                "no answer yet" => _ = data.silent.insert("observe".into()),
+                _ => data.not_taken = true,
+            }
+        }
+        the_list_is_old(&fake).await;
+        at_start(&Arc::new(fake.deps.clone())).await;
+        assert_eq!(fake.calls_to("engine::observers::get").len(), 1, "{what}");
+        assert!(!fake.deps.private_forms.never_here(), "{what}");
+        {
+            let mut data = fake.data.lock().unwrap();
+            (data.scrub_fails, data.private) = (None, Some(KEY));
+        }
+        let read = clean_value(&fake.deps, Reader::agent(MAIN), reads(&fake).await).await;
+        assert_eq!(read, Ok(json!("Paid with [private].")), "{what}");
+    }
+}
+
+/// A `secrets` that went and comes again is heard as it registers, before it takes
+/// the observer in: all that the engine says then is that the reason is gone. It is
+/// heard by what the connection brought, also while what listens to it is behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secrets_that_comes_again_is_heard_before_it_takes_the_observer_in() {
+    use crate::side_chat::tests::{Fake, MAIN};
+    for behind in [true, false] {
+        let fake = Fake::with_conversation().await;
+        let forms = &fake.deps.private_forms;
+        fake.data.lock().unwrap().scrub_fails = Some("function_not_found");
+        the_list_is_old(&fake).await;
+        at_start(&Arc::new(fake.deps.clone())).await;
+        let gone = json!({ "state": "pending", "reason":
+            { "code": crate::observers::OWNER_UNAVAILABLE, "message": "" } });
+        fake.data.lock().unwrap().says = vec![json!({ "state": "active" }), gone];
+        reads(&fake).await;
+        let never = || forms.with(|inner| matches!(inner.known, Known::Never { .. }));
+        until(|| !never()).await;
+        scrub::probe(&fake.deps).await;
+        // It said by itself that nobody hosts it: that is not asked again.
+        assert!(forms.never_here());
+        assert_eq!(fake.calls_to("engine::observers::get").len(), 1);
+
+        let (goes_on, waits) = std::sync::mpsc::channel::<()>();
+        let waits = Mutex::new(waits);
+        let _held = behind.then(|| {
+            let hold = move |_| _ = waits.lock().unwrap().recv();
+            fake.deps.iii.on_engine_supports_observe(hold)
+        });
+        {
+            let mut data = fake.data.lock().unwrap();
+            (data.scrub_fails, data.private) = (None, Some(KEY));
+            data.says = vec![json!({ "state": "pending" })];
+        }
+        let answer = reads(&fake).await;
+        assert!(!forms.never_here());
+        if !behind {
+            // What asks nobody, as the log, goes by this.
+            until(|| !never()).await;
+            assert!(!never());
+        }
         let read = clean_value(&fake.deps, Reader::agent(MAIN), answer).await;
         assert_eq!(read, Ok(json!("Paid with [private].")));
         drop(goes_on);

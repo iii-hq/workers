@@ -54,9 +54,11 @@ pub(crate) struct Data {
     pub(crate) scrubs_up_to: Option<usize>,
     /// The observer of what `secrets` says of its forms.
     pub(crate) watch: Option<String>,
-    /// The function that is called as `secrets` comes, with this in it: the
-    /// engine says so, and its answer is the next thing on the connection.
-    pub(crate) comes_with: Option<(&'static str, &'static str)>,
+    /// `secrets` is there, and has yet to take that observer in.
+    pub(crate) not_taken: bool,
+    /// What the engine says of that observer, next to its next answer to
+    /// `payments::reads` and ahead of it on the connection.
+    pub(crate) says: Vec<Value>,
 }
 
 impl Data {
@@ -141,6 +143,14 @@ impl Data {
                     scrub["error"] = json!("not_found");
                 }
                 json!({ "functions": [scrub] })
+            }
+            "engine::observers::get" if self.watch.is_some() && p["id"] == json!(self.watch) => {
+                let gone = self.scrub_fails == Some("function_not_found") && !self.not_taken;
+                let reason = gone.then(|| json!({ "code": "OWNER_UNAVAILABLE", "message": "" }));
+                json!({ "id": p["id"], "state": "pending", "reason": reason })
+            }
+            "engine::observers::get" => {
+                return Err(("OBSERVER_NOT_FOUND".into(), "no such observer".into()));
             }
             "engine::workers::register" => json!({ "success": true }),
             "session::get" => self
@@ -535,23 +545,24 @@ impl Fake {
                 if request["type"] == "observe"
                     && request["source"]["function_id"] == "secrets::form::on-changed"
                 {
-                    shared.lock().unwrap().watch = request["id"].as_str().map(str::to_owned);
-                }
-                let came = {
                     let mut data = shared.lock().unwrap();
-                    let called = request["function_id"].as_str();
-                    let comes = data.comes_with.filter(|(id, _)| called == Some(id));
-                    comes.map(|(_, value)| {
-                        data.comes_with = None;
-                        data.scrub_fails = None;
-                        data.private = Some(value);
-                        json!({ "type": "observerstatechanged", "id": data.watch,
-                            "state": "active", "fires": 0 })
-                    })
-                };
-                if let Some(came) = came {
-                    let came = Frame::Text(came.to_string().into());
-                    socket.send(came).await.unwrap();
+                    if data.silent.contains("observe") {
+                        continue;
+                    }
+                    data.watch = request["id"].as_str().map(str::to_owned);
+                }
+                if request["function_id"] == "payments::reads" {
+                    let (says, watch) = {
+                        let mut data = shared.lock().unwrap();
+                        (std::mem::take(&mut data.says), data.watch.clone())
+                    };
+                    for mut said in says {
+                        said["type"] = json!("observerstatechanged");
+                        said["id"] = json!(watch);
+                        said["fires"] = json!(0);
+                        let said = Frame::Text(said.to_string().into());
+                        socket.send(said).await.unwrap();
+                    }
                 }
                 let reply = if request["type"] == "observe" {
                     json!({ "type": "observeresult", "id": request["id"], "state": "pending" })
