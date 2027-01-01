@@ -5,6 +5,7 @@
 import { CHROME_COMPONENTS } from './chrome'
 import { COLLECTIONS_COMPONENTS } from './collections'
 import { CONTENT_COMPONENTS } from './content'
+import { COUNT_COMPONENTS } from './count'
 import { DATA_COMPONENTS } from './data'
 import { HEAT_COMPONENTS } from './heat'
 import { INPUTS_COMPONENTS } from './inputs'
@@ -33,5 +34,6 @@ export const ALL_COMPONENTS: Record<string, NodeComponent> = {
   ...PARTS_COMPONENTS,
   ...TIMELINE_COMPONENTS,
   ...HEAT_COMPONENTS,
+  ...COUNT_COMPONENTS,
   ...SENTENCE_COMPONENTS,
 }

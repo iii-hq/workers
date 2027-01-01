@@ -60,6 +60,7 @@ import { useMediaQuery } from '@/hooks/use-media-query'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { JsonHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
+import { withoutSecrets } from '@/lib/without-secrets'
 import type { FunctionCallMessage as FunctionCallMessageType } from '@/types/chat'
 import {
   OBSERVE_FUNCTION_ID,
@@ -673,7 +674,8 @@ function WrittenInput({ value, hidden }: { value: unknown; hidden?: boolean }) {
  * One-line `key: value` digest of the request args for a settled row with
  * no description — what separates three calls to the same function without
  * expanding them. Long strings truncate, nested values collapse to `[N]` /
- * `{…}`.
+ * `{…}`. A credential goes before the cut and the quoting, which would hide
+ * where it ends; an argument's own name can say that its value is one.
  */
 function argsPreview(input: unknown): string | null {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null
@@ -681,15 +683,17 @@ function argsPreview(input: unknown): string | null {
     ([k]) => k !== '_streaming',
   )
   if (entries.length === 0) return null
-  const fmt = (v: unknown): string => {
-    if (typeof v === 'string')
-      return JSON.stringify(v.length > 40 ? `${v.slice(0, 40)}…` : v)
+  const fmt = (k: string, v: unknown): string => {
+    if (typeof v === 'string') {
+      const text = withoutSecrets(v, k)
+      return JSON.stringify(text.length > 40 ? `${text.slice(0, 40)}…` : text)
+    }
     if (v === null || typeof v === 'number' || typeof v === 'boolean')
-      return String(v)
+      return withoutSecrets(String(v), k)
     if (Array.isArray(v)) return `[${v.length}]`
     return '{…}'
   }
-  return entries.map(([k, v]) => `${k}: ${fmt(v)}`).join(', ')
+  return entries.map(([k, v]) => `${k}: ${fmt(k, v)}`).join(', ')
 }
 
 export function FunctionCallCard({
@@ -806,10 +810,15 @@ export function FunctionCallCard({
   // payload underneath; pending approvals open themselves because they
   // require action.
   const expandedSurface = open || pending
-  const [submitting, setSubmitting] = useState<
-    'approve' | 'deny' | 'always_allow' | null
-  >(null)
-  const [submitError, setSubmitError] = useState<string | null>(null)
+  // Kept for one hold: a call held again starts with live buttons, and a late
+  // answer to the hold before leaves them alone.
+  const [answer, setAnswer] = useState<{
+    pendingAt?: number
+    submitting?: 'approve' | 'deny' | 'always_allow'
+    error?: string
+  }>({})
+  const { submitting, error: submitError } =
+    answer.pendingAt === message.pendingAt ? answer : {}
 
   // A `content` list is how a result comes. A request that has one is shown as
   // it is sent.
@@ -888,16 +897,18 @@ export function FunctionCallCard({
     const handler =
       kind === 'approve' ? onApprove : kind === 'deny' ? onDeny : onAlwaysAllow
     if (!handler || submitting) return
-    setSubmitError(null)
-    setSubmitting(kind)
+    const { pendingAt } = message
+    setAnswer({ pendingAt, submitting: kind })
     try {
       await handler()
       // Leave `submitting` set; the message patches once the resurrected
       // execution emits real events (pendingApproval flips off, output
       // arrives), at which point this whole pending block stops rendering.
     } catch (err) {
-      setSubmitting(null)
-      setSubmitError(err instanceof Error ? err.message : String(err))
+      const error = err instanceof Error ? err.message : String(err)
+      setAnswer((current) =>
+        current.pendingAt === pendingAt ? { pendingAt, error } : current,
+      )
     }
   }
 
@@ -913,8 +924,13 @@ export function FunctionCallCard({
   // args inline, so it is a display exit like the raw pane and the clipboard —
   // a claimed card's `redactRaw` has to cover it or a secret shows up in the
   // one line that renders without anyone expanding the card.
-  const preview = argsPreview(rawInput)
-  const description = message.description?.trim() || undefined
+  // Only a settled row with no summary draws it.
+  const preview = pending || running || summary ? null : argsPreview(rawInput)
+  // A row is on screen without anyone opening it, so it leaves credentials
+  // out. What waits for approval stays whole, as the opened call does.
+  const shown = (text: string) =>
+    pending || open ? text : withoutSecrets(text)
+  const description = shown(message.description?.trim() ?? '') || undefined
   // `message.input`, not `rawInput`: the observed function id is the title's
   // meaning, not a payload exit (and a redactor would not hide a function id).
   const observeTitle =
@@ -937,9 +953,10 @@ export function FunctionCallCard({
       ? 'Needs filesystem access to run'
       : 'Waiting for your approval'
     : errored && (denied || !summary)
-      ? errorSubtitle(rawOutput)
+      ? shown(errorSubtitle(rawOutput) ?? '') || null
       : null
-  const summaryLine = !pending && !denied ? (summary?.subtitle ?? null) : null
+  const summaryLine =
+    !pending && !denied && summary?.subtitle ? shown(summary.subtitle) : null
   const collapsedActivityKind =
     !expandedSurface && message.functionId === OBSERVE_FUNCTION_ID
       ? 'observer-registration'
@@ -953,10 +970,10 @@ export function FunctionCallCard({
       description={description}
       title={observeTitle}
       functionId={message.functionId}
-      preview={summary ? null : preview}
+      preview={preview}
       status={status}
       subtitle={subtitle}
-      summaryTitle={summary?.title}
+      summaryTitle={summary ? shown(summary.title) : undefined}
       summaryLine={summaryLine}
       unresolvedTarget={!!message.unresolvedTarget}
     />
@@ -1202,9 +1219,9 @@ export function FunctionCallCard({
       {pending && filesystemAccess ? (
         <FilesystemAccessPrompt
           // A held call can be re-parked with a fresh access request (same
-          // function_call_id, different root) — remount so submitting/confirm
-          // state from the previous round never wedges the buttons.
-          key={`${filesystemAccess.requestedRoot} ${filesystemAccess.attemptedPath ?? ''}`}
+          // function_call_id) — remount so submitting/confirm state from the
+          // previous round never wedges the buttons or answers this one.
+          key={`${message.pendingAt} ${filesystemAccess.requestedRoot} ${filesystemAccess.attemptedPath ?? ''}`}
           requestedRoot={filesystemAccess.requestedRoot}
           workingDir={workingDir}
           namespace={message.namespace}
@@ -1253,6 +1270,8 @@ export function FunctionCallCard({
             </Button>
             {onAlwaysAllow ? (
               <AlwaysAllowButton
+                // An open confirmation is for the request it was opened on.
+                key={message.pendingAt}
                 functionId={message.functionId}
                 namespace={message.namespace}
                 onConfirm={() => void runResolve('always_allow')}

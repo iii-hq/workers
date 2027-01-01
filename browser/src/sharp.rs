@@ -287,6 +287,19 @@ mod tests {
         shown
     }
 
+    /// As Chromium 161 writes a picture of a quality below 90 (`recording.rs`).
+    #[test]
+    fn a_picture_with_a_scan_for_each_colour_is_read_whole() {
+        let jpeg = include_bytes!("../tests/support/chromium-161.jpg");
+        let jpeg = base64::engine::general_purpose::STANDARD.encode(jpeg);
+        let gray = Gray::decode(&jpeg).unwrap();
+        // Red, green, blue and yellow.
+        for (x, y, painted) in [(30, 22, 73), (90, 22, 126), (30, 66, 79), (90, 66, 191)] {
+            let read = gray.pixels[y * gray.width + x];
+            assert!(read.abs_diff(painted) <= 3, "({x}, {y}): {read}");
+        }
+    }
+
     #[tokio::test]
     async fn what_moves_goes_out_and_a_sharp_picture_follows_the_last_of_it() {
         let (rest, t) = (Rest::default(), Instant::now());

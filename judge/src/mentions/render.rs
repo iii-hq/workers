@@ -168,11 +168,12 @@ pub fn providers_block(providers: &[Provider]) -> String {
     ));
     for provider in providers {
         let descriptor = &provider.descriptor;
-        block.push_str(&format!("- @{} — {}", descriptor.name, descriptor.label));
+        let mut line = format!("- @{} — {}", descriptor.name, clip(&descriptor.label, 160));
         if let Some(description) = descriptor.description.as_deref().filter(|d| !d.is_empty()) {
-            block.push_str(": ");
-            block.push_str(&clip(description, 160));
+            line.push_str(": ");
+            line.push_str(&clip(description, 160));
         }
+        block.push_str(&line.replace("</", "<\\/"));
         block.push('\n');
     }
     block.push_str("</mention_providers>");
@@ -188,7 +189,9 @@ pub fn mentions_block(mentions: &[ResolvedMention], budget_chars: usize) -> Stri
     );
     let mut omitted = 0usize;
     for mention in mentions {
-        let entry = mention_entry(mention);
+        // No title ends the block. In the token and the payload `\/` is JSON
+        // for `/`, so the id reads the same.
+        let entry = mention_entry(mention).replace("</", "<\\/");
         if block.len() + entry.len() > budget_chars {
             omitted += 1;
             continue;

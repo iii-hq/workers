@@ -37,6 +37,8 @@ export interface NativeUiStillProps {
   /** Who answers for the tree's files (a Canvas's pictures): functions of `ns`, the namespace it was made with. */
   calls?: Record<string, CallHandler>
   ns?: string
+  /** The tree's HTML pages are the caller's own (WebHostOptions.ownPages). */
+  ownPages?: boolean
   className?: string
   style?: CSSProperties
 }
@@ -50,15 +52,16 @@ export function NativeUiStill({
   theme,
   calls,
   ns = 'still',
+  ownPages,
   className,
   style,
 }: NativeUiStillProps): ReactNode {
   const still = useMemo(() => {
-    const host = new WebHost({ bundle: '', ns, calls, env: { windowClass, ...(theme ? { theme } : {}) } })
+    const host = new WebHost({ bundle: '', ns, calls, ownPages, env: { windowClass, ...(theme ? { theme } : {}) } })
     const root = host.tree.load(tree)
     if (root !== null) host.tree.roots.set(FRAME.inst, root)
     return { host, root }
-  }, [tree, windowClass, theme, calls, ns])
+  }, [tree, windowClass, theme, calls, ns, ownPages])
   const [frame, setFrame] = useState<HTMLDivElement | null>(null)
   const [card, setCard] = useState<HTMLElement | null>(null)
   const classes = ['nui-root', 'nui-still', className].filter(Boolean).join(' ')

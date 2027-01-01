@@ -943,3 +943,16 @@ fn agents_read_accounts_and_ask_the_person_to_change_them() {
         );
     }
 }
+
+#[test]
+fn a_paid_text_of_the_router_is_denied_to_agents() {
+    for id in ["router::complete", "router::draft", "router::title"] {
+        assert!(
+            matches!(
+                repository_permissions().check(id, &json!({}), PermissionMode::Manual),
+                Decision::Deny { .. }
+            ),
+            "{id} should be denied"
+        );
+    }
+}

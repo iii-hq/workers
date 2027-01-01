@@ -101,6 +101,7 @@ interface FunctionCallMessage extends BaseMessage {
   pendingApproval?: boolean
   functionCallId?: string  // iii function_call_id — for approval::resolve
   sessionId?: string       // iii session_id — paired with functionCallId
+  pendingAt?: number       // when the gate held the call — an answer names the hold with it
 }
 ```
 

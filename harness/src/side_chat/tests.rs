@@ -30,6 +30,13 @@ pub(crate) struct Data {
     pub(crate) unread_turns: usize,
     /// How many `state::list` fail before one answers.
     pub(crate) unread_lists: usize,
+    /// What approval-gate denies, whatever the conversation: a function, or
+    /// one of another namespace as `namespace/function`.
+    pub(crate) denied: std::collections::BTreeSet<String>,
+    /// What it lets every conversation call.
+    pub(crate) open: std::collections::BTreeSet<String>,
+    /// It answers what the harness can't read.
+    pub(crate) unread_verdicts: bool,
     /// Functions that never answer.
     pub(crate) silent: std::collections::BTreeSet<String>,
     /// The background jobs the shell worker has; `None`: it is not there, or
@@ -286,8 +293,24 @@ impl Data {
             }
             shell if shell.starts_with("shell::background::") => self.shell_answers(shell, p)?,
             READ => read_as_the_ide(p)?,
+            "approval::evaluate" if self.unread_verdicts => json!({}),
+            "approval::evaluate"
+                if {
+                    let [function, namespace] =
+                        ["function_id", "namespace"].map(|field| p[field].as_str().unwrap());
+                    let there = format!("{namespace}/{function}");
+                    self.denied.contains(function) || self.denied.contains(&there)
+                } =>
+            {
+                json!({ "verdict": "deny", "reason": "Permission denied by a rule." })
+            }
             // Its default mode, where the person left the asking to the limits.
-            "approval::evaluate" if p["limited"] == true => json!({ "verdict": "allow" }),
+            "approval::evaluate"
+                if p["limited"] == true
+                    || self.open.contains(p["function_id"].as_str().unwrap()) =>
+            {
+                json!({ "verdict": "allow" })
+            }
             "approval::evaluate" => json!({ "verdict": "needs_approval" }),
             _ => Value::Null,
         })
@@ -609,6 +632,18 @@ impl Fake {
         let mut req = req;
         req["session_id"] = json!(session_id);
         send::handle(&self.deps, serde_json::from_value(req).unwrap()).await
+    }
+
+    /// The last answer in `sid` failed and is tried again: the new turn.
+    pub(crate) async fn tried_again(&self, sid: &str) -> TurnRecord {
+        let mut failed = self.turn(sid).await.unwrap();
+        failed.status = TurnStatus::Failed;
+        self.put_turn(&failed).await;
+        let request = serde_json::from_value(json!({ "session_id": sid })).unwrap();
+        crate::accounts::retry(&self.deps, request).await.unwrap();
+        let turn = self.turn(sid).await.unwrap();
+        assert_ne!(turn.turn_id, failed.turn_id);
+        turn
     }
 }
 
@@ -1641,6 +1676,26 @@ async fn words_said_in_an_ordinary_conversation_come_back_too() {
         json!({ "entry_id": "e_idem_k-4" }),
         "nobody would settle it"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_spoken_message_stays_a_spoken_one_in_an_ordinary_conversation() {
+    let fake = Fake::with_conversation().await;
+    fake.data
+        .lock()
+        .unwrap()
+        .sessions
+        .insert("s_home".into(), meta("s_home", "Home", json!({}), 0));
+    let mut said = aloud("k-0", "Refund it.");
+    said["model"] = json!("gpt-5");
+    said["provider"] = json!("openai");
+    fake.send("s_home", said).await.unwrap();
+    let metadata = fake.tried_again("s_home").await.options.metadata.unwrap();
+    assert_eq!(
+        metadata[voice::VOICE_KEY],
+        json!({ "entry_id": "e_idem_k-0" })
+    );
+    assert!(metadata.get(consult::SIDE_CHAT_CONSULTS).is_none());
 }
 
 const RETURNED: &str = crate::events::ON_MESSAGE_RETURNED_FN;

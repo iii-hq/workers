@@ -405,7 +405,7 @@ async fn check(signal: Option<&str>) {
     let imported = result(8);
     assert_eq!(imported["name"], "OPENAI_API_KEY");
     assert_eq!(imported["hint"], "sk-pro…3456");
-    assert_eq!(result(9)["fingerprint"], imported["fingerprint"]);
+    assert_eq!(result(9)["name"], "OPENAI_API_KEY");
 
     let status = result(10);
     let vault_path = project.join("data/secrets/vault.json");
@@ -423,6 +423,13 @@ async fn check(signal: Option<&str>) {
     );
     // Nothing the worker says carries the token.
     assert!(!frames.iter().any(|f| f.to_string().contains(TOKEN)));
+    // Nor a value's fingerprint: not in a reply, the event or a schema. Quoted,
+    // as a field is: the paths in the replies may have the word in them.
+    assert!(
+        !frames
+            .iter()
+            .any(|f| f.to_string().contains("\"fingerprint\""))
+    );
     let key_path = std::path::PathBuf::from(status["key_path"].as_str().unwrap());
     assert!(
         key_path.starts_with(xdg.join("iii/secrets")),
@@ -442,7 +449,6 @@ async fn check(signal: Option<&str>) {
     assert_eq!(delivered[0]["output_is_input"], true);
     assert_eq!(event["name"], "ANTHROPIC_API_KEY");
     assert_eq!(event["action"], "created");
-    assert_eq!(event["fingerprint"], set["fingerprint"]);
 
     // The only frame carrying a value is the authorized resolve result.
     let carrying: Vec<&Value> = frames

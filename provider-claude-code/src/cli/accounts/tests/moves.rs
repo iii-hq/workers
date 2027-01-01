@@ -1368,6 +1368,17 @@ async fn stop_holders_waits_for_a_switch_now_of_the_same_conversation() {
 // the account chosen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_switch_left_half_done_by_a_restart_finishes_at_the_next_start() {
+    finishes_a_switch(false).await;
+}
+
+// Prevents: the same start given up because a turn the last run left behind
+// ends while it is under way: that turn never asked for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_left_half_done_finishes_though_a_turn_left_behind_ends() {
+    finishes_a_switch(true).await;
+}
+
+async fn finishes_a_switch(turn_left: bool) {
     let live = live();
     on_work(&live).await;
     // As the last run left it: Claude Code stopped for the move, the
@@ -1399,7 +1410,24 @@ async fn a_switch_left_half_done_by_a_restart_finishes_at_the_next_start() {
     again.load_state().await;
     assert!(again.with("c1", |s| s.switch_to.is_some()).unwrap());
     live.set("hold_start", "");
+    if turn_left {
+        again.with("c1", |s| {
+            let mut turn = crate::cli::sess::Turn::new("t1", crate::cli::util::now_ms());
+            turn.left = true;
+            s.turn = Some(turn);
+        });
+        // The second look at the daemon is the start's.
+        live.set("then_hold", "");
+    }
     again.finish_switches().await;
+    if turn_left {
+        eventually("the start asks Claude Code's daemon", || {
+            live.exists("held")
+        })
+        .await;
+        again.with("c1", |s| s.turn = None);
+        live.set("go", "");
+    }
     // The mark stays while the start runs: a restart now starts it again.
     eventually("Claude Code starts on the account", || {
         live.exists("starting")
