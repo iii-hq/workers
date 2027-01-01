@@ -888,7 +888,7 @@ impl Manager {
         let row = SessionRow {
             session_id: session_id.clone(),
             agent: key.to_string(),
-            fingerprint: entry.fingerprint(),
+            fingerprint: entry.session_fingerprint(),
             cwd: cwd.clone(),
             acp_session_id: Some(id.clone()),
             adopted: true,

@@ -464,6 +464,12 @@ async fn codex_and_npx_give_codex_through_npx() {
     assert_eq!(row["state"], "ready", "{row}");
     assert_eq!(row["harness"], "acp-codex");
     assert_eq!(row["builtin"], true);
+    let init = agent
+        .log()
+        .into_iter()
+        .find(|f| f["method"] == "initialize")
+        .unwrap();
+    assert_eq!(init["params"]["protocolVersion"], 2);
     let entry = lab.manager.entry("codex").await.unwrap();
     assert_eq!(Path::new(&entry.command), npx);
     // npm takes the folder above `npx`'s as the project, never the working folder.
@@ -667,6 +673,7 @@ async fn an_own_bare_adapter_entry_and_codex_without_it_keep_no_state_of_the_oth
     .await;
     let row = lab.row("codex").await;
     assert_eq!(row["builtin"], false, "{row}");
+    assert!(lab.host.def("acp-codex::harness::steer").is_none());
     assert_ne!(row["detail"], CODEX_ACP_MISSING, "{row}");
 
     lab.apply(json!({"agents": {}})).await;
@@ -675,6 +682,7 @@ async fn an_own_bare_adapter_entry_and_codex_without_it_keep_no_state_of_the_oth
         row["builtin"] == true && row["detail"] == CODEX_ACP_MISSING
     })
     .await;
+    assert!(lab.host.def("acp-codex::harness::steer").is_some());
 }
 
 /// Claude Code's ACP adapter, installed and working, under the key `claude`

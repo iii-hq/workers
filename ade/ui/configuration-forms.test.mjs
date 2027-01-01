@@ -275,14 +275,14 @@ test('acp-client has a select for permission requests that stores "chat", true, 
   assert.deepEqual(saved, { agents: {}, auto_allow: 'edits' })
 })
 
-test('acp-client has a switch, on by default, for ACP version 2 with Codex', async () => {
+test('acp-client has a switch, on by default, for ACP version 2, and an agent can ask for it', async () => {
   const manifest = await loadManifest()
   const spec = manifest.workerConfigurationSpecs.get('acp-client')
   const paths = spec.sections[1].fields.map((f) => f.path.join('.'))
   assert.equal(paths.indexOf('protocol_v2'), paths.indexOf('auto_allow') + 1)
   const protocolV2 = spec.sections[1].fields.find((f) => f.path.join('.') === 'protocol_v2')
   assert.equal(protocolV2.kind, 'switch')
-  assert.equal(protocolV2.label, 'Speak ACP version 2 with Codex')
+  assert.equal(protocolV2.label, 'Speak ACP version 2')
   assert.equal(protocolV2.defaultValue, true)
   assert.ok(spec.expectedFields.includes('protocol_v2'))
 
@@ -293,6 +293,15 @@ test('acp-client has a switch, on by default, for ACP version 2 with Codex', asy
   const values = await loadConfigurationValues()
   const saved = values.setAtPath(shown, protocolV2.path, false)
   assert.deepEqual(saved, { agents: {}, protocol_v2: false })
+
+  const agents = spec.sections[0].fields.find((f) => f.path.join('.') === 'agents')
+  const protocol = agents.fields.find((f) => f.path.join('.') === 'protocol')
+  assert.deepEqual(
+    protocol.options.map((o) => values.jsonChoiceValue(o.value)),
+    [1, 2],
+  )
+  assert.equal(protocol.defaultValue, '1')
+  assert.ok(spec.expectedFields.includes('agents.*.protocol'))
 })
 
 test('acp-client has the switches, on by default, that find agent CLIs', async () => {

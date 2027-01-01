@@ -401,9 +401,10 @@ Advertise models, options, image prompts and resume or load to get those
 features. Send `usage_update` for the meter and `available_commands_update`
 for slash commands.
 
-**Custom entries speak [v1](../../acp-client/src/config.rs).** A new
-message waits for the running turn to end. **There is no background
-tray** for ACP entries.
+For an agent that speaks [ACP v2](../../acp-client/README.md#acp-version-2),
+set `"protocol": 2` in its entry so a plain text message can reach it while it works.
+With v1, the default for custom entries, the message waits for the next turn.
+**There is no background tray** for ACP entries.
 
 ## Coming
 

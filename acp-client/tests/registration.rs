@@ -206,6 +206,29 @@ async fn an_invalid_entry_is_skipped_and_listed_as_an_issue() {
 }
 
 #[tokio::test]
+async fn a_bad_protocol_names_the_field_and_skips_only_that_agent() {
+    let (host, manager) = start();
+    let agent = Scripted::new(json!({}));
+    for value in [json!(0), json!(3), json!("2"), json!(1.5), json!(true)] {
+        let mut bad = agent.entry();
+        bad["protocol"] = value;
+        apply(&manager, json!({"fake": agent.entry(), "bad": bad})).await;
+        let list = manager.list().await;
+        assert_eq!(list.issues.len(), 1);
+        assert_eq!(list.issues[0].path, "agents.bad.protocol");
+        assert_eq!(list.issues[0].message, "The ACP version must be 1 or 2.");
+        assert_eq!(describe(&host).await["id"], "acp-fake");
+        assert!(host.def("acp-bad::harness::turn").is_none());
+    }
+    // The form writes null for a field left empty.
+    let mut unset = agent.entry();
+    unset["protocol"] = Value::Null;
+    apply(&manager, json!({"fake": unset})).await;
+    assert!(manager.list().await.issues.is_empty());
+    assert_eq!(manager.entry("fake").await.unwrap().protocol, 1);
+}
+
+#[tokio::test]
 async fn a_changed_entry_unregisters_before_it_registers() {
     let (host, manager) = start();
     let agent = Scripted::new(json!({}));

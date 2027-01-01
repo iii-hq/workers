@@ -6,7 +6,7 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use acp_client::config::check_agent;
+use acp_client::config::{RawConfig, check_agent};
 use acp_client::history::Loaded;
 use acp_client::probe::{ProbeTimings, initialize_params, probe};
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
@@ -116,6 +116,51 @@ async fn after_a_refusal_a_turn_offers_1_once_and_keeps_the_flag() {
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     assert_eq!(offers(&s)[before..], [v1()]);
     assert!(refused(&s).await, "a v1 offer leaves the flag as it was");
+    assert_eq!(describe_steer(&s).await, false);
+}
+
+#[tokio::test]
+async fn changing_only_protocol_reprobes_forgets_a_refusal_and_restarts_the_chat_process() {
+    let s = boot(says_ok(), wants_v2(), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert!(refused(&s).await);
+
+    let mut config = s.config.clone();
+    config["agents"]["fake"]["protocol"] = json!(1);
+    s.manager.apply_config(RawConfig::from_value(&config)).await;
+    eventually("the v1 probe finished without the old refusal", || async {
+        s.manager
+            .cache("fake")
+            .await
+            .is_some_and(|c| !c.v2_refused && c.protocol_version == Some(1))
+    })
+    .await;
+    assert!(!s.host.registered_ids().contains(&STEER.to_string()));
+    let before = offers(&s).len();
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    assert_eq!(offers(&s)[before..], [v1()]);
+
+    s.agent
+        .rewrite(v2_steps(json!([{"updates": [msg("again")]}])));
+    s.manager
+        .apply_config(RawConfig::from_value(&s.config))
+        .await;
+    eventually("the new offer of v2 succeeded", || async {
+        s.manager
+            .cache("fake")
+            .await
+            .is_some_and(|c| c.protocol_version == Some(2))
+    })
+    .await;
+    assert_eq!(describe_steer(&s).await, true);
+    let before = offers(&s).len();
+    let resumed = logged(&s, "session/resume").len();
+    s.turn("s1", "t3", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t3").await["status"], "completed");
+    assert_eq!(offers(&s)[before..], [v2()]);
+    assert_eq!(logged(&s, "session/resume").len(), resumed + 1);
 }
 
 #[tokio::test]

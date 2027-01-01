@@ -35,7 +35,18 @@ pub fn entry_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "agents": { "type": "object", "additionalProperties": { "type": "object" } },
+            "agents": {
+                "type": "object",
+                "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                        "protocol": {
+                            "description": "Set protocol to 2 instead of 1 so an agent that speaks ACP v2 can take a text message while it works.",
+                            "examples": [1, 2]
+                        }
+                    }
+                }
+            },
             "idle_timeout_s": { "type": "integer" },
             "turn_idle_timeout_s": { "type": "integer" },
             "iii_cli": { "type": "boolean" },
