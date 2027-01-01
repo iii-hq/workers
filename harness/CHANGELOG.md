@@ -251,6 +251,10 @@
   With another address it is a call elsewhere, as before.
 - **No agent calls `mcp-server::handler`.** It is where MCP clients from outside call in. fp
   refuses it as a step too.
+- **No agent calls `gantry::middleware` or `harness::retry`, whatever its policy says.** The first
+  is for opengantry's governed listener and makes the call it is given: an agent makes that call
+  itself. The second is the person's choice on a failed turn. fp refuses both as a step, and
+  code-runner to a script.
 - **An agent's validator and the conditions of its observers say whose conversation they
   are for.** The harness called both without the mark every other call of a conversation
   carries, so a worker that keeps conversations apart couldn't tell whose they were.
@@ -370,6 +374,11 @@
   What a widget observes (`harness::outside::feed`) is held to the same rule, as it starts and
   before each call is passed on; a call held back there leaves a line in the harness's log, and the
   observer stays.
+- A function of iii's workers that gets a new name and goes on under the old one
+  is refused, or asked for at each call, under both names, whichever the policy's
+  `deny` or `ask_each` says, and a hook's `functions` glob covers both. An
+  `allow` or `ask` gives only the name it says. The first ones are the functions
+  of `home`, which the worker `cockpit` will serve; until it is out nothing changes.
 - **Permission settings and chat projects are changed by a person, in the console.** An agent's
   call is refused in every chat and every mode, with no card, and the refusal says what to ask
   the person: the writes of `harness::projects` and `harness::folders`, `harness::chat-settings::set`,

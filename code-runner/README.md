@@ -297,7 +297,7 @@ the settings' names and schemas (`configuration::{list,schema}`) are not.
 What calls a function it is given with its own worker's authority is refused
 whatever it is given: `fp::pipe`, `fp::batch`, `engine::queue::enqueue`,
 `queue::replace`,
-`bridge.{invoke,invoke_async}`, `mcp-server::handler` and
+`bridge.{invoke,invoke_async}`, `mcp-server::handler`, `gantry::middleware` and
 `sandbox-code-runner::{run,register_function}`, whose code has an engine
 connection of its own. Make the calls one by one, and queue one with
 `action: { type: 'enqueue', queue }` of `iii.call`, which is checked by the

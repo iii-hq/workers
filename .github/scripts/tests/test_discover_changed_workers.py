@@ -58,8 +58,11 @@ def test_store_screenshots_are_worker_metadata() -> None:
     assert harness_changed(["ade/screenshots/screenshots.yaml", "ade/screenshots/board.png"]) is False
 
 
-def test_harness_runs_for_worker_source_changes() -> None:
-    assert harness_changed(["ade/src/main.rs"]) is True
+@pytest.mark.parametrize(
+    "source", ["ade/src/main.rs", "cron/ui/src/lib/api.ts", "approval-gate/src/main.rs"]
+)
+def test_harness_runs_for_worker_source_changes(source: str) -> None:
+    assert harness_changed([source]) is True
 
 
 def test_harness_runs_for_integration_infrastructure_changes() -> None:

@@ -723,7 +723,11 @@ rules:
   - '!sandbox-code-runner::on-config-change'
 
   # opengantry: bus-internal registration hooks; agents must not call them.
-  # gantry::verify and gantry::middleware stay at needs_approval (not listed).
+  # gantry::middleware is for the governed listener, which calls it for whoever
+  # is connected there. It makes the call it is given as opengantry, so the
+  # harness, fp and code-runner refuse it to agents whatever a policy says.
+  # gantry::verify stays at needs_approval (not listed).
+  - '!gantry::middleware'
   - '!gantry::on-function-registration'
   - '!gantry::on-observer-registration'
 

@@ -73,6 +73,12 @@ const FORBIDDEN: &[&str] = &[
     "bridge.invoke",
     "bridge.invoke_async",
     "mcp-server::handler",
+    "gantry::middleware",
+    // On whichever machine.
+    "laptop::fp::pipe",
+    "laptop::bridge.invoke",
+    "laptop::mcp-server::handler",
+    "laptop::gantry::middleware",
     "sandbox-code-runner::run",
     "sandbox-code-runner::register_function",
     "cron::schedules::create",
@@ -467,6 +473,9 @@ async fn ordinary_calls_still_reach_the_transport() {
         "voice::voices::list",
         "home::look",
         "home::apply",
+        "gantry::verify",
+        "acme-gantry::middleware",
+        "acme-mcp-server::handler",
     ] {
         for call in [
             node.call(target.into(), own.clone(), 1, None),

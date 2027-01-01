@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
+use iii_renamed_functions::other_name;
 use serde_json::{Value, json};
 
 use crate::types::content::ContentBlock;
@@ -132,9 +133,18 @@ pub(crate) fn sandbox_op_aliases(function_id: &str) -> Vec<String> {
     }
 }
 
+/// The other ids a function answers under: those of a sandbox operation, and
+/// the one of a renamed function.
+pub(crate) fn other_ids(function_id: &str) -> Vec<String> {
+    let mut ids = sandbox_op_aliases(function_id);
+    ids.extend(other_name(function_id));
+    ids
+}
+
 /// How a call to `function_id` in `namespace` was spelled before machines were
 /// namespaces: `<namespace>::<id>`, and `peer::<namespace>::<id>` unless the
-/// namespace is `hub`. Empty in the id's implicit namespace.
+/// namespace is `hub`. A renamed function was spelled so under either name.
+/// Empty in the id's implicit namespace.
 // Before machines were namespaces a call to another machine carried the machine in its id:
 // `laptop::shell::exec` on the hub, `hub::…` and `peer::laptop::…` on a machine. A deny or a
 // hook filter written for that id must not stop matching in silence.
@@ -145,10 +155,14 @@ pub(crate) fn old_mesh_spellings(namespace: &str, function_id: &str) -> Vec<Stri
     if namespace == crate::clients::engine::resolve_namespace(function_id, None) {
         return Vec::new();
     }
-    let mut spellings = vec![format!("{namespace}::{function_id}")];
-    // On a machine the hub was `hub::<id>`, never `peer::hub::<id>`.
-    if namespace != "hub" {
-        spellings.push(format!("peer::{namespace}::{function_id}"));
+    let other = other_name(function_id);
+    let mut spellings = Vec::new();
+    for id in [Some(function_id), other.as_deref()].into_iter().flatten() {
+        spellings.push(format!("{namespace}::{id}"));
+        // On a machine the hub was `hub::<id>`, never `peer::hub::<id>`.
+        if namespace != "hub" {
+            spellings.push(format!("peer::{namespace}::{id}"));
+        }
     }
     spellings
 }
@@ -211,7 +225,7 @@ impl Globs {
     fn names(&self, namespace: &str, id: &str) -> bool {
         // Only these cross over: an allow on `sandbox::*` grants no adapter id.
         self.hit(namespace, id)
-            || sandbox_op_aliases(id)
+            || other_ids(id)
                 .into_iter()
                 .chain(old_mesh_spellings(namespace, id))
                 .any(|alias| self.hit(namespace, &alias))
@@ -2129,6 +2143,30 @@ mod tests {
             assert!(!compiles(&broken));
             assert_eq!(verdict(&broken, "default", "a::b"), Verdict::Refuse);
         }
+    }
+
+    /// `home::apply` is `cockpit::dashboard::apply` now, and answers under both.
+    #[test]
+    fn a_renamed_function_is_refused_and_asked_for_under_both_names_and_runs_under_its_own() {
+        let (now, before) = ("cockpit::dashboard::apply", "home::apply");
+        let each = Verdict::Ask { each: true };
+        for (written, called) in [(before, now), (now, before), ("home::*", now)] {
+            let denied = asking(&["*"], None, &[], &[written]);
+            assert_eq!(verdict(&denied, "default", called), Verdict::Refuse);
+            let there = asking(&["*"], None, &[], &[&format!("laptop::{written}")]);
+            assert_eq!(verdict(&there, "laptop", called), Verdict::Refuse);
+            let asked = asking(&["*"], None, &[written], &[]);
+            assert_eq!(verdict(&asked, "default", called), each);
+            // What gives, gives the name that it says: also where it gives with a question.
+            for gives in [
+                asking(&[written], None, &[], &[]),
+                asking(&[], Some(&[written]), &[], &[]),
+            ] {
+                assert_eq!(verdict(&gives, "default", called), Verdict::Refuse);
+            }
+        }
+        let own = asking(&["cockpit::dashboard::*"], None, &[], &["home::undo"]);
+        assert_eq!(verdict(&own, "default", now), Verdict::Run);
     }
 
     #[test]
