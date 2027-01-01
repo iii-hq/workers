@@ -810,10 +810,13 @@ off unless you set it.
   this way. A no in the folder (`disabledMcpjsonServers`) does.
 - **If a file cannot be checked, Claude Code does not start.** The Chat names
   the file to fix. Each `.mcp.json` from this folder up, this folder's
-  `.claude/settings.json` and `.claude/settings.local.json`, and your account's
-  `settings.json` must be readable JSON files of at most 1 MiB when present.
+  `.claude/settings.json` and `.claude/settings.local.json`, any inherited
+  `.claude/settings.local.json` (in a worktree, the main checkout's), and your
+  account's `settings.json` must be readable JSON files of at most 1 MiB when present.
   Your account's `.claude.json` can be up to 64 MiB. A project file may link
-  only inside its folder. Account files may link elsewhere.
+  only inside its folder. Account files may link elsewhere. If a file becomes
+  unreadable, the folder or its trust changes, or the list of servers to keep
+  off changes during startup, the Chat asks you to send the message again.
 - **Cards, rules and accounts** work as with a background session.
 - **Another model or effort** counts from the next message on, in the same
   process, so background commands and sub-agents go on unless Claude Code

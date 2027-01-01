@@ -98,6 +98,13 @@ fn reads(claude_args: &[String], source: &str) -> bool {
     chosen.is_none_or(|list| list.split(',').any(|one| one.trim() == source))
 }
 
+/// The local settings Claude Code inherits from the project or main checkout.
+pub(crate) fn inherited(cwd: &Path) -> Option<PathBuf> {
+    crate::cli::check::local_folders(cwd)
+        .pop()
+        .filter(|dir| dir != cwd)
+}
+
 /// The settings files Claude Code takes the environment of a conversation in
 /// `cwd` from, the one that wins first. In a worktree the main checkout's
 /// local file comes before the folder's own, and the worktree's root has none.
@@ -106,9 +113,8 @@ fn env_files(config: &Config, cwd: Option<&Path>) -> Vec<PathBuf> {
     let mut files = Vec::new();
     if let Some(cwd) = cwd {
         if reads("local") {
-            let folders = crate::cli::check::local_folders(cwd);
-            let first = folders.last().filter(|first| *first != cwd);
-            let folders = first.map(PathBuf::as_path).into_iter().chain([cwd]);
+            let first = inherited(cwd);
+            let folders = first.as_deref().into_iter().chain([cwd]);
             files.extend(folders.map(|dir| dir.join(".claude/settings.local.json")));
         }
         if reads("project") {

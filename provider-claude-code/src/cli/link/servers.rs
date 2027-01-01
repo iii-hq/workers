@@ -57,6 +57,19 @@ pub(super) fn scan(cwd: &Path, state: &Path, settings: &Path) -> Result<Scan, St
         let read = files::read(&folder.join(file), Some(&folder), 1)?;
         files.keep(cwd.join(file), read);
     }
+    // A worktree also takes its environment from the main checkout.
+    // Its local settings never give permission either.
+    if let Some(dir) = crate::cli::settings::inherited(cwd) {
+        let path = dir.join(LOCAL);
+        let base = dir.canonicalize().map_err(|_| {
+            format!(
+                "cannot check `{}`. Check the folder and try again.",
+                path.display()
+            )
+        })?;
+        let read = files::read(&path, Some(&base), 1)?;
+        files.keep(path, read);
+    }
     for answer in [own, global.as_ref()].into_iter().flatten() {
         if answer[ALL_ON] == true {
             names.clear();
@@ -193,6 +206,26 @@ mod tests {
                 assert_eq!(unanswered(&app, &state, &settings).len(), 2, "{file}");
             }
         }
+    }
+
+    #[test]
+    fn inherited_settings_are_checked_once_and_never_allow_a_server() {
+        let (_dir, [app, state, settings]) = project();
+        let main = app.parent().unwrap().join("main");
+        std::fs::create_dir_all(main.join(".git/worktrees/app")).unwrap();
+        write(&app.join(".git"), "gitdir: ../main/.git/worktrees/app");
+        let path = main.join(LOCAL);
+        let local = json!({ ALL_ON: true, "env": { "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000" } });
+        write(&path, &local.to_string());
+        let checked = scan(&app, &state, &settings).unwrap();
+        assert_eq!(checked.off, ["acme-db", "notes"]);
+        write(&path, &" ".repeat(1024 * 1024 + 1));
+        assert_eq!(checked.files.get(&path), Some(local));
+        assert!(
+            scan(&app, &state, &settings)
+                .unwrap_err()
+                .contains("settings.local.json")
+        );
     }
 
     #[test]

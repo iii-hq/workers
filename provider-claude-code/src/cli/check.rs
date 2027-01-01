@@ -1862,7 +1862,14 @@ pub(crate) fn local_folders(cwd: &Path) -> Vec<PathBuf> {
     add(root.to_path_buf());
     // A worktree's `.git` is a file: `gitdir: <main>/.git/worktrees/<name>`,
     // from the worktree's root when it is relative (`worktree.useRelativePaths`).
-    if let Ok(text) = std::fs::read_to_string(root.join(".git"))
+    // A stream start also looks here. Never wait for a writer on a pipe.
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Ok(file) = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(root.join(".git"))
+        && file.metadata().is_ok_and(|meta| meta.is_file())
+        && let Ok(text) = std::io::read_to_string(file)
         && let Some(gitdir) = text.trim().strip_prefix("gitdir:").map(str::trim)
         && let Some(main) = root
             .join(gitdir)

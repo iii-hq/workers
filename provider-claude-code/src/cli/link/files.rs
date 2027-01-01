@@ -169,10 +169,20 @@ mod tests {
     #[test]
     fn a_pipe_never_waits_for_a_writer() {
         let (_dir, app, state, settings) = project();
-        let path = app.parent().unwrap().join(".mcp.json");
+        for path in [app.parent().unwrap().join(".mcp.json"), app.join(".git")] {
+            pipe_scan(&app, &state, &settings, &path);
+        }
+    }
+
+    fn pipe_scan(app: &Path, state: &Path, settings: &Path, path: &Path) {
+        let (app, state, settings) = (
+            app.to_path_buf(),
+            state.to_path_buf(),
+            settings.to_path_buf(),
+        );
         assert!(
             std::process::Command::new("mkfifo")
-                .arg(&path)
+                .arg(path)
                 .status()
                 .unwrap()
                 .success()
@@ -187,16 +197,17 @@ mod tests {
             let _ = File::options()
                 .write(true)
                 .custom_flags(libc::O_NONBLOCK)
-                .open(&path);
+                .open(path);
             panic!("the pipe blocked the scan");
         }
         task.join().unwrap();
-        assert!(
-            result
-                .unwrap()
-                .unwrap_err()
-                .contains(path.to_str().unwrap())
-        );
+        let result = result.unwrap();
+        if path.ends_with(".git") {
+            assert_eq!(result.unwrap().off, ["notes"]);
+        } else {
+            assert!(result.unwrap_err().contains(path.to_str().unwrap()));
+        }
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
