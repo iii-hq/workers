@@ -72,6 +72,12 @@ fn conversations(iii: &IIIClient) {
             }),
         );
     }
+    // Nobody filled a private form in: an answer that `secrets` did not check is
+    // held back while that cannot be told.
+    iii.register_function(
+        "harness::state::list",
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(json!([]))),
+    );
     iii.register_function(
         "harness::state::compare-and-set",
         RegisterFunction::new(move |data: Value| {
