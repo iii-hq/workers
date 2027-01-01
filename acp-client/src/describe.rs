@@ -137,7 +137,6 @@ pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
         .collect();
     let thinking_off = efforts.iter().any(|level| level.value == "off");
     let vision = cache.is_some_and(|c| c.caps.prompt_image);
-    let window = cache.and_then(|c| c.context_size);
     let rows: Vec<Value> = model
         .iter()
         .flat_map(|m| &m.values)
@@ -155,8 +154,7 @@ pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             if let Some(cache) = cache {
                 row["option_descriptors"] = json!(descriptors(entry, cache, value));
             }
-            // The probe measured the window of the current model only.
-            if let Some(size) = window.filter(|_| current_model == Some(value)) {
+            if let Some(size) = cache.and_then(|c| c.window_of(value)) {
                 row["context_window"] = json!(size);
             }
             row
@@ -523,6 +521,20 @@ mod tests {
         }
         assert!(m["models"][0].get("context_window").is_none());
         assert_eq!(m["models"][1]["context_window"], 200_000);
+    }
+
+    // Prevents: one model's window shown for another, or forgotten with the next probe.
+    #[test]
+    fn a_model_a_turn_ran_on_keeps_its_window() {
+        let mut old = probed();
+        old.learn_windows([("m1".into(), 950_000), ("m2".into(), 1)]);
+        // The new probe's own word counts before the old one.
+        let mut cache = probed();
+        cache.learn_windows([("m2".into(), 258_400)]);
+        cache.keep_model_lists(&old);
+        let m = models(&entry(), Some(&cache));
+        assert_eq!(m["models"][0]["context_window"], 950_000);
+        assert_eq!(m["models"][1]["context_window"], 258_400);
     }
 
     #[test]

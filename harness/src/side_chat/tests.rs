@@ -30,6 +30,13 @@ pub(crate) struct Data {
     pub(crate) unread_turns: usize,
     /// How many `state::list` fail before one answers.
     pub(crate) unread_lists: usize,
+    /// What approval-gate denies, whatever the conversation: a function, or
+    /// one of another namespace as `namespace/function`.
+    pub(crate) denied: std::collections::BTreeSet<String>,
+    /// What it lets every conversation call.
+    pub(crate) open: std::collections::BTreeSet<String>,
+    /// It answers what the harness can't read.
+    pub(crate) unread_verdicts: bool,
     /// Functions that never answer.
     pub(crate) silent: std::collections::BTreeSet<String>,
     /// The background jobs the shell worker has; `None`: it is not there, or
@@ -286,8 +293,24 @@ impl Data {
             }
             shell if shell.starts_with("shell::background::") => self.shell_answers(shell, p)?,
             READ => read_as_the_ide(p)?,
+            "approval::evaluate" if self.unread_verdicts => json!({}),
+            "approval::evaluate"
+                if {
+                    let [function, namespace] =
+                        ["function_id", "namespace"].map(|field| p[field].as_str().unwrap());
+                    let there = format!("{namespace}/{function}");
+                    self.denied.contains(function) || self.denied.contains(&there)
+                } =>
+            {
+                json!({ "verdict": "deny", "reason": "Permission denied by a rule." })
+            }
             // Its default mode, where the person left the asking to the limits.
-            "approval::evaluate" if p["limited"] == true => json!({ "verdict": "allow" }),
+            "approval::evaluate"
+                if p["limited"] == true
+                    || self.open.contains(p["function_id"].as_str().unwrap()) =>
+            {
+                json!({ "verdict": "allow" })
+            }
             "approval::evaluate" => json!({ "verdict": "needs_approval" }),
             _ => Value::Null,
         })

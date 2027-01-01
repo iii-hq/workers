@@ -1,0 +1,717 @@
+{
+  "kinds": [
+    {
+      "name": "a picture by its ending",
+      "file": "kyoto.png",
+      "mime": null,
+      "kind": "picture"
+    },
+    {
+      "name": "an ending in capitals",
+      "file": "KYOTO.PNG",
+      "mime": null,
+      "kind": "picture"
+    },
+    {
+      "name": "the type wins over the ending",
+      "file": "kyoto.bin",
+      "mime": "image/webp",
+      "kind": "picture"
+    },
+    {
+      "name": "a drawing by its type",
+      "file": "mark",
+      "mime": "image/svg+xml; charset=utf-8",
+      "kind": "drawing"
+    },
+    {
+      "name": "a drawing by its ending",
+      "file": "mark.svg",
+      "mime": null,
+      "kind": "drawing"
+    },
+    {
+      "name": "a type that says nothing",
+      "file": "left.csv",
+      "mime": "application/octet-stream",
+      "kind": "table"
+    },
+    {
+      "name": "a type of text, and an ending nobody knows",
+      "file": "notes.acme",
+      "mime": "text/plain",
+      "kind": "text"
+    },
+    {
+      "name": "a type of text, and an ending",
+      "file": "left.rs",
+      "mime": "text/plain",
+      "kind": "code"
+    },
+    {
+      "name": "a sound",
+      "file": "harbour.mp3",
+      "mime": null,
+      "kind": "audio"
+    },
+    {
+      "name": "a film",
+      "file": "sunrise.mov",
+      "mime": "video/quicktime",
+      "kind": "video"
+    },
+    {
+      "name": "a name that is only an ending",
+      "file": ".env",
+      "mime": null,
+      "kind": "other"
+    },
+    {
+      "name": "a name that ends with its dot",
+      "file": "week 52.",
+      "mime": null,
+      "kind": "other"
+    },
+    {
+      "name": "two endings",
+      "file": "week-52.tar.gz",
+      "mime": null,
+      "kind": "archive"
+    },
+    {
+      "name": "nothing known",
+      "file": "quay",
+      "mime": null,
+      "kind": "other"
+    }
+  ],
+  "secrets": [
+    {
+      "name": "only an ending",
+      "file": ".env",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "in capitals",
+      "file": ".ENV",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "one of its kind",
+      "file": ".env.local",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "a name before it",
+      "file": "prod.env",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "a key of SSH",
+      "file": "id_rsa",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "called a text",
+      "file": "id_rsa.txt",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "called a picture, in capitals",
+      "file": "ID_ED25519.PNG",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "the half that is public too",
+      "file": "id_rsa.pub",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "a certificate",
+      "file": "server.pem",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "a key",
+      "file": "tls.KEY",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "a talk of Keynote, which ends as a key does",
+      "file": "keynote.key",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "a name, whole",
+      "file": "credentials",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "a JSON",
+      "file": "credentials.json",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "a JSON in capitals",
+      "file": "CREDENTIALS.JSON",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "one that starts so",
+      "file": "kubeconfig.yaml",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "a copy of a database",
+      "file": "prod.dump",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "in a folder",
+      "file": "acme/site/.env",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "in a folder of another system",
+      "file": "acme\\site\\.env",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "the payload has the key",
+      "file": "Notes.txt",
+      "payload": {
+        "bucket": "acme-media",
+        "key": "acme/id_rsa.txt"
+      },
+      "secret": true
+    },
+    {
+      "name": "the payload has the path",
+      "file": "Notes.txt",
+      "payload": {
+        "path": "C:\\acme\\server.pem"
+      },
+      "secret": true
+    },
+    {
+      "name": "the payload has the name",
+      "file": "Notes.txt",
+      "payload": {
+        "id": 7,
+        "name": ".env.local"
+      },
+      "secret": true
+    },
+    {
+      "name": "a word that starts so",
+      "file": "environment.md",
+      "payload": null,
+      "secret": false
+    },
+    {
+      "name": "without its dot",
+      "file": "env",
+      "payload": null,
+      "secret": false
+    },
+    {
+      "name": "another tool",
+      "file": ".envrc",
+      "payload": null,
+      "secret": false
+    },
+    {
+      "name": "a note about it",
+      "file": "prod.env.md",
+      "payload": null,
+      "secret": false
+    },
+    {
+      "name": "a key, and an ending after it",
+      "file": "keynote.key.txt",
+      "payload": null,
+      "secret": false
+    },
+    {
+      "name": "another ending",
+      "file": "credentials.yaml",
+      "payload": null,
+      "secret": false
+    },
+    {
+      "name": "a name that only has it in the middle",
+      "file": "service-accounts.pdf",
+      "payload": null,
+      "secret": false
+    },
+    {
+      "name": "the folder is called so, the file is not",
+      "file": "credentials/week.txt",
+      "payload": null,
+      "secret": false
+    },
+    {
+      "name": "a folder that ends so",
+      "file": "acme.env/week.txt",
+      "payload": null,
+      "secret": false
+    },
+    {
+      "name": "the payload says other things",
+      "file": "week.txt",
+      "payload": {
+        "bucket": "credentials",
+        "key": "acme/week.txt",
+        "note": ".env"
+      },
+      "secret": false
+    },
+    {
+      "name": "the payload says no words",
+      "file": "week.txt",
+      "payload": {
+        "key": 7,
+        "path": null,
+        "name": [".env"]
+      },
+      "secret": false
+    }
+  ],
+  "faces": [
+    {
+      "name": "a page: its first heading, then its words without their marks",
+      "file": "week-52.md",
+      "text": "# Week **52**\n\nThe market opens on [Tuesday](x.md).\n\n## Left\n\n- Frame the four large ones\n* `Ask` Leo\n\n| a | b |\n|---|---|\n",
+      "start": true,
+      "end": true,
+      "says": {
+        "head": "Week 52",
+        "text": "The market opens on Tuesday.\n\nLeft\n\n•  Frame the four large ones\n•  Ask Leo"
+      }
+    },
+    {
+      "name": "a page without a heading at its start",
+      "file": "a.md",
+      "text": "Bring the ladder.\n\n# Later\n\nAsk Leo.\n",
+      "start": true,
+      "end": true,
+      "says": {
+        "head": "",
+        "text": "Bring the ladder.\n\nLater\n\nAsk Leo."
+      }
+    },
+    {
+      "name": "a text, as it is",
+      "file": "idea.txt",
+      "text": "Only postcards,\nfloor to ceiling.\n",
+      "start": true,
+      "end": true,
+      "says": {
+        "text": "Only postcards,\nfloor to ceiling."
+      }
+    },
+    {
+      "name": "a table: words beside numbers, the first six rows as bars",
+      "file": "orders.csv",
+      "text": "city,orders\nLisbon,412\nPorto,286\nBerlin,164\nLyon,131\nTurin,97\nGhent,54\nRiga,12\n",
+      "start": true,
+      "end": true,
+      "says": {
+        "bars": [
+          {
+            "word": "Lisbon",
+            "value": "412",
+            "share": 1
+          },
+          {
+            "word": "Porto",
+            "value": "286",
+            "share": 0.69
+          },
+          {
+            "word": "Berlin",
+            "value": "164",
+            "share": 0.4
+          },
+          {
+            "word": "Lyon",
+            "value": "131",
+            "share": 0.32
+          },
+          {
+            "word": "Turin",
+            "value": "97",
+            "share": 0.24
+          },
+          {
+            "word": "Ghent",
+            "value": "54",
+            "share": 0.13
+          }
+        ]
+      }
+    },
+    {
+      "name": "a quoted cell, and a number with its thousands",
+      "file": "left.csv",
+      "text": "who,left\n\"Quay, the \"\"old\"\" one\",\"1,204\"\nAna,602\n",
+      "start": true,
+      "end": true,
+      "says": {
+        "bars": [
+          {
+            "word": "Quay, the \"old\" one",
+            "value": "1,204",
+            "share": 1
+          },
+          {
+            "word": "Ana",
+            "value": "602",
+            "share": 0.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "tabs",
+      "file": "left.tsv",
+      "text": "who\tleft\nLeo\t3\n",
+      "start": true,
+      "end": true,
+      "says": {
+        "bars": [
+          {
+            "word": "Leo",
+            "value": "3",
+            "share": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "a number below zero: no bars, its rows",
+      "file": "cold.csv",
+      "text": "town,degrees\nRiga,-4\nTurin,3\n",
+      "start": true,
+      "end": true,
+      "says": {
+        "rows": [["town", "degrees"], ["Riga", "-4"], ["Turin", "3"]]
+      }
+    },
+    {
+      "name": "a table with nothing to compare: its rows",
+      "file": "stock.csv",
+      "text": "size,paper\n30x40,matte\nA3,satin\n",
+      "start": true,
+      "end": true,
+      "says": {
+        "rows": [["size", "paper"], ["30x40", "matte"], ["A3", "satin"]]
+      }
+    },
+    {
+      "name": "a log: its last 24 lines",
+      "file": "app.log",
+      "text": "08:10:04 line 1\n08:11:04 line 2\n08:12:04 line 3\n08:13:04 line 4\n08:14:04 line 5\n08:15:04 line 6\n08:16:04 line 7\n08:17:04 line 8\n08:18:04 line 9\n08:19:04 line 10\n08:20:04 line 11\n08:21:04 line 12\n08:22:04 line 13\n08:23:04 line 14\n08:24:04 line 15\n08:25:04 line 16\n08:26:04 line 17\n08:27:04 line 18\n08:28:04 line 19\n08:29:04 line 20\n08:30:04 line 21\n08:31:04 line 22\n08:32:04 line 23\n08:33:04 line 24\n08:34:04 line 25\n08:35:04 line 26\n08:36:04 line 27\n08:37:04 line 28\n08:38:04 line 29\n08:39:04 line 30\n",
+      "start": true,
+      "end": true,
+      "says": {
+        "code": [
+          "08:16:04 line 7",
+          "08:17:04 line 8",
+          "08:18:04 line 9",
+          "08:19:04 line 10",
+          "08:20:04 line 11",
+          "08:21:04 line 12",
+          "08:22:04 line 13",
+          "08:23:04 line 14",
+          "08:24:04 line 15",
+          "08:25:04 line 16",
+          "08:26:04 line 17",
+          "08:27:04 line 18",
+          "08:28:04 line 19",
+          "08:29:04 line 20",
+          "08:30:04 line 21",
+          "08:31:04 line 22",
+          "08:32:04 line 23",
+          "08:33:04 line 24",
+          "08:34:04 line 25",
+          "08:35:04 line 26",
+          "08:36:04 line 27",
+          "08:37:04 line 28",
+          "08:38:04 line 29",
+          "08:39:04 line 30"
+        ]
+      }
+    },
+    {
+      "name": "a log read from its middle: without the line that was cut",
+      "file": "app.log",
+      "text": "ine 1\n08:10:05 packed\n08:10:06 done\n",
+      "start": false,
+      "end": true,
+      "says": {
+        "code": ["08:10:05 packed", "08:10:06 done"]
+      }
+    },
+    {
+      "name": "code: its first lines",
+      "file": "left.rs",
+      "text": "use std::fmt;\n\nfn left() -> u32 {\n\t12\n}\n",
+      "start": true,
+      "end": true,
+      "says": {
+        "code": ["use std::fmt;", "", "fn left() -> u32 {", "\t12", "}"]
+      }
+    },
+    {
+      "name": "code with the ends of another system",
+      "file": "left.ts",
+      "text": "const a = 1\r\nconst b = 2\r\n",
+      "start": true,
+      "end": true,
+      "says": {
+        "code": ["const a = 1", "const b = 2"]
+      }
+    },
+    {
+      "name": "a drawing: its first lines, never drawn",
+      "file": "mark.svg",
+      "text": "<svg viewBox=\"0 0 8 8\">\n<path d=\"M0 0h8\"/>\n</svg>\n",
+      "start": true,
+      "end": true,
+      "says": {
+        "code": ["<svg viewBox=\"0 0 8 8\">", "<path d=\"M0 0h8\"/>", "</svg>"]
+      }
+    },
+    {
+      "name": "a palette",
+      "file": "kyoto.json",
+      "text": "{\n  \"ink\": \"#1C3A5E\",\n  \"sea\": \"#3c6e8f\",\n  \"sun\": \"#F4785B\",\n  \"sky\": \"#fc0\"\n}\n",
+      "start": true,
+      "end": true,
+      "says": {
+        "strips": ["#1C3A5E", "#3C6E8F", "#F4785B", "#FFCC00"]
+      }
+    },
+    {
+      "name": "a palette that was read in part is code",
+      "file": "kyoto.json",
+      "text": "{\n  \"ink\": \"#1C3A5E\",\n  \"sea\": \"#3c6e8f\",\n  \"sun\": \"#F4785B\"",
+      "start": true,
+      "end": false,
+      "says": {
+        "code": ["{", "  \"ink\": \"#1C3A5E\",", "  \"sea\": \"#3c6e8f\",", "  \"sun\": \"#F4785B\""]
+      }
+    },
+    {
+      "name": "a palette with names beside its colours, one of them twice",
+      "file": "kyoto.json",
+      "text": "[{\"n\":\"ink\",\"c\":\"#1c3a5e\"},{\"n\":\"sea\",\"c\":\"#3C6E8F\"},{\"n\":\"sun\",\"c\":\"#F4785B\"},{\"n\":\"dusk\",\"c\":\"#1C3A5E\"}]",
+      "start": true,
+      "end": true,
+      "says": {
+        "strips": ["#1C3A5E", "#3C6E8F", "#F4785B"]
+      }
+    },
+    {
+      "name": "nine colours: eight strips",
+      "file": "grey.json",
+      "text": "[\"#000\",\"#111\",\"#222\",\"#333\",\"#444\",\"#555\",\"#666\",\"#777\",\"#888\"]",
+      "start": true,
+      "end": true,
+      "says": {
+        "strips": ["#000000", "#111111", "#222222", "#333333", "#444444", "#555555", "#666666", "#777777"]
+      }
+    },
+    {
+      "name": "colours among other things are no palette",
+      "file": "shop.json",
+      "text": "{\"name\":\"Acme\",\"open\":true,\"rooms\":4,\"ink\":\"#1C3A5E\",\"sea\":\"#3C6E8F\",\"sun\":\"#F4785B\",\"at\":\"Quay 12\"}",
+      "start": true,
+      "end": true,
+      "says": {
+        "code": [
+          "{\"name\":\"Acme\",\"open\":true,\"rooms\":4,\"ink\":\"#1C3A5E\",\"sea\":\"#3C6E8F\",\"sun\":\"#F4785B\",\"at\":\"Quay 12\"}"
+        ]
+      }
+    }
+  ],
+  "sounds": {
+    "reads": {
+      "places": 12,
+      "bytes": 16384
+    },
+    "cases": [
+      {
+        "name": "a WAV that gets loud and quiet again",
+        "made": {
+          "seconds": 30,
+          "shape": "hill"
+        },
+        "size": 480044,
+        "wave": {
+          "seconds": 30,
+          "bars": [
+            0.13, 0.18, 0.37, 0.42, 0.6, 0.64, 0.78, 0.82, 0.92, 0.94, 0.99, 1, 1, 0.99, 0.94, 0.92, 0.82, 0.78, 0.64,
+            0.6, 0.42, 0.37, 0.18, 0.13
+          ]
+        }
+      },
+      {
+        "name": "a WAV shorter than what is read of it",
+        "made": {
+          "seconds": 1,
+          "shape": "ramp"
+        },
+        "size": 16044,
+        "wave": {
+          "seconds": 1,
+          "bars": [
+            0.04, 0.08, 0.11, 0.16, 0.2, 0.25, 0.28, 0.33, 0.36, 0.41, 0.45, 0.5, 0.53, 0.58, 0.62, 0.66, 0.7, 0.75,
+            0.78, 0.83, 0.87, 0.92, 0.95, 1
+          ]
+        }
+      },
+      {
+        "name": "silence has no bars",
+        "made": {
+          "seconds": 3,
+          "shape": "silence"
+        },
+        "size": 48044,
+        "wave": {
+          "seconds": 3,
+          "bars": null
+        }
+      },
+      {
+        "name": "an MP3: the gain of its frames",
+        "made": {
+          "gains": [
+            170, 170, 170, 170, 171, 171, 171, 171, 171, 171, 172, 172, 172, 172, 172, 172, 173, 173, 173, 173, 173,
+            173, 173, 174, 174, 174, 174, 174, 174, 175, 175, 175, 175, 175, 175, 175, 176, 176, 176, 176, 176, 176,
+            177, 177, 177, 177, 177, 177, 177, 178, 178, 178, 178, 178, 178, 179, 179, 179, 179, 179, 179, 179, 180,
+            180, 180, 180, 180, 180, 180, 181, 181, 181, 181, 181, 181, 181, 182, 182, 182, 182, 182, 182, 182, 183,
+            183, 183, 183, 183, 183, 183, 184, 184, 184, 184, 184, 184, 184, 185, 185, 185, 185, 185, 185, 185, 186,
+            186, 186, 186, 186, 186, 186, 186, 187, 187, 187, 187, 187, 187, 187, 188, 188, 188, 188, 188, 188, 188,
+            188, 189, 189, 189, 189, 189, 189, 189, 189, 189, 190, 190, 190, 190, 190, 190, 190, 190, 191, 191, 191,
+            191, 191, 191, 191, 191, 191, 192, 192, 192, 192, 192, 192, 192, 192, 192, 193, 193, 193, 193, 193, 193,
+            193, 193, 193, 193, 194, 194, 194, 194, 194, 194, 194, 194, 194, 194, 194, 195, 195, 195, 195, 195, 195,
+            195, 195, 195, 195, 195, 195, 196, 196, 196, 196, 196, 196, 196, 196, 196, 196, 196, 196, 197, 197, 197,
+            197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 198, 198, 198, 198, 198, 198, 198, 198, 198,
+            198, 198, 198, 198, 198, 198, 198, 198, 198, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+            199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 200, 200, 200, 200, 200, 200, 200,
+            200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200,
+            200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200,
+            200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 199,
+            199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199, 199,
+            199, 199, 199, 199, 198, 198, 198, 198, 198, 198, 198, 198, 198, 198, 198, 198, 198, 198, 198, 198, 198,
+            198, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 196, 196, 196, 196, 196,
+            196, 196, 196, 196, 196, 196, 196, 195, 195, 195, 195, 195, 195, 195, 195, 195, 195, 195, 195, 194, 194,
+            194, 194, 194, 194, 194, 194, 194, 194, 194, 193, 193, 193, 193, 193, 193, 193, 193, 193, 193, 192, 192,
+            192, 192, 192, 192, 192, 192, 192, 191, 191, 191, 191, 191, 191, 191, 191, 191, 190, 190, 190, 190, 190,
+            190, 190, 190, 189, 189, 189, 189, 189, 189, 189, 189, 189, 188, 188, 188, 188, 188, 188, 188, 188, 187,
+            187, 187, 187, 187, 187, 187, 186, 186, 186, 186, 186, 186, 186, 186, 185, 185, 185, 185, 185, 185, 185,
+            184, 184, 184, 184, 184, 184, 184, 183, 183, 183, 183, 183, 183, 183, 182, 182, 182, 182, 182, 182, 182,
+            181, 181, 181, 181, 181, 181, 181, 180, 180, 180, 180, 180, 180, 180, 179, 179, 179, 179, 179, 179, 179,
+            178, 178, 178, 178, 178, 178, 177, 177, 177, 177, 177, 177, 177, 176, 176, 176, 176, 176, 176, 175, 175,
+            175, 175, 175, 175, 175, 174, 174, 174, 174, 174, 174, 173, 173, 173, 173, 173, 173, 173, 172, 172, 172,
+            172, 172, 172, 171, 171, 171, 171, 171, 171, 170, 170, 170
+          ]
+        },
+        "size": 250200,
+        "wave": {
+          "seconds": 16,
+          "bars": [
+            0.04, 0.04, 0.04, 0.05, 0.1, 0.15, 0.28, 0.39, 0.59, 0.73, 0.91, 1, 1, 0.92, 0.73, 0.6, 0.39, 0.29, 0.15,
+            0.1, 0.05, 0.04, 0.04, 0.04
+          ]
+        }
+      },
+      {
+        "name": "an MP3 after a tag, its second half silent",
+        "made": {
+          "gains": [
+            190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190,
+            190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190,
+            190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190,
+            190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190,
+            190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190,
+            190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190,
+            190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190,
+            190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190,
+            190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190,
+            190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0
+          ],
+          "tag": 3000
+        },
+        "size": 169800,
+        "wave": {
+          "seconds": 10,
+          "bars": [
+            1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0.04, 0.04, 0.04, 0.04, 0.04, 0.04, 0.04, 0.04, 0.04, 0.04, 0.04, 0.04
+          ]
+        }
+      },
+      {
+        "name": "neither: a title face",
+        "made": {
+          "fill": 7,
+          "size": 5000
+        },
+        "size": 5000,
+        "wave": null
+      }
+    ]
+  },
+  "lengths": [
+    {
+      "seconds": 0,
+      "says": "0:00"
+    },
+    {
+      "seconds": 7,
+      "says": "0:07"
+    },
+    {
+      "seconds": 59.6,
+      "says": "1:00"
+    },
+    {
+      "seconds": 192,
+      "says": "3:12"
+    },
+    {
+      "seconds": 3600,
+      "says": "1:00:00"
+    },
+    {
+      "seconds": 3727,
+      "says": "1:02:07"
+    }
+  ]
+}

@@ -110,6 +110,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   its row in the chat's options says so (`model_option`); `options::get`, `set`
   and `reset` take the `model` whose options are meant. They are the options of that model, as far as a session was in it;
   Codex's probe looks at each of its models once.
+- **The list of models shows the context window of each model a chat ran on.**
+  It was known only for the model the agent starts with. A model nobody used
+  yet still shows none.
 - **A turn takes `model_options`** (`[{id, value}]`), which win over
   `thinking_level` and go to the same record as `options::set`: the newer pick
   wins, a queued message counting when it starts. A value the model does not have fails the turn with the choices, and an

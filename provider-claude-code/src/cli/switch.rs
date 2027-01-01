@@ -520,11 +520,15 @@ impl Worker {
         id: &str,
         launch: Option<&crate::cli::sess::Launch>,
     ) -> Result<Start, String> {
+        let now_on = self.with(id, |s| s.went.clone().map(|went| went.to));
         let want = Want {
-            model: launch.and_then(|l| l.model.clone()),
+            model: now_on
+                .flatten()
+                .or_else(|| launch.and_then(|l| l.model.clone())),
             effort: launch.and_then(|l| l.effort.clone()),
             skip_permissions: None,
             options: None,
+            auto_compact: None,
         };
         match self.ensure_claude_for(id, &want, Owner::Wake, None).await {
             Ok(_) => Ok(Start::Started),
