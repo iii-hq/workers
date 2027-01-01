@@ -57,11 +57,13 @@ export function diffLines(lines: readonly string[]): ReadonlySet<number> {
       if (!isDiff || line[1] !== '`') break
       const close = closeOf(i, run)
       if (close === lines.length) continue
-      const isOwn = lines[close].startsWith(' `')
-      if (nextOther(i) < close) {
+      if (lines[close].startsWith(' `')) {
+        if (nextOther(i) < close) break
+        i = close
+      } else if (/^\r?$/.test(lines[i - 1])) {
         // Behind an empty line, which a diff writes with its space.
-        if (isOwn || /^\r?$/.test(lines[i - 1])) break
-      } else if (isOwn) i = close
+        break
+      }
     }
     if (isDiff) for (let at = start; at < i; at++) found.add(at)
     if (i === lines.length) break

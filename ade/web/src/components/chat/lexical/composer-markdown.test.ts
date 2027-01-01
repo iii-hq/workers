@@ -171,6 +171,10 @@ describe('composer markdown round trip', () => {
     )
     expect(indented).toContainEqual(fenced)
     expect(indented.at(-1)?.[0]).toBe('list')
+    // All of it could stand in a diff, and the sentence below it is none.
+    const listed = read('+ a\n\n ```yaml\n- name: x\n```\nAfter')
+    expect(listed).toContainEqual(['code', '- name: x'])
+    expect(listed.at(-1)).toEqual(['paragraph', 'After'])
     for (const close of [' ```', '```']) {
       const below = read(`+ a\n\n \`\`\`js\nconst x = 1\n${close}\nAfter`)
       expect(below).toContainEqual(['code', 'const x = 1'])

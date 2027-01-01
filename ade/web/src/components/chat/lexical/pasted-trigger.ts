@@ -11,7 +11,7 @@ import {
 /** What was put into the draft at once, and the whole draft with it. */
 interface PutThere {
   /** Several, when one came after the other and nothing was written between. */
-  texts: string[]
+  texts: Set<string>
   /** What the person had written up to the caret, which stayed there. */
   own?: string
   draft?: string
@@ -26,21 +26,23 @@ const putThere = new WeakMap<LexicalEditor, PutThere>()
 export function $opensNoMenu(text: string, caretStays = false): void {
   const editor = $getEditor()
   const before = putThere.get(editor)
-  const all = $getRoot().getTextContent()
+  // A reply that is brought back comes line by line, hundreds in one go.
   const put: PutThere = {
-    texts: [...(before?.texts.filter((one) => all.includes(one)) ?? []), text],
+    texts: (before?.texts ?? new Set()).add(text),
     own: before ? before.own : caretStays ? $textToCaret() : undefined,
   }
   putThere.set(editor, put)
   let last: string | undefined
   const stop = editor.registerUpdateListener(({ editorState, tags }) => {
+    if (putThere.get(editor) !== put) return stop()
     const draft = editorState.read(() => $getRoot().getTextContent())
     put.draft ??= draft
     const isWritten =
       last !== undefined && draft !== last && !tags.has(HISTORIC_TAG)
     last = draft
-    if (isWritten && putThere.get(editor) === put) putThere.delete(editor)
-    if (putThere.get(editor) !== put) stop()
+    if (!isWritten) return
+    putThere.delete(editor)
+    stop()
   })
 }
 
@@ -68,7 +70,7 @@ export function afterTyping<Match extends { replaceableString: string }>(
     const draft = $getRoot().getTextContent()
     if (draft !== (put.draft ?? draft)) return match
     if (text === put.own) return match
-    return put.texts.some((one) => one.includes(match.replaceableString))
+    return [...put.texts].some((one) => one.includes(match.replaceableString))
       ? null
       : match
   }

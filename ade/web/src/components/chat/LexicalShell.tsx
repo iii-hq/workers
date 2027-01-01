@@ -434,7 +434,7 @@ function ComposerLinesPlugin() {
         if (range && isDrawn && selection.isCollapsed())
           selection.applyDOMRange(range)
         event.preventDefault()
-        selection.insertRawText(data)
+        selection.insertRawText(data.replace(/\r\n?/g, '\n'))
         return true
       },
       COMMAND_PRIORITY_HIGH,
