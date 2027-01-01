@@ -1,37 +1,48 @@
-/* The call group: one raised card per phase of agent activity. (The
-   `chat-tool-*` names stay: the same card renders ACP agents' tool calls and
-   tool calls imported from Claude Code or Codex, not only iii functions.) A header
-   names the batch ("Calling 3 functions" while live, "Called 3 functions" once settled,
-   with a failure count when any call errored) and the rows under it are the
-   calls themselves, each a 40px line with its status at the trailing edge.
+/* What the agent did, as quiet lines: one call is one line, several are a line
+   that says how many ("Calling 3 functions" while live, "Called 3 functions"
+   once settled, with a failure count when any call errored) and opens to their
+   list. No card and no fill: the reply is what is to be read. Height, icon
+   column, indent and the ten lines a list grows to are T3 Code's. (The
+   `chat-tool-*` names stay: the same lines render ACP agents' tool calls and
+   tool calls imported from Claude Code or Codex, not only iii functions.)
    Everything that changes state crossfades in place; rows grow in, nothing
    pops. */
 
 .chat-tool-group {
   --tool-row-radius: var(--radius-md);
+  --tool-row-height: 28px;
+  --tool-row-icon: 20px;
   position: relative;
-  /* The card radius (`rounded-xl`), shared with every card in the console. */
-  border-radius: var(--radius-xl);
-  background: var(--color-panel-raised);
-  box-shadow: inset 0 0 0 1px var(--color-edge);
   font-family: var(--font-inter);
+}
+
+/* `useToolList` counts its lines by it. */
+@media (pointer: coarse) {
+  .chat-tool-group {
+    --tool-row-height: 44px;
+  }
 }
 
 .chat-tool-group__head {
   display: flex;
-  width: 100%;
-  min-height: 46px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: var(--tool-row-height);
   align-items: center;
-  gap: 10px;
-  padding: 8px 12px 8px 14px;
-  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  gap: 6px;
+  padding: 0 6px 0 0;
+  border-radius: var(--tool-row-radius);
   font-size: 14px;
   line-height: 20px;
-  font-weight: var(--font-weight-medium);
-  color: var(--color-ink);
+  color: var(--color-ink-faint);
   text-align: left;
   cursor: pointer;
-  transition: background-color 160ms ease-out;
+  transition: color 160ms ease-out;
+}
+
+/* One call needs no line that counts it. */
+.chat-tool-group[data-function-call-count="1"] > .chat-tool-group__head {
+  display: none;
 }
 
 .chat-tool-group__head[aria-disabled="true"] {
@@ -40,7 +51,7 @@
 
 @media (hover: hover) {
   .chat-tool-group__head:not([aria-disabled="true"]):hover {
-    background: var(--color-surface-hover);
+    color: var(--color-ink);
   }
 }
 
@@ -52,10 +63,15 @@
 .chat-tool-group__label {
   display: inline-flex;
   min-width: 0;
-  flex: 1;
   align-items: baseline;
   gap: 0.3em;
   white-space: nowrap;
+}
+
+/* "Calling" is wider than "Called" and would leave a hole beside it. */
+.chat-tool-group__label .chat-call-disclosure-label
+  > span:not([data-active="true"]) {
+  width: 0;
 }
 
 .chat-tool-group__count {
@@ -97,24 +113,49 @@
     opacity var(--motion-duration-control) var(--motion-ease-standard);
 }
 
-.chat-tool-group[data-expanded="true"] .chat-tool-group__chevron {
-  transform: rotate(180deg);
+.chat-tool-group:not([data-expanded="true"]) .chat-tool-group__chevron {
+  transform: rotate(-90deg);
 }
 
 .chat-tool-group[data-can-collapse="false"] .chat-tool-group__chevron {
   opacity: 0;
 }
 
+/* Its height and the two marks come from `useToolList`. */
 .chat-tool-group__list {
   display: flex;
   flex-direction: column;
-  padding: 4px 6px 6px;
-  border-top: 1px solid var(--color-edge);
+  overflow-y: auto;
+  padding-left: 16px;
+  /* The keyboard brings a call to stand clear of the fade. */
+  scroll-padding-block: 24px;
+  scrollbar-width: thin;
 }
 
-/* Rows stack 2px apart; the hidden-history tracks collapse to nothing. */
+.chat-tool-group[data-function-call-count="1"] > .chat-tool-group__list {
+  padding-left: 0;
+}
+
+.chat-tool-group__list[data-more-above] {
+  mask-image: linear-gradient(to bottom, transparent, black 24px);
+}
+
+.chat-tool-group__list[data-more-below] {
+  mask-image: linear-gradient(to top, transparent, black 24px);
+}
+
+.chat-tool-group__list[data-more-above][data-more-below] {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black 24px calc(100% - 24px),
+    transparent
+  );
+}
+
+/* Lines stand close; the hidden-history tracks collapse to nothing. */
 .chat-tool-group__list .chat-activity-item[data-stacked="true"] {
-  margin-top: 2px;
+  margin-top: 0;
 }
 
 /* A row appended live grows from a zero-height track; the outer row's
@@ -127,11 +168,11 @@
   transform: translateY(calc(var(--chat-text-distance) * -1));
 }
 
-/* A sub-agent's card inside the group sits 6px in from the group's edge, so it takes the rows' radius (nested
-   inside the card's corners) and their surface instead of a second outline: a card-in-card with the same radius
-   and its own ring read as two borders running into each other. */
+/* A sub-agent's card is a card among lines: it keeps its outline and a little
+   room, on the page's own surface. */
 .chat-tool-group [data-subagent-status] {
-  border-radius: var(--tool-row-radius);
+  margin-block: 4px;
+  border-radius: var(--radius-lg);
   background: transparent;
   box-shadow: inset 0 0 0 1px var(--color-edge);
 }
@@ -156,26 +197,30 @@
     var(--motion-ease-standard);
 }
 
-/* The whole batch is ONE surface, the card's: an opened call is framed by
-   a hairline, never a second fill set into the card (white, then grey,
-   then a darker code well read as three tones). A running call keeps the
-   card's surface too; its status glyph says it is live. */
-.chat-tool-row[data-expanded="true"] {
+/* What waits for the person is no quiet line: it is the one thing in the list
+   with a card around it. A run of observes leaves that to the one that waits. */
+.chat-tool-row[data-function-status="pending"]:not(.chat-observe-run) {
+  margin-block: 4px;
+  border-radius: var(--radius-xl);
+  background: var(--color-panel-raised);
   box-shadow: inset 0 0 0 1px var(--color-edge);
+}
+
+.chat-tool-row[data-function-status="pending"]:not(.chat-observe-run)
+  > .chat-tool-row__head {
+  padding: 4px 6px;
 }
 
 .chat-tool-row__head {
   display: flex;
   align-items: stretch;
-  min-height: 40px;
+  min-height: var(--tool-row-height, 28px);
   border-radius: var(--tool-row-radius);
-  transition: background-color var(--motion-duration-control)
-    var(--motion-ease-standard);
 }
 
 @media (hover: hover) {
-  .chat-tool-row__head:hover {
-    background: var(--color-surface-hover);
+  .chat-tool-row__head:hover .chat-tool-row__title {
+    color: var(--color-ink);
   }
 }
 
@@ -184,8 +229,8 @@
   min-width: 0;
   flex: 1;
   align-items: center;
-  gap: 10px;
-  padding: 6px 4px 6px 10px;
+  gap: 6px;
+  padding: 0 4px 0 0;
   border-radius: var(--tool-row-radius) 0 0 var(--tool-row-radius);
   text-align: left;
   cursor: pointer;
@@ -196,11 +241,90 @@
   outline-offset: -2px;
 }
 
+.chat-tool-row__main[data-linked] {
+  position: relative;
+}
+
+.chat-tool-row__toggle {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  cursor: pointer;
+}
+
+/* The row clips what lies outside it, an outer ring included. */
+.chat-tool-row__toggle:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+/* The marks at the left stand in a column, whatever they are, and the words in
+   the next: one edge for lines of one rank, and one further in for a batch's. */
+.chat-tool-group__head > [data-timeline-activity-kind],
+.chat-tool-row__main > [data-timeline-activity-kind] {
+  width: var(--tool-row-icon, 20px);
+}
+
+/* The line that counts the calls steps back behind them. */
+.chat-tool-group__head > [data-timeline-activity-kind] > * {
+  color: var(--color-ink-ghost);
+  fill: var(--color-ink-ghost);
+}
+
+/* One line in parts, so a long name is cut and never dropped whole. */
+.chat-tool-row__sentence {
+  display: flex;
+  min-width: 0;
+}
+
+.chat-tool-row__sentence > * {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+/* The shimmer paints the text through its own box, which has to hold it. */
+.chat-tool-row__title > .function-call-shimmer:has(> .chat-tool-row__sentence) {
+  display: block;
+}
+
+/* Above the toggle, which covers the rest of the line. */
+.chat-tool-row__sentence > .chat-tool-row__link {
+  position: relative;
+  z-index: 2;
+  min-width: 4ch;
+  flex-shrink: 1000;
+  border-radius: 4px;
+  /* Not `inherit`: a running row's text is transparent over its shimmer. */
+  color: var(--color-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--color-ink-ghost);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.chat-tool-row__sentence > .chat-tool-row__link:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+@media (hover: hover) {
+  .chat-tool-row__sentence > .chat-tool-row__link:hover {
+    text-decoration-color: currentColor;
+  }
+}
+
+/* The words and what is behind them share the line: the words keep theirs, the
+   rest is cut first. */
 .chat-tool-row__text {
   display: flex;
   min-width: 0;
   flex: 1;
-  flex-direction: column;
+  align-items: baseline;
+  gap: 8px;
 }
 
 .chat-tool-row__title {
@@ -208,44 +332,71 @@
   font-family: var(--font-inter);
   font-size: 14px;
   line-height: 20px;
-  color: var(--color-ink);
+  color: var(--color-ink-faint);
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: color var(--motion-duration-control) var(--motion-ease-standard);
 }
 
-.chat-tool-row[data-function-status="running"] .chat-tool-row__title {
+.chat-tool-row__text > .chat-tool-row__title {
+  flex: 0 1 auto;
+  min-width: 4ch;
+}
+
+/* Its own words, not those of the calls in an opened run. */
+.chat-tool-row:is(
+    [data-expanded="true"],
+    [data-function-status="running"],
+    [data-function-status="error"],
+    [data-function-status="pending"]
+  ) > :not(.chat-tool-row__body)
+  .chat-tool-row__title {
   color: var(--color-ink);
 }
 
-/* The second line opens its own track so a failure reason can arrive
-   under a title that was already on screen. */
+/* A failure's reason can arrive beside words that were already on screen. */
 .chat-tool-row__subtitle {
-  display: grid;
-  grid-template-rows: 0fr;
+  flex: 1 1000 0;
+  min-width: 0;
   opacity: 0;
-  transition:
-    grid-template-rows var(--motion-duration-panel) var(--motion-ease-enter),
-    opacity var(--motion-duration-control) var(--motion-ease-standard);
+  transition: opacity var(--motion-duration-control) var(--motion-ease-standard);
 }
 
 .chat-tool-row__subtitle[data-visible="true"] {
-  grid-template-rows: 1fr;
   opacity: 1;
 }
 
 .chat-tool-row__subtitle > span {
   display: block;
-  min-height: 0;
   overflow: hidden;
   font-size: 12px;
-  line-height: 16px;
+  line-height: 20px;
   color: var(--color-ink-faint);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.chat-tool-row[data-function-status="error"] .chat-tool-row__subtitle > span {
-  color: var(--color-ink-faint);
+/* Why a call failed or what it waits for is never what a long title pushes
+   out: it has its share of the line, and in a narrow pane a line of its own. */
+.chat-tool-row__text[data-reason] > .chat-tool-row__title {
+  max-width: 60%;
+}
+
+@container (max-width: 480px) {
+  .chat-tool-row__text[data-reason] {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    padding-block: 2px;
+  }
+
+  .chat-tool-row__text[data-reason] > .chat-tool-row__title {
+    max-width: none;
+  }
+
+  .chat-tool-row__text[data-reason] > .chat-tool-row__subtitle {
+    flex: none;
+  }
 }
 
 .chat-tool-row__subtitle > span[data-mono="true"] {
@@ -256,7 +407,7 @@
 .chat-tool-row__meta {
   flex-shrink: 0;
   padding-left: 8px;
-  font-size: 13px;
+  font-size: 12px;
   line-height: 20px;
   color: var(--color-ink-faint);
   font-variant-numeric: tabular-nums;
@@ -272,7 +423,7 @@
 
 .chat-tool-row__caret {
   display: flex;
-  width: 32px;
+  width: 24px;
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
@@ -302,9 +453,9 @@
 
 /* ── the opened call ────────────────────────────────────────────────── */
 
-/* An opened call is one surface: its Request / Response panes sit on the
-   row's own fill, set off by their hairline, not on a darker code well
-   under a lighter header (three greys stacked inside one card). */
+/* An opened call is one box under its line, set in to its words. What it holds
+   sits on the box's own fill, not on a darker code well (greys stacked inside
+   one another). */
 .chat-tool-group .chat-tool-row .code-theme-editor,
 .conversation-surface .chat-tool-row .code-theme-editor,
 .chat-tool-row .code-theme-editor {
@@ -320,9 +471,23 @@
 }
 
 .chat-tool-row__body {
-  border-top: 1px solid var(--color-edge);
+  overflow: hidden;
+  margin: 2px 0 8px calc(var(--tool-row-icon, 20px) + 6px);
+  border-radius: var(--radius-lg);
+  box-shadow: inset 0 0 0 1px var(--color-edge);
   animation: chat-tool-body-in var(--motion-duration-panel)
     var(--motion-ease-enter) both;
+}
+
+/* A worker's expandable display and what waits for approval are one box with
+   their head: only a line parts the two. */
+.chat-tool-row__collapsible .chat-tool-row__body,
+.chat-tool-row[data-function-status="pending"]:not(.chat-observe-run)
+  > .chat-tool-row__body {
+  margin: 0;
+  border-top: 1px solid var(--color-edge);
+  border-radius: 0;
+  box-shadow: none;
 }
 
 @keyframes chat-tool-body-in {
@@ -476,7 +641,7 @@
    the row itself, and the window needs the row's real slot when it unmounts. */
 .chat-message-stack > .chat-live-row[data-after-prose]
   > [data-function-call-group] {
-  margin-top: calc(var(--chat-stack-gap) * -1 + 18px);
+  margin-top: calc(var(--chat-stack-gap) * -1 + 12px);
 }
 
 /* Back-to-back observer fires read as one list, not a column of separate
@@ -502,30 +667,25 @@
   .chat-tool-row__chevron,
   .chat-tool-row__subtitle,
   .chat-tool-row__raw,
-  .chat-tool-row,
-  .chat-tool-row__head {
+  .chat-tool-row__title {
     transition: none;
   }
 }
 
-/* Dark: the card on the preset edge with its lit top, its list and each
-   row's body split off by the same line. */
-[data-theme="dark"] .chat-tool-group {
-  background: var(--card);
-  box-shadow:
-    inset 0 0 0 1px var(--color-card-edge),
-    var(--inset-highlight);
-}
-
-[data-theme="dark"] .chat-tool-group__list,
-[data-theme="dark"] .chat-tool-row__body {
-  border-top-color: var(--border);
-}
-
 /* ── a run of observes ─────────────────────────────────────────────── */
 
-/* The run's second line names every observed function. It wraps between
+/* The run names every observed function under its title. They wrap between
    names, never inside one, so the folded rows lose nothing. */
+.chat-observe-run > .chat-tool-row__head .chat-tool-row__text {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+
+.chat-tool-row__subtitle--wrap {
+  flex: none;
+}
+
 .chat-tool-row__subtitle--wrap > span {
   white-space: normal;
 }
@@ -549,18 +709,14 @@
 
 .chat-observe-run > .chat-tool-row__head > .chat-tool-row__caret {
   align-items: flex-start;
-  padding-top: 8px;
+  padding-top: 2px;
 }
 
-/* The individual observes sit inside the run, inset under its title. */
-.chat-observe-run__list {
+/* The individual observes are lines too, inset under the run's title. */
+.chat-observe-run > .chat-observe-run__list {
   display: flex;
   flex-direction: column;
-  padding: 4px 0 4px 12px;
-}
-
-/* Dark: an opened call's frame is the same preset edge as the card's. */
-[data-theme="dark"] .chat-tool-row[data-expanded="true"],
-[data-theme="dark"] .chat-tool-group [data-subagent-status] {
-  box-shadow: inset 0 0 0 1px var(--border);
+  margin-block: 0;
+  border-radius: 0;
+  box-shadow: none;
 }

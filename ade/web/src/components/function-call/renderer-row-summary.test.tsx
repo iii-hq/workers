@@ -1,13 +1,18 @@
 /**
  * `rowSummary` — an injected renderer's words for the collapsed row of a call
  * it claims (types/injectable-ui.ts). The title replaces the function id, the
- * subtitle replaces the line under it; the agent's description, a pending
- * approval and a gate denial still win. Pinned on the collapsed card's
+ * and the agent's description, the subtitle replaces the line under it; a
+ * pending approval and a gate denial keep theirs. Pinned on the collapsed card's
  * server-rendered HTML, the same way `redact-raw.test.tsx` mounts an injected
  * renderer (`@/lib/ui-slots` mocked: `useSyncExternalStore` would hand back
  * the empty server snapshot under `renderToStaticMarkup`).
  */
 
+import {
+  actionTitle,
+  callState,
+  intentTitle,
+} from '@iii-dev/console-ui/row-words'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RegisteredRenderer } from '@/lib/ui-slots'
@@ -163,20 +168,56 @@ describe('rowSummary', () => {
     expect(html).not.toContain('exit 1')
   })
 
-  it('a summary with no line shows no digest', () => {
+  it('a summary with no line shows no digest of the arguments', () => {
     register({ rowSummary: () => ({ title: 'make' }) })
-    const html = collapsedHtml({ output: FAILED })
-    expect(html).not.toContain('Exit code')
+    const html = collapsedHtml()
     expect(html).not.toContain('kind: &quot;execute&quot;')
     expect(html).toContain('data-visible="false"')
   })
 
-  it("the agent's description still wins the title", () => {
-    register({ rowSummary: () => ({ title: 'make', subtitle: 'exit 0' }) })
+  it('a failed call whose summary has no line still says why', () => {
+    register({ rowSummary: () => ({ title: 'Failed to make' }) })
+    const html = collapsedHtml({ output: FAILED, description: 'Build it' })
+    expect(titleOf(html)).toBe('Failed to make')
+    expect(html).toContain('exit 1')
+  })
+
+  it("the worker's words win over the agent's, which move to the line", () => {
+    register({ rowSummary: () => ({ title: 'Ran make' }) })
     const html = collapsedHtml({ description: 'Build it' })
-    expect(titleOf(html)).toBe('Build it')
-    expect(html).not.toContain('title="make"')
+    expect(titleOf(html)).toBe('Ran make')
+    expect(html).toContain('<span title="Build it">Build it</span>')
+  })
+
+  it("a worker's own line keeps its place under its title", () => {
+    register({ rowSummary: () => ({ title: 'Ran make', subtitle: 'exit 0' }) })
+    const html = collapsedHtml({ description: 'Build it' })
+    expect(titleOf(html)).toBe('Ran make')
     expect(html).toContain('exit 0')
+    expect(html).not.toContain('Build it')
+  })
+
+  it("the agent's description names a call no worker words", () => {
+    register({ rowSummary: () => null })
+    expect(titleOf(collapsedHtml({ description: 'Build it' }))).toBe('Build it')
+  })
+
+  it('a declined call takes the declined wording and says who declined', () => {
+    register({
+      rowSummary: (m) => ({
+        title: actionTitle(callState(m), ['make', 'making', 'made'], 'it'),
+      }),
+    })
+    const html = collapsedHtml({
+      output: {
+        error: {
+          kind: 'denied',
+          details: { status: 'denied', denied_by: 'user', reason: 'no' },
+        },
+      },
+    })
+    expect(titleOf(html)).toBe('Declined to make it')
+    expect(html).toContain('Denied by user')
   })
 
   it('a gate denial keeps its line', () => {
@@ -198,6 +239,135 @@ describe('rowSummary', () => {
     const html = collapsedHtml({ pendingApproval: true, output: undefined })
     expect(html).toContain('Waiting for your approval')
     expect(html).not.toContain('exit 1')
+  })
+
+  it('a call the turn never answered wears no tick and says so', () => {
+    register({
+      rowSummary: (m) => ({
+        title: actionTitle(callState(m), ['delete', 'deleting', 'deleted']),
+      }),
+    })
+    const html = collapsedHtml({ output: undefined })
+    expect(titleOf(html)).toBe('Delete')
+    expect(html).toContain('data-function-status="unanswered"')
+    expect(html).toContain('No result: the turn ended first')
+    // A sub-agent's call that was answered here has its result over there.
+    const answered = collapsedHtml({
+      output: undefined,
+      pendingApproval: false,
+    })
+    expect(answered).not.toContain('No result')
+    // A placeholder without a result entry never got one either.
+    const placeholder = { unloaded: true, input: undefined, output: undefined }
+    expect(collapsedHtml(placeholder)).toContain(
+      'data-function-status="unanswered"',
+    )
+    expect(collapsedHtml({ ...placeholder, resultEntryId: 'e' })).toContain(
+      'data-function-status="done"',
+    )
+  })
+
+  it('an open row names its function before its details are there', () => {
+    const html = renderToStaticMarkup(
+      <FunctionCallCard
+        message={message({
+          unloaded: true,
+          input: undefined,
+          output: undefined,
+          resultEntryId: 'e',
+        })}
+        defaultOpen
+      />,
+    )
+    const footer = html.slice(html.indexOf('data-function-call-footer'))
+    expect(footer).toContain('execute')
+  })
+
+  it('a call that waits for approval names its function', () => {
+    register({ rowSummary: () => ({ title: 'Clean up' }) })
+    const html = collapsedHtml({ pendingApproval: true, output: undefined })
+    const footer = html.slice(html.indexOf('data-function-call-footer'))
+    expect(footer).toContain('execute')
+  })
+
+  it('a pending approval also says why the agent wants it', () => {
+    register({ rowSummary: () => ({ title: 'Run make' }) })
+    const html = collapsedHtml({
+      pendingApproval: true,
+      output: undefined,
+      description: 'Build it',
+    })
+    expect(titleOf(html)).toBe('Run make')
+    expect(html).toContain('Waiting for your approval · Agent says: Build it')
+  })
+
+  describe('a call that runs a command', () => {
+    const command = 'sort --key pears'
+    const input = { title: command, kind: 'execute', input: { command } }
+    beforeEach(() =>
+      register({
+        rowSummary: (m) => ({
+          title: intentTitle(m, ['run', 'running', 'ran'], 'a command'),
+        }),
+      }),
+    )
+
+    it('has it in the opened row, not on the closed one', () => {
+      for (const extra of [
+        {},
+        { running: true, output: undefined },
+        { output: undefined },
+        { description: 'Sort them' },
+      ])
+        expect(collapsedHtml({ input, ...extra })).not.toContain('pears')
+    })
+
+    it('has it there too when it went wrong, or without the words of its page', () => {
+      const said = `on command equals "${command}"`
+      const details = {
+        status: 'denied',
+        denied_by: 'permissions',
+        reason: said,
+      }
+      const outputs = [
+        { error: { message: `Exit code 1\n${command}` } },
+        { error: command },
+        { error: { message: said, details } },
+        { error: { message: said, details: { error: 'hook_denied' } } },
+      ]
+      for (const worded of [true, false]) {
+        if (!worded) injected.length = 0
+        for (const output of outputs)
+          expect(collapsedHtml({ input, output })).not.toContain('pears')
+        // Without the words of a page the row keeps the arguments' line.
+        expect(collapsedHtml({ input }).includes('pears')).toBe(!worded)
+        expect(
+          collapsedHtml({
+            input: undefined,
+            output: undefined,
+            unloaded: true,
+            failed: true,
+          }),
+        ).not.toContain('pears')
+      }
+    })
+
+    it('says a long description once, cut at its end', () => {
+      const html = collapsedHtml({ input, description: 'word '.repeat(60) })
+      expect(titleOf(html)).toMatch(/^word .*…$/)
+      expect(html).not.toContain('data-visible="true"')
+    })
+
+    it('shows all of it while it waits for approval', () => {
+      const html = collapsedHtml({
+        input,
+        output: undefined,
+        pendingApproval: true,
+        description: 'Sort them',
+      })
+      expect(titleOf(html)).toBe('Run a command')
+      expect(html).toContain(command)
+    })
   })
 
   it("a throwing summary keeps the host's row", () => {
@@ -311,13 +481,17 @@ describe('a credential in a collapsed row', () => {
     ],
     [
       'the reason of a failure',
-      { output: { error: { message: 'no answer from /?token=hunter2' } } },
+      {
+        functionId: 'demo::call',
+        output: { error: { message: 'no answer from /?token=hunter2' } },
+      },
       null,
       'title="no answer from /?token=•••">no answer from /?token=•••</span>',
     ],
     [
       'the reason of a denial',
       {
+        functionId: 'demo::call',
         output: {
           error: {
             kind: 'denied',
@@ -344,9 +518,9 @@ describe('a credential in a collapsed row', () => {
     const waiting = { pendingApproval: true, output: undefined }
     expect(titleOf(collapsedHtml(waiting))).toBe('API_KEY=hunter2 make')
     const description = 'Running API_KEY=hunter2 make'
-    expect(titleOf(collapsedHtml({ ...waiting, description }))).toBe(
-      `Agent says: ${description}`,
-    )
+    const html = collapsedHtml({ ...waiting, description })
+    expect(titleOf(html)).toBe('API_KEY=hunter2 make')
+    expect(html).toContain(`Agent says: ${description}`)
   })
 
   it('is whole in the opened call', () => {

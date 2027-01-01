@@ -97,15 +97,7 @@ describe('QuestionNotice', () => {
     expect(container.querySelector('[data-question-jump-to]')).toBeNull()
   })
 
-  it('keeps a polite status mounted, so the notice is announced as it appears', async () => {
-    await act(() =>
-      root.render(<QuestionNotice questions={[question(1)]} notice={null} />),
-    )
-    const status = container.querySelector('[role="status"]')
-    expect(status?.getAttribute('aria-live')).toBe('polite')
-    expect(status?.textContent).toBe('')
-    expect(container.querySelector('button')).toBeNull()
-
+  it('leaves the announcing to the chat, which says each question once', async () => {
     await act(() =>
       root.render(
         <QuestionNotice
@@ -118,9 +110,8 @@ describe('QuestionNotice', () => {
         />,
       ),
     )
-    // The same node, now carrying the words (and not the controls).
-    expect(container.querySelector('[role="status"]')).toBe(status)
-    expect(status?.textContent).toBe('1 unanswered question')
+    expect(container.textContent).toContain('1 unanswered question')
+    expect(container.querySelector('[role="status"], [aria-live]')).toBeNull()
   })
 
   it('with several, only a list row has an X, and it dismisses just that question', async () => {

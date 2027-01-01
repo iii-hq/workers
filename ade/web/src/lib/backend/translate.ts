@@ -48,10 +48,24 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
   switch (event.kind) {
     case 'approval-created': {
       const { record } = event
+      if (record.approved)
+        return [
+          {
+            kind: 'fcall-approval-cleared',
+            functionCallId: record.function_call_id,
+            sessionId: record.session_id,
+            running: true,
+          },
+        ]
       const accessRequest =
         record.kind === 'filesystem_access' &&
         record.access_request?.requested_root
           ? record.access_request
+          : undefined
+      // Not known to be the gate's own reads as another one.
+      const elsewhere =
+        record.namespace && record.namespace !== record.implicit_namespace
+          ? record.namespace
           : undefined
       return [
         {
@@ -61,8 +75,10 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
           pendingApproval: true,
           functionCallId: record.function_call_id,
           sessionId: record.session_id,
+          turnId: record.turn_id,
           pendingAt: record.pending_at,
           ...(record.namespace ? { namespace: record.namespace } : {}),
+          ...(elsewhere ? { calledNamespace: elsewhere } : {}),
           ...(accessRequest
             ? {
                 filesystemAccess: {
@@ -70,10 +86,7 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
                   attemptedPath: accessRequest.attempted_path,
                   errorCode: accessRequest.error_code,
                   // The gate gives a call in another namespace one call only.
-                  ...(record.namespace &&
-                  record.namespace !== record.implicit_namespace
-                    ? { onceOnly: true }
-                    : {}),
+                  ...(elsewhere ? { onceOnly: true } : {}),
                 },
               }
             : {}),
@@ -89,6 +102,7 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
         {
           kind: 'fcall-approval-cleared',
           functionCallId: event.event.function_call_id,
+          sessionId: event.event.session_id,
           running: event.event.outcome === 'allow',
         },
       ]
@@ -142,6 +156,7 @@ function translateTurnCompleted(event: TurnCompletedEvent): StreamEvent[] {
       message: message && message.length > 0 ? message : undefined,
       entryId: `e_${event.turn_id}_error`,
       partialResultAvailable: event.result !== undefined,
+      ...(event.status === 'completed' ? { completed: true } : {}),
     })
   }
   out.push({ kind: 'assistant-end' })

@@ -44,6 +44,10 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **The console's own calls read as sentences.** `coder::*`, `web::fetch`, `engine::*`, `state::*`,
+  `router::models::list`, `harness::spawn` and `submit_result` say "Read a.ts", "Fetched
+  example.com/docs" or "Declined to edit 2 files", and the file, address or sub-agent opens with a
+  click. A batch that failed inside a call that succeeded shows as failed.
 - **An ACP agent's requests follow the permission mode in the composer.** With an acp-client
   that follows it, Manual, Auto and Full count for the requests Codex and the other ACP agents send. Codex in its
   default mode, Auto review, sends none. Where
@@ -61,6 +65,17 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A call the turn left without a result no longer wears a green tick.** It says "No result: the
+  turn ended first". One that ended while the chat was closed or offline is known to be over and
+  loads its result when opened. A refusal by a rule or the chat's policy reads as declined.
+- **A row in the chat says what happened in the worker's words, and links to the thing.** A
+  renderer's `rowSummary` title now leads over the agent's description, which follows on the
+  same line, and may name a chat, a file, a worker's page or a web address to click (`link`). A failed call
+  whose summary has no line of its own keeps its reason. `@iii-dev/console-ui/row-words` gives a
+  worker the state of a call (declined and stopped included) and the sentence for it.
+- **What the agent did reads as quiet lines.** One call is one line without a card around it; several
+  are a line that opens to their list. A long list stays about ten lines high and scrolls by itself.
+  What waits for your approval keeps its card, so it stands out.
 - **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
   where you put it, with its name and the picture itself, small. One tap opens it. Before, all chips
   moved to a row above the words. The same after a reload and in a fork, and in the message box.
@@ -74,6 +89,9 @@
   its preview card say the new name at once, in every open tab; delete it and the pill stops being
   a link. Before, a pill kept the title it had read until it was drawn again. A title that is
   cleared goes away too, also in the chat list, where the old one stayed until a reload.
+- **A call nobody worded shows the function's title.** Where a row had only the function id, it shows
+  the `metadata.title` the worker published, such as "Skip only the next run"; the id is on hover and
+  in the opened row.
 - **Another engine's worker pages load once you trust that engine.** Each saved engine or iii Cloud
   computer in Engines has a "Trust this engine" switch, off to begin with, also for the ones you
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
@@ -107,6 +125,13 @@
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
+- **Screen reader announcements with three levels.** Settings › Chat › "Screen reader
+  announcements", per browser. *Status*, the default, says when an agent starts, needs approval or
+  an answer, finishes, fails or is stopped. *Status and messages* also reads what the agent writes
+  before its last message, and *Everything* also each step. Opening, switching or reloading a chat
+  replays nothing. The header's dot, the waiting line and the unanswered-questions row no longer
+  speak for themselves, so nothing is said twice, and a stopped or failed turn is said whichever
+  tab started it.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
@@ -228,12 +253,16 @@
   A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
   browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
   storage link is one too.
+- **Many rows at once no longer leave the chat empty for a moment.** After a reconnect, or in a tab
+  that was away, a chat that follows its end showed a frame or more without any row.
 - **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
   applied to it, so it looked like one that can be used.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
+- **Older messages that load above no longer move what you read** when the first reply hands its
+  agent's name to an older one.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - **The times of a Traces tab no longer show through the tab in front of it.**
@@ -254,15 +283,22 @@
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after
   `/login`; an older acp-client, or a command whose screen does not change, still needs it.
+- **A question for your approval stands at its own call.** A call that was approved on another device
+  asked again when the chat was opened. When a model used a call's id again, or a
+  sub-agent's call had the same one, the question could stand at the wrong call or not show at all.
 - **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
   chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
   chat picked before is still being read.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
+- **"Action required" lands on its card.** Pressed right after scrolling, it could stop with the card
+  outside of the view.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
+- **A finished call keeps its row when a later one has the same id.** Some models use the ids of an
+  earlier turn again. The later call then took the earlier one's row away and showed its result.
 - **A message you just sent keeps its bubble.** It could lose its background until a reload if its
   movement was cut off right at the start.
 - A sub-agent renamed after it started, by itself or by you, shows its new title in the chips

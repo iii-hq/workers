@@ -57,6 +57,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   program that runs anything, out of the sandbox with no request, it doesn't:
   `limits_detail` names the rule and its file, and a turn fails with the same words
   unless the person knows (`unheld`).
+- **A call's row says what is being done.** A command shows what the agent said it is for, else "Ran a
+  command", with its exit code. The details are one click away.
 - **The agents' descriptions say that a file's name in the sentence is read**
   (`capabilities.attachment_mentions`), so an app can write
   `@attachment(id="…")` where the person put the file.

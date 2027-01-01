@@ -7,6 +7,7 @@
 
 import { formatDuration } from '@iii-dev/console-ui/format'
 import type { FunctionCallRowSummary } from '@/types/injectable-ui'
+import { normalizeRowLink } from './row-link'
 
 /**
  * `87ms`, `1.2s`, `2m 05s` — the console's shared duration scale, plus the
@@ -109,11 +110,36 @@ export function resultSummary(output: unknown): string | null {
 
 const SUBTITLE_MAX = 160
 
-function clip(text: string): string {
+/** One line of at most 160 characters, cut at its end. */
+export function clip(text: string): string {
   const line = text.replace(/\s+/g, ' ').trim()
   return line.length > SUBTITLE_MAX
     ? `${line.slice(0, SUBTITLE_MAX - 1)}…`
     : line
+}
+
+type Fields = Record<string, unknown>
+
+/** `details.error` of a call that was refused before it ran. */
+const REFUSALS = new Map<unknown, string>([
+  ['denied_by_person', 'Denied by user'],
+  ['hook_denied', 'Denied by a hook'],
+  ['policy_denied', 'Denied by policy'],
+])
+
+/**
+ * Calls that run something or search for something: a closed row says how they
+ * ended, the opened one has the error.
+ */
+const RUNS_OR_SEARCHES =
+  /^(?:claude-code::(?:Bash|BashOutput|TaskOutput|Grep|Glob)|codex::shell|agent::(?:execute|search)|shell::(?:exec|exec_bg|status|fs::grep|fs::sed)|sandbox::(?:exec|run|fs::grep|fs::sed)|(?:sandbox-)?code-runner::run|coder::(?:search|update-file))$/
+
+/** `exit 1` where the error begins with the code, as Claude Code's does, also
+ *  in a code block. */
+const exitOf = (said: unknown): string => {
+  const code =
+    typeof said === 'string' ? /^[\s`]*Exit code (\d+)\b/.exec(said)?.[1] : null
+  return code ? `exit ${code}` : 'Failed'
 }
 
 /**
@@ -121,12 +147,16 @@ function clip(text: string): string {
  * gate denial names who denied it; anything else surfaces the message, then
  * the kind, then the code. Null when the output carries no error.
  */
-export function errorSubtitle(output: unknown): string | null {
+export function errorSubtitle(output: unknown, functionId = ''): string | null {
   if (!output || typeof output !== 'object' || Array.isArray(output))
     return null
   const error = (output as { error?: unknown }).error
   if (error === undefined) return null
-  if (typeof error === 'string') return clip(error) || 'Failed'
+  if (typeof error === 'string') {
+    return RUNS_OR_SEARCHES.test(functionId)
+      ? exitOf(error)
+      : clip(error) || 'Failed'
+  }
   if (!error || typeof error !== 'object') return 'Failed'
   const e = error as Record<string, unknown>
   const details = e.details
@@ -139,9 +169,15 @@ export function errorSubtitle(output: unknown): string | null {
     const by = (details as Record<string, unknown>).denied_by
     const reason = (details as Record<string, unknown>).reason
     const who = typeof by === 'string' && by ? ` by ${by}` : ''
-    const why = typeof reason === 'string' && reason ? ` · ${clip(reason)}` : ''
+    const why =
+      typeof reason === 'string' && reason && !RUNS_OR_SEARCHES.test(functionId)
+        ? ` · ${clip(reason)}`
+        : ''
     return `Denied${who}${why}`
   }
+  const refusal = REFUSALS.get((details as Fields | undefined)?.error)
+  if (refusal) return refusal
+  if (RUNS_OR_SEARCHES.test(functionId)) return exitOf(e.message)
   for (const key of ['message', 'kind', 'code']) {
     const v = e[key]
     if (typeof v === 'string' && v.trim()) return clip(v)
@@ -152,30 +188,44 @@ export function errorSubtitle(output: unknown): string | null {
 /**
  * The output of a settled call whose result was left out of the page, for a
  * renderer's `rowSummary`: over, failed or not, with no words. With no output
- * at all it would read as a call that still runs.
+ * at all it would read as a call that still runs. An error says that it is
+ * unread: it may as well be a denial or a stop.
  */
 export function unreadOutput(failed: boolean | undefined): unknown {
   const content: unknown[] = []
   return failed
-    ? { error: { kind: 'function_error', message: '', details: null, content } }
+    ? {
+        error: {
+          kind: 'function_error',
+          message: '',
+          details: { unread: true },
+          content,
+        },
+      }
     : { content, details: null }
 }
 
 /**
  * A renderer's `rowSummary` as the row may show it: a title that is text and
  * not blank, and a subtitle only when it is text and not blank, each made
- * one line and clipped, and `failed` only when it is `true`. Null for
- * anything else, so the host's row stays.
+ * one line and clipped, `failed` only when it is `true`, and a link only when
+ * the title still holds its text. Null for anything else, so the host's row
+ * stays.
  */
 export function normalizeRowSummary(
   value: unknown,
 ): FunctionCallRowSummary | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const { title, subtitle, failed } = value as Record<string, unknown>
+  const { title, subtitle, failed, link } = value as Record<string, unknown>
   if (typeof title !== 'string' || !title.trim()) return null
   const summary: FunctionCallRowSummary = { title: clip(title) }
   if (typeof subtitle === 'string' && subtitle.trim())
     summary.subtitle = clip(subtitle)
   if (failed === true) summary.failed = true
+  const named = normalizeRowLink(link)
+  if (named) {
+    const text = clip(named.text)
+    if (summary.title.includes(text)) summary.link = { text, to: named.to }
+  }
   return summary
 }

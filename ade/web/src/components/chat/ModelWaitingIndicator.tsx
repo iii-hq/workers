@@ -134,6 +134,8 @@ export function ModelWaitingIndicator({
   return (
     <div
       role="status"
+      // Read on the way past, not spoken: `TurnAnnouncer` says the turn's status.
+      aria-live="off"
       aria-hidden={!active}
       aria-label={resolvedLabel}
       data-active={active}

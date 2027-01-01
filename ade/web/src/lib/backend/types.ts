@@ -27,12 +27,16 @@ export type StreamEvent =
       functionId: string
       /** Engine namespace of a held call; echoed back when resolving it. */
       namespace?: string
+      /** The same, only when the call does not run where it was made. */
+      calledNamespace?: string
       input: unknown
       pendingApproval?: boolean
       /** iii function_call_id — needed to resolve approval. */
       functionCallId?: string
       /** iii session_id owning this call — needed to resolve approval. */
       sessionId?: string
+      /** The turn the held call belongs to. */
+      turnId?: string
       /**
        * Present when the pending approval is a filesystem-access request
        * (`PendingApprovalRecord.kind === 'filesystem_access'`) rather than a
@@ -69,6 +73,8 @@ export type StreamEvent =
        */
       kind: 'fcall-approval-cleared'
       functionCallId: string
+      /** iii session_id owning this call. */
+      sessionId?: string
       /**
        * True when the approval was allowed: the released call is now
        * executing, so the card flips to the running state until its result
@@ -111,6 +117,8 @@ export type StreamEvent =
       entryId?: string
       /** The assistant output above is preserved evidence, not a successful result. */
       partialResultAvailable?: boolean
+      /** The turn itself completed: its result broke the output contract. */
+      completed?: boolean
       /** The code `harness::send` was refused with (`harness_mismatch`). */
       code?: string
     }
@@ -254,10 +262,11 @@ export interface ChatStreamOptions {
 }
 
 /** Events that an approval watcher can deliver outside a running turn. */
-export type ApprovalStreamEvent = Extract<
-  StreamEvent,
-  { kind: 'fcall-start' | 'fcall-approval-cleared' }
->
+export type ApprovalStreamEvent =
+  | Extract<StreamEvent, { kind: 'fcall-start' | 'fcall-approval-cleared' }>
+  /** The gate's whole list: a call that isn't in it doesn't wait any more.
+   * `held` has the `callKey` of each, and its turn. */
+  | { kind: 'approvals-listed'; held: ReadonlyMap<string, string> }
 
 export interface ApprovalWatchOptions {
   /** Root session displayed by the chat surface. */
@@ -266,7 +275,8 @@ export interface ApprovalWatchOptions {
   approvalGateAvailable?: boolean
   /** Filters global approval events to this conversation and its descendants. */
   approvalSessionMatcher?: ChatStreamOptions['approvalSessionMatcher']
-  /** Changes when the visible child-session tree changes, forcing a catch-up. */
+  /** Changes when the visible child-session tree changes or the transcript was
+   * read, forcing a catch-up. */
   refreshKey?: string
 }
 

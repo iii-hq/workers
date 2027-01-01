@@ -17,6 +17,7 @@ export const GENERAL_ANCHOR = {
   soundCheck: 'settings-general-sound-check',
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
+  screenReader: 'settings-general-screen-reader',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -126,6 +127,25 @@ const BASE_FIELDS: SettingsSearchField[] = [
       'composer',
     ],
     anchor: A.sendKey,
+  },
+  {
+    key: 'screen-reader',
+    label: 'Screen reader announcements',
+    trail: ['Chat'],
+    description: 'What a screen reader says while an agent works.',
+    keywords: [
+      'accessibility',
+      'a11y',
+      'voiceover',
+      'nvda',
+      'jaws',
+      'orca',
+      'talkback',
+      'speak',
+      'read aloud',
+      'live region',
+    ],
+    anchor: A.screenReader,
   },
 ]
 

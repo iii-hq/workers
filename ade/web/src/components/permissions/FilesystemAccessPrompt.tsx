@@ -71,11 +71,8 @@ export function FilesystemAccessPrompt({
         >
           {requestedRoot}
         </div>
-        <p
-          role="status"
-          aria-live="polite"
-          className="font-mono text-meta text-ink-faint"
-        >
+        {/* The chat announces the request as it arrives, so this doesn't. */}
+        <p className="font-mono text-meta text-ink-faint">
           {namespace
             ? `the approved function reached this folder in namespace ${namespace} and paused before accessing it.`
             : 'the approved function reached this folder and paused before accessing it.'}

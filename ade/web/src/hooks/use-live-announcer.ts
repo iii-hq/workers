@@ -18,7 +18,7 @@ export interface LiveAnnouncerApi {
 /**
  * Backing state for a shared `<LiveRegion>`. The hook returns the
  * latest message + an `announce` function; the component renders the
- * message into a visually hidden `role="status"` / `role="alert"`
+ * message into a visually hidden `aria-live="polite"` / `role="alert"`
  * node so assistive tech picks it up.
  *
  * Each new announcement carries a monotonically increasing `seq` so

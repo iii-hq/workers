@@ -1,4 +1,11 @@
-ADE third-party notices: the logos in the console
+ADE third-party notices
+
+The console's screen reader announcements are adapted from T3 Code
+(https://github.com/pingdotgg/t3code, commit
+c97991e978595125d6743b9b67ca171e30fdb185): web/src/hooks/use-live-region.ts and, in
+web/src/components/chat/announcements, TurnAnnouncer.tsx, turn-detail.ts and
+turn-status.ts. The setting's row, web/src/pages/Configuration/tabs/
+ScreenReaderRow.tsx, follows T3 Code's.
 
 The logos of harnesses and model services belong to their companies and are
 used to name them. iii's own is iii's.

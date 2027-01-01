@@ -2055,6 +2055,7 @@ describe('applyEntryUpsert', () => {
         custom_type: 'notice',
         data: {
           reason: 'compacting',
+          compaction_id: 'cmp_a',
           message: 'compacting the conversation…',
           tone: 'info',
         },
@@ -2065,6 +2066,7 @@ describe('applyEntryUpsert', () => {
       id: 'e_idem_msg-1',
       role: 'system',
       content: 'compacting the conversation…',
+      compaction: { trigger: 'command' },
     })
   })
 
@@ -2179,6 +2181,168 @@ describe('applyEntryUpsert', () => {
       running: true,
       pendingApproval: true,
       functionCallId: 'fc-1',
+    })
+  })
+
+  // Some models use the ids of an earlier turn again.
+  describe('a call id that is used again', () => {
+    const runs = (entry: string, command: string) =>
+      assistantItem(entry, [
+        {
+          type: 'function_call',
+          id: 'call_1',
+          function_id: 'shell::run',
+          arguments: { command },
+        },
+      ])
+    const twoTurns = [
+      runs('e-a', 'one'),
+      resultItem('fr-a', 'call_1', 'first'),
+      userItem('e-u', 'again'),
+      runs('e-b', 'two'),
+    ]
+    const text = (out: string) => ({
+      content: [{ type: 'text', text: out }],
+      details: {},
+    })
+    const calls = (messages: Message[]) =>
+      messages.flatMap((m) =>
+        m.role === 'function-call'
+          ? [{ id: m.id, input: m.input, output: m.output, running: m.running }]
+          : [],
+      )
+
+    it('leaves the finished call its row, and the new one runs', () => {
+      const messages = transcriptToMessages(twoTurns, 's', { working: true })
+      expect(messages.map((m) => m.id)).toEqual(['e-a:0', 'e-u', 'e-b:0'])
+      expect(calls(messages)).toEqual([
+        {
+          id: 'e-a:0',
+          input: { command: 'one' },
+          output: text('first'),
+          running: false,
+        },
+        {
+          id: 'e-b:0',
+          input: { command: 'two' },
+          output: undefined,
+          running: true,
+        },
+      ])
+    })
+
+    it('gives each call its own result', () => {
+      const messages = transcriptToMessages(
+        [...twoTurns, resultItem('fr-b', 'call_1', 'second')],
+        's',
+      )
+      expect(calls(messages).map((c) => c.output)).toEqual([
+        text('first'),
+        text('second'),
+      ])
+      // The first one's result, delivered once more.
+      const again = applyEntryUpsert(
+        messages,
+        resultItem('fr-a', 'call_1', 'first'),
+      )
+      expect(calls(again)).toEqual(calls(messages))
+    })
+
+    it('pairs a result that comes before its call', () => {
+      const messages = [
+        resultItem('fr-b', 'call_1', 'second'),
+        runs('e-b', 'two'),
+      ].reduce(
+        (held, item) => applyEntryUpsert(held, item),
+        transcriptToMessages(twoTurns.slice(0, 3)),
+      )
+      expect(calls(messages).map((c) => c.output)).toEqual([
+        text('first'),
+        text('second'),
+      ])
+    })
+
+    it.each([
+      ['whole', false],
+      ['left out of the page', true],
+    ])(
+      'pairs it also when nobody wrote in between, its result %s',
+      (_what, elided) => {
+        const late = resultItem('fr-b', 'call_1', 'second')
+        const second = elided ? { ...late, elided: true } : late
+        const messages = [second, runs('e-b', 'two')].reduce(
+          (held, item) => applyEntryUpsert(held, item),
+          transcriptToMessages(twoTurns.slice(0, 2)),
+        )
+        const rows = messages.filter((m) => m.role === 'function-call')
+        expect(rows.map((m) => [m.id, m.resultEntryId])).toEqual([
+          ['e-a:0', 'fr-a'],
+          ['e-b:0', 'fr-b'],
+        ])
+        expect(rows[0].output).toEqual(text('first'))
+        if (!elided) expect(rows[1].output).toEqual(text('second'))
+      },
+    )
+
+    it('fills its own row again when a result comes twice', () => {
+      const once = transcriptToMessages(twoTurns.slice(0, 2))
+      const twice = applyEntryUpsert(
+        once,
+        resultItem('fr-a', 'call_1', 'first'),
+      )
+      expect(calls(twice)).toEqual(calls(once))
+      expect(twice).toHaveLength(1)
+    })
+
+    it('does not take a result whose own call is on an older page', () => {
+      const messages = transcriptToMessages(twoTurns.slice(1), 's', {
+        working: true,
+      })
+      expect(calls(messages).map((c) => [c.output, c.running])).toEqual([
+        [text('first'), undefined],
+        [undefined, true],
+      ])
+    })
+
+    it('stays when the later call is one the chat does not show', () => {
+      const messages = applyEntryUpsert(
+        transcriptToMessages([runs('e-a', 'one'), userItem('e-u', 'again')]),
+        {
+          entry_id: 'fr-b',
+          message: {
+            role: 'function_result',
+            function_call_id: 'call_1',
+            function_id: 'harness::set-description',
+            content: [],
+            details: {},
+            is_error: false,
+            timestamp: 3,
+          },
+        },
+      )
+      expect(calls(messages).map((c) => c.id)).toEqual(['e-a:0'])
+    })
+
+    it("leaves a sub-agent's waiting call alone", () => {
+      const child: Message = {
+        id: 'local-1',
+        role: 'function-call',
+        functionId: 'shell::run',
+        input: { command: 'child' },
+        pendingApproval: true,
+        functionCallId: 'call_1',
+        sessionId: 'child',
+        createdAt: 0,
+      }
+      const messages = [
+        runs('e-a', 'one'),
+        resultItem('fr-a', 'call_1', 'first'),
+      ].reduce(
+        (held, item) => applyEntryUpsert(held, item, { sessionId: 's' }),
+        [child] as Message[],
+      )
+      expect(messages[0]).toEqual(child)
+      expect(calls(messages)[1]).toMatchObject({ output: text('first') })
     })
   })
 

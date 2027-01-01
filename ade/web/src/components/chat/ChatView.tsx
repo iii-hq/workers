@@ -184,9 +184,15 @@ import {
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
+import { loadScreenReaderLevel } from '@/lib/screen-reader-level'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
+import {
+  callKey,
+  placeOfWaitingCall,
+  rowsNoLongerHeld,
+} from '@/lib/sessions/held-calls'
 import { heldCall } from '@/lib/sessions/stored-records'
 import {
   expandSlashInvocations,
@@ -272,6 +278,7 @@ import {
   optionChanges,
   useAgentOptions,
 } from './agent-options/use-agent-options'
+import { TurnAnnouncer } from './announcements/TurnAnnouncer'
 import {
   actionRequiredText,
   approvedAlwaysText,
@@ -2292,45 +2299,6 @@ export function ChatView({
   const handleApprovalEvent = useCallback(
     (event: ApprovalStreamEvent) => {
       if (event.kind === 'fcall-start') {
-        const existing = event.functionCallId
-          ? messagesRef.current.find(
-              (message): message is FunctionCallMessage =>
-                message.role === 'function-call' &&
-                message.functionCallId === event.functionCallId,
-            )
-          : undefined
-        const announcementId = event.functionCallId ?? existing?.id
-        if (
-          !announcementId ||
-          !announcedApprovalIdsRef.current.has(announcementId)
-        ) {
-          if (announcementId) {
-            announcedApprovalIdsRef.current.add(announcementId)
-          }
-          announcer.announceAssertive(
-            actionRequiredText(
-              event.functionId,
-              event.namespace,
-              event.filesystemAccess?.requestedRoot,
-            ),
-          )
-        }
-        if (existing) {
-          // Delivered after the call already ran (unordered against the
-          // transcript's events): the prompt must not reopen.
-          if (isCallSettled(existing)) return
-          onPatchMessage(conversation.id, existing.id, (row) => ({
-            pendingApproval: true,
-            running: false,
-            ...heldCall(event, row as FunctionCallMessage),
-            functionCallId: event.functionCallId,
-            sessionId: event.sessionId,
-            namespace: event.namespace,
-            filesystemAccess: event.filesystemAccess,
-            pendingAt: event.pendingAt,
-          }))
-          return
-        }
         const message: FunctionCallMessage = {
           id: uid(),
           role: 'function-call',
@@ -2342,20 +2310,83 @@ export function ChatView({
           functionCallId: event.functionCallId,
           sessionId: event.sessionId,
           namespace: event.namespace,
+          calledNamespace: event.calledNamespace,
+          filesystemAccess: event.filesystemAccess,
+          turnId: event.turnId,
+          pendingAt: event.pendingAt,
+          createdAt: event.pendingAt ?? Date.now(),
+        }
+        // Delivered after the call already ran (unordered against the
+        // transcript's events): the prompt must not reopen.
+        const place = placeOfWaitingCall(
+          messagesRef.current,
+          message,
+          sessionId,
+        )
+        if (place?.over) return
+        const announcementId = event.functionCallId
+          ? callKey(event.sessionId ?? sessionId, event.functionCallId)
+          : message.id
+        if (!announcedApprovalIdsRef.current.has(announcementId)) {
+          announcedApprovalIdsRef.current.add(announcementId)
+          // Above `status` the agent's words may be being read: don't cut in.
+          const say =
+            loadScreenReaderLevel() === 'status'
+              ? announcer.announceAssertive
+              : announcer.announce
+          say(
+            actionRequiredText(
+              event.functionId,
+              event.namespace,
+              event.filesystemAccess?.requestedRoot,
+            ),
+          )
+        }
+        if (!place) {
+          // Lands on the call's row should it have one by then.
+          onAppendMessage(conversation.id, message)
+          return
+        }
+        const held = messagesRef.current[place.at].id
+        onPatchMessage(conversation.id, held, (row) => ({
+          pendingApproval: true,
+          running: false,
+          ...heldCall(event, row as FunctionCallMessage),
+          functionCallId: event.functionCallId,
+          sessionId: event.sessionId,
+          namespace: event.namespace,
+          ...(event.calledNamespace
+            ? { calledNamespace: event.calledNamespace }
+            : {}),
           filesystemAccess: event.filesystemAccess,
           pendingAt: event.pendingAt,
-          createdAt: Date.now(),
-        }
-        onAppendMessage(conversation.id, message)
+        }))
         return
       }
 
-      const existing = messagesRef.current.find(
+      if (event.kind === 'approvals-listed') {
+        // Decided or stopped where this chat didn't hear of it.
+        for (const row of rowsNoLongerHeld(
+          messagesRef.current,
+          event.held,
+          sessionId,
+        ))
+          onPatchMessage(conversation.id, row.id, { pendingApproval: false })
+        return
+      }
+
+      // The last row with this id, one that waits before any other.
+      const rows = messagesRef.current.filter(
         (message): message is FunctionCallMessage =>
           message.role === 'function-call' &&
-          message.functionCallId === event.functionCallId,
+          message.functionCallId === event.functionCallId &&
+          (message.sessionId ?? sessionId) === (event.sessionId ?? sessionId),
       )
-      announcedApprovalIdsRef.current.delete(event.functionCallId)
+      const existing =
+        rows.filter((row) => row.pendingApproval).at(-1) ?? rows.at(-1)
+      announcedApprovalIdsRef.current.delete(
+        callKey(event.sessionId ?? sessionId, event.functionCallId),
+      )
       if (existing) {
         onPatchMessage(conversation.id, existing.id, {
           pendingApproval: false,
@@ -2368,16 +2399,20 @@ export function ChatView({
       }
     },
     [
+      announcer.announce,
       announcer.announceAssertive,
       conversation.id,
       onAppendMessage,
       onPatchMessage,
+      sessionId,
     ],
   )
 
   // Subagent approvals may arrive after the parent `harness::spawn` turn has
   // completed. Keep this watcher alive for the selected conversation, with a
-  // catch-up read whenever its child-session tree changes.
+  // catch-up read whenever its child-session tree changes. A read transcript
+  // doesn't say which calls wait, so the gate is asked again after each read.
+  const approvalRefreshKey = `${conversation.hydrated !== false}|${approvalTreeRevision}`
   useEffect(() => {
     const watchApprovals = backend.watchApprovals
     if (!approvalEnabled || !watchApprovals) return
@@ -2386,14 +2421,14 @@ export function ChatView({
         sessionId,
         approvalGateAvailable: approvalEnabled,
         approvalSessionMatcher,
-        refreshKey: approvalTreeRevision,
+        refreshKey: approvalRefreshKey,
       },
       handleApprovalEvent,
     )
   }, [
     approvalEnabled,
     approvalSessionMatcher,
-    approvalTreeRevision,
+    approvalRefreshKey,
     backend.watchApprovals,
     handleApprovalEvent,
     sessionId,
@@ -2603,7 +2638,10 @@ export function ChatView({
     ) => {
       const requestedRoot = messagesRef.current.find(
         (m): m is FunctionCallMessage =>
-          m.role === 'function-call' && m.functionCallId === functionCallId,
+          m.role === 'function-call' &&
+          m.functionCallId === functionCallId &&
+          m.pendingApproval === true &&
+          (m.sessionId ?? sId) === sId,
       )?.filesystemAccess?.requestedRoot
 
       if (action === 'deny') {
@@ -3497,6 +3535,9 @@ export function ChatView({
                     functionCallId: event.functionCallId,
                     sessionId: event.sessionId,
                     namespace: event.namespace,
+                    ...(event.calledNamespace
+                      ? { calledNamespace: event.calledNamespace }
+                      : {}),
                     filesystemAccess: event.filesystemAccess,
                     pendingAt: event.pendingAt,
                   }))
@@ -3522,6 +3563,7 @@ export function ChatView({
                 functionCallId: event.functionCallId,
                 sessionId: event.sessionId,
                 namespace: event.namespace,
+                calledNamespace: event.calledNamespace,
                 filesystemAccess: event.filesystemAccess,
                 pendingAt: event.pendingAt,
                 createdAt: Date.now(),
@@ -3697,6 +3739,8 @@ export function ChatView({
                 createdAt: Date.now(),
               }
               onAppendMessage(conversationId, notice)
+              // `TurnAnnouncer` says how a turn ended, in every tab.
+              if (event.entryId && !event.completed) break
               if (event.reason === 'error') {
                 announcer.announceAssertive(noticeContent)
               } else {
@@ -4999,7 +5043,7 @@ export function ChatView({
                 {/* Status sits OUTSIDE the group — it is state, not a control.
  The dot alone carries it (green ready, pulsing accent
  working, red error); the word lives in the tooltip and in an
- sr-only role="status" span so transitions still announce.
+ sr-only span (`TurnAnnouncer` speaks the transitions).
                 `self-stretch px-1` turns a 6px dot into a full-height hover
  target without letting an error widen the header. */}
                 <Tooltip>
@@ -5017,7 +5061,7 @@ export function ChatView({
                           }
                           pulse={streamingIndicator}
                         />
-                        <span role="status" className="sr-only">
+                        <span className="sr-only">
                           {streamingIndicator
                             ? 'working'
                             : conversation.status === 'error'
@@ -5317,6 +5361,13 @@ export function ChatView({
           </RegisteredObserverStatusProvider>
         </ChatFileNavigation>
         <LiveRegion announcement={announcer.announcement} />
+        <TurnAnnouncer
+          conversation={conversation}
+          messages={shownMessages}
+          working={streamingIndicator}
+          questions={awaitingQuestions}
+          onFailure={announcer.announceAssertive}
+        />
         {modelSwitch.dialog}
         {harnessSwitch.dialog}
         {readOnly ? (

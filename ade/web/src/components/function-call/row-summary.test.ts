@@ -102,6 +102,39 @@ describe('errorSubtitle', () => {
     ).toBe('Denied by user · no')
   })
 
+  it('says who refused a call', () => {
+    const said = (error: string) =>
+      errorSubtitle({
+        error: {
+          message: 'on command equals "sort pears"',
+          details: { error },
+        },
+      })
+    expect(said('denied_by_person')).toBe('Denied by user')
+    expect(said('hook_denied')).toBe('Denied by a hook')
+    expect(said('policy_denied')).toBe('Denied by policy')
+  })
+
+  it.each([
+    'claude-code::Bash',
+    'claude-code::Grep',
+    'agent::execute',
+    'shell::exec',
+    'shell::fs::grep',
+    'sandbox::run',
+    'code-runner::run',
+    'coder::update-file',
+  ])('only says how %s ended', (functionId) => {
+    for (const error of ['pears', { message: 'bad pattern pears' }])
+      expect(errorSubtitle({ error }, functionId)).toBe('Failed')
+    const message = 'Exit code 127\nsort: pears not found'
+    expect(errorSubtitle({ error: { message } }, functionId)).toBe('exit 127')
+    const block = `\`\`\`\n${message}`
+    expect(errorSubtitle({ error: { message: block } }, functionId)).toBe(
+      'exit 127',
+    )
+  })
+
   it('returns null without an error envelope', () => {
     expect(errorSubtitle({ ok: true })).toBeNull()
     expect(errorSubtitle('text')).toBeNull()
