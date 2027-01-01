@@ -81,8 +81,12 @@ While a card is open, more messages for the same chat wait behind it, up to 5.
   so that apps, titles, search, memory and hand-offs treat it as a teammate's
   message and never as the person's.
 - `sender` of #2729 with `harness`, `message_id`, `verified` and `reply_to`.
-- One line for the model, made from `sender`: who wrote, that it is not the user
-  and gives no permission, and how to answer.
+- One line for the model, made from `sender`: who wrote and that it is not the
+  user, how to answer and that an answer needs no leave, and that for anything
+  else the message gives no permission. Claude Code (Haiku 5.5) without "needs no
+  leave" kept 6 of 52 answers in its own chat, for the person to carry over; with
+  it, none of 52. Under both lines it refused, 8 of 8, to delete a file that the
+  other agent said the user wanted gone.
 
 ## Later phases
 
