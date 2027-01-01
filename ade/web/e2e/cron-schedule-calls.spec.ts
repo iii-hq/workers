@@ -9,6 +9,7 @@ import {
 } from './harness-stack'
 
 const OBSERVE = 'harness::observe'
+const UNOBSERVE = 'harness::unobserve'
 const STATE_SET = 'state::set'
 
 test.use({ scenario: 'console-schedule-calls' })
@@ -76,7 +77,9 @@ test('the Cron page releases the calls its button asked for, and no other', asyn
     expect(await first).toMatchObject({ status: 'completed' })
     expect(await schedules(stack)).toEqual(['Daily report'])
 
-    // Replace: the page releases the new observer and the old one's end.
+    // Replace. The cron worker refuses the first two new schedules: the page
+    // released them, and leaves the old one's end, asked for between them, to the
+    // person. The gate drops a released call from the list only after the call ran.
     await page.keyboard.press('ControlOrMeta+k')
     const palette = page.getByRole('dialog', { name: 'Command palette' })
     await palette.getByRole('textbox').fill('>Open schedules')
@@ -87,10 +90,15 @@ test('the Cron page releases the calls its button asked for, and no other', asyn
     const request = page.getByLabel('Describe a routine to schedule')
     await request.fill('Make it weekly')
     await request.press('Enter')
+    await expect.poll(() => heldCalls(stack)).toEqual(['call-early-retire'])
+    expect(await schedules(stack)).toEqual(['Daily report'])
+    await answer(page, UNOBSERVE, 'deny')
+
+    // The next step asks for the old one's end first and the new schedule last:
+    // the page releases both, and `verify` checks that the new schedule ran first.
     await expect.poll(() => schedules(stack)).toEqual(['Weekly report'])
 
-    // The other calls of the same turn came first and still wait. The gate
-    // drops a released call from the list only after the call ran.
+    // The other calls of that step came before the new schedule and still wait.
     // Sorted: two calls held in the same millisecond have no order of their own.
     await expect
       .poll(async () => (await heldCalls(stack)).sort())

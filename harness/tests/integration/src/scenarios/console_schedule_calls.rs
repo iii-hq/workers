@@ -8,14 +8,20 @@
 //!
 //! 1. The manifest's `send`: nobody pressed a button, so the agent's
 //!    `harness::observe` waits for the person, who approves its card.
-//! 2. "Replace" on the Cron page, in the two steps its instruction asks for.
-//!    The new observer, which the page releases; then the `harness::unobserve`
-//!    of the old one, which it releases too, with a `state::set`, an observer
-//!    that calls `state::set` and one that asks it as a condition, which stay
-//!    with the person. The second step starts once the page released the first,
-//!    so the page can only learn of its calls from the gate's event. The three
-//!    not asked for come first, so the page has seen them by the time the old
-//!    observer is gone.
+//! 2. "Replace" on the Cron page, with the old schedule's end asked for too
+//!    early, twice. First between two new observers whose expression the cron
+//!    worker refuses: the page releases both, and the `harness::unobserve` of the
+//!    old one waits for the person, who denies it. Then before the new observer
+//!    the cron worker takes: the page releases that one, and the
+//!    `harness::unobserve` runs after it. The calls of a step are all held before
+//!    one runs, so only the engine's event can bring that release. Between the
+//!    two come a `state::set`, an observer that calls `state::set` and one that
+//!    asks it as a condition, which stay with the person: the page has seen them
+//!    by the time the old observer is gone. The second step starts once the
+//!    person answered the first, so the page can only learn of its calls from the
+//!    gate's event. Not shown here: that a new schedule the harness lists and the
+//!    cron worker has not taken yet is not enough. It lasts milliseconds on this
+//!    stack, so the page's unit test (`cron/ui/src/lib/api.test.ts`) has it.
 //! 3. A new schedule from the Cron page, in a chat of its own: the page
 //!    releases its observer.
 //! 4. The person's own message in that chat, once that turn ended: the same
@@ -36,11 +42,14 @@ const ON_TICK: &str = "cron::on-tick";
 const STATE_SET: &str = "state::set";
 
 const FIRST: &str = "call-first";
-const REPLACEMENT: &str = "call-replacement";
+const REFUSED: &str = "call-refused";
+const EARLY_RETIRE: &str = "call-early-retire";
+const REFUSED_AGAIN: &str = "call-refused-again";
 const OTHER_FUNCTION: &str = "call-other-function";
 const OTHER_TARGET: &str = "call-other-target";
 const CONDITIONED: &str = "call-conditioned";
 const RETIRE: &str = "call-retire";
+const REPLACEMENT: &str = "call-replacement";
 
 const SCHEDULED: &str = "daily report scheduled";
 const REPLACED: &str = "daily report replaced";
@@ -58,6 +67,10 @@ pub(super) fn scenario() -> ScenarioFixture {
             "once": false
         })
     };
+    // A crontab's five fields: the worker wants the seconds first.
+    let mut refused = schedule("Refused report");
+    refused["args"] = json!({ "expression": "0 9 * * 1" });
+    let retire = json!({ "id": "[[cap:replaced]]" });
     let mut other_target = schedule("Other target");
     other_target["target"] = json!({
         "function_id": STATE_SET,
@@ -113,15 +126,26 @@ pub(super) fn scenario() -> ScenarioFixture {
     .generation(observes(1, FIRST, "Daily report"))
     .generation(says(2, 1, SCHEDULED))
     .generation(
-        observes(3, REPLACEMENT, "Weekly report")
+        Generation::new(3)
+            .expect(request(0))
             // The page's instruction names the schedule it replaces.
-            .capture("replaced", r"Replace scheduled task (\S+) for this"),
+            .capture("replaced", r"Replace scheduled task (\S+) for this")
+            .respond(Response::function_calls_raw(
+                vec![
+                    (REFUSED, OBSERVE, refused.clone()),
+                    (EARLY_RETIRE, UNOBSERVE, retire.clone()),
+                    (REFUSED_AGAIN, OBSERVE, refused),
+                ],
+                8,
+                4,
+            )),
     )
     .generation(
         Generation::new(4)
             .expect(request(1))
             .respond(Response::function_calls_raw(
                 vec![
+                    (RETIRE, UNOBSERVE, retire),
                     (
                         OTHER_FUNCTION,
                         STATE_SET,
@@ -129,7 +153,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     ),
                     (OTHER_TARGET, OBSERVE, other_target),
                     (CONDITIONED, OBSERVE, conditioned),
-                    (RETIRE, UNOBSERVE, json!({ "id": "[[cap:replaced]]" })),
+                    (REPLACEMENT, OBSERVE, schedule("Weekly report")),
                 ],
                 12,
                 8,
@@ -159,14 +183,38 @@ pub(super) fn scenario() -> ScenarioFixture {
         ran.sort_unstable();
         let mut expected = vec![
             (FIRST, true),
-            (REPLACEMENT, true),
+            (REFUSED, false),
+            (EARLY_RETIRE, false),
+            (REFUSED_AGAIN, false),
+            (RETIRE, true),
             (OTHER_FUNCTION, false),
             (OTHER_TARGET, false),
             (CONDITIONED, false),
-            (RETIRE, true),
+            (REPLACEMENT, true),
         ];
         expected.sort_unstable();
         anyhow::ensure!(ran == expected, "calls that ran {ran:?} != {expected:?}");
+        // The harness runs released calls one at a time: their results are in the
+        // order they ran.
+        let at = |call: &str| {
+            run.transcript
+                .iter()
+                .position(|entry| entry["message"]["function_call_id"] == call)
+        };
+        anyhow::ensure!(
+            at(REPLACEMENT) < at(RETIRE),
+            "the old schedule went before there was a new one"
+        );
+        // Refused by the cron worker, after the harness had listed them.
+        let refused = run
+            .function_results(OBSERVE)
+            .iter()
+            .filter(|result| result.to_string().contains("INVALID_CRON_EXPRESSION"))
+            .count();
+        anyhow::ensure!(
+            refused == 2,
+            "the cron worker refused {refused} schedules, not 2"
+        );
         run.expect_no_duplicate_messages()
     })
     .build()
@@ -177,7 +225,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn makes_the_calls_not_asked_for_before_the_one_the_page_releases() {
+    fn asks_for_the_old_schedules_end_before_there_is_a_new_one() {
         let fixture = scenario();
         fixture.validate().unwrap();
         assert_eq!(fixture.driver, ScenarioDriver::Playground);
@@ -187,11 +235,16 @@ mod tests {
             .iter()
             .map(|generation| serde_json::to_string(&generation.frames).unwrap())
             .collect();
-        assert!(steps[0].contains(REPLACEMENT), "{}", steps[0]);
-        let at = |call: &str| steps[1].find(call).unwrap_or_else(|| panic!("{call}"));
-        assert!(at(OTHER_FUNCTION) < at(RETIRE));
-        assert!(at(OTHER_TARGET) < at(RETIRE));
-        assert!(at(CONDITIONED) < at(RETIRE));
-        assert!(steps[1].contains("[[cap:replaced]]"), "{}", steps[1]);
+        for step in &steps {
+            assert!(step.contains("[[cap:replaced]]"), "{step}");
+        }
+        let at = |step: &str, call: &str| step.find(call).unwrap_or_else(|| panic!("{call}"));
+        assert!(at(&steps[0], REFUSED) < at(&steps[0], EARLY_RETIRE));
+        assert!(at(&steps[0], EARLY_RETIRE) < at(&steps[0], REFUSED_AGAIN));
+        // The calls not asked for, between the end and the new one that brings it.
+        for call in [OTHER_FUNCTION, OTHER_TARGET, CONDITIONED] {
+            assert!(at(&steps[1], RETIRE) < at(&steps[1], call));
+            assert!(at(&steps[1], call) < at(&steps[1], REPLACEMENT));
+        }
     }
 }

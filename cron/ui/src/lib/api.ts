@@ -437,12 +437,6 @@ function isAskedFor(held: Record<string, unknown>, asked: AskedSchedule): boolea
 /** The statuses of a turn that is over. */
 const ENDED: unknown[] = ['completed', 'cancelled', 'failed']
 
-/** How often, and for how long, a held removal looks for the new schedule: every half
-    second, 20 times. Both calls can be held at once, and the new schedule appears a
-    moment after its own call is released. */
-const LOOK_EVERY_MS = 500
-const LOOKS = 20
-
 /** Release the calls a schedule needs where the approval gate holds them, one by
     one, until the turn the button started has ended. Only that turn's: what else
     waits in the chat, or comes later, is for the person. No lasting grant either:
@@ -491,21 +485,20 @@ export async function releaseScheduleCalls(
     const [now, active] = await Promise.all([listSessionCronTasks(host, sessionId), harnessScheduleIds(host, 'active')])
     return now.some(({ observerId }) => active.has(observerId) && !had.some((old) => old.observerId === observerId))
   }
-  const allowOnceReplaced = async (held: Record<string, unknown>) => {
-    if (!before || removals.has(held.function_call_id)) return
-    removals.add(held.function_call_id)
-    for (let look = 0; look < LOOKS && !over; look += 1) {
-      if (await replaced(before).catch(() => false)) {
-        if (!over) allow(held)
-        return
-      }
-      await delay(LOOK_EVERY_MS)
-    }
+  const waiting: Record<string, unknown>[] = []
+  const allowOnceReplaced = async () => {
+    if (!before || over || waiting.length === 0) return
+    if (!(await replaced(before).catch(() => false)) || over) return
+    // Looks overlap when events come in a burst: the first to find it takes them all.
+    for (const held of waiting.splice(0)) allow(held)
   }
   const release = (held: unknown) => {
     if (!isRecord(held) || held.turn_id !== turnId || !isAskedFor(held, asked)) return
-    if (held.function_id === UNOBSERVE_FN) void allowOnceReplaced(held)
-    else allow(held)
+    if (held.function_id !== UNOBSERVE_FN) return allow(held)
+    if (removals.has(held.function_call_id)) return
+    removals.add(held.function_call_id)
+    waiting.push(held)
+    void allowOnceReplaced()
   }
   const inSession = (function_id: string): ObserveSource => ({
     function_id,
@@ -513,6 +506,21 @@ export async function releaseScheduleCalls(
   })
   const offs: (() => void)[] = []
   await new Promise<void>((ended) => {
+    // The engine's event, not the harness's: that one comes when the harness lists the
+    // schedule, before the cron worker has answered, and not again once it is active.
+    if (before) {
+      offs.push(
+        subscribe(
+          host,
+          `iii::cron_ui_schedule_active_${turnId}`,
+          {
+            function_id: 'engine::on-observers-changed',
+            filters: { 'input.function_id': { $eq: ON_TICK_FN }, 'input.state': { $eq: 'active' } },
+          },
+          () => void allowOnceReplaced(),
+        ),
+      )
+    }
     offs.push(
       subscribe(host, `iii::cron_ui_call_held_${turnId}`, inSession('approval::on-pending-created'), release),
       subscribe<unknown>(host, `iii::cron_ui_turn_ended_${turnId}`, inSession('harness::on-turn-completed'), (event) => {
