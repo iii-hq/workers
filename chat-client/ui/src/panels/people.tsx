@@ -10,6 +10,7 @@ export const GONE: Person = {
   avatar_url: null,
   me: false,
   admin: false,
+  joined_at: null,
   active: false,
   in_chat: false,
   key_changed: false,

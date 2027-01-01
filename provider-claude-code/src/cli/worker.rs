@@ -1982,6 +1982,7 @@ mod tests {
                 own_settings: true,
                 limited: false,
                 auto_compact: None,
+                engine_url: None,
             });
         });
         w.save_state();

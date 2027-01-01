@@ -1,7 +1,6 @@
 /** What is pinned in a conversation: a part of its details. The pin that was made last stands first. */
 import {
   type Bound,
-  Button,
   createList,
   createSignal,
   EmptyState,
@@ -11,7 +10,6 @@ import {
   onCleanup,
   Row,
   Show,
-  Spinner,
   Text,
 } from '@iii-dev/native-ui'
 import { lastWins } from '../../../ui/src/reads'
@@ -21,7 +19,7 @@ import { Ago, type Line, Lines, line } from '../lines'
 import { openTo } from '../links'
 import { copyLink, pin, wordsOf } from '../message-actions'
 import { named } from '../names'
-import { firstName } from '../parts'
+import { firstName, Loading, NotRead } from '../parts'
 import { conversation, me, status } from '../state'
 import { canWrite } from './conversation'
 
@@ -30,7 +28,7 @@ const who = (name: string, display: string) => (name === me()?.name ? 'you' : fi
 const drawn = (m: Message): Line =>
   line(m.id, named(wordsOf(m)) || m.files.map((f) => f.name).join(', '), {
     subtitle: `${m.app?.name ?? m.person.display_name}${m.pinned ? ` · pinned by ${who(m.pinned.name, m.pinned.display_name)}` : ''}`,
-    who: m.app ? '' : m.person.display_name,
+    person: m.app ? null : m.person,
     icon: m.app ? 'bot' : null,
     at: m.at,
     to: { conversation: m.conversation, message: m.id },
@@ -94,17 +92,10 @@ export function Pins(props: { conversation: string }): JSX.Element {
         </Text>
       }
       empty={
-        <Show when={state() === 'done'} fallback={<Spinner padding={32} />}>
+        <Show when={state() === 'done'} fallback={<Loading />}>
           <Show
             when={error() === null}
-            fallback={
-              <EmptyState
-                icon="triangle-alert"
-                title="The pins could not be read"
-                description={error() ?? ''}
-                actions={<Button onPress={() => void read()}>Try again</Button>}
-              />
-            }
+            fallback={<NotRead title="The pins could not be read" why={error()} onAgain={() => void read()} />}
           >
             <EmptyState
               icon="pin"
