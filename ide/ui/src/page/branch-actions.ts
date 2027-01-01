@@ -29,7 +29,7 @@ export function conflictNote(kind: 'merge' | 'rebase', output: string): string |
   if (!/CONFLICT|could not apply|Resolve all conflicts|fix conflicts/i.test(output)) return null
   return kind === 'rebase'
     ? 'the rebase stopped on conflicts: resolve them, then run git rebase --continue (or --abort) in a terminal'
-    : 'the merge stopped on conflicts: resolve and commit them, or run git merge --abort in a terminal'
+    : 'the merge stopped on conflicts: resolve and commit them in Source control, or run git merge --abort in a terminal'
 }
 
 /** The line of git's output that says why it failed. */

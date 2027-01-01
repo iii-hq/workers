@@ -9,20 +9,22 @@ import {
   ListItem,
   SettingsSection,
   StatusPanel,
+  uiClasses,
   useConfirm,
 } from '@iii-dev/console-ui'
 import { TriangleAlert, X } from '@iii-workers/icons'
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from 'react'
 import type { Invite } from './api'
 import { CopyButton, CopyTextButton, Face, SwitchRow, useWhen } from './bits'
-import { enterSubmits, Field } from './dialogs'
+import { enterSubmits } from './dialogs'
+import { Field } from './form'
 import type { ChatModel } from './model'
 import { say } from './say'
 import { at, isAddress, type TeamList, teamLink } from './team'
 
 export function Group({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <SettingsSection action={action} className="tc-group" title={title}>
+    <SettingsSection action={action} className="tc-group" title={<span className={uiClasses.eyebrow}>{title}</span>}>
       {children}
     </SettingsSection>
   )

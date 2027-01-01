@@ -27,6 +27,7 @@ const status = {
   machine: 'mac',
   max_file_bytes: 1_000,
   code_not_kept: false,
+  can: { things: false, voice: false, agents: false },
 }
 const message = (id: string, more: Partial<Message> = {}): Message => ({
   id,
@@ -36,6 +37,10 @@ const message = (id: string, more: Partial<Message> = {}): Message => ({
   mine: true,
   at: 1,
   text: id,
+  said: id,
+  ask: null,
+  things: [],
+  voice: null,
   thread: null,
   files: [],
   mentions_me: false,
@@ -49,6 +54,14 @@ const message = (id: string, more: Partial<Message> = {}): Message => ({
   error: null,
   outbox_id: null,
   doubt: null,
+  also: false,
+  me: false,
+  previews: [],
+  forward: null,
+  app: null,
+  pinned: null,
+  saved: false,
+  reminder: null,
   ...more,
 })
 
@@ -122,6 +135,80 @@ beforeEach(() => {
     removeEventListener() {},
     visibilityState: 'visible',
   })
+})
+
+describe('an answer that also goes to the conversation', () => {
+  it('waits in both, and says so to the worker', async () => {
+    const { model, sent, texts } = await started(() => new Promise(() => {}))
+    model.send({ conversation: 'c', thread: 'r', also: true, text: 'Both', files: [] })
+    model.send({ conversation: 'c', thread: 'r', also: false, text: 'Only there', files: [] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(texts()).toEqual(['Both (waiting)'])
+    expect(sent[0]).toMatchObject({ thread: 'r', also: true })
+  })
+})
+
+describe('a question, a card and a voice message', () => {
+  const ask = { question: 'When?', options: ['Thu', 'Fri'], several: false, count: true }
+  const things = [{ kind: 'ticket', id: 'WEB-31' }] as never
+  const voice = { file: 'f1', seconds: 8, peaks: [1, 2], words: 'Hello' }
+
+  it('are on screen at once, and go to the worker as they are', async () => {
+    const { model, sent } = await started(() => new Promise(() => {}))
+    model.send({ conversation: 'c', thread: null, text: 'Look', files: [], ask, things, voice })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent[0]).toMatchObject({ text: 'Look', files: [], ask, things, voice })
+    const m = model.state.talks.c.messages[0]
+    expect(m.said).toBe('Look')
+    expect(m.ask).toMatchObject({ question: 'When?', count: true, answered: 0, waiting: [] })
+    expect(m.ask?.options.map((o) => o.text)).toEqual(['Thu', 'Fri'])
+    expect(m.things).toEqual(things)
+    expect(m.voice).toMatchObject({ seconds: 8, words: 'Hello', file: { id: 'f1', mime: 'audio/wav' } })
+    // The sound is one of its files, as in a message that the worker gives.
+    expect(m.files.map((f) => f.id)).toEqual(['f1'])
+  })
+
+  it('are left out where there are none', async () => {
+    const { sent, write } = await started(() => new Promise(() => {}))
+    write('Hello')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(Object.keys(sent[0]).sort()).toEqual(['conversation', 'files', 'id', 'text'])
+  })
+
+  it('an answer is shown with what the worker makes of it', async () => {
+    const { model, answers, called } = await started(async () => ({ message: null }))
+    const asked = (mine: boolean) =>
+      message('q', {
+        ask: {
+          question: 'When?',
+          several: false,
+          count: false,
+          options: [{ text: 'Thu', mine, my_number: null, people: mine ? [status.me] : [], total: 0 }],
+          waiting: [],
+          asked: 0,
+          answered: mine ? 1 : 0,
+        },
+      })
+    answers['message::list'] = { messages: [asked(false)], more_before: false, more_after: false }
+    await model.latest('c')
+    answers['message::answer'] = { message: asked(true) }
+    await model.answer(model.state.talks.c.messages[0], { option: 0, on: true })
+    expect(called).toContain('message::answer')
+    expect(model.state.talks.c.messages[0].ask?.answered).toBe(1)
+  })
+})
+
+it('goes to the first message since a day, else to the last one', async () => {
+  const { model, answers } = await started(async () => ({ message: null }))
+  answers['message::list'] = {
+    messages: [message('a', { at: 10 }), message('b', { at: 20, seq: 2 }), message('d', { at: 40, seq: 3 })],
+    more_before: false,
+    more_after: false,
+  }
+  await model.since('c', 15)
+  expect(model.state.talks.c?.focus?.id).toBe('b')
+  await model.since('c', 50)
+  expect(model.state.talks.c?.focus?.id).toBe('d')
 })
 
 describe('what was sent and is not there yet', () => {
@@ -217,6 +304,25 @@ describe('what was sent and is not there yet', () => {
     } finally {
       status.me = { name: 'ana', display_name: 'Ana' }
     }
+  })
+})
+
+describe('what the other workers have', () => {
+  it('is asked for once there are such workers, and gone with them', async () => {
+    const { model, answers, called, hear } = await started(() => new Promise(() => {}))
+    expect(called).not.toContain('thing::kinds')
+    const kinds = [{ kind: 'ticket', name: 'Ticket', worker: 'Kanban', ready: true, why: '' }]
+    answers['thing::kinds'] = { kinds }
+    const can = { ...status.can, things: true }
+    hear({ type: 'status', status: { ...status, can } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(model.state.kinds).toEqual(kinds)
+    hear({ type: 'status', status: { ...status, can, online: false } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(called.filter((name) => name === 'thing::kinds')).toHaveLength(1)
+    hear({ type: 'status', status })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(model.state.kinds).toEqual([])
   })
 })
 

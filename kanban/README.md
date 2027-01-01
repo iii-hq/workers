@@ -163,8 +163,8 @@ the catch-up feed for the control plane.
 Every change also records **which agent session made it**. The harness runs
 each agent turn with `iii.session.id` (and the turn id, `iii.message.id`) in
 the call's baggage; the activity entry a write appends carries them as
-`session_id` and `turn_id`. A change made outside an agent turn — a person on
-the console board, cron, a workflow — carries neither.
+`session_id` and `turn_id`, with `session_known: true`. A change made outside an
+agent turn — a person on the console board, cron, a workflow — carries neither.
 
 An agent that runs outside iii (Claude Code, Codex) calls with the `iii`
 command, which says nothing of its turn: it gives its conversation in
@@ -172,13 +172,25 @@ command, which says nothing of its turn: it gives its conversation in
 it: `kanban::ticket::create`, `update`, `claim`, `move`, `criterion` and `plan`,
 `kanban::comment::create`, `kanban::question::record`,
 `kanban::milestone::create` and `update`. The session of the turn wins when
-both are there. A conversation that iii runs (Claude Code or Codex in the Chat)
-shows as working on the ticket while its turn runs. One that iii doesn't know
-(an agent in a terminal of its own) is only linked, and never shows as working:
+both are there. What a call says is the caller's word, also when what runs the
+agent filled it in (`III_CALL_DEFAULTS`): such an entry has no `session_known`.
+An agent has no word for `turn_id` or `session_known`, by a call through the
+harness or by `iii call`. A program that connects to the engine by itself can
+pass for the harness, as it can for any worker.
+
+A conversation that iii runs (Claude Code or Codex in the Chat) shows as working
+on the ticket while its turn runs. One that iii doesn't know (an agent in a
+terminal of its own) is only linked, and never shows as working:
 
 ```bash
 iii call kanban::ticket::plan --json '{"id":"KAN-64","doing":"Reading the header","actor":"frontend-engineer","session_id":"<what printenv III_SESSION_ID prints>"}'
 ```
+
+In a conversation that iii runs, `iii call` (0.27 or later) gives it by itself:
+these functions say in their metadata which field takes the caller's own
+conversation (`caller_session_field`), and what runs the agent fills it
+([crates/caller-session](../crates/caller-session/README.md)). A call from that
+shell is the agent's then, also for what only a person does with a milestone.
 
 `kanban::sessions::links` turns that into one row per ticket and session
 (first and latest change, how many, the latest kind, actor and turn),
@@ -193,6 +205,22 @@ iii call kanban::sessions::links project_id="Usage-based billing"
 iii call kanban::sessions::links ticket_id=KAN-45
 iii call kanban::sessions::links --json '{"session_ids":["chat-7f3a","chat-7f3a-sub-1"]}'
 ```
+
+`kanban::sessions::project { session_id }` says which project a conversation
+works on: the one of the ticket it wrote on last, on this machine's board or
+the team's. It answers `null`, or `{ params, line, quiet?, pip? }`, as the iii
+app asks of a worker with a widget in the Context of a conversation
+(`packages/native-ui/README.md`): `params.project` has the milestones with
+their counts, when it is due and the ticket the conversation is on,
+`params.more` the projects it changed before, `line` the same in a few words.
+Only what the conversation wrote counts: not what a person or another agent
+did, nor its subagents, which have a session of their own. Any agent can say
+any `session_id`, so once a write of the conversation is known to be its own
+(the harness told it) only such writes count; a conversation that only ever said
+who it is has the last one. The team's board is asked only about a conversation
+that wrote there from this machine (`team-sessions.json`, below).
+`kanban::sessions::on-project-changed { session_id }` is called when the answer
+for a conversation asked about may be another one.
 
  Pass `actor` on writes and `author` on comments: the timeline
 reads honestly, and the comment filters key on exactly that string. Deleting
@@ -274,13 +302,19 @@ and the ticket page.
 
 ## The board's files
 
-`data_path` holds two files:
+`data_path` holds the board, and beside it what goes with it:
 
 - **`board.json`** (version 4): projects, releases, milestones and tickets with
   their criteria, comments and activity.
 - **`plans.json`** (version 1): the plan of each ticket an agent planned. It is
   apart because a plan may change every minute and the board is a large file to
   write. It comes with the first plan.
+- **`team-sessions.json`**, on a machine with a team's board open: the ids of
+  the conversations that wrote there from this machine, under the team's name,
+  and nothing else of them. Only those are asked about on the team's board. It
+  keeps the last 2,000 and only the team that is open. The id of a conversation
+  that was deleted stays until then, as it does in the history of the tickets it
+  changed. Without the file a conversation is known again from its next write.
 
 A write goes to a file beside the old one, is put on the disk, and then takes
 its place: a crash or a power cut leaves the old file or the new one, whole.
@@ -1167,6 +1201,13 @@ or a computer:
   `project` (params `{ "project", "milestone"?, "alone": true }`), the project's
   own page. `alone` is said by whoever makes the tab; a page opened with no root
   mounted is alone as well.
+- **In the Chat**: where an agent made or moved a ticket
+  (`kanban::ticket::create`, `move`; also `iii call` in a shell), the Chat shows
+  it in its column instead of the call, with what has to be true for it to be
+  done. It follows the ticket; a press on another column moves it and a box
+  ticks a line, as `user`, and its key opens it. Several of one answer are a
+  list. Giving it to an agent is on the ticket's page: that may start one. The
+  Chat shows it in an app with catalogue 10.
 - **A milestone** is made and edited on a page of its own: its name, what it
   is, the day it is due and its place among the others. Completing one asks
   where its open tickets go; deleting one leaves its tickets where they are.
