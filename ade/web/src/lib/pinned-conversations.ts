@@ -136,9 +136,12 @@ export function usePinnedConversations(pinning?: Pinning) {
     }
     return {
       setPin,
-      togglePin: (id: string): Promise<boolean> => {
+      /** `to`: only if it isn't so already, as another device may have done
+       *  it a moment ago. `false`: nothing was changed. */
+      togglePin: (id: string, to?: boolean): Promise<boolean> => {
+        const is = (now?.().includes(id) ?? false) || pins.read().includes(id)
+        if (is === to) return Promise.resolve(false)
         if (!now) return local((ids) => togglePinnedId(ids, id))
-        const is = now().includes(id) || pins.read().includes(id)
         return is ? setPin(id, null) : ask(id, {})
       },
       movePin: (

@@ -32,8 +32,8 @@ export type ConversationRowActions = {
   discardDraft: (id: string, keyboard: boolean) => void
   dropFiles: (id: string, files: File[]) => void
   toggleTree: (id: string) => void
-  togglePin: (id: string) => void
   /** `to`: only if it isn't so already. */
+  togglePin: (id: string, to?: boolean) => void
   toggleArchive: (id: string, to?: boolean) => void
   snooze: (id: string, to: { until?: number }, keyboard: boolean) => void
   wake: (id: string, keyboard: boolean) => void
@@ -236,10 +236,10 @@ export const ListedConversationRow = memo(function ListedConversationRow({
         canArchive: alone && !row.archivedWith,
         canSnooze: alone && can.snooze && !snoozeHold,
         canWake: can.snooze && !snoozeHold,
-        canPin,
+        canPin: alone && canPin,
       }}
       onArchive={(archived) => actions.toggleArchive(id, archived)}
-      onTogglePin={() => actions.togglePin(id)}
+      onPin={(pinned) => actions.togglePin(id, pinned)}
       onSnooze={(to, keyboard) => actions.snooze(id, to, keyboard)}
       onWake={() => actions.wake(id, false)}
     >

@@ -55,7 +55,7 @@ interface SwipeableRowProps {
   chat: RowSwipeState
   /** What the row's own menu does. */
   onArchive: (archived: boolean) => void
-  onTogglePin: () => void
+  onPin: (pinned: boolean) => void
   onSnooze: (to: { until?: number }, keyboard: boolean) => void
   onWake: () => void
   children: ReactNode
@@ -70,7 +70,7 @@ export function SwipeableRow({
   title,
   chat,
   onArchive,
-  onTogglePin,
+  onPin,
   onSnooze,
   onWake,
   children,
@@ -83,7 +83,7 @@ export function SwipeableRow({
     if (action === 'archive') onArchive(true)
     else if (action === 'unarchive') onArchive(false)
     else if (action === 'wake') onWake()
-    else onTogglePin()
+    else onPin(action === 'pin')
   }
   const run = (action: RowSwipeAction, button: 'first' | 'second') => {
     // Its second tap would take the first one back.
@@ -111,7 +111,7 @@ export function SwipeableRow({
     held: menuOpen,
   })
   /* It has other buttons now: put away, back again, or at work. */
-  const { shown, close } = swipe
+  const { shown, close, forget } = swipe
   const isLeaving = useRef(swipe.isLeaving)
   const offered = `${full} ${second}`
   const lastOffered = useRef(offered)
@@ -120,11 +120,13 @@ export function SwipeableRow({
     lastOffered.current = offered
     // Whoever is choosing a time goes on; the row closes with the menu.
     if (menuOpen && offered.includes('snooze')) return
+    // A finger that rests on it came for what was there.
+    if (!shown) return forget()
     // One that leaves does what it left for, and comes back by itself.
-    if (!shown || isLeaving.current()) return
+    if (isLeaving.current()) return
     setMenuOpen(false)
     close()
-  }, [offered, menuOpen, shown, close])
+  }, [offered, menuOpen, shown, close, forget])
 
   const button = (action: RowSwipeAction | null, first: boolean) => {
     if (!action) return null

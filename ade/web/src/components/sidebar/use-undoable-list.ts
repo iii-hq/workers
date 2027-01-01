@@ -43,10 +43,11 @@ export function useUndoableList(
   onArchiving?: (id: string, refused: Promise<boolean>) => void,
 ) {
   const pin = useCallback(
-    (id: string) => {
+    (id: string, to?: boolean) => {
       tellListFailure(null)
       const at = pinnedIds.indexOf(id)
-      const stands = togglePin(id)
+      if (to !== undefined && (at !== -1) === to) return
+      const stands = togglePin(id, to)
       const takeBack = offerUndo({
         kind: at === -1 ? 'pin' : 'unpin',
         summary: said(at === -1 ? 'pinned' : 'unpinned', 'chat'),
