@@ -88,8 +88,22 @@ pub fn connect(
         lines,
         requests: Requests(Arc::new(Mutex::new(Some(HashMap::new())))),
     };
-    tokio::spawn(write_lines(writer, queued));
-    tokio::spawn(read_lines(reader, link.clone(), events));
+    let (failed, failure) = oneshot::channel();
+    tokio::spawn(write_lines(writer, queued, failed));
+    let reading = link.clone();
+    tokio::spawn(async move {
+        // Closing the input on purpose still lets Claude Code finish its reply.
+        // A broken pipe ends both halves. Only this task sends events.
+        tokio::select! {
+            biased;
+            Ok(()) = failure => {}
+            () = read_lines(reader, &reading, &events) => {}
+        }
+        // Dropping the senders answers every request under way with Gone.
+        reading.requests.lock().take();
+        reading.close();
+        let _ = events.send(Event::Ended);
+    });
     (link, received)
 }
 
@@ -151,6 +165,7 @@ impl Link {
 async fn write_lines(
     mut writer: impl AsyncWrite + Unpin,
     mut queued: mpsc::UnboundedReceiver<Option<Value>>,
+    failed: oneshot::Sender<()>,
 ) {
     while let Some(Some(line)) = queued.recv().await {
         let line = format!("{line}\n");
@@ -160,7 +175,9 @@ async fn write_lines(
         };
         if let Err(error) = written.await {
             tracing::debug!(%error, "Claude Code no longer reads");
-            break;
+            queued.close();
+            let _ = failed.send(());
+            return;
         }
     }
     let _ = writer.shutdown().await;
@@ -168,8 +185,8 @@ async fn write_lines(
 
 async fn read_lines(
     reader: impl AsyncRead + Unpin,
-    link: Link,
-    events: mpsc::UnboundedSender<Event>,
+    link: &Link,
+    events: &mpsc::UnboundedSender<Event>,
 ) {
     let mut reader = BufReader::new(reader);
     let mut line = Vec::new();
@@ -210,10 +227,6 @@ async fn read_lines(
         // still with a full pipe and never sees its input close.
         let _ = events.send(event);
     }
-    // Dropping the senders answers every request under way with `Gone`.
-    link.requests.lock().take();
-    link.close();
-    let _ = events.send(Event::Ended);
 }
 
 /// The handshake. Its answer names the models, the commands and the account,
@@ -381,6 +394,34 @@ mod tests {
             Event::Message(json!({ "type": "result" }))
         );
         assert_eq!(next(&mut events).await, Event::Ended);
+        assert_eq!(
+            link.ask("interrupt", Map::new(), SOON).await,
+            Err(Failed::Gone)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_broken_input_ends_the_link_even_while_output_stays_open() {
+        let (reader, mut output) = tokio::io::duplex(1024);
+        let (writer, mut input) = tokio::io::duplex(1024);
+        let (link, mut events) = connect(reader, writer);
+        let pending = link.ask("interrupt", Map::new(), SOON);
+        let mut line = String::new();
+        BufReader::new(&mut input)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        output.write_all(b"{\"type\":\"result\"}\n").await.unwrap();
+        assert_eq!(
+            next(&mut events).await,
+            Event::Message(json!({"type":"result"}))
+        );
+        drop(input);
+        link.write(json!({"type":"user"})).unwrap();
+        assert_eq!(pending.await, Err(Failed::Gone));
+        assert!(link.ended());
+        assert_eq!(next(&mut events).await, Event::Ended);
+        assert_eq!(events.recv().await, None);
         assert_eq!(
             link.ask("interrupt", Map::new(), SOON).await,
             Err(Failed::Gone)

@@ -89,7 +89,11 @@ stop) touch "$root/stopped" ;;
       echo "$said" >> "$file"
       echo "$said"
       printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","num_turns":1,"user_message_uuids":["%s"]}\n' "$uuid"
-      case "$line" in *close-output*)
+      case "$line" in *close-input*)
+        exec <&-
+        touch "$root/closed"
+        while :; do sleep 0.2; done ;;
+      *close-output*)
         touch "$root/ending"
         exec >&-
         sleep 1
@@ -569,6 +573,35 @@ async fn a_late_end_is_none_of_what_claude_does_next() {
     assert!(w.turn_is("c1", "w1"));
     open.stop().await.unwrap();
     end_of(&w, "w1").await;
+    w.stop();
+}
+
+#[tokio::test]
+async fn a_failed_write_ends_the_process_that_kept_its_output_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "close-input").await;
+    end_of(&w, "t1").await;
+    let open = free(&w).await;
+    let pid = open.pid().unwrap();
+    for _ in 0..200 {
+        if root.join("closed").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(root.join("closed").exists());
+    open.link.write(json!({})).unwrap();
+    for _ in 0..250 {
+        if w.links.get("c1").is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(w.links.get("c1").is_none());
+    // SAFETY: signal 0 only asks whether the process is there.
+    assert_ne!(unsafe { libc::kill(pid as i32, 0) }, 0);
     w.stop();
 }
 
