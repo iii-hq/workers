@@ -205,7 +205,7 @@ function DropdownMenuCheckboxItem({
       {...part('menu.checkbox-item')}
       data-inset={inset}
       className={cn(
-        "relative flex cursor-default items-center gap-1.5 rounded-sm py-[calc((var(--spacing-row-sm)-1.25rem)/2)] pr-8 pl-1.5 text-sm ink-row weight-row data-checked:[--row-ink:var(--selected-ink)] data-checked:[--row-weight:var(--selected-weight)] outline-hidden select-none focus:bg-surface-hover focus:text-foreground focus:**:text-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative flex cursor-default items-center gap-1.5 rounded-sm py-[calc((var(--spacing-row-sm)-1.25rem)/2)] pr-8 pl-1.5 text-sm ink-row weight-row data-checked:[--row-ink:var(--selected-ink)] data-checked:[--row-weight:var(--selected-weight)] outline-hidden select-none focus:bg-surface-hover focus:text-foreground focus:**:text-foreground data-checked:focus:ink-selected-foreground data-checked:focus:**:ink-selected-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className,
       )}
       checked={checked}
@@ -250,7 +250,7 @@ function DropdownMenuRadioItem({
       {...part('menu.radio-item')}
       data-inset={inset}
       className={cn(
-        "relative flex cursor-default items-center gap-1.5 rounded-sm py-[calc((var(--spacing-row-sm)-1.25rem)/2)] pr-8 pl-1.5 text-sm ink-row weight-row data-checked:[--row-ink:var(--selected-ink)] data-checked:[--row-weight:var(--selected-weight)] outline-hidden select-none focus:bg-surface-hover focus:text-foreground focus:**:text-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative flex cursor-default items-center gap-1.5 rounded-sm py-[calc((var(--spacing-row-sm)-1.25rem)/2)] pr-8 pl-1.5 text-sm ink-row weight-row data-checked:[--row-ink:var(--selected-ink)] data-checked:[--row-weight:var(--selected-weight)] outline-hidden select-none focus:bg-surface-hover focus:text-foreground focus:**:text-foreground data-checked:focus:ink-selected-foreground data-checked:focus:**:ink-selected-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className,
       )}
       {...props}

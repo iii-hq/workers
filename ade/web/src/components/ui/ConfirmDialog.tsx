@@ -130,11 +130,17 @@ export function ConfirmDialog({
           tabIndex={0}
           className="min-h-0 overflow-y-auto overscroll-contain px-6 pt-6 pb-5 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none"
         >
-          <DialogTitle className="break-words pr-8 text-base leading-6 font-semibold">
+          <DialogTitle
+            data-iii-must-show="approval"
+            className="break-words pr-8 text-base leading-6 font-semibold"
+          >
             {title}
           </DialogTitle>
           {description ? (
-            <DialogDescription className="mt-1.5 break-words text-sm leading-[22px]">
+            <DialogDescription
+              data-iii-must-show="approval"
+              className="mt-1.5 break-words text-sm leading-[22px]"
+            >
               {description}
             </DialogDescription>
           ) : null}
@@ -145,6 +151,7 @@ export function ConfirmDialog({
         {error ? (
           <p
             role="alert"
+            data-iii-must-show="approval"
             // biome-ignore lint/a11y/noNoninteractiveTabindex: the error scrolls when long and must be reachable by keyboard
             tabIndex={0}
             className="max-h-[30dvh] min-h-0 overflow-y-auto px-6 pb-5 text-sm leading-[22px] break-words text-destructive focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none"
@@ -156,6 +163,7 @@ export function ConfirmDialog({
         <DialogFooter className="m-0 shrink-0 px-6 py-4">
           <Button
             ref={cancelRef}
+            data-iii-must-show="approval"
             size="lg"
             type="button"
             variant="secondary"
@@ -165,6 +173,7 @@ export function ConfirmDialog({
             {error ? 'Close' : cancelLabel}
           </Button>
           <Button
+            data-iii-must-show="approval"
             type="button"
             size="lg"
             variant={tone === 'danger' ? 'destructive' : 'default'}

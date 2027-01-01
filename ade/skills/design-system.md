@@ -96,7 +96,7 @@ aliases below.
 | `surface-selected` | `accent` | Selected row, card, tab, chip, segment |
 | `surface-active` | `secondary` | Pressed / strong active |
 | `selected` / `selected-hover` / `selected-edge` / `selected-line` | `surface-selected` / `surface-active` / `border` / `foreground` | The chosen row, tab, chip or segment: its fill, the fill under the pointer, its frame, the line under a tab. An open menu's button and a pressed toggle stay on `surface-selected` |
-| `row-line` | `border` | Between two rows of a table or a settings list, and between two groups of a menu |
+| `row-line` | `border` | Between two rows of a table, a settings list or a phone sheet, and between two groups of a menu |
 | `card-highlight` | `muted` | Borderless inset inside a card; never a state |
 | `popover-surface` / `dialog-surface` | `popover` / `background` | Menus, selects, tooltips / dialogs |
 
@@ -140,11 +140,11 @@ The chosen one is marked by more than its fill:
 
 | Token | Without a style | Read by |
 | --- | --- | --- |
-| `--selected-weight` | unset, every part keeps its own | lists, trees, navigation, tabs, chips, segments, menus, selects |
+| `--selected-weight` | unset, every part keeps its own | lists, trees, navigation, tabs, chips, segments, menus, selects, a phone sheet's options |
 | `--selected-ink` | unset, every part keeps its own | the same |
 | `--row-ink` (the others, not chosen) | unset, every part keeps its own | the same without chips |
 | `--selected-bar` (width of a bar at the row's start) | `0px` | lists, trees, navigation |
-| `--selected-tick` (`hidden` takes it away) | unset | menus, selects; never an entry that is on or off by itself |
+| `--selected-tick` (`hidden` takes it away) | unset | menus, selects, a phone sheet's options; never an entry that is on or off by itself |
 
 The row under the pointer or the arrow keys has `--color-surface-hover`, as a hovered button does.
 The values a style may set, each with what it takes, are in `src/lib/style/values.ts`; the styles are
@@ -154,6 +154,15 @@ and the tabs' own grey for the others. Read an unset one with a fallback:
 `font-weight: var(--selected-weight, inherit)`. A place that
 points `--color-surface-selected` somewhere else for its own part of a page sets `--color-selected`
 there too.
+
+### The width of a page
+
+`PageMain` is the whole column with its bars and its scrolling, and sets no width. What a page shows
+in it, a list or a form, gets one in the page's own sheet: `max-width: var(--page-width, 1040px)`.
+The number is the page's own; `--page-width` is unset until somebody wants all pages wider or
+narrower. A board, a split view, a dialog or a line of text doesn't read it. A page
+whose text is meant to be read may leave its number as it is, without the token, if long lines make
+it worse: that's the page's decision.
 
 ### Names of parts
 

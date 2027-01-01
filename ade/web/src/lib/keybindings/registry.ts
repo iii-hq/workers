@@ -286,7 +286,7 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     title: "iii's own style, and back",
     group: 'ADE',
     scope: 'global',
-    bindings: { mac: ['Ctrl+Cmd+S'], other: ['Alt+Shift+S'] },
+    bindings: { mac: ['Ctrl+Cmd+Y'], other: ['Alt+Shift+Y'] },
     firesWhileTyping: true,
     keywords: ['style', 'look', 'appearance', 'reset', 'default'],
   },

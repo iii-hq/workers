@@ -28,6 +28,7 @@ export function ComposerPill({
     <button
       type={type}
       data-slot="composer-pill"
+      data-iii-part="button"
       className={cn(composerPillClass, tone && 'text-alert', className)}
       {...props}
     />
