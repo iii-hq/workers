@@ -18,9 +18,12 @@ The optional Vulkan accelerator (and CUDA accelerator on Windows) downloads the 
 | ONNX Runtime | MIT | https://github.com/microsoft/onnxruntime | Model inference |
 | whisper-rs and whisper-rs-sys | Unlicense | https://codeberg.org/tazz4843/whisper-rs | Rust bindings for embedded Whisper |
 | whisper.cpp and ggml | MIT | https://github.com/ggml-org/whisper.cpp | CPU transcription and tensor operations |
+| Symphonia (`symphonia` and the `symphonia-*` crates it brings) | MPL-2.0 | https://github.com/pdeljanov/Symphonia | Reading M4A, MP3 and FLAC, and the OGG and WebM containers. Used unchanged; its source is at that address and on crates.io |
+| `symphonia-adapter-libopus` | MIT or Apache-2.0 | https://github.com/aschey/symphonia-adapters | Hands Symphonia's packets to libopus |
+| libopus, with the `opusic-sys` bindings | BSD-3-Clause | https://opus-codec.org, https://github.com/DoumanAsh/opusic-sys | Reading Opus |
 | simple-sentencepiece (`ssentencepiece_core`) | Apache-2.0 | https://github.com/pkufool/simple-sentencepiece | Token handling |
 
-Every Rust crate the worker depends on is under a permissive license (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0, Unlicense or a choice that includes one of those). Run `cargo metadata` in `voice/` for the license metadata.
+Except for Symphonia (above), every Rust crate the worker depends on is under a permissive license (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0, Unlicense or a choice that includes one of those). Run `cargo metadata` in `voice/` for the license metadata.
 
 ## Models downloaded at run time
 
@@ -79,6 +82,10 @@ dataset terms before redistribution or use.
 The dictation waveform (`ui/src/lib/live-waveform.tsx`) is adapted from the `LiveWaveform` component of ElevenLabs UI, https://github.com/elevenlabs/ui, under the MIT License, Copyright (c) 2025 Eleven Labs Inc. It keeps the scrolling bars, edge fade and finishing wave, and drops the component's own microphone in favour of the dictation capture's analyser. The MIT terms require this notice to stay with the code:
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Which Escape is the dictation's (`ui/src/lib/escape.ts`) follows T3 Code, https://github.com/pingdotgg/t3code, commit `80e9d12fb79`, under the same MIT terms, Copyright (c) 2026 T3 Tools Inc.
+
+The watch over a microphone that is muted or unplugged and the kept sound of a dictation that failed (`ui/src/lib/mic-watch.ts`, `ui/src/lib/kept-sound.ts`) follow T3 Code, https://github.com/pingdotgg/t3code, commit `80e9d12fb79`, under the same MIT terms, Copyright (c) 2026 T3 Tools Inc.
 
 ## Markdown speech preparation
 

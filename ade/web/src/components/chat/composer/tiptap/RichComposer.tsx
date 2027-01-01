@@ -17,6 +17,7 @@ import {
 } from '@/lib/attachments/from-files'
 import { requestsRule } from '@/lib/backend/acp-options'
 import { markComposerUsed } from '@/lib/composer-insert'
+import { ComposerSendingContext } from '@/lib/composer-send'
 import { ALL_HARNESS_CAPABILITIES, DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { formatMention } from '@/lib/mentions/token'
 import { useSendKey } from '@/lib/send-key'
@@ -35,6 +36,7 @@ import { StarterPrompts } from '../../StarterPrompts'
 import { mentionDroppedChat, useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
 import type { ComposerHost } from '../host'
+import { useFinishFirst } from '../use-finish-first'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
@@ -94,6 +96,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         ?.getBoundingClientRect()
       stageComposerHandoff(rect && rect.width > 0 ? rect : null)
     })
+  // A dictation in this composer: its words belong to the message that is sent.
+  const { sending, send: sendDraft } = useFinishFirst(submit, chat.sessionId)
 
   // An agent with rules of its own about requests shows those instead.
   const { permissions } = options
@@ -148,7 +152,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       chips={chips}
       keys={{
         sendKey,
-        submit,
+        submit: sendDraft,
         menu: (event) => menuRef.current?.onKey(event) ?? false,
         history: state.history,
       }}
@@ -165,7 +169,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       queues={send.queueWhileStreaming}
       waits={state.waits}
       disabled={state.blocked || (send.submitBlocked && !send.holdSubmit)}
-      onSend={submit}
+      onSend={sendDraft}
       onStop={send.stop}
     />
   )
@@ -342,7 +346,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                   </Fold>
                 ) : null}
                 <span className="ml-auto flex shrink-0 items-center gap-1">
-                  {workers.actions}
+                  <ComposerSendingContext.Provider value={sending}>
+                    {workers.actions}
+                  </ComposerSendingContext.Provider>
                   {sendButton}
                 </span>
               </div>

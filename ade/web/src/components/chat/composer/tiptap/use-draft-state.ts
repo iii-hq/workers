@@ -32,6 +32,7 @@ import {
   onComposerInsert,
   registerComposer,
 } from '@/lib/composer-insert'
+import { flushPlaces, registerPlaceKeeper } from '@/lib/composer-place'
 import type { Attachment } from '@/types/chat'
 import {
   type HistoryNavResult,
@@ -220,6 +221,7 @@ export function useDraftState(
       hostRef.current.draft.onTextChange('')
       // `remove` would delete the files the message now carries.
       reportFiles([], { reason: browsed === null ? 'submit' : 'edit' })
+      flushPlaces(hostRef.current.chat.composerId)
     },
     [browse, clear, editorRef, read, reportFiles, setWaiting],
   )
@@ -247,6 +249,7 @@ export function useDraftState(
     clear()
     // What was to go out with the files is gone; they must not go alone.
     waitsForFiles.current = null
+    flushPlaces(hostRef.current.chat.composerId)
   }, [browse, clear, read, show])
 
   // Before the effect below, which would say that the edit is still here.
@@ -541,6 +544,7 @@ export function useDraftState(
       textRef.current = target.text
       setHasText(target.text.trim() !== '')
       editorRef.current?.load(target.text, target.attachments)
+      if (target.id === null) flushPlaces(hostRef.current.chat.composerId)
       if (target.id !== null) {
         void hostRef.current.queue?.onReserve(target.id).then((reserved) => {
           if (reserved || browseCount.current !== count) return
@@ -605,6 +609,21 @@ export function useDraftState(
 
   // The insert bus: IDE, browser, voice, question cards and worker pages.
   const { composerId, externalInput, sessionId } = chat
+  // Dictation goes where the caret was (`lib/composer-place`). A side chat has
+  // a mic as well, so it keeps places too, though no page may write into it.
+  useEffect(
+    () =>
+      registerPlaceKeeper(composerId, {
+        chatId: sessionId,
+        element: () => editorRef.current?.editor()?.view.dom ?? null,
+        hold: () => editorRef.current?.holdPlace() ?? null,
+        holdAt: (place) => editorRef.current?.holdPlace(place) ?? null,
+        text: () => editorRef.current?.text() ?? null,
+        subject: () => browsedRef.current,
+        focus: () => editorRef.current?.focus(),
+      }),
+    [composerId, editorRef, sessionId],
+  )
   useEffect(() => {
     if (!externalInput) return
     // A page hands a longer text over line by line. Written as one, its blank

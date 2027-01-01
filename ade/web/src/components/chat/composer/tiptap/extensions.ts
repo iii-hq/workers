@@ -36,6 +36,7 @@ import {
   taskInputRule,
 } from './input-rules'
 import { ComposerAttachmentNode, ComposerTokenNode } from './nodes'
+import { ComposerPlacesExtension } from './place'
 
 /** Decides the undo group before the history plugin applies the transaction. */
 const ComposerUndoGroupingExtension = Extension.create<
@@ -87,6 +88,7 @@ export const COMPOSER_EXTENSIONS: Extensions = [
   // Ctrl/Cmd+click would otherwise select and outline the whole line.
   Paragraph.extend({ selectable: false }),
   ComposerUndoGroupingExtension,
+  ComposerPlacesExtension,
   ComposerTextDirectionExtension,
   ComposerTokenNode,
   ComposerAttachmentNode,

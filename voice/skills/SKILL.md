@@ -9,7 +9,7 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 
 ## When to Use
 
-- A user attached or named a WAV recording and wants its text: `voice::transcribe`.
+- A user attached or named a recording and wants its text: `voice::transcribe`.
 - A surface streams microphone audio and wants live text: `voice::dictation::*`.
 - An app has a dictated text from somewhere else and wants it tidied: `voice::cleanup`.
 - A reply should be spoken: `voice::speak`.
@@ -18,7 +18,7 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 
 ## Boundaries
 
-- Audio in is 16 kHz mono 16-bit PCM for dictation; WAV files of any rate for `voice::transcribe`. No other container is decoded.
+- Audio in is 16 kHz mono 16-bit PCM for dictation; for `voice::transcribe` WAV, M4A, MP3, FLAC, or Opus in OGG or WebM, as they are. `unreadable_sound` means another kind: convert it first.
 - Never download a model, install a provider or change who listens or reads aloud without the person's yes. `voice::choices::list` has the size (`needs`, `download_bytes`) and where the sound or the text goes (`goes_to.says`): say both first, and for listening `cleanup.says` too. `download: true` in `voice::choices::set` is that yes.
 - Never ask for a key, and never pass one to a `voice::*` function: none takes it. The person types it in Voice's setup.
 - In a step of `fp::pipe` or `fp::batch`, choosing, checking, samples, downloads and calls are refused, and `voice::speak`, `voice::transcribe` and `voice::dictation::start` are when a service or another address reads or listens. Call them by themselves.
@@ -38,11 +38,12 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 
 ## Functions
 
-- `voice::transcribe` — a WAV file (path or base64) to text with timestamped segments.
+- `voice::transcribe` — a recording (path or base64) to text with timestamped segments.
 - `voice::dictation::start` — open a session; transcript events go to `output_function_id`. `language` is a BCP-47 tag; `live_words` says whether `partial` events come.
 - `voice::dictation::push` — feed one base64 PCM chunk. `seq` starts at 1 and counts one by one: a chunk after a skipped number waits 250 ms for it. Send one push at a time and nothing is lost: a chunk that arrives behind its place is refused, its sound is lost and the session goes on. When no answer came, send the same chunk again; refused then, it had arrived.
 - `voice::dictation::stop` — close a session and return its transcript (`discard` to drop it); with no word in it, `problem.code` is `no_words`. `hints` (names and terms) and `cleanup` (run it or not) apply to this dictation alone. `cleanup_problem` says what a person can do when it was not tidied.
 - `voice::dictation::list` — open sessions.
+- `voice::dictation::prepare` — load the local model before a dictation that a person is about to start; nothing is recorded or downloaded.
 - `voice::cleanup` — the clean-up of a dictation, for a `text` you have. It goes to a chat model that may be paid.
 - `voice::call::start` / `push` / `cut` / `stop` — a side chat of the harness, spoken: what the person says is sent, the reply is read aloud while it is written. Ends by itself after two minutes of silence (five while something waits for a tap), 15 seconds without audio, or an hour. `start` answers the `call_token` the others ask for. `stop` has the last words written; with `discard: true` they are dropped, and their sound goes to nobody.
 - `voice::speak` — read text aloud; returns the audio and `duration_secs`. `voice` and `language` choose the voice. Name the `language` of the text (`pt`) in every call: without it no country of `accents` is used. On the `router` backend it passes `language` and `speed` to the provider.

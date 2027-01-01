@@ -25,7 +25,7 @@ import {
   ShadcnDialogHeader,
   ShadcnDialogTitle,
 } from '@iii-dev/console-ui'
-import { X } from '@iii-workers/icons'
+import { RotateCcw, X } from '@iii-workers/icons'
 import { useEffect, useSyncExternalStore } from 'react'
 import { micUnavailableReason } from './capture'
 import type { DictationController, MicHelpKind } from './dictation'
@@ -111,14 +111,41 @@ export function MicHelp({ host, controller }: { host: Host; controller: Dictatio
 
 const NOTICE_MS = 12_000
 
-/** What a dictation came to when no text says it: nothing was understood, or a service did not write. */
-export function DictationNotice({ controller }: { controller: DictationController }) {
-  const { outcome } = useSyncExternalStore(controller.subscribe, controller.getState)
+/**
+ * What a dictation came to when no text says it: nothing was understood, or a
+ * service did not write. What was said is still here then, and stays until the
+ * person decides.
+ */
+export function DictationNotice({ controller, onText, onInsert }: {
+  controller: DictationController
+  onText: (text: string) => void
+  /** Puts what was heard where that dictation was meant to go, and takes it off the list. */
+  onInsert?: () => void
+}) {
+  const { outcome, unwritten, status } = useSyncExternalStore(controller.subscribe, controller.getState)
   useEffect(() => {
     if (!outcome) return
     const timer = window.setTimeout(controller.dismissOutcome, NOTICE_MS)
     return () => window.clearTimeout(timer)
   }, [outcome, controller])
+  if (unwritten) {
+    const deliver = (text: string) => { if (text.trim()) onText(text.trim()) }
+    return (
+      <div className="voice-said-bar voice-notice-bar" role="alert">
+        <span className="voice-said-notice">Your dictation could not be written: {unwritten.why}{unwritten.others ? ` ${unwritten.others} more ${unwritten.others === 1 ? 'is' : 'are'} kept behind it.` : ''}</span>
+        <button type="button" className="voice-turn-action" disabled={status !== 'error' && status !== 'idle'} onClick={() => void controller.writeAgain().then(deliver)}>
+          <RotateCcw size={16} /> Try again
+        </button>
+        {unwritten.heard ? (
+          <button type="button" className="voice-turn-action" title={unwritten.heard}
+            onClick={onInsert ?? (() => { controller.dismissUnwritten(); deliver(unwritten.heard) })}>
+            Insert what was heard
+          </button>
+        ) : null}
+        <button type="button" className="voice-turn-action" aria-label="Throw the dictation away" onClick={controller.dismissUnwritten}><X size={16} /></button>
+      </div>
+    )
+  }
   if (!outcome) return null
   return (
     <div className="voice-said-bar voice-notice-bar" role="status">

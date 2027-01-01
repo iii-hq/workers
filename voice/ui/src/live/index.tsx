@@ -4,7 +4,8 @@
  * person should know meanwhile. The slot renders on every layout, so phones
  * (where the chat header hides chips) still see what the recognizer heard
  * before it lands in the composer. Where the composer's own bar says that it
- * listens, the row comes with the first words, and not without them.
+ * listens, the row comes with the first words, and not without them. What is
+ * said into another box shows no words here, only what the person should know.
  */
 
 import { type SessionTurnSummaryProps, type SessionTurnSummaryRegistration, StatusDot } from '@iii-dev/console-ui'
@@ -13,7 +14,7 @@ import { useDictation } from '../lib/dictation'
 
 const PARTIAL_MAX_CHARS = 160
 
-export function createVoiceLiveSummary(controller: DictationController, besideTheBar: boolean): SessionTurnSummaryRegistration {
+export function createVoiceLiveSummary(controller: DictationController, besideTheBar: boolean, forField: () => boolean = () => false): SessionTurnSummaryRegistration {
   function VoiceLiveSummary(_props: SessionTurnSummaryProps) {
     const { state } = useDictation(controller)
     const listening = state.status === 'listening' || state.status === 'starting'
@@ -21,6 +22,9 @@ export function createVoiceLiveSummary(controller: DictationController, besideTh
     // model run before the text lands, so the row stays with a label.
     const finishing = state.status === 'stopping'
     if (!listening && !finishing) return null
+    if (forField()) {
+      return state.notice ? <output className="voice-live-notice" aria-live="polite">{state.notice}</output> : null
+    }
     if (besideTheBar && state.committed.length === 0 && !state.partial && !state.notice) return null
     const settled = state.committed.slice(-2).join(' ')
     const room = Math.max(0, PARTIAL_MAX_CHARS - state.partial.length)

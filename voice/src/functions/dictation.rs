@@ -37,6 +37,13 @@ pub const LIST_ID: &str = "voice::dictation::list";
 pub const LIST_DESC: &str = "List the dictation sessions this worker currently holds open, with their \
                              age, audio duration and idle time.";
 
+pub const PREPARE_ID: &str = "voice::dictation::prepare";
+pub const PREPARE_DESC: &str = "Load the local speech model ahead of a dictation that is about to start, \
+                                so its first words don't wait. Opens no session, hears nothing and \
+                                downloads nothing. With a service only the local model for live words \
+                                is loaded, if it is used. A model leaves memory again after \
+                                unload_after_minutes without use.";
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StartRequest {
     /// Function that receives every transcript event of this session.
@@ -226,6 +233,28 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
         cleanup_problem: cleaned.cleanup_problem,
         error,
         problem,
+    })
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct PrepareRequest {
+    /// Language of the dictation to come, as in `voice::dictation::start`.
+    #[serde(default)]
+    pub language: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrepareResponse {
+    /// The local speech models in memory now.
+    pub models: Vec<String>,
+}
+
+pub async fn prepare(state: &AppState, req: PrepareRequest) -> Result<PrepareResponse, String> {
+    let language = crate::language_choice::tag(req.language.as_deref())?;
+    let cfg = state.sessions.config().await;
+    state.engine.prepare(&cfg, language.as_deref()).await?;
+    Ok(PrepareResponse {
+        models: state.engine.in_memory().await,
     })
 }
 

@@ -33,6 +33,7 @@ use crate::functions::{AppState, schema_of};
 use crate::line::Line;
 use crate::problem::{Problem, Service};
 use crate::router::code_in;
+use crate::sent_from::{self, SentFrom};
 use crate::session::now_ms;
 
 /// The observers of a talk call it. Only their activations count.
@@ -291,6 +292,8 @@ pub struct Start {
     pub continues: Option<String>,
     /// The talk is in this conversation, and not in a side chat of another.
     pub own: Option<Conversation>,
+    /// What the person speaks on.
+    pub from: Option<SentFrom>,
 }
 
 /// The talks of this worker: the open ones, and those that ended lately.
@@ -870,6 +873,7 @@ impl Chat {
             if let Some(provider) = &self.start.consult {
                 options["consult"] = json!({ "agreed": provider });
             }
+            sent_from::put(self.start.from.as_ref(), &mut options);
             return json!({ "session_id": self.start.session_id, "options": options });
         };
         let mut message = json!(own.send);
@@ -877,6 +881,7 @@ impl Chat {
             message["options"] = json!({});
         }
         message["options"]["voice"] = json!({ "returnable": true });
+        sent_from::put(self.start.from.as_ref(), &mut message["options"]);
         if self.exists.load(Ordering::Relaxed) {
             message["options"]["require_existing_session"] = json!(true);
         }

@@ -107,6 +107,12 @@
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
+- **An action in the message box can finish its words before a message is sent.** What a worker draws
+  with `registerComposerAction` gets `sending`: `send()` does what the Send button does, and
+  `finishFirst(finish)` lets a dictation write its last words into the draft first.
+- **A page can mark the caret in a chat's draft for text that comes later.** `host.chat.holdPlace()`
+  keeps the place while the person types on, sends or opens another chat, and puts the text there in
+  one undo step. Voice uses it for dictation. `host.chat.compose` is unchanged.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
