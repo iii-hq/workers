@@ -985,32 +985,8 @@ async fn a_failed_ask_open_cancels_the_question() {
     );
 }
 
-#[tokio::test]
-async fn a_question_while_a_card_is_open_is_cancelled() {
-    let raw = [
-        raw_question("e1", Some("fake-1")),
-        raw_question("e2", Some("fake-1")),
-    ];
-    let script = json!({"prompts": [{"raw": raw, "then": "stall"}]});
-    let s = boot(script, json!({}), fast_run()).await;
-    ask_open_echo(&s.host);
-    s.turn("s1", "t1", json!({})).await.unwrap();
-    carded(&s).await;
-
-    assert_eq!(answer_to(&s, "e2").await, cancel());
-    has_entry(&s, "e_t1_unshown_2").await;
-    let opened = calls_to(&s, OPEN);
-    assert_eq!(opened.len(), 1);
-    assert_eq!(opened[0]["question_id"], "q_t1_1");
-    let postgres = pick(json!([{"header": "DB", "choice": "Postgres"}]));
-    assert_eq!(answer(&s, postgres).await, json!({"delivered": true}));
-    assert_eq!(
-        answer_to(&s, "e1").await,
-        accept(json!({"question_0": "Postgres"}))
-    );
-    cancel_turn(&s).await;
-    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
-}
+#[path = "question_card/waiting.rs"]
+mod waiting;
 
 #[tokio::test]
 async fn unshown_question_notices_stop_at_three() {

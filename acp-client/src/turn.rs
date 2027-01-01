@@ -51,6 +51,8 @@ const REASON_CHARS: usize = 200;
 /// Questions the card could not show get a notice up to this many times a
 /// turn; later ones are only logged.
 const MAX_UNSHOWN_QUESTION_NOTICES: u32 = 3;
+/// In addition to the open card.
+const MAX_WAITING_FORMS: usize = 4;
 
 // The note's first line and its two last sentences: `history::strip_iii` finds the note by them.
 pub const NOTE_HEAD: &str =
@@ -211,6 +213,7 @@ struct Turn {
     unshown_questions: u32,
     /// The card waiting for the person; one at a time.
     question: Option<OpenQuestion>,
+    forms: VecDeque<WaitingForm>,
     /// Permission requests that needed a card while one was open, in order:
     /// each is judged again and shown once no card is open.
     waiting: VecDeque<Waiting>,
@@ -263,6 +266,22 @@ struct Waiting {
     rpc: RpcClient,
 }
 
+/// A form already checked for display. Keep its own request number even
+/// if the person has to correct an answer on the preceding card.
+struct WaitingForm {
+    id: Value,
+    n: u32,
+    rpc: RpcClient,
+    form: Form,
+    message: String,
+}
+
+impl WaitingForm {
+    fn cancel(self) {
+        let _ = self.rpc.respond(self.id, Ok(elicitation::cancel()));
+    }
+}
+
 enum Asked {
     Permission { card: Card, reject: Option<String> },
     Form(Form),
@@ -297,6 +316,7 @@ pub(crate) async fn run(
         requests: 0,
         unshown_questions: 0,
         question: None,
+        forms: VecDeque::new(),
         waiting: VecDeque::new(),
         cancelling: false,
         held_notice: None,
@@ -1702,6 +1722,11 @@ impl Turn {
                 () = std::future::ready(()), if self.question.is_none() && !self.waiting.is_empty() => {
                     self.show_waiting(live).await;
                 }
+                () = std::future::ready(()), if self.question.is_none() && !self.forms.is_empty() => {
+                    if let Some(form) = self.forms.pop_front() {
+                        self.show_form(form).await;
+                    }
+                }
                 () = kill, if kill_at.is_some() => break Ended::Killed,
                 // A pending cancel has its own deadline; a card waits for
                 // the person, not the agent.
@@ -1945,6 +1970,8 @@ impl Turn {
                 if self.question.as_ref().is_some_and(|q| Some(&q.id) == id) {
                     self.withdraw().await;
                     self.save().await;
+                } else if let Some(at) = self.forms.iter().position(|w| Some(&w.id) == id) {
+                    self.forms.remove(at).expect("just found").cancel();
                 } else if let Some(at) = self.waiting.iter().position(|w| Some(&w.id) == id) {
                     let taken = self.waiting.remove(at).expect("just found");
                     let _ = taken.rpc.respond(taken.id, Ok(permission::cancelled()));
@@ -2204,23 +2231,45 @@ impl Turn {
     /// answers it. A form the card can show opens one. Anything the person
     /// does not see is answered `cancel`, never `decline`, which would say
     /// the person refused.
-    async fn question(&mut self, rpc: &RpcClient, mut id: Value, params: Value) {
+    async fn question(&mut self, rpc: &RpcClient, id: Value, params: Value) {
         self.requests += 1;
         let n = self.requests;
         if self.cancelling {
             let _ = rpc.respond(id, Ok(elicitation::cancel()));
             return;
         }
-        if self.question.is_none()
+        let message = params["message"].as_str().unwrap_or_default();
+        if self.forms.len() < MAX_WAITING_FORMS
             && let Some(form) = elicitation::form(&params)
         {
-            match self.show(rpc, id, n, Asked::Form(form)).await {
-                Ok(()) => return,
-                Err(back) => id = back,
+            let waiting = WaitingForm {
+                id,
+                n,
+                rpc: rpc.clone(),
+                form,
+                message: single_line(message, MAX_NOTICE_MESSAGE_CHARS),
+            };
+            if self.question.is_some() || !self.forms.is_empty() {
+                self.forms.push_back(waiting);
+            } else {
+                self.show_form(waiting).await;
             }
+            return;
         }
-        self.unshown(rpc, id, n, params["message"].as_str().unwrap_or_default())
-            .await;
+        self.unshown(rpc, id, n, message).await;
+    }
+
+    async fn show_form(&mut self, waiting: WaitingForm) {
+        let WaitingForm {
+            id,
+            n,
+            rpc,
+            form,
+            message,
+        } = waiting;
+        if let Err(id) = self.show(&rpc, id, n, Asked::Form(form)).await {
+            self.unshown(&rpc, id, n, &message).await;
+        }
     }
 
     /// Answers the agent's question `id` `cancel` and says so in the chat,
@@ -2360,6 +2409,9 @@ impl Turn {
     /// The turn ends or is stopped: the open card goes, and the agent is told
     /// `cancelled` for each request that waited behind it.
     async fn withdraw_all(&mut self) {
+        for form in self.forms.drain(..) {
+            form.cancel();
+        }
         for Waiting { id, rpc, .. } in std::mem::take(&mut self.waiting) {
             let _ = rpc.respond(id, Ok(permission::cancelled()));
         }

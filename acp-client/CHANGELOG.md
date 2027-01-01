@@ -36,6 +36,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for
   several tools at once lost all but the first.
+- When an agent asks several questions at once, up to four more forms
+  wait for their own cards behind the one the person is answering.
 
 ### Added
 
