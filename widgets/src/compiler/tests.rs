@@ -71,6 +71,35 @@ fn a_default_export_without_a_name_is_the_component_too() {
     }
 }
 
+/// The blocks of a page are spoken of by their names, and a part of the file that makes them gives those.
+#[test]
+fn a_page_without_the_names_of_its_blocks_is_told() {
+    let warned = |page: bool, body: &str| {
+        let source = format!(
+            "import {{ Column, Text }} from '@iii-dev/native-ui'\nconst Block = (its: {{ testTag: string }}) => \
+             <Text testTag={{its.testTag}}>1</Text>\nexport default function Main() {{ return <Column>{body}</Column> }}\n"
+        );
+        // The file's own component has one already.
+        let source = match body.contains("Block") {
+            true => source,
+            false => source.replace(" testTag={its.testTag}", ""),
+        };
+        let options = Options {
+            page,
+            ..with(&[], &[])
+        };
+        let warnings = build(&source, options).unwrap().warnings;
+        warnings
+            .iter()
+            .filter(|one| one.message.contains("testTag"))
+            .count()
+    };
+    assert_eq!(warned(true, "<Text>1</Text>"), 1);
+    assert_eq!(warned(false, "<Text>1</Text>"), 0);
+    assert_eq!(warned(true, "<Text testTag=\"one\">1</Text>"), 0);
+    assert_eq!(warned(true, "<Block testTag=\"one\" />"), 0);
+}
+
 #[test]
 fn a_title_stays_a_text() {
     let source = format!("{FINE}export default () => <Text>hi</Text>\n");
@@ -118,6 +147,28 @@ fn mistakes_that_agents_make_have_words_of_their_own() {
     );
     let video = "import { Video } from '@iii-dev/native-ui'";
     says(video, "", &["a widget has no Video."]);
+    // What came to the SDK with a later catalogue than widgets did: a component, a
+    // prop that every one has, and one of a component of before.
+    let mosaic = "import { Mosaic } from '@iii-dev/native-ui'";
+    says(
+        mosaic,
+        "",
+        &["a widget has no Mosaic.", "after widgets did"],
+    );
+    let view = "import { FileView } from '@iii-dev/native-ui'";
+    says(
+        view,
+        "<FileView onStep={() => {}} />",
+        &["a widget has no FileView.", "after widgets did"],
+    );
+    let files = "<Button text=\"x\" filesTo=\"y\" />";
+    says("", files, &["a widget's Button has no filesTo."]);
+    let band = "import { Band } from '@iii-dev/native-ui'";
+    says(
+        band,
+        "<Band ground=\"black\" />",
+        &["a widget's Band has no ground.", "after widgets did"],
+    );
     let sheet = "import { Sheet } from '@iii-dev/native-ui'";
     says(sheet, "", &["a widget has no Sheet.", "with <Show>"]);
     says(

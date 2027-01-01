@@ -16,7 +16,7 @@ use iii_widgets::error::{Res, codes, refuse};
 use iii_widgets::others::{
     Called, Decision, Function, Harness, Judged, Made, Others, Outcome, Talk,
 };
-use iii_widgets::worker::{Worker, Writing};
+use iii_widgets::worker::{App, Worker, Writing};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::Semaphore;
@@ -217,13 +217,21 @@ impl Bench {
     }
 }
 
+/// An app that draws widgets up to the catalogue `draws`, and has no pages.
+pub fn draws(draws: u32) -> App {
+    App {
+        draws,
+        pages: false,
+    }
+}
+
 /// The app of the bench, which draws widgets.
 pub const PHONE: &str = "phone";
 
 fn start(folder: &TempDir, fake: &Arc<Fake>) -> Arc<Worker> {
     let compiler = Compiler::new(env!("CARGO_BIN_EXE_widgets").into());
     let worker = Worker::new(folder.path().join("widgets"), compiler, fake.clone()).unwrap();
-    worker.app_came(PHONE, 10);
+    worker.app_came(PHONE, draws(10));
     worker
 }
 

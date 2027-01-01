@@ -66,7 +66,8 @@ wont_compile: nothing was written: put one thing right and send the file again.
     Did you mean Slider?
 ```
 
-The guide's three examples are in `native-ui/examples/`.
+The guide's three examples are in `native-ui/examples/`, and so is the page that it
+has for who asks (`of: ["page"]`).
 
 ## What a widget may do
 
@@ -105,6 +106,12 @@ query that takes any SQL has one, and so has a list that marks what it lists as
 read. The functions of iii's own workers that only read are in
 `crates/read-functions`, and everything else needs the finger.
 
+You answer for that word. It does away with the touch, and so with the turn: a
+widget calls the function while it is on the screen, up to once a second and for
+hours, with no agent at work. It has to have no effect however often it is called.
+A read that spends what a service outside counts (GitHub's calls, an API that is
+paid for) doesn't say it without a cache of its own.
+
 A read that does more when it is asked to names what it is asked with:
 
 ```rust
@@ -139,8 +146,8 @@ Of agents:
 
 | Function | Request | Response |
 |---|---|---|
-| `widgets::guide` | `{ of?: string[] }` | `{ text }`: how a widget is written, with three examples, or the props and types of the names in `of` (`components`, `icons` and `common` list). A name that the SDK doesn't have is said beside the others |
-| `widgets::write` | `{ source, title, text, calls?, observes?, places?, widget_id?, version?, session_id? }` | `{ widget_id, version, title, can, warnings? }`. With `widget_id` and the `version` that was read it writes the next version; what is left out stays as it was |
+| `widgets::guide` | `{ of?: string[] }` | `{ text }`: how a widget is written, with three examples, or the props and types of the names in `of` (`components`, `icons` and `common` list; `page` is how a page is written, with an example). A name that the SDK doesn't have is said beside the others |
+| `widgets::write` | `{ source, title, text, calls?, observes?, places?, widget_id?, version?, session_id? }` | `{ widget_id, version, title, places, can, warnings? }`. With `widget_id` and the `version` that was read it writes the next version; what is left out stays as it was |
 | `widgets::read` | `{ widget_id, version?, session_id? }` | The widget with its `source`, the version that is (`of_version`), and `trouble`: what went wrong on the person's screen |
 | `widgets::list` | `{ session_id? }` | `{ widgets }`, newest first, without sources. An agent gets those of its conversation |
 | `widgets::remove` | `{ widget_id, session_id? }` | `{ removed }` |
@@ -151,7 +158,10 @@ where a widget can't be drawn: by a screen reader, by an older app, in a
 notification.
 
 `places` says where it was made to be drawn: `message` unless said, `context`,
-`dashboard`, `page`.
+`dashboard`, `page`. A page opens beside its conversation, as large as the person
+makes it, and has a card there: a small picture of itself with `Open`. Its blocks
+have a `testTag` each, by which they are spoken of; `warnings` says so when none
+has one.
 
 `can` says each function of the widget's lists, for the person: `{ function_id,
 does: "reads" | "changes" | "observes", title?, here }`. `here: false`: no worker
@@ -170,10 +180,11 @@ The iii app's are in [the wire contract](#the-wire-contract).
 `input.session_id`. It says nothing of what is in the widget: open it again.
 
 An app that draws widgets observes it for as long as it is connected, with args
-`{ draws }`, the catalogue it draws. When the only ones connected are of before the
-widget's catalogue, the `warnings` of `widgets::write` tell the agent that the
-person reads its `text`. With none connected they say nothing: the widget is drawn
-when an app opens.
+`{ draws, pages? }`: the catalogue it draws, and whether it opens pages. When the
+only ones connected are of before the widget's catalogue, the `warnings` of
+`widgets::write` tell the agent that the person reads its `text`, and when none of
+them opens pages, that nothing is seen of the page it wrote. With none connected
+they say nothing: the widget is drawn when an app opens.
 
 ## Limits
 
@@ -305,9 +316,21 @@ card, two VMs) is for the tests of each host.
   as a worker's own message is (catalogue 10): the root is a `Message`, with the
   widget's `text`. It is about one call that says nothing: `params: { calls: [{
   "fn": "widget::call", "input": {}, "output": null, "state": "done" }] }`.
+- One with `page` in its places is a card in the conversation: the same message,
+  under it a foot of the app's (its title, whether it is live, `Open`). The card
+  takes no touch but the one that opens the page, wherever it is.
 - A cell of the Dashboard mounts the widget `main`, by the sizes it has. The
-  Context and a page mount the page `root` with `{ place, width }`: `place` is
-  `context` or `page`, and `width` in dp.
+  Context mounts the page `root` with `{ place: "context", width }`, in dp. A page
+  mounts the same `root` with `{ place: "page" }` and no `width`, which `root`
+  reads only once: without it the widget goes by the width in `env`, which follows
+  the pane. Send `env` with the page's own width, not the window's.
+- The app scrolls a page and gives it its ground and a margin. What the app says
+  of it (a question, why it stopped) stands under it, and what the person may do
+  with it over it, both always in sight and never in the page.
+- A `Band` and a `Places` have the colour that a worker named as the widget's id
+  would have: the same in the conversation, in the page and in each version. Never
+  that of a place in the app, which is another one after a restart. A `Band` that
+  stands on the page itself has the corners of a `Card`.
 - The app draws the title, the frame with a margin of its own, and the menu
   ("What it can do", from `can`). A widget draws none of them.
 - `not_found`: it was removed, or its conversation was deleted. Draw the `text`
@@ -402,7 +425,7 @@ yourself, and keep what is drawn.
 
 ### When it changes, fails or is kept
 
-- One observer of `widgets::on-change` for the app, with args `{ draws }`, for as
+- One observer of `widgets::on-change` for the app, with args `{ draws, pages }`, for as
   long as it is connected. Its target is a function of the app: what the harness
   observes for an agent is refused, for this tells of every conversation's widgets. A change of a widget that is on the screen: open it
   again. Keep the last picture until the new one draws.
@@ -429,10 +452,14 @@ like it.
 | `pass`, `tap` and `yes` in what the script gives are thrown away | A script that sends a pass, a tap and a yes of its own gets `needs_a_tap` |
 | The touch is the finger's | A call from a timer, or 6 s after a touch, goes without `tap`; so does one of another widget on the same screen |
 | No `HtmlView`, `RemoteScreen`, `Video`, `Canvas`, `Compare`, no `file` of an `Image`, no password field | A script that creates one is stopped |
+| What it draws is a list too, by the numbers of the catalogue: `native-ui/src/had.json` has the last of the props that every node has, and of each node that a widget may have the last prop of its own, the last slot and its events. The compiler goes by the same file, and a host has a copy. What a later catalogue brings isn't in it, in a host that draws it elsewhere too | A script is stopped that creates a node of a type that isn't there, sets the common prop 10 or the prop 19 of a `Band`, puts something in the slot 1 of a `Band`, or has a `Band` hear the event 2 |
 | Nothing of a widget is over the app, where it could pass for a question of the app's: no `Page`, `ListDetail` or `Sheet` | A script that creates one is stopped |
 | A link in a text is asked about | A touch on it shows the whole address first |
 | The script is the one that was named | A bundle with another hash doesn't run |
 | One VM for each place, and none shared with a worker's own screens | Two widgets don't see each other's names |
+| A page and its card are two places | Each has a VM and a pass of its own, and one goes on when the other crashes. `Stop it` is of the widget: both end, wherever it was said |
+| The card of a page changes nothing | A touch on a button in it opens the page, and the script hears nothing |
+| A page says something over the app only after the finger | A `toast` from a timer, or 6 s after the touch and the answer to what it asked for, isn't shown |
 | A question is the harness's | A card whose `by` is another widget isn't shown |
 
 Every host already lets a script reach the functions of its own namespace and
