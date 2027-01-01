@@ -541,6 +541,9 @@ pub struct DoorCall {
     /// The agent session that made the call, when the one over there knows it.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// The harness over there told it. Without it, it is the caller's word.
+    #[serde(default)]
+    pub session_known: bool,
 }
 
 /// What the function that was run answered: each has its own fields.
@@ -581,6 +584,7 @@ pub async fn serve(
         function_id,
         payload,
         session_id,
+        session_known,
     } = input;
     let handler = ctx.handler(&function_id).ok_or_else(|| {
         coded(
@@ -603,7 +607,7 @@ pub async fn serve(
         names.sign(&function_id, fields)?;
     }
     let work = members::acting_as(member, handler(ctx, payload));
-    let mut answer = session_links::serve(session_id.as_deref(), work).await?;
+    let mut answer = session_links::serve_for(session_id.as_deref(), session_known, work).await?;
     names.answer(&mut answer);
     Ok(answer)
 }

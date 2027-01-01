@@ -9,7 +9,7 @@ import { batch, createSignal, type Setter } from 'solid-js'
 import { declaredPages, type PageRef } from './app'
 import { ENUMS, type FileRefused, IN, METHOD, type MicEnd } from './generated/catalog'
 import * as LIMITS from './generated/limits'
-import { appCatalog, checkSince, declares, hostCatalog, sameValue } from './runtime/tree'
+import { checkSince, hostCatalog, sameValue } from './runtime/tree'
 import { IiiError, notify, observe, onEntry, reportError, request, run } from './runtime/wire'
 import type { HostFile, JsonObject, JsonValue, NodeRef, Unsubscribe } from './types'
 
@@ -183,6 +183,7 @@ export interface ShareHostFile {
 }
 
 export interface Clipboard {
+  /** Puts words on it. A message of the Chat does within 5 s of a touch on it, else `forbidden`. */
   writeText(text: string): Promise<void>
   /**
    * Puts a file the worker has on the clipboard (catalogue 7): a PNG, JPEG or
@@ -192,9 +193,11 @@ export interface Clipboard {
    * `iii.mic.start` counts, and a press on a Canvas), so the script may first
    * ask its worker to make the picture; else `forbidden`, and always from a
    * widget. Another page on top doesn't take that touch away, as it does
-   * `iii.mic.start`'s. In an iii app that draws an older catalogue, and in an
-   * app that declares one, `unsupported` at once (`share` and `saveFile` of a
-   * file too). Rejects also with `too_big`, `unsupported` (another type),
+   * `iii.mic.start`'s. In an iii app that draws an older catalogue,
+   * `unsupported` at once (`share` and `saveFile` of a file too); what
+   * `defineApp` declares doesn't matter, so ask `iii.env.catalog >= 7`, and
+   * have something to say: some iii apps for Android (catalogues 7 to 9)
+   * answer it to an app that declares less. Rejects also with `too_big`, `unsupported` (another type),
    * `cancelled` (a newer copy took its place) and what the file's function
    * fails with.
    */
@@ -435,7 +438,12 @@ export interface Iii {
   onEnv(handler: (env: Readonly<Env>, changed: ReadonlyArray<keyof Env>) => void): Unsubscribe
   readonly ui: Ui
   readonly clipboard: Clipboard
-  /** Opens in the system browser after asking the person (always, with the URL in view; it listens as `ui.confirm` does). Only http, https and mailto. */
+  /**
+   * Opens in the system browser after asking the person (always, with the URL in view; it listens as `ui.confirm`
+   * does): http, https and mailto. And an address of this worker's own, `iii://<ns>/…` (catalogue 10), where the iii
+   * app shows such a thing, without asking; false where it has no place for it. From a widget only the second, from a
+   * message both, within 5 s of a touch on it.
+   */
   openUrl(url: string): Promise<boolean>
   /**
    * The system's own sheet for sharing. It resolves when the sheet is shown,
@@ -565,20 +573,14 @@ function args(fields: Record<string, unknown>): JsonObject {
 }
 
 /**
- * A file of the worker (catalogue 7) as a request names it. Refused here where the iii app that runs this one draws
- * an older catalogue, which would take it for something else, and where this app declares one: it would fail only on
- * somebody else's.
+ * A file of the worker (catalogue 7) as a request names it, whatever this app declares. Refused here where the iii app
+ * that runs this one draws an older catalogue, which would take it for something else.
  */
 function fileOf(asked: string, file: HostFile): JsonObject {
   if (typeof file?.fn !== 'string' || !file.fn)
     throw new IiiError('invalid', `${asked}: a file is { fn, payload?, key? }`)
-  const draws = hostInfo?.catalog
-  if (!(Number(draws) >= 7 && declares(7))) {
-    throw new IiiError(
-      'unsupported',
-      `${asked}: a file is catalogue 7, this iii app draws ${draws} and defineApp says ${appCatalog.version}`,
-    )
-  }
+  const old = older(7, `${asked}: a file`)
+  if (old) throw old
   checkOwn('call', file.fn)
   return args({ fn: file.fn, payload: file.payload, key: file.key })
 }
@@ -910,8 +912,11 @@ export const iii: Iii = {
     },
   },
   openUrl(url) {
-    if (!URL_SCHEMES.test(String(url))) {
-      return Promise.reject(new IiiError('forbidden', `openUrl only opens http, https and mailto URLs (not ${url})`))
+    const own = `iii://${iii.app.ns}/`
+    if (!URL_SCHEMES.test(String(url)) && !String(url).startsWith(own)) {
+      return Promise.reject(
+        new IiiError('forbidden', `openUrl only opens http, https and mailto URLs, and ${own}… (not ${url})`),
+      )
     }
     return request(METHOD.openUrl, { url: String(url) }).then((v) => field<boolean>('opened', false)(v) === true)
   },

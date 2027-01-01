@@ -254,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if spec is not None:
         validate_public_manifest(worker, spec, hard)
-        if not spec.publish:
+        if not spec.publish and worker not in _lib.UNRELEASED_WORKERS:
             hard(f"{worker}: first-party CI workers must set publish=true")
         expected_path = pathlib.Path(worker).resolve()
         if spec.path != expected_path:

@@ -1,6 +1,6 @@
 /** The threads a person is in, wherever they are: an answer is not lost once its channel was opened. */
 
-import { Badge, EmptyState } from '@iii-dev/console-ui'
+import { EmptyState } from '@iii-dev/console-ui'
 import { MessageSquareText } from '@iii-workers/icons'
 import type { Message, Person, ThreadItem } from '../api'
 import { Avatar, useWhen } from '../bits'
@@ -22,7 +22,7 @@ function Row({ thread: t }: { thread: ThreadItem }) {
       foot={
         <>
           {count} {count === 1 ? 'reply' : 'replies'}
-          {unread > 0 ? <Badge variant="accent">{unread} new</Badge> : null}
+          {unread > 0 ? <span className="tc-count">{unread} new</span> : null}
         </>
       }
       glyph={<Avatar person={t.message.person} />}

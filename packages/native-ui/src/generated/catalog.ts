@@ -384,7 +384,7 @@ export const ENUMS = {
   canvasMode: ['browse', 'point', 'still'],
   compareMode: ['wipe', 'side', 'hold'],
   blockState: ['done', 'doing', 'todo', 'past', 'review'],
-  blocksSize: ['line', 'tile', 'square'],
+  blocksSize: ['line', 'tile', 'square', 'stack'],
   chartMark: ['due', 'lands'],
   spineMark: ['due', 'done', 'ask', 'dot', 'now'],
   dragWay: ['up', 'down'],
@@ -659,6 +659,35 @@ export const TYPES = {
     events: 0,
     slots: {},
   },
+  Band: {
+    tag: 7,
+    props: {
+      gap: [16, T_DP, 0],
+      align: [17, T_ENUM, 3, 'crossAlign'],
+      justify: [18, T_ENUM, 0, 'mainArrange'],
+    },
+    events: 2, // press
+    slots: { children: [0, true] },
+  },
+  Head: {
+    tag: 8,
+    props: {
+      title: [16, T_STRING],
+      icon: [17, T_ICON],
+      code: [18, T_STRING],
+    },
+    events: 2, // press
+    slots: { children: [0, true] },
+  },
+  Places: {
+    tag: 9,
+    props: {
+      titles: [16, T_STRINGS, []],
+      at: [17, T_INT, -1],
+    },
+    events: 32, // select
+    slots: { children: [0, true] },
+  },
   Text: {
     tag: 10,
     props: {
@@ -670,6 +699,7 @@ export const TYPES = {
       selectable: [21, T_BOOL, false],
       overflow: [22, T_ENUM, 0, 'overflow'],
       size: [23, T_DP],
+      still: [24, T_STRING],
     },
     events: 6, // press, longPress
     slots: {},
@@ -1162,6 +1192,7 @@ export const TYPES = {
       hue: [19, T_ENUM, null, 'hue'],
       selected: [20, T_STRING],
       side: [21, T_DP, 22],
+      columns: [22, T_INT, 3],
     },
     events: 32, // select
     slots: {},
@@ -1314,6 +1345,17 @@ export const TYPES = {
     events: 0,
     slots: {},
   },
+  Crew: {
+    tag: 91,
+    props: {
+      label: [16, T_STRING, ''],
+      items: [17, T_JSON, []],
+      size: [18, T_DP, 28],
+      axis: [19, T_STRINGS],
+    },
+    events: 0,
+    slots: {},
+  },
   Page: {
     tag: 40,
     props: {
@@ -1346,6 +1388,17 @@ export const TYPES = {
       tone: [19, T_ENUM, 0, 'tone'],
       open: [20, T_STRING],
       openParams: [21, T_JSON],
+      text: [22, T_STRING],
+    },
+    events: 0,
+    slots: { body: [0, true] },
+  },
+  Message: {
+    tag: 43,
+    props: {
+      text: [16, T_STRING],
+      left: [17, T_JSON],
+      calls: [18, T_INT],
     },
     events: 0,
     slots: { body: [0, true] },
@@ -1460,6 +1513,7 @@ const ADDED: Readonly<Record<number, string>> = {
   7: 'Canvas Compare Blocks Pin HtmlView.page HtmlView.resize HtmlView.fold HtmlView.cover HtmlView.onFrame HtmlView.onEnd',
   8: 'Ring Road Tiles Spine Blocks.hue Blocks.selected Blocks.side Blocks.onSelect Meter.states Timeline.months Chart.cone Chart.marks Chart.endLabels Chart.yLabels Chart.ticks Chart.highlight Chart.values HeatGrid.cell HeatGrid.ink Lanes.marks Lanes.folded Pin.size Sentence.onChange',
   9: 'Image.mark RemoteScreen.foot RemoteScreen.mark RemoteScreen.onDrag',
+  10: 'Band Crew Head Message Places Blocks.columns Widget.text',
 }
 
 /** The catalogue version that added a type, or a `Type.prop` / `Type.onEvent` of an older type. */

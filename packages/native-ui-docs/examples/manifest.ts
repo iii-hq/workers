@@ -664,6 +664,38 @@ export const EXAMPLES: ExampleMeta[] = [
     widget: { id: 'machine', sizes: ['S', 'M', 'L', 'XL'] },
   },
 
+  // ── Messages of the Chat (catalogue 10) ───────────────────────────────────
+  {
+    id: 'message',
+    title: 'Message',
+    component: 'Message',
+    description: 'What the Chat shows where a report was made: its cover, and a Band with its name and its buttons.',
+  },
+  {
+    id: 'head',
+    title: 'Head',
+    component: 'Head',
+    description: 'The first line of a message about an order: its number is a link, and one button follows it.',
+  },
+  {
+    id: 'places',
+    title: 'Places',
+    component: 'Places',
+    description: 'An order on its way: press another place, and it goes there.',
+  },
+  {
+    id: 'crew',
+    title: 'Crew',
+    component: 'Crew',
+    description: 'The checks of a release with their names, and the runs of a day over its hours.',
+  },
+  {
+    id: 'band',
+    title: 'Band',
+    component: 'Band',
+    description: "A summary in the worker's own colour, at the top of a page.",
+  },
+
   // ── Composites ────────────────────────────────────────────────────────────
   {
     id: 'dashboard',
