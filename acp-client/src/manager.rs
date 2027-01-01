@@ -122,6 +122,8 @@ struct Inner {
     settings: Settings,
     /// Only for enabled entries, and always for the entry's fingerprint.
     caches: HashMap<String, AgentCache>,
+    // Only what a separate fx process actually listed, never the person's defaults.
+    fx_models: HashMap<String, Vec<crate::gateway::Model>>,
     shell: ShellRead,
     /// The file of each row the latest detection that returned found, by
     /// key: the one a recheck watches (`codex` for Codex through `npx`).
@@ -207,6 +209,7 @@ impl Manager {
             inner: Mutex::new(Inner {
                 settings: parse(&RawConfig(Map::new())),
                 caches: HashMap::new(),
+                fx_models: HashMap::new(),
                 shell: ShellRead::default(),
                 found_files: HashMap::new(),
                 failed_files: HashMap::new(),
@@ -351,15 +354,20 @@ impl Manager {
                 .chain(fresh.iter().map(|e| &e.key))
             {
                 inner.caches.remove(key);
+                inner.fx_models.remove(key);
             }
             let level_changed = inner.settings.auto_allow != new.auto_allow;
             // Another program answers for these now. What the last one told
             // stands until the probe ends.
             let moved = inner.settings.gateway != new.gateway;
+            if moved {
+                inner.fx_models.clear();
+            }
             let switched = |entry: &AgentEntry| {
                 let direct = crate::builtin::app_server(self.options.builtins, entry);
                 // Its list of models is another one.
-                let takes = crate::habits::Habits::opencode_acp(entry)
+                let takes = crate::habits::Habits::fx_acp(entry)
+                    || crate::habits::Habits::opencode_acp(entry)
                     || matches!(direct, Some(crate::route::Direct::Pi(_)));
                 moved && takes
                     || direct.is_some_and(|direct| {
@@ -648,6 +656,16 @@ impl Manager {
         if let Some(handed) = &handed {
             handed.tell_windows(&mut cache);
         }
+        let gateway = self.gateway();
+        let mut fx_models = Vec::new();
+        if crate::habits::Habits::fx_acp(&entry)
+            && matches!(cache.status, ProbeStatus::Ready | ProbeStatus::SignIn)
+            && let Some(offer) = self.offer(&entry, true).await
+        {
+            fx_models = offer
+                .probe_fx(&entry, agent_path.as_deref(), &self.options.probe)
+                .await;
+        }
         let ready = cache.status == ProbeStatus::Ready;
         let _write = self.writes.lock().await;
         {
@@ -656,6 +674,9 @@ impl Manager {
             let current = inner.settings.agents.get(key).filter(|e| !e.disabled);
             if current.is_none_or(|e| e.fingerprint() != cache.fingerprint) {
                 return false;
+            }
+            if gateway == inner.settings.gateway && crate::habits::Habits::fx_acp(&entry) {
+                inner.fx_models.insert(key.to_string(), fx_models);
             }
             // A turn's `initialize` or `session/new` ended while it ran (a
             // turn takes no probe lock): what that turn found is newer than
@@ -829,6 +850,19 @@ impl Manager {
         ) {
             said["capabilities"]["steer"] = json!(true);
         }
+        // The gateway can work while the person's usual connection needs
+        // sign-in. Keep the latter's state for the sign-in page.
+        if let Some(models) = self.lock().fx_models.get(key).filter(|m| !m.is_empty()) {
+            if said["state"] == "sign_in" {
+                said["state"] = json!("ready");
+                said["detail"] =
+                    json!("Only the gateway is ready. Sign in to use fx's own connection.");
+            }
+            said["capabilities"]["model"] = json!(true);
+            if models.iter().any(|m| !m.efforts.is_empty()) {
+                said["capabilities"]["effort"] = json!(true);
+            }
+        }
         said["capabilities"]["instructions"] = json!(self.gets_note(&entry));
         if self.route(&entry).is_pi() {
             said["capabilities"]["steer"] = json!(cache.as_ref().is_some_and(|c| c.direct));
@@ -863,7 +897,11 @@ impl Manager {
 
     pub async fn models(&self, key: &str) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
-        Ok(describe::models(&entry, cache.as_ref()))
+        let mut list = describe::models(&entry, cache.as_ref());
+        if let Some(models) = self.lock().fx_models.get(key) {
+            crate::gateway::fx::append(&mut list, &entry, models);
+        }
+        Ok(list)
     }
 
     pub async fn commands(&self, key: &str) -> Result<Value, String> {
@@ -1071,6 +1109,40 @@ impl Manager {
         without
     }
 
+    /// An existing model of the person's takes precedence over a name we add.
+    pub(crate) fn fx_model(&self, entry: &AgentEntry, model: Option<&str>) -> Option<String> {
+        if !crate::habits::Habits::fx_acp(entry) {
+            return None;
+        }
+        let name = model?;
+        let id = crate::gateway::fx::picked(name)?;
+        let inner = self.lock();
+        inner.settings.gateway.as_ref()?;
+        let own = inner.caches.get(&entry.key).and_then(AgentCache::model);
+        if own.is_some_and(|m| m.values.iter().any(|(value, _)| value == name)) {
+            return None;
+        }
+        Some(id.to_string())
+    }
+
+    pub(crate) async fn offer(
+        &self,
+        entry: &AgentEntry,
+        probe: bool,
+    ) -> Option<Arc<crate::gateway::Offer>> {
+        let offer = self.offers.of(|| self.gateway()).await;
+        let mut without = self
+            .without_models
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if offer.is_none() && self.gateway().is_some() {
+            without.insert(entry.key.clone());
+        } else if probe {
+            without.remove(&entry.key);
+        }
+        offer
+    }
+
     /// Adds the models of the person's gateway to what `entry` starts with, if
     /// it is an agent that takes them. What it returns must outlive the start.
     /// Without them the agent has its own models, as before.
@@ -1086,17 +1158,7 @@ impl Manager {
         if !opencode && !route.is_pi() {
             return None;
         }
-        let offer = self.offers.of(|| self.gateway()).await;
-        {
-            let mut without = (self.without_models.lock()).unwrap_or_else(|e| e.into_inner());
-            if offer.is_none() && self.gateway().is_some() {
-                without.insert(entry.key.clone());
-            } else if probe {
-                // A chat that got them says nothing of the list of models.
-                without.remove(&entry.key);
-            }
-        }
-        let offer = offer?;
+        let offer = self.offer(entry, probe).await?;
         if opencode {
             let folder = crate::probe::temp_folder().ok()?;
             let spec = crate::process::SpawnSpec {

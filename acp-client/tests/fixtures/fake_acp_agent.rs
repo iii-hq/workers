@@ -474,9 +474,15 @@ impl Agent {
         self.updates(session, &self.script["after"][method], Duration::ZERO);
     }
 
-    /// As fx does it: a session it opens is in the mode of its variable.
+    /// fx lists the selected provider's models and starts in the mode it was given.
     fn begun(&self, method: &str, mut answer: Value) -> Value {
         let opens = matches!(method, "session/new" | "session/load" | "session/resume");
+        if opens
+            && std::env::var("FX_PROVIDER").as_deref() == Ok("iii-gateway")
+            && let Some(options) = self.script.get("fx_gateway")
+        {
+            answer["result"]["configOptions"] = options.clone();
+        }
         let options = answer.pointer_mut("/result/configOptions");
         if let (true, Ok(mode)) = (opens, std::env::var("FX_PERMISSION_MODE")) {
             let options = options.and_then(Value::as_array_mut).into_iter().flatten();

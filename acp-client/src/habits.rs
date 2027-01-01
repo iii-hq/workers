@@ -198,6 +198,10 @@ impl Habits {
         }
     }
 
+    pub(crate) fn fx_acp(entry: &AgentEntry) -> bool {
+        Self::of(entry) == &FX && entry.args == ["acp"]
+    }
+
     pub(crate) fn opencode_acp(entry: &AgentEntry) -> bool {
         Self::of(entry) == &OPENCODE && entry.args == ["acp"]
     }

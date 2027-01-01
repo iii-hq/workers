@@ -22,6 +22,7 @@ use tempfile::TempDir;
 
 use crate::cache::AgentCache;
 
+pub(crate) mod fx;
 pub(crate) mod opencode;
 pub(crate) mod pi;
 mod relay;
