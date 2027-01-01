@@ -67,7 +67,9 @@ export function PermissionModePicker({
     return (
       <LockedModelLabel
         name="approval mode"
-        label={modeOptions(says).find((mode) => mode.value === value)?.label ?? value}
+        label={
+          modeOptions(says).find((mode) => mode.value === value)?.label ?? value
+        }
         hint={lockedHint(lockedReason)}
       />
     )

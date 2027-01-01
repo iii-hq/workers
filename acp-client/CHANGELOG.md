@@ -5,6 +5,11 @@
 acp-client no longer runs Claude Code. Claude Code is now the `claude-code`
 Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tree/main/provider-claude-code) worker.
 
+### Added
+
+- **Agents are told how to write to another conversation's agent**
+  (`harness::tell`, `harness::peers`). Needs a harness that has them.
+
 ### Changed
 
 - **Agents ask by default: a permission request follows the chat's permission
@@ -42,6 +47,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **An `iii call` from an agent's shell says whose conversation it is for.** Some
+  functions take the caller's own conversation and say so in their metadata
+  (`caller_session_field`), such as `kanban`'s writes: the agent no longer has
+  to remember to give it. The worker puts it in `III_CALL_DEFAULTS`, which `iii
+  call` reads since iii 0.27, with the defaults in the entry's own `env`. A
+  call that says another conversation still says that one. An entry with
+  `"III_CALL_DEFAULTS": ""` in its `env` gets none.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;

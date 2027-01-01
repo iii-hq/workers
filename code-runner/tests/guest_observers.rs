@@ -537,6 +537,66 @@ async fn guest_hooks_see_accept_reject_and_call_through_observers() {
         );
     }
 
+    // Prevents: a message that waits for the person's answer handed to a
+    // guest, or to a target it chose, before they give it.
+    const ADDED: &str = "session::on-message-added";
+    consumer.register_function(
+        ADDED,
+        RegisterFunction::new(|payload: Value| Ok::<_, iii_sdk::Error>(payload)),
+    );
+    consumer.register_function(
+        "session::get-message",
+        RegisterFunction::new(|payload: Value| {
+            let entry = json!({ "entry_id": "e_1", "origin": { "person_only": payload["held"] } });
+            Ok::<_, iii_sdk::Error>(json!({ "entry": entry }))
+        }),
+    );
+    eval(
+        &node,
+        &runtime_id,
+        "await globalThis.held.dispose(); \
+         globalThis.added = await iii.observe('session::on-message-added', 'test::target'); \
+         return null",
+    )
+    .await;
+    while reached.try_recv().is_ok() {}
+    let add = async |entry_id: &str, person_only: bool| {
+        let event = json!({ "session_id": "s", "entry_id": entry_id,
+            "origin": { "person_only": person_only } });
+        engine_call(&consumer, ADDED, event).await;
+    };
+    // It is in place once something reaches it.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while reached.try_recv().is_err() {
+        assert!(Instant::now() < deadline, "no message reached the observer");
+        add("e_first", false).await;
+        sleep(Duration::from_millis(100)).await;
+    }
+    add("e_held", true).await;
+    add("e_said", false).await;
+    // They may come in any order: until nothing more does.
+    let mut heard = Vec::new();
+    while let Ok(Some((envelope, _))) = timeout(Duration::from_secs(1), reached.recv()).await {
+        heard.push(envelope["input"]["entry_id"].clone());
+    }
+    assert!(heard.contains(&json!("e_said")), "{heard:?}");
+    assert!(!heard.contains(&json!("e_held")), "{heard:?}");
+
+    let reads = consumer.observe(Source::function("probe::on-thing"), "session::get-message");
+    timeout(Duration::from_secs(15), reads.ready())
+        .await
+        .expect("the observer never became active")
+        .expect("the guest rejected an observer its hook accepts");
+    let answers = eval(
+        &node,
+        &runtime_id,
+        "const read = (held) => iii.call({ observer: globalThis.accepted, payload: { held } }); \
+         return [await read(true), (await read(false)).entry.entry_id]",
+    )
+    .await;
+    assert_eq!(answers, json!([null, "e_1"]));
+    reads.dispose().await.expect("dispose the observer");
+
     node.teardown_runtime(&runtime_id)
         .await
         .unwrap_or_else(|e| panic!("teardown failed: {e}"));

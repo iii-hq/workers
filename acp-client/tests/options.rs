@@ -1626,7 +1626,11 @@ async fn the_chats_permission_mode_sets_the_agents_before_the_prompt() {
         assert_eq!(says("manual").contains(asks), !own, "{chat}, {start}");
         // Nobody is told of a second model where the agent stays in a mode that asks.
         let second = !own && start != "workspace-write";
-        assert_eq!(says("auto").contains("A second model"), second, "{chat}, {start}");
+        assert_eq!(
+            says("auto").contains("A second model"),
+            second,
+            "{chat}, {start}"
+        );
         assert_eq!(view["chosen"], false);
     }
 }

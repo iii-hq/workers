@@ -177,7 +177,11 @@ fn view(
             follows |= chat.is_some() && manual.is_some();
             if chat.is_some() {
                 let auto = ChatMode::Auto.agents(&option, start.as_ref());
-                says.extend(what_modes_mean(&entry.name, manual.is_some(), auto.is_some()));
+                says.extend(what_modes_mean(
+                    &entry.name,
+                    manual.is_some(),
+                    auto.is_some(),
+                ));
             }
             let default = entry.mode.clone().filter(|_| is_mode);
             // The mode this session started in, where it is or goes back to.

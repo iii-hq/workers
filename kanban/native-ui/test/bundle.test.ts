@@ -26,6 +26,8 @@ it('stays under the size build.mjs gives it and declares its pages, needing cata
     // Where the widgets lead.
   ])
   expect(host.ready.catalog).toBe(8)
+  // Of the widgets, only the one for a conversation's Context asks for more.
+  expect(host.ready.widgets?.filter((w) => Number(w.catalog) > 8).map((w) => w.id)).toEqual(['project'])
 })
 
 it('names only icons the catalogue has: the apps draw a square for the others', () => {
