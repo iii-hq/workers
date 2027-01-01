@@ -4648,6 +4648,10 @@ export function ChatView({
         // Without a model the message comes back into this chat.
         !chat.model ||
         (from.draft && unread) ||
+        // Nobody knows yet whether a gate has to be asked for the mode.
+        (from.draft &&
+          conversationsCtx?.approvalGateMissing === false &&
+          !conversationsCtx.approvalGateAvailable) ||
         // A file that came back by name only: its bytes are read there.
         (from.draft && payload.attachments.some(isNameOnly)) ||
         // Without its place in a list nobody can say which one is next.

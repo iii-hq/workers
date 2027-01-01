@@ -106,7 +106,7 @@ describe('an engine without the approval gate', () => {
       new Promise((resolve) => (back = resolve)),
     )
     await get.show(true)
-    expect(get().mode).toBeUndefined()
+    expect(get().mode).toBeNull()
     await act(async () => back({ ...base, mode: 'auto' }))
     expect(get().mode).toBe('auto')
   })

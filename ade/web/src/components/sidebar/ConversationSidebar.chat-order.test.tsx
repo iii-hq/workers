@@ -67,7 +67,8 @@ it('hands out the chats as they stand there, and none that is folded away', asyn
     conversation('agent of one not loaded', 75, { parentId: 'gone' }),
     conversation('second', 70, mine),
     conversation('third', 60, mine),
-    conversation('behind "1 more"', 50, mine),
+    conversation('behind "2 more"', 50, mine),
+    conversation('behind it too', 40, mine),
   ]
   await show(list)
   expect(chatOrder()).toEqual(['first', 'second', 'third', 'loose'])

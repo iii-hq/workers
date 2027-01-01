@@ -15,11 +15,33 @@ const mocks = vi.hoisted(() => ({
   onConnection: vi.fn(),
   messageGoesOut: vi.fn(),
   notSent: vi.fn(),
+  waitsAgain: vi.fn(),
+  expandFileMentions: vi.fn(),
+  takeBack: vi.fn(async () => {}),
+  setup: null as { phase: string } | null,
+  tellSetup: () => {},
+}))
+vi.mock('@/lib/chat-folder-setup', async (original) => ({
+  ...(await original<typeof import('@/lib/chat-folder-setup')>()),
+  folderSetup: () => mocks.setup,
+  onFolderSetups: (listener: () => void) => {
+    mocks.tellSetup = listener
+    return () => {}
+  },
 }))
 vi.mock('@/lib/worktree-ahead', () => ({
   messageGoesOut: mocks.messageGoesOut,
   notSent: mocks.notSent,
+  waitsAgain: mocks.waitsAgain,
   writing: vi.fn(),
+}))
+vi.mock('@/lib/file-mentions', async (original) => ({
+  ...(await original<typeof import('@/lib/file-mentions')>()),
+  expandFileMentions: mocks.expandFileMentions,
+}))
+vi.mock('@/lib/unused-worktrees', async (original) => ({
+  ...(await original<typeof import('@/lib/unused-worktrees')>()),
+  takeBack: mocks.takeBack,
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
@@ -66,7 +88,7 @@ import {
   backgroundNotices,
   dismissBackgroundNotice,
 } from './background-notices'
-import { isChatStarting, stopChatStart } from './chat-start'
+import { beginChatStart, isChatStarting, stopChatStart } from './chat-start'
 import { composerRefills } from './composer-refills'
 import {
   forgetPageForTests,
@@ -251,12 +273,66 @@ describe('one chat', () => {
     expect(isChatStarting(draft.id)).toBe(false)
   })
 
-  it('leaves a file named in the words to the agent', async () => {
-    const text = 'why #file(src/a.ts:3-9)?'
-    await startInBackground({ text, attachments: [] }, [chat()], deps)
+  it('takes the lines of a file named in the words along, from its folder', async () => {
+    mocks.expandFileMentions.mockResolvedValueOnce({
+      blocks: ['<lines 3-9>'],
+      attachments: [{ path: 'src/a.ts:3-9', size: 7 }],
+      failures: [{ path: 'src/b.ts:1-2', reason: 'not found' }],
+    })
+    const text = 'why #file(src/a.ts:3-9) and #file(src/b.ts:1-2)?'
+    const [start] = await startInBackground(
+      { text, attachments: [] },
+      [chat()],
+      deps,
+    )
     const [words, , options] = send.mock.calls[0]
     expect(words).toBe(text)
-    expect(options).not.toHaveProperty('attachedBlocks')
+    expect(options).toMatchObject({ attachedBlocks: ['<lines 3-9>'] })
+    expect(mocks.expandFileMentions.mock.calls[0][0]).toBe(
+      options?.workingDir,
+    )
+    expect(start.notices).toEqual(['could not attach src/b.ts:1-2: not found'])
+    const row = appendMessage.mock.calls.at(-1)?.[1]
+    expect(row?.attachments).toMatchObject([{ name: 'src/a.ts:3-9' }])
+  })
+
+  it('says at the top that a worktree could not be made, until it is decided', async () => {
+    let made = (_: unknown) => {}
+    mocks.startNewChat.mockReturnValue(
+      new Promise((resolve) => {
+        made = resolve
+      }),
+    )
+    const draft = chat()
+    const run = startInBackground(message, [draft], deps)
+    await vi.waitFor(() => expect(mocks.startNewChat).toHaveBeenCalled())
+    const tell = (phase: string) => {
+      mocks.setup = { phase }
+      mocks.tellSetup()
+    }
+    tell('running')
+    expect(backgroundNotices()).toEqual([])
+    tell('failed')
+    expect(backgroundNotices()).toMatchObject([
+      { chatId: draft.id, waits: true },
+    ])
+    tell('running')
+    expect(backgroundNotices()).toEqual([])
+    tell('failed')
+    made(place(1))
+    await run
+    expect(backgroundNotices()).toEqual([])
+    mocks.setup = null
+  })
+
+  it('takes the worktree back that was made for a chat that starts already', async () => {
+    mocks.startChatsTogether.mockResolvedValue([place(1), place(2)])
+    const [busy, free] = [chat(), chat()]
+    const begun = beginChatStart(busy.id)
+    const starts = await startInBackground(message, [busy, free], deps)
+    begun?.end()
+    expect(starts.map(({ state }) => state)).toEqual(['draft', 'started'])
+    expect(mocks.takeBack.mock.calls).toEqual([[place(1).worktree.path]])
   })
 
   it('shows the message while it starts, and in the chat as the same row', async () => {
