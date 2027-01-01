@@ -102,6 +102,7 @@ app, "publish on" a platform, "use" a provider), the output must come from that 
 | Skill id | Name in Claude Code | When to use |
 | --- | --- | --- |
 | `iii/app-skills/claude-code/iii-backend` | `iii-backend` | Designing or building a backend, API, queues, schedules, storage or a database on iii workers |
+| `iii/app-skills/claude-code/iii-canvas` | `iii-canvas` | Showing screens before the code (a design, a prototype, a new UI), the user's notes on them, and turning an agreed canvas into code |
 | `iii/app-skills/claude-code/iii-cloud-deploy` | `iii-cloud-deploy` | Putting an iii backend online on iii cloud: the account, the first deploy, the keys typed by the person |
 | `iii/app-skills/claude-code/iii-database` | `iii-database` | Reading or changing tables and saving queries in the engine's database connections |
 | `iii/app-skills/claude-code/iii-native-ui` | `iii-native-ui` | Giving a worker a native screen in the iii app (iPhone, iPad, Mac, Android) |
