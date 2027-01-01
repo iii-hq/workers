@@ -233,6 +233,33 @@ describe('a file the session has lost', () => {
     )
   })
 
+  it('costs the other files neither their places nor themselves', async () => {
+    await open()
+    stored.add('a_2')
+    const second: Attachment = {
+      id: 'a_2',
+      name: 'new.txt',
+      size: 1,
+      type: 'text/plain',
+      attachmentId: 'a_2',
+    }
+    lose('a_1')
+    await act(async () => {
+      api.setDraftAttachments(id, [...chips(), second], { reason: 'attach' })
+      const places = new Map([
+        ['a_1', 8],
+        ['a_2', 18],
+      ])
+      api.setDraftText(id, 'compare  with that', places)
+    })
+    await saved(() =>
+      expect(there).toEqual({
+        text: 'compare  with that @attachment(id="a_2")',
+        files: ['a_2'],
+      }),
+    )
+  })
+
   it('is no reason to save again what did not get there at all', async () => {
     await open()
     vi.mocked(setSessionDraft).mockClear()

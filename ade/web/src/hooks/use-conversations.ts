@@ -5301,9 +5301,6 @@ export function useConversations(
       words,
       ...(words !== queued.text && isListNew ? { attachmentIds: ids } : {}),
     }
-    const marked = draftAttachmentIds(
-      chips.filter(({ offset }) => offset !== undefined),
-    )
     const chain = draftSaveChainRef.current
     // Only while no save runs: what it leaves there is not what was saved last
     // (sending empties the draft while its words are still on their way).
@@ -5319,10 +5316,11 @@ export function useConversations(
         // a failed save stays eligible for retry on the next flush.
         const saved = lastSavedDraftRef.current.get(pending.id)
         if (draftSaveIsRedundant(saved, pending)) return
-        // With marks, or without them when a file is gone.
+        // With every mark, or with none when a file is gone.
         catchUpRef.current?.noteSaved(pending.id, pending.words)
         catchUpRef.current?.noteSaved(pending.id, pending.text)
-        const kept = await saveDraft(pending.id, { ...pending, marked })
+        const kept = await saveDraft(pending.id, { ...pending, chips })
+        catchUpRef.current?.noteSaved(pending.id, kept.words)
         lastSavedDraftRef.current.set(pending.id, {
           text: pending.text,
           words: kept.words,

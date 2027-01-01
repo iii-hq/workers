@@ -19,6 +19,11 @@ import type { SavedDraft } from './use-conversations'
 /** After such a pause the next key may be the first since another browser. */
 const PAUSE_MS = 5_000
 
+/** The same files, in whatever order: this tab lists them as they were
+ *  attached, the session's words as they stand there. */
+const sameFiles = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((file) => b.includes(file))
+
 const isEmpty = ({ text, files }: DraftContent) =>
   !text.trim() && files.length === 0
 
@@ -140,7 +145,7 @@ export function useDraftCatchUp({
       // What this tab saved last, marks and all: nobody else wrote since.
       const words = meta.draft ?? ''
       const isSaved =
-        saved?.words === words && there.files.join() === before.files.join()
+        saved?.words === words && sameFiles(there.files, before.files)
       const moved =
         spots !== '' &&
         (saved?.words !== undefined || (known !== undefined && spots !== known))
@@ -152,7 +157,7 @@ export function useDraftCatchUp({
         ours.has(words) ||
         ((there.text === before.text ||
           (!there.text.trim() && !before.text.trim())) &&
-          there.files.join() === before.files.join() &&
+          sameFiles(there.files, before.files) &&
           // Of words written on here since, only this browser knows the places.
           !(moved && mine === there.text))
       )
