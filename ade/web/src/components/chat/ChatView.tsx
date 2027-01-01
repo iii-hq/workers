@@ -2689,9 +2689,13 @@ export function ChatView({
   const composerInitialAttachments = conversationsCtx
     ? conversationsCtx.getDraftAttachments(conversation.id)
     : conversation.draftAttachments
-  const handleComposerAttachmentsChange = useStableCallback(
-    (attachments: Attachment[], change: DraftAttachmentChange) => {
-      if (composerGeneration === composerGenerationRef.current) {
+  const putComposerAttachments = useStableCallback(
+    (
+      generation: number,
+      attachments: Attachment[],
+      change: DraftAttachmentChange,
+    ) => {
+      if (generation === composerGenerationRef.current) {
         conversationsCtx?.setDraftAttachments(
           conversation.id,
           attachments,
@@ -2707,6 +2711,13 @@ export function ChatView({
       conversationsCtx?.setDraftAttachments(conversation.id, all, change)
       for (const refill of composerRefills.get(conversation.id) ?? []) refill()
     },
+  )
+  // One for each composer: a file that one which is gone was still reading
+  // must not pass for the newest one's.
+  const handleComposerAttachmentsChange = useCallback(
+    (attachments: Attachment[], change: DraftAttachmentChange) =>
+      putComposerAttachments(composerGeneration, attachments, change),
+    [putComposerAttachments, composerGeneration],
   )
   // Chips restored from a parked draft arrive as name/type/size only. Fetch
   // their bytes in the background and rebuild the `File` (and thumbnail) so a
