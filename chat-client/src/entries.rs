@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use iii_chat_protocol::api::Stored;
-use iii_chat_protocol::conversation::{Conversation, Kind, Op};
+use iii_chat_protocol::conversation::{Conversation, Kind, Op, is_unnamed};
 use iii_chat_protocol::entry::{Body, Content, Entry, Preview, Text};
 use iii_chat_protocol::{ChatError, MAX_TIME, Res, check_id, is_moment};
 
@@ -460,8 +460,8 @@ impl Core {
         }
     }
 
-    /// What its people call a private channel from now on. It is shown as the same change of an open one is, but for the
-    /// name a channel begins with.
+    /// What its people call a private channel. It is shown as the same change of an open one is, but for what the channel
+    /// begins with.
     fn read_called(
         &self,
         checked: &Checked,
@@ -469,20 +469,29 @@ impl Core {
         topic: Option<String>,
     ) -> Res<Touched> {
         let (stored, entry) = (checked.stored, checked.entry);
-        let begins = name.is_some()
-            && topic.is_some()
-            && match self.store.named_at(&entry.conversation)? {
-                Some(at) => at == 0 || at >= stored.seq,
-                None => checked.conversation.is_unnamed(),
-            };
-        // One that comes to be read late does not undo what was changed since.
         let id = entry.conversation.as_str();
-        let renamed = self.store.changed_later(id, "rename", stored.seq)?;
-        let told = self.store.changed_later(id, "topic", stored.seq)?;
+        // One that comes to be read late does not undo what was changed since.
+        let mut renames = !self.store.changed_later(id, "rename", stored.seq)?;
+        let mut tells = !self.store.changed_later(id, "topic", stored.seq)?;
+        let begins = name.is_some() && topic.is_some();
+        if begins {
+            self.store.called_first(id, &entry.id)?;
+            // One of before began with the name it was made with.
+            if self
+                .store
+                .made_as(id)?
+                .is_some_and(|name| !is_unnamed(&name))
+            {
+                return Ok(Touched::default());
+            }
+            let (name, topic) = self.store.called_at(id)?;
+            renames &= name == 0;
+            tells &= topic == 0;
+        }
         let changed = self.store.set_called(
             id,
-            name.as_deref().filter(|_| !renamed),
-            topic.as_deref().filter(|_| !told),
+            name.as_deref().filter(|_| renames),
+            topic.as_deref().filter(|_| tells),
             stored.seq,
         )?;
         let change = match (name, topic) {

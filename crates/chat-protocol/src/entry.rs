@@ -197,8 +197,9 @@ pub enum Content {
         key: String,
         value: Option<Value>,
     },
-    /// What a private channel is called, or what it is for: the last one by number counts, of each. Only there, where
-    /// the server is not to know it.
+    /// What a private channel is called, or what it is for: the last one by number counts, of each. With both it is
+    /// what the channel begins with, which counts only where nobody said another before. Only there, where the server
+    /// is not to know it.
     Called {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,

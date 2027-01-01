@@ -176,10 +176,10 @@ pub fn passing(error: &ChatError) -> bool {
     )
 }
 
-fn call_it(id: &str, content: Content) -> Outgoing {
+fn call_it(conversation: &str, id: String, content: Content) -> Outgoing {
     Outgoing {
-        id: new_id(),
-        conversation: id.to_owned(),
+        id,
+        conversation: conversation.to_owned(),
         item: Item::Content { content },
         at: now_ms(),
         error: None,
@@ -1427,7 +1427,7 @@ impl Session {
         };
         if private {
             let core = self.core();
-            core.store.call_later(&id, Some(&wanted), Some(&about))?;
+            core.store.call_first(&id, &new_id(), &wanted, &about)?;
         }
         match self.change(&id, create, keys).await {
             // It is there; the line went down after that. Made again, it would be there twice.
@@ -1443,14 +1443,15 @@ impl Session {
         Ok(id)
     }
 
-    /// Tells the people of private channels what these are called, where that did not go out yet.
+    /// Tells the people of private channels what these begin with, where that did not go out yet.
     async fn send_names(&self) -> Res<()> {
         let waiting = self.core().store.to_be_called()?;
-        for (id, called) in waiting {
+        for (id, entry, called) in waiting {
             if self.may_write(&id).is_err() {
                 continue;
             }
-            match self.post(&call_it(&id, called)).await {
+            // Always as the same entry: the server may have it, and only its answer was lost.
+            match self.post(&call_it(&id, entry, called)).await {
                 Err(error) if passing(&error) => return Err(error),
                 Err(error) => tracing::warn!(%error, "the name of a private channel was refused"),
                 Ok(()) => self.note(Note::Lists),
@@ -1488,23 +1489,10 @@ impl Session {
             Op::Topic { topic } => (None, Some(topic)),
             _ => unreachable!("only these two are not for the server"),
         };
-        let content = Content::Called {
-            name: name.clone(),
-            topic: topic.clone(),
-        };
+        let content = Content::Called { name, topic };
         content.check()?;
         let _line = self.line.lock().await;
-        if self.core().store.named_at(id)? != Some(0) {
-            return self.post(&call_it(id, content)).await;
-        }
-        // Nobody heard yet what it is called: it begins with this.
-        let (name, topic) = (name.as_deref(), topic.as_deref());
-        self.core().store.call_later(id, name, topic)?;
-        self.note(Note::Lists);
-        match self.send_names().await {
-            Err(error) if !passing(&error) => Err(error),
-            _ => Ok(()),
-        }
+        self.post(&call_it(id, new_id(), content)).await
     }
 
     /// The person opened a conversation. That with themselves is in the list from then on.

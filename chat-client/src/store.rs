@@ -120,12 +120,12 @@ CREATE TABLE given (
     "
 CREATE TABLE agreed (service TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
 ",
-    // What private channels are called, which their server does not know, and the number of what said it last. Without
-    // one it was said here and did not go out yet.
+    // What private channels are called, which their server does not know, and the number of what said it last: none when
+    // it is only what the channel begins with here. `entry` is what that goes out as, until it did.
     "
 CREATE TABLE called (
   conversation TEXT PRIMARY KEY, name TEXT, name_seq INTEGER NOT NULL DEFAULT 0, topic TEXT,
-  topic_seq INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+  topic_seq INTEGER NOT NULL DEFAULT 0, entry TEXT) WITHOUT ROWID;
 ",
 ];
 
@@ -1016,29 +1016,40 @@ impl Store {
         Ok(changed > 0)
     }
 
-    /// The number of what named a private channel last; 0 when that did not go out yet. None: its people's name for it
-    /// is not known here.
-    pub fn named_at(&self, conversation: &str) -> Res<Option<u64>> {
+    /// The numbers of what said last what a private channel is called and what it is for; 0 when nobody did yet.
+    pub fn called_at(&self, conversation: &str) -> Res<(u64, u64)> {
+        let found = self.row(
+            "SELECT name_seq, topic_seq FROM called WHERE conversation = ?1",
+            [conversation],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(found.unwrap_or_default())
+    }
+
+    /// The name that stands in a channel's creation.
+    pub fn made_as(&self, conversation: &str) -> Res<Option<String>> {
         self.row(
-            "SELECT name_seq FROM called WHERE conversation = ?1 AND name IS NOT NULL",
+            "SELECT json_extract(change, '$.name') FROM messages
+             WHERE conversation = ?1 AND json_extract(change, '$.op') = 'create' ORDER BY seq LIMIT 1",
             [conversation],
             |r| r.get(0),
         )
     }
 
-    /// Writes down what a private channel is called, to go out with what is sent next. What came from there stays.
-    pub fn call_later(
-        &self,
-        conversation: &str,
-        name: Option<&str>,
-        topic: Option<&str>,
-    ) -> Res<()> {
+    /// Writes down what a private channel begins with, to go out as `entry`.
+    pub fn call_first(&self, conversation: &str, entry: &str, name: &str, topic: &str) -> Res<()> {
         self.run(
-            "INSERT INTO called (conversation, name, topic) VALUES (?1, ?2, ?3)
-             ON CONFLICT (conversation) DO UPDATE SET
-               name = CASE name_seq WHEN 0 THEN coalesce(?2, name) ELSE name END,
-               topic = CASE topic_seq WHEN 0 THEN coalesce(?3, topic) ELSE topic END",
-            params![conversation, name, topic],
+            "INSERT OR REPLACE INTO called (conversation, name, topic, entry) VALUES (?1, ?2, ?3, ?4)",
+            [conversation, name, topic, entry],
+        )
+        .map(drop)
+    }
+
+    /// It went out.
+    pub fn called_first(&self, conversation: &str, entry: &str) -> Res<()> {
+        self.run(
+            "UPDATE called SET entry = NULL WHERE conversation = ?1 AND entry = ?2",
+            [conversation, entry],
         )
         .map(drop)
     }
@@ -1049,17 +1060,16 @@ impl Store {
             .map(drop)
     }
 
-    /// What private channels are to be called, and what they are for, as far as it did not go out yet. One that is not
-    /// known here may come: the server may have made it without this machine hearing the answer.
-    pub fn to_be_called(&self) -> Res<Vec<(String, Content)>> {
+    /// What private channels begin with that did not go out yet: the channel, the id of the entry, and what it says.
+    /// One that is not known here may come: the server may have made it without this machine hearing the answer.
+    pub fn to_be_called(&self) -> Res<Vec<(String, String, Content)>> {
         self.rows(
-            "SELECT conversation, CASE name_seq WHEN 0 THEN name END, CASE topic_seq WHEN 0 THEN topic END
-             FROM called JOIN conversations ON id = conversation
-             WHERE NOT gone AND (name_seq = 0 AND name IS NOT NULL OR topic_seq = 0 AND topic <> '')",
+            "SELECT conversation, entry, name, topic FROM called JOIN conversations ON id = conversation
+             WHERE NOT gone AND entry IS NOT NULL",
             [],
             |r| {
-                let (name, topic) = (r.get(1)?, r.get(2)?);
-                Ok((r.get(0)?, Content::Called { name, topic }))
+                let (name, topic) = (r.get(2)?, r.get(3)?);
+                Ok((r.get(0)?, r.get(1)?, Content::Called { name, topic }))
             },
         )
     }

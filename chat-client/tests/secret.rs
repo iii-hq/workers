@@ -305,8 +305,14 @@ async fn a_name_that_did_not_come_yet_is_said_to_be_missing() {
     assert_eq!(queued.unwrap_err().code, "INVALID");
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Lost {
+    Question,
+    Answer,
+}
+
 /// The line goes down between the channel and its name.
-struct Breaks(Arc<support::Line>);
+struct Breaks(Arc<support::Line>, Lost);
 
 impl Remote for Breaks {
     fn call<'a>(&'a self, function_id: &'a str, payload: Value) -> Fut<'a, Res<Value>> {
@@ -314,7 +320,12 @@ impl Remote for Breaks {
             .as_str()
             .is_some_and(|entry| entry.contains(r#""is":"sealed""#));
         if sealed {
-            return Box::pin(async { Err(ChatError::new("OFFLINE", "No line.")) });
+            return Box::pin(async move {
+                if matches!(self.1, Lost::Answer) {
+                    self.0.call(function_id, payload).await?;
+                }
+                Err(ChatError::new("OFFLINE", "No line."))
+            });
         }
         self.0.call(function_id, payload)
     }
@@ -330,7 +341,7 @@ async fn a_name_that_waits_is_the_channels_already() {
     let (ana, _) = hub.person("ana").await;
     let (bia, _) = hub.person("bia").await;
     ana.hear().await;
-    let breaks = || Some(Arc::new(Breaks(ana.line.clone())) as Arc<dyn Remote>);
+    let breaks = || Some(Arc::new(Breaks(ana.line.clone(), Lost::Question)) as Arc<dyn Remote>);
     ana.session.set_remote(breaks());
     let to = people(&["bia"]);
     let id = ana
@@ -359,26 +370,69 @@ async fn a_name_that_waits_is_the_channels_already() {
     let refused = ana.session.run_command(line, &clock).await;
     assert_eq!(refused.err().unwrap().code, "WHICH_CHANNEL");
 
-    // Called otherwise before anybody heard of it, it begins with that, and the machine may start again in between.
-    rename(&ana, &id, "roadmap").await;
-    assert_eq!(called(&ana, &id), names("roadmap", "Soon"));
+    // Calling it something else needs the line, as in any other channel, and the machine may start again in between.
+    let change = Op::Rename {
+        name: "roadmap".into(),
+    };
+    let refused = ana.session.change_conversation(&id, change).await;
+    assert_eq!(refused.unwrap_err().code, "OFFLINE");
     let ana = ana.restart(true);
-    assert_eq!(called(&ana, &id), names("roadmap", "Soon"));
-    // It goes out before what is written there, and once.
+    assert_eq!(called(&ana, &id), names("plans", "Soon"));
     ana.session.enter().await.unwrap();
-    ana.say(&id, "one").await;
-    rename(&ana, &id, "later").await;
     ana.session.sync().await.unwrap();
     bia.hear().await;
     for device in [&ana, &bia] {
-        assert_eq!(called(device, &id), names("later", "Soon"));
-        assert_eq!(
-            happened(device, &id)[1..],
-            ["renamed the channel to #later"]
-        );
+        assert_eq!(called(device, &id), names("plans", "Soon"));
+        assert_eq!(happened(device, &id)[1..], [""; 0]);
     }
-    let waiting = ana.session.core().store.to_be_called().unwrap();
-    assert_eq!(waiting, []);
+    assert_eq!(ana.session.core().store.to_be_called().unwrap(), []);
+}
+
+/// What a channel begins with comes late, after others called it something, or a second time.
+#[tokio::test]
+async fn the_first_name_undoes_no_other() {
+    for lost in [Lost::Question, Lost::Answer] {
+        let hub = Hub::new();
+        let (ana, _) = hub.person("ana").await;
+        let (bia, _) = hub.person("bia").await;
+        ana.hear().await;
+        ana.session
+            .set_remote(Some(Arc::new(Breaks(ana.line.clone(), lost))));
+        let to = people(&["bia"]);
+        let id = ana
+            .session
+            .create_channel("plans", "Soon", true, &to)
+            .await
+            .unwrap();
+        bia.hear().await;
+        rename(&bia, &id, "roadmap").await;
+        // Ana's machine heard nothing of it, and sends what waits.
+        ana.session.set_remote(Some(ana.line.clone()));
+        ana.session.send_waiting().await.unwrap();
+        bia.hear().await;
+        ana.hear().await;
+        for device in [&ana, &bia] {
+            assert_eq!(called(device, &id), names("roadmap", "Soon"), "{lost:?}");
+            assert_eq!(
+                happened(device, &id)[1..],
+                ["renamed the channel to #roadmap"]
+            );
+        }
+        // Nor does one that somebody writes by hand, so nobody calls it something else without a word.
+        let again = Content::Called {
+            name: Some("budget".into()),
+            topic: Some("Late".into()),
+        };
+        bia.send(&id, again).await;
+        ana.hear().await;
+        for device in [&ana, &bia] {
+            assert_eq!(called(device, &id), names("roadmap", "Soon"));
+        }
+        topic(&ana, &id, "Now").await;
+        bia.hear().await;
+        assert_eq!(called(&bia, &id), names("roadmap", "Now"));
+        assert_eq!(called(&ana, &id), names("roadmap", "Now"));
+    }
 }
 
 #[tokio::test]
@@ -493,5 +547,23 @@ async fn a_machine_that_updates_reads_the_name_it_kept() {
         .unwrap();
     drop(db);
     let ana = ana.restart(false);
+    assert_eq!(called(&ana, &id), names("budget", "Soon"));
+
+    // One that was made with a name has begun already.
+    let db = rusqlite::Connection::open(ana.folder.join("chat.db")).unwrap();
+    db.execute(
+        "UPDATE messages SET change = json_set(change, '$.name', 'money')
+         WHERE conversation = ?1 AND json_extract(change, '$.op') = 'create'",
+        [&id],
+    )
+    .unwrap();
+    drop(db);
+    let content = Content::Called {
+        name: Some("another".into()),
+        topic: Some("Else".into()),
+    };
+    ana.connect();
+    ana.session.enter().await.unwrap();
+    ana.send(&id, content).await;
     assert_eq!(called(&ana, &id), names("budget", "Soon"));
 }
