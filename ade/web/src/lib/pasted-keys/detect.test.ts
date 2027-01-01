@@ -76,6 +76,15 @@ describe('detectPastedSecrets', () => {
     expect(detectPastedSecrets('one\ntwo')).toBeNull()
   })
 
+  it('leaves no copy of a caught key in the rest of the paste', () => {
+    const paste = detectPastedSecrets(
+      `Use ${NPM} to publish.\n${NPM}\nCI=${NPM}x ${NPM}`,
+    )
+    expect(paste?.secrets.map(({ name }) => name)).toEqual(['NPM_TOKEN'])
+    expect(paste?.text).not.toContain(NPM)
+    expect(paste?.text).toContain('Use NPM_TOKEN to publish.')
+  })
+
   it('names a key by its kind when its own name is too long', () => {
     const long = 'A'.repeat(33)
     expect(detectPastedSecrets(`${long}=${NPM}`)?.secrets[0].name).toBe(

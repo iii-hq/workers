@@ -184,7 +184,7 @@ export function detectPastedSecrets(
   text: string,
 ): { secrets: PastedLine[]; text: string } | null {
   const secrets: PastedLine[] = []
-  const remaining = text.replace(
+  let remaining = text.replace(
     /([^\r\n]*)(\r\n?|\n|$)/g,
     (whole, line: string) => {
       const secret = detectPastedSecret(line)
@@ -193,6 +193,9 @@ export function detectPastedSecrets(
       return ''
     },
   )
+  // The same key inside a sentence of the paste goes, too.
+  for (const { value, name } of secrets)
+    remaining = remaining.replaceAll(value, name)
   return secrets.length === 0
     ? null
     : { secrets, text: remaining.trim() ? remaining : '' }
