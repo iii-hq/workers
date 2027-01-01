@@ -14,6 +14,8 @@
 //!   never answers, `exit` exits with that code without answering. A list of
 //!   them serves one per request of that method in this process, and the last
 //!   repeats.
+//! - `record_steer`: after accepting a Codex `turn/steer`, record the message
+//!   with the id the worker gave it before sending the scripted updates.
 //! - `ask_before`: `{"<method>": <permission>}`: before it answers that
 //!   request, the agent sends `<permission>` as a prompt's `permission` is sent
 //!   and waits for its answer, on a thread of its own. It does not apply to
@@ -398,6 +400,15 @@ impl Agent {
             self.state(&params["sessionId"], json!({"state": "idle"}));
         }
         self.answer(id, &answer);
+        if method == "turn/steer"
+            && self.script["record_steer"] == true
+            && answer.get("error").is_none()
+        {
+            let item = json!({"type": "userMessage", "id": "u", "clientId": params["clientUserMessageId"],
+                "content": params["input"]});
+            self.send(json!({"jsonrpc": "2.0", "method": "item/started",
+                "params": {"threadId": params["threadId"], "item": item}}));
+        }
         let session = match &answer["result"]["sessionId"] {
             Value::Null => &params["sessionId"],
             new => new,

@@ -146,6 +146,7 @@ SHARED_TEST_SUPPORT = {
     "memory/tests/fixtures/ticket-key-cases.json": ("memory-consolidate",),
     # The rules ide brings for its texts, as the router's weekly run has them.
     "llm-router/tests/writing_prompts/kinds/ide.json": ("ide",),
+    "acp-client/tests/fixtures/skill-blocks.json": ("harness-tui",),
     # approval-gate, fp, opengantry (a Node test) and workflow each have a test that
     # reads the root file; fp's uses the approval gate's matcher, and fp/Cargo.lock locks
     # the gate's dependencies.
@@ -253,6 +254,8 @@ ADE_WEB_PREFIXES = (
 # The agents that need a logo (logo-conformance.test.tsx).
 ADE_WEB_PATHS = {
     "acp-client/src/builtin.rs",
+    # The block of a picked skill (slash-commands.test.ts).
+    "acp-client/tests/fixtures/skill-blocks.json",
     # The names files are stored under: stored-name.test.ts reads them too.
     "session-manager/tests/stored-names.json",
 }

@@ -14,6 +14,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::cache::{AgentCache, ProbeStatus};
+use crate::codex::route::Route;
 use crate::config::AgentEntry;
 use crate::elicitation;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
@@ -77,6 +78,7 @@ pub(crate) enum Failure {
 /// `agent_path` as its `PATH` (under the entry's own `env`), as for a turn.
 pub async fn probe(
     entry: &AgentEntry,
+    route: Route,
     engine_url: Option<&str>,
     iii_env: &[(&str, &str)],
     agent_path: Option<&str>,
@@ -87,6 +89,7 @@ pub async fn probe(
         Ok(tmp) => {
             run(
                 entry,
+                route,
                 engine_url,
                 iii_env,
                 agent_path,
@@ -112,8 +115,10 @@ pub async fn probe(
     cache
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     entry: &AgentEntry,
+    mut route: Route,
     engine_url: Option<&str>,
     iii_env: &[(&str, &str)],
     agent_path: Option<&str>,
@@ -132,23 +137,54 @@ async fn run(
         cwd,
         also: &[],
     };
+    // Nothing to start: failed, so a recheck waits for its file to change.
+    let install = |missing: &str| (ProbeStatus::Failed, Some(missing.to_string()));
+    if let Some(missing) = route.blocked() {
+        return install(missing);
+    }
     // The probe always offers what the entry wants: it is how a refusal clears.
     let mut offer = wire::offer(entry.protocol, false);
     loop {
-        let (mut agent, mut inbound) = match process::spawn(&spec) {
+        let (mut agent, mut inbound) = match route.spawn(&spec) {
             Ok(started) => started,
+            Err(_) if route.direct.is_some() => match route.fall_back() {
+                Ok(()) => continue,
+                Err(missing) => return install(missing),
+            },
             Err(SpawnError::NotFound(_)) => {
                 let detail = format!("`{}` was not found on the worker's PATH", entry.command);
                 return (ProbeStatus::Install, Some(detail));
             }
             Err(SpawnError::Failed(e)) => return (ProbeStatus::Failed, Some(e)),
         };
-        let outcome = talk(&entry.key, &agent, &mut inbound, timings, cwd, cache, offer).await;
+        let offered = route.offer(offer);
+        let outcome = talk(
+            &entry.key,
+            &agent,
+            &mut inbound,
+            timings,
+            cwd,
+            cache,
+            offered,
+        )
+        .await;
+        if outcome.is_err() && route.is_no_app_server(&agent) {
+            agent.stop(timings.stop_grace).await;
+            match route.fall_back() {
+                Ok(()) => continue,
+                Err(missing) => return install(missing),
+            }
+        }
         if outcome.is_err() && agent.rpc.refused_v2() {
             cache.v2_refused = true;
             agent.stop(timings.stop_grace).await;
             offer = Wire::V1;
             continue;
+        }
+        cache.direct = route.direct.is_some();
+        if cache.direct {
+            // It lists no commands, so the adapter's don't stay either.
+            cache.available_commands.get_or_insert_default();
         }
         let result = match outcome {
             Ok(()) => (ProbeStatus::Ready, None),
@@ -385,7 +421,9 @@ mod tests {
         let path = std::env::var("PATH").ok();
         let (timings, mut cache) = (ProbeTimings::default(), AgentCache::new(""));
         let (path, cwd) = (path.as_deref(), at("tmp"));
-        let (status, detail) = run(&entry, None, &[], path, &timings, &cwd, &mut cache).await;
+        let route = Route::default();
+        let (status, detail) =
+            run(&entry, route, None, &[], path, &timings, &cwd, &mut cache).await;
         assert_eq!(status, ProbeStatus::Failed);
         let detail = detail.unwrap();
         assert!(detail.contains("2.18.0"), "{detail}");

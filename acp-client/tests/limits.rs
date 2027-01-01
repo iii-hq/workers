@@ -29,6 +29,7 @@ const fn codex(protocol: u8) -> Builtin {
         protocol,
         moves_sessions: false,
         account_family: None,
+        app_server: None,
         asks_in: &["workspace-write", "read-only"],
     }
 }
@@ -99,7 +100,7 @@ async fn lab_with(table: &'static [Builtin], script: Value, run: RunTimings) -> 
         },
         codex: acp_client::rules::Folders {
             own: Some(path.path().join(".codex")),
-            system: None,
+            ..Default::default()
         },
         ..options(run, ENGINE)
     };

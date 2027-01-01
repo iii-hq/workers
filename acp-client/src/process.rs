@@ -14,11 +14,13 @@ use process_wrap::tokio::JobObject;
 use process_wrap::tokio::ProcessSession;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use crate::cache::AgentInfo;
+use crate::codex::{bridge, server};
 use crate::codex_folder::Folder;
 use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
 
@@ -328,6 +330,40 @@ pub struct AgentProcess {
 /// controlling terminal a lost login fails fast instead of waiting on a TTY
 /// (`provider-antigravity/src/acp.rs`), and signals reach its whole group.
 pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
+    start(spec, |stdout, stdin| {
+        RpcClient::start(stdout, stdin, MAX_FRAME_BYTES)
+    })
+}
+
+/// `spawn`, or in place of the agent of `spec` Codex's own app server where
+/// `direct` names its program. That doesn't speak ACP, so a bridge in this
+/// worker does.
+pub(crate) fn spawn_direct(
+    spec: &SpawnSpec,
+    direct: Option<&str>,
+    options: bridge::Options,
+) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
+    let Some(command) = direct else {
+        return spawn(spec);
+    };
+    let args = server::ARGS.map(str::to_string);
+    let spec = SpawnSpec {
+        command,
+        args: &args,
+        // It is the adapter's; the app server gets it per thread.
+        iii_env: &[],
+        ..*spec
+    };
+    start(&spec, |stdout, stdin| {
+        bridge::connect(stdout, stdin, options)
+    })
+}
+
+/// `connect` gets the child's output and input.
+fn start(
+    spec: &SpawnSpec,
+    connect: impl FnOnce(ChildStdout, ChildStdin) -> (RpcClient, UnboundedReceiver<Inbound>),
+) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
     // Checked first: a missing directory is `NotFound` too, like a missing command.
     if !spec.cwd.is_dir() {
         let cwd = spec.cwd.display();
@@ -374,7 +410,7 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
     secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
     let ring = Arc::new(Mutex::new(StderrRing::default()));
     let stderr_task = tokio::spawn(read_stderr(stderr, ring.clone(), secrets));
-    let (rpc, inbound) = RpcClient::start(stdout, stdin, MAX_FRAME_BYTES);
+    let (rpc, inbound) = connect(stdout, stdin);
     let process = AgentProcess {
         rpc,
         folder,

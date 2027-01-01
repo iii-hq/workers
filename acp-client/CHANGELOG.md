@@ -21,9 +21,6 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
     ACP agents, Permission requests: "Allow every request"), or put the chat
     on Full. Without that, a chat nobody watches, such as a delegated one,
     waits at its first permission request until someone answers the card.
-  - This covers the requests an agent sends, not whether it asks. Codex in
-    its default mode, Auto review, lets a second model decide and sends
-    none, so no card shows for it on Manual either.
   - `true`, `"edits"` and `false` mean what they did, and win over the chat's
     mode. A mode picked in the agent's own list still makes that chat ask.
   - The new value `"chat"` is the default written out. An acp-client from
@@ -31,6 +28,36 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   - The options view's `auto_allow_level` can be `"chat"`.
   - An ADE from before this change shows a missing `auto_allow` as "Allow
     every request" in the form, though it no longer does that.
+- **The chat's permission mode sets Codex's own mode.** Codex starts in Auto
+  review, where a second model decides and no card shows. With no
+  `auto_allow` in the entry, a chat on Manual now runs it in Workspace access,
+  where it asks before it writes outside the chat's folder or uses the
+  network, a chat on Auto in Auto review, and a chat on Full in the mode it
+  started in. So a Codex chat nobody watches, such as a delegated one, waits
+  for a card at its first use of the network, `iii call` included. A mode
+  picked in Codex's Mode list, a `mode` in its entry and an `auto_allow` of
+  `true`, `"edits"` or `false` leave its mode alone, and so does an engine
+  without approval-gate. If approval-gate goes away, a chat whose mode it had set
+  counts as Manual. Other agents
+  keep their own mode. The options view has a new `mode_follows`.
+- **Codex can run without its adapter.** The new setting `codex_app_server`
+  (default `false`) runs a chat's turns through the installed Codex itself.
+  See "Codex without the adapter" in the README for what is different and
+  what isn't there yet.
+- **Codex's questions and an MCP server's are cards** while Codex runs without
+  its adapter. They were told no there. `auto_allow` never answers them.
+- **Codex's sub-agents are chats of their own** while Codex runs without its
+  adapter, what they ask during a turn shows as a card, and Stop ends them too.
+- **Codex's slash commands work without its adapter**, `/compact`, `/review`
+  and `/plan` among them. They went to Codex as plain text there.
+- **An agent's question that comes while a card is open waits for its own.**
+  It was cancelled before. One that comes while no turn runs still is, and the
+  chat now says so.
+- **A Codex chat keeps its session when the adapter changes.** Another version
+  of `codex-acp`, or the installed one in place of `npx`, started a new Codex
+  session with the earlier messages as text. Codex finds a session by its id,
+  so the chat now goes on in it. When the adapter refuses it, the chat still
+  gets a new session, and says so.
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for
   several tools at once lost all but the first.
@@ -44,6 +71,24 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   call` reads since iii 0.27, with the defaults in the entry's own `env`. A
   call that says another conversation still says that one. An entry with
   `"III_CALL_DEFAULTS": ""` in its `env` gets none.
+- **A skill or an MCP server that is off for a project is off in Codex too.**
+  With `codex_app_server` on, the worker goes by the turn's `tools_off`: Codex
+  isn't told of such a skill and doesn't load it by its name, and doesn't start
+  such a server of its own settings. A change counts from the next message.
+  Your own Codex files stay as they are. `describe` says which agent does this
+  with the new capability `tools_off`: every agent over ACP says `false`,
+  Codex through its adapter too.
+- **Codex has the skills you keep for Claude Code.** With `codex_app_server`
+  on, the worker hands Codex `~/.claude/skills` as one more folder when a
+  chat's Codex starts, for that process alone. A skill linked into both places
+  is there once, of two copies with one name Codex's own counts.
+  `codex_claude_skills: false` leaves them out.
+- **Codex loads a picked skill itself.** With `codex_app_server` on, a skill
+  picked in the chat goes to Codex as one of its own when Codex lists the same
+  file with the same text and has had it switched on since the chat's Codex
+  started, so it knows the skill's folder and its other files. Otherwise, and in a message sent into a running
+  turn, Codex gets the skill's text as before. Through the adapter nothing
+  changes.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;
@@ -60,6 +105,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **The agents' descriptions say that a file's name in the sentence is read**
   (`capabilities.attachment_mentions`), so an app can write
   `@attachment(id="…")` where the person put the file.
+- **Codex without its adapter needs no adapter.** With `codex_app_server` on,
+  the probe and signing in and out ask Codex itself too, so with Codex 0.156.0
+  or newer neither `codex-acp` nor `npx` has to be installed, and nothing is
+  downloaded.
+- **Old Codex sessions without the adapter.** With `codex_app_server` on, the
+  import dialog's list and a session's earlier messages come from Codex itself.
+  A session that is open elsewhere can be read too.
 - **What a client says of a conversation** (`instructions` of a turn) ends the note
   on iii. The description declares `instructions` where the agent gets that note.
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) is a

@@ -24,13 +24,18 @@ pub struct Builtin {
     pub iii_cli_env: &'static [(&'static str, &'static str)],
     /// The ACP version the worker offers it first: 2 or 1.
     pub protocol: u8,
-    /// A session resumed in another folder runs there, as seen live: a chat
-    /// that moves to another folder keeps its session.
+    /// The agent finds a session by its id alone, whatever folder it is
+    /// resumed in and however the agent is started: a chat that moves to
+    /// another folder keeps its session, as seen live, and so does one whose
+    /// agent starts with another command, such as a new adapter version.
     pub moves_sessions: bool,
     /// The account family its turns run on (harness-hub W8): the worker
     /// that holds the family names each account's folder, and the agent
     /// starts with it ([`account_home`]).
     pub account_family: Option<&'static str>,
+    /// The program that speaks Codex's own app server, which can take the
+    /// place of the agent's ACP adapter (the setting `codex_app_server`).
+    pub app_server: Option<&'static str>,
     /// The modes in which it asks before a command that can reach the
     /// engine: they hold a conversation with limits, which runs in the first
     /// unless the person picked another of them (`limits.rs`). Empty: the
@@ -182,11 +187,18 @@ pub fn replaces_family(table: &[Builtin], entry: &AgentEntry) -> bool {
     row.is_some_and(|r| r.account_family.is_some())
 }
 
-/// Whether `entry` is the built-in of a row in `table` whose sessions move
-/// to the folder they are resumed in.
+/// Whether `entry` is the built-in of a row in `table` that finds its
+/// sessions by their id alone.
 pub fn moves_sessions(table: &[Builtin], entry: &AgentEntry) -> bool {
     let row = table.iter().find(|r| entry.builtin && r.key == entry.key);
     row.is_some_and(|r| r.moves_sessions)
+}
+
+/// The program of the app server that can run `entry`'s turns, when `entry` is
+/// the built-in of a row that has one.
+pub fn app_server(table: &[Builtin], entry: &AgentEntry) -> Option<&'static str> {
+    let row = table.iter().find(|r| entry.builtin && r.key == entry.key);
+    row.and_then(|r| r.app_server)
 }
 
 /// The command line a built-in runs, with its arguments; for an entry of the
@@ -225,6 +237,7 @@ pub const BUILTINS: &[Builtin] = &[
         protocol: 2,
         moves_sessions: true,
         account_family: Some(CODEX_FAMILY),
+        app_server: Some("codex"),
         // Its sandbox has no network there, so a command outside it is a
         // request; in `agent`, Codex reviews that itself.
         asks_in: &["workspace-write", "read-only"],
@@ -292,9 +305,14 @@ const fn row(
         protocol: 1,
         moves_sessions: false,
         account_family: None,
+        app_server: None,
         asks_in: &[],
     }
 }
+
+/// A file a recheck watches: its canonical path, and its length and modified
+/// time.
+pub type FileStamp = (Option<PathBuf>, Option<(u64, SystemTime)>);
 
 /// A row's executable found on the agent PATH.
 #[derive(Debug, Clone, PartialEq)]
@@ -312,6 +330,8 @@ pub struct Found {
     pub fallback: bool,
     /// The fallback's `needs` as found, for a row found through it.
     pub needs: Option<PathBuf>,
+    /// The row's `app_server` as found, with its stamp: a recheck watches it too.
+    pub app_server: Option<FileStamp>,
 }
 
 impl Found {
@@ -327,13 +347,18 @@ impl Found {
 /// conversation's folder, so they are not searched.
 pub fn detect(table: &[Builtin], agent_path: Option<&str>) -> Vec<Found> {
     let dirs = absolute_dirs(agent_path);
-    let found = |key, path: PathBuf, watched: &Path, fallback| {
-        let canonical = std::fs::canonicalize(watched).ok();
+    let stamped = |watched: &Path| {
         let stamp = std::fs::metadata(watched)
             .ok()
             .and_then(|m| Some((m.len(), m.modified().ok()?)));
+        (std::fs::canonicalize(watched).ok(), stamp)
+    };
+    let found = |row: &Builtin, path: PathBuf, watched: &Path, fallback| {
+        let (canonical, stamp) = stamped(watched);
+        let app_server = row.app_server.and_then(|name| find(&dirs, name));
         Found {
-            key,
+            key: row.key,
+            app_server: app_server.as_deref().map(stamped),
             path,
             canonical,
             stamp,
@@ -345,11 +370,11 @@ pub fn detect(table: &[Builtin], agent_path: Option<&str>) -> Vec<Found> {
         .iter()
         .filter_map(|row| {
             if let Some(path) = find(&dirs, row.command) {
-                return Some(found(row.key, path.clone(), &path, false));
+                return Some(found(row, path.clone(), &path, false));
             }
             let needs = find(&dirs, row.fallback?.needs)?;
             let npx = find(&dirs, NPX).unwrap_or_else(|| PathBuf::from(row.command));
-            Some(found(row.key, npx, &needs, true))
+            Some(found(row, npx, &needs, true))
         })
         .collect()
 }
@@ -596,6 +621,7 @@ mod tests {
             protocol: 1,
             moves_sessions: false,
             account_family: None,
+            app_server: None,
             asks_in: &[],
         },
         Builtin {
@@ -608,6 +634,7 @@ mod tests {
             protocol: 1,
             moves_sessions: false,
             account_family: None,
+            app_server: None,
             asks_in: &[],
         },
     ];
@@ -624,6 +651,7 @@ mod tests {
             stamp: None,
             fallback: false,
             needs: None,
+            app_server: None,
         }
     }
 
@@ -730,6 +758,7 @@ mod tests {
                     protocol: row.protocol,
                     moves_sessions: row.moves_sessions,
                     account_family: row.account_family,
+                    app_server: row.app_server,
                     asks_in: row.asks_in,
                 }
             );
@@ -848,6 +877,7 @@ mod tests {
                     protocol: 1,
                     moves_sessions: false,
                     account_family: None,
+                    app_server: None,
                     asks_in: &[],
                 })
                 .collect()
