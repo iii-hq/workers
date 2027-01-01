@@ -2712,10 +2712,12 @@ async fn the_turn_after_the_last_one_knows_who_asks_for_it() {
                         origin: None,
                         sender: None,
                         channel: Some(channel),
+                        sender: None,
                         written_at,
                         turn_opts: None,
                         voice: None,
                         carry_on: false,
+                        carry_on_at: None,
                         queued_at: n,
                         hold_on_restart: false,
                         held: false,
@@ -2761,10 +2763,12 @@ async fn a_message_after_a_stop_is_carried_on_by_its_own_word() {
                     origin: None,
                     sender: None,
                     channel: None,
+                    sender: None,
                     written_at: Some(9),
                     turn_opts: None,
                     voice: None,
                     carry_on: next_one,
+                    carry_on_at: None,
                     queued_at: 9,
                     hold_on_restart: false,
                     held: false,
@@ -2818,6 +2822,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 turn_opts: None,
                 voice: None,
                 carry_on: false,
+                carry_on_at: None,
                 queued_at: 1,
                 hold_on_restart: false,
                 held: false,
@@ -2945,10 +2950,6 @@ async fn every_end_of_a_turn_reaches_the_wait_for_a_usage_limit() {
                 .await
                 .unwrap();
             let mut record = running.clone();
-            Box::pin(finalize_completed(&deps, &session, &mut record, None))
-                .await
-                .unwrap();
-            let mut record = running;
             Box::pin(finalize_cancelled(
                 &deps,
                 &session,
@@ -2957,6 +2958,11 @@ async fn every_end_of_a_turn_reaches_the_wait_for_a_usage_limit() {
             ))
             .await
             .unwrap();
+            // Last: it reads all records, and then knows that this store keeps none.
+            let mut record = running;
+            Box::pin(finalize_completed(&deps, &session, &mut record, None))
+                .await
+                .unwrap();
         })
         .await;
     let of_wait = |function: &str| -> Vec<Value> {
@@ -3431,6 +3437,7 @@ async fn queue_three_messages(deps: &Deps) {
             turn_opts: None,
             voice: None,
             carry_on: false,
+            carry_on_at: None,
             queued_at,
             hold_on_restart: false,
             held: false,
@@ -3532,6 +3539,7 @@ async fn queue_notification_then_message(deps: &Deps) {
             turn_opts: None,
             voice: None,
             carry_on: false,
+            carry_on_at: None,
             queued_at,
             hold_on_restart: false,
             held: false,
@@ -4432,6 +4440,7 @@ async fn finalize_t1_after_queueing_a_notification(
         sender: None,
         voice: None,
         carry_on: false,
+        carry_on_at: None,
         queued_at: 1,
         channel: None,
         written_at: None,

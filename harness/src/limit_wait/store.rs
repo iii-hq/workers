@@ -46,15 +46,14 @@ pub(super) async fn get(deps: &Deps, session_id: &str) -> Result<Option<Wait>, H
 /// Every record, the chat that hit its limit first coming first.
 pub(super) async fn all(deps: &Deps) -> Result<Vec<Wait>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
+    let writes = deps.limit_waits.writes();
     let rows: Vec<Value> = crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
     let mut waits: Vec<Wait> = rows.iter().filter_map(parse).collect();
     waits.sort_by(|a, b| {
         let (a, b) = (&a.shown, &b.shown);
         (a.since_ms, &a.session_id).cmp(&(b.since_ms, &b.session_id))
     });
-    for wait in &waits {
-        deps.limit_waits.note(&wait.shown.session_id, Some(wait));
-    }
+    deps.limit_waits.note_read(&waits, writes);
     deps.limit_waits.unread.store(false, Ordering::SeqCst);
     Ok(waits)
 }

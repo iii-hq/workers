@@ -1236,7 +1236,22 @@ pub struct QueuedMessage {
     /// in `turn_opts`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub carry_on: bool,
+    /// When that was asked (epoch ms). Unlike `queued_at` it stays when the queue is reordered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_on_at: Option<i64>,
     pub queued_at: i64,
+}
+
+impl QueuedMessage {
+    /// When its send asked to be carried on (`options.carry_on`), if it did: as it was
+    /// queued, so delivered twice it asks for nothing anew. News asks for nothing.
+    pub(crate) fn carry_on_asked_at(&self) -> Option<i64> {
+        let (asks, at) = match &self.turn_opts {
+            Some(opts) => (opts.carry_on && !opts.news, opts.carry_on_at),
+            None => (self.carry_on, self.carry_on_at),
+        };
+        asks.then(|| at.unwrap_or(self.queued_at))
+    }
 }
 
 /// Enqueue a message under a fresh unique key — a blind write, safe without
@@ -1993,6 +2008,7 @@ mod tests {
                 turn_opts: None,
                 voice: None,
                 carry_on: false,
+                carry_on_at: None,
                 queued_at: at,
                 hold_on_restart: false,
                 held: false,

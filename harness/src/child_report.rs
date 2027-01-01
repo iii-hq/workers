@@ -793,7 +793,7 @@ pub(crate) async fn say_over(deps: &Deps, last: &ChildTurn) {
                     asks,
                     turn.account.as_ref(),
                     None,
-                    None,
+                    turn.stopped_by.as_ref(),
                 )
                 .await;
         }
@@ -813,7 +813,7 @@ pub(crate) async fn say_over(deps: &Deps, last: &ChildTurn) {
                     asks,
                     None,
                     None,
-                    None,
+                    turn.stopped_by.as_ref(),
                 )
                 .await;
         }

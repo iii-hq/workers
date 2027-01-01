@@ -82,8 +82,7 @@ pub(super) fn go_on<'a>(
                 record.continues = true;
                 record.owes_completion = false;
                 record.exchange_finished = false;
-                record.options.carry_on = row.carry_on;
-                record.options.news = false;
+                record.options.carry_on_only_for(std::slice::from_ref(&row));
                 if let Some(picks) = &row.picks {
                     picks.apply(&mut record.options);
                 }

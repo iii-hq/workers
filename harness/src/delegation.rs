@@ -438,6 +438,7 @@ pub(crate) async fn spawn(
         person: false,
         carry_on: false,
         news: false,
+        carry_on_at: None,
         already_runs: false,
         asked_now: false,
     };
