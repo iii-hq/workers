@@ -17,6 +17,7 @@ cron::state::compare-and-set
 cron::state::get
 cron::state::list
 engine::observers::dispose
+gantry::middleware
 harness::agent-named
 harness::ask::answer
 harness::ask::dismiss
@@ -50,6 +51,7 @@ harness::outside::feed
 harness::outside::judge
 harness::outside::on-event
 harness::regenerate-title
+harness::retry
 harness::side-chat::said
 harness::state::compare-and-set
 harness::state::get
@@ -64,6 +66,7 @@ iii::background::on-changed
 iii::background::read
 iii::background::stop
 kanban::question::answer
+laptop::gantry::middleware
 laptop::mcp-server::handler
 laptop::shell::kill-session-jobs
 mcp-client::login::start

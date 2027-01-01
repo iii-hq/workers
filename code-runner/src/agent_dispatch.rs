@@ -201,6 +201,8 @@ const CALL_FOR_THE_CALLER: &[&str] = &[
     "bridge.invoke_async",
     // An MCP client's request, whose tools call any function.
     "mcp-server::handler",
+    // A call made on opengantry's governed port.
+    "gantry::middleware",
     // Its code has an engine connection of its own.
     "sandbox-code-runner::run",
     "sandbox-code-runner::register_function",
@@ -314,7 +316,12 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || IIICLOUD_PERSONS.contains(&function_id)
         || HARNESS_PERSONS.contains(&function_id)
         || CREDENTIALS.contains(&function_id)
-        || CALL_FOR_THE_CALLER.contains(&function_id)
+        // Of another machine too: an old mesh writes its name before the id.
+        || CALL_FOR_THE_CALLER.iter().any(|id| {
+            function_id
+                .strip_suffix(id)
+                .is_some_and(|machine| machine.is_empty() || machine.ends_with("::"))
+        })
         || PASS_ON.contains(&function_id)
         || is_provider_credential(function_id)
         // Another harness's turn controls (a message typed into its running

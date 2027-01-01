@@ -251,6 +251,10 @@
   With another address it is a call elsewhere, as before.
 - **No agent calls `mcp-server::handler`.** It is where MCP clients from outside call in. fp
   refuses it as a step too.
+- **No agent calls `gantry::middleware` or `harness::retry`, whatever its policy says.** The first
+  is for opengantry's governed listener and makes the call it is given: an agent makes that call
+  itself. The second is the person's choice on a failed turn. fp refuses both as a step, and
+  code-runner to a script.
 - **An agent's validator and the conditions of its observers say whose conversation they
   are for.** The harness called both without the mark every other call of a conversation
   carries, so a worker that keeps conversations apart couldn't tell whose they were.

@@ -714,11 +714,13 @@ fn forbidden_unprefixed_step(
                 // It calls any function_id later with the queue worker's
                 // authority, so a step could reach what this list refuses. A
                 // bridge calls any at once, on the engine it is connected to,
-                // and an MCP client's request any on this one.
+                // and an MCP client's request, or a call made on opengantry's
+                // governed port, any on this one.
                 | "engine::queue::enqueue"
                 | "bridge.invoke"
                 | "bridge.invoke_async"
                 | "mcp-server::handler"
+                | "gantry::middleware"
                 // The queue worker's own names for the `iii::` calls: publish,
                 // put back, throw away. `replace` runs a stored call again
                 // with what the step gives it, and `waiting` reads messages no
@@ -1653,6 +1655,9 @@ pub(crate) mod tests {
             ("bridge.invoke_async", "bus-internal"),
             ("laptop::bridge.invoke", "bus-internal"),
             ("mcp-server::handler", "bus-internal"),
+            ("laptop::mcp-server::handler", "bus-internal"),
+            ("gantry::middleware", "bus-internal"),
+            ("laptop::gantry::middleware", "bus-internal"),
             ("security-scan::state::get", "operator-only state"),
             ("storage::on-config-change", "lifecycle"),
             ("database::execute", "read-only"),
