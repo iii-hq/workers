@@ -233,11 +233,15 @@ fn what_modes_mean(name: &str, manual: bool, auto: bool) -> Vec<(String, Value)>
         .collect()
 }
 
-/// The strictest of Codex's modes where the chat's option `id` has it: of a
-/// session from before its start mode was kept, that is the one it stays in.
+/// What the chat's option `id` has, where the chat's permission mode never gives
+/// it: `read-only` or a permission profile of the person's. Of a session from
+/// before its start mode was kept, that is the one it stays in.
 pub(crate) fn kept_strict(record: &ChatRecord, id: &str) -> Option<OptionValue> {
-    let strict = OptionValue::Text("read-only".into());
-    record.values.get(id).filter(|now| **now == strict).cloned()
+    let given = ["workspace-write", "agent", "agent-full-access"];
+    let own = |now: &&OptionValue| {
+        matches!(now, OptionValue::Text(now) if !given.contains(&now.as_str()))
+    };
+    record.values.get(id).filter(own).cloned()
 }
 
 /// A chat's permission mode, as approval-gate has it.

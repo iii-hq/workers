@@ -2002,11 +2002,13 @@ fn resumed_in(start: &str, now: &str) -> Value {
 }
 
 /// Prevents: a session from before its start mode was kept that leaves
-/// `read-only` once the chat's permission mode sets the agent's.
+/// `read-only`, or the person's permission profile, once the chat's permission
+/// mode sets the agent's.
 #[tokio::test]
-async fn an_older_session_in_read_only_stays_there() {
+async fn an_older_session_in_a_mode_of_its_own_stays_there() {
     for (now, wanted) in [
         ("read-only", vec![]),
+        (LOCKED, vec![]),
         // Any other doesn't say how strict it was meant to be.
         ("agent-full-access", vec!["workspace-write"]),
     ] {
@@ -2019,6 +2021,22 @@ async fn an_older_session_in_read_only_stays_there() {
         assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
         assert_eq!(given(&s), wanted, "{now}");
     }
+}
+
+/// Prevents: a message that goes out in a mode that asks nobody, because the
+/// agent's answer no longer lists the mode the chat's asked for.
+#[tokio::test]
+async fn a_mode_that_is_gone_from_the_answer_fails_the_turn() {
+    let model = select("model", "fake-smart", &["fake-fast", "fake-smart"]);
+    let mut script = codex("agent");
+    script["answers"]["session/set_config_option"] = json!({"result": {"configOptions": [model]}});
+    let s = following(script, json!({}), "manual").await;
+    let failed = run(&s, "s1", "t1").await;
+    assert_eq!(
+        failed["reason"],
+        "Fake has no mode \"workspace-write\" any more. Pick a mode in the composer."
+    );
+    assert!(logged(&s, "session/prompt").is_empty());
 }
 
 /// Prevents: an agent that stays in the mode the chat had set, because the

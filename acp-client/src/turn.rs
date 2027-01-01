@@ -1404,20 +1404,28 @@ impl Turn {
                 }
             }
             // Else the agent would go on in a mode that asks nobody.
-            if by_chat.is_some()
-                && let Some((_, Some(now))) = live.values.reported(&id)
-                && now != value
-            {
-                let (value, now) = (json!(value), json!(now));
-                return Err(Failure::Other(format!(
-                    "{name} did not take the mode {value}: it reports {now}. Pick a mode in the composer."
-                )));
+            if by_chat.is_some() {
+                let value = json!(value);
+                let what = match live.values.reported(&id) {
+                    Some((_, now)) if now.as_ref().is_none_or(|now| json!(now) == value) => None,
+                    Some((_, now)) => {
+                        let now = json!(now);
+                        Some(format!("did not take the mode {value}: it reports {now}"))
+                    }
+                    // Its answer has a list without the mode.
+                    None => Some(format!("has no mode {value} any more")),
+                };
+                if let Some(what) = what {
+                    return Err(Failure::Other(format!(
+                        "{name} {what}. Pick a mode in the composer."
+                    )));
+                }
             }
             if back.is_some() {
                 // Not back yet, the agent only asks more: the next turn sets it again.
                 let is_back = match live.values.reported(&id) {
-                    Some((_, Some(now))) => now == value,
-                    _ => true,
+                    Some((_, now)) => now.is_none_or(|now| now == value),
+                    None => false,
                 };
                 // Else a value nobody picked would win from the next turn on.
                 let forgotten = !is_back

@@ -13,6 +13,33 @@ import {
 } from '@/lib/backend/approval-settings'
 import { errText } from '@/lib/errors'
 
+/**
+ * The last change of the mode out of each chat, by session; none once the gate
+ * answered it, which gives what it was refused with, or null. It belongs to
+ * the chat and not to a view of it: who leaves the chat and comes back while
+ * one is out has their next change behind it all the same.
+ */
+const tails = new Map<string, Promise<unknown>>()
+
+/** What the chat's last change was refused with, or null, once none is out. */
+async function drained(sessionId: string): Promise<unknown> {
+  let refusal: unknown = null
+  for (let tail = tails.get(sessionId); tail; tail = tails.get(sessionId))
+    refusal = await tail
+  return refusal
+}
+
+/**
+ * Settles once no change of the chat's mode is out, also one made meanwhile;
+ * rejects when the last one was refused. Null with none out.
+ */
+export function modeChanges(sessionId: string): Promise<void> | null {
+  if (!tails.has(sessionId)) return null
+  return drained(sessionId).then((refusal) => {
+    if (refusal !== null) throw refusal
+  })
+}
+
 interface UseApprovalSettingsResult {
   settings: ApprovalSettings
   loaded: boolean
@@ -54,8 +81,6 @@ export function useApprovalSettings(
   const changeRef = useRef(0)
   /** The settings the gate last answered with. */
   const heldRef = useRef(DEFAULT_APPROVAL_SETTINGS)
-  /** The chat's last change of the mode, settled once the gate answered it. */
-  const pendingRef = useRef<{ sessionId: string; done: Promise<void> }>(null)
 
   useEffect(() => {
     activeRef.current = sessionId
@@ -70,6 +95,8 @@ export function useApprovalSettings(
     let cancelled = false
     void (async () => {
       try {
+        // What another view of the chat still has out counts before the read.
+        if (tails.has(sessionId)) await drained(sessionId)
         const read = await getApprovalSettings(sessionId)
         if (cancelled || activeRef.current !== sessionId) return
         const fetched = read.settings
@@ -135,35 +162,52 @@ export function useApprovalSettings(
       setSettings((s) => ({ ...s, mode, mode_set_at: Date.now() }))
       // One at a time: two at once could reach the gate in the other order,
       // and a read after a refusal could miss one still on its way.
-      const pending = pendingRef.current
-      const before = pending?.sessionId === sessionId ? pending.done : null
-      const make = async () => {
+      const before = tails.get(sessionId)
+      // What the gate holds, not what was shown before: that can be an
+      // earlier change it refused too. Its list of deciders may be new.
+      const showHeld = async () => {
+        const read = await getApprovalSettings(sessionId, {
+          timeoutMs: MODE_TIMEOUT_MS,
+        }).catch(() => null)
+        if (!last()) return
+        if (read) {
+          heldRef.current = read.settings
+          setLockedReason(read.lockedReason)
+        }
+        setSettings(heldRef.current)
+      }
+      const make = async (): Promise<unknown> => {
         await before
+        // A later one is out already, from here or another view of the chat:
+        // this one would only hold until that one comes.
+        if (before && tails.get(sessionId) !== tail) return null
         try {
           const next = await setApprovalMode(sessionId, mode)
           if (activeRef.current === sessionId) heldRef.current = next
           if (last()) setSettings(next)
+          return null
         } catch (err) {
           console.error('[approval-settings] set_mode failed', err)
           // A later change shows its own answer.
-          if (!last()) return
-          // What the gate holds, not what was shown before: that can be an
-          // earlier change it refused too. Its list of deciders may be new.
-          const read = await getApprovalSettings(sessionId, {
-            timeoutMs: MODE_TIMEOUT_MS,
-          }).catch(() => null)
-          if (!last()) return
-          if (read) {
-            heldRef.current = read.settings
-            setLockedReason(read.lockedReason)
+          if (last()) {
+            await showHeld()
+            if (last()) setModeError(errText(err))
           }
-          setSettings(heldRef.current)
-          setModeError(errText(err))
+          return err
         }
       }
-      const done = make()
-      pendingRef.current = { sessionId, done }
-      return done
+      const tail = make()
+      tails.set(sessionId, tail)
+      return tail.then(async () => {
+        if (tails.get(sessionId) === tail) {
+          tails.delete(sessionId)
+          return
+        }
+        // Another view of the chat made a later one: this one shows that.
+        if (!last()) return
+        await drained(sessionId)
+        await showHeld()
+      })
     },
     [sessionId],
   )
