@@ -65,6 +65,10 @@ stop) touch "$root/stopped" ;;
       esac
       printf '{"type":"user","uuid":"i-%s","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}\n' "$uuid" >> "$file"
       printf '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","num_turns":1,"user_message_uuids":["%s"]}\n' "$uuid" ;;
+    *'"type":"control_response"'*)
+      printf '%s\n' "$line" >> "$root/replies"
+      [ -e "$root/no-result" ] && continue
+      printf '%s\n' '{"type":"user","uuid":"out","message":{"content":[{"type":"tool_result","tool_use_id":"call1","content":"done"}]}}' >> "$file" ;;
     *'"type":"user"'*)
       # Read only once the command before it made room.
       case "$last$line" in *long*'"priority":"next"'*) steered=$(field uuid); continue ;; esac
@@ -80,6 +84,10 @@ stop) touch "$root/stopped" ;;
       esac
       printf '{"type":"command_lifecycle","state":"started","command_uuid":"%s"}\n' "$uuid"
       printf '{"type":"user","uuid":"%s","message":{"role":"user","content":"%s"}}\n' "$uuid" "$(field content)" >> "$file"
+      case "$line" in *wait-card*)
+        printf '%s\n' '{"type":"assistant","uuid":"in","message":{"id":"ask","content":[{"type":"tool_use","id":"call1","name":"Bash","input":{"command":"touch rye"}}]}}' >> "$file"
+        echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_use_id":"call1","tool_name":"Bash","input":{"command":"touch rye"}}}' ;;
+      esac
       case "$line" in *long*)
         echo '{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"sleep 99"}}]}}' ;;
       esac
@@ -864,6 +872,9 @@ async fn a_session_open_in_a_terminal_as_well_goes_on_in_the_background() {
     assert_eq!(w.settle_way("c1").await, Way::Background);
     w.stop();
 }
+
+#[path = "after_tests.rs"]
+mod after_tests;
 
 /// The harness still runs `turn` when the next worker asks.
 fn still_runs(w: &Worker, turn: &'static str) {

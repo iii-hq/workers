@@ -830,7 +830,11 @@ off unless you set it.
   with the message when Claude Code never got it, else with `continue`; a command
   that was cut is not run again by itself. Once for each turn, and not for a
   slash command. It goes on without skipped permission prompts, so it may stop at
-  a card. A turn that goes on after a card's answer ends with the worker.
+  a card. After a permission, plan or question card, it continues only within
+  15 minutes of the answer and when the transcript shows how the call ended.
+  If that is unclear the Chat says so. No answer goes to a second call. A
+  card that still waits loses its process and is withdrawn. A folder trust
+  check still runs before Claude Code starts.
 - **A process nobody uses** for 15 minutes ends, unless a command, a sub-agent or
   a timer of Claude's still needs it. The next message starts another in the
   same session.

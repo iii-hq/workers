@@ -531,6 +531,11 @@ impl Worker {
             };
             return self.ensure_link(id, start).await;
         }
+        if self.continuing(id, asking.as_deref()) {
+            return Err(EnsureError::Failed(
+                "The conversation no longer runs over the stream. Send the message again.".into(),
+            ));
+        }
         // A session started before the skip setting: what its transcript
         // says, read once (`skip.rs`).
         self.settle_skip_seen(id).await;
@@ -1634,6 +1639,8 @@ impl Worker {
                 turn.want = Some(want.clone());
                 turn.entry = entry.clone();
             }
+            let answer = matches!(plan, Plan::Answer | Plan::Follow { wake: true, ended: false });
+            link::after::follow(s, &turn_id, answer);
             s.turn = Some(turn);
             Some((plan, message, entry, recovering))
         })
@@ -1649,6 +1656,12 @@ impl Worker {
             }
             None => (None, Value::Null, None),
         };
+        if self.with(&session_id, |s| {
+            s.began.as_ref().is_some_and(|b| b.turn == turn_id)
+        }) == Some(true)
+        {
+            self.save_state();
+        }
         match plan {
             Some(Plan::Follow { wake, ended }) => {
                 tracing::info!(turn = %turn_id, "turn follows {}", if wake { "output that started by itself" } else { "a prompt typed in the terminal" });
@@ -2026,7 +2039,11 @@ impl Worker {
         want: &Want,
         found: Option<Vec<Value>>,
     ) -> Option<String> {
-        self.with(id, |s| s.owes_unsent = Some(want.clone()));
+        self.with(id, |s| {
+            if s.way != Way::Stream {
+                s.owes_unsent = Some(want.clone());
+            }
+        });
         let turn = self.trust_and_start(id, turn_id, want, found).await;
         self.with(id, |s| s.owes_unsent = None);
         turn
@@ -2093,6 +2110,12 @@ impl Worker {
             fail("The folder was not trusted.".into()).await;
             return None;
         }
+        // A closed card alone does not say that the folder was trusted.
+        self.with(id, |s| {
+            if s.way == Way::Stream {
+                s.owes_unsent = Some(want.clone());
+            }
+        });
         // Trusted in the folder the conversation's account runs in, which
         // keeps its own answers (`.claude.json`).
         let config = self.claude_config(id);
@@ -2148,6 +2171,10 @@ impl Worker {
                             return None;
                         }
                         t.prompt_seen = false;
+                        if s.way == Way::Stream {
+                            t.want = Some(want.clone());
+                            t.untyped = s.unsent.is_some();
+                        }
                         Some(t.id.clone())
                     })
                     .flatten();
@@ -2317,7 +2344,7 @@ impl Worker {
                 if turn.left {
                     s.left_ended = Some(turn.id.clone());
                 }
-                s.began = None;
+                link::after::ended(s, &turn, keep_cards);
                 dropped =
                     status != "cancelled" && !keep_cards && crate::cli::behind::put_back(s, &turn);
                 s.last_end = Some(LastEnd {
@@ -3613,7 +3640,9 @@ impl Worker {
                     !s.steers.is_empty() || !s.behind.is_empty()
                 })
                 .unwrap_or(false);
-            if self.go_on_after_restart(&id, turn_id).await {
+            if status["open_asks"].as_u64().unwrap_or(0) == 0
+                && self.go_on_after_restart(&id, turn_id).await
+            {
                 continue;
             }
             let running = match &bg_id {

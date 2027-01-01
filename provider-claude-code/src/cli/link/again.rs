@@ -28,6 +28,10 @@ pub struct Began {
     pub want: Want,
     /// It was a command: `continue` would not run it again.
     pub command: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) cards: Vec<super::after::Card>,
+    #[serde(skip)]
+    pub(super) between: bool,
     /// The ids it was sent under and that no line read so far carries.
     pub lines: Vec<String>,
     /// The turn went on after a restart already.
@@ -54,6 +58,14 @@ pub struct Left {
 }
 
 impl Worker {
+    pub(crate) fn continuing(&self, id: &str, turn: Option<&str>) -> bool {
+        self.with(id, |s| {
+            s.began
+                .as_ref()
+                .is_some_and(|b| b.again && Some(b.turn.as_str()) == turn)
+        }) == Some(true)
+    }
+
     /// Whether the worker stops with the message of `turn` not sent: the next
     /// one begins the turn. Only over the stream, where Claude Code ends too.
     pub(crate) fn left_unsent(
@@ -83,7 +95,7 @@ impl Worker {
         self.leaves(id, |s| {
             let turn = s.turn.as_ref().filter(|t| !t.stopping)?;
             // Its trust card has its answer.
-            let trusted = s.owes_unsent.is_some() && s.asks.is_empty();
+            let trusted = s.owes_unsent.is_some() && turn.want.is_none() && s.asks.is_empty();
             let mut noted = s.began.iter();
             let sent = noted.any(|b| b.turn == turn.id && !b.unsent);
             if sent || !(turn.to_be_read() || trusted) {
@@ -129,8 +141,15 @@ impl Worker {
     /// one Claude Code began by itself.
     pub(crate) fn began_now(&self, s: &Sess) -> Option<Began> {
         let mut began = s.began.clone()?;
-        let goes_on =
-            |turn: &Turn| turn.id == began.turn && !turn.stopping && (!turn.wake || began.unsent);
+        if began.between
+            || !s.asks.is_empty()
+            || began.cards.iter().any(|card| card.answered.is_none())
+        {
+            return None;
+        }
+        // Even a turn opened by a notice can send the message held for trust,
+        // or follow the call its card answered. Other notices have no Began.
+        let goes_on = |turn: &Turn| turn.id == began.turn && !turn.stopping;
         // With no turn yet, the worker has just started.
         if !s.turn.as_ref().is_none_or(goes_on) {
             return None;
@@ -170,7 +189,7 @@ impl Worker {
                 began.reads = false;
             }
         });
-        if !self.turn_is(id, turn_id) {
+        if !self.turn_runs(id, turn_id) {
             return true;
         }
         self.give_up_steers(id, "Claude Code ended with the worker")
@@ -190,7 +209,7 @@ impl Worker {
             self.end_left_turn(id, turn_id, "completed", json!({}));
             return true;
         }
-        if began.again || (arrived && began.command) {
+        if began.again || began.command {
             if !arrived && began.message != retry_message() {
                 // "Try again" sends the message, not `continue`.
                 self.with(id, |s| {
@@ -202,8 +221,15 @@ impl Worker {
             }
             return false;
         }
-        // A continuation uses the options of the last launch.
-        let want = if arrived { Want::default() } else { began.want };
+        if let Some(reason) = super::after::refusal(&began.cards, &last, crate::cli::util::now_ms())
+        {
+            self.with(id, |s| s.failure = None);
+            self.end_left_turn(id, turn_id, "failed", json!({ "reason": reason }));
+            return true;
+        }
+        // Even an unsent message may have been waiting for folder trust.
+        let mut want = if arrived { Want::default() } else { began.want };
+        want.skip_permissions = Some(false);
         let (message, entry) = match arrived {
             true => (retry_message(), None),
             false => (began.message, began.entry),
@@ -240,7 +266,10 @@ impl Worker {
 
 pub(super) fn note(s: &mut Sess, turn: &str, entry: Option<&str>, message: &Value, unsent: bool) {
     let again = s.began.as_ref().is_some_and(|b| b.turn == turn && b.again);
-    let command = s.turn.as_ref().is_some_and(|t| t.slash);
+    let command = s.turn.as_ref().is_some_and(|t| t.slash)
+        || crate::cli::delegated::message_words(message)
+            .trim_start()
+            .starts_with('/');
     s.began = Some(Began {
         turn: turn.into(),
         entry: entry.map(str::to_string),

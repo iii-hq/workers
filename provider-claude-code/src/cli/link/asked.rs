@@ -62,6 +62,9 @@ impl Worker {
         let abort = Abort::default();
         waiting.0.insert(asked.clone(), abort.clone());
         let session = self.with(id, |s| s.claude_session_id.clone()).flatten();
+        let card = self
+            .with(id, |s| super::after::asked(s, &request))
+            .flatten();
         let event = event(&request, session.as_deref());
         let (me, open, conversation) = (self.clone(), open.clone(), id.to_string());
         tokio::spawn(async move {
@@ -71,11 +74,19 @@ impl Worker {
                 None
             };
             if !abort.aborted() {
+                let delivered = output.is_some();
                 let answer = answer(output, &request);
                 if answer["interrupt"] == true {
                     open.cut_short();
                 }
-                let _ = open.link.answer(&asked, Ok(answer));
+                let goes_on = delivered && answer["interrupt"] != true;
+                if open.link.answer(&asked, Ok(answer)).is_ok()
+                    && goes_on
+                    && let Some(key) = card
+                {
+                    me.with(&conversation, |s| super::after::sent(s, &key));
+                    me.save_state();
+                }
             }
         });
     }

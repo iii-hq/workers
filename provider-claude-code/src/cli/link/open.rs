@@ -433,8 +433,14 @@ impl Open {
                 if worker.links.closed() {
                     return Err(Failed::Gone);
                 }
+                let command = content
+                    .as_array()
+                    .is_some_and(|blocks| super::skill::needs_own_turn(blocks));
                 self.queue(&mut course, Some(turn), content)?;
                 super::again::note(s, turn, entry, message, false);
+                if let Some(began) = &mut s.began {
+                    began.command |= command;
+                }
                 Ok(true)
             })
             .unwrap_or(Ok(false))
