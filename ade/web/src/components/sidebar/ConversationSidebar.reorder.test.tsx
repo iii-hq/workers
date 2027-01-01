@@ -67,6 +67,9 @@ function drag() {
   const dataTransfer = {
     effectAllowed: 'uninitialized',
     dropEffect: 'none',
+    get types() {
+      return [...data.keys()]
+    },
     setData: (type: string, value: string) => data.set(type, value),
     getData: (type: string) => data.get(type) ?? '',
   }
