@@ -1351,7 +1351,9 @@ what they write with, which the engine names: the iii apps, the ADE,
 `harness-tui`, `slack`, `telegram-bot`, `voice` and Claude Code. A message of
 any other worker is cut, whatever it says of itself. So is the title of a chat whose
 agent writes to another one or stops it: a person may have begun that chat with the
-key they stored later, and the other chat's model reads it. An answer that `secrets`
+key they stored later, and the other chat's model reads it. The apps shorten the
+title they make of a first message to 60 characters, so one may have only the
+beginning of a value in it, and that is not recognised. An answer that `secrets`
 could not check is held back, with `private_value_check_failed`, or
 `private_value_check_late` when it was too long to be checked in ten seconds.
 While `secrets` is not there at all, as when it is updated, only the
