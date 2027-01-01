@@ -198,8 +198,10 @@ stopped: the log says so once.
 
 **The move goes one way.** Once this worker has taken over what `home` kept, a `home` of before 0.3 can't have it back:
 put in again, it reads and changes nothing and answers `HOME_STATE_UNAVAILABLE`, "a newer home worker wrote the board:
-update this one. Nothing was changed". The Dashboard is still this worker's then, and the old records stay in State,
-with a mark that they moved.
+update this one. Nothing was changed". **The iii app does not say so.** What you change looks done and stays on that
+device alone until this worker is back, and a computer that is new to the engine shows the Dashboard everyone begins
+with. Nothing is lost: the Dashboard is still this worker's, and the old records stay in State, with a mark that they
+moved.
 
 `iii call compose::update worker=home` brings this worker. It takes over the views and their widgets, the chat, what you
 chose for the Context, and the last 200 changes, which can still be undone.
