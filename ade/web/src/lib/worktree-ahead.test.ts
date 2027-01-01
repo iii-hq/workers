@@ -12,11 +12,7 @@ vi.mock('@/lib/working-dir', () => ({
   fetchNewChatWorkingDir: async () => null,
 }))
 
-import {
-  beginChatStart,
-  startNewChat,
-  stopChatStart,
-} from '@/lib/chat-start'
+import { beginChatStart, startNewChat, stopChatStart } from '@/lib/chat-start'
 import { noteAhead, takeBackLeftOvers, WAITS_MS } from '@/lib/unused-worktrees'
 import {
   BEGINS_MS,
