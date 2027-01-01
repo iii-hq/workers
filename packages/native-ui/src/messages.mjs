@@ -89,7 +89,7 @@ const ELSEWHERE = 0
  * did. A host keeps one for each script that runs. A message is told by its instance id, from 1. `now`: ms of one clock.
  *
  * The file of a piece is judged by the message the piece is in: a host knows which. A request of the script (`iii.call`,
- * words for the clipboard) doesn't say what asked, so it is judged by all there is of the worker.
+ * words for the clipboard, a file of the person's that begins to go) doesn't say what asked, so it is judged by all there is of the worker.
  */
 export class MessageRule {
   /** `declarations`: the worker's messages, `{id, reads?}`. */

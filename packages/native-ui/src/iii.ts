@@ -374,7 +374,9 @@ export interface PickedFile {
    * known to be there, or begins again when `target` isn't the same. **A
    * piece may come twice**: the function looks at `$offset` and takes once
    * what it has. It goes on when the person leaves
-   * the page. `invalid` once it was all sent, or dropped; `busy` while it is
+   * the page; one that begins with only messages of the worker in the Chat
+   * needs what a call of `fn` needs there, else `forbidden`.
+   * `invalid` once it was all sent, or dropped; `busy` while it is
    * being sent; `unreadable` when the file changed or is gone; `cancelled`
    * when it was dropped meanwhile.
    */
@@ -402,7 +404,8 @@ export interface Files {
    * Lets the person choose, in the system's own way: photos, the camera and
    * files on a phone or a tablet, the system's dialog on a computer. Within
    * 5 s of a touch of theirs on a page, one that `iii.mic.start` would take
-   * too, and used up the same: else `forbidden`, and always from a widget.
+   * too, and used up the same: else `forbidden`, and always from a widget
+   * or a message of the Chat.
    * Nothing is sent: that is each file's `sendTo`. Nothing chosen: both lists
    * are empty, no error. `busy` while the person is choosing already, `quota`
    * when the app keeps too many files of this worker (40, or 1 GiB: send or
