@@ -115,23 +115,25 @@ function Panes() {
   )
 }
 
+/** The clock is the test's own: nothing here waits for real time. */
+const pass = () => act(() => vi.advanceTimersByTimeAsync(20))
+
 async function run(action: () => void) {
   await act(async () => action())
-  await act(async () => {
-    await new Promise((done) => setTimeout(done, 20))
-  })
+  await pass()
 }
 
 /** Until `check` holds, with what happens meanwhile drawn. */
 async function until(check: () => void) {
-  // An `act` for each look: React draws nothing until one has ended.
-  await vi.waitFor(
-    async () => {
-      await act(() => new Promise<void>((done) => setTimeout(done, 20)))
-      check()
-    },
-    { timeout: 4_000 },
-  )
+  for (let left = 200; ; left--) {
+    // An `act` for each look: React draws nothing until one has ended.
+    await pass()
+    try {
+      return check()
+    } catch (error) {
+      if (left === 0) throw error
+    }
+  }
 }
 
 /** Until no panel is on its way in or out. */
@@ -168,6 +170,7 @@ const scrollTo = HTMLElement.prototype.scrollTo
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers()
   HTMLElement.prototype.scrollTo = vi.fn()
   // The workspace tab this browser tab had chosen last.
   window.sessionStorage.clear()
@@ -207,6 +210,7 @@ afterEach(async () => {
   for (const remove of unregister) remove()
   host.remove()
   HTMLElement.prototype.scrollTo = scrollTo
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -385,7 +389,7 @@ it('a sub-agent keeps its page when its own chat comes while the panel closes', 
   expect(workspace.activeTab.screens).toEqual(['chat', 'ext:ide'])
   await run(() => setPaneChatShown('home:pane-chat', 'a'))
   expect(workspace.activeTab.screens).toEqual(['chat'])
-}, 20_000)
+})
 
 it('a close that waits its turn counts where it was asked for', async () => {
   publishSessionParents([{ id: 'b', parent: 'a', since: 1 }])
@@ -406,4 +410,4 @@ it('a close that waits its turn counts where it was asked for', async () => {
     expect(Object.keys(server.chatPanels as object)).toEqual(['b'])
     expect(server.chatClosedPages).toMatchObject({ a: { pages: ['ext:ide'] } })
   })
-}, 20_000)
+})
