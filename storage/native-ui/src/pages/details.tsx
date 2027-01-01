@@ -14,7 +14,7 @@ import {
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { copyLink, download, openFile } from '../actions'
+import { copyLink, download } from '../actions'
 import { type Stored, whole } from '../api'
 import { hasPages, kindWords, nameOf } from '../kinds'
 import { faceOf } from '../piece'
@@ -71,10 +71,10 @@ const Face = (props: { file: Stored; onPress(): void }) => {
   )
 }
 
-/** The file, what is known of it, and what to do with it. */
-const About = (props: { file: Stored; files(): readonly Stored[] }) => {
-  const [f, wrong] = asItIs(() => props.file)
-  const open = () => openFile(f(), props.files)
+/** The file as it is now, what is known of it, and what to do with it. */
+const About = (props: { file: Stored; onWrong(why: string): void; onOpen(f: Stored): void }) => {
+  const f = () => props.file
+  const open = () => props.onOpen(f())
   return (
     <>
       <Show when={hasPages(f())} fallback={<Face file={f()} onPress={open} />}>
@@ -88,7 +88,7 @@ const About = (props: { file: Stored; files(): readonly Stored[] }) => {
           mime={f().content_type ?? undefined}
           size={f().size}
           none={<Face file={f()} onPress={open} />}
-          onError={wrong}
+          onError={(why: string) => props.onWrong(why)}
         />
       </Show>
       <Details of={f()} />
@@ -107,7 +107,7 @@ const About = (props: { file: Stored; files(): readonly Stored[] }) => {
   )
 }
 
-const More = (props: { onMenu(anchor: NodeRef | null): void }) => {
+const More = (props: { file: Stored; onMenu(anchor: NodeRef | null, f: Stored): void }) => {
   let more: NodeRef | undefined
   return (
     <IconButton
@@ -115,35 +115,48 @@ const More = (props: { onMenu(anchor: NodeRef | null): void }) => {
       icon="ellipsis"
       label="More"
       testTag="file-more"
-      onPress={() => props.onMenu(more ?? null)}
+      onPress={() => props.onMenu(more ?? null, props.file)}
     />
   )
 }
 
+/** What both do with a file: `onMenu` and `onOpen` get it as it is now, as its viewer does. */
+interface Shown {
+  file: Stored
+  onOpen(f: Stored): void
+  onMenu(anchor: NodeRef | null, f: Stored): void
+}
+
 /** The page beside a list. */
-export const Beside = (props: { file: Stored; files(): readonly Stored[]; onMenu(anchor: NodeRef | null): void }) => (
-  <Page title={nameOf(props.file.key)} testTag="beside" actions={<More onMenu={props.onMenu} />}>
-    <Column weight={1}>
-      <About file={props.file} files={props.files} />
-    </Column>
-  </Page>
-)
+export const Beside = (props: Shown) => {
+  const [f, wrong] = asItIs(() => props.file)
+  return (
+    <Page title={nameOf(f().key)} testTag="beside" actions={<More file={f()} onMenu={props.onMenu} />}>
+      <Column weight={1}>
+        <About file={f()} onWrong={wrong} onOpen={props.onOpen} />
+      </Column>
+    </Page>
+  )
+}
 
 const LAST = 380
 
 /** The last of the columns. Its title has a width of its own: the desktop gives no share to anything inside a sideways Scroll. */
-export const Last = (props: { file: Stored; files(): readonly Stored[]; onMenu(anchor: NodeRef | null): void }) => (
-  <Column width={LAST} height={-1} testTag="beside">
-    <Row gap={8} align="center" padding={[10, 8, 10, 16]}>
-      <Column width={LAST - 72}>
-        <Text role="strong" maxLines={2} overflow="middle">
-          {nameOf(props.file.key)}
-        </Text>
-      </Column>
-      <More onMenu={props.onMenu} />
-    </Row>
-    <Scroll weight={1}>
-      <About file={props.file} files={props.files} />
-    </Scroll>
-  </Column>
-)
+export const Last = (props: Shown) => {
+  const [f, wrong] = asItIs(() => props.file)
+  return (
+    <Column width={LAST} height={-1} testTag="beside">
+      <Row gap={8} align="center" padding={[10, 8, 10, 16]}>
+        <Column width={LAST - 72}>
+          <Text role="strong" maxLines={2} overflow="middle">
+            {nameOf(f().key)}
+          </Text>
+        </Column>
+        <More file={f()} onMenu={props.onMenu} />
+      </Row>
+      <Scroll weight={1}>
+        <About file={f()} onWrong={wrong} onOpen={props.onOpen} />
+      </Scroll>
+    </Column>
+  )
+}

@@ -48,14 +48,19 @@ export function FilePage(props: { page: PageRef }) {
   /** The one that the arrows went to. */
   const [gone, setGone] = createSignal<Stored>()
   const name = () => nameOf(gone()?.key ?? key)
-  const at = createMemo(() => {
+  /** As it is now, for all of the page; none until it is known. */
+  const [now, wrong] = asItIs(() => gone() ?? (first.error ? undefined : first()))
+  /** The one so many places on, in the list as it is now. */
+  const beside = (by: number): Stored | undefined => {
     const f = gone() ?? { bucket, key }
-    return files().findIndex((o) => o.bucket === f.bucket && o.key === f.key)
-  })
-  const more = createMemo(() => ({ before: at() > 0, after: at() >= 0 && at() < files().length - 1 }))
+    const all = files()
+    const at = all.findIndex((o) => o.bucket === f.bucket && o.key === f.key)
+    return at < 0 ? undefined : all[at + by]
+  }
+  const more = createMemo(() => ({ before: !!beside(-1), after: !!beside(1) }))
   const step = (by: number) => {
-    const next = files()[at() + by]
-    if (at() >= 0 && next) setGone(next)
+    const next = beside(by)
+    if (next) setGone(next)
   }
   const [info, setInfo] = createSignal(false)
   let dots: NodeRef | undefined
@@ -101,7 +106,7 @@ export function FilePage(props: { page: PageRef }) {
             label="More"
             testTag="more"
             onPress={() => {
-              const f = gone() ?? first()
+              const f = now()
               if (f)
                 void fileMenu(dots ?? null, f, {
                   taken: () => false,
@@ -122,7 +127,7 @@ export function FilePage(props: { page: PageRef }) {
         }
       >
         <Show
-          when={gone() ?? first()}
+          when={now()}
           fallback={
             <Column weight={1} align="center" justify="center">
               <Spinner testTag="loading" />
@@ -131,7 +136,7 @@ export function FilePage(props: { page: PageRef }) {
         >
           {(f) => (
             <>
-              <Whole file={f()} more={more()} onStep={step} />
+              <Whole file={f()} more={more()} onStep={step} onWrong={wrong} />
               <Sheet open={info()} title={name()} onDismiss={() => setInfo(false)}>
                 <Details of={f()} />
               </Sheet>
@@ -143,10 +148,17 @@ export function FilePage(props: { page: PageRef }) {
   )
 }
 
-function Whole(props: { file: Stored; more: { before: boolean; after: boolean }; onStep(by: number): void }) {
-  const [f, wrong] = asItIs(() => props.file)
+function Whole(props: {
+  file: Stored
+  more: { before: boolean; after: boolean }
+  onStep(by: number): void
+  onWrong(why: string): void
+}) {
+  const f = () => props.file
+  /** The picture that couldn't be drawn, in the version that couldn't. */
   const [failed, setFailed] = createSignal<string>()
-  const as = createMemo(() => (failed() === f().key ? 'none' : shownAs(f())))
+  const idOf = (it: Stored) => `${it.bucket}/${it.key}/${it.etag}`
+  const as = createMemo(() => (failed() === idOf(f()) ? 'none' : shownAs(f())))
   return (
     <Switch
       fallback={
@@ -161,7 +173,7 @@ function Whole(props: { file: Stored; more: { before: boolean; after: boolean };
           more={props.more}
           none={<NoPreview file={f()} />}
           onStep={(by: number) => props.onStep(by)}
-          onError={wrong}
+          onError={(why: string) => props.onWrong(why)}
         />
       }
     >
@@ -176,12 +188,21 @@ function Whole(props: { file: Stored; more: { before: boolean; after: boolean };
           weight={1}
           width={-1}
           a11yLabel={nameOf(f().key)}
-          onError={() => setFailed(f().key)}
+          onError={(why: string) => {
+            setFailed(idOf(f()))
+            props.onWrong(why)
+          }}
         />
       </Match>
       <Match when={as() === 'video'}>
         <Column weight={1} justify="center" padding={16}>
-          <Video testTag="video" src={whole(f())} label={nameOf(f().key)} width={-1} />
+          <Video
+            testTag="video"
+            src={whole(f())}
+            label={nameOf(f().key)}
+            width={-1}
+            onError={(why: string) => props.onWrong(why)}
+          />
         </Column>
       </Match>
     </Switch>

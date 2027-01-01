@@ -45,6 +45,8 @@ export interface Shop {
   after?: Promise<void>
   /** For a page of a folder after its first: what it waits for. */
   later?: (cursor: number) => Promise<void> | undefined
+  /** Until then what a file is, by its key, isn't answered. */
+  heads?: Record<string, Promise<void>>
   /** Until then no bytes of a file come. */
   gate?: Promise<void>
 }
@@ -140,7 +142,11 @@ export async function shop(given: Partial<Shop> = {}, options: Partial<TestHostO
         next_cursor: at + 1000 < all.length ? String(at + 1000) : null,
       }
     },
-    headObject: ({ bucket, key }: any) => s.files.find((f) => f.bucket === bucket && f.key === key),
+    headObject: async ({ bucket, key }: any) => {
+      const is = s.files.find((f) => f.bucket === bucket && f.key === key)
+      await s.heads?.[key]
+      return is
+    },
     readForMessage: async (ask: any) => {
       await s.gate
       return text('# Quay\n\nThe market opens on Tuesday.\n', ask)
@@ -168,7 +174,11 @@ export async function shop(given: Partial<Shop> = {}, options: Partial<TestHostO
     if (from) s.files.push({ ...from, key })
     return {}
   }
-  for (const fn of 'putObject deleteObject deleteBucket'.split(' ')) answers[fn] = () => ({})
+  answers.deleteObject = ({ bucket, key }: any) => {
+    s.files = s.files.filter((f) => f.bucket !== bucket || f.key !== key)
+    return {}
+  }
+  for (const fn of 'putObject deleteBucket'.split(' ')) answers[fn] = () => ({})
   const host = await createTestHost({
     bundle: inject('screens'),
     ns: 'storage',

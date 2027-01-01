@@ -3,6 +3,7 @@ import {
   type Bound,
   Column,
   createEffect,
+  createMemo,
   createSignal,
   EmptyState,
   IconButton,
@@ -20,6 +21,7 @@ import {
   Timestamp,
 } from '@iii-dev/native-ui'
 import { type Around, choose, fileMenu, findFile, folderMenu, newFolder, openFile, openFolder } from '../actions'
+import type { Stored } from '../api'
 import { FIND_KEY, filesTo, Header } from '../bring'
 import { type Row as Entry, type Folder, type Order, useFolder } from '../folder'
 import { nameOf } from '../kinds'
@@ -55,6 +57,8 @@ const change = (list: boolean) => {
   void iii.storage.set('folders', list ? 'list' : 'columns').catch(iii.reportError)
 }
 
+const same = (a?: Stored, b?: Stored) => a?.key === b?.key && a?.etag === b?.etag
+
 /** One folder, its files' sizes and dates, and the details of one beside it. */
 function ListView(props: { bucket: string; prefix: string; order: Order; onHere(folder: Folder): void }) {
   const bucket = props.bucket
@@ -62,16 +66,18 @@ function ListView(props: { bucket: string; prefix: string; order: Order; onHere(
   const folder = useFolder(bucket, prefix)
   props.onHere(folder)
   createEffect(() => folder.order() !== props.order && folder.sort(props.order))
-  const picked = () => {
-    const key = folder.selected()
-    return key === null ? undefined : folder.file(key)
-  }
+  /** Until it is gone from the folder, whoever took it. */
+  const picked = createMemo(
+    () => {
+      const key = folder.selected()
+      return key === null ? undefined : folder.file(key)
+    },
+    undefined,
+    { equals: same },
+  )
   const around: Around = {
     taken: folder.taken,
-    changed: () => {
-      folder.pick(null)
-      void folder.read()
-    },
+    changed: () => void folder.read(),
     files: folder.files,
     details: (f) => folder.pick(f.key),
   }
@@ -80,7 +86,7 @@ function ListView(props: { bucket: string; prefix: string; order: Order; onHere(
     const f = folder.file(row.key)
     if (!f) return
     if (isWide() && folder.selected() !== row.key) folder.pick(row.key)
-    else openFile(f, folder.files)
+    else openFile(f, around)
   }
   const menu = (row: Entry) => {
     if (row.folder) return void folderMenu(null, bucket, row.key)
@@ -141,7 +147,13 @@ function ListView(props: { bucket: string; prefix: string; order: Order; onHere(
           }
           detail={
             <Show when={picked()}>
-              {(f) => <Beside file={f()} files={folder.files} onMenu={(at) => void fileMenu(at, f(), around)} />}
+              {(f) => (
+                <Beside
+                  file={f()}
+                  onOpen={(it) => openFile(it, around)}
+                  onMenu={(at, it) => void fileMenu(at, it, around)}
+                />
+              )}
             </Show>
           }
         />
