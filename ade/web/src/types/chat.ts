@@ -1,6 +1,7 @@
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
 import type { MemoryNote } from '@/lib/memory-note'
+import type { ApprovalReach } from './iii-agent-event'
 
 /** Composite `provider::<catalog_model_id>` (matches harness models-catalog). */
 export const CATALOG_MODEL_KEY_SEP = '::' as const
@@ -294,6 +295,8 @@ export interface FunctionCallMessage extends BaseMessage {
   sessionId?: string
   /** Engine namespace of a held call — shown in the prompt and echoed on approval::resolve. */
   namespace?: string
+  /** What a held call can touch, for the one who decides. */
+  reach?: ApprovalReach
   /**
    * Present when this pending call is a filesystem-access grant request rather
    * than a plain function-call approval — renders `FilesystemAccessPrompt`
@@ -569,6 +572,8 @@ export interface MessagePatch {
   functionCallId?: string
   sessionId?: string
   namespace?: string
+  /** What a held call can touch, for the one who decides. */
+  reach?: ApprovalReach
   filesystemAccess?: {
     requestedRoot: string
     attemptedPath?: string

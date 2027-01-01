@@ -53,6 +53,14 @@ pub struct FunctionInfoOutput {
     pub private: bool,
     /// `false` when nobody may observe it.
     pub observable: bool,
+    /// What it reads, writes, deletes, connects to and calls, with how each is known. Absent: nobody
+    /// knows, which is not the same as nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effects: Option<Value>,
+    /// How well the effects are proved: `self-declared`, `declared`, `confirmed`, `enforced` or
+    /// `proven`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grade: Option<String>,
 }
 
 // ────────────────── registration ──────────────────────────────────────
@@ -166,6 +174,12 @@ async fn function_info(
         observer_count,
         private,
         observable,
+        effects: val.get("effects").cloned().filter(|v| !v.is_null()),
+        grade: val
+            .get("grade")
+            .and_then(Value::as_str)
+            .filter(|grade| *grade != "unknown")
+            .map(String::from),
     })
 }
 
@@ -226,6 +240,8 @@ mod tests {
             observer_count: 0,
             private: false,
             observable: true,
+            effects: None,
+            grade: None,
         };
         let v = serde_json::to_value(&output).unwrap();
         assert!(

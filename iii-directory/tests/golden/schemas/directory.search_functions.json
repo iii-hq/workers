@@ -47,6 +47,13 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "touches": {
+            "description": "What it reads, changes and reaches, itself and through others. Absent: nobody knows.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

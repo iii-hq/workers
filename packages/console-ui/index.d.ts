@@ -2524,11 +2524,25 @@ export interface CodeEditorQuickEdit {
   /** Label for the model when the console has no catalog to pick from. */
   modelLabel?: string | null
 }
+/** A place in a file: the first line and the first column are 1. */
+export interface CodeEditorPlace {
+  path: string
+  line: number
+  column: number
+  end: number
+}
 export interface CodeEditorProps {
   value: string
   onChange(next: string): void
   /** Monaco language id (`'markdown'`, `'json'`, `'yaml'`, …); unknown ids render plain. */
   language: string
+  /** The whole path of the file in the editor. When a worker of the mesh has a
+      language for it (a function registered with `metadata.language`), that
+      language replaces `language`: its colours, problems, completion, hover,
+      go to definition, rename and format. Ignored on older consoles. */
+  file?: string
+  /** Goes to a place in another file, for `file`. */
+  onOpenPlace?: (place: CodeEditorPlace) => void
   /** Class for the outer wrapper (borders, min-height, width). */
   className?: string
   placeholder?: string

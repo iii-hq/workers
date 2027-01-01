@@ -20,6 +20,7 @@
  */
 
 import {
+  type CodeEditorPlace,
   Button,
   ConfirmDialog,
   DirectoryPicker,
@@ -945,6 +946,15 @@ export function ShellExplorerPage({
       if (rel !== null) openFileTab(rel, { pin: true })
     },
     [revealFolder, openFileTab],
+  )
+
+  // Go to Definition into another file of this root.
+  const openPlace = useCallback(
+    (place: CodeEditorPlace) => {
+      const rel = rootRef.current === null ? null : relativeToRoot(place.path, rootRef.current)
+      if (rel !== null) openFileTab(rel, { pin: true, line: place.line, column: place.column })
+    },
+    [openFileTab],
   )
 
   const onDirtyChange = useCallback((relPath: string, dirty: boolean) => {
@@ -2960,6 +2970,7 @@ export function ShellExplorerPage({
                 onClose={closeActiveTab}
                 onAddToChat={addReferenceToChat}
                 conversationId={conversationId}
+                onOpenPlace={openPlace}
                 onQuickOpen={openQuickOpen}
               />
             ) : activeDiff !== null ? (

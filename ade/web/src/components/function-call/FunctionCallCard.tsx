@@ -38,6 +38,7 @@ import {
   isChromiumMissingCall,
 } from '@/components/onboarding/ChromiumMissingAction'
 import { AlwaysAllowButton } from '@/components/permissions/AlwaysAllowButton'
+import { ApprovalReachView } from '@/components/permissions/ApprovalReachView'
 import {
   type FilesystemAccessAction,
   FilesystemAccessPrompt,
@@ -1081,6 +1082,7 @@ export function FunctionCallCard({
               ? `Execution is paused until you approve or deny this call in namespace ${message.namespace}.`
               : 'Execution is paused until you approve or deny this call.'}
           </p>
+          <ApprovalReachView reach={message.reach} />
           <div className="flex items-center gap-2" data-approval-actions="">
             <Button
               data-message-action="approve"

@@ -99,10 +99,10 @@ description. BEFORE the FIRST call to a function this session, you must do this 
 `directory::search_functions`, or any `engine::*` / `worker::*` discovery function as the id —
 that only returns metadata about the info function (worker `iii-engine-functions`). The discovery
 functions are documented here; never introspect them. If you forget the `function_id` argument, the call fails with
-`missing field`. A contract you fetched earlier this session stays valid — do not fetch it again
-before later calls; fetch it again only when a call fails with `invalid_arguments` /
-`serialization error` / a missing field, or a registry-change notice appears. Need more than one
-contract at once? Pass `{ function_ids: ["a::b", "c::d"] }` and it returns
+`missing field`. A contract you fetched earlier this session stays valid — fetch it again
+only when a call fails with `invalid_arguments` / `serialization error` / a missing field, or a
+registry-change notice appears. `touches` is all that a call can reach; absent: unknown. Several
+at once? Pass `{ function_ids: ["a::b", "c::d"] }` and it returns
 `{ functions: [...] }`, one per id — one call, never one per id.
 An unchanged repeat may return
 `{"function_id":"worker::function","contract_status":"unchanged_in_context","source_function_call_id":"call_123"}`.

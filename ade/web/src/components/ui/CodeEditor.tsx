@@ -3,6 +3,7 @@ import * as React from 'react'
 import { createPortal } from 'react-dom'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
 import { matchesKeybinding } from '@/lib/keybindings/registry'
+import type { LanguagePlace } from '@/lib/mesh-languages'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { centeredScrollTop, clampLine, scrollParentOf } from '@/lib/reveal-line'
@@ -18,6 +19,7 @@ import {
   shortcutLabel,
 } from './code-editor-quick-edit'
 
+export type { LanguagePlace as CodeEditorPlace } from '@/lib/mesh-languages'
 export type {
   CodeEditorQuickEdit,
   CodeEditorQuickEditRequest,
@@ -63,6 +65,12 @@ export interface CodeEditorProps {
   /** Monaco language id (`'markdown'`, `'json'`, `'yaml'`, …). Unknown
  ids degrade to plain text with the same chrome. */
   language: string
+  /** The whole path of the file in the editor. When a worker of the mesh has
+ a language for it, that language replaces `language`: its colours,
+ problems, completion, hover, go to definition, rename and format. */
+  file?: string
+  /** Goes to a place in another file, for `file`. */
+  onOpenPlace?: (place: LanguagePlace) => void
   /** Class for the outer wrapper (borders, min-height, width). */
   className?: string
   placeholder?: string
@@ -488,6 +496,8 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
       value,
       onChange,
       language,
+      file,
+      onOpenPlace,
       className,
       placeholder,
       readOnly,
@@ -1134,6 +1144,49 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
         presentationOptions({ fill, lineNumbers, wordWrap, minimap, fontSize }),
       )
     }, [ready, fill, lineNumbers, wordWrap, minimap, fontSize])
+
+    // A language that a worker brings. It comes after the effect above, so it
+    // stays when both run.
+    const onOpenPlaceRef = React.useRef(onOpenPlace)
+    onOpenPlaceRef.current = onOpenPlace
+    // biome-ignore lint/correctness/useExhaustiveDependencies: a new `language` was just set on the model, so the worker's goes over it again.
+    React.useEffect(() => {
+      const editor = editorRef.current
+      if (!ready || !editor || !file) return
+      let over = false
+      let attached: monacoNs.IDisposable | null = null
+      void Promise.all([import('@/lib/monaco'), import('@/lib/mesh-languages')])
+        .then(([{ monaco }, { attachMeshLanguage }]) =>
+          attachMeshLanguage(monaco, editor, file, (place) =>
+            onOpenPlaceRef.current?.(place),
+          ),
+        )
+        .then((language) => {
+          if (over) {
+            language?.dispose()
+            return
+          }
+          attached = language
+          if (language)
+            editor.updateOptions({
+              quickSuggestions: {
+                other: true,
+                comments: false,
+                strings: false,
+              },
+            })
+        })
+        // Without an answer of the mesh the file is as it was.
+        .catch(() => {})
+      return () => {
+        over = true
+        if (!attached) return
+        attached.dispose()
+        editorRef.current?.updateOptions({
+          quickSuggestions: MONACO_OPTIONS.quickSuggestions,
+        })
+      }
+    }, [ready, file, language])
 
     // ── right-click menu ──
     // Monaco's own (VS Code's) menu, with the selection actions and Quick

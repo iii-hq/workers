@@ -213,9 +213,24 @@ fn describe(set: &Value, may: &mut Vec<String>) {
         ("delete", "delete", "delete anything"),
         ("write", "change", "change anything"),
         ("read", "read", "read anything"),
-        ("connects", "connect to", "connect to any address"),
+        (
+            "connects",
+            "connect to the address in",
+            "connect to any address",
+        ),
     ] {
         match &effects[key] {
+            // Below `confirmed`, a limit can not name the addresses, so this is no choice of the
+            // one who wrote it.
+            Value::String(word)
+                if word == "all"
+                    && key == "connects"
+                    && !matches!(set["grade"].as_str(), Some("confirmed" | "enforced")) =>
+            {
+                may.push(format!(
+                    "{all}: the functions that it calls do not prove where they connect to"
+                ));
+            }
             Value::String(word) if word == "all" => may.push(all.into()),
             Value::Array(names) => may.extend(
                 names
@@ -332,6 +347,24 @@ mod tests {
         );
         assert_eq!(reach.grants[1].worker, "state");
         assert!(!reach.grants[1].limited);
+
+        let of = |grade: &str, connects: Value| {
+            let mut may = vec![];
+            let set = json!({"grade": grade, "effects": {"connects": connects}});
+            describe(&set, &mut may);
+            may
+        };
+        assert_eq!(
+            of("self-declared", json!("all")),
+            [
+                "connect to any address: the functions that it calls do not prove where they \
+                 connect to"
+            ]
+        );
+        assert_eq!(
+            of("confirmed", json!(["state:REDIS_URL"])),
+            ["connect to the address in REDIS_URL of state"]
+        );
     }
 
     #[tokio::test]

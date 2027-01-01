@@ -317,8 +317,8 @@ fn content_json(content: &[ContentBlock]) -> Option<Value> {
 /// Compact one model-visible contract item in place, dropping what carries
 /// no calling contract: response-side schemas (the model reads results, it
 /// never constructs them), the registry bookkeeping (`metadata`,
-/// `observer_count`, `worker_name`), and JSON-Schema boilerplate
-/// inside the request schema (`$schema`, `title`, `default: null`, and
+/// `observer_count`, `worker_name`), the evidence behind the effects (a short
+/// `touches` stays), and JSON-Schema boilerplate inside the request schema (`$schema`, `title`, `default: null`, and
 /// `definitions` referenced exactly once, which are inlined at their `$ref`).
 /// The id, `namespace`, property names, types, `required`, `enum`, real
 /// defaults and every description survive. A dedupe marker or error item has none of these keys
@@ -334,17 +334,63 @@ fn compact_contract(item: &mut Value) -> bool {
         "metadata",
         "observer_count",
         "worker_name",
+        "sealed",
         "$schema",
         "title",
     ] {
         changed |= object.remove(key).is_some();
     }
+    // What the function touches, in a few words in place of the evidence.
+    if let Some(effects) = object.remove("effects") {
+        changed = true;
+        if let Some(touches) = touches(&effects) {
+            object.insert("touches".into(), touches);
+        }
+    }
+    changed |= object.remove("grade").is_some();
     for key in ["request_schema", "request_format", "parameters"] {
         if let Some(schema) = object.get_mut(key) {
             changed |= compact_schema(schema);
         }
     }
     changed
+}
+
+/// A contract's `effects` for the model: `{ "writes": ["state:Entry"],
+/// "calls": ["mail::send"], "proof": "confirmed" }`, with the engine's names
+/// for the resources. `None` when nobody knows them, and `"nothing"` when it
+/// is known to touch nothing.
+fn touches(effects: &Value) -> Option<Value> {
+    let list = effects.get("list").and_then(Value::as_array)?;
+    let grade = effects.get("grade").and_then(Value::as_str)?;
+    if grade == "unknown" {
+        return None;
+    }
+    let mut out = serde_json::Map::new();
+    for effect in list {
+        let text = |key| effect.get(key).and_then(Value::as_str);
+        let (key, name) = match text("kind")? {
+            "read" => ("reads", text("name")),
+            "write" => ("writes", text("name")),
+            "delete" => ("deletes", text("name")),
+            "connect" => ("connects", text("name")),
+            "call" => ("calls", text("function")),
+            "io" => ("reaches", Some("the outside world")),
+            _ => ("unknown", text("function").or(text("name"))),
+        };
+        let entry = out.entry(key).or_insert_with(|| json!([]));
+        let name = json!(name.unwrap_or("something without a name"));
+        if let Some(names) = entry.as_array_mut()
+            && !names.contains(&name)
+        {
+            names.push(name);
+        }
+    }
+    if out.is_empty() {
+        return Some(json!("nothing"));
+    }
+    out.insert("proof".into(), json!(grade));
+    Some(Value::Object(out))
 }
 
 /// Compact one JSON Schema in place: inline single-use definitions, drop the
@@ -3008,6 +3054,45 @@ mod tests {
         assert_eq!(untouched, marker);
         let mut error = serde_json::json!({ "function_id": "x", "error": "not found" });
         assert!(!compact_contract(&mut error));
+    }
+
+    #[test]
+    fn a_contract_says_in_short_what_the_function_touches() {
+        let compact = |effects: Value| {
+            let mut item = json!({
+                "function_id": "state::set", "grade": "confirmed", "sealed": false,
+                "effects": effects
+            });
+            assert!(compact_contract(&mut item));
+            item
+        };
+        let known = compact(json!({ "grade": "confirmed", "list": [
+            { "kind": "write", "name": "state:Entry", "evidence": "ran", "place": { "folder": "x" } },
+            { "kind": "read", "name": "state:Entry" },
+            { "kind": "read", "name": "state:Entry", "from": { "function": "a::b" } },
+            { "kind": "call", "function": "mail::send" },
+            { "kind": "connect" }
+        ]}));
+        let touches = json!({
+            "writes": ["state:Entry"], "reads": ["state:Entry"], "calls": ["mail::send"],
+            "connects": ["something without a name"], "proof": "confirmed"
+        });
+        assert_eq!(
+            known,
+            json!({ "function_id": "state::set", "touches": touches })
+        );
+        assert_eq!(
+            compact(json!({ "grade": "proven", "list": [] }))["touches"],
+            "nothing"
+        );
+        // Nobody knows: no claim either way.
+        for unknown in [
+            Value::Null,
+            json!({ "grade": "unknown", "list": [] }),
+            json!({ "grade": "declared", "list": null }),
+        ] {
+            assert_eq!(compact(unknown), json!({ "function_id": "state::set" }));
+        }
     }
 
     #[test]

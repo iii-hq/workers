@@ -509,6 +509,9 @@ pub struct FunctionCandidate {
     /// Engine namespaces holding this id; pass one as `namespace` to read its contract or call it there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub namespaces: Vec<String>,
+    /// What it reads, changes and reaches, itself and through others. Absent: nobody knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub touches: Option<String>,
 }
 
 /// An installed skill document (a `directory::skills::list` row) whose
@@ -1012,6 +1015,7 @@ fn assemble_workers(
             } else {
                 Vec::new()
             },
+            touches: None,
         };
         match workers
             .iter()
@@ -1207,6 +1211,7 @@ fn assemble_installable(
             // fits; the full contract arrives after installing.
             description: crate::functions::search_index::slim_description(&tool.description),
             namespaces: Vec::new(),
+            touches: None,
         };
         match section
             .iter()
@@ -1618,7 +1623,10 @@ pub async fn search_functions(
             .first_send(id, preamble),
         None => true,
     };
-    let workers = assemble_workers(&selected, &copies, own.is_some());
+    let mut workers = assemble_workers(&selected, &copies, own.is_some());
+    if let Some(iii) = &deps.iii {
+        crate::functions::touches::describe(iii, &mut workers).await;
+    }
     let guidance = if workers.is_empty() && repeated.is_empty() {
         match &filter {
             // Another namespace may still hold a match: not "nothing matched".
@@ -5525,6 +5533,7 @@ mod tests {
                     function_id: (*id).into(),
                     description: String::new(),
                     namespaces: Vec::new(),
+                    touches: None,
                 })
                 .collect(),
             install: install_call("email"),

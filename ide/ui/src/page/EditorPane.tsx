@@ -21,6 +21,7 @@ import {
   Button,
   CodeEditor,
   type CodeEditorHandle,
+  type CodeEditorPlace,
   type CodeEditorQuickEdit,
   type CodeEditorSelection,
   type Host,
@@ -159,6 +160,8 @@ interface EditorPaneProps {
   /** The chat beside this pane: Quick Edit (⌘I) uses the model its
       composer has picked. */
   conversationId?: string | null
+  /** Show a place in another file, where a definition is. */
+  onOpenPlace?: (place: CodeEditorPlace) => void
   /** Open the page's go-to-file overlay. The editor body reclaims its
       chord in the capture phase: Monaco binds Ctrl+P to cursor-up on a
       Mac and would cancel the event before the page's keys see it. */
@@ -184,6 +187,7 @@ function EditorPaneView({
   onDirtyChange,
   onRevealDir,
   onCompare,
+  onOpenPlace,
   onQuickOpen,
   missing = false,
   onMissing,
@@ -698,6 +702,8 @@ function EditorPaneView({
             value={draft}
             onChange={setDraft}
             language={monacoLangFromPath(relPath)}
+            file={absPath}
+            onOpenPlace={onOpenPlace}
             readOnly={readOnly !== null}
             aria-label={`edit ${relPath}`}
             className="shui-editor"

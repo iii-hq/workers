@@ -2,6 +2,7 @@ import type { ChecklistState } from '@/components/chat/checklist/checklist'
 import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
 import type { ModelId, ObserverWaiting } from '@/types/chat'
+import type { ApprovalReach } from '@/types/iii-agent-event'
 import type { HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
 
@@ -33,6 +34,8 @@ export type StreamEvent =
       functionCallId?: string
       /** iii session_id owning this call — needed to resolve approval. */
       sessionId?: string
+      /** What the held call can touch, for the one who decides. */
+      reach?: ApprovalReach
       /**
        * Present when the pending approval is a filesystem-access request
        * (`PendingApprovalRecord.kind === 'filesystem_access'`) rather than a

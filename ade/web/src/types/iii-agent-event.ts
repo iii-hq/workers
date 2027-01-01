@@ -83,6 +83,15 @@ export interface ObserversChangedEvent {
 /** Outcome of a resolved approval (approval-gate `ResolvedOutcome`). */
 export type ResolvedOutcome = 'allow' | 'deny' | 'timeout' | 'aborted'
 
+/** What the person who decides on a held call should know about it. */
+export interface ApprovalReach {
+  /** What the call itself can touch, also through others. Absent when the
+   * engine could not say; empty when it touches nothing. */
+  touches?: { kind: string; name?: string; text: string }[]
+  /** The workers that the call starts, and what each may touch from then on. */
+  grants?: { worker: string; limited: boolean; may: string[] }[]
+}
+
 /**
  * `approval::on-pending-created` payload (the `PendingApprovalRecord`). A
  * model function call was held for a human. `arguments_excerpt` is redacted and
@@ -90,6 +99,8 @@ export type ResolvedOutcome = 'allow' | 'deny' | 'timeout' | 'aborted'
  * session transcript's `function_call` block.
  */
 export interface PendingApprovalRecord {
+  /** What the call can touch. Absent from an older gate. */
+  reach?: ApprovalReach
   function_call_id: string
   function_id: string
   /** Engine namespace the held call targets. Absent from an older harness. */

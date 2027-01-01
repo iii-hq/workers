@@ -33,6 +33,7 @@ mod search_relevance;
 #[doc(hidden)]
 pub mod search_semantic;
 pub mod skills;
+mod touches;
 pub mod update;
 
 use std::sync::Arc;
