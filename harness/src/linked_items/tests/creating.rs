@@ -831,7 +831,10 @@ async fn a_new_worker_comes_and_goes_and_the_filter_and_links_follow() {
     let removed = observation(&mut fixture, "unobserve").await;
     assert_eq!(removed["id"], before["id"]);
     fixture.ends("s", &returned(2)).await;
-    assert_eq!(fixture.sources(), [("ENG-2".to_string(), LinkSource::Created)]);
+    assert_eq!(
+        fixture.sources(),
+        [("ENG-2".to_string(), LinkSource::Created)]
+    );
     assert_eq!(fixture.items()[0].provider, "linear");
 
     apply_list(&deps.functions, Default::default(), None).await;
@@ -840,7 +843,10 @@ async fn a_new_worker_comes_and_goes_and_the_filter_and_links_follow() {
     let removed = observation(&mut fixture, "unobserve").await;
     assert_eq!(removed["id"], during["id"]);
     fixture.ends("s", &returned(3)).await;
-    assert_eq!(fixture.sources(), [("ENG-2".to_string(), LinkSource::Created)]);
+    assert_eq!(
+        fixture.sources(),
+        [("ENG-2".to_string(), LinkSource::Created)]
+    );
 }
 
 #[tokio::test]

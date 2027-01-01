@@ -212,7 +212,10 @@ pub(crate) async fn apply_list(
     list: FunctionList,
     internal_ids: Option<BTreeSet<String>>,
 ) {
-    let FunctionList { functions, creators } = list;
+    let FunctionList {
+        functions,
+        creators,
+    } = list;
     let fingerprint = fingerprint_of(&functions);
     let mut guard = cell.write().await;
     let internal_ids = match internal_ids.filter(|ids| !ids.is_empty()) {

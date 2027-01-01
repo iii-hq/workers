@@ -14,8 +14,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iii_sdk::errors::Error;
 use iii_sdk::RegisterFunction;
+use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
 use super::ended::{End, may_have_failed};
@@ -23,9 +23,9 @@ use super::item::{LinkedItem, PULL_REQUEST};
 use super::{change, refresh, shell};
 use crate::clients::session::{NEEDS_MERGE, SessionClient};
 use crate::deps::Deps;
-use crate::text::one_line;
 use crate::error::HarnessError;
 use crate::observed::Delivered;
+use crate::text::one_line;
 use crate::types::message::AgentMessage;
 
 /// The observer's target.

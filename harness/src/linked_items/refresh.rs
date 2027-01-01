@@ -21,9 +21,9 @@ use serde_json::{Value, json};
 use super::item::{self, ItemChecks, ItemStack, ItemState, LinkedItem, StateCategory};
 use super::{Links, MAX_PER_CALL, change, holder, standing};
 use crate::deps::Deps;
-use crate::text::one_line;
 use crate::discovery::FunctionsSnapshot;
 use crate::error::HarnessError;
+use crate::text::one_line;
 use crate::types::message::AgentMessage;
 
 /// What a worker's reader is called, after the worker's own name.

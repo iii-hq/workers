@@ -282,7 +282,9 @@ impl EngineClient {
     /// List registry function descriptors. `None` on failure, so the caller
     /// keeps its previous list instead of declaring every function gone.
     pub async fn functions_list(&self) -> Option<Vec<FunctionDescriptor>> {
-        self.functions_and_creators().await.map(|list| list.functions)
+        self.functions_and_creators()
+            .await
+            .map(|list| list.functions)
     }
 
     pub(crate) async fn functions_and_creators(&self) -> Option<FunctionList> {
