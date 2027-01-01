@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::{IIIClient, InitOptions, register_worker};
+use iii_widgets::broker::At;
 use iii_widgets::compiler::child::Compiler;
 use iii_widgets::error::codes;
 use iii_widgets::worker::{Worker, Writing};
@@ -47,14 +48,19 @@ async fn drawn(more: Value) -> Drawn {
 
 /// `meanwhile`: between the widget's writing and its drawing.
 async fn observed_by_the_app(id: &str, more: Value, meanwhile: impl FnOnce(&Bench)) -> Drawn {
+    observed_at(At::Chat, id, more, |bench, _| meanwhile(bench)).await
+}
+
+/// `meanwhile`: with the widget's id.
+async fn observed_at(at: At, id: &str, more: Value, meanwhile: impl FnOnce(&Bench, &str)) -> Drawn {
     let bench = bench();
     let written = bench.worker.write(observing(&[id])).await;
-    meanwhile(&bench);
     let widget_id = written
         .unwrap_or_else(|refusal| panic!("{refusal}"))
         .widget
         .id;
-    let opened = bench.worker.open(widget_id.clone()).await;
+    meanwhile(&bench, &widget_id);
+    let opened = bench.worker.open(widget_id.clone(), at).await;
     let pass = opened.unwrap_or_else(|refusal| panic!("{refusal}")).pass;
     let mini = Mini::start().await;
     let iii = Arc::new(register_worker(&mini.url, InitOptions::default()));
@@ -175,6 +181,52 @@ async fn a_conversation_archived_a_moment_ago_hears_nothing_more() {
     assert_eq!(drawn.passed_on().await.len(), 2);
 }
 
+/// A page on the Dashboard that the person saw observe `seen`, drawn there.
+async fn on_the_dashboard(seen: &'static [&'static str], archived: bool) -> Drawn {
+    let keep = |bench: &Bench, id: &str| {
+        bench.fake.keep("sale", id, &[], seen);
+        bench.fake.talk(false, archived);
+    };
+    observed_at(At::Dashboard, TELLS, json!({}), keep).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_on_the_dashboard_goes_on_hearing_until_it_is_taken_off() {
+    let drawn = on_the_dashboard(&[TELLS], true).await;
+    assert_eq!(
+        drawn.answered().await,
+        Value::Null,
+        "archived, and it hears"
+    );
+    drawn.happens(json!({ "ticket": 1 }));
+    assert_eq!(drawn.passed_on().await, [json!({ "ticket": 1 })]);
+
+    drawn.bench.fake.take_off("sale");
+    drawn.bench.worker.learn().await.unwrap();
+    drawn.happens(json!({ "ticket": 2 }));
+    assert_eq!(drawn.refused().await, "not_kept");
+    assert_eq!(drawn.passed_on().await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_person_has_not_seen_is_not_observed_there() {
+    let drawn = on_the_dashboard(&[], false).await;
+    assert_eq!(drawn.answered().await, "not_seen");
+}
+
+/// It was hearing when its conversation was archived, and goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_on_the_dashboard_hears_on_as_its_conversation_is_archived() {
+    let drawn = on_the_dashboard(&[TELLS], false).await;
+    assert_eq!(drawn.answered().await, Value::Null);
+    drawn.happens(json!("before"));
+    assert_eq!(drawn.passed_on().await, [json!("before")]);
+    drawn.bench.fake.talk(false, true);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    drawn.happens(json!("after"));
+    assert_eq!(drawn.passed_on().await, [json!("before"), json!("after")]);
+}
+
 /// Written when it was still so.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_is_so_no_longer_is_not_observed() {
@@ -262,6 +314,17 @@ async fn a_start_listens_for_archived_and_deleted_conversations() {
         let observes = |frame: &Value| frame["type"] == "observe" && frame["id"] == id;
         mini.wait(id, observes).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_is_archived_with_the_one_it_was_started_from() {
+    let put_away = json!({ "archived_at": 1, "parent_session_id": "above" });
+    let talk = json!({ "meta": { "status": "idle", "metadata": put_away } });
+    let (_mini, _iii, worker) = booted_on(Mini::with_talk(talk).await, &bench());
+    let talk = worker.others().talk(TALK).await.unwrap().unwrap();
+    // The nearest one that is in the archive.
+    assert_eq!(talk.archived.as_deref(), Some(TALK));
+    assert_eq!(talk.above[0], "above");
 }
 
 /// What was deleted while the worker was off, it hears of from nobody. `null` is

@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::broker::{No, codes, not_put_away};
+use crate::broker::{At, No, codes, not_put_away, seen};
 use crate::functions::{About, Spec};
 use crate::lists::{does_more, never, not_told};
 use crate::shelf::Widget;
@@ -54,6 +54,9 @@ const SOON: Duration = Duration::from_secs(2);
 /// Our observer of what session-manager says of a conversation that was archived.
 const ARCHIVED: &str = "widgets-conversation-archived";
 const ON_META: &str = "session::on-meta-updated";
+/// Our observer of what `home` says of a change of the Dashboard.
+const HOME: &str = "widgets-dashboard-changed";
+const ON_HOME: &str = "home::on-changed";
 /// How long a conversation that is there and not archived counts as that, while
 /// nobody says that one was archived.
 const KNOWN: Duration = Duration::from_secs(3);
@@ -118,6 +121,7 @@ pub fn specs() -> [Spec; 2] {
 /// archived, and how many had been archived by then.
 struct Talk {
     session_id: String,
+    at: At,
     known: Instant,
     archived: u64,
 }
@@ -197,6 +201,20 @@ impl Feeds {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// What the person keeps on the Dashboard is read again at each change of it,
+    /// and when a `home` that was away is back.
+    pub fn hears_of_the_dashboard(&self) {
+        let source = Source::function(ON_HOME).capture([]);
+        let options = ObserverOptions::default().id(HOME);
+        let handle = self.iii.observe_with(source, ON_EVENT, options);
+        let worker = self.worker.clone();
+        handle.on_state_change(move |state, _| {
+            if matches!(state, ObserverState::Active) {
+                worker.dashboard_changed();
+            }
+        });
+    }
+
     /// What was archived is heard of as it happens. It waits by itself for a
     /// session-manager that isn't here yet.
     pub fn hears_of_archives(&self) {
@@ -207,16 +225,17 @@ impl Feeds {
         self.iii.observe_with(source, ON_EVENT, options);
     }
 
-    /// The widget, when it may observe what `args` names.
-    async fn allowed(&self, args: &FeedArgs) -> Result<Widget, ObserveRejection> {
+    /// The widget and where it is drawn, when it may observe what `args` names.
+    async fn allowed(&self, args: &FeedArgs) -> Result<(Widget, At), ObserveRejection> {
         let away = |refusal: crate::error::Refusal| no(codes::GATE_AWAY, refusal.message);
         let widget = self.worker.behind(&args.pass).await.map_err(away)?;
-        let widget = widget.map_err(rejection)?;
+        let (widget, at) = widget.map_err(rejection)?;
         let id = &args.r#fn;
         if !widget.observes.contains(id) {
             let why = format!("'{id}' isn't in the widget's `observes`.");
             return Err(no(codes::NOT_LISTED, why));
         }
+        seen(&widget, at, id, true).map_err(rejection)?;
         // Also what was listed by a worker that knew less.
         let others = self.worker.others();
         let ids = std::slice::from_ref(id);
@@ -235,13 +254,13 @@ impl Feeds {
         if let Some(why) = why {
             return Err(no("not_allowed", format!("'{id}' was refused: {why}.")));
         }
-        let there = not_put_away(others.as_ref(), &widget.session_id).await;
-        there.map_err(rejection).map(|()| widget)
+        let there = not_put_away(others.as_ref(), &widget.session_id, at, true).await;
+        there.map_err(rejection).map(|()| (widget, at))
     }
 
     async fn begin(&self, observer: &Observer, args: FeedArgs) -> Result<(), ObserveRejection> {
         let (known, archived) = (Instant::now(), self.archived.load(Ordering::SeqCst));
-        let widget = self.allowed(&args).await?;
+        let (widget, at) = self.allowed(&args).await?;
         // The engine asks again after it was away.
         self.end(observer.id()).await;
         {
@@ -270,6 +289,7 @@ impl Feeds {
         let (events, waiting) = mpsc::channel(WAITING);
         let talk = Talk {
             session_id: widget.session_id,
+            at,
             known,
             archived,
         };
@@ -331,6 +351,10 @@ impl Feeds {
             self.archived.fetch_add(1, Ordering::SeqCst);
             return true;
         }
+        if observed.observer_id == HOME {
+            self.worker.dashboard_changed();
+            return true;
+        }
         let Some(observer) = observed.observer_id.strip_prefix(OURS) else {
             return false;
         };
@@ -345,13 +369,36 @@ impl Feeds {
         feed.is_some_and(|feed| feed.events.try_send(event).is_ok())
     }
 
+    /// Whether the person still has on the Dashboard the widget that `observer` is
+    /// for. It ends here when not.
+    async fn still_kept(&self, observer: &Observer, pass: &str, function: &str) -> bool {
+        let refused = match self.worker.behind(pass).await {
+            Ok(Ok((widget, at))) => seen(&widget, at, function, true).err(),
+            Ok(Err(refused)) => Some(refused),
+            Err(_) => None,
+        };
+        if let Some(refused) = &refused {
+            observer.reject(refused.code, refused.why.as_str());
+        }
+        refused.is_none()
+    }
+
     /// The events of one observer, in their order and not too close together.
     async fn pass_on(self, observer: Observer, mut talk: Talk, mut events: mpsc::Receiver<Value>) {
+        let Ok(FeedArgs {
+            pass,
+            r#fn: function,
+            ..
+        }) = observer.args()
+        else {
+            return;
+        };
         'events: while let Some(event) = events.recv().await {
             let mut old = talk.known.elapsed() >= KNOWN;
             while old || talk.archived != self.archived.load(Ordering::SeqCst) {
                 let (known, archived) = (Instant::now(), self.archived.load(Ordering::SeqCst));
-                match not_put_away(self.worker.others().as_ref(), &talk.session_id).await {
+                let others = self.worker.others().as_ref();
+                match not_put_away(others, &talk.session_id, talk.at, true).await {
                     Ok(()) => (talk.known, talk.archived, old) = (known, archived, false),
                     // It may be back for the next one.
                     Err(refused) if refused.code == codes::GATE_AWAY => continue 'events,
@@ -360,6 +407,9 @@ impl Feeds {
                         return;
                     }
                 }
+            }
+            if talk.at == At::Dashboard && !self.still_kept(&observer, &pass, &function).await {
+                return;
             }
             let feeding = Feeding {
                 observer: observer.id().to_string(),

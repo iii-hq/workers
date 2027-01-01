@@ -20,6 +20,11 @@ const ASKS: &str = "photos::delete";
 #[derive(Default)]
 struct Asks(Mutex<HashMap<String, (Value, bool)>>);
 
+/// The conversation that [`TALK`] was started from, and the one beside which that
+/// one is.
+pub const ABOVE: &str = "session-above";
+pub const ABOVE_ALL: &str = "session-above-all";
+
 pub fn stand_in(iii: &Arc<IIIClient>) {
     let sync = |id: &str, answer: fn(&Value) -> Value| {
         iii.register_function(
@@ -27,9 +32,14 @@ pub fn stand_in(iii: &Arc<IIIClient>) {
             RegisterFunction::new(move |asked: Value| Ok::<_, Error>(answer(&asked))),
         );
     };
-    sync("session::get", |asked| match asked["session_id"] == TALK {
-        true => json!({ "meta": { "status": "working", "metadata": {} } }),
-        false => json!({ "meta": null }),
+    sync("session::get", |asked| {
+        let of = match asked["session_id"].as_str() {
+            Some(TALK) => json!({ "parent_session_id": ABOVE }),
+            Some(ABOVE) => json!({ "side_chat_of": ABOVE_ALL }),
+            Some(ABOVE_ALL) => json!({}),
+            _ => return json!({ "meta": null }),
+        };
+        json!({ "meta": { "status": "working", "metadata": of } })
     });
     sync("harness::outside::judge", |asked| {
         match asked["function_id"] == ASKS {

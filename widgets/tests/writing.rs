@@ -7,6 +7,7 @@ use std::fs;
 use std::sync::Arc;
 
 use iii_sdk::{InitOptions, register_worker};
+use iii_widgets::broker::At;
 use iii_widgets::error::{Refusal, codes};
 use iii_widgets::functions;
 use iii_widgets::others::Decision;
@@ -40,6 +41,7 @@ async fn the_person_is_told_what_it_can_do() {
         title: title.map(str::to_string),
         does,
         here,
+        new: false,
     };
     let expected = [
         can("orders::on-new", None, Does::Observes, true),
@@ -299,11 +301,7 @@ async fn the_widgets_of_a_conversation_that_is_gone_are_found_later() {
     ];
     let gone = gone.await.ok().unwrap().widget.id;
     let kept = kept.await.ok().unwrap().widget.id;
-    let id = kept.clone();
-    let keeps = bench
-        .worker
-        .shelf(move |shelf| shelf.keep(&id, "home/work/1", true));
-    keeps.await.unwrap();
+    bench.fake.keep("sale", &kept, &[], &[]);
     let there = async |id: &String| {
         let id = id.clone();
         bench
@@ -323,9 +321,12 @@ async fn the_widgets_of_a_conversation_that_is_gone_are_found_later() {
     bench.fake.say(|said| said.talks = Some(HashMap::new()));
     let mut changes = bench.worker.changes();
     bench.worker.forget_the_gone().await.unwrap();
-    assert!(!there(&gone).await && there(&kept).await);
-    let told = changes.try_recv().unwrap();
-    assert!(told.removed && told.widget_id == gone, "{told:?}");
+    assert!(!there(&gone).await && !there(&kept).await);
+    for _ in 0..2 {
+        let told = changes.try_recv().unwrap();
+        assert!(told.removed && [&gone, &kept].contains(&&told.widget_id));
+    }
+    assert!(bench.fake.views().is_empty(), "nor is it on the Dashboard");
 }
 
 #[tokio::test]
@@ -387,7 +388,7 @@ async fn a_deleted_conversation_takes_its_widgets() {
     bench.worker.forget(TALK.to_string()).await.unwrap();
     let changed = changes.try_recv().unwrap();
     assert!(changed.removed && changed.widget_id == id);
-    assert!(bench.worker.open(id).await.is_err());
+    assert!(bench.worker.open(id, At::Chat).await.is_err());
 }
 
 #[tokio::test(start_paused = true)]

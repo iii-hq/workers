@@ -465,8 +465,34 @@ async fn beside_an_older_harness_nobody_is_taken_for_the_person() {
     );
 }
 
+/// The worker `home`, as far as a page on the Dashboard goes: its views, and the
+/// word of each change.
+fn home(iii: &Arc<IIIClient>) -> Arc<Mutex<Vec<Value>>> {
+    let views: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let all = views.clone();
+    let get = move |_: Value| {
+        let views = all.lock().unwrap().clone();
+        Ok::<_, Error>(json!({ "v": 1, "rev": 1, "views": views, "takes": ["page"] }))
+    };
+    iii.register_function("home::get", RegisterFunction::new(get));
+    let all = views.clone();
+    let apply = move |asked: Value| {
+        for op in asked["ops"].as_array().unwrap() {
+            assert_eq!(op["op"], "remove_view", "{asked}");
+            all.lock().unwrap().retain(|view| view["id"] != op["view"]);
+        }
+        Ok::<_, Error>(json!({}))
+    };
+    iii.register_function("home::apply", RegisterFunction::new(apply));
+    iii.register_function(
+        "home::on-changed",
+        RegisterFunction::new(|told: Value| Ok::<_, Error>(told)).private(),
+    );
+    views
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_deleted_conversation_takes_its_widgets_and_the_kept_one_stays() {
+async fn a_deleted_conversation_takes_its_widgets_also_off_the_dashboard() {
     let Some(stack) = stack().await else {
         return;
     };
@@ -480,8 +506,42 @@ async fn a_deleted_conversation_takes_its_widgets_and_the_kept_one_stays() {
     });
     let gone = stack.write(drawing.clone()).await;
     let kept = stack.write(drawing).await;
-    let keep = json!({ "widget_id": kept["widget_id"], "where": "home/work/1", "kept": true });
-    call(&stack.iii, "widgets::keep", keep).await.unwrap();
+    let id = kept["widget_id"].as_str().unwrap();
+    let home_worker = connect(&stack.url, "home");
+    let views = home(&home_worker);
+    let saw = json!({ "calls": [], "observes": [] });
+    *views.lock().unwrap() = vec![
+        json!({ "id": "today", "name": "Today", "items": [] }),
+        json!({ "id": "sale", "name": "Hello", "items": [], "page": format!("widgets/{id}"), "saw": saw }),
+    ];
+    // It hears by itself of a `home` that came, and of each change of it.
+    let is_kept = async || {
+        let list = call(&stack.iii, "widgets::list", json!({})).await.unwrap();
+        let list = list["widgets"].as_array().unwrap().clone();
+        let its = list
+            .iter()
+            .find(|one| one["widget_id"] == kept["widget_id"]);
+        its.unwrap()["kept"] == true
+    };
+    until("the page on the Dashboard", is_kept).await;
+    let sale = views.lock().unwrap().pop().unwrap();
+    let changed = CallRequest::new("home::on-changed", json!({ "rev": 2 }));
+    home_worker.call(changed.clone()).await.unwrap();
+    until("the page off the Dashboard", async || !is_kept().await).await;
+    views.lock().unwrap().push(sale);
+    home_worker.call(changed).await.unwrap();
+    until("the page on the Dashboard again", is_kept).await;
+    let named = async |asks| call(&stack.iii, "widgets::kept", asks).await.unwrap();
+    let hello = json!({ "widget_id": id, "session_id": TALK, "title": "Hello" });
+    // It goes with the one that its own was started from, however far above.
+    for session_id in [TALK, harness::ABOVE, harness::ABOVE_ALL] {
+        let asks = json!({ "session_ids": ["another", session_id] });
+        assert_eq!(named(asks).await, json!({ "widgets": [hello] }));
+    }
+    let none = json!({ "widgets": [] });
+    assert_eq!(named(json!({ "session_ids": ["another"] })).await, none);
+    assert_eq!(named(json!({ "archived": true })).await, none);
+
     // Only iii says that a conversation is gone.
     let made_up = made_up(
         "widgets::on-conversation-deleted",
@@ -497,16 +557,21 @@ async fn a_deleted_conversation_takes_its_widgets_and_the_kept_one_stays() {
         json!({ "session_id": TALK, "timestamp": 1 }),
     );
     // The worker's observer may still be on its way.
-    until("the end of the widget", async || {
+    until("the end of the widgets", async || {
         stack.iii.call(told.clone()).await.unwrap();
-        let list = call(&stack.iii, "widgets::list", json!({})).await.unwrap();
-        list["widgets"].as_array().unwrap().len() == 1
+        stack.list().await == 0
     })
     .await;
     let open = |widget: &Value| json!({ "widget_id": widget["widget_id"] });
-    assert!(call(&stack.iii, "widgets::open", open(&kept)).await.is_ok());
-    assert_eq!(
-        stack.refused("widgets::open", open(&gone)).await,
-        "not_found"
-    );
+    for widget in [&kept, &gone] {
+        assert_eq!(
+            stack.refused("widgets::open", open(widget)).await,
+            "not_found"
+        );
+    }
+    until("the view off the Dashboard", async || {
+        views.lock().unwrap().len() == 1
+    })
+    .await;
+    assert_eq!(views.lock().unwrap()[0]["id"], "today");
 }

@@ -37,7 +37,10 @@ pub fn start(iii: &Arc<IIIClient>, folder: PathBuf, compiler: Compiler) -> Res<A
     functions::register(iii, &worker);
     let feeds = feed::register(iii, &worker);
     feeds.hears_of_archives();
+    feeds.hears_of_the_dashboard();
     end_old_feeds(&worker, feeds);
+    let following = worker.clone();
+    tokio::spawn(async move { following.follow_dashboard().await });
     hear_deletions(iii, &worker);
     let sweeping = worker.clone();
     tokio::spawn(async move {

@@ -8,12 +8,12 @@ use serde_json::Value;
 
 use super::agents::Row;
 use super::{About, Book};
-use crate::broker::Asked;
+use crate::broker::{Asked, At};
 use crate::bundles::Bundle;
 use crate::caller::Caller;
 use crate::error::{Res, bad};
 use crate::others::Called;
-use crate::worker::{Can, Worker};
+use crate::worker::{Can, These, Worker};
 
 /// The one function that a widget's own script reaches by itself.
 pub const CALL: &str = "widget::call";
@@ -33,13 +33,13 @@ is told that it can do, and a `pass` that goes with each widget::call and widget
     );
     book.function(
         About {
-            id: "widgets::keep",
-            title: "Keep a widget",
-            says: "Internal: the iii app says that a widget is kept somewhere, a Dashboard for example, or no longer \
-is. A kept widget stays when its conversation goes.",
+            id: "widgets::kept",
+            title: "List what is on the Dashboard",
+            says: "Internal: the widgets on the person's Dashboard that go when some conversations are deleted, or when \
+the archive is emptied. The iii app names them before it asks for that.",
             agents: false,
         },
-        keep,
+        kept,
     );
     book.function(
         About {
@@ -67,6 +67,9 @@ app fills in the pass and the touch: neither ever comes from the script.",
 #[serde(deny_unknown_fields)]
 pub struct OpenRequest {
     pub widget_id: String,
+    /// Where it is drawn. On the Dashboard only what the person keeps there opens.
+    #[serde(default)]
+    pub place: At,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -79,40 +82,62 @@ pub struct OpenResponse {
     /// SDK's pieces that it uses.
     pub catalog: u32,
     pub can: Vec<Can>,
+    /// Only on the Dashboard: the conversation that is in the archive, its own or
+    /// the one that its own was started from. It goes on reading and observing,
+    /// and changes nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived: Option<String>,
 }
 
 async fn open(worker: Arc<Worker>, _: Caller, req: OpenRequest) -> Res<OpenResponse> {
-    let opened = worker.open(req.widget_id).await?;
+    let opened = worker.open(req.widget_id, req.place).await?;
     Ok(OpenResponse {
         pass: opened.pass,
         bundle: Bundle::of(opened.widget.now()),
         catalog: opened.widget.now().catalog,
         can: opened.can,
+        archived: opened.archived,
         widget: opened.widget.into(),
     })
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct KeepRequest {
-    pub widget_id: String,
-    /// The keeper's own name for the place: `home/<view>/<cell>`.
-    pub r#where: String,
-    pub kept: bool,
+pub struct KeptRequest {
+    /// With the ones that were started from them.
+    #[serde(default)]
+    pub session_ids: Vec<String>,
+    /// Instead, all that are in the archive.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct KeepResponse {
-    /// Somebody keeps it, here or elsewhere.
-    pub kept: bool,
+pub struct KeptResponse {
+    /// The newest first.
+    pub widgets: Vec<OnDashboard>,
 }
 
-async fn keep(worker: Arc<Worker>, _: Caller, req: KeepRequest) -> Res<KeepResponse> {
-    let widget = worker
-        .shelf(move |shelf| shelf.keep(&req.widget_id, &req.r#where, req.kept))
-        .await?;
-    Ok(KeepResponse {
-        kept: !widget.kept.is_empty(),
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct OnDashboard {
+    pub widget_id: String,
+    pub session_id: String,
+    pub title: String,
+}
+
+async fn kept(worker: Arc<Worker>, _: Caller, req: KeptRequest) -> Res<KeptResponse> {
+    let these = match req.archived {
+        true => These::Archived,
+        false => These::Named(req.session_ids.into_iter().collect()),
+    };
+    let widgets = worker.on_dashboard(these).await?;
+    let widgets = widgets.into_iter().map(|widget| OnDashboard {
+        widget_id: widget.id,
+        session_id: widget.session_id,
+        title: widget.title,
+    });
+    Ok(KeptResponse {
+        widgets: widgets.collect(),
     })
 }
 
