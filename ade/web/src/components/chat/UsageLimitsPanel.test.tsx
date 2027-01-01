@@ -49,12 +49,13 @@ let changed: (() => void) | null
 const offObserver = vi.fn(() => {
   changed = null
 })
+const offHandler = vi.fn()
 const client = {
   call,
   browserId: 'tab',
   on: vi.fn((_fn: string, handler: () => void) => {
     handlers.push(handler)
-    return () => {}
+    return offHandler
   }),
   observe: vi.fn((_source: string, _target: string) => {
     changed = handlers[handlers.length - 1]
@@ -394,23 +395,77 @@ describe('usage limits', () => {
   })
 
   // Prevents: a panel that is gone from under the reader's eyes when the agent's
-  // worker starts anew.
-  it('stays open with its figures while its agent is away', async () => {
+  // worker starts anew, and a worker that is gone for good still offered after it.
+  it.each([
+    ['the list leaves its family out', () => []],
+    [
+      'the list has it without accounts',
+      () => [{ ...list().harnesses[0], accounts: [], state: 'install' }],
+    ],
+  ])(
+    'stays open with its figures when %s, and is not offered after that',
+    async (_what, harnesses) => {
+      await show('acp-codex')
+      await act(async () => limits.open?.())
+      listed = async () => ({ harnesses: harnesses() })
+      await act(async () => changed?.())
+      expect(accounts()[0]).toContain('100%')
+      expect(limits.open).toBeNull()
+      // It is back.
+      listed = async () => list()
+      await act(async () => changed?.())
+      expect(limits.open).not.toBeNull()
+      expect(accounts()).toHaveLength(2)
+      listed = async () => ({ harnesses: harnesses() })
+      await act(async () => changed?.())
+      await act(async () => limits.close())
+      expect(host.innerHTML).toBe('')
+      expect(limits.open).toBeNull()
+    },
+  )
+
+  it('says so when its agent goes away while it is being opened', async () => {
     await show('acp-codex')
-    await act(async () => limits.open?.())
     listed = async () => ({ harnesses: [] })
-    await act(async () => changed?.())
-    expect(accounts()[0]).toContain('100%')
-    fresh = async () => Promise.reject(new Error('timeout'))
     await act(async () => limits.open?.())
-    expect(accounts()[0]).toContain('100%')
+    expect(host.textContent).toContain('40%')
     expect(host.textContent).toContain('Couldn’t be read just now')
-    // Closed, nothing holds it any more.
-    await act(async () => limits.close())
-    await show('openai')
-    expect(limits.open).toBeNull()
+  })
+
+  it('observes once for two panels, until the last one is closed', async () => {
+    const both: ReturnType<typeof useUsageLimits>[] = []
+    function Pane({ n }: { n: number }) {
+      both[n] = useUsageLimits('acp-codex')
+      return null
+    }
+    await act(async () =>
+      root.render(
+        <>
+          <Pane n={0} />
+          <Pane n={1} />
+        </>,
+      ),
+    )
+    await act(async () => both[0].open?.())
+    await act(async () => both[1].open?.())
+    expect(client.observe).toHaveBeenCalledOnce()
+    await act(async () => both[0].close())
+    expect(offObserver).not.toHaveBeenCalled()
+    await act(async () => both[1].close())
+    expect(offObserver).toHaveBeenCalledOnce()
+    expect(offHandler).toHaveBeenCalledOnce()
+  })
+
+  it('observes nothing when it is closed before the engine is there', async () => {
     await show('acp-codex')
-    expect(limits.open).toBeNull()
+    let arrive = (_: never) => {}
+    vi.mocked(getIiiClient).mockReturnValue(
+      new Promise((resolve) => (arrive = resolve as never)),
+    )
+    await act(async () => limits.open?.())
+    await act(async () => limits.close())
+    await act(async () => arrive(client as never))
+    expect(client.observe).not.toHaveBeenCalled()
   })
 
   it('asks again when another model is picked that has no accounts either', async () => {

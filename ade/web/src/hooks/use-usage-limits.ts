@@ -1,9 +1,9 @@
 /**
  * `/usage-limits`: which accounts exist is read when a chat needs to know
  * whether the command makes sense for it, and again with the figures each time
- * somebody opens them. While it doesn't, a `/` menu that opens asks once more;
- * an open panel follows `harness::accounts::on-changed`. Reading costs nothing
- * and starts no agent.
+ * somebody opens them. While a chat has no known accounts, a `/` menu that opens
+ * asks once more; an open panel follows `harness::accounts::on-changed`. Reading
+ * costs nothing and starts no agent.
  */
 import {
   useCallback,
@@ -39,22 +39,13 @@ let again: ReturnType<typeof setTimeout> | undefined
 let wait = AGAIN_MS
 let openings = 0
 const listeners = new Set<() => void>()
-/** The families on screen, one entry for each open panel. */
-const onScreen = new Set<{ id: string }>()
+/** How many panels are open. */
+let panels = 0
+let unobserve: (() => void) | null = null
 
 function set(next: readonly AccountFamily[] | null): void {
   families = next
   for (const listener of listeners) listener()
-}
-
-/** `next`, and what is on screen of an owner that went away meanwhile: its
- *  figures stay, with their age. */
-function withOnScreen(next: AccountFamily[]): AccountFamily[] {
-  const shown = new Set([...onScreen].map(({ id }) => id))
-  const gone = (families ?? []).filter(
-    ({ id }) => shown.has(id) && !next.some((family) => family.id === id),
-  )
-  return [...next, ...gone]
 }
 
 function readList(): Promise<void> {
@@ -64,10 +55,10 @@ function readList(): Promise<void> {
     .then(
       (next) => {
         wait = AGAIN_MS
-        set(withOnScreen(mergeFamilies(families ?? [], next)))
+        set(mergeFamilies(families ?? [], next))
       },
       () => {
-        if (families || listeners.size === 0) return
+        if ((families && panels === 0) || listeners.size === 0) return
         again = setTimeout(readList, wait)
         wait = Math.min(wait * 2, AGAIN_MOST_MS)
       },
@@ -91,11 +82,8 @@ function readChanged(): void {
   })
 }
 
-/** Follows the accounts while a panel shows `id`. Never longer: tmux looks
- *  every second while somebody observes them. */
-function follow(id: string): () => void {
-  const panel = { id }
-  onScreen.add(panel)
+/** Observes the accounts until the answer is called. */
+function observeAccounts(): () => void {
   const offs: (() => void)[] = []
   let over = false
   void getIiiClient()
@@ -110,8 +98,20 @@ function follow(id: string): () => void {
     })
   return () => {
     over = true
-    onScreen.delete(panel)
     for (const off of offs) off()
+  }
+}
+
+/** Follows the accounts while a panel is open, once for all of them. Never
+ *  longer: tmux looks every second while somebody observes them. */
+function follow(): () => void {
+  panels += 1
+  unobserve ??= observeAccounts()
+  return () => {
+    panels -= 1
+    if (panels > 0) return
+    unobserve?.()
+    unobserve = null
   }
 }
 
@@ -120,7 +120,9 @@ async function readFigures(id: string): Promise<void> {
   const client = await getIiiClient()
   await readList()
   const family = families?.find((known) => known.id === id)
-  if (!family) return
+  if (!family || family.accounts.length === 0) {
+    throw new Error('Nobody knows these accounts just now.')
+  }
   const usage = await readUsageNow(client, family)
   // Onto the accounts as they are by now: the list may have been read again.
   const next = (families ?? []).map((now) =>
@@ -175,35 +177,44 @@ export function useUsageLimits(
     return onMenuOpen(() => void readList())
   }, [missing])
   const [state, setState] = useState<{
-    id: string
+    runsOn: string | null | undefined
+    /** As last seen: its worker can go away while somebody reads. */
+    family: AccountFamily
     opening: number
     reading: boolean
     failed: boolean
   } | null>(null)
-  // Another model or harness was picked: those limits are not this chat's.
-  if (state && state.id !== id) setState(null)
+  // What is open follows the list. It closes when another model or harness was
+  // picked: those limits are not this chat's.
+  if (
+    state &&
+    (state.runsOn !== runsOn || (family && family !== state.family))
+  ) {
+    setState(
+      family?.id === state.family.id ? { ...state, runsOn, family } : null,
+    )
+  }
 
   const open = useMemo(() => {
-    if (id === null) return null
+    if (!family) return null
     return () => {
       const opening = ++openings
-      setState({ id, opening, reading: true, failed: false })
+      setState({ runsOn, family, opening, reading: true, failed: false })
       const ended = (failed: boolean) =>
         setState((now) =>
           now?.opening === opening ? { ...now, reading: false, failed } : now,
         )
-      void readFigures(id).then(
+      void readFigures(family.id).then(
         () => ended(false),
         () => ended(true),
       )
     }
-  }, [id])
+  }, [runsOn, family])
   const close = useCallback(() => setState(null), [])
-  const openId = state?.id
-  useEffect(() => (openId ? follow(openId) : undefined), [openId])
-  const shown = state && family?.id === state.id ? { ...state, family } : null
+  const isOpen = state !== null
+  useEffect(() => (isOpen ? follow() : undefined), [isOpen])
   return {
-    shown,
+    shown: state,
     open,
     pending: asks && all === null,
     close,
@@ -216,6 +227,7 @@ export function resetUsageLimitsForTests(): void {
   clearTimeout(again)
   reading = null
   late = false
-  onScreen.clear()
+  panels = 0
+  unobserve = null
   set(null)
 }
