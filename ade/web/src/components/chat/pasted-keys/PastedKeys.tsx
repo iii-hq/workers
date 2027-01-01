@@ -217,8 +217,8 @@ function KeyDetails(
       ) : null}
       {props.canKeep !== false ? (
         <p className="text-ink-faint">
-          Keep the key out of the chat to put only its name in the message.
-          Kept keys stay in this tab for up to an hour.
+          Keep the key out of the chat to put only its name in the message. Kept
+          keys stay in this tab for up to an hour.
         </p>
       ) : null}
       <div className="flex flex-wrap justify-between gap-1">
