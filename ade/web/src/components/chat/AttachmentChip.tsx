@@ -15,7 +15,6 @@ import {
 } from '@/components/shadcn/tooltip'
 import {
   ImageThumbnailButton,
-  ImageViewer,
   useImageViewer,
 } from '@/components/ui/ImageViewer'
 import { Pressable } from '@/components/ui/Pressable'
@@ -26,9 +25,14 @@ import {
 } from '@/lib/attachments/attachment-cache'
 import { useSmallPicture } from '@/lib/attachments/small-picture'
 import { base64ToBlob } from '@/lib/attachments/store'
+import { formatSize, isLazyImage, isViewable } from '@/lib/attachments/viewable'
+import { saveBlob } from '@/lib/save-blob'
 import { slashCommandLabel } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
+import { AttachmentViewer } from './AttachmentViewer'
+
+export { formatSize, isLazyImage }
 
 function chipIcon(type: string) {
   if (type === 'text/x-skill') return Blocks
@@ -46,7 +50,12 @@ function chipName(attachment: Attachment): string {
 
 interface AttachmentChipProps {
   attachment: Attachment
+  /** All of the message's attachments: its viewer steps through the pictures
+      among them. */
+  among?: readonly Attachment[]
   onRemove?: (id: string) => void
+  /** Offers to draw on the picture (the composer's chip only). */
+  onDraw?: (id: string) => void
   /**
    * The session whose store holds this attachment's original bytes. With it,
    * a chip carrying an `attachmentId` offers the original for download; the
@@ -68,36 +77,11 @@ interface AttachmentChipProps {
   className?: string
 }
 
-export function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes}b`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)}kb`
-  return `${(bytes / (1024 * 1024)).toFixed(1)}mb`
-}
-
-/**
- * `true` for a picture whose bytes stayed in the store: the transcript read
- * left them out (see `fetchTranscript`) and the chip fetches them itself when
- * it scrolls into view. Needs a session to fetch from — a composer chip
- * restored from a parked draft has an id and no bytes too, but ChatView
- * hydrates that one into a `File` in the background and never passes
- * `sessionId` here.
- */
-export function isLazyImage(
-  attachment: Attachment,
-  sessionId: string | undefined,
-): boolean {
-  return Boolean(
-    sessionId &&
-      attachment.attachmentId &&
-      attachment.type.startsWith('image/') &&
-      attachment.dataUrl === undefined &&
-      attachment.file === undefined,
-  )
-}
-
 export function AttachmentChip({
   attachment,
+  among,
   onRemove,
+  onDraw,
   sessionId,
   appearance = 'default',
   uploading = false,
@@ -105,15 +89,20 @@ export function AttachmentChip({
 }: AttachmentChipProps) {
   const lazy = isLazyImage(attachment, sessionId)
   const stored = useLazyAttachment(sessionId, attachment.attachmentId, lazy)
-  const viewable =
-    attachment.type.startsWith('image/') &&
-    (attachment.dataUrl !== undefined || attachment.file !== undefined || lazy)
+  const viewable = isViewable(attachment, sessionId)
   const Icon = chipIcon(attachment.type)
   const viewer = useImageViewer()
   const thumbnail =
     attachment.dataUrl ??
     (stored.state.phase === 'ready' ? stored.state.dataUrl : undefined)
-  const src = useImageSource(attachment, viewer.open) ?? thumbnail
+  const viewing = {
+    pictures: among ?? [attachment],
+    onDraw,
+    first: attachment,
+    sessionId,
+    open: viewer.open,
+    onOpenChange: viewer.setOpen,
+  }
   const failed = lazy && stored.state.phase === 'failed'
   // A placeholder click asks for the bytes (or asks again after a failure)
   // rather than opening a viewer on nothing; once they are here it opens.
@@ -188,21 +177,13 @@ export function AttachmentChip({
                 {chipName(attachment)}
               </span>
             </ImageThumbnailButton>
-            <ImageViewer
+            <AttachmentViewer
+              {...viewing}
               open={viewer.open || (wanted && !waiting)}
               onOpenChange={(open) => {
                 setWanted(false)
                 viewer.setOpen(open)
               }}
-              src={src}
-              alt={attachment.name}
-              title={attachment.name}
-              description={`${attachment.type.replace('image/', '')} · ${formatSize(attachment.size)}`}
-              unavailableReason={
-                stored.state.phase === 'failed'
-                  ? `could not load the picture: ${stored.state.reason}`
-                  : undefined
-              }
             />
           </>
         ) : (
@@ -257,19 +238,7 @@ export function AttachmentChip({
               <ImageIcon size={16} aria-hidden className="text-ink-faint" />
             )}
           </ImageThumbnailButton>
-          <ImageViewer
-            open={viewer.open}
-            onOpenChange={viewer.setOpen}
-            src={src}
-            alt={attachment.name}
-            title={attachment.name}
-            description={`${attachment.type.replace('image/', '')} · ${formatSize(attachment.size)}`}
-            unavailableReason={
-              stored.state.phase === 'failed'
-                ? `could not load the picture: ${stored.state.reason}`
-                : undefined
-            }
-          />
+          <AttachmentViewer {...viewing} />
         </>
       ) : (
         <Icon size={16} aria-hidden className="text-ink-faint shrink-0" />
@@ -397,40 +366,4 @@ function DownloadButton({
       <TooltipContent side="top">{`Download ${name}`}</TooltipContent>
     </Tooltip>
   )
-}
-
-/**
- * The browser's save-as, driven from a Blob. The object URL is revoked once
- * the click has been dispatched; the download itself has already taken a
- * reference by then, and holding the URL longer would pin the bytes.
- */
-function saveBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  anchor.rel = 'noopener'
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-  window.setTimeout(() => URL.revokeObjectURL(url), 0)
-}
-
-/** The preview data URL when one was kept, else an object URL over the File while the viewer is open. */
-function useImageSource(
-  attachment: Attachment,
-  open: boolean,
-): string | undefined {
-  const [objectUrl, setObjectUrl] = useState<string | undefined>(undefined)
-  const file = attachment.dataUrl ? undefined : attachment.file
-  useEffect(() => {
-    if (!open || !file) return
-    const url = URL.createObjectURL(file)
-    setObjectUrl(url)
-    return () => {
-      URL.revokeObjectURL(url)
-      setObjectUrl(undefined)
-    }
-  }, [open, file])
-  return attachment.dataUrl ?? objectUrl
 }

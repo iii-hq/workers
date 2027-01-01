@@ -25,13 +25,16 @@ import type { Attachment } from '@/types/chat'
 import { readMarks } from './marks'
 
 /**
- * Why the composer's chip list changed. Only a `remove` may release stored
- * bytes: a `submit` or `edit` clears chips that a message now references, and
- * `hydrate` only adds bytes to chips already known on both sides.
+ * Why the composer's chip list changed. Only a `remove` or a `replace` may
+ * release stored bytes: a `submit` or `edit` clears chips that a message now
+ * references, and `hydrate` only adds bytes to chips already known on both
+ * sides. `replace` puts one file in another's place: the old copy stays until
+ * the new one is stored.
  */
 export type DraftAttachmentChangeReason =
   | 'attach'
   | 'remove'
+  | 'replace'
   | 'submit'
   | 'edit'
   | 'hydrate'
@@ -183,7 +186,7 @@ export function hasUnstoredDraftAttachments(
  * Stored chips a change dropped from the composer, when the user dropped them.
  *
  * A chip present before and gone after was removed by hand only for a
- * `remove`. On `submit`/`edit` the composer empties itself because the chips
+ * `remove`, or gave way to another for a `replace`. On `submit`/`edit` the composer empties itself because the chips
  * went out on a message — deleting them would pull the bytes from under the
  * message that now references them (the store would refuse, but the attempt
  * is still wrong). `attach` and `hydrate` never drop anything.
@@ -193,7 +196,7 @@ export function removedStoredAttachmentIds(
   next: Attachment[],
   reason: DraftAttachmentChangeReason,
 ): string[] {
-  if (reason !== 'remove') return []
+  if (reason !== 'remove' && reason !== 'replace') return []
   const kept = new Set(next.map((a) => a.id))
   return previous.flatMap((a) =>
     a.attachmentId && !kept.has(a.id) ? [a.attachmentId] : [],
@@ -217,8 +220,74 @@ export async function releaseRemovedDraftAttachments(
   }) => Promise<unknown> = deleteAttachment,
 ): Promise<string[]> {
   const removed = removedStoredAttachmentIds(previous, next, reason)
+  await releaseStoredAttachments(sessionId, removed, remove)
+  return removed
+}
+
+/**
+ * Stored copies whose place another file has taken: a picture that was drawn
+ * on, a chip an undo swapped for another. Until that file is stored, the
+ * saved draft goes on naming the copy, so a reload brings back what stood
+ * there. Per conversation, by the chip that took the place.
+ */
+export interface ReplacedCopies {
+  replace(id: string, previous: Attachment[], next: Attachment[]): void
+  /** The server ids a draft with these chips names. */
+  named(id: string, live: Attachment[]): string[]
+  /** Copies whose place is taken for good, or is gone. */
+  free(id: string, live: Attachment[]): string[]
+  forget(id: string, copies: string[]): void
+  has(id: string): boolean
+  delete(id: string): void
+}
+
+export function createReplacedCopies(): ReplacedCopies {
+  const held = new Map<string, Array<{ copy: string; chipId?: string }>>()
+  const waits = (live: Attachment[], chipId?: string) =>
+    hasUnstoredDraftAttachments(live.filter((a) => a.id === chipId))
+  return {
+    replace: (id, previous, next) => {
+      const before = new Set(previous.map((a) => a.id))
+      const chipId = next.find((a) => !before.has(a.id))?.id
+      const kept = new Set(next.map((a) => a.id))
+      const entries = (held.get(id) ?? []).map((entry) =>
+        entry.chipId && kept.has(entry.chipId) ? entry : { ...entry, chipId },
+      )
+      for (const copy of removedStoredAttachmentIds(previous, next, 'replace'))
+        entries.push({ copy, chipId })
+      if (entries.length > 0) held.set(id, entries)
+    },
+    named: (id, live) => [
+      ...draftAttachmentIds(live),
+      ...(held.get(id) ?? []).flatMap(({ copy, chipId }) =>
+        waits(live, chipId) ? [copy] : [],
+      ),
+    ],
+    free: (id, live) =>
+      (held.get(id) ?? []).flatMap(({ copy, chipId }) =>
+        waits(live, chipId) ? [] : [copy],
+      ),
+    forget: (id, copies) => {
+      const rest = (held.get(id) ?? []).filter((e) => !copies.includes(e.copy))
+      if (rest.length > 0) held.set(id, rest)
+      else held.delete(id)
+    },
+    has: (id) => held.has(id),
+    delete: (id) => void held.delete(id),
+  }
+}
+
+/** Delete stored copies nothing refers to any more. Never rejects. */
+export async function releaseStoredAttachments(
+  sessionId: string,
+  attachmentIds: string[],
+  remove: (input: {
+    session_id: string
+    attachment_id: string
+  }) => Promise<unknown> = deleteAttachment,
+): Promise<void> {
   await Promise.all(
-    removed.map((attachmentId) =>
+    attachmentIds.map((attachmentId) =>
       remove({ session_id: sessionId, attachment_id: attachmentId }).catch(
         (err) => {
           if (import.meta.env.DEV) {
@@ -231,7 +300,6 @@ export async function releaseRemovedDraftAttachments(
       ),
     ),
   )
-  return removed
 }
 
 /**
@@ -255,7 +323,10 @@ export function mergeSyncedAttachments(
     const known = byId.get(a.id)
     if (!known) return a
     const patch: Partial<Attachment> = {}
-    if (known.attachmentId && !a.attachmentId) {
+    // A chip made from the server's list is named after its copy, and always
+    // holds that id. Without it an undo brought the chip back, and that copy
+    // is on its way out.
+    if (known.attachmentId && known.attachmentId !== a.id && !a.attachmentId) {
       patch.attachmentId = known.attachmentId
       patch.name = known.name
     }

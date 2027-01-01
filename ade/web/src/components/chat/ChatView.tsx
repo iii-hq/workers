@@ -70,7 +70,7 @@ import {
   hydrateDraftAttachments,
   needsHydration,
 } from '@/lib/attachments/draft-hydrate'
-import { shiftOffsets } from '@/lib/attachments/placement'
+import { shiftOffsets, withPlacedNames } from '@/lib/attachments/placement'
 import {
   type FileBlock,
   hasStorableAttachments,
@@ -1076,14 +1076,18 @@ export function ChatView({
       if (!workingDirEnabled || ref.path.endsWith('/')) return
       setFileOpenError(null)
       try {
-        openChatFile(ref, workingDirRef.current)
+        openChatFile({ ...ref, inFolder: true }, workingDirRef.current, {
+          chatId: conversation.id,
+          workingDir: workingDirRef.current,
+          opener: document.activeElement,
+        })
       } catch (error) {
         setFileOpenError(
           error instanceof Error ? error.message : 'Could not open this file.',
         )
       }
     },
-    [workingDirEnabled],
+    [workingDirEnabled, conversation.id],
   )
   const workingDirActivationRef = useRef<{
     path: string
@@ -2925,7 +2929,10 @@ export function ChatView({
       // write (no-op for existing sessions and mock backends).
       if (backend.id === 'real' && ensureSession) {
         try {
-          await ensureSession(conversationId, payload.text)
+          await ensureSession(
+            conversationId,
+            withPlacedNames(payload.text, payload.attachments),
+          )
         } catch (err) {
           // Nothing was sent: the text goes back into the composer (and into
           // the new chat's saved draft) rather than being lost with the error.
@@ -5217,6 +5224,7 @@ export function ChatView({
           conversationId={conversation.id}
         />
         <ChatFileNavigation
+          chatId={conversation.id}
           messages={conversation.messages}
           historyComplete={
             conversation.hydrated !== false &&

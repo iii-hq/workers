@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AskInSideChatContext } from '@/lib/chat-aside'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
+import * as saving from '@/lib/save-blob'
 import { ScopedExtension } from '@/lib/ui-loader'
 import { registerExtMessageBlockRenderer } from '@/lib/ui-slots'
 import type { AssistantMessage, UserMessage } from '@/types/chat'
@@ -54,7 +55,7 @@ describe('what a person attached', () => {
     return body
   }
 
-  it('stands in the sentence, and above it only without a place', () => {
+  it('keeps placed chips in the sentence and shows all pictures above it', () => {
     const body = draw('make  look like ', [
       // What the read made of it is not part of its name.
       { ...picture('b', 16), name: 'b.png · 45 kb · resized' },
@@ -64,24 +65,81 @@ describe('what a person attached', () => {
     expect(body.querySelector('p')?.textContent?.trim()).toBe(
       'make a.png look like b.png',
     )
-    expect(
-      body.querySelector('[data-user-attachments]')?.children,
-    ).toHaveLength(1)
+    expect(body.querySelector('[data-sent-pictures]')?.children).toHaveLength(3)
+    expect(body.querySelector('[data-user-attachments]')).toBeNull()
+  })
+
+  it.each([1, 2, 5])(
+    'lays out %i pictures above the words in order',
+    (count) => {
+      const pictures = Array.from({ length: count }, (_, i) => ({
+        ...picture(String(i)),
+        dataUrl: 'data:image/png;base64,QUJD',
+      }))
+      const body = draw('compare', pictures)
+      const [grid, bubble] = body.querySelectorAll(
+        '[data-sent-pictures], .chat-user-bubble',
+      )
+      expect(bubble.textContent).toBe('compare')
+      expect([...grid.querySelectorAll('img')].map((img) => img.alt)).toEqual(
+        pictures.map((pic) => pic.name),
+      )
+      expect(grid.classList.contains('grid-cols-2')).toBe(count > 1)
+      expect(grid.lastElementChild?.classList.contains('col-span-2')).toBe(
+        count === 5,
+      )
+    },
+  )
+
+  // Prevents: a photo no browser can show, or a damaged one, that nobody can
+  // get out of the chat any more.
+  it('offers the original of a picture the browser cannot show', async () => {
+    const save = vi.spyOn(saving, 'saveBlob').mockImplementation(() => {})
+    const file = new File(['II*'], 'scan.tiff', { type: 'image/tiff' })
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const message: UserMessage = {
+      id: 'scan',
+      role: 'user',
+      content: 'read this',
+      createdAt: 0,
+      attachments: [
+        {
+          id: 'scan',
+          name: file.name,
+          type: file.type,
+          size: file.size,
+          dataUrl: 'data:image/tiff;base64,SUkq',
+          file,
+        },
+      ],
+    }
+    await act(async () => root.render(<Message message={message} />))
+    await act(async () =>
+      host.querySelector('img')?.dispatchEvent(new Event('error')),
+    )
+    const tile = host.querySelector<HTMLElement>(
+      '[aria-label="Download scan.tiff"]',
+    )
+    expect(tile?.textContent).toBe('scan.tiff · Download')
+    await act(async () => tile?.click())
+    expect(save).toHaveBeenCalledExactlyOnceWith(file, 'scan.tiff')
+    await act(async () => root.unmount())
+    host.remove()
+    save.mockRestore()
   })
 
   it('stands above when the words have no room for it', () => {
     const body = draw('look', [{ ...picture('a', 4), trailing: true }])
     expect(body.querySelector('p')?.textContent).toBe('look')
-    expect(
-      body.querySelector('[data-user-attachments]')?.children,
-    ).toHaveLength(1)
+    expect(body.querySelector('[data-sent-pictures]')?.children).toHaveLength(1)
   })
 
   it('stands alone when there are no words', () => {
     const body = draw('', [picture('a', 0)])
-    expect(
-      body.querySelector('[data-user-attachments]')?.children,
-    ).toHaveLength(1)
+    expect(body.querySelector('.chat-user-bubble')).toBeNull()
+    expect(body.querySelector('.chat-user-copy')).not.toBeNull()
+    expect(body.querySelector('[data-sent-pictures]')?.children).toHaveLength(1)
   })
 })
 

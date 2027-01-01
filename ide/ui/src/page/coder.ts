@@ -91,6 +91,20 @@ export function coderInfo(host: Host): Promise<CoderInfo> {
   return host.iii.call<CoderInfo>('coder::info', {})
 }
 
+/** What `~/` stands for where the worker runs; null when it can't say. */
+export async function workspaceHome(host: Host): Promise<string | null> {
+  try {
+    const { home } = await host.iii.call<{ home?: string | null }>(
+      'shell::workspace::roots',
+      {},
+      { timeoutMs: 10_000 },
+    )
+    return home ?? null
+  } catch {
+    return null
+  }
+}
+
 /** Resolve a user/chat-selected directory to the worker's canonical path.
     This keeps `/tmp` and `/private/tmp` aliases identical to the watcher. */
 export function workspaceValidate(

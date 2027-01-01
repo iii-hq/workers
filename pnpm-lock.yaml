@@ -172,6 +172,9 @@ importers:
       '@iii-dev/traces-ui':
         specifier: workspace:*
         version: link:../../packages/traces-ui
+      '@iii-workers/draw':
+        specifier: workspace:*
+        version: link:../../packages/draw
       '@iii-workers/icons':
         specifier: workspace:*
         version: link:../../packages/icons
@@ -1567,6 +1570,46 @@ importers:
       react:
         specifier: 'catalog:'
         version: 19.2.8
+
+  packages/draw:
+    dependencies:
+      '@iii-dev/console-ui':
+        specifier: workspace:*
+        version: link:../console-ui
+      '@iii-workers/icons':
+        specifier: workspace:*
+        version: link:../icons
+      zod:
+        specifier: 'catalog:'
+        version: 4.4.3
+    devDependencies:
+      '@playwright/test':
+        specifier: ^1.61.1
+        version: 1.61.1
+      '@types/node':
+        specifier: ^25.8.0
+        version: 25.9.5
+      '@types/react':
+        specifier: 'catalog:'
+        version: 19.2.17
+      '@types/react-dom':
+        specifier: 'catalog:'
+        version: 19.2.3(@types/react@19.2.17)
+      esbuild:
+        specifier: 'catalog:'
+        version: 0.25.12
+      react:
+        specifier: 'catalog:'
+        version: 19.2.8
+      react-dom:
+        specifier: 'catalog:'
+        version: 19.2.8(react@19.2.8)
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.10(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/coverage-v8@4.1.10)(jsdom@30.0.1)(vite@8.1.5(@types/node@25.9.5)(esbuild@0.25.12)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))
 
   packages/editor-prefs:
     devDependencies:

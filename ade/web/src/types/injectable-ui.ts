@@ -230,6 +230,16 @@ export interface PageRenderProps {
    * return its remover. Absent on older consoles; feature-detect.
    */
   commands?: PageCommandsApi
+  /**
+   * The page is in a window that opened for one look (a file link over the
+   * chat). `paneId` is new for every such window and never comes back, so
+   * store no UI state and leave nothing running under it. Absent in a pane and
+   * on older consoles.
+   */
+  transient?: boolean
+  /** In such a window: report what the page shows now, as the `panelContext`
+      that would open it. "Open in panel" and the window's name follow it. */
+  reportShown?: (context: JsonValue) => void
 }
 
 /** A binding in the console's shortcut syntax: `Mod+S`, `Shift+Enter`, or a

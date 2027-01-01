@@ -36,6 +36,7 @@ import {
   type Spread,
 } from 'lexical'
 import { type JSX, type ReactNode, useContext, useEffect, useRef } from 'react'
+import { canDrawOn } from '@/lib/attachments/drawings'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
@@ -263,6 +264,18 @@ export function $chipOffsetsInSelection(
   return text === selection.getTextContent() ? offsets : null
 }
 
+/** Put the chip for `next` where the one of `id` stands, at each of its places. */
+export function $replaceAttachmentNode(id: string, next: Attachment): void {
+  const visit = (node: LexicalNode) => {
+    if ($isAttachmentNode(node)) {
+      if (node.getId() === id) node.replace($createAttachmentNode(next))
+    } else if ($isElementNode(node)) {
+      node.getChildren().forEach(visit)
+    }
+  }
+  visit($getRoot())
+}
+
 /** The id of the attachment node under `key` in `state`, if it is one. */
 export function attachmentIdOf(
   state: EditorState,
@@ -341,7 +354,7 @@ function EditableAttachmentChip({
   const [isSelected, setSelected, clearSelection] =
     useLexicalNodeSelection(nodeKey)
   const ref = useRef<HTMLSpanElement | null>(null)
-  const { byId } = useContext(ComposerAttachmentsContext)
+  const { all, byId, drawOn } = useContext(ComposerAttachmentsContext)
   const attachment = byId.get(id)
 
   useEffect(() => {
@@ -406,6 +419,8 @@ function EditableAttachmentChip({
         <AttachmentChip
           attachment={attachment}
           appearance="composer"
+          among={all}
+          onDraw={drawOn && canDrawOn(attachment) ? drawOn : undefined}
           onRemove={remove}
           className={cn(isSelected && 'ring-ring/50')}
         />

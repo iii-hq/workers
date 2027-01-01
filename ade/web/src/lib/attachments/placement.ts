@@ -73,6 +73,29 @@ export function promptPieces(
   return pieces
 }
 
+/** A chat title has no chips. Put just their names back into the sentence. */
+export function withPlacedNames(
+  text: string,
+  attachments: readonly Attachment[] = [],
+): string {
+  const files = attachments.filter(
+    (file) => isOffset(file.offset) && !file.trailing,
+  )
+  if (!files.length) return text
+  const pieces = promptPieces(
+    text,
+    files.map((file) => file.offset),
+  )
+  let title = ''
+  for (const piece of pieces) {
+    const part = piece.kind === 'text' ? piece.text : files[piece.index].name
+    // The composer trims the outer spaces, and adjacent chips share a place.
+    if (/[^\s([{]$/.test(title) && !/^[\s.,!?:;)\]}]/.test(part)) title += ' '
+    title += part
+  }
+  return title
+}
+
 /**
  * `attachments` in the order their chips stand in the draft (`ids`), the ones
  * it does not hold last. The list itself is in the order they were added, and

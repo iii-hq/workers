@@ -52,14 +52,17 @@ import { getChatProjectsState } from '@/hooks/use-chat-projects'
 import { useUnsentChats } from '@/hooks/use-unsent-chats'
 import {
   createDraftAttachmentStore,
+  createReplacedCopies,
   type DraftAttachmentChange,
   draftAttachmentIds,
   draftFromMeta,
   hasUnstoredDraftAttachments,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
+  releaseStoredAttachments,
 } from '@/lib/attachments/draft-attachments'
 import { inNameOrder } from '@/lib/attachments/names'
+import { withPlacedNames } from '@/lib/attachments/placement'
 import { uploadAttachments } from '@/lib/attachments/store'
 import { setConversationAccount } from '@/lib/backend/claude-accounts'
 import { upsertSavedFolder } from '@/lib/backend/folders'
@@ -1914,7 +1917,9 @@ export function appendMessageToConversation(
     next.awaitedTurn = { messageId: message.id, status, statusReason }
   }
   if (!c.titleManual && startsTurn && hasNoAsk(c)) {
-    next.title = deriveTitle(message.content)
+    next.title = deriveTitle(
+      withPlacedNames(message.content, message.attachments),
+    )
   }
   return next
 }
@@ -2708,6 +2713,7 @@ export function useConversations(
       chain so an older save can never land after (and clobber) a newer one
       — the case that matters is the post-send CLEAR racing a stale save. */
   const draftSaveChainRef = useRef(new Map<string, Promise<void>>())
+  const replacedCopiesRef = useRef(createReplacedCopies())
 
   const patchConversation = useCallback(
     (id: string, patch: (c: Conversation) => Conversation) => {
@@ -4705,6 +4711,7 @@ export function useConversations(
         draftTextsRef.current.delete(deletedId)
         publishLiveDraft(deletedId, undefined)
         draftAttachmentsRef.current.delete(deletedId)
+        replacedCopiesRef.current.delete(deletedId)
         draftUploadChainRef.current.delete(deletedId)
         lastSavedDraftRef.current.delete(deletedId)
         writtenHereRef.current.delete(deletedId)
@@ -4961,7 +4968,7 @@ export function useConversations(
           id,
           message.content,
           before.model,
-          deriveTitle(message.content),
+          deriveTitle(withPlacedNames(message.content, message.attachments)),
         )
       }
     },
@@ -5299,7 +5306,13 @@ export function useConversations(
         draftTextsRef.current.get(id) ??
         conversationsRef.current.find((c) => c.id === id)?.draftText ??
         ''
-      const attachmentIds = patch.attachmentIds ?? carried?.attachmentIds
+      let attachmentIds = patch.attachmentIds ?? carried?.attachmentIds
+      // The list's own save may have failed: the draft would go on naming a
+      // picture that has given way.
+      if (!attachmentIds && replacedCopiesRef.current.has(id)) {
+        const live = draftAttachmentsRef.current.get(id) ?? []
+        attachmentIds = replacedCopiesRef.current.named(id, live)
+      }
       pendingDraftRef.current = {
         id,
         text,
@@ -5371,6 +5384,27 @@ export function useConversations(
     return conversationsRef.current.find((c) => c.id === id)?.draftText
   }, [])
 
+  /** The replaced copies go once the saved draft no longer names them. A save
+      that failed keeps them for the next one. */
+  const releaseReplacedCopies = useCallback(
+    async (id: string) => {
+      const free = () =>
+        replacedCopiesRef.current.free(
+          id,
+          draftAttachmentsRef.current.get(id) ?? [],
+        )
+      if (free().length === 0) return
+      flushDraft()
+      await draftSaveChainRef.current.get(id)
+      const saved = lastSavedDraftRef.current.get(id)?.attachmentIds
+      if (!saved) return
+      const copies = free().filter((copy) => !saved.includes(copy))
+      replacedCopiesRef.current.forget(id, copies)
+      await releaseStoredAttachments(id, copies)
+    },
+    [flushDraft],
+  )
+
   /** Store every chip in the list that has bytes but no server id yet, one
       at a time and behind any upload already running for the session, then
       park the list. Runs off the composer's event, never awaited by it. */
@@ -5440,15 +5474,18 @@ export function useConversations(
             keepUnsentChips(id)
           }
           const live = draftAttachmentsRef.current.get(id)
-          if (live)
-            queueDraftSave(id, { attachmentIds: draftAttachmentIds(live) })
+          if (!live) return
+          queueDraftSave(id, {
+            attachmentIds: replacedCopiesRef.current.named(id, live),
+          })
+          await releaseReplacedCopies(id)
         })
         .finally(() => {
           if (chain.get(id) === tail) chain.delete(id)
         })
       chain.set(id, tail)
     },
-    [patchConversation, queueDraftSave, keepUnsentChips],
+    [patchConversation, queueDraftSave, releaseReplacedCopies, keepUnsentChips],
   )
 
   const setDraftAttachments = useCallback(
@@ -5458,7 +5495,7 @@ export function useConversations(
       change: DraftAttachmentChange = { reason: 'attach' },
     ) => {
       const conv = conversationsRef.current.find((c) => c.id === id)
-      if (change.reason === 'attach' || change.reason === 'remove')
+      if (['attach', 'remove', 'replace'].includes(change.reason))
         catchUpRef.current?.beforeKey(id)
       const previous =
         draftAttachmentsRef.current.get(id) ?? conv?.draftAttachments ?? []
@@ -5481,12 +5518,19 @@ export function useConversations(
       if (change.reason === 'hydrate') return
       // A record that is still being handed over names them, too.
       keepUnsentChips(id)
-      void releaseRemovedDraftAttachments(id, previous, next, change.reason)
-      if (next.some((a) => a.file && !a.attachmentId)) {
+      if (change.reason === 'replace') {
+        replacedCopiesRef.current.replace(id, previous, next)
+      } else {
+        void releaseRemovedDraftAttachments(id, previous, next, change.reason)
+      }
+      if (hasUnstoredDraftAttachments(next)) {
         storeDraftAttachments(id)
         return
       }
-      queueDraftSave(id, { attachmentIds: draftAttachmentIds(next) })
+      queueDraftSave(id, {
+        attachmentIds: replacedCopiesRef.current.named(id, next),
+      })
+      void releaseReplacedCopies(id)
     },
     [
       serverEnabled,
@@ -5494,6 +5538,7 @@ export function useConversations(
       patchConversation,
       storeDraftAttachments,
       queueDraftSave,
+      releaseReplacedCopies,
       keepUnsentChips,
     ],
   )

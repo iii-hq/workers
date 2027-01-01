@@ -15,11 +15,14 @@ import {
   type LexicalNode,
   mergeRegister,
   PASTE_COMMAND,
+  SKIP_DOM_SELECTION_TAG,
 } from 'lexical'
 import { motion, useReducedMotion } from 'motion/react'
 import {
   createContext,
+  lazy,
   type ReactNode,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -41,6 +44,7 @@ import {
   type DraftAttachmentChange,
   mergeSyncedAttachments,
 } from '@/lib/attachments/draft-attachments'
+import { waitsForItsMarks } from '@/lib/attachments/drawings'
 import {
   attachmentsFromFiles,
   formatMegabytes,
@@ -116,6 +120,7 @@ import {
   $chipOffsetsInSelection,
   $insertAttachmentNodes,
   $isAttachmentNode,
+  $replaceAttachmentNode,
   AttachmentNode,
   type AttachmentPlacement,
   attachmentIdOf,
@@ -593,10 +598,25 @@ interface ComposerProps {
   editQueuedRequest?: { id: string; nonce: number }
 }
 
+/* The tools come with it, and load only when somebody draws. */
+const loadDrawDialog = () => import('./DrawDialog')
+const DrawDialog = lazy(loadDrawDialog)
+
 /** `attachment` without a place in words: any it had was another text's. */
 function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
   void offset
   return attachment
+}
+
+/**
+ * `attachment` as an undo brings it back: its stored copy goes with the chip,
+ * so its bytes are stored anew.
+ */
+function withoutCopy(attachment: Attachment): Attachment {
+  if (!attachment.file) return attachment
+  const { attachmentId, ...rest } = attachment
+  void attachmentId
+  return rest
 }
 
 /**
@@ -972,7 +992,14 @@ export function Composer({
   )
 
   const inputDisabled = blocked || (isStreaming && !queueWhileStreaming)
-  const submitDisabled = inputDisabled || submitBlocked
+  // The picture that is being drawn on; the painted one takes its place under
+  // an id of its own (`lib/attachments/drawings`). Nothing is sent meanwhile.
+  // Marks a composer before this one had to leave open it again.
+  const [drawnId, setDrawnId] = useState<string | null>(
+    () => attachments.find(waitsForItsMarks)?.id ?? null,
+  )
+  const drawn = attachments.find((a) => a.id === drawnId)
+  const submitDisabled = inputDisabled || submitBlocked || drawn !== undefined
   // Turn options are frozen on the running turn; changing them mid-stream
   // would silently not apply, so the pickers stay locked while streaming.
   const optionsDisabled = isStreaming || blocked
@@ -1099,6 +1126,50 @@ export function Composer({
     [updateAttachments],
   )
 
+  const drawOn = useCallback((id: string) => {
+    // Loaded first: a part that can't be loaded would take the page down. The
+    // browser remembers the failure, so only a reload tries it again.
+    loadDrawDialog().then(
+      () => {
+        if (!attachmentsRef.current.some((a) => a.id === id)) return
+        // An Enter held for a chat that is still loading was for the picture
+        // as it was.
+        pendingSubmitRef.current = null
+        setDrawnId(id)
+      },
+      () =>
+        setAttachNotice(
+          'The drawing tools could not be loaded. Reload the page.',
+        ),
+    )
+  }, [])
+  const finishDrawing = (next: Attachment | null, failure?: string) => {
+    setDrawnId(null)
+    setAttachNotice(failure ?? null)
+    // A send decided before was for the picture with its marks.
+    if (failure) claimDraftSend?.()
+    const list = attachmentsRef.current
+    const at = list.findIndex((a) => a.id === drawnId)
+    if (!next || at < 0) return
+    // An undo brings the old one back, whose stored copy is gone by then.
+    const old = list[at]
+    graveyardRef.current.set(old.id, withoutCopy(old))
+    // In the list first: the editor's listener knows both chips then.
+    updateAttachments(
+      list.map((a, i) => (i === at ? next : a)),
+      { reason: 'replace' },
+    )
+    // The caret goes back into the box, but no phone's keyboard opens by itself.
+    const touch = window.matchMedia?.('(pointer: coarse)').matches
+    // At once: a send that waited for the dialog reads the editor next.
+    lexicalEditorRef.current?.update(
+      () => $replaceAttachmentNode(old.id, next),
+      { discrete: true, tag: touch ? SKIP_DOM_SELECTION_TAG : undefined },
+    )
+    // Once the dialog is gone: until then nothing behind it takes the focus.
+    if (!touch) requestAnimationFrame(() => lexicalEditorRef.current?.focus())
+  }
+
   // The chips in the editor and the list here are one thing seen twice.
   // A chip the editor loses (Backspace on it, its X, a cut) leaves the list;
   // one it gets back (undo, paste) returns from the graveyard with its
@@ -1136,11 +1207,14 @@ export function Composer({
           if (createdIds.has(id)) continue
           const chip = next.find((a) => a.id === id)
           if (!chip) continue
-          graveyardRef.current.set(id, chip)
+          // A queued message being edited keeps its copies.
+          graveyardRef.current.set(
+            id,
+            browseIdRef.current === null ? withoutCopy(chip) : chip,
+          )
           next = next.filter((a) => a.id !== id)
           dropped = true
         }
-        if (dropped) updateAttachmentsRef.current(next, { reason: 'remove' })
         const restored: Attachment[] = []
         const strays: string[] = []
         for (const { key, id } of created) {
@@ -1158,10 +1232,17 @@ export function Composer({
             strays.push(key)
           }
         }
-        if (restored.length > 0) {
+        // Once for both, as when an undo takes a drawing back: what goes stays
+        // stored until what comes back is.
+        if (dropped || restored.length > 0) {
+          const reason = !dropped
+            ? 'attach'
+            : restored.length > 0
+              ? 'replace'
+              : 'remove'
           updateAttachmentsRef.current(
             [...next, ...withOwnNames(restored, next)],
-            { reason: 'attach' },
+            { reason },
           )
         }
         if (strays.length > 0) {
@@ -1429,8 +1510,12 @@ export function Composer({
   })
 
   const attachmentsContext = useMemo(
-    () => ({ byId: new Map(attachments.map((a) => [a.id, a])) }),
-    [attachments],
+    () => ({
+      all: attachments,
+      byId: new Map(attachments.map((a) => [a.id, a])),
+      drawOn,
+    }),
+    [attachments, drawOn],
   )
 
   // ⌘⇧/ steps the effort to the next level the model offers, wrapping; the
@@ -2004,6 +2089,15 @@ export function Composer({
             : undefined
         }
       />
+      {drawn?.file ? (
+        <Suspense fallback={null}>
+          <DrawDialog
+            key={drawn.id}
+            attachment={{ ...drawn, file: drawn.file }}
+            onDone={finishDrawing}
+          />
+        </Suspense>
+      ) : null}
     </div>
   )
 }

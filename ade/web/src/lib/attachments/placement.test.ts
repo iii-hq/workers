@@ -7,6 +7,7 @@ import {
   placeBlocks,
   promptPieces,
   shiftOffsets,
+  withPlacedNames,
 } from './placement'
 
 const file = (id: string, offset?: number): PlacedFileBlock => ({
@@ -42,6 +43,29 @@ describe('promptPieces', () => {
       { kind: 'attachment', index: 1 },
       { kind: 'attachment', index: 2 },
     ])
+  })
+})
+
+describe('withPlacedNames', () => {
+  const doc = { id: 'doc', name: 'plan.txt', type: 'text/plain', size: 3 }
+  it('keeps adjacent files in order and spaces them at either end', () => {
+    expect(
+      withPlacedNames('before', [
+        { ...doc, offset: 0 },
+        { ...doc, id: 'next', name: 'notes.md', offset: 6 },
+        { ...doc, id: 'last', name: 'list.txt', offset: 6 },
+      ]),
+    ).toBe('plan.txt before notes.md list.txt')
+  })
+
+  it('skips files outside the sentence and preserves punctuation', () => {
+    expect(
+      withPlacedNames('Check ()!', [
+        { ...doc, offset: 7 },
+        { ...doc, id: 'tail', offset: 9, trailing: true },
+        { ...doc, id: 'extra' },
+      ]),
+    ).toBe('Check (plan.txt)!')
   })
 })
 

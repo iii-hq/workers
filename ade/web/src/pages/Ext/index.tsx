@@ -22,7 +22,12 @@ import {
   useWorkerPagesOff,
   WORKER_PAGES_OFF,
 } from '@/lib/ui-slots'
-import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
+import type {
+  JsonValue,
+  PageCommandsApi,
+  PanelContextEvent,
+  PanelSide,
+} from '@/types/injectable-ui'
 
 interface ExtPageProps {
   /** The registered page to render. */
@@ -60,6 +65,14 @@ interface ExtPageProps {
   /** Report unsaved work so closing the pane or workspace asks first. */
   setDirty?: (dirty: boolean | string) => void
   commands?: PageCommandsApi
+  /**
+   * A context of this page's own. Without it the page follows the one that
+   * every open copy of it shares (`host.panels.open`).
+   */
+  panelContext?: PanelContextEvent
+  /** This `paneId` never comes back: the page stores nothing under it. */
+  transient?: boolean
+  reportShown?: (context: JsonValue) => void
 }
 
 export function ExtPage({
@@ -73,8 +86,11 @@ export function ExtPage({
   conversationId,
   setDirty,
   commands,
+  panelContext: ownContext,
+  transient,
+  reportShown,
 }: ExtPageProps) {
-  const panelContext = usePanelContext(pageId)
+  const sharedContext = usePanelContext(pageId)
   const pages = useExtPages()
   const pagesOff = useWorkerPagesOff()
   const page = [...pages].reverse().find((p) => p.id === pageId)
@@ -114,10 +130,12 @@ export function ExtPage({
         paneId={paneId}
         onRequestClose={onRequestClose}
         workingDir={workingDir}
-        panelContext={panelContext}
+        panelContext={ownContext ?? sharedContext}
         conversationId={conversationId}
         setDirty={setDirty}
         commands={commands}
+        transient={transient}
+        reportShown={reportShown}
       />
     </div>
   )

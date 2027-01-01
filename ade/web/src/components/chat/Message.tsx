@@ -81,6 +81,7 @@ import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
 import { formatModelLabel, providerName } from './model-picker-presentation'
 import { PlacedChipsContext } from './PlacedChips'
+import { SentPictures } from './pictures/SentPictures'
 import { ReplyHarnessContext } from './reply-harness'
 import { SystemNotice } from './SystemNotice'
 import { ThoughtMessage } from './ThoughtMessage'
@@ -678,7 +679,11 @@ function UserMessage({
   )
   // Any other stands above them, also one the words had no room for.
   const inWords = useMemo(() => chipsDrawnIn(prose), [prose])
-  const above = chips.filter((_, index) => !inWords.has(index))
+  const pictures = chips.filter((file) => file.type.startsWith('image/'))
+  const above = chips.filter(
+    (file, index) => !inWords.has(index) && !file.type.startsWith('image/'),
+  )
+  const hasBubble = Boolean(prose.trim() || above.length)
   const pendingIds = message.upload?.pendingIds
   const placedChips = useMemo(
     () => ({ chips, sessionId, pendingIds }),
@@ -703,7 +708,10 @@ function UserMessage({
   }
   return (
     <article
-      className="chat-message group flex flex-col items-end gap-2"
+      className={cn(
+        'chat-message group flex flex-col items-end',
+        pictures.length ? 'gap-1' : 'gap-2',
+      )}
       data-message-role="user"
     >
       {quoted && sideQuotes ? (
@@ -721,40 +729,57 @@ function UserMessage({
           </span>
         </Pressable>
       ) : null}
-      {prose.trim() || chips.length > 0 ? (
+      {pictures.length > 0 && (
+        <SentPictures
+          pictures={pictures}
+          sessionId={sessionId}
+          pendingIds={pendingIds}
+          aboveText={hasBubble}
+        />
+      )}
+      {hasBubble || pictures.length > 0 ? (
         <div className="chat-user-row">
           <div className="chat-user-bubble-wrap">
-            <div
-              ref={bubbleRef}
-              className="chat-user-bubble chat-prose break-words"
-            >
-              {/* What the person attached rides in their message, at its
+            {hasBubble && (
+              <div
+                ref={bubbleRef}
+                className={cn(
+                  'chat-user-bubble chat-prose break-words',
+                  pictures.length && 'rounded-tr-md',
+                )}
+              >
+                {/* What the person attached rides in their message, at its
                   place in the words or above them, not on a line of its own
                   under the bubble. */}
-              {above.length > 0 ? (
-                <div
-                  data-user-attachments=""
-                  className={cn('flex flex-wrap gap-2', prose.trim() && 'mb-2')}
-                >
-                  {above.map((a) => (
-                    <AttachmentChip
-                      key={a.id}
-                      attachment={a}
-                      sessionId={sessionId}
-                      uploading={message.upload?.pendingIds?.includes(a.id)}
-                      className="bg-background"
-                    />
-                  ))}
-                </div>
-              ) : null}
-              {prose.trim() ? (
-                <PlacedChipsContext.Provider value={placedChips}>
-                  <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
-                    {prose}
-                  </Markdown>
-                </PlacedChipsContext.Provider>
-              ) : null}
-            </div>
+                {above.length > 0 ? (
+                  <div
+                    data-user-attachments=""
+                    className={cn(
+                      'flex flex-wrap gap-2',
+                      prose.trim() && 'mb-2',
+                    )}
+                  >
+                    {above.map((a) => (
+                      <AttachmentChip
+                        key={a.id}
+                        attachment={a}
+                        among={chips}
+                        sessionId={sessionId}
+                        uploading={message.upload?.pendingIds?.includes(a.id)}
+                        className="bg-background"
+                      />
+                    ))}
+                  </div>
+                ) : null}
+                {prose.trim() ? (
+                  <PlacedChipsContext.Provider value={placedChips}>
+                    <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
+                      {prose}
+                    </Markdown>
+                  </PlacedChipsContext.Provider>
+                ) : null}
+              </div>
+            )}
             {/* The copy affordance rides the bubble's top-right edge and
  shows on hover; the bubble's shape already says who spoke. */}
             <Tooltip>
@@ -1118,7 +1143,9 @@ function ReplyFooter({
   const folded = showAllFiles ? [] : changedFiles.slice(VISIBLE_FILE_CHIPS)
   const foldedAdditions = folded.reduce((n, f) => n + f.additions, 0)
   const foldedDeletions = folded.reduce((n, f) => n + f.deletions, 0)
-  const open = openFile ? (path: string) => void openFile({ path }) : undefined
+  const open = openFile
+    ? (path: string) => void openFile({ path, inFolder: true })
+    : undefined
   return (
     <footer className="chat-reply-footer" data-reply-footer="">
       <span className="chat-reply-meta" data-reply-meta="">

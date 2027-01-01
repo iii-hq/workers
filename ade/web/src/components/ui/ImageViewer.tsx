@@ -1,5 +1,13 @@
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
-import { ImageOff, Maximize, X, ZoomIn, ZoomOut } from '@iii-workers/icons'
+import {
+  ChevronLeft,
+  ChevronRight,
+  ImageOff,
+  Maximize,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from '@iii-workers/icons'
 import * as React from 'react'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
@@ -35,8 +43,20 @@ export interface ImageViewerProps {
   description?: string
   /** Why the source is unavailable, when it is. */
   unavailableReason?: string
+  /** The source is still being fetched: without one it says so. */
+  loading?: boolean
   /** Extra controls rendered in the toolbar before Close. */
   actions?: React.ReactNode
+  /** The pictures this one is among: arrows lead to the next, past the last
+      to the first. None for a picture on its own. */
+  steps?: ImageViewerSteps
+}
+
+export interface ImageViewerSteps {
+  /** Counted from 0. */
+  index: number
+  count: number
+  onStep: (index: number) => void
 }
 
 type Phase =
@@ -101,7 +121,9 @@ export function ImageViewer({
   title,
   description,
   unavailableReason,
+  loading,
   actions,
+  steps,
 }: ImageViewerProps) {
   const openerRef = React.useRef<HTMLElement | null>(null)
   const popupRef = React.useRef<HTMLDivElement>(null)
@@ -146,7 +168,9 @@ export function ImageViewer({
               title={title}
               description={description}
               unavailableReason={unavailableReason}
+              loading={loading}
               actions={actions}
+              steps={steps}
               onClose={() => onOpenChange(false)}
             />
           </DialogPrimitive.Popup>
@@ -162,7 +186,9 @@ interface StageProps {
   title?: string
   description?: string
   unavailableReason?: string
+  loading?: boolean
   actions?: React.ReactNode
+  steps?: ImageViewerSteps
   onClose: () => void
 }
 
@@ -172,7 +198,9 @@ function Stage({
   title,
   description,
   unavailableReason,
+  loading,
   actions,
+  steps,
   onClose,
 }: StageProps) {
   const stageRef = React.useRef<HTMLDivElement>(null)
@@ -183,7 +211,7 @@ function Stage({
   const gestureRef = React.useRef<Gesture | null>(null)
   const loadGenerationRef = React.useRef(0)
   const [phase, setPhase] = React.useState<Phase>(() =>
-    initialPhase(src, unavailableReason),
+    initialPhase(src, unavailableReason, loading),
   )
   const [stageSize, setStageSize] = React.useState<Size>({
     width: 0,
@@ -204,8 +232,8 @@ function Stage({
       return
     }
     loadGenerationRef.current += 1
-    setPhase(initialPhase(src, unavailableReason))
-  }, [src, unavailableReason])
+    setPhase(initialPhase(src, unavailableReason, loading))
+  }, [src, unavailableReason, loading])
 
   React.useLayoutEffect(() => {
     const stage = stageRef.current
@@ -433,10 +461,22 @@ function Stage({
     }
   }
 
+  const several = steps && steps.count > 1 ? steps : null
+  const step = (direction: 1 | -1) =>
+    several?.onStep((several.index + direction + several.count) % several.count)
+
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!image) return
     if (event.metaKey || event.ctrlKey || event.altKey) return
     if (isEditable(event.target)) return
+    const sideways = { ArrowLeft: -1, ArrowRight: 1 } as const
+    // A picture wider than the window is moved by the same keys.
+    const wider = image && image.width * viewRef.current.scale > stageSize.width
+    if (several && !wider && event.key in sideways) {
+      step(sideways[event.key as keyof typeof sideways])
+      event.preventDefault()
+      return
+    }
+    if (!image) return
     switch (event.key) {
       case '+':
       case '=':
@@ -526,11 +566,22 @@ function Stage({
       >
         <div
           data-image-viewer-bar
-          className="pointer-events-auto flex w-full max-w-[max(var(--viewer-frame-w),28rem)] flex-wrap items-center rounded-md bg-panel-raised/95 shadow-floating"
+          className={cn(
+            'pointer-events-auto flex w-full flex-wrap items-center rounded-md bg-panel-raised/95 shadow-floating',
+            // Room for the name beside the controls, and for a few more.
+            actions
+              ? 'max-w-[max(var(--viewer-frame-w),36rem)]'
+              : 'max-w-[max(var(--viewer-frame-w),28rem)]',
+          )}
         >
           <div className="min-w-0 grow basis-48 px-3 py-2">
             <div className="truncate font-sans text-body font-medium text-ink">
               {title ?? 'Image'}
+              {several ? (
+                <span className="text-ink-faint tabular-nums">
+                  {` (${several.index + 1}/${several.count})`}
+                </span>
+              ) : null}
             </div>
             {description || image ? (
               <div className="truncate font-mono text-meta text-ink-faint tabular-nums">
@@ -545,15 +596,14 @@ function Stage({
           </div>
           {/* viewport: phone chrome — the 44px touch targets below */}
           <div className="ml-auto flex shrink-0 items-center gap-0.5 p-1">
-            <IconButton
+            <ImageViewerAction
               label="Zoom out"
               tooltip="Zoom out (-)"
               disabled={!zoomable}
               onClick={() => zoomStep(-1)}
-              className="size-11 sm:size-[30px]"
             >
               <ZoomOut aria-hidden />
-            </IconButton>
+            </ImageViewerAction>
             <output
               aria-live="off"
               aria-label="Zoom"
@@ -564,53 +614,60 @@ function Stage({
             <span role="status" aria-live="polite" className="sr-only">
               {zoomable ? `Zoom ${announced}` : ''}
             </span>
-            <IconButton
+            <ImageViewerAction
               label="Zoom in"
               tooltip="Zoom in (+)"
               disabled={!zoomable}
               onClick={() => zoomStep(1)}
-              className="size-11 sm:size-[30px]"
             >
               <ZoomIn aria-hidden />
-            </IconButton>
-            <IconButton
+            </ImageViewerAction>
+            <ImageViewerAction
               label="Fit to screen"
               tooltip="Fit to screen (0)"
               disabled={!zoomable}
               aria-pressed={zoomable && atFit}
               onClick={() => zoomTo(fit, { x: 0, y: 0 }, true)}
               className={cn(
-                'size-11 sm:size-[30px]',
                 zoomable && atFit && 'bg-surface-selected text-ink',
               )}
             >
               <Maximize aria-hidden />
-            </IconButton>
-            <IconButton
+            </ImageViewerAction>
+            <ImageViewerAction
               label="Actual size"
               tooltip="Actual size (1)"
               disabled={!zoomable}
               aria-pressed={zoomable && atActual}
               onClick={() => zoomTo(1, { x: 0, y: 0 }, true)}
               className={cn(
-                'size-11 sm:size-[30px] font-mono text-meta font-semibold tracking-tight',
+                'font-mono text-meta font-semibold tracking-tight',
                 zoomable && atActual && 'bg-surface-selected text-ink',
               )}
             >
               <span aria-hidden>1:1</span>
-            </IconButton>
+            </ImageViewerAction>
             {actions}
-            <IconButton
+            <ImageViewerAction
               label="Close"
               tooltip="Close (Esc)"
               onClick={onClose}
-              className="size-11 sm:size-[30px]"
             >
               <X aria-hidden />
-            </IconButton>
+            </ImageViewerAction>
           </div>
         </div>
       </div>
+
+      {several ? (
+        <>
+          <span role="status" className="sr-only">
+            {`${title ?? 'Image'}, ${several.index + 1} of ${several.count}`}
+          </span>
+          <StepButton side="left" onClick={() => step(-1)} />
+          <StepButton side="right" onClick={() => step(1)} />
+        </>
+      ) : null}
 
       {/* biome-ignore lint/a11y/noStaticElementInteractions: pointer surface; the keyboard lives on the root above. */}
       <div
@@ -690,7 +747,52 @@ function Stage({
   )
 }
 
-function initialPhase(src: string | null, unavailableReason?: string): Phase {
+/** A control in the viewer's bar, the caller's in `actions` too. */
+export function ImageViewerAction({
+  className,
+  ...props
+}: React.ComponentProps<typeof IconButton>) {
+  return (
+    <IconButton
+      className={cn('size-11 sm:size-[30px]', className)}
+      {...props}
+    />
+  )
+}
+
+function StepButton({
+  side,
+  onClick,
+}: {
+  side: 'left' | 'right'
+  onClick: () => void
+}) {
+  const label = side === 'left' ? 'Previous picture' : 'Next picture'
+  return (
+    <IconButton
+      label={label}
+      tooltip={`${label} (${side === 'left' ? '←' : '→'})`}
+      onClick={onClick}
+      className={cn(
+        'absolute bottom-3 z-10 size-11 bg-panel-raised/95 shadow-floating @2xl:top-1/2 @2xl:bottom-auto @2xl:-translate-y-1/2',
+        side === 'left' ? 'left-3' : 'right-3',
+      )}
+    >
+      {side === 'left' ? (
+        <ChevronLeft aria-hidden />
+      ) : (
+        <ChevronRight aria-hidden />
+      )}
+    </IconButton>
+  )
+}
+
+function initialPhase(
+  src: string | null,
+  unavailableReason?: string,
+  loading?: boolean,
+): Phase {
+  if (!src && loading) return { kind: 'loading' }
   if (!src) {
     return {
       kind: 'unavailable',

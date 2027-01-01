@@ -18,6 +18,7 @@ import {
   registerDecisionChatWorkspace,
   useDecisionChatBinding,
 } from '@/components/chat/decision/host'
+import { FileWindowHost } from '@/components/chat/FileWindow'
 import { EmailPrompt } from '@/components/EmailPrompt'
 import { EngineDisconnectOverlay } from '@/components/EngineDisconnectOverlay'
 import { ExtOverlays } from '@/components/ExtOverlays'
@@ -672,6 +673,7 @@ export function App({
             decisionCaller.current = { tabId: activeTabId, paneId }
           }}
         />
+        <FileWindowHost />
         <ExtOverlays />
         <EngineDisconnectOverlay />
         <EngineHost />

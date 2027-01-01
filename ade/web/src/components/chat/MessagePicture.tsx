@@ -22,18 +22,20 @@ import type { Attachment } from '@/types/chat'
 import { isLazyImage } from './AttachmentChip'
 
 /** `reply`: the column's width, at most 320 px tall. `thumbnail`: a tool
-    result's, at most 160 px a side. */
-type PictureSize = 'reply' | 'thumbnail'
+    result in a folded group, 160 px high. Open details allow 256 px. */
+type PictureSize = 'reply' | 'thumbnail' | 'detail'
 
 const IMAGE_CLASS: Record<PictureSize, string> = {
   reply: 'max-h-80 max-w-full rounded-lg',
-  thumbnail: 'max-h-40 max-w-40 rounded-md',
+  thumbnail: 'max-h-40 max-w-full rounded-md',
+  detail: 'max-h-64 max-w-full rounded-md',
 }
 
 /** The box a picture takes while its bytes load, or when they can't. */
 const BOX_CLASS: Record<PictureSize, string> = {
   reply: 'h-40 w-64 max-w-full rounded-lg',
   thumbnail: 'size-40 rounded-md',
+  detail: 'size-64 max-w-full rounded-md',
 }
 
 export function MessagePicture({
@@ -173,7 +175,16 @@ export function resultPictures(output: unknown): Attachment[] {
       typeof block === 'object' &&
       (block as { type?: unknown }).type === 'image',
   )
-  return blocks.map((block, i) => imageBlockAttachment(block, i + 1))
+  const seen = new Set<string>()
+  return blocks
+    .map((block, i) => imageBlockAttachment(block, i + 1))
+    .filter((picture) => {
+      const key = picture.attachmentId ?? picture.dataUrl
+      if (!key) return true
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
 }
 
 /** A function result's pictures as thumbnails, above its request and response. */
@@ -196,7 +207,7 @@ export function ResultPictures({
           key={picture.id}
           picture={picture}
           sessionId={sessionId}
-          size="thumbnail"
+          size="detail"
         />
       ))}
     </div>

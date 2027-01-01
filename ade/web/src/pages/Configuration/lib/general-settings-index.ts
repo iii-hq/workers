@@ -17,6 +17,7 @@ export const GENERAL_ANCHOR = {
   soundCheck: 'settings-general-sound-check',
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
+  fileLinks: 'settings-general-file-links',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -126,6 +127,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
       'composer',
     ],
     anchor: A.sendKey,
+  },
+  {
+    key: 'file-links',
+    label: 'Open file links in',
+    trail: ['Chat'],
+    description: 'Where a file link in a message or in the message box opens.',
+    keywords: ['file', 'link', 'panel', 'window', 'dialog', 'IDE', 'click'],
+    anchor: A.fileLinks,
   },
 ]
 

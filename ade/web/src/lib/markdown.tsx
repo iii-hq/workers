@@ -12,6 +12,7 @@ import {
   useContext,
   useId,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
@@ -23,6 +24,7 @@ import renderMarkdownTree, {
   type UrlTransform,
 } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { useFileLinkMenu } from '@/components/chat/FileLinkMenu'
 import { FileMentionPill } from '@/components/chat/lexical/FileMentionNode'
 import { FunctionMentionPill } from '@/components/chat/lexical/FunctionMentionNode'
 import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
@@ -239,7 +241,9 @@ const linkClassName =
 /**
  * Open a validated local reference and announce recoverable failures beside
  * its label. `look` is what the button wears: a prose `link`, an
- * `inline-file` code chip, or a file `mention` pill.
+ * `inline-file` code chip, or a file `mention` pill. A right click opens its
+ * menu, and so does a click when there's nothing to look at. A picture opens
+ * over the chat.
  */
 function FileReferenceButton({
   reference,
@@ -257,11 +261,14 @@ function FileReferenceButton({
   title: string
 }) {
   const openFile = useOpenMessageFile()
+  const button = useRef<HTMLButtonElement>(null)
+  const menu = useFileLinkMenu(button, problem ? null : reference)
   const [error, setError] = useState<string | null>(null)
   const id = useId()
   return (
     <>
       <Pressable
+        ref={button}
         className={cn(
           look === 'link' &&
             'chat-prose-link cursor-pointer text-left break-words text-ink underline decoration-1 underline-offset-3 transition-colors focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
@@ -270,10 +277,25 @@ function FileReferenceButton({
             'inline-flex cursor-pointer rounded-xs align-middle hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
           className,
         )}
-        title={title}
+        title={
+          menu?.insteadOfOpening
+            ? `${reference?.path}: file options`
+            : menu?.openPicture
+              ? `view ${reference?.path}`
+              : title
+        }
         aria-describedby={error ? id : undefined}
+        {...menu?.trigger}
         onClick={async () => {
           setError(null)
+          if (menu?.insteadOfOpening) {
+            menu.openAtButton()
+            return
+          }
+          if (menu?.openPicture) {
+            menu.openPicture()
+            return
+          }
           try {
             if (problem) throw new Error(problem)
             if (reference) await openFile?.(reference)
@@ -297,6 +319,7 @@ function FileReferenceButton({
           {error}
         </span>
       ) : null}
+      {menu?.content}
     </>
   )
 }
@@ -573,7 +596,7 @@ function MarkdownFileMention({ path, range }: FileMentionRef) {
   if (!openFile || path.endsWith('/')) return pill
   return (
     <FileReferenceButton
-      reference={{ path, range }}
+      reference={{ path, range, inFolder: true }}
       look="mention"
       title={`open ${path} in the IDE (current file on disk)`}
     >
@@ -615,7 +638,9 @@ function takeFocus(node: HTMLElement | null) {
  * An image in a reply. A fetchable source renders inline; anything the
  * browser cannot load (a path on the machine, a missing file) becomes a
  * file chip naming the image, with the picture itself in a hover card
- * when it turns out to load after all. No broken-image glyphs either way.
+ * when it turns out to load after all. In a chat, the chip of a file on the
+ * machine opens it, and has a file link's menu. No broken-image glyphs either
+ * way.
  *
  * A picture from another origin is held: fetching it would hand its host
  * whatever the text put in the address, so it is a chip that names the host
@@ -637,6 +662,7 @@ function MarkdownImage({
   const [refused, setRefused] = useState<string>()
   const slot = useContext(PictureButtonSlot)
   const writing = useContext(MermaidStreamingContext)
+  const openFile = useOpenMessageFile()
   const name = imageFileName(src, alt)
   const host = src ? remotePictureHost(src) : null
   if (src && host !== null && asked === src) {
@@ -724,6 +750,20 @@ function MarkdownImage({
     )
   }
   if (!src) return chip
+  const file =
+    openFile && slot === undefined ? parseMarkdownFileLink(src) : null
+  if (file) {
+    return (
+      <FileReferenceButton
+        reference={file}
+        look="mention"
+        className="max-w-full"
+        title={`open ${file.path} in the IDE (current file on disk)`}
+      >
+        {chip}
+      </FileReferenceButton>
+    )
+  }
   return (
     <PreviewCard.Root>
       <PreviewCard.Trigger

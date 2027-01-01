@@ -207,7 +207,11 @@ or in a hidden mobile column, and handle browser visibility separately);
 `onRequestClose?` (wire to `PageHeader.onClose`); `workingDir?` (the active
 conversation's live directory, for filesystem-shaped pages only);
 `panelContext?` and `conversationId?`; `setDirty?` (report unsaved work) and
-`commands?` (palette rows and pane-scoped keys, registered from an effect).
+`commands?` (palette rows and pane-scoped keys, registered from an effect);
+`transient?` (the page is in a window that opened for one look and its `paneId`
+never comes back: store no UI state and leave nothing running under it) and
+`reportShown?` (in such a window: report what the page shows now, as the context
+that would open it).
 
 Live data: a page registers a handler over `host.iii` with an id like
 `iii::<worker>-ui::events` and observes its worker's event functions with

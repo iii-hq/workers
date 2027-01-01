@@ -18,6 +18,7 @@ import {
   ResultPictures,
   resultPictures,
 } from './MessagePicture'
+import { toolPictures } from './pictures/ToolPictures'
 
 // The real hook, its state replaced while a test sets one: a failed fetch
 // can't be the first paint of a server render.
@@ -234,7 +235,7 @@ describe('resultPictures', () => {
     expect(resultPictures(null)).toEqual([])
   })
 
-  it('draws them as thumbnails', () => {
+  it('draws opened results up to 16rem', () => {
     const html = renderToStaticMarkup(
       <ResultPictures
         output={{
@@ -244,9 +245,41 @@ describe('resultPictures', () => {
       />,
     )
     expect(html).toContain('data-result-pictures')
-    expect(html).toContain('max-h-40 max-w-40')
+    expect(html).toContain('max-h-64')
     expect(
       renderToStaticMarkup(<ResultPictures output={{ content: [] }} />),
     ).toBe('')
   })
+})
+
+it('keeps the first copy across folded calls and skips unloaded calls', () => {
+  const output = {
+    content: [
+      { type: 'image', mime: 'image/png', data: 'QUJD' },
+      { type: 'image', attachment_id: 'stored' },
+    ],
+  }
+  const call = {
+    role: 'function-call' as const,
+    id: 'one',
+    functionId: 'draw',
+    createdAt: 1,
+    input: {},
+    output,
+  }
+  expect(
+    toolPictures([
+      { ...call, id: 'pending', running: true },
+      {
+        ...call,
+        id: 'past',
+        unloaded: true,
+      },
+      call,
+      { ...call, id: 'two' },
+    ]).map(({ callId, picture }) => [callId, picture.id]),
+  ).toEqual([
+    ['one', 'image-1'],
+    ['one', 'stored'],
+  ])
 })

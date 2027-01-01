@@ -1546,9 +1546,9 @@ jobs:
           cache: 'pnpm'
           cache-dependency-path: '**/pnpm-lock.yaml'
 
-      - name: Install the ADE console, ide/ui and ade/ui
+      - name: Install the ADE console, ide/ui, ade/ui and the drawing package
         # ade/web imports ide/ui sources by path, so ide/ui needs its own deps.
-        run: pnpm --filter 'chat-app...' --filter '@iii-workers/shell-ui...' --filter '@iii-workers/console-worker-ui...' install --frozen-lockfile
+        run: pnpm --filter 'chat-app...' --filter '@iii-workers/shell-ui...' --filter '@iii-workers/console-worker-ui...' --filter '@iii-workers/draw...' install --frozen-lockfile
 
       - name: ADE design system (@shadcn/lint)
         # Raw palette colours, off-scale values, restyled components, inline
@@ -1578,6 +1578,18 @@ jobs:
 
       - name: ade/ui tests
         run: pnpm --filter '@iii-workers/console-worker-ui' test
+
+      # packages/draw, which the console bundles. Its Chromium tests keep the
+      # browser's sandbox, which needs the user namespaces that Ubuntu 24.04
+      # closes to it.
+      - name: Drawing package
+        working-directory: packages/draw
+        run: |
+          pnpm typecheck
+          pnpm test
+          pnpm exec playwright install --with-deps chromium
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          pnpm test:browser
 
   # ──────────────────────────────────────────────────────────────
   # llm-router lifecycle contract: unlike the regular Rust job, this always

@@ -104,11 +104,21 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **A file link in a chat can open in a window over the chat.** Settings › Chat › "Open file links in"
+  offers "Panel beside the chat", as before and still the default, and "Window over the chat". The
+  window leaves the panel beside the chat as it is. Its "Open in panel" button moves the file it
+  shows there; Escape, a click outside, "Add to Chat" or leaving the chat closes it, and unsaved work
+  asks first. A phone always uses the panel. A page in such a window gets `transient` in its
+  `PageRenderProps`, and `reportShown` to say what it shows.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **A file link in a chat has a menu.** A right click on it offers "Download", which saves the file
+  on the computer the browser runs on, and copies its path, whole or from the chat's folder. On an
+  archive, a disk image or an installer a plain click opens the menu, since the IDE has nothing to
+  show of them. A picture the agent names by its path on the machine is a link of this kind too.
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
   or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
   next key saved that over the newer text.
@@ -116,6 +126,10 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **A picture opened from a chat goes into the message with one click.** "Add to message" in the
+  viewer attaches it to the message of that chat, for you to send.
+- **"Open diff" in the menu of a file link** shows what the chat changed in that file last. It is
+  there only for a file the chat did change.
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
   words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
   The X on its row discards it, with five seconds to undo.
@@ -149,10 +163,23 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **The first title of a chat keeps file names in their places.** A message such as
+  “Make shop.png look like bikes.png” keeps both names in the sidebar.
+- **Pictures appear together above a sent message.** Their chips stay in the sentence. Open a
+  picture to zoom, use the arrows to step through that message's pictures, or right-click to
+  save or copy the one in view.
+- **Pictures stay visible under folded tool calls.** Open the call to see its picture larger.
 - **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **A link to a picture opens the picture over the chat.** A click reads it from disk. Its menu
+  lets you copy the path or open the file in the IDE.
+- **Draw on a picture before you send it.** Open an attached picture and use the pencil to
+  draw lines, arrows, boxes and short texts on it. Closing it paints them on, and the painted
+  picture takes the attached one's place: the agent gets that one, not the original. Opened again
+  before sending, every mark can still be moved or taken away, until the page is reloaded. A
+  painted JPEG no longer holds its place and camera.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -234,6 +261,9 @@
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
+- **A file in the home folder opens from a chat.** `~/.claude/CLAUDE.md` in a reply was looked for
+  inside the chat's folder. It now opens from the home folder of the machine the IDE runs on. Needs
+  the `ide` of this version.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - **The times of a Traces tab no longer show through the tab in front of it.**

@@ -185,7 +185,12 @@ export function ConfirmDialog({
 export interface ConfirmOptions
   extends Pick<
     ConfirmDialogProps,
-    'title' | 'description' | 'confirmLabel' | 'cancelLabel' | 'tone'
+    | 'title'
+    | 'description'
+    | 'confirmLabel'
+    | 'cancelLabel'
+    | 'tone'
+    | 'returnFocus'
   > {}
 
 /**
@@ -199,6 +204,9 @@ export function useConfirm(): {
   dialog: React.ReactNode
 } {
   const [options, setOptions] = React.useState<ConfirmOptions | null>(null)
+  // Kept past `options`: the dialog reads it once it has faded out.
+  const [returnFocus, setReturnFocus] =
+    React.useState<ConfirmDialogProps['returnFocus']>()
   const resolveRef = React.useRef<((confirmed: boolean) => void) | null>(null)
   const resolve = (confirmed: boolean) => {
     resolveRef.current?.(confirmed)
@@ -210,6 +218,7 @@ export function useConfirm(): {
         resolveRef.current?.(false)
         resolveRef.current = resolvePromise
         setOptions(next)
+        setReturnFocus(next.returnFocus)
       }),
     [],
   )
@@ -227,6 +236,7 @@ export function useConfirm(): {
       confirmLabel={options?.confirmLabel}
       cancelLabel={options?.cancelLabel}
       tone={options?.tone}
+      returnFocus={returnFocus}
       onConfirm={() => resolve(true)}
       onCancel={() => resolve(false)}
     />

@@ -1793,6 +1793,34 @@ describe('appendMessageToConversation', () => {
     )
   })
 
+  it('names the chat with the first sentence including its files', () => {
+    const content = 'Make  look like . Which would you choose?'
+    const shot = { type: 'image/png', size: 1 }
+    const next = appendMessageToConversation(
+      conversation({ status: 'idle', messages: [] }),
+      {
+        id: 'ask',
+        role: 'user',
+        content,
+        createdAt: 3000,
+        attachments: [
+          {
+            ...shot,
+            id: 'second',
+            name: 'bikes.png',
+            offset: content.indexOf('.'),
+          },
+          { ...shot, id: 'first', name: 'shop.png', offset: 5 },
+          { ...shot, id: 'other', name: 'other.png' },
+        ],
+      },
+    )
+    expect(next.title).toBe(
+      'Make shop.png look like bikes.png. Which would you choose?',
+    )
+    expect(next.messages[0]).toMatchObject({ content })
+  })
+
   it('the first ask after a command row still names the chat', () => {
     // `/compact` first, then a real question: the question is the first
     // ask, so it seeds the title (and the heading request keyed on it).

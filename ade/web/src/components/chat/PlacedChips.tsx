@@ -35,6 +35,7 @@ export function PlacedChip({ index }: { index: number }) {
           ? { ...attachment, name: attachment.name.replace(SIZE, '') }
           : attachment
       }
+      among={placed.chips}
       sessionId={placed.sessionId}
       uploading={placed.pendingIds?.includes(attachment.id)}
       appearance={picture ? 'composer' : 'default'}
