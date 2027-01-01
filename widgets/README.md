@@ -387,7 +387,7 @@ What the host does for each `code` of a refusal:
 | `needs_a_tap` | For the script. It means a mistake of the widget |
 | `not_listed`, `not_allowed` | For the script |
 | `too_often`, `still_running` | For the script. A button waits by itself, see below |
-| `too_soon` | For the script: `retry_ms` says when it may ask again. Don't open the widget again for it |
+| `too_soon` | For the script: `retry_ms` says when it may ask again. Don't open the widget again for it. Over a minute, the app says so too, see below |
 | `gate_away` | "This engine can't check what a widget may do now" |
 | `archived`, `no_conversation` | "Its conversation is archived" and "is gone" |
 | `no_turn`, `another_harness`, `side_chat` | The conversation has no rules for a widget's calls |
@@ -415,6 +415,15 @@ widget answers to touches. A call doesn't wait for a tool that runs in the
 conversation. The person may give up: the script gets `{ outcome: "failed",
 code: "no_answer" }` and what was sent may still run. By itself a call ends that
 way after 120 s, so the host waits a little longer, 130 s, before it says so.
+
+**What is from before.** While a read is held back, a widget goes on showing the
+last answer to it. When such a read, one that was answered before in this run of
+the script, gets `too_soon` with a `retry_ms` over 60,000, say under the widget
+since when what it shows is: "Some of this is from 14:02", the time of that
+answer. The line goes with the next answer to the same `fn` and `payload`. It goes
+too when 10 s have passed since `retry_ms` was over and the script hasn't asked
+again (`useCall` does so at once): it shows that no more. It is the app that says
+it, for a script may forget to.
 
 **The same touch twice.** An app that lost the answer sends the same call again
 with the same `tap`: it runs once, and both get the same answer.
@@ -468,6 +477,7 @@ like it.
 | No `HtmlView`, `RemoteScreen`, `Video`, `Canvas`, `Compare`, no `file` of an `Image`, no password field | A script that creates one is stopped |
 | What it draws is a list too, by the numbers of the catalogue: `native-ui/src/had.json` has the last of the props that every node has, and of each node that a widget may have the last prop of its own, the last slot and its events. The compiler goes by the same file, and a host has a copy. What a later catalogue brings isn't in it, in a host that draws it elsewhere too | A script is stopped that creates a node of a type that isn't there, sets the common prop 10 or the prop 19 of a `Band`, puts something in the slot 1 of a `Band`, or has a `Band` hear the event 2 |
 | Nothing of a widget is over the app, where it could pass for a question of the app's: no `Page`, `ListDetail` or `Sheet` | A script that creates one is stopped |
+| What is from before doesn't pass for new | A read that was answered, and then gets `too_soon` with `retry_ms: 200000`: the line has the time of the answer, and goes with the next one. With `retry_ms: 40000` there is no line. Nothing asked again 210 s later: the line is gone |
 | A link in a text is asked about | A touch on it shows the whole address first |
 | The script is the one that was named | A bundle with another hash doesn't run |
 | One VM for each place, and none shared with a worker's own screens | Two widgets don't see each other's names |
