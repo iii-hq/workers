@@ -3,27 +3,19 @@
 //! It says that and nothing more. Nothing else may build on it, least of all a
 //! permission: it only decides whether a switch also silences questions.
 //!
-//! The worker writes the token to a file when it starts, the console's server
-//! reads it there and adds it to the page's calls. Both work out the place by
-//! themselves. On two machines, or as two users, there is none, and questions
-//! stay loud.
+//! The worker writes a token to a file when it starts. The console's server
+//! reads it there to sign one switch at a time. Only the proof travels with
+//! the call. The console's server and the worker share the machine's clock,
+//! so the server alone timestamps the proof. Without the shared token,
+//! questions stay loud.
 
 use std::path::PathBuf;
 
-use serde_json::Value;
+mod proof;
+pub use proof::{FIELD, Proof, WINDOW, sign, takes_proof};
 
-/// The request field that carries it.
-pub const FIELD: &str = "console_token";
 /// Two random ids in hex, and nothing else in the file.
 const LENGTH: usize = 64;
-
-/// Whether `function_id` takes the token.
-pub fn takes_token(function_id: &str) -> bool {
-    matches!(
-        function_id,
-        "notifications::settings::set" | "notifications::settings::questions"
-    )
-}
 
 fn folder() -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
@@ -44,27 +36,6 @@ pub fn read() -> Option<String> {
 /// Writes one if there is none. For the worker, when it starts.
 pub fn make() -> Option<String> {
     files::make(&folder()?)
-}
-
-/// Whether both are the same, in the same time whatever they are.
-pub fn same(one: &str, other: &str) -> bool {
-    let differ = one
-        .bytes()
-        .zip(other.bytes())
-        .fold(0, |all, (a, b)| all | (a ^ b));
-    std::hint::black_box(differ) == 0 && one.len() == LENGTH && other.len() == LENGTH
-}
-
-/// Puts `token` into `payload` in place of whatever stood there: what a page
-/// says of itself does not count.
-pub fn attach(payload: &mut Value, token: Option<String>) {
-    let Some(fields) = payload.as_object_mut() else {
-        return;
-    };
-    match token {
-        Some(token) => fields.insert(FIELD.to_owned(), Value::String(token)),
-        None => fields.remove(FIELD),
-    };
 }
 
 #[cfg(unix)]
@@ -170,8 +141,6 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::Path;
 
-    use serde_json::json;
-
     use super::*;
 
     fn folder() -> tempfile::TempDir {
@@ -247,25 +216,5 @@ mod tests {
             assert_eq!(files::make(folder.path()), None, "{text}");
             assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
         }
-    }
-
-    #[test]
-    fn only_the_same_is_the_same() {
-        let token = "0123456789abcdef".repeat(4);
-        assert!(same(&token, &token.clone()));
-        assert!(!same(&token, &token.replace("f0", "f1")));
-        for short in ["", "0123", &token[..63]] {
-            assert!(!same(short, &token) && !same(&token, short) && !same(short, short));
-        }
-    }
-
-    #[test]
-    fn what_a_page_says_of_itself_does_not_count() {
-        let mut payload = json!({ "mode": "off", "console_token": "mine" });
-        attach(&mut payload, None);
-        assert_eq!(payload, json!({ "mode": "off" }));
-        attach(&mut payload, Some("t".into()));
-        attach(&mut payload, Some("u".into()));
-        assert_eq!(payload["console_token"], "u");
     }
 }

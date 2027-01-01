@@ -12,7 +12,9 @@ publish = false
 name = "iii_console_token"
 
 [dependencies]
+hmac = "0.12"
 serde_json = "1"
+sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]

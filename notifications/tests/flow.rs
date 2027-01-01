@@ -4,12 +4,15 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use iii_notifications::bus::{Answer, Bus, Event, Outgoing};
 use iii_notifications::caller::Caller;
 use iii_notifications::configuration::Config;
 use iii_notifications::console::Console;
-use iii_notifications::functions::{Notifications, SendRequest, Told};
+use iii_notifications::functions::{
+    Notifications, SETTINGS_QUESTIONS_FN, SETTINGS_SET_FN, SendRequest, Told,
+};
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
@@ -162,6 +165,17 @@ const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789a
 
 fn console() -> Console {
     Console::new(|| Some(TOKEN.to_string()))
+}
+
+fn signed(token: &str, function_id: &str, mut payload: Value) -> Value {
+    iii_console_token::sign(
+        &mut payload,
+        Some(token),
+        function_id,
+        SystemTime::now(),
+        uuid::Uuid::new_v4(),
+    );
+    payload
 }
 
 fn agent(chat: &str) -> Caller {
@@ -685,29 +699,30 @@ async fn how(world: &World, chat: &str, topic: &str) -> Value {
 #[tokio::test]
 async fn a_switch_without_the_console_leaves_questions_loud() {
     let world = World::new();
-    let wrong = TOKEN.replace("f0", "f1");
-    for token in [None, Some(""), Some(wrong.as_str())] {
-        let off = json!({
-            "mode": "off", "session_id": "main", "questions": true, "console_token": token,
-        });
-        set(&world, program(), off).await.unwrap();
-        assert_eq!(how(&world, "main", "needs-you").await, "loud", "{token:?}");
+    let off = json!({ "mode": "off", "session_id": "main", "questions": true });
+    let mut empty = off.clone();
+    empty["console_proof"] = "".into();
+    let wrong = signed(&TOKEN.replace("f0", "f1"), SETTINGS_SET_FN, off.clone());
+    for request in [off.clone(), empty, wrong] {
+        set(&world, program(), request).await.unwrap();
+        assert_eq!(how(&world, "main", "needs-you").await, "loud");
         assert_eq!(how(&world, "main", "done").await, "silent");
     }
-    let off = json!({
-        "mode": "off", "session_id": "main", "questions": true, "console_token": TOKEN,
-    });
-    set(&world, program(), off).await.unwrap();
+    let signed = signed(TOKEN, SETTINGS_SET_FN, off);
+    set(&world, program(), signed.clone()).await.unwrap();
     for chat in ["main", "side", "child"] {
         assert_eq!(how(&world, chat, "needs-you").await, "silent", "{chat}");
     }
+    set(&world, program(), signed).await.unwrap();
+    assert_eq!(how(&world, "main", "needs-you").await, "loud");
 }
 
 #[tokio::test]
 async fn an_agents_off_leaves_questions_on_screen_until_the_person_says_yes() {
     let world = World::new();
     let yes = |at: i64, token: &str, caller: Caller| {
-        let request = json!({ "session_id": "main", "at_ms": at, "console_token": token });
+        let request = json!({ "session_id": "main", "at_ms": at });
+        let request = signed(token, SETTINGS_QUESTIONS_FN, request);
         let request = serde_json::from_value(request).unwrap();
         let all = world.all.clone();
         async move {
@@ -746,13 +761,48 @@ async fn an_agents_off_leaves_questions_on_screen_until_the_person_says_yes() {
 }
 
 #[tokio::test]
-async fn the_token_goes_nowhere() {
+async fn a_proof_counts_once_and_every_refusal_is_the_same() {
+    let world = World::new();
+    let ask = async |request| {
+        let request = serde_json::from_value(request).unwrap();
+        world.all.settings_questions(program(), request).await
+    };
+    let plain = json!({ "session_id": "main", "at_ms": 1 });
+    let missing = ask(plain.clone()).await.unwrap_err();
+    assert_eq!(missing.code, "NOTIFICATIONS_PERSON_ONLY");
+
+    let yes = signed(TOKEN, SETTINGS_QUESTIONS_FN, plain.clone());
+    let mut changed = yes.clone();
+    changed["extra"] = json!({"field": true});
+    let mut malformed = plain.clone();
+    malformed["console_proof"] = json!({"field": true});
+    let other_key = signed(&"b".repeat(64), SETTINGS_QUESTIONS_FN, plain.clone());
+    let wrong = signed(TOKEN, SETTINGS_SET_FN, plain.clone());
+    let mut old = plain;
+    iii_console_token::sign(
+        &mut old,
+        Some(TOKEN),
+        SETTINGS_QUESTIONS_FN,
+        SystemTime::UNIX_EPOCH,
+        uuid::Uuid::new_v4(),
+    );
+    for request in [changed, malformed, other_key, wrong, old] {
+        assert_eq!(ask(request).await.unwrap_err(), missing);
+    }
+    ask(yes.clone()).await.unwrap();
+    assert_eq!(ask(yes).await.unwrap_err(), missing);
+}
+
+#[tokio::test]
+async fn neither_the_proof_nor_the_token_goes_into_answers_events_or_state() {
     let world = World::new();
     for token in [TOKEN.to_string(), TOKEN.replace("f0", "f1")] {
-        let off = json!({ "mode": "off", "all": true, "questions": true, "console_token": token });
+        let off = json!({ "mode": "off", "all": true, "questions": true });
+        let off = signed(&token, SETTINGS_SET_FN, off);
+        let bad = signed(&token, SETTINGS_SET_FN, json!({ "mode": "off" }));
+        let proofs = [off["console_proof"].clone(), bad["console_proof"].clone()];
         let off = serde_json::from_value(off).unwrap();
         let answer = world.all.settings_set(program(), off).await.unwrap();
-        let bad = json!({ "mode": "off", "console_token": token });
         let bad = serde_json::from_value(bad).unwrap();
         let refusal = world.all.settings_set(program(), bad).await.unwrap_err();
         let seen = format!(
@@ -761,7 +811,10 @@ async fn the_token_goes_nowhere() {
             world.made.told(),
             world.made.state.lock().unwrap(),
         );
-        assert!(!seen.contains(&token[..12]), "{seen}");
+        assert!(!seen.contains(&token[..12]));
+        for proof in proofs {
+            assert!(!seen.contains(proof.as_str().unwrap()));
+        }
     }
 }
 
@@ -789,8 +842,8 @@ async fn questions_stay_loud_until_the_console_says_that_they_are_meant() {
             }
             assert_eq!(how(&world, "main", "done").await, "silent");
         }
-        let yes = json!({ "session_id": "main", "at_ms": answer["chat"]["set_by"]["at_ms"],
-                          "console_token": TOKEN });
+        let yes = json!({ "session_id": "main", "at_ms": answer["chat"]["set_by"]["at_ms"] });
+        let yes = signed(TOKEN, SETTINGS_QUESTIONS_FN, yes);
         let yes = serde_json::from_value(yes).unwrap();
         let answer = world.all.settings_questions(program(), yes).await.unwrap();
         assert_eq!(json!(answer)["questions"], "silent");

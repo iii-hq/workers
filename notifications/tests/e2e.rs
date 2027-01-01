@@ -3,9 +3,10 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use common::live::{Live, call, call_as_agent};
+use iii_notifications::functions::{SETTINGS_QUESTIONS_FN, SETTINGS_SET_FN};
 use iii_sdk::errors::Error;
 use iii_sdk::{Capture, IIIClient, ObserverOptions, RegisterFunction, Source};
 use serde_json::{Value, json};
@@ -317,7 +318,7 @@ async fn a_key_in_the_words_is_in_no_state_no_log_and_no_trace() {
     }
 }
 
-/// What says that a call came through the console, as the console adds it.
+/// The proof crosses the engine. The token stays in its file.
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
 async fn the_consoles_token_is_in_no_state_no_log_and_no_trace() {
@@ -331,21 +332,32 @@ async fn the_consoles_token_is_in_no_state_no_log_and_no_trace() {
     let token = written.into_iter().find(|(path, _)| is_file(path));
     let token = String::from_utf8(token.expect("the worker made one").1).unwrap();
     assert_eq!(token.len(), 64);
-    // A guess of the same form, and then the right one.
     let guess = "0123456789abcdef".repeat(4);
     let mut answers = String::new();
-    for (said, how) in [(&guess, "loud"), (&token, "silent")] {
-        let off = json!({ "session_id": "s-1", "mode": "off", "questions": true,
-                          "console_token": said });
-        let answer = call(&mac.iii, "notifications::settings::set", off).await;
-        answers += &answer.unwrap().to_string();
+    for (key, how) in [(&guess, "loud"), (&token, "silent")] {
+        let signed = |id: &str, mut payload: Value| {
+            iii_console_token::sign(
+                &mut payload,
+                Some(key.as_str()),
+                id,
+                SystemTime::now(),
+                uuid::Uuid::new_v4(),
+            );
+            payload
+        };
+        let off = json!({ "session_id": "s-1", "mode": "off", "questions": true });
+        let off = signed(SETTINGS_SET_FN, off);
+        let answer = call(&mac.iii, SETTINGS_SET_FN, off).await.unwrap();
+        assert_eq!(answer["chat"]["set_by"]["console"], how == "silent");
+        answers += &answer.to_string();
         let get = json!({ "session_id": "s-1", "topic": "needs-you" });
         let answer = call(&mac.iii, "notifications::settings::get", get).await;
         let answer = answer.unwrap();
         assert_eq!(answer["holds"]["how"], how, "{answer}");
         answers += &answer.to_string();
-        let yes = json!({ "session_id": "", "at_ms": 1, "console_token": said });
-        let refused = call(&mac.iii, "notifications::settings::questions", yes).await;
+        let yes = json!({ "session_id": "", "at_ms": 1 });
+        let yes = signed(SETTINGS_QUESTIONS_FN, yes);
+        let refused = call(&mac.iii, SETTINGS_QUESTIONS_FN, yes).await;
         answers += &format!("{:?}", refused.unwrap_err());
     }
     live.until("its trace is kept", async || {
@@ -357,14 +369,16 @@ async fn the_consoles_token_is_in_no_state_no_log_and_no_trace() {
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     let traces = traces(&mac.iii).await;
     let written = live.everything_written();
-    for said in [&token, &guess] {
-        let part = &said[..24];
-        assert!(!answers.contains(part), "it is in an answer");
-        assert!(!traces.contains(part), "it is in a trace");
-        for (path, bytes) in written.iter().filter(|(path, _)| !is_file(path)) {
-            let holds = bytes.windows(24).any(|it| it == part.as_bytes());
-            assert!(!holds, "it is in {}", path.display());
-        }
+    let parts: std::collections::HashSet<_> = token
+        .as_bytes()
+        .windows(16)
+        .chain(guess.as_bytes().windows(16))
+        .collect();
+    let holds_part = |bytes: &[u8]| bytes.windows(16).any(|part| parts.contains(part));
+    assert!(!holds_part(answers.as_bytes()), "it is in an answer");
+    assert!(!holds_part(traces.as_bytes()), "it is in a trace");
+    for (path, bytes) in written.iter().filter(|(path, _)| !is_file(path)) {
+        assert!(!holds_part(bytes), "it is in {}", path.display());
     }
 }
 

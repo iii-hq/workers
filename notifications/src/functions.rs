@@ -16,7 +16,7 @@ use crate::bus::Bus;
 use crate::caller::Caller;
 use crate::chats::{Chat, Chats};
 use crate::configuration::Config;
-use crate::console::{Console, Presented};
+use crate::console::{Console, Switch};
 use crate::decide::{Event, Outcome, Presence, Sending, ToWay};
 use crate::desk::{Clock, Desk, now_ms};
 use crate::refusal::{PERSON_ONLY, Refusal, bad};
@@ -246,9 +246,6 @@ pub struct SettingsSetRequest {
     /// Questions and approvals are meant too. Counts only from the console.
     #[serde(default)]
     pub questions: bool,
-    /// The console's server adds it.
-    #[serde(default)]
-    pub console_token: Presented,
     #[serde(flatten)]
     pub entry: Entry,
 }
@@ -258,9 +255,6 @@ pub struct SettingsQuestionsRequest {
     pub session_id: String,
     /// `set_by.at_ms` of the switch the person was asked about.
     pub at_ms: i64,
-    /// The console's server adds it.
-    #[serde(default)]
-    pub console_token: Presented,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -635,7 +629,7 @@ impl Notifications {
     pub async fn settings_set(
         &self,
         caller: Caller,
-        request: SettingsSetRequest,
+        request: Switch<SettingsSetRequest>,
     ) -> Result<SettingsAnswer, Refusal> {
         if caller.is_agent() {
             return Err(Refusal::new(
@@ -644,16 +638,15 @@ impl Notifications {
                  notifications::chat::set",
             ));
         }
+        let (request, console) = self.console.open(SETTINGS_SET_FN, request);
         let SettingsSetRequest {
             session_id,
             project_id,
             all,
             agent_may,
             questions,
-            console_token,
             entry,
         } = request;
-        let console = self.console.sent(console_token);
         if agent_may && !entry.says_nothing() {
             return Err(bad("agent_may goes with mode inherit and no exceptions"));
         }
@@ -761,14 +754,11 @@ impl Notifications {
     pub async fn settings_questions(
         &self,
         caller: Caller,
-        request: SettingsQuestionsRequest,
+        request: Switch<SettingsQuestionsRequest>,
     ) -> Result<SettingsAnswer, Refusal> {
-        let SettingsQuestionsRequest {
-            session_id,
-            at_ms,
-            console_token,
-        } = request;
-        if caller.is_agent() || !self.console.sent(console_token) {
+        let (request, console) = self.console.open(SETTINGS_QUESTIONS_FN, request);
+        let SettingsQuestionsRequest { session_id, at_ms } = request;
+        if caller.is_agent() || !console {
             return Err(Refusal::new(
                 PERSON_ONLY,
                 "the person says that in the console, on the line over the message box",
@@ -920,13 +910,13 @@ pub fn register(iii: &IIIClient, all: &Arc<Notifications>) -> Vec<FunctionRef> {
         serve!(
             SETTINGS_SET_FN,
             SETTINGS_SET_DESCRIPTION,
-            SettingsSetRequest,
+            Switch<SettingsSetRequest>,
             settings_set
         ),
         serve!(
             SETTINGS_QUESTIONS_FN,
             SETTINGS_QUESTIONS_DESCRIPTION,
-            SettingsQuestionsRequest,
+            Switch<SettingsQuestionsRequest>,
             settings_questions
         ),
         serve!(CHAT_SET_FN, CHAT_SET_DESCRIPTION, Entry, chat_set),
