@@ -78,6 +78,7 @@ import { ChatPictureRow } from './ChatPictureRow'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
+import { TerminalSessionsRow } from './TerminalSessionsRow'
 import { ThemeRows } from './ThemeRows'
 
 // Provider credentials + settings live in the llm-router configuration entry.
@@ -482,6 +483,7 @@ export function ConsoleSettingsTab({
           {/* Beside the accounts: Claude Code's other setting
               (claude-code-skip-permissions §5). */}
           <SkipPermissionsRow />
+          <TerminalSessionsRow />
           {chatCaps.autocompact && chatCaps.chatSettings ? (
             <SettingsRow
               id={GENERAL_ANCHOR.autocompact}

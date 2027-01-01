@@ -1,32 +1,48 @@
-import { batch, createEffect, createRoot, createSignal, iii, on } from '@iii-dev/native-ui'
-import type { Ask, ChatEvent, Conversation, Machine, Person, Status, ThreadItem } from './api'
-import { act, call, hear, heard, inside, onlyLooks, say } from './api'
+import { batch, createEffect, createRoot, createSignal, iii, on, onCleanup } from '@iii-dev/native-ui'
+import { lastWins, oneAtATime } from '../../ui/src/reads'
+import type { Ask, ChatEvent, Conversation, Level, Machine, Person, Section, Status, ThreadItem } from './api'
+import { act, call, hear, heard, inside, inTheList, onlyLooks, say, silent, touches } from './api'
+import { forgetFiles } from './attached'
+import { readListOptions } from './list-options'
+import { readPrefs, showPrefs, used } from './own'
+import { tellReminders } from './reminded'
+import { drafts, forgetWriting, readWriting } from './writing'
 
 export const [status, setStatus] = createSignal<Status | null>(null)
 export const [problem, setProblem] = createSignal<string | null>(null)
 export const [conversations, setConversations] = createSignal<Conversation[]>([])
+/** The parts that the person made of their list. */
+export const [sections, setSections] = createSignal<Section[]>([])
+/** Whether the list was read once: before that it is not empty, it is on its way. */
+export const [read, setRead] = createSignal(false)
+/** What a conversation without a choice of its own does. */
+export const [usual, setUsual] = createSignal<Level>('mentions')
 export const [people, setPeople] = createSignal<Person[]>([])
 export const [machines, setMachines] = createSignal<Machine[]>([])
 export const [waiting, setWaiting] = createSignal<Ask[]>([])
 /** The threads the person is in, the last ones answered first. */
 export const [threads, setThreads] = createSignal<ThreadItem[]>([])
+/** How much is new in Activity, up to 100, and how many reminders are due. */
+export const [activity, setActivity] = createSignal(0)
+export const [due, setDue] = createSignal(0)
 /** A recovery code that nobody said they saved: it stands before the chat until then, or until "later". */
 export const [recovery, setRecovery] = createSignal<string | null>(null)
 /** The conversation beside or over the list. */
 export const [open, setOpen] = createSignal<string | null>(null)
+/** The message that the conversation is opened at. The conversation takes it, once. */
+export const [shown, setShown] = createSignal<{ conversation: string; message: string } | null>(null)
 
 const list = <T>(value: unknown): T[] => (Array.isArray(value) ? value.filter((v) => v && typeof v === 'object') : [])
 
 export const conversation = (id: string | null) => conversations().find((c) => c.id === id)
 export const unreadThreads = () =>
   threads().reduce((sum, t) => sum + (t.muted ? 0 : (t.message.replies?.unread ?? 0)), 0)
-export const online = () => !!status()?.online
+export const unreadTalks = () => conversations().filter((c) => c.member && !c.muted && c.unread > 0).length
+export const online = () => !!status()?.online && !silent()
 export const me = () => status()?.me
 /** This machine was not let in yet: it shows the open channels, and nothing is written from it. */
 export const outside = () => onlyLooks(status())
 
-let reading = false
-let again = false
 /** Another number for each team: what was asked of the one before is not shown on the next. */
 let turn = 0
 
@@ -43,47 +59,81 @@ function stand(next: Status) {
       turn += 1
       setOpen(null)
       setConversations([])
+      setSections([])
+      setRead(false)
       setPeople([])
+      showPrefs(null)
       setMachines([])
       setWaiting([])
       setThreads([])
+      setActivity(0)
+      setDue(0)
+      forgetWriting()
+      forgetFiles()
     }
     setStatus(next)
     setProblem(null)
   })
 }
 
-/** Reads the lists, once more when something changed meanwhile. */
-export async function readLists(): Promise<void> {
+/** Shows what was read, unless the team is another by then. */
+async function show(read: () => Promise<() => void>): Promise<void> {
   if (!inside(status())) return
-  again = true
-  if (reading) return
-  reading = true
-  while (again) {
-    again = false
-    const asked = turn
-    try {
-      const [c, p, m, t] = await Promise.all([
-        call<{ conversations: unknown }>('conversation::list'),
-        call<{ people: unknown }>('person::list'),
-        call<{ machines: unknown; waiting: unknown }>('machine::list'),
-        call<{ threads: unknown }>('thread::list'),
-      ])
-      if (asked !== turn) continue
-      batch(() => {
-        setConversations(list<Conversation>(c.conversations))
-        setPeople(list<Person>(p.people))
-        setMachines(list<Machine>(m.machines))
-        setWaiting(list<Ask>(m.waiting))
-        setThreads(list<ThreadItem>(t.threads))
-        setProblem(null)
-      })
-    } catch (error) {
-      if (asked === turn) setProblem(say(error))
-    }
+  const asked = turn
+  try {
+    const set = await read()
+    if (asked !== turn) return
+    batch(() => {
+      set()
+      setProblem(null)
+    })
+  } catch (error) {
+    if (asked === turn) setProblem(say(error))
   }
-  reading = false
 }
+
+const listed = lastWins(() =>
+  call<{ conversations: unknown; sections: unknown; level?: Level; activity?: number; due?: number }>(
+    'conversation::list',
+  ),
+)
+
+function showListed(found: Awaited<ReturnType<typeof listed>>) {
+  if (!found) return
+  setConversations(list<Conversation>(found.conversations))
+  setSections(list<Section>(found.sections))
+  setUsual(found.level ?? 'mentions')
+  setActivity(found.activity ?? 0)
+  setDue(found.due ?? 0)
+  setRead(true)
+}
+
+/** Reads the lists, once more when something changed meanwhile. */
+export const readLists = oneAtATime(() =>
+  show(async () => {
+    const [c, p, m, t] = await Promise.all([
+      listed(),
+      call<{ people: unknown }>('person::list'),
+      call<{ machines: unknown; waiting: unknown }>('machine::list'),
+      call<{ threads: unknown }>('thread::list'),
+    ])
+    return () => {
+      showListed(c)
+      setPeople(list<Person>(p.people))
+      setMachines(list<Machine>(m.machines))
+      setWaiting(list<Ask>(m.waiting))
+      setThreads(list<ThreadItem>(t.threads))
+    }
+  }),
+)
+
+/** Only what the person changes of their own list. */
+const readConversations = oneAtATime(() =>
+  show(async () => {
+    const found = await listed()
+    return () => showListed(found)
+  }),
+)
 
 let postponed = false
 
@@ -113,7 +163,9 @@ export const keptRecovery = () =>
 export async function refresh(): Promise<void> {
   try {
     stand(await call<Status>('status'))
-    await Promise.all([readLists(), askCode()])
+    if (inside(status())) void readPrefs().catch(() => {})
+    used()
+    await Promise.all([readLists(), askCode(), readWriting()])
   } catch (error) {
     setProblem(say(error))
   }
@@ -126,9 +178,21 @@ const onEvent = (event: ChatEvent) => {
     const now = status()
     const other = before?.team?.id !== now?.team?.id || before?.stage !== now?.stage
     if (other || before?.locked !== now?.locked) void readLists()
+    if (other) void readWriting()
   } else if (event.type === 'lists') void readLists()
+  else if (event.type === 'personal') {
+    if (inTheList(event.keys)) void readConversations()
+    if (touches(event.keys, 'prefs')) void readPrefs().catch(() => {})
+  } else if (event.type === 'people') {
+    // They stand where they stood: no list is read again for who is active now.
+    const now = new Map(list<Person>(event.people).map((p) => [p.name, p]))
+    setPeople((all) => all.map((p) => now.get(p.name) ?? p))
+  }
+  // It is due now, though nothing was changed.
+  else if (event.type === 'reminded') void readConversations()
 }
 
+const AGAIN = 5_000
 let started = false
 
 /** Listens first and reads then, so that nothing is missed in between. Once for all the pages. */
@@ -136,6 +200,8 @@ export function start() {
   if (started) return
   started = true
   hear(onEvent)
+  void readListOptions()
+  tellReminders()
   const stop = iii.on('chat-client::on-event', {}, (event) => heard(event as unknown as ChatEvent))
   void stop.ready.then(refresh, refresh)
   createRoot(() => {
@@ -145,10 +211,23 @@ export function start() {
         () => iii.env.visible && iii.env.online,
         (here) => {
           if (here) void refresh().then(() => heard({ type: 'reload', conversation: '*' }))
+          // The app may be closed next.
+          else drafts.saveAll()
         },
         { defer: true },
       ),
     )
+    createEffect(on(open, used, { defer: true }))
+    // A worker that starts again may have nothing to tell: it is asked until it answers.
+    createEffect((was: boolean) => {
+      const now = !!silent()
+      if (was && !now) heard({ type: 'reload', conversation: '*' })
+      if (now) {
+        const again = setInterval(() => iii.env.visible && void refresh(), AGAIN)
+        onCleanup(() => clearInterval(again))
+      }
+      return now
+    }, false)
   })
 }
 
@@ -157,7 +236,7 @@ export const openWith = (names: string[]) =>
     const made = await call<Conversation>('conversation::open-direct', { people: names })
     await readLists()
     setOpen(made.id)
-  })
+  }, 'open-with')
 
 const HOW = [
   'Join our team chat:',
