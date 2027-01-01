@@ -1,0 +1,174 @@
+/* what an agent wrote for the person, and those that still write */
+
+[data-iii-ui="chat-client"] .tc-held {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: calc(100% - 28px);
+  margin: 0 14px 8px;
+  padding: 14px 16px;
+  border-radius: var(--radius-xl);
+  background: var(--color-tc-bar);
+  color: var(--color-ink-faint);
+  font-size: 14px;
+  line-height: 20px;
+}
+[data-iii-ui="chat-client"] .tc-held > .tc-agent {
+  width: 32px;
+  height: 32px;
+  margin: 2px;
+}
+/* It stands beside the words, and takes no part in their room. */
+[data-iii-ui="chat-client"] .tc-line--agent > .tc-agent {
+  flex: none;
+}
+[data-iii-ui="chat-client"] .tc-held > div {
+  flex: 1;
+  min-width: 0;
+}
+[data-iii-ui="chat-client"] .tc-held__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+[data-iii-ui="chat-client"] .tc-held__top > p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+[data-iii-ui="chat-client"] .tc-held__top b {
+  color: var(--color-ink);
+  font-weight: var(--font-weight-semibold);
+}
+[data-iii-ui="chat-client"] .tc-held__turn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: -6px -8px -6px 0;
+  font-size: 12px;
+  white-space: nowrap;
+}
+[data-iii-ui="chat-client"] .tc-held__words {
+  max-height: min(230px, 30vh);
+  margin: 3px 0 11px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--color-ink);
+  font-size: 15px;
+  line-height: 23px;
+  text-wrap: pretty;
+}
+[data-iii-ui="chat-client"] .tc-held__ends {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+[data-iii-ui="chat-client"] .tc-press {
+  flex: none;
+  height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
+  font: inherit;
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-press:hover:enabled {
+  background: color-mix(in oklab, var(--color-surface-selected) 90%, var(--color-ink));
+}
+[data-iii-ui="chat-client"] .tc-press[data-main] {
+  background: var(--color-ink);
+  color: var(--color-accent-fg);
+}
+[data-iii-ui="chat-client"] .tc-press[data-main]:hover:enabled {
+  background: color-mix(in oklab, var(--color-ink) 85%, var(--color-bg));
+}
+[data-iii-ui="chat-client"] .tc-press[data-quiet],
+[data-iii-ui="chat-client"] .tc-press[data-quiet]:hover:enabled {
+  background: none;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="chat-client"] .tc-press[data-quiet]:hover:enabled {
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-press:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-held {
+  width: 100%;
+  margin: 0 0 6px;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-press {
+  height: 44px;
+}
+
+/* a message that is given to somebody */
+
+[data-iii-ui="chat-client"] .tc-about {
+  margin: 0;
+}
+[data-iii-ui="chat-client"] .tc-agents {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+[data-iii-ui="chat-client"] .tc-agents > legend {
+  margin-bottom: 6px;
+  padding: 0;
+}
+[data-iii-ui="chat-client"] .tc-agents > div {
+  max-height: 216px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--color-card-edge);
+  border-radius: var(--radius-xl);
+}
+[data-iii-ui="chat-client"] .tc-agents label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 4px 10px;
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-agents label:hover {
+  background: var(--color-surface-selected);
+}
+[data-iii-ui="chat-client"] .tc-agents label:has(:focus-visible) {
+  outline: 2px solid var(--color-ink);
+  outline-offset: -2px;
+}
+[data-iii-ui="chat-client"] .tc-agents input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  outline: none;
+  accent-color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-agents label > span:last-child {
+  min-width: 0;
+}
+[data-iii-ui="chat-client"] .tc-agents :is(b, small) {
+  display: block;
+  overflow: hidden;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui="chat-client"] .tc-agents b {
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui="chat-client"] .tc-agents small {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}

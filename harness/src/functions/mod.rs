@@ -990,6 +990,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
 
     // harness-hub W1: the accounts of every agent harness.
     crate::accounts_facade::register(iii, deps);
+    crate::context_widgets::register_event(iii, deps);
+    crate::context_widgets::register(iii, deps);
     // Internal llm-router change observer — registered, kept off the catalog.
     register_internal(
         iii,
@@ -1139,6 +1141,8 @@ mod tests {
             "harness::folders::upsert",
             "harness::folders::delete",
             "harness::context-items",
+            "harness::context-widgets",
+            "harness::on-context-widget-of-changed",
             "harness::chat-settings::get",
             "harness::chat-settings::set",
             "harness::projects::on-changed",

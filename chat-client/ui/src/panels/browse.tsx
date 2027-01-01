@@ -2,7 +2,7 @@
 
 import { Button, EmptyState, ListItem, SearchField, Skeleton, uiClasses } from '@iii-dev/console-ui'
 import { useDebounce } from '@iii-dev/console-ui/hooks'
-import { ChevronDown, ChevronRight, Hash, List, Lock, Plus } from '@iii-workers/icons'
+import { ChevronDown, ChevronRight, Folder, Hash, Lock, Plus } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import type { Channel } from '../api'
 import { ActButton, Tile, useWhen } from '../bits'
@@ -60,7 +60,7 @@ export function Browse({ onClose }: { onClose: () => void }) {
         )
       }
       flush
-      icon={<List size={16} />}
+      icon={<Folder size={18} />}
       onClose={onClose}
       title="Browse channels"
     >
@@ -143,7 +143,7 @@ function Row({ channel: c }: { channel: Channel }) {
         onClick={() => openConversation(c.id)}
         trailing={
           <span className="tc-channel__about">
-            {c.people} {c.people === 1 ? 'person' : 'people'} · {when.short(c.at)}
+            {c.people} {c.people === 1 ? 'person' : 'people'} · <time>{when.short(c.at)}</time>
           </span>
         }
       />
