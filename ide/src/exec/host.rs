@@ -840,7 +840,7 @@ mod tests {
     async fn test_timeout_kills() {
         let cfg = test_cfg();
         let out = run_to_completion(
-            &["sleep".into(), "5".into()],
+            &["sleep".into(), "60".into()],
             &cfg,
             200,
             &ExecOverrides::default(),
@@ -850,6 +850,9 @@ mod tests {
         assert!(out.timed_out);
         assert_eq!(out.exit_code, None);
         assert!(!out.output_open, "the group kill closes the pipes");
+        // It ended at the kill: nobody waited out the grace, nor says so.
+        assert_eq!(out.stderr, "");
+        assert!(out.duration_ms < 5_000, "{} ms", out.duration_ms);
     }
 
     /// No test can make a process that survives SIGKILL, so this stands for
