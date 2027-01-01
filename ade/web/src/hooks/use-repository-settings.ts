@@ -53,19 +53,13 @@ async function remotesIn(
   client: IiiClient,
   path: string,
 ): Promise<RemotePlace[]> {
-  try {
-    const { repository, host, remotes } = await client.call<{
-      repository: string | null
-      host: string | null
-      remotes?: Remote[]
-    }>('shell::scm::repository', { path }, { timeoutMs: REMOTES_MS })
-    const origin = repository && host ? [{ repository, host }] : []
-    return (remotes ?? origin).map(remotePlace)
-  } catch (error) {
-    // Gone or closed, which it doesn't tell apart: a command there does.
-    if (/\bS211\b/.test(errText(error))) return []
-    throw error
-  }
+  const { repository, host, remotes } = await client.call<{
+    repository: string | null
+    host: string | null
+    remotes?: Remote[]
+  }>('shell::scm::repository', { path }, { timeoutMs: REMOTES_MS })
+  const origin = repository && host ? [{ repository, host }] : []
+  return (remotes ?? origin).map(remotePlace)
 }
 
 /** Where the remotes of a folder lead, or those of the checkouts in it. */
@@ -73,7 +67,11 @@ async function placesIn(
   client: IiiClient,
   folder: string,
 ): Promise<RemotePlace[]> {
-  const own = await remotesIn(client, folder)
+  const own = await remotesIn(client, folder).catch((error: unknown) => {
+    // Gone or closed, which it doesn't tell apart: the command below does.
+    if (/\bS211\b/.test(errText(error))) return []
+    throw error
+  })
   if (own.length > 0) return own
   const below = await printed(client, folder, 'find', [
     '.',
