@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "iii-read-functions"
+version = "0.1.0"
+edition = "2024"
+description = "The functions of the repository's workers that only read, for what a worker lets run by itself"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+# A worker's dependency, by path; never published.
+publish = false
+
+[dependencies]
+serde_json = "1"

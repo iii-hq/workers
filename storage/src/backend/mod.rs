@@ -73,21 +73,31 @@ pub trait Backend: Send + Sync {
     async fn list(&self, req: ListReq) -> Result<ListResp, BackendError>;
 
     /// Show `visit` every object of the bucket once, in any order and a batch
-    /// at a time, until it answers `Break`. By default the pages of
-    /// [`Backend::list`], each with [`SCAN_PAGE_TIMEOUT`] to come.
+    /// at a time, until it answers `Break`: with the key of the object it
+    /// stopped after, or none when it took the whole batch. Then, where to go on
+    /// from, which may turn out to be the end. `from`: where an earlier scan
+    /// stopped. By default the pages of [`Backend::list`], each with
+    /// [`SCAN_PAGE_TIMEOUT`] to come.
     async fn scan(
         &self,
-        visit: &mut (dyn FnMut(Vec<ObjectSummary>) -> ControlFlow<()> + Send),
-    ) -> Result<(), BackendError> {
-        let mut cursor = None;
+        from: Option<String>,
+        visit: &mut (dyn FnMut(Vec<ObjectSummary>) -> ControlFlow<Option<String>> + Send),
+    ) -> Result<Option<String>, BackendError> {
+        let ScanPlace {
+            mut page,
+            mut after,
+        } = match from {
+            Some(from) => ScanPlace::read(&from)?,
+            None => ScanPlace::default(),
+        };
         loop {
-            let page = self.list(ListReq {
+            let listed = self.list(ListReq {
                 prefix: String::new(),
                 delimiter: None,
-                cursor,
+                cursor: page.clone(),
                 limit: SCAN_BATCH as u32,
             });
-            let page = tokio::time::timeout(SCAN_PAGE_TIMEOUT, page)
+            let mut listed = tokio::time::timeout(SCAN_PAGE_TIMEOUT, listed)
                 .await
                 .map_err(|_| BackendError::Provider {
                     inner_code: Some("Timeout".into()),
@@ -96,12 +106,31 @@ pub trait Backend: Send + Sync {
                         SCAN_PAGE_TIMEOUT.as_secs()
                     ),
                 })??;
-            if visit(page.objects).is_break() {
-                return Ok(());
+            // What an earlier scan saw of the page comes first. A page goes by key,
+            // so that is known also when the last one was deleted since.
+            if let Some(after) = after.take() {
+                match listed.objects.iter().position(|o| o.key == after) {
+                    Some(at) => drop(listed.objects.drain(..=at)),
+                    None => listed.objects.retain(|object| object.key > after),
+                }
             }
-            match page.next_cursor {
-                Some(next) => cursor = Some(next),
-                None => return Ok(()),
+            let next = listed.next_cursor;
+            match visit(listed.objects) {
+                ControlFlow::Break(Some(key)) => {
+                    let after = Some(key);
+                    return Ok(Some(ScanPlace { page, after }.write()));
+                }
+                ControlFlow::Break(None) => {
+                    return Ok(next.map(|page| {
+                        ScanPlace {
+                            page: Some(page),
+                            after: None,
+                        }
+                        .write()
+                    }));
+                }
+                ControlFlow::Continue(()) if next.is_none() => return Ok(None),
+                ControlFlow::Continue(()) => page = next,
             }
         }
     }
@@ -494,8 +523,30 @@ pub enum SourceKept {
     Failed(BackendError),
 }
 
-/// The most objects `Backend::scan` shows at a time.
+/// About how many objects `Backend::scan` shows at a time.
 pub const SCAN_BATCH: usize = 1_000;
+
+/// Where a scan of listed pages goes on: a page, by the provider's own cursor,
+/// and the last key of it that was seen.
+#[derive(Debug, Default, PartialEq)]
+struct ScanPlace {
+    page: Option<String>,
+    after: Option<String>,
+}
+
+impl ScanPlace {
+    fn write(&self) -> String {
+        serde_json::json!([self.page, self.after]).to_string()
+    }
+
+    fn read(cursor: &str) -> Result<Self, BackendError> {
+        let (page, after) = serde_json::from_str(cursor).map_err(|_| BackendError::Provider {
+            inner_code: Some("InvalidCursor".into()),
+            message: "the cursor is not one that a scan of this bucket answered".into(),
+        })?;
+        Ok(Self { page, after })
+    }
+}
 
 /// How long one page of the listing may take in `Backend::scan`.
 pub const SCAN_PAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -1474,6 +1525,42 @@ pub mod mock {
 mod backend_tests {
     use super::mock::*;
     use super::*;
+
+    /// A scan that stops inside a page goes on after the object it stopped at, whatever was written and deleted
+    /// since.
+    #[tokio::test]
+    async fn a_scan_goes_on_inside_a_page() {
+        let files = (0..2_300).map(|n| (format!("{n:05}.txt"), 1));
+        let bucket = MemoryBackend::with(files);
+        let backend = Memory(bucket.clone());
+        let (mut from, mut seen) = (None, Vec::new());
+        // 1,000 a page, 300 a call.
+        for calls in 1..20 {
+            let mut visit = |objects: Vec<ObjectSummary>| {
+                let whole = objects.len() <= 300;
+                let took = objects.into_iter().take(300).map(|object| object.key);
+                seen.extend(took);
+                ControlFlow::Break(seen.last().filter(|_| !whole).cloned())
+            };
+            from = backend.scan(from, &mut visit).await.unwrap();
+            match calls {
+                1 => (0..150).for_each(|n| bucket.take(&format!("{n:05}.txt"))),
+                2 => bucket.add("00001-new.txt", 1),
+                _ => {}
+            }
+            if from.is_none() {
+                break;
+            }
+        }
+        assert_eq!(from, None);
+        let all: Vec<String> = (0..2_300).map(|n| format!("{n:05}.txt")).collect();
+        assert_eq!(seen, all);
+        for not_ours in ["", "{}", "1", "00001.txt"] {
+            let mut visit = |_: Vec<ObjectSummary>| ControlFlow::Continue(());
+            let refused = backend.scan(Some(not_ours.into()), &mut visit).await;
+            assert!(refused.is_err(), "{not_ours}");
+        }
+    }
 
     #[tokio::test]
     async fn mock_records_put_call() {

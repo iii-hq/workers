@@ -749,7 +749,7 @@ async fn file_based_pending_message_survives_subscriber_restart() {
         )
         .await;
     adapter
-        .enqueue(&queue_name, json!({"survives": true}), None, None)
+        .enqueue(&queue_name, json!({"survives": true}), None, None, None)
         .await;
     tokio::time::timeout(Duration::from_secs(3), invoker.started.notified())
         .await

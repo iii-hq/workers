@@ -1,0 +1,136 @@
+/* the page and what lies over it */
+
+[data-iii-ui="chat-client"] {
+  font-optical-sizing: none;
+  font-weight: var(--font-weight-normal);
+  letter-spacing: normal;
+}
+[data-iii-ui="chat-client"] .tc-page {
+  background: var(--color-bg);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 20px;
+}
+[data-iii-ui="chat-client"] .tc-page button {
+  font-family: inherit;
+}
+[data-iii-ui="chat-client"] .tc-body {
+  position: relative;
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+/* The line between the parts belongs to one of them, and is in its width. */
+[data-iii-ui="chat-client"] .tc-body > * {
+  gap: 0;
+  background: var(--color-bg);
+}
+[data-iii-ui="chat-client"] .tc-fill {
+  flex: 1;
+  padding: 20px;
+  background: var(--color-panel);
+}
+[data-iii-ui="chat-client"] .tc-offline {
+  flex: none;
+  padding: 7px 14px;
+  border-radius: 0;
+  box-shadow: inset 0 -1px 0 var(--color-edge);
+}
+/* Somebody took the person out of what is open. */
+[data-iii-ui="chat-client"] .tc-over {
+  flex: none;
+  max-height: 40%;
+  padding: 10px 14px;
+  overflow-y: auto;
+  border-radius: 0;
+  box-shadow: inset 0 -1px 0 var(--color-edge);
+}
+[data-iii-ui="chat-client"] .tc-out {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  min-height: 0;
+  padding: 20px;
+  overflow-y: auto;
+}
+[data-iii-ui="chat-client"] .tc-kept {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  max-width: 480px;
+  color: var(--color-ink-faint);
+  font-size: var(--text-sm);
+}
+[data-iii-ui="chat-client"] .tc-kept p {
+  margin: 0;
+}
+[data-iii-ui="chat-client"] .tc-kept .tc-link {
+  font-size: inherit;
+}
+[data-iii-ui="chat-client"] .tc-kept__words {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+[data-iii-ui="chat-client"] .tc-kept blockquote {
+  flex: 1;
+  min-width: 0;
+  max-height: 160px;
+  margin: 0;
+  padding: 4px 0 4px 10px;
+  overflow-y: auto;
+  border-left: 2px solid var(--color-surface-selected);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+/* One line where there is room for it: a strip over the page, not a card in it. */
+[data-iii-ui="chat-client"] .tc-offline > div {
+  flex-flow: row wrap;
+  align-items: baseline;
+  gap: 0 8px;
+}
+/* It is compared with the same one on another screen, letter by letter. */
+[data-iii-ui="chat-client"] .tc-pairing {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* What is to be done goes under the words when it would squeeze them. */
+[data-iii-ui="chat-client"] .tc-told {
+  flex-wrap: wrap;
+  row-gap: 10px;
+}
+[data-iii-ui="chat-client"] .tc-told > div:first-of-type {
+  flex: 1 1 200px;
+}
+[data-iii-ui="chat-client"] .tc-closed .tc-kept {
+  margin-top: 8px;
+}
+[data-iii-ui="chat-client"] .tc-failure {
+  position: absolute;
+  top: 72px;
+  left: 50%;
+  z-index: 7;
+  width: max-content;
+  max-width: min(480px, calc(100% - 24px));
+  background: linear-gradient(var(--color-alert-muted), var(--color-alert-muted)), var(--color-panel-raised);
+  box-shadow: var(--shadow-floating);
+  transform: translateX(-50%);
+}
+
+/* Said to who can not see it. */
+[data-iii-ui="chat-client"] .tc-unseen {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
