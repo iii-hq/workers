@@ -2,13 +2,15 @@
 //! has the Dashboard. The older one is a stand-in with its name, its functions
 //! and what it kept.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use iii_sdk::errors::Error;
-use iii_sdk::{IIIClient, RegisterFunction};
+use iii_sdk::{IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
 use serial_test::serial;
+
+use cockpit::dashboard::takeover::MOVED_FN;
 
 use crate::common::live::{Live, call};
 use crate::takeover::{Records, of_home};
@@ -24,7 +26,13 @@ struct Older {
 impl Older {
     /// Connects, and serves once it has its scopes, as 0.2 does.
     async fn start(live: &Live) -> Self {
+        Self::start_slowly(live, Duration::ZERO).await
+    }
+
+    /// Is connected for `wait` before it serves anything.
+    async fn start_slowly(live: &Live, wait: Duration) -> Self {
         let iii = live.connect("home").await;
+        tokio::time::sleep(wait).await;
         let changes = (0..16).map(|nth| format!("home_changes_{nth:02}"));
         let scopes = ["home_board", "home_chat", "home_context"].map(String::from);
         let scopes: Vec<_> = scopes.into_iter().chain(changes).collect();
@@ -143,6 +151,114 @@ async fn the_dashboard_is_one_workers_at_a_time_and_none_of_it_is_lost() {
     .await;
     assert!(left.elapsed() < Duration::from_secs(5), "{left:?}");
     assert_eq!(named(&phone, GET).await, "Today 214");
+}
+
+/// What an older one kept, with the cockpit there and the older one gone.
+async fn left_by_an_older_home(live: &mut Live) -> Arc<IIIClient> {
+    live.start_engine().await;
+    live.start_state("file_based");
+    let phone = live.connect("ide-android-1").await;
+    let older = Older::start(live).await;
+    let (store, _) = of_home(21).await;
+    older.keeps(&store.records()).await;
+    live.start_home();
+    live.until("the cockpit is there", async || {
+        let hears = "cockpit::dashboard::on-engine-change";
+        serves(&phone, hears).await.as_deref() == Some("cockpit")
+    })
+    .await;
+    // It has seen who has the Dashboard.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    older.leaves().await;
+    phone
+}
+
+#[test]
+fn home_of_0_3_has_the_function_that_is_looked_for() {
+    let home = include_str!("../../../home/src/main.rs");
+    assert!(home.contains(&format!("const MOVED_FN: &str = \"{MOVED_FN}\";")));
+}
+
+/// The engine has one worker of a name, and this one is `home` of 0.3.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_home_that_says_it_moved_is_not_waited_for() {
+    let Some(mut live) = Live::new() else { return };
+    let phone = left_by_an_older_home(&mut live).await;
+    let left = Instant::now();
+    let home = live.connect("home").await;
+    let moved = |_: Value| Ok::<_, Error>(json!({ "to": "cockpit" }));
+    home.register_function(MOVED_FN, RegisterFunction::new(moved).private());
+    live.until("a call by the id of before is answered", async || {
+        call(&phone, GET, json!({})).await.is_ok()
+    })
+    .await;
+    assert!(left.elapsed() < Duration::from_secs(3), "{left:?}");
+    for id in [GET, "cockpit::dashboard::get"] {
+        assert_eq!(named(&phone, id).await, "Today");
+    }
+    let undo = json!({ "change_id": "last", "device": { "id": "mac", "name": "Ana's Mac" } });
+    call(&phone, "home::undo", undo).await.unwrap();
+    assert_eq!(named(&phone, GET).await, "Today 20");
+}
+
+/// 0.2 is connected for a while before it has a function, as 0.3 is, and the
+/// engine may still say the version of the one before. Only a `home` can say
+/// that none comes back.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn an_older_home_that_starts_slowly_is_waited_for() {
+    let Some(mut live) = Live::new() else { return };
+    let phone = left_by_an_older_home(&mut live).await;
+    let shop = live.connect("shop").await;
+    let moved = |_: Value| Ok::<_, Error>(json!({}));
+    shop.register_function(MOVED_FN, RegisterFunction::new(moved));
+    let slow = Duration::from_secs(6);
+    let (_older, seen) = tokio::join!(Older::start_slowly(&live, slow), async {
+        let left = Instant::now();
+        let mut seen = Vec::new();
+        while left.elapsed() < Duration::from_secs(5) {
+            seen.push(serves(&phone, APPLY).await);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        seen
+    });
+    assert!(seen.iter().all(Option::is_none), "{seen:?}");
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert_eq!(serves(&phone, APPLY).await.as_deref(), Some("home"));
+    assert_eq!(serves(&phone, "cockpit::dashboard::get").await, None);
+}
+
+/// The iii app looks for what an engine has when a worker comes, goes or is
+/// registered, and not when a function does.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn an_app_that_looked_during_the_wait_is_told_to_look_again() {
+    let Some(mut live) = Live::new() else { return };
+    let phone = left_by_an_older_home(&mut live).await;
+    let found = Arc::new(Mutex::new(None));
+    let (look, finds) = (phone.clone(), found.clone());
+    let looks = move |_: Value| {
+        let (look, finds) = (look.clone(), finds.clone());
+        async move {
+            let there = serves(&look, "home::chat::get").await.is_some();
+            *finds.lock().unwrap() = Some(there);
+            Ok::<_, Error>(json!({}))
+        }
+    };
+    phone.register_function("phone::looks", RegisterFunction::new_async(looks));
+    let changed = Source::function("engine::on-workers-changed");
+    let _observer = phone.observe(changed, "phone::looks");
+    // A worker that goes is what made it look too early.
+    live.connect("billing").await.shutdown_async().await;
+    live.until("it looked, and found nothing", async || {
+        *found.lock().unwrap() == Some(false)
+    })
+    .await;
+    live.until("it looked again, and found the chat", async || {
+        *found.lock().unwrap() == Some(true)
+    })
+    .await;
 }
 
 /// An engine that starts again takes whoever is first.
