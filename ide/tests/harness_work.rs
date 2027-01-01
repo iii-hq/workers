@@ -26,6 +26,7 @@ fn the_jobs_of_a_chat_and_the_stop_of_one() {
     let answer = background::ListAnswer {
         jobs: vec![BackgroundJob {
             id: "dev@1".into(),
+            job_id: "dev".into(),
             session_id: asked.session_ids[0].clone(),
             tool_call_id: None,
             command: "npm run dev".into(),

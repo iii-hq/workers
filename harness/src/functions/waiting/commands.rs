@@ -534,6 +534,7 @@ mod tests {
         let mut observers = observers("s", &bindings, NOW);
         let job = |id: &str| Job {
             id: format!("{id}@{NOW}"),
+            job_id: None,
             session_id: if id == "build" { "ended" } else { "s" }.into(),
             state: "running".into(),
             description: (id == "theirs").then(|| "Dev server".into()),

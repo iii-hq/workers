@@ -6,6 +6,7 @@
       "jobs": [
         {
           "id": "dev@1",
+          "job_id": "dev",
           "session_id": "s",
           "command": "npm run dev",
           "program": "npm",
