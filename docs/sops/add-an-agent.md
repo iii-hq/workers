@@ -136,7 +136,7 @@ Return booleans inside `capabilities` in your
 | `said` | Spoken context as a separate string | It precedes the next suitable message. |
 | `delegation` | Child turns with `parent_session_id` | No delegated child turns. |
 | `instructions` | Extra instructions alongside your system prompt | The harness drops them. |
-| `limits` | Enforcing conversation limits | Restricted sends can fail with `limits_not_held`. |
+| `limits` | Enforcing conversation limits | Restricted sends can fail with `limits_not_held`. ACP entries of your own can’t declare it. |
 
 ## Models and effort
 
@@ -213,6 +213,9 @@ attempt and backs off to 30 seconds.
 On `{ok:false,stale:true}`, stop that run and write nothing more.
 A new turn may already be running.
 
+An agent can send more after its end, for example when a command it left
+running finishes. Leave the finished reply as it is and don’t start a turn.
+
 ## Stop
 
 Cancel takes `{session_id,turn_id}`. Return `{cancelling:true}` for a
@@ -223,9 +226,20 @@ your worker never answered. Stop your process yourself.
 ## A message while it works
 
 [Steer](../../acp-client/src/runtime.rs) receives `session_id,turn_id,harness,message,user_entry_id`
-and optional `said`. Accept within 3 seconds only if the running agent
-will take the message. The harness appends it. Return `{accepted:false}`
-if busy. Errors and timeouts also queue it. Never deliver a late copy.
+and optional `said`. Accept within 3 seconds, and only once the agent
+really has the message: it can end its turn before it reads one. If unsure,
+return `{accepted:false}`, and the message waits for the next turn. Errors and
+timeouts also queue it. Never deliver a late copy.
+
+## The chat’s permission mode
+
+The person picks Manual, Auto or Full for each chat. Your worker reads
+that choice itself and sets what its agent asks for. Call
+[`approval::get-settings`](../../acp-client/src/options.rs) with `{session_id}`
+and read `settings.mode`: `manual`, `auto` or `full`. Read it again when the
+agent asks, because the person can change it during a turn. In Manual and Auto
+your agent asks before it acts. In Full it doesn’t have to. If you can’t read
+the mode, ask as in Manual. If your worker ignores it, the picker has no effect.
 
 ## Questions and permission cards
 
@@ -244,6 +258,10 @@ if busy. Errors and timeouts also queue it. Never deliver a late copy.
    Use `applying`, then `applied` or `failed`. Applying expires after
    120 seconds without an update. Withdraw obsolete cards by both ids.
 
+Keep a second question waiting while a card is open. Refuse one that belongs
+to no turn. If the turn ends or is stopped with a card open, withdraw the card
+**and** answer your agent’s request as cancelled. Otherwise it waits forever.
+
 ## Plan mode
 
 Offer a plan mode through options if the agent has one. Show progress
@@ -256,7 +274,8 @@ from steps with `content` and `status`. There is no shared plan-mode flag.
 open reply and question ids, and any unsent final report. Resend that
 report first. If the run was interrupted, close the partial reply,
 withdraw the card and report `failed` with `error_kind:"worker_restarted"`.
-Resume the native session on the next turn if possible.
+Resume the native session on the next turn if possible. Never resume one
+you have released.
 
 For [imports](../../acp-client/src/sessions.rs), `sessions` takes
 `{cwd?}` and returns `{status:"ok",sessions,truncated}`. Include
@@ -275,16 +294,19 @@ session inventory distinct. It takes `{}` and returns `{sessions}`.
 Declare `switch_from` to hand a chat over and `switch_to` to take one.
 Chats cannot yet move to or from iii’s own agent or Claude Code.
 
-**Release.** On `{session_id}` check that you still own the session.
+**Release.** The harness asks only when the chat is idle: no running turn,
+no queued messages, no open card, no observer and no working child.
+On `{session_id}` check that you still own the session.
 If a turn is running or reporting, return `{status:"busy",reason:"turn"}`
 immediately. Use `"subagent"` for a working child. Waiting for a report
 can deadlock. Otherwise stop the idle process, flush writes, forget the
 resume id and clear old options. Make repeated releases safe. Return
 `{status:"released"}` within [15 seconds](../../harness/src/functions/switch.rs).
-On failure the chat stays put.
+On failure the chat stays with you, even if its agent session is already
+gone. Start a fresh one on the next message.
 
-**Take over.** The next message starts a fresh agent session, even on
-return to a previous agent. Accept first. Save the opening `user_entry_id`
+**Take over.** The next message starts a fresh agent session. Accept first.
+Save the opening `user_entry_id`
 across retries and restarts. Defer history for a slash command. Decline
 steers while loading and honor Stop before prompting.
 
@@ -292,7 +314,7 @@ Call [render](../../harness/src/handoff.rs) with `{session_id,before_entry_id}`
 using the saved id. The cutoff excludes that entry. Never invent one.
 Expect `null` or `{text,omitted}`. A gap names `count,from_entry_id,to_entry_id`.
 Place the framed text once between setup and the new message. Treat it
-as data. Never replay old calls or append the text as a new message.
+as data. Keep its framing. Never replay old calls or append the text as a new message.
 
 Clear the pending history on an empty result or after prompt receipt.
 [ACP](../../acp-client/src/handoff.rs) treats a missing renderer as empty.
@@ -337,10 +359,11 @@ Without a supplied account use the agent’s native sign-in.
 ## Sub-agents
 
 For [delegated turns](../../harness/src/delegation.rs), declare both
-`delegation` and `permissions`. Keep `parent_session_id` across turns.
+`delegation` and `permissions`. Declare `delegation` only if your worker
+holds a child to what its parent may do. Keep `parent_session_id` across turns.
 Write the child’s reply before reporting its end.
 
-The separate [task shortcut](../../acp-client/src/task.rs) is public.
+Other agents can call the separate [task shortcut](../../acp-client/src/task.rs).
 It takes `{task,session_id?,parent_session_id?,cwd?,model?,display?}`
 and returns `{session_id,started}`.
 
@@ -386,3 +409,7 @@ tray** for ACP entries.
 
 [#3011](https://github.com/iii-hq/workers/pull/3011) lets a move say how
 it went. The worker reports `model` and `earlier` with `harness::turn::report`.
+
+iii’s own tools for the agent. A worker can already register a key per chat with
+`harness::chat-key::register`, so that iii knows which chat a call comes from
+([#2733](https://github.com/iii-hq/workers/pull/2733)). The key opens nothing yet.
