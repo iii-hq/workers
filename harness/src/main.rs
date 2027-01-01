@@ -208,7 +208,7 @@ async fn main() -> Result<()> {
     ));
 
     // What the agents' calls create is linked to their chats.
-    harness::linked_items::created::register(&deps);
+    harness::linked_items::created::register(&deps).await;
 
     // LAST: observe configuration changes.
     let _config_observer = configuration::observe_config_changes(&iii, cell, handles);

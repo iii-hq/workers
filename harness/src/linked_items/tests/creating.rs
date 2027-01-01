@@ -4,13 +4,19 @@
 
 //! Which calls opened a pull request, and which chat it is linked to.
 
+use std::time::Duration;
+
 use super::*;
-use crate::linked_items::created::{command_of, created_in, on_result};
+use crate::linked_items::created::{command_of, on_result};
 use crate::linked_items::shell::created_by;
 
 const ONE: &str = "https://github.com/acme/shop/pull/1";
 const TWO: &str = "https://github.com/acme/shop/pull/2";
 const GITLAB_ONE: &str = "https://gitlab.com/acme/shop/-/merge_requests/1";
+
+fn created_in(result: &Value, command: Option<&str>) -> Vec<LinkedItem> {
+    created::created_in(result, command, &Default::default())
+}
 
 fn keys(items: &[LinkedItem]) -> Vec<&str> {
     items.iter().map(|item| item.key.as_str()).collect()
@@ -687,6 +693,60 @@ fn a_result_says_what_its_call_opened() {
     }
 }
 
+#[test]
+fn declarations_name_only_the_functions_own_item() {
+    let rows = json!([
+        { "id": "quill::open", "metadata": {
+            "linked_items": { "creates": true, "provider": "github" }
+        } },
+        { "id": "bitbucket::file", "metadata": { "linked_items": { "creates": true } } },
+        { "id": "github::issue::create", "metadata": { "linked_items": { "creates": true } } },
+        { "id": "github::pr::revert", "metadata": { "linked_items": { "creates": true } } },
+        { "id": "github::exec", "metadata": { "linked_items": { "creates": true } } }
+    ]);
+    let creators = crate::clients::engine::parse_descriptor_list(&rows).creators;
+    let opened = |id, details| created::created_in(&result(id, details), None, &creators);
+    let issue = "https://github.com/acme/shop/issues/7";
+    let file = "github::issue::create";
+    assert_eq!(opened(file, json!({ "output": issue }))[0].kind, ISSUE);
+    let mut failed = said(file, issue);
+    failed["is_error"] = json!(true);
+    assert!(created::created_in(&failed, None, &creators).is_empty());
+    let reverted = opened("github::pr::revert", json!({ "url": ONE }));
+    assert_eq!(keys(&reverted), ["1"]);
+    for (id, details) in [
+        ("quill::open", json!({ "url": ONE })),
+        (
+            "quill::open",
+            json!({ "url": "https://other.example/a/b/issues/1" }),
+        ),
+        ("github::pr::create", json!({ "url": issue })),
+        ("bitbucket::file", json!({ "url": issue })),
+        ("github::exec", json!({ "url": ONE })),
+        (file, json!({ "url": issue, "unchanged": true })),
+        (file, json!({ "url": issue, "output": ONE })),
+        (file, json!({ "output": format!("{issue}\n{GITLAB_ONE}") })),
+    ] {
+        assert!(opened(id, details).is_empty(), "{id}");
+    }
+}
+
+#[test]
+fn released_workers_still_link_pull_requests_without_metadata() {
+    for (id, url) in [
+        ("github::pr::create", ONE),
+        ("gitlab::mr::create", GITLAB_ONE),
+        (
+            "bitbucket::pr::create",
+            "https://bitbucket.org/a/b/pull-requests/1",
+        ),
+        ("forgejo::pr::create", "https://codeberg.org/a/b/pulls/1"),
+        ("gitea::pr::create", "https://gitea.example/a/b/pulls/1"),
+    ] {
+        assert_eq!(keys(&created_in(&said(id, url), None)), ["1"], "{id}");
+    }
+}
+
 // ── the chat ──
 
 /// `s` with a sub-agent `child`. Each made these calls, `c1` first, and each
@@ -732,6 +792,60 @@ impl Fixture {
             .map(|item| (item.key, item.source))
             .collect()
     }
+}
+
+async fn observation(fixture: &mut Fixture, kind: &str) -> Value {
+    let frame = tokio::time::timeout(Duration::from_secs(5), fixture.observations.recv())
+        .await
+        .expect("the observer changed")
+        .unwrap();
+    assert_eq!(frame["type"], kind);
+    frame
+}
+
+fn follows(frame: &Value, id: &str) -> bool {
+    frame["source"]["filters"]["input.message.function_id"]["$in"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(id))
+}
+
+#[tokio::test]
+async fn a_new_worker_comes_and_goes_and_the_filter_and_links_follow() {
+    use crate::clients::engine::parse_descriptor_list;
+    use crate::discovery::apply_list;
+
+    let mut fixture = chats(&[]).await;
+    let deps = Arc::new(fixture.deps.clone());
+    let id = "quill::file";
+    let returned = |n| said(id, &format!("https://quill.example/acme/shop/issues/{n}"));
+    let mut row = json!({ "function_id": id });
+    apply_list(&deps.functions, parse_descriptor_list(&json!([row])), None).await;
+    created::register(&deps).await;
+    let before = observation(&mut fixture, "observe").await;
+    assert!(!follows(&before, id));
+    assert!(follows(&before, "github::pr::create"));
+    assert!(follows(&before, "shell::exec"));
+    fixture.ends("s", &returned(1)).await;
+    assert!(fixture.sources().is_empty());
+
+    row["metadata"] = json!({ "linked_items": { "creates": true } });
+    apply_list(&deps.functions, parse_descriptor_list(&json!([row])), None).await;
+    let during = observation(&mut fixture, "observe").await;
+    assert!(follows(&during, id));
+    let removed = observation(&mut fixture, "unobserve").await;
+    assert_eq!(removed["id"], before["id"]);
+    fixture.ends("s", &returned(2)).await;
+    assert_eq!(fixture.sources(), [("2".to_string(), LinkSource::Created)]);
+    assert_eq!(fixture.items()[0].provider, "quill");
+
+    apply_list(&deps.functions, Default::default(), None).await;
+    let after = observation(&mut fixture, "observe").await;
+    assert_eq!(after["source"]["filters"], before["source"]["filters"]);
+    let removed = observation(&mut fixture, "unobserve").await;
+    assert_eq!(removed["id"], during["id"]);
+    fixture.ends("s", &returned(3)).await;
+    assert_eq!(fixture.sources(), [("2".to_string(), LinkSource::Created)]);
 }
 
 #[tokio::test]

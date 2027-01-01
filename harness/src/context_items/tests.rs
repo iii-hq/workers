@@ -1029,6 +1029,33 @@ async fn session_manager(
     (SessionClient::new(Arc::new(iii), 5_000), asked)
 }
 
+#[tokio::test]
+async fn a_cached_result_follows_the_functions_declaration() {
+    let id = "github::pr::revert";
+    let opened = result(
+        "e1",
+        "call",
+        id,
+        json!([]),
+        json!({ "output": "https://github.com/acme/shop/pull/7" }),
+    );
+    let entries = vec![opened, say("e2", "assistant", "Done.")];
+    let (session, _) = session_manager(Arc::new(Mutex::new(entries))).await;
+    let summary: SessionSummary = serde_json::from_value(json!({ "session_id": "s" })).unwrap();
+    let cache = ContextIndex::default();
+    let declared = Arc::new(BTreeSet::from([id.to_string()]));
+    let none = Arc::default();
+    for (creators, expected) in [
+        (&none, "mentioned"),
+        (&declared, "created"),
+        (&none, "mentioned"),
+    ] {
+        let index = refresh(&session, &summary, &cache, creators).await.unwrap();
+        let (prs, ..) = aggregate(&index, None);
+        assert_eq!(prs[0].source, expected);
+    }
+}
+
 /// acp-client completes a call where it is while it runs, and entries after
 /// it can be scanned before that.
 #[tokio::test]
