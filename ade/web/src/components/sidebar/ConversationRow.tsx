@@ -34,6 +34,7 @@ import { rowStatus, spokenRowStatus } from '@/lib/chat-row-status'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
 import { snoozedUntilText } from '@/lib/snooze-times'
+import { useTitleWriting } from '@/lib/title-regeneration'
 import { cn } from '@/lib/utils'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ConversationRowMenu } from './ConversationRowMenu'
@@ -94,7 +95,7 @@ export interface ConversationRowProps {
    */
   kind?: ConversationKind
   /**
-   * Save "Conversation details" (name, description, switch, project). Absent,
+   * Save "Conversation details" (name, project). Absent,
    * the dialog's name is all that is saved, through `onRename`.
    */
   onSaveDetails?: (draft: ConversationDetailsDraft) => Promise<void> | void
@@ -102,8 +103,6 @@ export interface ConversationRowProps {
   projects?: readonly ChatProject[]
   /** Ask which project it moves to. */
   onMoveToProject?: () => void
-  /** Show "Let the agent keep it up to date" in the details. */
-  agentSwitch?: boolean
   /** Its last turn finished while the reader was elsewhere (finished-unseen). */
   finishedUnseen?: boolean
   /** The chat was opened since its last turn failed. */
@@ -166,7 +165,6 @@ export function ConversationRow({
   onSaveDetails,
   projects,
   onMoveToProject,
-  agentSwitch = false,
   finishedUnseen = false,
   failureSeen = false,
   archived = false,
@@ -213,6 +211,7 @@ export function ConversationRow({
   const sleep = asleep ? { until: wakesAt } : undefined
   const handedOffFrom = thread.providerInstanceHistory
   const kindTag = kind ? CONVERSATION_KIND_TAGS[kind] : undefined
+  const titleWriting = useTitleWriting(conversation)
   const saveDetails = (draft: ConversationDetailsDraft) =>
     onSaveDetails
       ? onSaveDetails(draft)
@@ -336,6 +335,7 @@ export function ConversationRow({
         >
           {sharedMenu ?? (
             <ConversationRowMenu
+              conversation={conversation}
               keys={active && !isChildSession(conversation)}
               depth={depth}
               pinned={pinned}
@@ -392,6 +392,7 @@ export function ConversationRow({
       {reorder ? <span aria-hidden className="reorder-grip" /> : null}
       <SidebarThreadRow
         thread={thread}
+        titleWriting={titleWriting}
         variant={view.variant}
         signOnly={depth > 0}
         layout={view.layout}
@@ -451,6 +452,7 @@ export function ConversationRow({
         surfaceProps={{
           // The name stays `open <title>` (how people and tests find a chat);
           // what else the row says is its description, read after the name.
+          'aria-busy': titleWriting || undefined,
           'aria-label': `open ${conversation.title}`,
           'aria-description':
             [
@@ -516,7 +518,6 @@ export function ConversationRow({
           onSave={saveDetails}
           returnFocusTo={rowRef}
           projects={depth === 0 ? projects : undefined}
-          agentSwitch={agentSwitch}
         />
       ) : null}
     </div>

@@ -1072,6 +1072,26 @@ describe('unsent chats', () => {
     })
   })
 
+  it('keeps the places when the words and the model change after them', async () => {
+    await boot()
+    const { id } = newChat()
+    const chip = chipOf('placed')
+    const places = (at: number) => new Map([['placed', at]])
+    await act(async () => {
+      api.setDraftAttachments(id, [chip])
+      api.setDraftText(id, 'see  for the numbers', places(4))
+    })
+    await act(async () =>
+      api.setDraftText(id, 'Please see  for the numbers', places(11)),
+    )
+    await act(async () => api.setModel(id, 'openai::gpt-6-astra'))
+    await settle()
+    expect(record(id)).toMatchObject({
+      text: 'Please see  for the numbers',
+      files: [{ id: 'placed', offset: 11 }],
+    })
+  })
+
   it('writes nothing over another tab when it only reads files back', async () => {
     const chip = chipOf('back')
     const { file, ...named } = chip
@@ -1552,7 +1572,7 @@ describe('the new chat across a browser restart', () => {
       expect(vi.mocked(ensureSession).mock.calls[0]?.[0]).toMatchObject({
         session_id: id,
         harness: 'alpha',
-        // Its agent may name the conversation over the first words.
+        // The harness names the chat over the first words.
         metadata: { title_by: 'client' },
       })
     } finally {
@@ -1649,7 +1669,6 @@ describe('something unsent in a chat that was started', () => {
   const meta = {
     session_id: 's1',
     title: 'Started',
-    description: '',
     status: 'done',
     draft: 'and then rename it',
     draft_attachments: [
@@ -1704,19 +1723,24 @@ describe('something unsent in a chat that was started', () => {
   it('comes back ahead of what was written there since', async () => {
     const refill = vi.fn()
     const off = onDraftReplaced('s1', refill)
+    await act(async () => {
+      const [file] = api.getDraftAttachments('s1') ?? []
+      api.setDraftAttachments('s1', [{ ...file, offset: 4 }])
+    })
     const discarded = await discard()
     await act(async () => {
       api.setDraftText('s1', 'something new')
       api.setDraftAttachments('s1', [
-        { id: 'new', name: 'new.txt', size: 1, type: 'text/plain', offset: 0 },
+        { id: 'new', name: 'new.txt', size: 1, type: 'text/plain', offset: 5 },
       ])
     })
     await act(async () => discarded.undo())
     expect(api.getDraftText('s1')).toBe('and then rename it\n\nsomething new')
     expect(names()).toEqual(['plan.txt', 'new.txt'])
+    expect(api.getDraftAttachments('s1')?.[0].offset).toBe(4)
     // The new file stays with the new words.
     expect(api.getDraftAttachments('s1')?.[1].offset).toBe(
-      'and then rename it\n\n'.length,
+      'and then rename it\n\n'.length + 5,
     )
     // The words in an open composer follow, and no stored file is let go.
     expect(refill).toHaveBeenCalledTimes(2)

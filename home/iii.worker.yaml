@@ -7,6 +7,8 @@ manifest: Cargo.toml
 license: Apache-2.0
 bin: home
 tags: [home, dashboard, widgets, views, iii-app]
-description: Keeps the Home of the iii app on the engine, its views and the widgets in each, the same on every device. Agents look at it with `home::look`, change it with `home::apply`, and every change can be undone.
+description: Brings the `cockpit` worker, which keeps the Home of the iii app. It has no function of its own.
+# No interface to collect: cockpit serves `home::*`.
+registry_interface: false
 dependencies:
-  state: "latest"
+  cockpit: "latest"

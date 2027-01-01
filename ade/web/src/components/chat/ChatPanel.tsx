@@ -23,7 +23,6 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { NO_GROUPING } from '@/hooks/use-chat-grouping'
 import { NO_SETTLING, NO_SNOOZING } from '@/hooks/use-chat-placement'
 import { useChatProjects } from '@/hooks/use-chat-projects'
-import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
 import { NO_DRAFT_GROUPS } from '@/hooks/use-draft-groups'
@@ -227,8 +226,6 @@ export function ChatPanel({
     chatProjects.available && chatProjects.loaded,
   )
   const chatCaps = useChatCapabilities(realBackend)
-  const chatSettings = useChatSettings(realBackend)
-  const agentSwitch = chatCaps.setDescription && chatSettings.agentWrites
   // An unpinned workspace pane keeps its own chat: picking another chat in
   // another tab or pane leaves this one where it was. Its first chat is one
   // an outside request opened it for, else the one it showed last, else the
@@ -1076,7 +1073,6 @@ export function ChatPanel({
               onSaveDetails={saveDetails}
               onMoveToProject={moveToProject}
               workingDirEnabled={realBackend && shellAvailable}
-              agentSwitch={agentSwitch}
               onNewProject={() => requestProjectDialog({ mode: 'new' })}
               onEditProject={(projectId) =>
                 requestProjectDialog({ mode: 'edit', projectId })

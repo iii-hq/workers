@@ -94,6 +94,7 @@ export function ChatTitleMenu({
       <ChatMenuContent data-row-menu="" align="start">
         <ConversationRowMenu
           keys={keys && !isChildSession(conversation)}
+          conversation={conversation}
           onDetails={onDetails}
           pinned={archived ? undefined : pinned}
           onTogglePin={archived ? undefined : () => onTogglePin(id)}
