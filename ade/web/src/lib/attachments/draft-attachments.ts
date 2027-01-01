@@ -22,7 +22,9 @@
 import { deleteAttachment } from '@/lib/sessions/api'
 import type { SessionMeta } from '@/lib/sessions/types'
 import type { Attachment } from '@/types/chat'
-import { readMarks } from './marks'
+import { readMarks, writeMarks } from './marks'
+import { isOffset } from './placement'
+import { fileBlockFromAttachment } from './store'
 
 /**
  * Why the composer's chip list changed. Only a `remove` may release stored
@@ -123,6 +125,74 @@ export function draftFromMeta(
     draftText: text || undefined,
     draftAttachments: attachments.filter(({ id }) => ids.has(id)),
   }
+}
+
+/** Where the chips of a draft stand in its words, by chip id. */
+export type DraftPlaces = ReadonlyMap<string, number>
+
+/** Places with the words they were counted in: in others they mean nothing. */
+export interface DraftPlacing {
+  text: string
+  places: DraftPlaces
+}
+
+/**
+ * `placing` in `text`, when that is its words, trimmed or not, and more behind
+ * them: what an action adds to a draft.
+ */
+export function carriedPlacing(
+  { text: before, places }: DraftPlacing,
+  text: string,
+): DraftPlacing | undefined {
+  if (text.startsWith(before)) return { text, places }
+  const words = before.trim()
+  if (words === '' || !text.startsWith(words)) return undefined
+  const lead = before.length - before.trimStart().length
+  const at = (offset: number) =>
+    Math.min(Math.max(offset - lead, 0), words.length)
+  return {
+    text,
+    places: new Map([...places].map(([id, offset]) => [id, at(offset)])),
+  }
+}
+
+/** A chip without a place: any it had was in other words. */
+export function withoutPlace(chip: Attachment): Attachment {
+  if (chip.offset === undefined) return chip
+  const { offset: _, ...bare } = chip
+  void _
+  return bare
+}
+
+export const placesOf = (chips: readonly Attachment[]): DraftPlaces =>
+  new Map(
+    chips.flatMap(({ id, offset }) => (isOffset(offset) ? [[id, offset]] : [])),
+  )
+
+/** `chips` where `places` has them, and nowhere else. */
+export function placedChips(
+  chips: Attachment[],
+  places: DraftPlaces,
+): Attachment[] {
+  if (chips.every(({ id, offset }) => places.get(id) === offset)) return chips
+  return chips.map((chip) => {
+    const offset = places.get(chip.id)
+    const bare = withoutPlace(chip)
+    return offset === undefined ? bare : { ...bare, offset }
+  })
+}
+
+/**
+ * The words a session keeps for a draft: with a mark where each stored file
+ * stands, as the iii app writes them (`draftFromMeta` reads them back).
+ */
+export function draftWords(text: string, chips: readonly Attachment[]): string {
+  const files = chips.flatMap(({ attachmentId, offset, ...chip }) =>
+    attachmentId && isOffset(offset)
+      ? [{ ...fileBlockFromAttachment({ ...chip, attachmentId }), offset }]
+      : [],
+  )
+  return files.length > 0 ? writeMarks(text, files).prompt : text
 }
 
 /**

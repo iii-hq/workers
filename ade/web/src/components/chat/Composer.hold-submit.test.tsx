@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { LexicalEditor } from 'lexical'
+import { $getRoot, type LexicalEditor } from 'lexical'
 import { act, type ComponentProps, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -100,17 +100,53 @@ async function press(
   })
 }
 
-/** The person changes the draft to `text`. */
-async function edit(text: string) {
-  const editor = document.querySelector('[contenteditable="true"]') as
+function editor(): LexicalEditor {
+  const box = document.querySelector('[contenteditable="true"]') as
     | (HTMLElement & { __lexicalEditor: LexicalEditor })
     | null
-  if (!editor) throw new Error('no editor')
+  if (!box) throw new Error('no editor')
+  return box.__lexicalEditor
+}
+
+/** The person changes the draft to `text`. */
+async function edit(text: string) {
   await act(async () => {
-    loadEditorText(editor.__lexicalEditor, text)
+    loadEditorText(editor(), text)
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
 }
+
+// Prevents: the message is back in the draft with its files in front of it.
+it.each(['', 'really, '])(
+  'a queued message put aside with its box keeps its files where they stand (typed: %j)',
+  async (typed) => {
+    const onAbandonQueued = vi.fn()
+    const file = { id: 'a1', name: 'plan.txt', type: 'text/plain', size: 1 }
+    const queued = {
+      text: 'why is  slow',
+      attachments: [{ ...file, offset: 7 }],
+    }
+    await render(vi.fn(), {
+      initialText: '',
+      queuedForEdit: [{ id: 'q', ...queued }],
+      onEditQueued: vi.fn(),
+      onReserveQueued: async () => true,
+      onAbandonQueued,
+    })
+    await press('ArrowUp')
+    await act(async () => {
+      if (typed)
+        editor().update(() => $getRoot().selectStart().insertText(typed))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    await act(async () => root?.unmount())
+    root = null
+    expect(onAbandonQueued).toHaveBeenCalledExactlyOnceWith('q', {
+      text: `${typed}${queued.text}`,
+      attachments: [{ ...file, offset: typed.length + 7 }],
+    })
+  },
+)
 
 describe('an Enter while the chat cannot send yet', () => {
   it('sends at once when nothing blocks it', async () => {

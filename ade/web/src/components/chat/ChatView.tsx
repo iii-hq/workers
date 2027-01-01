@@ -65,6 +65,7 @@ import { useWorktreeEvents } from '@/hooks/use-worktree-events'
 import { expandAttachments } from '@/lib/attachments'
 import {
   type DraftAttachmentChange,
+  type DraftPlaces,
   withLateFiles,
 } from '@/lib/attachments/draft-attachments'
 import {
@@ -974,7 +975,7 @@ export function ChatView({
     if (phoneViewport) setAsideSheetOpen(false)
     else setAsideHideSeq((seq) => seq + 1)
   }, [phoneViewport])
-  // The name and the description open Conversation details (§1.3.5).
+  // The name opens Conversation details (§1.3.5).
   const canEditDetails =
     conversationsCtx !== null &&
     !side &&
@@ -1486,6 +1487,7 @@ export function ChatView({
       const files = filesWithPulledBack(
         getDraftAttachments(conversationId),
         rows,
+        getDraftText(conversationId),
       )
       conversationsCtx.setDraftText(
         conversationId,
@@ -3220,8 +3222,8 @@ export function ChatView({
     if (empty) composerEmptied(id)
   }, [conversationsCtx, conversation.id])
   const handleComposerTextChange = useCallback(
-    (text: string) => {
-      conversationsCtx?.setDraftText(conversation.id, text)
+    (text: string, places?: DraftPlaces) => {
+      conversationsCtx?.setDraftText(conversation.id, text, places)
       onDraftChange()
     },
     [conversationsCtx, conversation.id, onDraftChange],
@@ -6258,7 +6260,6 @@ export function ChatView({
             conversationsCtx.saveDetails(conversation.id, draft)
           }
           projects={chatProjects.available ? chatProjects.projects : undefined}
-          agentSwitch={chatCaps.setDescription && chatSettings.agentWrites}
           provider={chatProvider}
           lockedResolution={lockedAccount ? accountResolution : null}
         />

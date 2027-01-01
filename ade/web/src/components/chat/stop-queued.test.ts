@@ -76,8 +76,10 @@ describe('filesWithPulledBack', () => {
       { id: '1', text: 'one', attachments: [file('a', 2)] },
       { id: '2', text: ' two ', attachments: [file('b', 1), file('c')] },
     ]
-    const text = draftWithPulledBack('typed', rows)
-    const places = filesWithPulledBack([file('d')], rows).map((f) => [
+    const typed = '\n typed '
+    const text = draftWithPulledBack(typed, rows)
+    const attached = [file('d'), file('e', 4), file('f', 8)]
+    const places = filesWithPulledBack(attached, rows, typed).map((f) => [
       f.id,
       text.slice(f.offset),
     ])
@@ -86,6 +88,8 @@ describe('filesWithPulledBack', () => {
       ['b', 'wo\n\ntyped'],
       ['c', 'two\n\ntyped'],
       ['d', 'typed'],
+      ['e', 'ped'],
+      ['f', ''],
     ])
   })
 

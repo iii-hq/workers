@@ -3,6 +3,8 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -162,6 +164,9 @@ pub struct Turn {
     /// The message it types waited behind a card: how many turns failed
     /// before they typed it.
     pub waited: Option<u8>,
+    /// Its message waited for a dialog (`wait_ready`): the person's words in
+    /// the prompt are not sent with it.
+    pub dialog: bool,
     /// The harness ran it when this worker started, and Claude Code does
     /// not: over, unless the harness is only now handing it over
     /// (`Worker::end_left_turn`).
@@ -191,6 +196,7 @@ impl Turn {
             behind: false,
             borrowed: false,
             waited: None,
+            dialog: false,
             left: false,
         }
     }
@@ -592,6 +598,9 @@ pub struct Sess {
     pub put_aside: Option<String>,
     /// The number Claude Code gave the last long paste from the Chat.
     pub pasted: Option<u32>,
+    /// The person's words in the prompt kept a message from being sent, and
+    /// keep the next ones too (`Pane::keeps_words`).
+    pub kept: Arc<AtomicBool>,
     /// A Stop came while a held message's dialog was up, where Escape would
     /// decline the message: Claude stops at its next tool call, or once the
     /// dialog went. Only in the turn of its own it ran then.
@@ -661,7 +670,7 @@ pub struct Sess {
     /// Claude Code's sign-in error in a wake whose Chat turn had not come
     /// yet: that turn fails on it when it comes (D396).
     pub early_failure: Option<crate::cli::accounts::Failure>,
-    /// The name and summary the harness was last given (`named.rs`).
+    /// The name the harness was last given (`named.rs`).
     pub named: crate::cli::named::Named,
     /// The attachments saved for it, while they are as they were saved.
     pub copies: Vec<crate::cli::attachments::SavedCopy>,
@@ -780,6 +789,7 @@ impl Sess {
             typed: None,
             put_aside: None,
             pasted: None,
+            kept: Default::default(),
             stop_owed: None,
             term_by_hand: None,
             none_beside: false,
@@ -972,6 +982,9 @@ pub struct SavedSession {
     pub put_aside: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pasted: Option<u32>,
+    /// [`Sess::kept`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_owed: Option<crate::cli::message::Owed>,
     /// [`Sess::away`]: `offset` is past them.

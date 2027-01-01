@@ -51,6 +51,8 @@ pub struct Deps {
     /// is looked at, as `arriving` is before this: one of the two sees the
     /// other, so no message lands above the line of the session it is for.
     pub clearing: crate::inflight::InflightSteps,
+    /// Conversations being named in this process ([`crate::titles`]).
+    pub titling: crate::inflight::InflightSteps,
     /// Harness-owned JSON saved-folder catalogue (`harness::folders`),
     /// serialized across concurrent console requests while allowing its
     /// configured file path to hot-reload.
@@ -143,6 +145,7 @@ impl Deps {
             deliveries: crate::inflight::InflightSteps::new(),
             arriving: crate::inflight::InflightSteps::new(),
             clearing: crate::inflight::InflightSteps::new(),
+            titling: crate::inflight::InflightSteps::new(),
             folders: FolderStore::default(),
             projects: ProjectsStore::default(),
             context_items: crate::context_items::ContextIndex::default(),

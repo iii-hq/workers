@@ -710,7 +710,8 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
             &harness,
             &["--url", &engine.url],
         ));
-        // The harness registers this one after everything else the tests call.
+        // One of the last that the harness registers: what a test calls is there
+        // once this answers. With no call pending it does nothing.
         assert!(
             wait_for_function(&iii, "harness::sweep-pending", json!({})).await,
             "harness worker did not become ready: {}",
