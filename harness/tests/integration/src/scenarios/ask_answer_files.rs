@@ -149,6 +149,6 @@ mod tests {
         let answer = &fixture.probe_actions[0].payload["answers"][0]["attachments"][1];
         let bytes = answer["data"].as_str().unwrap().len();
         assert_eq!(bytes, PICTURE_BYTES);
-        assert!(bytes % 4 == 0 && bytes < 6 * 1024 * 1024);
+        assert!(bytes.is_multiple_of(4) && bytes < 6 * 1024 * 1024);
     }
 }
