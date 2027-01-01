@@ -43,6 +43,7 @@ import type { PermissionMode } from '@/lib/backend/approval-settings'
 import { predictedUserEntryId } from '@/lib/backend/harness-send'
 import type { ChatBackend, ChatStreamOptions } from '@/lib/backend/types'
 import {
+  backgroundNotices,
   dismissBackgroundNotice,
   noticeBackgroundStart,
   noticeInterrupted,
@@ -257,9 +258,7 @@ async function startOne(
     // What was made while it was written is taken; with a place it has its own.
     if (place) notSent(id)
     else messageGoesOut(id)
-    const watched = watchSetup(id, message.text)
-    const start =
-      place ?? (await orStop(startNewChat(draft)).finally(watched.end))
+    const start = place ?? (await orStop(startWatched(draft, message.text)))
     const folder = start?.folder ?? draft.workingDir ?? null
     if (folder && !start?.worktree) await orStop(checkFolder(folder))
     await orStop(
@@ -376,23 +375,30 @@ export async function noticeInterruptedSends(
 
 /** A worktree that can't be made asks in its chat what to do, and nobody looks
     at that one: a line says so until it is decided. */
-function watchSetup(chatId: string, title: string): { end: () => void } {
+async function startWatched(
+  draft: Conversation,
+  title: string,
+): Promise<ChatStart | null> {
+  const chatId = draft.id
   let asks = false
   const look = (failed: boolean) => {
     if (failed === asks) return
     asks = failed
-    if (!failed) return dismissBackgroundNotice(chatId)
     const reason = 'its worktree could not be made'
-    noticeBackgroundStart({ chatId, title, reason, waits: true })
+    if (failed)
+      noticeBackgroundStart({ chatId, title, reason, waits: true })
+    // Only its own line, not one that came after it.
+    else if (backgroundNotices().some((n) => n.chatId === chatId && n.waits))
+      dismissBackgroundNotice(chatId)
   }
   const off = onFolderSetups(() =>
     look(folderSetup(chatId)?.phase === 'failed'),
   )
-  return {
-    end: () => {
-      off()
-      look(false)
-    },
+  try {
+    return await startNewChat(draft)
+  } finally {
+    off()
+    look(false)
   }
 }
 
