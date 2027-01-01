@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Agents write to each other** (`tech-specs/2026-12-agent-messages`):
+  `harness::tell` sends a message to the agent of another chat, in any harness and
+  account, and `harness::peers` lists the chats it can reach. An agent at work reads it
+  at its next step, a free one starts on it, and the reply comes back as a message.
+  Chats of one project write freely; between two projects, and to a chat that runs
+  without asking, the person is asked the first time, on the card held messages have.
+  A hand-off now calls such a message a teammate's, not a notification.
+
 - **A call made for a conversation while no turn makes it** (internal):
   `harness::outside::call|judge|asked|answer`, for the `widgets` worker, whose widgets are
   written by agents. The call is held to what the conversation itself may do: its policy
@@ -82,6 +90,33 @@
   `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
   conversation with limits iii is told that a card, not words, takes the yes. No agent
   calls `voice::talk::*`.
+- **A message remembers which chat sent it.** When a chat's agent calls
+  `harness::send`, the message carries `sender { kind: "session", session_id,
+  title }`: in the transcript entry, on `harness::status` as
+  `queued[].sender`, and on a send to the agent's own chat. The harness fills
+  it in from the call and drops what the request says; it counts only on a call
+  the agent made itself, from the harness's own connection as the engine names
+  it, so another client cannot pass for a chat, not through
+  `harness::function::call` either. A person who edits a queued message makes it
+  theirs. `title` is the title at that moment, for a chat that
+  is gone. It is not part of `origin`: memory, search, titles, hand-off and
+  question cards treat the message as before. A message without a `sender` is
+  not proof that a person wrote it. Needs a session-manager that keeps the
+  field; an older one drops it.
+- **What another chat sent is not listed as yours.** Pictures and files of a
+  message with a `sender` are `received` in `harness::context-items`, not `sent`.
+- **A run remembers which chat stopped it.** `stopped_by`, the same shape and
+  known in the same way, on `harness::status`, on
+  `harness::on-turn-completed` and on every turn of the tree that was stopped
+  with it, in iii and in other harnesses. The first stop decides. The
+  transcript gets one `turn_stopped` entry (`{ turn_id, stopped_by }`); a
+  person's stop writes none.
+- **An agent is told that another chat wrote to it, not the user.** A message
+  with a `sender` opens with one line in the model's request that says so and
+  names the chat. The transcript and pre-generate hooks do not get it. Other
+  harnesses' workers get it in the message they are handed, except before a
+  command or skill. Where a side chat is told who said what, such a message is
+  `another chat`'s, not the person's.
 - **Agents link the chats they name.** The default prompt says to write
   `@session(id="…")` for a chat, never a bare id, also without the `judge`
   worker, whose `<mention_providers>` block was the only thing that named it.

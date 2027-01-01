@@ -252,8 +252,9 @@ function CommandPaletteResultRow({
     <PickerRowContent
       icon={item.icon}
       phone={phone}
-      // What a row that can't be chosen says is why: all of it stays.
-      beside={!phone && !item.disabled}
+      // What a row that can't be chosen says is why, and an option says what it
+      // does: all of it stays.
+      beside={!phone && !item.disabled && item.checked === undefined}
       title={<span className="truncate">{item.title}</span>}
       description={item.description}
     />
