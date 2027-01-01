@@ -14,11 +14,10 @@
   says so.
 - **The clean-up follows the model chosen for texts.** While `stt.cleanup.model` is
   empty, a dictation is tidied by the model chosen for all texts in llm-router's
-  settings (`writing.model`). Without a choice there nothing changes. While the router
-  can't say which model was chosen, the text stays as it was heard and goes to no
-  other model. So it is with a router that has `router::kinds` and doesn't say it yet,
-  and with an older one beside settings of the former `writing` worker: update
-  llm-router together with Voice.
+  settings. Without a choice there nothing changes. While the router can't say which
+  model was chosen, the text stays as it was heard and goes to no other model — so it
+  is with a router that has `router::kinds` and doesn't name it yet. A router without
+  `router::kinds` leaves the clean-up on Voice's own model.
 - **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what

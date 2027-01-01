@@ -167,17 +167,6 @@ pub async fn stored(iii: &IIIClient) -> Result<Value, String> {
         .map_err(|_| "the settings of voice could not be read".to_string())
 }
 
-/// Whether the worker `id` has settings here. They stay when it is stopped; what
-/// is in them is its own business.
-pub async fn has_entry(iii: &IIIClient, id: &str) -> Result<bool, String> {
-    let payload = json!({ "id": id, "raw": true });
-    match call_configuration_with_retry(iii, "configuration::get", payload).await {
-        Ok(_) => Ok(true),
-        Err(e) if is_not_found(&e) => Ok(false),
-        Err(_) => Err(format!("whether {id} has settings could not be read")),
-    }
-}
-
 /// Keep `value` whole. The error does not repeat it: an old setting may hold a
 /// key in clear.
 pub async fn store(iii: &IIIClient, value: Value) -> Result<(), String> {

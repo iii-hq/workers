@@ -668,8 +668,8 @@ const KINDS: &str = "router::kinds";
 /// It answers within 3 s, also when the engine doesn't name it the functions.
 const KINDS_TIMEOUT_MS: u64 = 4_000;
 pub(crate) const UNSAID: &str = "a model may be chosen for all texts, and llm-router can't say which now; the \
-                                 text goes to no other one. Look at `writing.model` in its settings, \
-                                 update llm-router, or choose a model for the clean-up itself";
+                                 text goes to no other one. Update llm-router, or choose a model for the \
+                                 clean-up itself";
 
 /// A model somebody chose; empty when nobody did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -715,15 +715,9 @@ pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinned, Strin
                 _ => Err(UNSAID.into()),
             }
         }
-        // A router of before texts were its own. The `writing` worker beside it
-        // had the choice, and nobody but that one reads its settings: that it has
-        // some says that a model may be chosen there.
-        Err(e) if router::is_not_found(&e) => {
-            match crate::configuration::has_entry(iii, "writing").await? {
-                true => Err(UNSAID.into()),
-                false => Ok(Pinned::default()),
-            }
-        }
+        // A router that doesn't offer `router::kinds`: no model is chosen for all
+        // texts to follow, so the clean-up stays on Voice's own.
+        Err(e) if router::is_not_found(&e) => Ok(Pinned::default()),
         // Late, or its settings can't be read: one may be chosen.
         Err(_) => Err(UNSAID.into()),
     }

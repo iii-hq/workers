@@ -113,17 +113,6 @@ async fn tidied_by(bus: &Bus, iii: &iii_sdk::IIIClient, own: &str) -> Result<Val
     Ok(asked.pop().unwrap()["model"].clone())
 }
 
-/// What the settings of the `writing` worker of before hold.
-async fn writing_is_set_to(iii: &iii_sdk::IIIClient, model: &str) {
-    let set = CallRequest {
-        function_id: "configuration::set".into(),
-        payload: json!({ "id": "writing", "value": { "model": model } }),
-        action: None,
-        timeout_ms: None,
-    };
-    iii.call(set).await.unwrap();
-}
-
 #[tokio::test]
 async fn the_model_chosen_for_texts_tidies_while_voice_names_none() {
     let (bus, url) = Bus::start(json!({})).await;
@@ -142,12 +131,10 @@ async fn the_model_chosen_for_texts_tidies_while_voice_names_none() {
         bus.answer("router::kinds", answer);
     };
 
-    // An older router, and nobody ever had a `writing` worker; or one that says
-    // that nobody chose, whatever that worker has left behind.
+    // An older router without `router::kinds`; or one that says nobody chose.
     let model = tidied_by(&bus, &iii, "").await;
     assert_eq!(model.unwrap(), "demo::large");
     kinds(Value::Null, false);
-    writing_is_set_to(&iii, "demo::before").await;
     let model = tidied_by(&bus, &iii, "").await;
     assert_eq!(model.unwrap(), "demo::large");
 
@@ -161,21 +148,24 @@ async fn the_model_chosen_for_texts_tidies_while_voice_names_none() {
     assert_eq!(own.unwrap(), "demo::own");
 
     // One is chosen or may be, and nobody says which: the text goes to nobody.
-    for state in ["can't tell", "older", "fails", "gone"] {
+    for state in ["can't tell", "older", "fails"] {
         match state {
             "can't tell" => kinds(Value::Null, true),
             "older" => bus.answer("router::kinds", json!({ "kinds": [] })),
-            "fails" => bus.fail("router::kinds", "router/no_model: `writing` is invalid"),
-            // Before the router had it, and that worker may know of a choice.
-            _ => bus.is_gone("router::kinds"),
+            _ => bus.fail("router::kinds", "router/no_model: no such kind"),
         }
         let asked = bus.asked("router::complete").len();
         let error = tidied_by(&bus, &iii, "").await.unwrap_err();
-        assert!(error.contains("writing.model"), "{state}: {error}");
+        assert!(error.contains("no other one"), "{state}: {error}");
         assert_eq!(bus.asked("router::complete").len(), asked, "{state}");
         let own = tidied_by(&bus, &iii, "demo::own").await;
         assert_eq!(own.unwrap(), "demo::own", "{state}");
     }
+
+    // A router that doesn't offer `router::kinds`: the clean-up stays on Voice's
+    // own default model, no error.
+    bus.is_gone("router::kinds");
+    assert_eq!(tidied_by(&bus, &iii, "").await.unwrap(), "demo::large");
 
     // It may take 3 s to say it, and a clean-up with less time than that ends
     // with the text as it was heard, not with another model.
