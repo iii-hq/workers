@@ -50,6 +50,11 @@ export async function fetchConsoleConfigValue(): Promise<ConsoleConfigValue | nu
   }
 }
 
+/** Whether `id` names this console's entry. */
+export async function isConsoleConfig(id: unknown): Promise<boolean> {
+  return id === (await resolveConfigurationId(await getIiiClient(), 'ade'))
+}
+
 /** Replace the whole `console` configuration value (read-modify-write). */
 export async function setConsoleConfigValue(
   value: ConsoleConfigValue,

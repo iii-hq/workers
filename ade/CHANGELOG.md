@@ -135,8 +135,9 @@
   "No project" is always in the list and no longer decides the chats after it. With one project or
   none nothing is asked, nor from the "+" on a project. Without a project the page offers "Add
   project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
-  every browser. New chat in the command palette now opens what the New chat button does. The quick
-  dialog keeps what you wrote when New chat is pressed again or the list of models changes.
+  every browser, and one that is open follows at once, as it now does for the tab limit, too. New
+  chat in the command palette now opens what the New chat button does. The quick dialog keeps what
+  you wrote when New chat is pressed again or the list of models changes.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
