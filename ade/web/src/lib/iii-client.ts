@@ -31,6 +31,7 @@ import {
 import { cloudConsoleBase } from '@/lib/cloud'
 import {
   activeSavedEngine,
+  engineChoice,
   engineSocketUrl,
   noteConnectedEngine,
   redactEngineUrl,
@@ -293,7 +294,7 @@ function bootstrapSaved(deps: Deps, saved: SavedEngine): IiiClient {
     engineUrl: redactEngineUrl(saved.url),
     saved: {
       id: saved.id,
-      name: saved.name,
+      name: engineChoice(saved).name,
       trusted: saved.trusted === true,
     },
     ...(saved.cloud
