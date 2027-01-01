@@ -130,6 +130,7 @@ async fn rows(
             sql: sql.to_string(),
             params: vec![],
             timeout_ms,
+            show: None,
             record_history: false,
             max_rows: None,
         },

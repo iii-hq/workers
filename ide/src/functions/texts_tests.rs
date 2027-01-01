@@ -73,14 +73,14 @@ fn every_kind_has_a_function_of_its_own_and_stays_internal() {
 /// `llm-router` tries these rules on fixed cases with a real model, every week.
 #[test]
 fn the_weekly_run_has_the_rules_of_today() {
-    let now: Value = KINDS
-        .iter()
-        .map(|kind| {
-            json!({
-                "function_id": kind.function,
-                "worker_name": "ide",
-                "metadata": kind.metadata(),
-            })
+    let commit = (
+        "shell::scm::commit-message",
+        crate::functions::commit_draft::metadata(),
+    );
+    let now: Value = std::iter::once(commit)
+        .chain(KINDS.iter().map(|kind| (kind.function, kind.metadata())))
+        .map(|(id, metadata)| {
+            json!({ "function_id": id, "worker_name": "ide", "metadata": metadata })
         })
         .collect();
     let path = concat!(
@@ -223,4 +223,16 @@ fn a_stash_message_is_one_line() {
         one_line("Login form, errors half done."),
         "Login form, errors half done"
     );
+    // A pair around the whole goes, a quote that belongs to the text stays.
+    for (said, kept) in [
+        ("`Login form`.", "Login form"),
+        (
+            "Rework the retry loop in `fetchUser`",
+            "Rework the retry loop in `fetchUser`",
+        ),
+        ("Rename 'foo' to 'bar'.", "Rename 'foo' to 'bar'"),
+        ("`foo` and `bar`", "`foo` and `bar`"),
+    ] {
+        assert_eq!(one_line(said), kept);
+    }
 }

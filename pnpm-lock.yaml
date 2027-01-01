@@ -454,6 +454,9 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.25.12
+      jsdom:
+        specifier: ^30.0.1
+        version: 30.0.1
       react:
         specifier: 'catalog:'
         version: 19.2.8
@@ -696,6 +699,25 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 4.1.10(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/coverage-v8@4.1.10)(jsdom@30.0.1)(vite@8.1.5(@types/node@25.9.5)(esbuild@0.25.12)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))
+
+  database/native-ui:
+    dependencies:
+      '@iii-dev/native-ui':
+        specifier: workspace:*
+        version: link:../../packages/native-ui
+    devDependencies:
+      '@types/node':
+        specifier: ^25.8.0
+        version: 25.9.5
+      solid-js:
+        specifier: 'catalog:'
+        version: 1.9.17
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.10(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/coverage-v8@4.1.10)(jsdom@30.0.1)(vite@8.1.5(@types/node@25.9.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))
 
   database/ui:
     dependencies:
@@ -2107,6 +2129,25 @@ importers:
         specifier: 'catalog:'
         version: 6.0.3
 
+  storage/native-ui:
+    dependencies:
+      '@iii-dev/native-ui':
+        specifier: workspace:*
+        version: link:../../packages/native-ui
+    devDependencies:
+      '@types/node':
+        specifier: ^25.8.0
+        version: 25.9.5
+      solid-js:
+        specifier: 'catalog:'
+        version: 1.9.17
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.10(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/coverage-v8@4.1.10)(jsdom@30.0.1)(vite@8.1.5(@types/node@25.9.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))
+
   storage/ui:
     dependencies:
       '@iii-dev/console-ui':
@@ -2373,6 +2414,37 @@ importers:
       react-dom:
         specifier: 'catalog:'
         version: 19.2.8(react@19.2.8)
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.10(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/coverage-v8@4.1.10)(jsdom@30.0.1)(vite@8.1.5(@types/node@25.9.5)(esbuild@0.25.12)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))
+
+  widgets/native-ui:
+    dependencies:
+      '@iii-dev/native-ui':
+        specifier: workspace:*
+        version: link:../../packages/native-ui
+      solid-js:
+        specifier: 'catalog:'
+        version: 1.9.17
+    devDependencies:
+      '@babel/core':
+        specifier: 'catalog:'
+        version: 7.29.7
+      '@babel/preset-typescript':
+        specifier: 'catalog:'
+        version: 7.29.7(@babel/core@7.29.7)
+      '@types/node':
+        specifier: ^25.8.0
+        version: 25.9.5
+      babel-preset-solid:
+        specifier: 'catalog:'
+        version: 1.9.16(@babel/core@7.29.7)(solid-js@1.9.17)
+      esbuild:
+        specifier: 'catalog:'
+        version: 0.25.12
       typescript:
         specifier: 'catalog:'
         version: 6.0.3

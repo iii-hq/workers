@@ -56,7 +56,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::sign::CertifiedKey;
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use serde_json::Value;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio_rustls::client::TlsStream;
@@ -69,6 +69,10 @@ const LEAF_LIFETIME: time::Duration = time::Duration::days(825);
 /// A leaf this close to expiring is replaced, so a running proxy never serves an expired one.
 const RENEW_BEFORE: Duration = Duration::from_secs(30 * 86_400);
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a tunnel one side has finished with may go without a byte. It is
+/// the time Linux gives such a connection (FIN-WAIT-2) once no process holds
+/// it; one the proxy holds would never time out.
+const HALF_CLOSED_IDLE: Duration = Duration::from_secs(60);
 /// An event larger than this is dropped from the parser, which bounds its memory.
 const MAX_EVENT_BYTES: usize = 16 << 20;
 
@@ -372,7 +376,7 @@ async fn proxy_request(
     }
 
     // The target is reached before answering, so a refused one is a 502 rather than a dropped socket.
-    let mut target = match TcpStream::connect((host, port)).await {
+    let target = match TcpStream::connect((host, port)).await {
         Ok(target) => target,
         Err(error) => {
             tracing::debug!("tunnel target unreachable: {error}");
@@ -382,10 +386,82 @@ async fn proxy_request(
     let _ = target.set_nodelay(true);
     spawn_until_stopped(&ctx.stopped, async move {
         if let Ok(client) = client.await {
-            let _ = tokio::io::copy_bidirectional(&mut TokioIo::new(client), &mut target).await;
+            let _ = tunnel(TokioIo::new(client), target).await;
         }
     });
     Ok(status(StatusCode::OK))
+}
+
+/// Copies bytes both ways until both sides have finished, one of them fails,
+/// or one has finished and the other is quiet for [`HALF_CLOSED_IDLE`].
+///
+/// A client that finished sending may still be reading, so its end is passed
+/// on and the answer still reaches it. But a client that is gone looks the
+/// same until something is written to it, and a server may never answer that
+/// end: without the limit the tunnel would keep both sockets for good.
+async fn tunnel<A, B>(client: A, target: B) -> std::io::Result<()>
+where
+    A: AsyncRead + AsyncWrite,
+    B: AsyncRead + AsyncWrite,
+{
+    let (client_read, client_write) = tokio::io::split(client);
+    let (target_read, target_write) = tokio::io::split(target);
+    let (up, up_ended) = watch::channel(false);
+    let (down, down_ended) = watch::channel(false);
+    tokio::try_join!(
+        copy_until_end(client_read, target_write, up, down_ended),
+        copy_until_end(target_read, client_write, down, up_ended),
+    )?;
+    Ok(())
+}
+
+/// One way of a [`tunnel`]: passes on `from`'s bytes, then its end, and says
+/// so in `ended`. `other` is the other way's `ended`.
+async fn copy_until_end<R, W>(
+    mut from: R,
+    mut to: W,
+    ended: watch::Sender<bool>,
+    mut other: watch::Receiver<bool>,
+) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut buffer = vec![0; 8 * 1024];
+    loop {
+        let read = unless_idle(&mut other, from.read(&mut buffer)).await?;
+        if read == 0 {
+            unless_idle(&mut other, to.shutdown()).await?;
+            ended.send_replace(true);
+            return Ok(());
+        }
+        // One write at a time: what a slow reader takes of a piece counts as a byte too.
+        let mut rest = &buffer[..read];
+        while !rest.is_empty() {
+            let written = unless_idle(&mut other, to.write(rest)).await?;
+            if written == 0 {
+                return Err(std::io::ErrorKind::WriteZero.into());
+            }
+            rest = &rest[written..];
+        }
+        unless_idle(&mut other, to.flush()).await?;
+    }
+}
+
+/// `step`, or an error once the other way has ended and `step` then takes [`HALF_CLOSED_IDLE`].
+async fn unless_idle<T>(
+    other: &mut watch::Receiver<bool>,
+    step: impl Future<Output = std::io::Result<T>>,
+) -> std::io::Result<T> {
+    let idle = async {
+        let _ = other.wait_for(|ended| *ended).await;
+        tokio::time::sleep(HALF_CLOSED_IDLE).await;
+    };
+    tokio::select! {
+        biased;
+        done = step => done,
+        () = idle => Err(std::io::ErrorKind::TimedOut.into()),
+    }
 }
 
 /// Terminates the client's TLS with the local certificate and forwards each request inside.
@@ -612,11 +688,7 @@ async fn forward_upgrade(
     let upstream = hyper::upgrade::on(&mut response);
     spawn_until_stopped(&ctx.stopped, async move {
         if let (Ok(client), Ok(upstream)) = tokio::join!(client, upstream) {
-            let _ = tokio::io::copy_bidirectional(
-                &mut TokioIo::new(client),
-                &mut TokioIo::new(upstream),
-            )
-            .await;
+            let _ = tunnel(TokioIo::new(client), TokioIo::new(upstream)).await;
         }
     });
     Ok(response.map(|_| empty()))
@@ -981,7 +1053,6 @@ mod tests {
 
     use http_body_util::Full;
     use http_body_util::channel::Channel;
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::sync::Notify;
 
     use super::*;
@@ -1518,6 +1589,125 @@ mod tests {
         received.unwrap();
         assert_eq!(echoed, payload);
         assert!(record.taps().is_empty());
+    }
+
+    /// A tunnel between two pipes: the client's end, the server's end, and how it ended.
+    fn piped_tunnel() -> (
+        tokio::io::DuplexStream,
+        tokio::io::DuplexStream,
+        tokio::task::JoinHandle<std::io::Result<()>>,
+    ) {
+        let (client, client_end) = tokio::io::duplex(1024);
+        let (target, target_end) = tokio::io::duplex(1024);
+        (client, target, tokio::spawn(tunnel(client_end, target_end)))
+    }
+
+    /// How long until the tunnel ends, on the test's paused clock; a tunnel
+    /// that never does fails here.
+    async fn ends_after(
+        tunnel: tokio::task::JoinHandle<std::io::Result<()>>,
+    ) -> (Duration, std::io::Result<()>) {
+        let start = tokio::time::Instant::now();
+        let ended = tokio::time::timeout(Duration::from_secs(86_400), tunnel)
+            .await
+            .expect("the tunnel never ended")
+            .unwrap();
+        (start.elapsed(), ended)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tunnel_ends_when_its_client_is_gone_and_the_server_says_nothing() {
+        let (client, mut target, tunnel) = piped_tunnel();
+        drop(client);
+        let mut rest = Vec::new();
+        // The server hears that the client finished, and leaves it at that.
+        assert_eq!(target.read(&mut [0; 8]).await.unwrap(), 0);
+        let (after, ended) = ends_after(tunnel).await;
+        assert_eq!(after, HALF_CLOSED_IDLE);
+        assert_eq!(ended.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        // Its connection is let go.
+        target.read_to_end(&mut rest).await.unwrap();
+        assert!(target.write_all(b"late").await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tunnel_ends_when_its_server_is_gone_and_the_client_says_nothing() {
+        let (mut client, target, tunnel) = piped_tunnel();
+        drop(target);
+        assert_eq!(client.read(&mut [0; 8]).await.unwrap(), 0);
+        assert_eq!(ends_after(tunnel).await.0, HALF_CLOSED_IDLE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_finished_sending_still_gets_a_slow_answer() {
+        let (mut client, mut target, tunnel) = piped_tunnel();
+        client.write_all(b"question").await.unwrap();
+        client.shutdown().await.unwrap();
+        let mut question = Vec::new();
+        target.read_to_end(&mut question).await.unwrap();
+        assert_eq!(question, b"question");
+        // More than ten times the limit in all, and never the limit without a byte.
+        for _ in 0..11 {
+            tokio::time::sleep(HALF_CLOSED_IDLE - Duration::from_secs(1)).await;
+            target.write_all(b"x").await.unwrap();
+            assert_eq!(client.read_u8().await.unwrap(), b'x');
+        }
+        drop(target);
+        let (after, ended) = ends_after(tunnel).await;
+        assert_eq!(after, Duration::ZERO);
+        ended.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_reads_slowly_still_gets_the_whole_answer() {
+        // The client's pipe holds an eighth of what the tunnel reads at once, so
+        // one such piece alone takes several times the limit to pass on.
+        let (mut client, client_end) = tokio::io::duplex(1024);
+        let (mut target, target_end) = tokio::io::duplex(64 * 1024);
+        let tunnel = tokio::spawn(tunnel(client_end, target_end));
+        client.shutdown().await.unwrap();
+        let answer: Vec<u8> = (0..=u8::MAX).cycle().take(16 * 1024).collect();
+        target.write_all(&answer).await.unwrap();
+        drop(target);
+        let mut taken = Vec::new();
+        let mut piece = [0; 1024];
+        loop {
+            tokio::time::sleep(HALF_CLOSED_IDLE - Duration::from_secs(1)).await;
+            match client.read(&mut piece).await.unwrap() {
+                0 => break,
+                read => taken.extend_from_slice(&piece[..read]),
+            }
+        }
+        assert_eq!(taken.len(), answer.len());
+        assert_eq!(taken, answer);
+        tunnel.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quiet_tunnel_with_both_sides_open_stays() {
+        let (mut client, mut target, tunnel) = piped_tunnel();
+        tokio::time::sleep(Duration::from_secs(86_400)).await;
+        assert!(!tunnel.is_finished());
+        client.write_all(b"still").await.unwrap();
+        let mut heard = [0; 5];
+        target.read_exact(&mut heard).await.unwrap();
+        assert_eq!(&heard, b"still");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tunnel_ends_when_the_side_left_open_stops_reading() {
+        let (mut client, target, tunnel) = piped_tunnel();
+        // More than the pipes hold, so the tunnel is left with bytes no one takes.
+        let sender = tokio::spawn(async move {
+            let _ = client.write_all(&[0; 64 * 1024]).await;
+        });
+        let (mut target_read, mut target_write) = tokio::io::split(target);
+        target_write.shutdown().await.unwrap();
+        assert_eq!(ends_after(tunnel).await.0, HALF_CLOSED_IDLE);
+        sender.await.unwrap();
+        let mut taken = Vec::new();
+        target_read.read_to_end(&mut taken).await.unwrap();
+        assert!(taken.len() < 64 * 1024, "{}", taken.len());
     }
 
     #[tokio::test]

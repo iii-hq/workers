@@ -1063,16 +1063,18 @@ async fn start_with_delivery_lock(
                 cap_side_chat_functions(&mut narrowed, &cfg.side_chat_functions);
                 narrowed
             };
-            Box::pin(change_running_policy(
-                deps,
-                &previous.session_id,
-                caller_holds_target_session_lock,
-                narrow,
-            ))
+            boxed(|| {
+                change_running_policy(
+                    deps,
+                    &previous.session_id,
+                    caller_holds_target_session_lock,
+                    narrow,
+                )
+            })
             .await?;
         }
     }
-    let agent =
+    let mut agent =
         boxed(|| resolve_send_agent(deps, &cfg, &req, prev.as_ref(), &mut functions)).await?;
 
     // A profile-associated model is authoritative for that profile. Console
@@ -1103,10 +1105,21 @@ async fn start_with_delivery_lock(
     let inherits_prompt = prev.is_some() && prompt_fields_omitted(req.options.as_ref());
     // A profile IS the identity, so the stored/embedded default is only
     // fetched (a directory round trip) when no profile is set.
-    let identity = if agent.is_some() {
-        String::new()
-    } else {
-        crate::prompt::effective_default(deps).await.identity
+    let identity = match agent.as_mut() {
+        Some(agent) => {
+            if agent.iiis_words {
+                agent.prompt = with_lines(deps, functions.as_ref(), None, &agent.prompt).await;
+            }
+            String::new()
+        }
+        None => {
+            let default = crate::prompt::effective_default(deps).await;
+            let prev = prev.as_ref().map(|turn| &turn.options);
+            match default.stored {
+                true => default.identity,
+                false => with_lines(deps, functions.as_ref(), prev, &default.identity).await,
+            }
+        }
     };
     let mut options = build_options(&cfg, &req, model, provider, agent.as_ref(), &identity);
     // A new session that names neither reasoning field starts on the
@@ -1137,15 +1150,17 @@ async fn start_with_delivery_lock(
         let mut next = options.clone();
         next.stay_held_as(&prev.options);
         // Boxed: a send's future is deep, and few of them get here.
-        Box::pin(change_running_policy(
-            deps,
-            &prev.session_id,
-            caller_holds_target_session_lock,
-            |running| {
-                next.keep_asking_as(running.as_ref());
-                next.functions
-            },
-        ))
+        boxed(|| {
+            change_running_policy(
+                deps,
+                &prev.session_id,
+                caller_holds_target_session_lock,
+                |running| {
+                    next.keep_asking_as(running.as_ref());
+                    next.functions
+                },
+            )
+        })
         .await?;
     }
     if req.options.as_ref().and_then(|o| o.parallel) == Some(true) {
@@ -3038,6 +3053,23 @@ fn inherit_prior_reasoning(options: &mut TurnOptions, prev: &TurnOptions) {
     options.provider_options = prev.provider_options.clone();
 }
 
+/// iii's own prompt with what it says of functions that are there. The first
+/// prompt of a conversation decides, by the engine and by `functions`; one that
+/// is resolved again (`prev`) keeps what the conversation has.
+pub(super) async fn with_lines(
+    deps: &Deps,
+    functions: Option<&FunctionPolicy>,
+    prev: Option<&TurnOptions>,
+    prompt: &str,
+) -> String {
+    if let Some(prev) = prev {
+        return prompt::with_lines_of(prompt, prev.system_prompt.as_deref());
+    }
+    let registry = deps.functions().await;
+    let policy = crate::policy::CompiledPolicy::from(functions);
+    prompt::with_lines(prompt, |id| registry.lists(id) && policy.offers(id))
+}
+
 /// Resolve `options.agent` for this send, or `None` when absent, clamping
 /// `functions` to the profile's `functions_policy`. Validation happens before
 /// any session/budget side effects.
@@ -3454,8 +3486,7 @@ pub(crate) async fn seed_new(
         }
     }
     // Boxed: every way to start a turn wraps this future.
-    let mark = crate::side_chat::consult::keep_mark(deps, session_id, prior, &mut options);
-    Box::pin(mark).await?;
+    boxed(|| crate::side_chat::consult::keep_mark(deps, session_id, prior, &mut options)).await?;
     if let Some(hold) = options.hold() {
         say_what_holds(deps, session_id, &hold).await;
     }
@@ -5505,6 +5536,7 @@ mod tests {
 
     fn resolved_agent(model: Option<&str>) -> crate::agents::ResolvedAgent {
         crate::agents::ResolvedAgent {
+            iiis_words: false,
             identity: crate::types::turn::AgentIdentity {
                 id: "tech-leader".into(),
                 name: Some("Tech Leader".into()),

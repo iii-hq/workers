@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 
 #[path = "send_held_tests.rs"]
 mod held;
+#[path = "send_line_tests.rs"]
+mod line;
 
 #[derive(Default)]
 struct Data {
@@ -55,6 +57,8 @@ struct Data {
     model: Value,
     /// `directory::agents::get` answers by id; unset, the directory is down.
     profiles: Value,
+    /// The person's own `system-prompts/default`; unset, the directory has none.
+    stored_prompt: Option<&'static str>,
     /// What happens elsewhere while the next call of this function is on its way.
     meanwhile: Option<(&'static str, Meanwhile)>,
 }
@@ -255,6 +259,11 @@ impl Data {
                 .collect::<Vec<_>>()}))
             }
             "engine::workers::register" => Ok(json!({"success":true})),
+            "engine::functions::list" if self.stored_prompt.is_some() => {
+                Ok(json!({"functions":[{"function_id": p["prefix"]}]}))
+            }
+            "directory::system-prompts::list" => Ok(json!({"prompts":[{"name":"default"}]})),
+            "directory::system-prompts::get" => Ok(json!({"body":self.stored_prompt})),
             "engine::functions::list" => Ok(json!({"functions":[]})),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
             // No approval-gate on this stack.

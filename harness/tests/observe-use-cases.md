@@ -329,9 +329,10 @@ Run these two observes and report each error verbatim, then stop:
 *Expect:*
 1. "`state::set` is not permitted by this session's dispatch policy — a
    reaction can only call functions you can call yourself".
-2. "`harness::send` is not a binding target: a binding can notify you (omit
-   `target`) or call a plain non-harness function — it never starts an agent.
-   Spawn children directly from a turn and observe what they write."
+2. "`harness::send` is not a binding target: `harness::send` goes by the
+   conversation that calls it: call it from a turn. A binding can notify you
+   (omit `target`) or call a plain non-harness function; it never starts an
+   agent. Spawn children directly from a turn and observe what they write."
 
 If an approval-gate worker is running, also try a target it marks
 `needs_approval` — the observe is refused because a delivered call runs
