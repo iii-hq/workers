@@ -1,0 +1,25 @@
+{
+  "name": "@iii-workers/widgets-native-ui",
+  "private": true,
+  "version": "0.0.0",
+  "description": "What a widget that an agent wrote imports: the SDK of @iii-dev/native-ui with one way out, built ahead of time and embedded by src/sdk.rs.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && node build.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@iii-dev/native-ui": "workspace:*",
+    "solid-js": "catalog:"
+  },
+  "devDependencies": {
+    "@babel/core": "catalog:",
+    "@babel/preset-typescript": "catalog:",
+    "@types/node": "^25.8.0",
+    "babel-preset-solid": "catalog:",
+    "esbuild": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

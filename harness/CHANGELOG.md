@@ -4,6 +4,21 @@
 
 ### Added
 
+- **A call made for a conversation while no turn makes it** (internal):
+  `harness::outside::call|judge|asked|answer`, for the `widgets` worker, whose widgets are
+  written by agents. The call is held to what the conversation itself may do: its policy
+  and limits, the approval gate and the other hooks. What the person has to allow answers
+  `asks` with an id, good for five minutes, once, and for that very call; their app reads
+  the question from the harness and gives the answer to it, never through the worker that
+  asked. What a widget observes, the harness observes for it (`harness::outside::feed`), by
+  the rules of the agent's own `harness::observe`, asked again while it goes on; what
+  another conversation was answered isn't passed on. No agent calls or observes any of them.
+
+- **An agent knows when to show a widget.** iii's own prompt, and iii's own profiles as they
+  came, end with a few words on it in a conversation that can write one: `widgets::write` is
+  on the engine and the policy offers it. The conversation's first prompt decides, for good.
+  A prompt or a profile that a person wrote or edited stays as it is.
+
 - **The Chat shows what an iii agent left running** (chat-activity D8). iii's
   row of `harness::harnesses::list` says `capabilities.background: true`, and
   `iii::background::list|read|stop|on-changed` (internal) give the commands of
