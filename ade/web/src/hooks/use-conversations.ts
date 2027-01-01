@@ -2859,21 +2859,21 @@ export function useConversations(
       const here = shown()
       if (isOurs() || (!here.text.trim() && here.files.length === 0)) return
       if (meta.draft?.trim() || meta.draft_attachments?.length) return
-      const turn = draftSync.revision(id)
+      const turn = draftSync.turnOf(id)
       const tail = await fetchTranscriptTail(id, { limit: SENT_READ_LIMIT })
       if (isOurs()) return
-      if (draftSync.revision(id) !== turn) return readAgainRef.current(id)
+      if (draftSync.turnOf(id) !== turn) return readAgainRef.current(id)
       const now = shown()
       if (now.text !== here.text || !sameIds(now.files, here.files)) return
       if (!wasSent(here, tail.items)) {
         // The message may still be on its way into the chat.
         if (looksAgain)
           setTimeout(() => {
-            const turn = draftSync.revision(id)
+            const turn = draftSync.turnOf(id)
             getSession(id)
               .then((later) => {
                 if (!later) return
-                if (draftSync.revision(id) !== turn)
+                if (draftSync.turnOf(id) !== turn)
                   return readAgainRef.current(id)
                 return emptySentBox(id, later, false)
               })
@@ -2947,18 +2947,17 @@ export function useConversations(
         key,
         setTimeout(() => {
           timers.delete(key)
-          const saved = !savesDraft(sessionId)
-          const turn = draftSync.revision(sessionId)
+          const turn = draftSync.turnOf(sessionId)
           void getSession(sessionId).then(
             (meta) => {
               if (!meta) return
               patchConversation(sessionId, (conversation) =>
                 withServerUpdatedAt(conversation, meta),
               )
-              // A read that left before a save landed knows the older draft.
-              if (!saved || savesDraft(sessionId)) return
-              // So does one from before newer news, which can be older itself.
-              if (draftSync.revision(sessionId) !== turn)
+              if (savesDraft(sessionId)) return
+              // It left before a save landed, or before another window told of
+              // one. That can be the older of the two: it is asked again.
+              if (draftSync.turnOf(sessionId) !== turn)
                 return readAgainRef.current(sessionId)
               followServerDraft(sessionId, meta).catch(() => undefined)
             },

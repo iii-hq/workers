@@ -683,12 +683,8 @@ describe('an open composer, once its words were sent elsewhere', () => {
     expect(text()).toBe('water')
   })
 
-  it('is empty also when an older answer fills it after the send', async () => {
-    await show('water')
-    const older = answersLater()
-    await comeBack()
-    sentElsewhere('water the beds')
-    const empty = answersLater()
+  /** The chat is asked what it holds then. */
+  const turnBegins = async () => {
     const [, handlers] =
       vi.mocked(subscribeSessionDirectory).mock.lastCall ?? []
     await act(async () =>
@@ -700,6 +696,28 @@ describe('an open composer, once its words were sent elsewhere', () => {
       } as never),
     )
     await wait(2_000)
+  }
+
+  it('stays empty when it was cleared and closed before an old answer', async () => {
+    await show('water')
+    const old = answersLater()
+    await turnBegins()
+    await type('')
+    elsewhere()
+    await wait(600)
+    await act(async () => close())
+    await old(session('water'))
+    await wait(5_000)
+    expect(text() ?? '').toBe('')
+  })
+
+  it('is empty also when an older answer fills it after the send', async () => {
+    await show('water')
+    const older = answersLater()
+    await comeBack()
+    sentElsewhere('water the beds')
+    const empty = answersLater()
+    await turnBegins()
     await older(session('water the beds'))
     expect(text()).toBe('water the beds')
     elsewhere()

@@ -169,6 +169,7 @@ export function createDraftSync(books: DraftBooks) {
       draft of our own. */
   const ended = new Map<string, number>()
   const saveEnded = (id: string) => void ended.set(id, (ended.get(id) ?? 0) + 1)
+  const turnOf = (id: string) => `${turns.get(id)} ${ended.get(id)}`
 
   const draftOf = (id: string) => {
     const conv = books.conversation(id)
@@ -420,7 +421,7 @@ export function createDraftSync(books: DraftBooks) {
   const reading = new Map<string, Promise<void>>()
   const read = async (id: string): Promise<void> => {
     unread.add(id)
-    const now = () => `${turns.get(id)} ${ended.get(id)}`
+    const now = () => turnOf(id)
     for (;;) {
       const turn = now()
       try {
@@ -460,6 +461,9 @@ export function createDraftSync(books: DraftBooks) {
   return {
     /** A background session read must not overtake a window handoff or news. */
     revision: (id: string) => turns.get(id) ?? 0,
+    /** What was read under an older one is out of date, also because of a save
+     *  from here. */
+    turnOf,
     caughtUp: (id: string, more: boolean) => {
       nextTurn(id)
       // The session was read after our last news: those words are no longer
