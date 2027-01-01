@@ -10,7 +10,7 @@ use super::list::list;
 use super::looks::Looks;
 use super::on_change_tests::{ALONE, args, look, shop};
 use super::tests::{TWO_MINUTES, later, spent};
-use crate::reads::demo::{Day, asked};
+use crate::reads::demo::{Day, asked, at};
 
 /// All that are open fit on one page again, and just the look at what was closed
 /// until then fails. It is asked again.
@@ -24,7 +24,7 @@ async fn what_was_closed_is_asked_for_until_there_is_an_answer() {
     day.change(|state| {
         let items = state["items"].as_array_mut().unwrap();
         let mut pull = items.iter().find(|i| i["number"] == 58).unwrap().clone();
-        pull["updatedAt"] = json!("2026-12-18T17:20:00Z");
+        pull["updatedAt"] = json!(at("17:20:00"));
         items.extend((0..60).map(|n| {
             let mut pull = pull.clone();
             pull["number"] = json!(2000 + n);
@@ -41,7 +41,7 @@ async fn what_was_closed_is_asked_for_until_there_is_an_answer() {
                 item["state"] = json!("CLOSED");
             }
             if number == 463 {
-                item["updatedAt"] = json!("2026-12-18T17:25:00Z");
+                item["updatedAt"] = json!(at("17:25:00"));
             }
         }
         state["fails_on"] = json!("is:closed");

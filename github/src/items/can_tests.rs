@@ -11,7 +11,7 @@ use super::read::{ReadResponse, read};
 use super::read_tests::{PULL, action};
 use super::talk::TalkKind;
 use super::tests::later;
-use crate::reads::demo::{Day, asked};
+use crate::reads::demo::{Day, asked, at};
 
 const ISSUE: &str = "issue:github.com/acme/shop#478";
 
@@ -196,22 +196,22 @@ async fn each_commit_has_its_own_time() {
     let day = day(|state| {
         let talk = item(state, 482)["talk"].as_array_mut().unwrap();
         let mut next = talk[0].clone();
-        next["createdAt"] = json!("2026-12-18T14:55:00Z");
-        next["commit"]["committedDate"] = json!("2026-12-18T14:55:00Z");
+        next["createdAt"] = json!(at("14:55:00"));
+        next["commit"]["committedDate"] = json!(at("14:55:00"));
         next["commit"]["abbreviatedOid"] = json!("5555555");
         talk.insert(1, next);
     })
     .await;
     let got = opened(&day, PULL).await;
-    let at: Vec<(&str, &str)> = got.talk[..2]
+    let times: Vec<(&str, &str)> = got.talk[..2]
         .iter()
         .map(|t| (t.id.as_str(), t.at.as_str()))
         .collect();
     assert_eq!(
-        at,
+        times,
         [
-            ("commit:41d0e7c", "2026-12-18T14:50:00Z"),
-            ("commit:5555555", "2026-12-18T14:55:00Z"),
+            ("commit:41d0e7c", &*at("14:50:00")),
+            ("commit:5555555", &*at("14:55:00")),
         ]
     );
 }
@@ -231,7 +231,7 @@ async fn a_list_that_is_cut_is_named() {
         let pull = item(state, 482);
         pull["labels"] = json!([]);
         pull["closes"] = json!([]);
-        let of = |n: usize| json!(["leo", format!("p{n}"), "2026-12-18T15:00:00Z"]);
+        let of = |n: usize| json!(["leo", format!("p{n}"), at("15:00:00")]);
         pull["asked"] = json!((0..11).map(of).collect::<Vec<_>>());
     });
     later(Duration::from_secs(60)).await;

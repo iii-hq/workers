@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::format::{MergeState, ProblemCode, ReviewState};
 use super::list::{ListResponse, list};
 use super::sources::sources;
-use crate::reads::demo::{Day, asked};
+use crate::reads::demo::{Day, asked, at};
 use crate::reads::gh::args;
 
 /// What GitHub was asked, as gh was run for it, and the points of all of it.
@@ -152,7 +152,7 @@ async fn only_what_changed_is_read_again() {
         let items = state["items"].as_array_mut().unwrap();
         let issue = items.iter_mut().find(|i| i["number"] == 484).unwrap();
         issue["labels"] = json!(["checkout"]);
-        issue["updatedAt"] = json!("2026-12-18T17:25:59Z");
+        issue["updatedAt"] = json!(at("17:25:59"));
     });
     later(TWO_MINUTES).await;
     let got = ask().await.unwrap();

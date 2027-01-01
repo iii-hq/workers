@@ -20,7 +20,7 @@ use super::read_tests::PULL;
 use super::seen;
 use super::tests::{TWO_MINUTES, later, spent};
 use crate::config::Config;
-use crate::reads::demo::{Day, asked};
+use crate::reads::demo::{Day, asked, at};
 use crate::reads::item;
 
 /// How often it looks when no list shares the question.
@@ -58,7 +58,7 @@ pub(super) async fn look(looks: &mut Looks, day: &Day, args: &[OnChangeArgs]) ->
 fn an_observer_gets_the_places_and_kinds_it_chose() {
     let event = |items: Value, scope: &str| -> ItemsChanged {
         asked(
-            json!({ "event_id": "1", "at": "2026-12-18T17:26:00Z", "items": items, "by": "worker",
+            json!({ "event_id": "1", "at": at("17:26:00"), "items": items, "by": "worker",
             "places": [{ "host": "github.com", "scope": scope }] }),
         )
     };
@@ -88,7 +88,7 @@ async fn a_look_tells_what_changed_since_the_last() {
     day.change(|state| {
         for item in state["items"].as_array_mut().unwrap() {
             match item["number"].as_u64() {
-                Some(482) => item["updatedAt"] = json!("2026-12-18T17:25:59Z"),
+                Some(482) => item["updatedAt"] = json!(at("17:25:59")),
                 Some(463) => item["state"] = json!("MERGED"),
                 Some(478) => item["state"] = json!("CLOSED"),
                 _ => {}
@@ -168,7 +168,7 @@ async fn an_old_one_that_is_closed_is_told_behind_a_full_page() {
     day.change(|state| {
         let items = state["items"].as_array_mut().unwrap();
         let mut pull = items.iter().find(|i| i["number"] == 58).unwrap().clone();
-        pull["updatedAt"] = json!("2026-12-18T17:20:00Z");
+        pull["updatedAt"] = json!(at("17:20:00"));
         items.extend((0..60).map(|n| {
             let mut pull = pull.clone();
             pull["number"] = json!(2000 + n);
@@ -466,7 +466,7 @@ async fn what_a_watch_has_looked_at_is_not_read_again() {
     assert_eq!(spent(&day).0, before + 1, "ten minutes are over");
     // The watch finds that something happened: at once, not after a minute.
     let mut other = node.clone();
-    other["updatedAt"] = json!("2026-12-18T17:25:59Z");
+    other["updatedAt"] = json!(at("17:25:59"));
     later(Duration::from_secs(5)).await;
     seen::looked("acme/shop", pull, 482, &other, Utc::now());
     open().await.unwrap();
