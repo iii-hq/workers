@@ -2414,7 +2414,8 @@ impl Worker {
             }
         }
         self.send_end(end_report(id, &turn, status, extra)).await;
-        self.pass_summary_later(id);
+        // A name the harness did not take goes out again.
+        self.queue_name(id, None);
     }
 
     /// The Chat's row for a turn that fails for a reason of the worker's own
@@ -3006,6 +3007,8 @@ impl Worker {
             {
                 Ok(answer) => {
                     tracing::info!(turn = %turn_id, stale = answer["stale"] == true, "turn end reported");
+                    // The harness is back: a name it missed goes out again.
+                    self.queue_name(session_id, None);
                     return;
                 }
                 Err(error) if attempt + 1 == REPORT_RETRY_MS.len() => tracing::warn!(

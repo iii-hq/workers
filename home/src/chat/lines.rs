@@ -645,12 +645,17 @@ mod tests {
         }
     }
 
-    /// The functions that the repository keeps the schema of, each with its
-    /// line. One that is new or moved shows in the diff of this file, which is
-    /// the time to ask whether a person would mind finding it done. (Of what
-    /// says "asks", the harness refuses some to every agent.)
+    /// `lines.txt` has the functions that the repository keeps the schema of,
+    /// each with its line: one that moves to another line shows in its diff. (Of
+    /// what says "asks", the harness refuses some to every agent.)
+    ///
+    /// A function that is not in it yet, or that is gone, is no failure: it comes
+    /// with a pull request about another worker, which does not run this, and
+    /// many of them are open at once. `.github/scripts/new_for_home.py` asks there
+    /// whether it belongs in [`EACH_TIME`]. Until somebody writes the list again,
+    /// nothing notices when such a function moves.
     #[test]
-    fn every_function_of_the_repository_has_its_line_written_down() {
+    fn no_function_in_the_list_changes_its_line_unseen() {
         let home = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut known = std::collections::BTreeMap::new();
         for worker in std::fs::read_dir(home.parent().unwrap()).unwrap() {
@@ -663,26 +668,29 @@ mod tests {
                 }
             }
         }
-        assert!(known.len() > 900, "{}", known.len());
-        let now: Vec<_> = known.iter().map(|(id, is)| format!("{id}  {is}")).collect();
-        let now = now.join("\n") + "\n";
         let golden = home.join("tests/golden/lines.txt");
         if std::env::var_os("UPDATE_GOLDENS").is_some() {
+            let now: String = known
+                .iter()
+                .map(|(id, is)| format!("{id}  {is}\n"))
+                .collect();
             std::fs::create_dir_all(golden.parent().unwrap()).unwrap();
-            std::fs::write(&golden, &now).unwrap();
+            std::fs::write(&golden, now).unwrap();
         }
         let before = std::fs::read_to_string(&golden).unwrap_or_default();
-        let new = |line: &&str| !before.lines().any(|known| known == *line);
-        let gone = |line: &&str| !now.lines().any(|known| known == *line);
-        let moved = [
-            now.lines().filter(new).collect::<Vec<_>>(),
-            before.lines().filter(gone).collect(),
-        ];
+        let before = before.lines().filter_map(|line| line.split_once("  "));
+        let both: Vec<_> = before
+            .filter_map(|(id, was)| Some((id, was, *known.get(id)?)))
+            .collect();
+        assert!(both.len() > 500, "{}", both.len());
+        let moved = both.iter().filter(|(_, was, is)| was != is);
+        let moved: Vec<_> = moved
+            .map(|(id, was, is)| format!("{id}: {was}, now {is}"))
+            .collect();
         assert_eq!(
-            moved.concat(),
-            [""; 0],
+            moved, [""; 0],
             "is each in the right one of the lists above? Then \
-             `UPDATE_GOLDENS=1 cargo test every_function_of_the_repository`"
+             `UPDATE_GOLDENS=1 cargo test no_function_in_the_list`"
         );
     }
 

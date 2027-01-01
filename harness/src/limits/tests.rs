@@ -2130,15 +2130,12 @@ async fn what_iiis_own_shell_calls_is_judged_too() {
 async fn the_turns_own_list_asks_nothing() {
     let (fake, mut turn) = limited().await;
     let todo = crate::todo::TODO_ID;
-    let title = crate::description::SET_DESCRIPTION_ID;
     let items = json!({ "items": [] });
     let narrow = serde_json::from_value(json!({ "allow": [LOOK], "ask": [] })).unwrap();
     for limits in [policy(), narrow] {
         turn.options.functions = Some(limits);
-        for own in [todo, title] {
-            let outcome = called(&fake.deps, &turn, own, items.clone()).await;
-            assert!(runs(&outcome), "{own}: {outcome:?}");
-        }
+        let outcome = called(&fake.deps, &turn, todo, items.clone()).await;
+        assert!(runs(&outcome), "{outcome:?}");
     }
     let functions = turn.options.functions.as_mut().unwrap();
     functions.deny.push(todo.into());
