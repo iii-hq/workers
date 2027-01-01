@@ -13,6 +13,7 @@ const style: TimeStyle = { now, timeZone: 'UTC', locale: 'en-US', hour24: true }
 function wait(patch: Partial<LimitWait>): LimitWait {
   return {
     sessionId: 's1',
+    reason: 'limit',
     turnId: 't1',
     state: 'waiting',
     resetsAtMs: null,
@@ -40,6 +41,15 @@ describe('limitWaitRowWords', () => {
       short: 'Waits to carry on',
       long: 'Usage limit reached. Carries on as soon as it can',
     })
+    const away = (untilMs: number) =>
+      limitWaitRowWords(untilMs, style, 'provider_away')
+    expect(away(at('25T23:00'))).toEqual({
+      short: 'Waits until 23:00',
+      long: 'No answer came through. Tries again at 23:00',
+    })
+    expect(away(now).long).toBe(
+      'No answer came through. Tries again as soon as it can',
+    )
   })
 })
 

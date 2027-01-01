@@ -18,9 +18,24 @@ const STATES: ReadonlySet<unknown> = new Set<LimitWaitState>([
   'late',
 ])
 
+/**
+ * What a chat stands at. Only the usage limit is one of any message; the
+ * other two the harness tries again where the message's send asked for it
+ * (`options.carry_on`, a schedule's say): the provider gave no answer, or
+ * wants a new sign-in.
+ */
+export type LimitWaitReason = 'limit' | 'provider_away' | 'signed_out'
+
+const REASONS: ReadonlySet<unknown> = new Set<LimitWaitReason>([
+  'limit',
+  'provider_away',
+  'signed_out',
+])
+
 export interface LimitWait {
   sessionId: string
-  /** The turn that failed at the limit last. */
+  reason: LimitWaitReason
+  /** The turn that failed last. */
   turnId: string
   state: LimitWaitState
   /** When the limit is back, as the provider said last. */
@@ -29,7 +44,7 @@ export interface LimitWait {
   dueAtMs: number | null
   /** It waits for one of its own tries, not for a time the provider named. */
   ownTry: boolean
-  /** A turn runs that tries the limit again. */
+  /** A turn runs that tries it again. */
   trying: boolean
   lastTriedAtMs: number | null
   /** The chat's harness can run a failed answer again. */
@@ -45,9 +60,12 @@ export function parseLimitWait(raw: unknown): LimitWait | null {
   const wait = raw as Record<string, unknown>
   const { session_id: sessionId, turn_id: turnId, state } = wait
   if (typeof sessionId !== 'string' || typeof turnId !== 'string') return null
-  if (!STATES.has(state)) return null
+  // Absent for a usage limit. One this client doesn't know may need the person.
+  const reason = wait.reason ?? 'limit'
+  if (!STATES.has(state) || !REASONS.has(reason)) return null
   return {
     sessionId,
+    reason: reason as LimitWaitReason,
     turnId,
     state: state as LimitWaitState,
     resetsAtMs: time(wait.resets_at_ms),
@@ -73,13 +91,15 @@ export function parseCarryOnSetting(
 
 /** An answer without a list says nothing about any chat: it throws, never "none". */
 export async function listLimitWaits(client: IiiClient): Promise<LimitWait[]> {
-  const answer = await client.call<{ waits?: unknown } | null>(
-    LIMITS_LIST_FUNCTION_ID,
-    {},
-    { timeoutMs: 10_000 },
-  )
+  const answer = await client.call<{
+    waits?: unknown
+    /** Apart from the limits, and absent for none or from an older harness. */
+    provider_waits?: unknown
+  } | null>(LIMITS_LIST_FUNCTION_ID, {}, { timeoutMs: 10_000 })
   if (!Array.isArray(answer?.waits)) {
     throw new Error(`${LIMITS_LIST_FUNCTION_ID} answered no list of waits`)
   }
-  return answer.waits.flatMap((raw) => parseLimitWait(raw) ?? [])
+  const others = answer.provider_waits
+  const all = [...answer.waits, ...(Array.isArray(others) ? others : [])]
+  return all.flatMap((raw) => parseLimitWait(raw) ?? [])
 }

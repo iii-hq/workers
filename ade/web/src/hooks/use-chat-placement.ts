@@ -11,6 +11,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
+import { carriesOnByItself, useLimitWatch } from '@/hooks/use-limit-waits'
 import {
   listNeedsYou,
   subscribeWakesSnoozed,
@@ -127,6 +128,8 @@ export function useChatPlacement({
         .catch(() => {})
   }, [possible, listReads])
   const { carryOn } = useChatSettings(available)
+  // The bell rings on pages without a chat list too.
+  useLimitWatch(available)
   const version = useSyncExternalStore(snoozes.subscribe, snoozes.getSnapshot)
   usePlacedSessions({
     enabled: available,
@@ -203,14 +206,16 @@ export function useChatPlacement({
       status_failure,
     }: StatusChangedEvent) =>
       snoozeHolds(now(session_id), Date.now()) &&
-      !endWakes(
-        {
-          status,
-          statusReason: status_reason,
-          statusFailure: statusFailureOf(status_failure),
-        },
-        carryOn === true,
-      ),
+      // A try that failed is not the end of it: it would ring every hour.
+      ((status === 'error' && carriesOnByItself(session_id)) ||
+        !endWakes(
+          {
+            status,
+            statusReason: status_reason,
+            statusFailure: statusFailureOf(status_failure),
+          },
+          carryOn === true,
+        )),
     [now, carryOn],
   )
   return { snoozing, placed, sleepsThrough }

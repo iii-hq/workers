@@ -789,6 +789,7 @@ export function ChatPanel({
     conversations,
     onScreen,
     connectionState === 'connected' && !conversationsLoading,
+    limitWaits,
   )
 
   return (

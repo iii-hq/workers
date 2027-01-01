@@ -17,8 +17,9 @@ const withCarriesOn = joinedCopies<Partial<CarriesOn> | undefined>(
   },
 )
 
-/** Join the chats that go on after their usage limit onto the list, keeping
- *  every untouched row's identity. */
+/** Join the chats that go on by themselves, after their usage limit or once
+ *  their provider answers, onto the list, keeping every untouched row's
+ *  identity. */
 export function withLimitWaits(
   conversations: Conversation[],
   waits: ReadonlyMap<string, CarriesOn>,

@@ -173,6 +173,14 @@ describe('ConversationRow row actions', () => {
       carriesOn: { untilMs: 1 },
     })
     expect(past).toContain('Waits to carry on')
+    const provider = renderRow('Check the nightly build', {
+      status: 'error',
+      carriesOn: { untilMs, reason: 'provider_away' },
+    })
+    expect(provider).toContain('data-status="waiting"')
+    expect(provider).toContain(short)
+    expect(provider).toContain('waiting: no answer came through. tries again')
+    expect(provider).not.toMatch(/Failed|usage limit/i)
     // For the moment before the harness has named a time.
     const soon = renderRow('Port the tests', { ...limited, carriesOn: {} })
     expect(soon).toContain('data-status="waiting"')

@@ -20,6 +20,7 @@ import { subscribeSessionDirectory } from '@/lib/sessions/events'
 import type { SessionMeta } from '@/lib/sessions/types'
 import { seedChatSettingsForTests } from './use-chat-settings'
 import { type ConversationsApi, useConversations } from './use-conversations'
+import { resetLimitWaitsForTests } from './use-limit-waits'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('@/lib/sessions/api', async (original) => ({
@@ -310,6 +311,62 @@ it('a sleeping chat does not ring when its turn ends, but when it needs the pers
   await ends('a', { ...limit, timestamp: 300 })
   expect(rang()).toEqual(['b', 'a', 'a'])
   await settings(null as never)
+})
+
+// Prevents: a sleeping chat that rings every hour while its provider is away, also
+// on a page that shows no chat.
+it('a sleeping chat does not ring for the tries of the harness', async () => {
+  const sleeps = session('a', { at: 1, until: LATER })
+  vi.mocked(listSessions).mockResolvedValue([sleeps])
+  vi.mocked(listSnoozedSessions).mockResolvedValue(page(sleeps))
+  const heardOf = new Map<string, (payload: unknown) => void>()
+  const wait = {
+    session_id: 'a',
+    turn_id: 't',
+    state: 'waiting',
+    reason: 'provider_away',
+    due_at_ms: 9,
+  }
+  vi.mocked(getIiiClient).mockResolvedValue({
+    call: async (id: string) =>
+      id === 'harness::needs-you::list'
+        ? needsYou
+        : id === 'harness::usage-limits::list'
+          ? { waits: [], provider_waits: [wait] }
+          : null,
+    on: (id: string, listener: (payload: unknown) => void) => {
+      heardOf.set(id, listener)
+      return () => {}
+    },
+    observe: () => () => {},
+    addConnectionStateListener: (listener: typeof connect) => {
+      listener('connected')
+      return () => {}
+    },
+  } as never)
+  await boot({ snooze: true, needsYou: true, limits: true })
+  const fails = (timestamp: number) =>
+    act(async () => {
+      vi.mocked(subscribeSessionDirectory)
+        .mock.calls.at(-1)?.[1]
+        .onStatusChanged?.({
+          session_id: 'a',
+          status: 'error',
+          previous_status: 'working',
+          timestamp,
+        })
+    })
+  await fails(100)
+  expect(ringForCompletionEvent).not.toHaveBeenCalled()
+  // The last try is over.
+  await act(async () => {
+    for (const [id, listener] of heardOf)
+      if (id.startsWith('ade::limits-watch'))
+        listener({ session_id: 'a', wait: null })
+  })
+  await fails(200)
+  expect(ringForCompletionEvent).toHaveBeenCalledOnce()
+  await act(async () => resetLimitWaitsForTests())
 })
 
 it('an engine without snooze is asked for nothing, and shows none', async () => {

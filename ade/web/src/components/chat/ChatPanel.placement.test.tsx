@@ -254,6 +254,7 @@ it('knows what waits on the person with the list out of sight too', async () => 
 
 const wait = (sessionId: string) => ({
   sessionId,
+  reason: 'limit' as const,
   turnId: 't',
   state: 'waiting' as const,
   resetsAtMs: 9,
@@ -283,7 +284,7 @@ it('shows a chat at its limit as waiting before its time is known', async () => 
     // It sleeps on meanwhile, and still does with its time.
     expect(asleepChats(list().conversations, 9).has('b')).toBe(true)
     await act(async () => seedLimitWaitsForTests([wait('b')]))
-    expect(at('b')?.carriesOn).toEqual({ untilMs: 9 })
+    expect(at('b')?.carriesOn).toEqual({ untilMs: 9, reason: 'limit' })
     await act(async () => seedLimitWaitsForTests([]))
     expect(at('b')?.carriesOn).toBeUndefined()
     // Without a record the failure stands after a moment.

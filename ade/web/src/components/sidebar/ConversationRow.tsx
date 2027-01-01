@@ -172,13 +172,14 @@ export function ConversationRow({
     runningSubagentCount: view.runningSubagentCount,
   })
   const activity = rowActivity(conversation, { depth, finishedUnseen })
-  const carriesOnAt =
-    activity === 'limit-wait' ? conversation.carriesOn?.untilMs : undefined
+  const carriesOn =
+    activity === 'limit-wait' ? conversation.carriesOn : undefined
+  const carriesOnAt = carriesOn?.untilMs
   // The time in it is worded by the clock ("tomorrow 09:00", "at 09:00").
   const waitLine = useClockValue((now) =>
     carriesOnAt === undefined
       ? ''
-      : limitWaitRowWords(carriesOnAt, { now }).long,
+      : limitWaitRowWords(carriesOnAt, { now }, carriesOn?.reason).long,
   )
   const activityLabel = waitLine || rowActivityLabel(activity, conversation)
   // A failure that was looked at rests, as a finish does.

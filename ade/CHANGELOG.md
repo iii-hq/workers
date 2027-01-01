@@ -109,6 +109,11 @@
   Until the time is known it says "Waiting". A sleeping chat that stops at its limit does not ring.
   Needs a harness with
   `harness::usage-limits::list`; with an older one the row says "Limited", or "Failed", as before.
+- **A chat that is tried again because its provider was away doesn't look failed in the list.** Its row
+  says "Waits until 12:15" in grey, and resting on it "No answer came through. Tries again at 12:15".
+  It doesn't turn to "Failed" between two tries, a sleeping chat doesn't ring for them, and once the
+  last one is over the row says "Failed" also if you had opened the chat before. Where a new sign-in is
+  needed it says so at once, since that is yours to do. Needs a harness whose `harness::usage-limits::list` answers `provider_waits`.
 - **An ACP agent's requests follow the permission mode in the composer.** With an acp-client
   that follows it, Manual, Auto and Full count for the requests Codex and the other ACP agents send. Codex in its
   default mode, Auto review, sends none. Where

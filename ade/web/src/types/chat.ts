@@ -911,7 +911,8 @@ export interface Conversation {
    *  not (epoch ms); `Infinity` for an approval. */
   asksBelow?: number
   /**
-   * It stands at its usage limit and goes on by itself (`harness::usage-limits::list`).
+   * It stands at its usage limit, or its provider was away, and it goes on by
+   * itself (`harness::usage-limits::list`).
    * Joined onto the list by the chat panel; absent when it doesn't, and without
    * a time for the moment before the harness has said it.
    */

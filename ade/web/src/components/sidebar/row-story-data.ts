@@ -88,7 +88,17 @@ export const EVERY_STATUS: readonly {
       status: 'error',
       statusReason: "The provider's plan reached its usage limit.",
       statusFailure: { code: 'llm.usage_limit' },
-      carriesOn: { untilMs: Date.now() + 3 * 3_600_000 },
+      carriesOn: { untilMs: Date.now() + 3 * 3_600_000, reason: 'limit' },
+    }),
+  },
+  {
+    conversation: storyChat('provider-wait', 'Check the nightly build', {
+      status: 'error',
+      statusReason: 'The provider is overloaded.',
+      carriesOn: {
+        untilMs: Date.now() + 15 * 60_000,
+        reason: 'provider_away',
+      },
     }),
   },
   {

@@ -13,6 +13,9 @@ export const SEEN_FAILURES_KEY = 'iii-chat-seen-failures'
 
 type SeenFailures = Readonly<Record<string, number>>
 type Row = Pick<Conversation, 'id' | 'status' | 'updatedAt' | 'statusSince'>
+/** The chats that go on by themselves, by id. */
+type GoesOn = Pick<ReadonlyMap<string, unknown>, 'has'>
+const NOBODY: GoesOn = new Set<string>()
 
 /** Kept for chats that are not in the list, which may still be loading. */
 const MAX_SEEN = 200
@@ -52,11 +55,13 @@ export function nextSeenFailures(
   previous: ReadonlyMap<string, Row>,
   conversations: readonly Row[],
   visible: ReadonlySet<string>,
+  goesOn: GoesOn = NOBODY,
 ): SeenFailures {
   const next = new Map(Object.entries(seen))
   for (const chat of conversations) {
     const { id, updatedAt } = chat
-    if (chat.status !== 'error') {
+    // One that goes on by itself has not failed yet: should it, that is new.
+    if (chat.status !== 'error' || goesOn.has(id)) {
       next.delete(id)
       continue
     }
@@ -88,6 +93,7 @@ export function useSeenFailures(
   conversations: readonly Row[],
   visible: ReadonlySet<string>,
   current: boolean,
+  goesOn: GoesOn = NOBODY,
 ): ReadonlySet<string> {
   const seen = seenFailures.use()
   const previous = useRef<ReadonlyMap<string, Row>>(new Map())
@@ -99,21 +105,21 @@ export function useSeenFailures(
     if (!current) {
       // What is on screen is looked at all the same.
       seenFailures.update((known) =>
-        nextSeenFailures(known, new Map(), conversations, visible),
+        nextSeenFailures(known, new Map(), conversations, visible, goesOn),
       )
       previous.current = new Map()
       outdated.current = new WeakSet(conversations)
       return
     }
     seenFailures.update((known) =>
-      nextSeenFailures(known, previous.current, conversations, visible),
+      nextSeenFailures(known, previous.current, conversations, visible, goesOn),
     )
     previous.current = new Map(
       conversations
         .filter((c) => !outdated.current.has(c))
         .map((c) => [c.id, c]),
     )
-  }, [conversations, visible, current])
+  }, [conversations, visible, current, goesOn])
   return useMemo(
     () =>
       new Set(
