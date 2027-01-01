@@ -46,6 +46,7 @@ import {
   TableRow,
   TableViewport,
 } from '@/components/ui/Table'
+import { useWebLink } from '@/hooks/use-web-link'
 import {
   CHIP_MARK_CLASS,
   OPEN,
@@ -436,16 +437,39 @@ function LinkTarget({
     )
   }
   return (
-    <a
+    <WebAnchor
       href={href}
       className={cn(linkClassName, className)}
       title={title}
-      target="_blank"
-      rel="noopener noreferrer"
     >
       {children}
-      <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
-    </a>
+    </WebAnchor>
+  )
+}
+
+/** A link that leaves the chat, in the browser the click and the settings say. */
+function WebAnchor({
+  href,
+  className,
+  title,
+  children,
+}: ComponentPropsWithoutRef<'a'>) {
+  const { handlers, menu } = useWebLink(href ?? '')
+  return (
+    <>
+      <a
+        href={href}
+        className={className}
+        title={title}
+        target="_blank"
+        rel="noopener noreferrer"
+        {...handlers}
+      >
+        {children}
+        <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
+      </a>
+      {menu}
+    </>
   )
 }
 
@@ -473,10 +497,9 @@ function InlineFileMark({ icon }: { icon: string }) {
 }
 
 /**
- * Inline code that is more than code: a bare web address becomes a link
- * that opens in a new tab; an `iii://storage/…` reference opens in Storage;
- * a file name gets its language mark, and opens in the IDE when the chat has
- * one (like a markdown file link).
+ * Inline code that is more than code: a bare web address becomes a link; an
+ * `iii://storage/…` reference opens in Storage; a file name gets its language
+ * mark, and opens in the IDE when the chat has one (like a markdown file link).
  */
 function InlineCode({
   text,
@@ -507,18 +530,15 @@ function InlineCode({
   const kind = text === null ? { kind: 'code' as const } : inlineCodeKind(text)
   if (kind.kind === 'url') {
     return (
-      <a
+      <WebAnchor
         href={kind.href}
-        target="_blank"
-        rel="noopener noreferrer"
         title={`open ${kind.href}`}
         className="chat-inline-code-link"
       >
         <code className={cn(INLINE_CODE_CLASS, className)} {...rest}>
           {children}
         </code>
-        <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
-      </a>
+      </WebAnchor>
     )
   }
   if (kind.kind === 'file') {

@@ -334,12 +334,22 @@ export function SessionView({
   // The address just submitted: the bar keeps showing it while the load is
   // in flight, like a browser, until the tab's committed url replaces it.
   const pendingUrlRef = useRef<string | null>(null)
+  const urlInputRef = useRef<HTMLInputElement>(null)
   const lastSessionUrlRef = useRef(shownUrl)
   useEffect(() => {
     if (lastSessionUrlRef.current === shownUrl) return
     lastSessionUrlRef.current = shownUrl
     pendingUrlRef.current = null
     if (!urlFocusedRef.current) setUrlDraft(shownUrl)
+    else if (urlInputRef.current?.value === '') {
+      // A new tab has the cursor here. With nothing typed yet the bar still
+      // follows the page, and typing replaces what it says.
+      setUrlDraft(shownUrl)
+      requestAnimationFrame(() => {
+        if (urlFocusedRef.current && urlInputRef.current?.value === shownUrl)
+          urlInputRef.current.select()
+      })
+    }
   }, [shownUrl])
 
   const openUrl = useCallback((url: string) => {
@@ -1068,7 +1078,6 @@ export function SessionView({
     })
   }, [host, sessionId, runAction, handleHistory])
 
-  const urlInputRef = useRef<HTMLInputElement>(null)
   // A new tab opens with the address bar focused, like a browser's.
   // biome-ignore lint/correctness/useExhaustiveDependencies: on mount only
   useEffect(() => {

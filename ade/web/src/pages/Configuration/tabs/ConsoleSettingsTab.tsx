@@ -75,6 +75,7 @@ import {
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { LinkBrowserRow } from './LinkBrowserRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 import { TerminalSessionsRow } from './TerminalSessionsRow'
 
@@ -556,6 +557,7 @@ export function ConsoleSettingsTab({
               </Select>
             }
           />
+          <LinkBrowserRow />
         </SettingsList>
       </SettingsSection>
 
