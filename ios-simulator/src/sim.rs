@@ -944,7 +944,8 @@ impl Sim {
     async fn left_over(&self, tenant: &Tenant) -> Result<(Vec<MediaInfo>, Vec<Device>), String> {
         let mut media = self.media_list(tenant, None).await?;
         let devices = self.devices(tenant).await?;
-        media.retain(|m| devices.iter().all(|d| d.udid != m.udid));
+        let folder = Self::set_folder(tenant);
+        media.retain(|m| is_gone(&m.udid, &devices, &folder));
         Ok((media, devices))
     }
 
@@ -1261,6 +1262,15 @@ pub fn content_blocks(image_b64: Option<String>, text: String) -> Value {
     Value::Array(blocks)
 }
 
+/// Whether a simulator is gone for sure, as its pictures can't come back: simctl
+/// doesn't list it, and its own folder in the set's is gone as well. An empty list
+/// alone proves nothing.
+fn is_gone(udid: &str, devices: &[Device], folder: &Path) -> bool {
+    let listed = devices.iter().any(|d| d.udid == udid);
+    let no_folder = matches!(folder.join(udid).try_exists(), Ok(false));
+    !listed && no_folder && (!devices.is_empty() || folder.is_dir())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1274,6 +1284,23 @@ mod tests {
             device_type: String::new(),
             available: true,
         }
+    }
+
+    #[test]
+    fn a_simulator_is_gone_only_when_its_folder_is_too() {
+        let set = std::env::temp_dir().join(format!("ios-simulator-gone-{}", std::process::id()));
+        let (here, other) = (device(1), device(2));
+        let listed = [here.clone()];
+        // No set yet, and simctl names none: nothing is known.
+        assert!(!is_gone(&other.udid, &[], &set));
+        std::fs::create_dir_all(set.join(&here.udid)).unwrap();
+        assert!(!is_gone(&here.udid, &listed, &set));
+        // simctl doesn't name it for a moment.
+        assert!(!is_gone(&here.udid, &[], &set));
+        assert!(is_gone(&other.udid, &listed, &set));
+        // The last one was deleted, and what it left can still go.
+        assert!(is_gone(&other.udid, &[], &set));
+        std::fs::remove_dir_all(&set).unwrap();
     }
 
     #[test]
