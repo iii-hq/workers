@@ -1027,7 +1027,16 @@ async fn a_message_behind_one_kept_from_their_words_is_kept_too() {
         pane.draft().is_some_and(|d| d.is_empty())
     })
     .await;
+    // No save is due by then, as when they clear them much later.
+    rig.w.flush_state().await;
     rig.w.terminal_tick().await;
+    // On the disk too: a worker that starts again would keep the next one.
+    rig.until("still on the disk", |rig| {
+        let state = std::fs::read(rig.w.config.state_file()).unwrap();
+        let state: Value = serde_json::from_slice(&state).unwrap();
+        state["sessions"][0]["kept"].is_null()
+    })
+    .await;
     std::fs::write(rig.root.join("type"), "mine: ").unwrap();
     rig.until("not written", |rig| rig.read("box") == "mine: ")
         .await;
