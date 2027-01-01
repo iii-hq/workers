@@ -5373,9 +5373,7 @@ esac
             ("personal", "global"),
             Some(root.path().join("accounts/team")),
         );
-        let mut entry = api_error(
-            "API Error: Request rejected (429) · Busy (retry after 1h2m41s)",
-        );
+        let mut entry = api_error("API Error: Request rejected (429) · Busy (retry after 1h2m41s)");
         entry["error"] = json!("rate_limit");
         entry["timestamp"] = json!("2026-01-01T00:00:00.123Z");
         let expected = json!({ "usage_limit": true, "resets_at_ms": 1_767_229_361_123u64 });
