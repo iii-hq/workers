@@ -309,7 +309,9 @@ describe('the mode that shows is the one the gate says', () => {
       set.mockResolvedValueOnce({ ...base, mode: 'full' })
       await act(async () => {
         // "Approve always" hands a refusal on to the card that asked.
-        void get()[name]('state::list').catch(() => {})
+        void get()
+          [name]('state::list')
+          .catch(() => {})
         void get()[name]('state::get')
       })
       await act(async () => get().setMode('full'))
