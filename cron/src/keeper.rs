@@ -1952,12 +1952,13 @@ impl Keeper {
         self.note_carried(entry, None);
         run.took_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
         run.quiet = outcome == Outcome::Quiet;
-        if outcome == Outcome::NothingToDo {
+        if let Outcome::NothingToDo(why) = &outcome {
             run.nothing_to_do = true;
+            run.reason.clone_from(why);
             run.session_id = None;
         }
         (run.status, run.error) = match outcome {
-            Outcome::Ok | Outcome::Quiet | Outcome::NothingToDo => (RunStatus::Ok, None),
+            Outcome::Ok | Outcome::Quiet | Outcome::NothingToDo(_) => (RunStatus::Ok, None),
             Outcome::CheckFailed(why) => {
                 run.session_id = None;
                 (RunStatus::Failed, Some(why))

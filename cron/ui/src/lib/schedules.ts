@@ -77,6 +77,8 @@ export interface Schedule extends Timing {
     error?: string
     quiet?: boolean
     nothingToDo?: boolean
+    /** Why there was nothing to do, in the check's words. */
+    reason?: string
     chat?: string
     previousChat?: string
     webhook?: boolean
@@ -129,6 +131,7 @@ function readLast(value: unknown): Schedule['last'] {
     error: asText(raw?.error),
     quiet: raw?.quiet === true,
     nothingToDo: raw?.nothing_to_do === true,
+    reason: asText(raw?.reason),
     chat: asText(raw?.session_id),
     previousChat: asText(raw?.previous_session_id),
     webhook: raw?.webhook === true,
@@ -388,8 +391,8 @@ export function runWords(schedule: Schedule): string {
     return `${passed === 1 ? 'One time has' : `${passed} times have`} passed; it runs once when its model can work again`
   }
   if (!schedule.last) return 'Has not run yet'
-  const { status, error, quiet, nothingToDo } = schedule.last
-  if (nothingToDo) return 'Nothing to do'
+  const { status, error, quiet, nothingToDo, reason } = schedule.last
+  if (nothingToDo) return reason ? `Nothing to do: ${reason}` : 'Nothing to do'
   const words = quiet ? 'Last run had nothing to report' : (RUN_WORDS[status] ?? `Last run: ${status}`)
   return error ? `${words}: ${error}` : words
 }

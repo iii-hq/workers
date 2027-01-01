@@ -155,6 +155,7 @@ fn run_of_others(run: Run) -> Run {
         previous_session_id: _,
         quiet,
         nothing_to_do,
+        reason: _,
         late,
         count,
         until,
@@ -173,6 +174,7 @@ fn run_of_others(run: Run) -> Run {
         previous_session_id: None,
         quiet,
         nothing_to_do,
+        reason: None,
         late,
         count,
         until,
@@ -607,6 +609,7 @@ mod tests {
             previous_session_id: Some(SECRET.into()),
             quiet: true,
             nothing_to_do: true,
+            reason: Some(SECRET.into()),
             late: true,
             count: Some(4),
             until: Some(5),
@@ -752,7 +755,7 @@ mod tests {
             &run(),
             &run_of_others(run()),
             "webhook id status scheduled_at started_at took_ms quiet nothing_to_do late count until waited_for",
-            "error session_id previous_session_id skipped_by",
+            "error session_id previous_session_id reason skipped_by",
         );
         classified(
             &waiting(),

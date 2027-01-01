@@ -46,8 +46,9 @@ pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or 
      digits in lower case), asking again answers the schedule it made: safe after \
      OUTCOME_UNKNOWN. quiet: a run that finds nothing is marked so and keeps its place, read mark and earlier question in the chat list. \
      Only a person can schedule an agent. Before each scheduled prompt, only_if calls a function \
-     allowed as a target. Only false or { run: false } means nothing to do (ok, counts \
-     toward max_fires). Errors and timeouts (half the run, at most 60 s) fail the run before the agent starts. \
+     allowed as a target. It starts the agent with true, { run: true }, { decision: 'allow' } or { context }; false, \
+     { run: false } or { decision: 'skip' }, with reason?, means nothing to do (ok, counts toward max_fires). \
+     Any other answer, null included, an error or a timeout (half the run, at most 60 s) fails the run before the agent starts. \
      The first 4000 characters of string context follow the prompt as one JSON string of data, \
      labelled with the check function, before any quiet request. Slash commands stay unchanged. \
      A scheduled message waits until its chat is free, including while a question or approval is open. This counts toward timeout_ms. \
@@ -98,7 +99,7 @@ pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: 
      totals?, hours?, runs, before? }. A run has status 'running' | 'ok' | 'failed' | 'blocked' | \
      'interrupted' | 'skipped' | 'missed', with error when it did not go well, quiet: true \
      when its agent found nothing to report, nothing_to_do: true when only_if ended an ok run \
-     before the agent started, \
+     before the agent started, with the check's reason if it gave one, \
      webhook: true for a webhook run, skipped_by when somebody asked to skip it, and \
      waited_for when its model could not work (count fires, until the last one): 'limit' at its \
      usage limit, 'provider_away' when its provider did not answer, 'signed_out' when nobody was \

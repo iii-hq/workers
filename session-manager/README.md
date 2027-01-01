@@ -102,7 +102,11 @@ messages, branching/fork, attachments, archive) is documented in the spec and on
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
 Two functions write a session's title, description and metadata.
-`session::set-meta` replaces the whole metadata map with the one it is given.
+`session::set-meta` replaces the whole metadata map with the one it is given,
+all but two keys that others write while a client holds its copy of the map:
+`archived_at` (below) and `context_kept`, what is kept in the conversation's
+Context, stay as stored, present or absent, and `session::patch-meta` is how
+`context_kept` changes.
 `session::patch-meta { session_id, title?, description?, set?, unset?, touch? }`
 merges on the server, under the session's write lock: each key in `set`
 replaces that top-level key whole, each key in `unset` is removed, and every

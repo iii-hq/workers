@@ -1131,7 +1131,8 @@ async fn a_run_with_a_chat_of_its_own_says_which() {
 #[tokio::test(flavor = "multi_thread")]
 async fn only_if_counts_as_a_good_fire_without_a_chat_and_run_now_bypasses_it() {
     let world = World::new();
-    world.serves(SYNC, Duration::ZERO, Ok(json!(false)));
+    let no = json!({ "decision": "skip", "reason": "no orders" });
+    world.serves(SYNC, Duration::ZERO, Ok(no));
     for name in ["harness::send", "harness::status"] {
         world.serves(name, Duration::ZERO, Ok(json!({ "status": "completed" })));
     }
@@ -1165,6 +1166,10 @@ async fn only_if_counts_as_a_good_fire_without_a_chat_and_run_now_bypasses_it() 
     );
     assert_eq!(run.status, RunStatus::Ok);
     assert!(run.nothing_to_do && !run.quiet && run.session_id.is_none());
+    assert_eq!(
+        (run.reason.as_deref(), &run.error),
+        (Some("no orders"), &None)
+    );
     let calls = world.calls_of(SYNC);
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].trace_id.as_ref(), Some(&run.id));

@@ -188,6 +188,9 @@ pub struct Run {
     /// The check said there was nothing to do. No agent was started.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nothing_to_do: bool,
+    /// Why, in the check's words, cut at 300 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// The one run made on return for the fires that were missed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
@@ -283,6 +286,7 @@ impl Run {
             previous_session_id: None,
             quiet: false,
             nothing_to_do: false,
+            reason: None,
             late: false,
             count: None,
             until: None,
@@ -694,6 +698,7 @@ impl Log {
     fn end(&mut self, mut run: Run, one_by_one: bool) {
         self.totals.add(run.status, 1);
         run.error = run.error.map(|error| cut(&error));
+        run.reason = run.reason.map(|reason| cut(&reason));
         // An empty run has no chat. Keep the link on the schedule even when
         // the run that used it has fallen out of history or was counted by hour.
         let mut latest = run.clone();

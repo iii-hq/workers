@@ -68,7 +68,10 @@ export function OnlyIf({
           <Field
             label="Check function"
             htmlFor={`${id}-function`}
-            hint={error ?? 'False or {"run": false} means no work. A failed check stops the run. Run now skips it.'}
+            hint={
+              error ??
+              'It answers true or false, or {"decision": "skip", "reason": "…"}. If the answer is neither yes nor no, the run fails. Run now skips the check.'
+            }
           >
             <Selector
               id={`${id}-function`}

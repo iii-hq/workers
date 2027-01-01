@@ -349,7 +349,7 @@ async fn a_busy_send_repeats_neither_the_check_nor_the_reset() {
         check: Ok(json!(false)),
         ..done()
     };
-    assert_eq!(run(&empty, &definition).await, Outcome::NothingToDo);
+    assert_eq!(run(&empty, &definition).await, Outcome::NothingToDo(None));
     assert_eq!(empty.calls.lock().unwrap().len(), 1);
 
     for by_hand in [false, true] {

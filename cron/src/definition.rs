@@ -165,7 +165,9 @@ pub struct AgentWork {
     #[schemars(with = "bool")]
     pub quiet: Option<bool>,
     /// Before a scheduled run, ask this function whether to start the agent.
-    /// Only false or { "run": false } means nothing to do. A failed check stops the run.
+    /// true, { "run": true }, { "decision": "allow" } or { "context": "..." } starts it.
+    /// false, { "run": false } or { "decision": "skip" } means nothing to do. Any
+    /// other answer, null included, fails the run, as a failed check does.
     /// An update that omits this keeps the existing check. Null removes it.
     #[serde(
         default,

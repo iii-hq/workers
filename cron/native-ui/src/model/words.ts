@@ -173,7 +173,7 @@ export function noteOf(run: Run, clock: Clock): string {
     case 'sent':
       return 'The tick went out. Whoever listens does not say how it went.'
     default: {
-      if (run.nothingToDo) return 'Nothing to do.'
+      if (run.nothingToDo) return run.reason ? `Nothing to do: ${run.reason.replace(/\.$/, '')}.` : 'Nothing to do.'
       if (run.quiet) return 'It found nothing to report.'
       const late =
         run.scheduledAt !== null && run.startedAt !== null ? Math.max(0, run.startedAt - run.scheduledAt) : null

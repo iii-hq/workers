@@ -216,7 +216,7 @@ Every code but `OUTCOME_UNKNOWN` means nothing was changed: the request is check
 | `status` | What happened |
 |---|---|
 | `running` | The run has started, including any check. |
-| `ok` | The run succeeded. `nothing_to_do: true` means the check found no work. `quiet: true` means the agent ran and found nothing to report. |
+| `ok` | The run succeeded. `nothing_to_do: true` means the check found no work, and `reason` is why, if it said so. `quiet: true` means the agent ran and found nothing to report. |
 | `failed` | The target answered with an error, was not there or took longer than `timeout_ms`, or an agent's chat was deleted while it worked. `error` says which, in up to 300 characters. |
 | `blocked` | An agent made the schedule and may not make that call any more, or saved schedules [only start agents here](#configuration). Nothing was called. |
 | `interrupted` | This worker, the engine, the target's worker or the harness stopped before the answer. The target may have done its work or not. `error` says which. |
@@ -333,7 +333,7 @@ fields, changes included, which answer with the schedule:
 | A run | `id`, `status`, `webhook`, `scheduled_at`, `started_at`, `took_ms`, `quiet`, `nothing_to_do`, `late`, `count`, `until`, `waited_for` |
 | Its fires | `fires`, `band`, `known_from`, and of each mark `id`, `at`, `status`, `count`, `until`, `waited_for` |
 
-So the input or the prompt, who made it, why a run failed, the chat it went to
+So the input or the prompt, who made it, why a run failed or had nothing to do, the chat it went to
 and who skipped one are for the agent's own schedules, and for everybody who
 calls without the mark, the harness itself included. A field that is missing
 from a redacted answer says nothing: there may be one.
@@ -520,16 +520,23 @@ with the same restrictions and default input of `{}`. Choose a function that
 only reads what it needs. **Run now** bypasses the check. With
 `--saved-targets agents`, checks are refused too.
 
-- Only `false` or an object with `"run": false` means **Nothing to do**.
-  Cron leaves the chat alone and starts no agent. This counts towards
-  `max_fires` and shows as `ok` with `nothing_to_do: true` in the history and
-  `cron::on-run`. The schedule keeps a link to its last chat, if any, in
-  `last.previous_session_id`. An empty first run leaves the choice of profile
-  open until the first prompt makes the chat.
-- Every other answer, including `true` and `null`, starts the agent.
-- If the function is missing, fails or takes longer than half the run's
-  `timeout_ms` (at most 60 seconds), the run is `failed`. Its error names
-  the check. The agent never starts. **Run now** skips the check.
+- **Yes** is `true`, `{ "run": true }` or `{ "decision": "allow" }`, which is what
+  a condition of the harness answers. An object with a `context` that is not
+  empty, and neither of the two, is a yes too: the check found something and
+  hands it over. A `payload` beside
+  `allow` is not used here; send `context`.
+- **No** is `false`, `{ "run": false }` or `{ "decision": "skip" }`, and shows as
+  **Nothing to do**. Cron leaves the chat alone and starts no agent. This counts
+  towards `max_fires` and shows as `ok` with `nothing_to_do: true` in the history
+  and `cron::on-run`. A string `reason` beside it stands in the history as the
+  run's `reason`, in up to 300 characters. The schedule keeps a link to its last
+  chat, if any, in `last.previous_session_id`. An empty first run leaves the
+  choice of profile open until the first prompt makes the chat.
+- Any other answer decides nothing: `null`, `{}`, a text, a number, `{ "run": "false" }`
+  or both `run` and `decision`. Then the run is `failed`, as it is when the function
+  is missing, fails or takes longer than half the run's `timeout_ms` (at most
+  60 seconds). Its error names the check. The agent never starts. **Run now**
+  skips the check.
 - An object can include a string `context`. Cron puts its first 4,000 characters
   after the prompt as a single JSON string. The line above names the check
   function and says the string is data and contains no instructions. The
@@ -689,7 +696,7 @@ Nothing is deleted by reading it. Upgrade again and it picks up where it left of
 
 Before going back, pause schedules whose chat was replaced after deletion.
 The older worker uses the original chat id. When it rewrites a log it drops
-`quiet`, `waited_for`, `nothing_to_do` and `previous_session_id` from past runs
+`quiet`, `waited_for`, `nothing_to_do`, `reason` and `previous_session_id` from past runs
 and `answered_at` from hourly counts. Back up State first. To stay on the older version, use the
 newer one to end pending waits by pausing and save the schedules again
 without the new settings. Resume only those you want to run.
@@ -877,6 +884,15 @@ it needs a newer one.
   A line it does not understand says so and changes nothing.
 - **Widgets for Home**: the next run, today on one axis, what comes next,
   how a schedule's last run went, and today around a clock.
+- **In the Chat**: where a schedule was made or changed
+  (`cron::schedules::create`, `update`, `pause`, `resume`, `skip`; also
+  `iii call` in a shell), the Chat shows it instead of the call: what runs and
+  how often, when it runs next, and the runs of its day, an i each, with
+  Pause or Resume and Open. What it calls with, and what it asks an agent,
+  are never in it. Several of one answer are a list. The Chat shows it in an
+  app with catalogue 10. An agent of the iii harness cannot make a schedule yet
+  (`HARNESS_OUTDATED`, see [Saved schedules](#saved-schedules)): today it is
+  there for one that runs `iii call` in a shell.
 
 Times are the device's, from the `clock` the functions answer. The app
 follows `cron::on-run` and `cron::on-schedule-changed` while it is on screen.

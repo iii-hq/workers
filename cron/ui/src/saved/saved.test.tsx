@@ -227,12 +227,13 @@ describe('the list of saved schedules', () => {
 
   it('distinguishes an empty run from a failed check', async () => {
     schedules = [
-      row('a', { fires: 1, last: { status: 'ok', nothing_to_do: true } }),
+      row('a', { fires: 1, last: { status: 'ok', nothing_to_do: true, reason: 'no orders' } }),
       row('b', { fires: 1, last: { status: 'failed', error: 'The check timed out. Run now skips the check.' } }),
     ]
     await render()
     const [a, b] = [...view.querySelectorAll('li')].map((li) => li.textContent ?? '')
     expect(a).toContain('Nothing to do')
+    expect(a).toContain('no orders')
     expect(a).not.toContain('Open its chat')
     expect(b).toContain('Failed')
     expect(b).toContain('The check timed out. Run now skips the check.')

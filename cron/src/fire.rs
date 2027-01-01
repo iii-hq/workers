@@ -126,14 +126,38 @@ pub enum Outcome {
     Ok,
     /// It went well, and its agent found nothing to report.
     Quiet,
-    /// The check found nothing to do. No prompt went to a chat.
-    NothingToDo,
+    /// The check found nothing to do, and perhaps said why. No prompt went to
+    /// a chat.
+    NothingToDo(Option<String>),
     CheckFailed(String),
     Failed(String),
     /// The harness refused to make the call.
     Blocked(String),
     /// The answer will never come: the target may have done its work or not.
     Interrupted(String),
+}
+
+/// Whether a check says there is work. It answers `true` or `false`, or as a
+/// condition of the harness does, or with `run`; and one that hands over data
+/// for the prompt has found some. `None` for anything else: it has not decided
+/// anything, so nothing is started on its word.
+fn says_go(answer: &Value) -> Option<bool> {
+    if let Some(go) = answer.as_bool() {
+        return Some(go);
+    }
+    match (answer.get("run"), answer.get("decision")) {
+        (Some(run), None) => run.as_bool(),
+        (None, Some(decision)) => match decision.as_str()? {
+            "allow" => Some(true),
+            "skip" => Some(false),
+            _ => None,
+        },
+        (None, None) => {
+            let data = answer["context"].as_str()?;
+            (!data.trim().is_empty()).then_some(true)
+        }
+        (Some(_), Some(_)) => None,
+    }
 }
 
 /// The run of a schedule, as its target sees it.
@@ -407,8 +431,14 @@ impl Firing<'_> {
             let call = bus.call(self.request(target, patience));
             match tokio::time::timeout(patience, call).await {
                 Ok(Ok(answer)) => {
-                    if answer == false || answer["run"] == false {
-                        return Outcome::NothingToDo;
+                    match says_go(&answer) {
+                        Some(true) => {}
+                        Some(false) => {
+                            let why = answer["reason"].as_str().map(str::trim);
+                            let why = why.filter(|why| !why.is_empty()).map(str::to_string);
+                            return Outcome::NothingToDo(why);
+                        }
+                        None => return failed("did not say yes or no"),
                     }
                     if let Some(text) = answer["context"].as_str() {
                         let data: String = text.chars().take(4000).collect();
@@ -1489,13 +1519,27 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn only_if_needs_a_clear_no_to_leave_the_chat_alone() {
-        for answer in [json!(false), json!({ "run": false, "context": "nothing" })] {
+    async fn only_if_leaves_the_chat_alone_on_a_no_and_keeps_its_reason() {
+        for (answer, why) in [
+            (json!(false), None),
+            (json!({ "run": false, "context": "nothing" }), None),
+            (
+                json!({ "run": false, "reason": "no orders" }),
+                Some("no orders"),
+            ),
+            (json!({ "decision": "skip" }), None),
+            (json!({ "decision": "skip", "reason": " " }), None),
+            (
+                json!({ "decision": "skip", "reason": "no orders" }),
+                Some("no orders"),
+            ),
+        ] {
             let harness = Harness {
                 check: Ok(answer),
                 ..Harness::with(&[])
             };
-            assert_eq!(run(&harness, &checked()).await, Outcome::NothingToDo);
+            let ended = Outcome::NothingToDo(why.map(str::to_string));
+            assert_eq!(run(&harness, &checked()).await, ended);
             let calls = harness.calls.lock().unwrap();
             assert_eq!(calls.len(), 1);
             assert_eq!(calls[0].function_id, CHECK);
@@ -1503,16 +1547,18 @@ mod tests {
             assert_eq!(calls[0].payload, json!({ "team": 3 }));
             assert_eq!(calls[0].trace_id.as_deref(), Some("r1"));
         }
-        for check in [
-            Ok(json!(true)),
-            Ok(Value::Null),
-            Ok(json!("false")),
-            Ok(json!(0)),
-            Ok(json!([false])),
-            Ok(json!({ "run": "false", "context": 7 })),
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_if_starts_the_agent_on_a_yes() {
+        for answer in [
+            json!(true),
+            json!({ "run": true, "context": 7 }),
+            json!({ "decision": "allow" }),
+            json!({ "decision": "allow", "payload": { "orders": 2 } }),
         ] {
             let harness = Harness {
-                check,
+                check: Ok(answer),
                 ..Harness::with(&[json!({ "status": "completed" })])
             };
             assert_eq!(run(&harness, &checked()).await, Outcome::Ok);
@@ -1526,6 +1572,37 @@ mod tests {
                     .unwrap()
                     .contains("Data from")
             );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_if_fails_the_run_on_an_answer_that_is_neither_yes_nor_no() {
+        for answer in [
+            Value::Null,
+            json!("false"),
+            json!(0),
+            json!([false]),
+            json!({}),
+            json!({ "run": "false", "context": "Two orders" }),
+            json!({ "run": null }),
+            json!({ "context": 7 }),
+            json!({ "context": " " }),
+            json!({ "decision": "maybe" }),
+            json!({ "decision": false }),
+            json!({ "run": true, "decision": "skip" }),
+        ] {
+            let harness = Harness {
+                check: Ok(answer.clone()),
+                ..Harness::with(&[])
+            };
+            let Outcome::CheckFailed(why) = run(&harness, &checked()).await else {
+                panic!("{answer} started the agent or counted as a no");
+            };
+            assert!(
+                why.contains(CHECK) && why.contains("did not say yes or no"),
+                "{why}"
+            );
+            assert_eq!(harness.calls.lock().unwrap().len(), 1, "{answer}");
         }
     }
 
@@ -1626,6 +1703,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn only_if_a_short_run_can_see_an_agent_finish_after_the_first_look() {
         let harness = Harness {
+            check: Ok(json!(true)),
             check_delay: Duration::from_secs(2),
             ..Harness::with(&[
                 Value::Null, // The profile lookup.
