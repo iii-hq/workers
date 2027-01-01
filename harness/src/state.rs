@@ -1034,7 +1034,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 17] = [
+const PRIVATE_SCOPES: [&str; 18] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1063,6 +1063,8 @@ const PRIVATE_SCOPES: [&str; 17] = [
     crate::said::SCOPE,
     // Command lines, which `shell::list` keeps from agents.
     crate::background::SCOPE,
+    // Messages no agent may read before the person allows them.
+    crate::tell::held::SCOPE,
 ];
 
 pub(crate) fn is_binding_scope(scope: &str) -> bool {
@@ -1085,6 +1087,7 @@ fn is_written_whole(scope: &str) -> bool {
                 | crate::said::SCOPE
                 | crate::linked_items::standing::SCOPE
                 | crate::background::SCOPE
+                | crate::tell::held::SCOPE
         )
 }
 
@@ -1172,6 +1175,9 @@ pub struct QueuedMessage {
     pub entry_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Value>,
+    /// The chat whose agent sent it; absent when none is known to have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<crate::calling_chat::Sender>,
     /// How the message reached the session: `direct` is a person (or a
     /// client acting as one), `notification` an observer or system notice,
     /// `invoked-agent` a sub-agent's opening task. Absent on rows parked by
@@ -1910,6 +1916,7 @@ mod tests {
                 message: AgentMessage::user_text("hi"),
                 entry_id: format!("e_{id}"),
                 origin: None,
+                sender: None,
                 channel: None,
                 written_at: None,
                 turn_opts: None,
@@ -1964,6 +1971,7 @@ mod tests {
             crate::limits::SCOPE,
             crate::said::SCOPE,
             crate::background::SCOPE,
+            crate::tell::held::SCOPE,
         ] {
             assert!(
                 is_binding_scope(scope),

@@ -87,7 +87,7 @@ async fn a_harness_that_takes_instructions_gets_them_in_every_turn_of_the_conver
     assert_eq!(last_turn(&stack)["instructions"], "You are Home.");
     end(&stack).await;
     let fired = AgentMessage::user_text("[notification] it fired");
-    inject(&stack.deps, "s1", fired, Some("e_1"), None)
+    inject(&stack.deps, "s1", fired, Some("e_1"), Marks::default())
         .await
         .unwrap();
     assert_eq!(last_turn(&stack)["instructions"], "You are Home.");
@@ -241,7 +241,7 @@ async fn whoever_knows_that_nothing_holds_it_sends_and_it_stays_known() {
     say(&stack, "from Chats", chats()).await;
     end(&stack).await;
     let fired = AgentMessage::user_text("[notification] it fired");
-    inject(&stack.deps, "s1", fired, Some("e_1"), None)
+    inject(&stack.deps, "s1", fired, Some("e_1"), Marks::default())
         .await
         .unwrap();
     assert_eq!(stack.calls(TURN).len(), 4);
@@ -279,7 +279,9 @@ async fn a_harness_that_stops_holding_them_gets_nothing_more_until_the_person_kn
     let error = retry(&stack.deps, "s1").await.unwrap_err();
     assert_eq!(error.rejected_code().as_deref(), Some("limits_not_held"));
     let fired = AgentMessage::user_text("[notification] it fired");
-    inject(&stack.deps, "s1", fired, None, None).await.unwrap();
+    inject(&stack.deps, "s1", fired, None, Marks::default())
+        .await
+        .unwrap();
     assert_eq!(stack.calls(TURN).len(), 1);
 
     // The person knows now: what waited goes first.
@@ -360,7 +362,7 @@ async fn limits_stay_with_the_conversation_and_never_reach_the_worker_whole() {
     }
     end(&stack).await;
     let fired = AgentMessage::user_text("[notification] it fired");
-    inject(&stack.deps, "s1", fired, Some("e_1"), None)
+    inject(&stack.deps, "s1", fired, Some("e_1"), Marks::default())
         .await
         .unwrap();
     assert_eq!(stack.calls(TURN).len(), 4);
@@ -629,13 +631,13 @@ async fn the_worker_knows_which_messages_a_person_wrote() {
     end(&stack).await;
     let agent: SendRequest = request(json!({ "session_id": "s1", "message": "!ls",
         "idempotency_key": "k4", "options": chats() }));
-    crate::functions::send::handle_from_invoke(&stack.deps, agent, "s_other", false)
+    crate::functions::send::handle_from_invoke(&stack.deps, agent, "s_other", false, None)
         .await
         .unwrap();
     assert_eq!(person(last_turn(&stack)), None);
     end(&stack).await;
     let fired = AgentMessage::user_text("!ls");
-    inject(&stack.deps, "s1", fired, Some("e_1"), None)
+    inject(&stack.deps, "s1", fired, Some("e_1"), Marks::default())
         .await
         .unwrap();
     assert_eq!(person(last_turn(&stack)), None);
