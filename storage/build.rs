@@ -8,4 +8,11 @@ fn main() {
     );
 
     ui_build::ensure_console_ui(&["dist/page.js", "dist/page-body.js", "dist/styles.css"]);
+    ui_build::ensure_built(&ui_build::Frontend {
+        dir: "native-ui",
+        assets: &["dist/native.js", "dist/native.messages.json"],
+        packages: &["packages/native-ui"],
+        extra: &[],
+        skip_env: "SKIP_UI_BUILD",
+    });
 }

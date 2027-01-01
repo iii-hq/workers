@@ -12,6 +12,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   type CSSProperties,
   type DragEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -31,8 +32,10 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
-import { savedState, useSavedState } from '@/hooks/use-saved-state'
+import type { SingleConversations } from '@/hooks/use-single-conversations'
+import { useUnsentRows, useUnsentTexts } from '@/hooks/use-unsent-rows'
 import type { ChatProject } from '@/lib/backend/projects'
+import { browserListState } from '@/lib/browser-list-state'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { moveBeside, useChatListArrangement } from '@/lib/chat-list-arrangement'
@@ -78,6 +81,10 @@ import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
 import { ConversationGroupHeader } from './ConversationGroupHeader'
 import { ConversationRow } from './ConversationRow'
+import { UndoNotice } from './UndoNotice'
+import { UnreadPinned } from './UnreadPinned'
+import { UnsentChatRow } from './UnsentChatRow'
+import { useUndoableList } from './use-undoable-list'
 import './conversation-tree.css'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -107,13 +114,19 @@ interface ConversationSidebarProps {
   onAddProject?: () => void
   /** Import conversations from a file — a quiet action beside the list title. */
   onImport?: () => void
+  /** Shows above the usage footer. */
+  notice?: ReactNode
   /** Start a chat scoped to a project folder — a project header's plus. */
   onCreateInProject?: (path: string) => void
   onSelect: (id: string) => void
   /** Add the next page of older chats; absent once every chat is listed. */
   onLoadMore?: () => Promise<void>
+  /** Reads the pinned chats the list doesn't hold; absent until it was read. */
+  single?: SingleConversations
   onRename: (id: string, title: string) => void
   onRemove: (id: string) => void
+  /** Discard a chat that was written but never sent. */
+  onDiscardDraft?: (id: string, keyboard: boolean) => void
   /**
    * The engine's chat projects (chat-projects §1.3.1); absent on an engine
    * without them, where Project groups by folder as before.
@@ -177,11 +190,27 @@ const LEGACY_GROUPING_KEY = 'iii-chat-grouping'
  */
 const GROUPING_CHOSEN_KEY = 'iii-chat-grouping-chosen'
 
-const SAVED_GROUPING_CHOSEN = savedState<boolean>({
-  key: GROUPING_CHOSEN_KEY,
-  parse: (raw) => raw === '1',
-  format: (chosen) => (chosen ? '1' : null),
-})
+function loadGroupingChosen(): boolean {
+  try {
+    return window.localStorage.getItem(GROUPING_CHOSEN_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function saveGroupingChosen(): void {
+  try {
+    window.localStorage.setItem(GROUPING_CHOSEN_KEY, '1')
+  } catch {
+    // best-effort persistence
+  }
+}
+
+const groupingChoice = browserListState(
+  GROUPING_CHOSEN_KEY,
+  loadGroupingChosen,
+  saveGroupingChosen,
+)
 
 /**
  * A navigation row at the top of the sidebar (New chat, Search): an icon
@@ -213,41 +242,60 @@ function ShortcutHint({ id }: { id: KeybindingActionId }) {
 }
 
 /** The quiet icon buttons beside the list title and along the bottom row. */
-const savedSet = (key: string) =>
-  savedState<Set<string>>({
-    key,
-    parse(raw) {
-      try {
-        const ids: unknown = JSON.parse(raw ?? '[]')
-        return new Set(
-          Array.isArray(ids)
-            ? ids.filter((id): id is string => typeof id === 'string')
-            : [],
-        )
-      } catch {
-        return new Set()
-      }
-    },
-    format: (ids) => JSON.stringify([...ids]),
-  })
-const SAVED_COLLAPSED_NODES = savedSet(TREE_COLLAPSED_KEY)
-const SAVED_INACTIVE_SHOWN = savedSet(INACTIVE_SHOWN_KEY)
-const SAVED_COLLAPSED_GROUPS = savedSet(GROUPS_COLLAPSED_KEY)
+function loadStringSet(storageKey: string): Set<string> {
+  if (typeof window === 'undefined') return new Set()
+  try {
+    const raw = window.localStorage.getItem(storageKey)
+    if (!raw) return new Set()
+    const arr = JSON.parse(raw)
+    return Array.isArray(arr)
+      ? new Set(arr.filter((x): x is string => typeof x === 'string'))
+      : new Set()
+  } catch {
+    return new Set()
+  }
+}
 
-const SAVED_LIST_VIEW = savedState<ConversationListView>({
-  key: LIST_VIEW_KEY,
-  parse(raw) {
-    try {
-      return parseConversationListView(
-        raw ? JSON.parse(raw) : undefined,
-        window.localStorage.getItem(LEGACY_GROUPING_KEY),
-      )
-    } catch {
-      return DEFAULT_CONVERSATION_LIST_VIEW
-    }
-  },
-  format: (view) => JSON.stringify(view),
-})
+function persistStringSet(storageKey: string, set: Set<string>): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(storageKey, JSON.stringify([...set]))
+  } catch {
+    // best-effort persistence
+  }
+}
+
+function loadListView(): ConversationListView {
+  if (typeof window === 'undefined') return DEFAULT_CONVERSATION_LIST_VIEW
+  try {
+    const raw = window.localStorage.getItem(LIST_VIEW_KEY)
+    return parseConversationListView(
+      raw ? JSON.parse(raw) : undefined,
+      window.localStorage.getItem(LEGACY_GROUPING_KEY),
+    )
+  } catch {
+    return DEFAULT_CONVERSATION_LIST_VIEW
+  }
+}
+
+function saveListView(view: ConversationListView): void {
+  try {
+    window.localStorage.setItem(LIST_VIEW_KEY, JSON.stringify(view))
+  } catch {
+    // best-effort persistence
+  }
+}
+
+const savedSet = (key: string) =>
+  browserListState<Set<string>>(
+    key,
+    () => loadStringSet(key),
+    (set) => persistStringSet(key, set),
+  )
+const foldedNodes = savedSet(TREE_COLLAPSED_KEY)
+const unfoldedInactive = savedSet(INACTIVE_SHOWN_KEY)
+const foldedGroups = savedSet(GROUPS_COLLAPSED_KEY)
+const listView = browserListState(LIST_VIEW_KEY, loadListView, saveListView)
 
 export function ConversationSidebar({
   conversations,
@@ -258,11 +306,14 @@ export function ConversationSidebar({
   onClose,
   onAddProject,
   onImport,
+  notice,
   onCreateInProject,
   onSelect,
   onLoadMore,
+  single,
   onRename,
   onRemove,
+  onDiscardDraft,
   chatProjects,
   defaultFolder,
   onSaveDetails,
@@ -274,38 +325,29 @@ export function ConversationSidebar({
 }: ConversationSidebarProps) {
   /* Per-node tree collapse state, persisted so a folded sub-agent subtree
  stays folded across reloads. Default expanded. */
-  const [collapsedNodes, setCollapsedNodes] = useSavedState(
-    SAVED_COLLAPSED_NODES,
-  )
+  const collapsedNodes = foldedNodes.use()
 
   /* A parent lists only its live sub-agents; the inactive ones fold behind
      "Show N inactive", remembered per parent once opened. */
-  const [inactiveShown, setInactiveShown] = useSavedState(SAVED_INACTIVE_SHOWN)
-  const toggleInactive = useCallback(
-    (parentId: string) => {
-      setInactiveShown((prev) => {
-        const next = new Set(prev)
-        if (next.has(parentId)) next.delete(parentId)
-        else next.add(parentId)
-        return next
-      })
-    },
-    [setInactiveShown],
-  )
+  const inactiveShown = unfoldedInactive.use()
+  const toggleInactive = useCallback((parentId: string) => {
+    unfoldedInactive.update((prev) => {
+      const next = new Set(prev)
+      if (next.has(parentId)) next.delete(parentId)
+      else next.add(parentId)
+      return next
+    })
+  }, [])
 
   /* Section collapse state. Group keys carry their mode, so one set covers
  both groupings without either overwriting the other. */
-  const [collapsedGroups, setCollapsedGroups] = useSavedState(
-    SAVED_COLLAPSED_GROUPS,
-  )
+  const collapsedGroups = foldedGroups.use()
 
   /* Kinds shown, grouping and order — one record, one Clear filters. */
-  const [view, setView] = useSavedState(SAVED_LIST_VIEW)
+  const view = listView.use()
   /* Project is the default grouping while the engine has projects and the
      reader has not picked one on this device. */
-  const [groupingChosen, setGroupingChosen] = useSavedState(
-    SAVED_GROUPING_CHOSEN,
-  )
+  const groupingChosen = groupingChoice.use()
   const projectsMode = chatProjects !== undefined
   const defaultGrouping: ConversationGrouping =
     projectsMode && (chatProjects?.length ?? 0) > 0
@@ -329,10 +371,10 @@ export function ConversationSidebar({
   )
   const changeView = useCallback(
     (next: ConversationListView) => {
-      if (next.grouping !== grouping) setGroupingChosen(true)
-      setView(next)
+      if (next.grouping !== grouping) groupingChoice.update(() => true)
+      listView.update(() => next)
     },
-    [grouping, setGroupingChosen, setView],
+    [grouping],
   )
   /* Chat projects showing every root, past the first three. */
   const [projectsExpanded, setProjectsExpanded] = useState<Set<string>>(
@@ -346,17 +388,13 @@ export function ConversationSidebar({
       return next
     })
   }, [])
-  const { pinned: savedPinned, togglePin, movePin } = usePinnedConversations()
+  const pins = usePinnedConversations()
+  const { pinned: savedPinned, movePin } = pins
 
-  const {
-    arrangement,
-    archivedChats,
-    archivedGroups,
-    toggleArchiveChat,
-    toggleArchiveGroup,
-    moveRow,
-    moveGroup,
-  } = useChatListArrangement()
+  const filing = useChatListArrangement()
+  const { arrangement, archivedChats, archivedGroups, moveRow, moveGroup } =
+    filing
+  const undoable = useUndoableList(pins, filing)
 
   /* Pinned chats, a project's chats and the projects themselves rearrange by
  drag, each within its own scope (a pin never lands among a project's chats).
@@ -527,31 +565,25 @@ export function ConversationSidebar({
     },
     [drag, glide],
   )
-  const toggleNode = useCallback(
-    (id: string) => {
-      setCollapsedNodes((prev) => {
-        const next = new Set(prev)
-        if (next.has(id)) next.delete(id)
-        else next.add(id)
-        return next
-      })
-    },
-    [setCollapsedNodes],
-  )
+  const toggleNode = useCallback((id: string) => {
+    foldedNodes.update((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }, [])
 
   /* Archived sections start folded, so their entry in the set means open. */
-  const toggleGroup = useCallback(
-    (key: string, archived = false) => {
-      const entry = archived ? OPEN_PREFIX + key : key
-      setCollapsedGroups((prev) => {
-        const next = new Set(prev)
-        if (next.has(entry)) next.delete(entry)
-        else next.add(entry)
-        return next
-      })
-    },
-    [setCollapsedGroups],
-  )
+  const toggleGroup = useCallback((key: string, archived = false) => {
+    const entry = archived ? OPEN_PREFIX + key : key
+    foldedGroups.update((prev) => {
+      const next = new Set(prev)
+      if (next.has(entry)) next.delete(entry)
+      else next.add(entry)
+      return next
+    })
+  }, [])
   const isFolded = useCallback(
     (group: { key: string; archived?: boolean }) =>
       group.archived
@@ -560,8 +592,12 @@ export function ConversationSidebar({
     [collapsedGroups],
   )
 
-  /* A chat joins the list on its first send: an unsent "new chat" is a
- local draft with nothing to show yet. The kind filter runs on the flat
+  /* What was written and never sent leads the list, whatever it is filtered
+ or grouped by. */
+  const unsent = useUnsentRows(conversations, activeId)
+  const unsentText = useUnsentTexts(conversations, activeId)
+
+  /* A chat joins the list itself on its first send. The kind filter runs on the flat
  list before the tree is built, judging each row by its root's kind, so
  hiding a kind hides whole subtrees and search matches inside them alike. */
   const started = useMemo(
@@ -578,6 +614,15 @@ export function ConversationSidebar({
     () => new Map(conversations.map((c) => [c.id, c])),
     [conversations],
   )
+  /* Pinned chats show however old they are, so the ones the list doesn't hold
+     are read by themselves. Also when no older page is left: a side chat that
+     was kept is on none. */
+  useEffect(() => {
+    single?.read([...savedPinned].filter((id) => !byId.has(id)))
+  }, [single, savedPinned, byId])
+  const unreadPinned = (single?.unread ?? []).filter(
+    (id) => savedPinned.has(id) && !byId.has(id),
+  ).length
   /* A row wears its kind only when the list mixes kinds; with one kind on
  show the tag would just repeat the filter. */
   const tagKinds = view.kinds.length > 1
@@ -688,8 +733,13 @@ export function ConversationSidebar({
  renders. */
   const windowed = typeof ResizeObserver !== 'undefined'
   const items = useMemo(
-    () =>
-      sections.flatMap(({ group, count, rows, hidden }) => {
+    () => [
+      ...unsent.map((draft) => ({
+        kind: 'unsent' as const,
+        key: draft.conversation.id,
+        draft,
+      })),
+      ...sections.flatMap(({ group, count, rows, hidden }) => {
         // A project folder heads its own chats; date buckets stay labels.
         const project =
           Boolean(group.chatProject) ||
@@ -752,7 +802,8 @@ export function ConversationSidebar({
             : []),
         ]
       }),
-    [sections, headers, isFolded, projectsExpanded],
+    ],
+    [unsent, sections, headers, isFolded, projectsExpanded],
   )
   const [focusedKey, setFocusedKey] = useState<string | null>(null)
   const heldIndexes = useMemo(() => {
@@ -792,7 +843,8 @@ export function ConversationSidebar({
         noProjectRowFolder(item.group, item.row, defaultFolder)
           ? 16
           : 0
-      return (narrow ? 45 : 33) + folderLine - (item?.stacked ? 1 : 0)
+      const stacked = item?.kind === 'row' && item.stacked
+      return (narrow ? 45 : 33) + folderLine - (stacked ? 1 : 0)
     },
     [items, narrow, defaultFolder],
   )
@@ -900,22 +952,14 @@ export function ConversationSidebar({
         agentSwitch={agentSwitch}
         conversations={conversations}
         finishedUnseen={finishedUnseen?.has(c.id) ?? false}
+        unsentText={unsentText.get(c.id)}
         pinned={pinned.has(c.id)}
-        onTogglePin={group.archived ? undefined : () => togglePin(c.id)}
+        onTogglePin={group.archived ? undefined : () => undoable.pin(c.id)}
         archived={depth === 0 && archivedChats.has(c.id)}
         // Under No project, a chat with a folder says which: nothing else
         // in the list shows it.
         folder={noProjectRowFolder(group, row, defaultFolder) ?? undefined}
-        onToggleArchive={
-          depth === 0
-            ? () => {
-                // An archived chat leaves Pinned too: it is out of the way.
-                if (!archivedChats.has(c.id) && pinned.has(c.id))
-                  togglePin(c.id)
-                toggleArchiveChat(c.id)
-              }
-            : undefined
-        }
+        onToggleArchive={depth === 0 ? () => undoable.archive(c.id) : undefined}
         reorder={
           depth === 0 &&
           !group.archived &&
@@ -970,7 +1014,7 @@ export function ConversationSidebar({
       ? {
           move: reorder,
           archived: archivedGroups.has(group.key),
-          onToggleArchive: () => toggleArchiveGroup(group.key),
+          onToggleArchive: () => undoable.archiveProject(group.key),
         }
       : undefined
     const harness = group.harnessId
@@ -1073,7 +1117,17 @@ export function ConversationSidebar({
       data-stacked={item.kind === 'row' && item.stacked ? '' : undefined}
       onFocusCapture={() => setFocusedKey(item.key)}
     >
-      {item.kind === 'empty' ? (
+      {item.kind === 'unsent' ? (
+        <UnsentChatRow
+          {...item.draft}
+          active={item.key === activeId}
+          projects={chatProjects}
+          onSelect={() => onSelect(item.key)}
+          onDiscard={
+            onDiscardDraft && ((keyboard) => onDiscardDraft(item.key, keyboard))
+          }
+        />
+      ) : item.kind === 'empty' ? (
         <div className={cn(uiClasses.treeItem, 'conversation-project-empty')}>
           <span className={uiClasses.treeItemLabel}>No conversations yet</span>
         </div>
@@ -1206,6 +1260,13 @@ export function ConversationSidebar({
       <div role="status" className="sr-only">
         {moveAnnouncement}
       </div>
+      {single ? (
+        <UnreadPinned
+          count={unreadPinned}
+          reading={single.readingUnread}
+          onRetry={single.readUnread}
+        />
+      ) : null}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the drop zone of the rows' own drag, which the menus' Move up / Move down mirror for the keyboard. */}
       <div
         ref={listRef}
@@ -1213,27 +1274,7 @@ export function ConversationSidebar({
         onDrop={onListDrop}
         className="conversation-list-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1"
       >
-        {sections.length === 0 ? (
-          <div className="flex flex-col items-start gap-2 px-2.5 py-6 font-inter text-base text-ink-ghost sm:text-sm">
-            {started.length === 0 ? (
-              'No chats yet. Start one with New chat.'
-            ) : (
-              <>
-                {/* Every chat is hidden by the kind filter, not missing:
- say so, and put the way back one click away. */}
-                No chats match these filters.
-                <Button
-                  variant="quiet"
-                  size="sm"
-                  className="-ml-2.5"
-                  onClick={() => changeView(viewDefaults)}
-                >
-                  Clear filters
-                </Button>
-              </>
-            )}
-          </div>
-        ) : (
+        {items.length > 0 ? (
           <div
             className={cn(
               uiClasses.tree,
@@ -1259,14 +1300,37 @@ export function ConversationSidebar({
                 )
               : items.map(renderItem)}
           </div>
-        )}
+        ) : null}
+        {sections.length === 0 &&
+        (started.length > 0 || unsent.length === 0) ? (
+          <div className="flex flex-col items-start gap-2 px-2.5 py-6 font-inter text-base text-ink-ghost sm:text-sm">
+            {started.length === 0 ? (
+              'No chats yet. Start one with New chat.'
+            ) : (
+              <>
+                {/* Every chat is hidden by the kind filter, not missing:
+ say so, and put the way back one click away. */}
+                No chats match these filters.
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  className="-ml-2.5"
+                  onClick={() => changeView(viewDefaults)}
+                >
+                  Clear filters
+                </Button>
+              </>
+            )}
+          </div>
+        ) : null}
         {/* Below the empty state too: the chats a filter keeps may all be
             older than the listed ones. */}
         {onLoadMore ? <LoadMore onLoadMore={onLoadMore} /> : null}
       </div>
+      <UndoNotice />
       {/* Claude Code accounts' week (chat-projects §4.3.3): whenever the
           list shows, on an engine with the whole feature. */}
-      <UsageFooter />
+      <UsageFooter notice={notice} />
     </div>
   )
 }

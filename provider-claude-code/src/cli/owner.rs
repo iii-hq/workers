@@ -154,8 +154,10 @@ impl Worker {
     /// Follows the copy `new` of conversation `id` from its start, past
     /// what was handled. Answers whether the id changed.
     pub fn adopt_copy(self: &Arc<Self>, id: &str, new: &str) -> bool {
+        let left = self.with(id, |s| s.claude_session_id.clone()).flatten();
         let changed = self.with(id, |s| adopt(s, new)) == Some(true);
         if changed {
+            self.left_for_a_copy(left);
             self.save_state();
         }
         changed
@@ -170,7 +172,7 @@ impl Worker {
         claude: &str,
         cwd: Option<&str>,
     ) -> Option<String> {
-        let adopted = {
+        let (adopted, left) = {
             let mut w = self.world();
             if let Some(s) = w
                 .sessions
@@ -188,9 +190,11 @@ impl Worker {
                 // Two copies on their way: the id says nothing of which.
                 return None;
             }
+            let left = s.claude_session_id.clone();
             adopt(s, claude);
-            s.session_id.clone()
+            (s.session_id.clone(), left)
         };
+        self.left_for_a_copy(left);
         tracing::info!(session = %adopted, claude = %claude, "the copy's Claude session id, named by Claude Code");
         self.save_state();
         Some(adopted)
@@ -707,6 +711,7 @@ esac
             })
             .unwrap();
         assert_eq!(claude.as_deref(), Some("u2"));
+        assert_eq!(w.terminals().answered, ["u1"]);
         assert_eq!(offset, 0);
         assert_eq!(floor.as_deref(), Some("2026-12-13T13:30:00.000Z"));
         assert!(pane::shows_prompt(&pane.screen()));
@@ -756,12 +761,14 @@ esac
                 waits_ms: None,
                 own_settings: true,
                 limited: false,
+                auto_compact: None,
             });
         });
         let want = crate::cli::sess::Want {
             model: None,
             effort: None,
             skip_permissions: None,
+            auto_compact: None,
         };
         let started = w.ensure_claude("c1", &want).await;
         assert!(
@@ -820,12 +827,14 @@ esac
                 waits_ms: None,
                 own_settings: true,
                 limited: false,
+                auto_compact: None,
             })
         });
         let want = crate::cli::sess::Want {
             model: None,
             effort: None,
             skip_permissions: None,
+            auto_compact: None,
         };
         let error = match w.ensure_claude("c1", &want).await {
             Err(crate::cli::turns::EnsureError::Failed(reason)) => reason,
@@ -1004,6 +1013,7 @@ esac
         assert_eq!(claude.as_deref(), Some("u9"));
         assert!(!pending);
         assert_eq!(offset, 0);
+        assert_eq!(w.terminals().answered, ["u1"]);
         // Two copies on their way: an id without a folder says nothing.
         let mut other = crate::cli::sess::Sess::new("c2", "/home/dev/app");
         other.copy_pending = true;

@@ -5,7 +5,8 @@
 //!   `ui/dist/page-body.js` and `ui/dist/styles.css`;
 //! - `src/native_ui.rs` embeds the native app for the iii app,
 //!   `native-ui/dist/native.js` (which bundles the `@iii-dev/native-ui` SDK)
-//!   and `native.widgets.json`, what its widgets for Home are.
+//!   and `native.widgets.json` and `native.messages.json`, what its widgets
+//!   for Home and its message of the Chat are.
 //!
 //! Set `SKIP_UI_BUILD=1` to use the existing `dist/` outputs of both as-is.
 
@@ -16,7 +17,11 @@ fn main() {
     ui_build::ensure_console_ui(&["dist/page.js", "dist/page-body.js", "dist/styles.css"]);
     ui_build::ensure_built(&ui_build::Frontend {
         dir: "native-ui",
-        assets: &["dist/native.js", "dist/native.widgets.json"],
+        assets: &[
+            "dist/native.js",
+            "dist/native.widgets.json",
+            "dist/native.messages.json",
+        ],
         packages: &["packages/native-ui"],
         extra: &[],
         skip_env: "SKIP_UI_BUILD",

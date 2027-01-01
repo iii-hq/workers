@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -61,10 +63,10 @@ const list: Conversation[] = [
   conversation('Regex for log lines', 10, { workingDir: '/home/u/scratch' }),
 ]
 
-function render(
-  props: Partial<Parameters<typeof ConversationSidebar>[0]> = {},
-) {
-  return renderToStaticMarkup(
+type Props = Partial<Parameters<typeof ConversationSidebar>[0]>
+
+function sidebar(props: Props) {
+  return (
     <TooltipProvider>
       <ConversationSidebar
         conversations={list}
@@ -76,8 +78,22 @@ function render(
         onNewProject={vi.fn()}
         {...props}
       />
-    </TooltipProvider>,
+    </TooltipProvider>
   )
+}
+
+const render = (props: Props = {}) => renderToStaticMarkup(sidebar(props))
+
+/** On a page: a list reads what the browser keeps as it opens. */
+async function open(props: Props) {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  await act(async () => root.render(sidebar(props)))
+  const html = host.innerHTML
+  await act(async () => root.unmount())
+  vi.unstubAllGlobals()
+  return html
 }
 
 afterEach(() => window.localStorage.clear())
@@ -140,7 +156,7 @@ describe('the list grouped by project (§1.3.1)', () => {
     )
   })
 
-  it('keeps the folder grouping and one-line rows on an engine without projects', () => {
+  it('keeps the folder grouping and one-line rows on an engine without projects', async () => {
     window.localStorage.setItem('iii-chat-grouping-chosen', '1')
     window.localStorage.setItem(
       'iii-chat-list-view',
@@ -150,7 +166,7 @@ describe('the list grouped by project (§1.3.1)', () => {
         sort: 'activity',
       }),
     )
-    const html = render({ chatProjects: undefined })
+    const html = await open({ chatProjects: undefined })
     expect(html).not.toContain('New project')
     expect(html).not.toContain('No conversations yet')
     expect(html).toContain('No project')

@@ -5,7 +5,7 @@ use iii_chat_protocol::chain::{Chain, LINK_DOMAIN, LinkBody, PersonKey, create};
 use iii_chat_protocol::conversation::{
     Conversation, EpochKey, KeyBatch, Kind, Op, channel_id, channel_name, direct_id,
 };
-use iii_chat_protocol::entry::{Author, Body, Content, Entry, FileRef};
+use iii_chat_protocol::entry::{Author, Body, Content, Entry, FileRef, Text};
 use iii_chat_protocol::keys::{DataKey, MachineKeys, MachineKind, SealKeys};
 use iii_chat_protocol::{Signed, check_id, codes};
 
@@ -39,13 +39,10 @@ impl Person {
 }
 
 fn text(text: &str) -> Content {
-    Content::Text {
+    Content::Text(Text {
         text: text.into(),
-        thread: None,
-        files: vec![],
-        mentions: vec![],
-        agent: false,
-    }
+        ..Text::default()
+    })
 }
 
 #[test]
@@ -405,13 +402,11 @@ fn an_id_is_never_a_path() {
             width: None,
             height: None,
         };
-        let content = Content::Text {
+        let content = Content::Text(Text {
             text: "x".into(),
-            thread: None,
             files: vec![file],
-            mentions: vec![],
-            agent: false,
-        };
+            ..Text::default()
+        });
         assert!(content.check().is_err(), "{id}");
     }
 }

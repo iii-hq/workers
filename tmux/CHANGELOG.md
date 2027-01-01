@@ -65,6 +65,9 @@
   `move_error` of a pinned pane that went along with a switch, whose words the apps look for.
 - The tmux page shows the last session tree and listening ports while it checks
   them again. It waits for the new list before attaching to a session.
+- `tmux::accounts::login_start` answers `not_installed` on a computer without Claude Code; it
+  was `failed`, like a sign-in that went wrong. What the worker and its page say there gives
+  the native installer's command, no longer npm's, and says the ADE can install it.
 
 ### Fixed
 

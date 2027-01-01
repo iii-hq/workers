@@ -61,6 +61,7 @@ import type { BranchContext, BranchRef, GitWindowRequest } from './branch-menu'
 import { type Beside, besideOf, Flyout, useHoverIntent } from './flyout'
 import { usePageServices } from './page-services'
 import { basename } from './paths'
+import type { PushTarget } from './push'
 import type { WorktreesPage } from './use-worktree-ops'
 import {
   BranchNameForm,
@@ -79,7 +80,6 @@ import {
   type Branch,
   branchOf,
   groupBranches,
-  type PushTarget,
   type Worktree,
   type WorktreeList,
   worktreeAt,
@@ -196,10 +196,11 @@ function entriesOf(list: WorktreeList): Entry[] {
   return entries
 }
 
-/** What a push would do, for its confirmation. */
+/** What a push would do, for its confirmation, whose title names the target. */
 export function pushDescription(push: { branch: string; target: PushTarget } | null): string | undefined {
   if (push === null) return undefined
   const { target } = push
+  if (target.tracks !== null) return `${push.branch} tracks ${target.tracks}, which stays as it is.`
   if (target.setUpstream) return `${push.branch} has no upstream yet: ${target.name} becomes it.`
   if (target.ahead === null) return undefined
   if (target.ahead === 0) return `${target.name} already has every commit of ${push.branch}.`
@@ -1156,9 +1157,11 @@ export const WorktreeMenu = memo(function WorktreeMenu({
                   </div>
                 ) : null}
                 {topForm !== null && list !== null ? (
-                  // Keys typed in the form stay out of the menu's typeahead.
+                  // Keys typed in the form stay out of the menu's typeahead. Each form is a
+                  // new one: what is typed or being written in one never moves into another.
                   // biome-ignore lint/a11y/noStaticElementInteractions: only keeps typing inside the form
                   <div
+                    key={topForm}
                     className="shui-wt-menu-create"
                     onKeyDown={(event) => event.key !== 'Escape' && event.stopPropagation()}
                   >
