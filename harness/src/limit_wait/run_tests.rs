@@ -1853,8 +1853,8 @@ async fn a_retry_that_did_not_start_says_nothing_about_switching() {
     assert!(switch_notices(&stack).is_empty());
 }
 
-/// `s1` waits because the setting is on, on the account `main`; then news comes, which
-/// meets the same limit: known beforehand, or said by the provider once more.
+/// `s1` waits because the setting is on, on the account `main`; then news comes. It waits
+/// along, behind the message that met the limit: `known`, where that one says its model.
 async fn news_into_a_wait_by_setting(known: bool) -> Stack {
     let stack = agent().await;
     describe(
@@ -1875,22 +1875,33 @@ async fn news_into_a_wait_by_setting(known: bool) -> Stack {
         (WaitState::Waiting, AskedBy::Setting)
     );
 
-    news_to(&stack, "s1", "e_news").await;
-    assert_eq!(stack.calls(TURN).len(), if known { 1 } else { 2 });
-    let turn = stack.record("s1").await;
-    assert_ne!(turn.turn_id, before.turn_id);
-    assert!(turn.carry_on && turn.news);
-    if !known {
-        end(&stack, "s1", &turn.turn_id, at_limit(resets)).await;
-    }
+    assert!(news_to(&stack, "s1", "e_news").await.queued);
+    assert_eq!(stack.calls(TURN).len(), 1, "nobody was asked");
+    assert_eq!(held_at_limit(&stack).await, ["e_news"]);
     let after = stored(&stack, "s1").await.unwrap().shown;
     assert_eq!(
         (after.state, after.by),
         (WaitState::Waiting, AskedBy::Setting)
     );
     assert_eq!(after.due_at_ms, Some(resets));
-    assert_eq!(after.turn_id, turn.turn_id, "the news is what goes on");
+    assert_eq!(after.turn_id, before.turn_id, "the message is what goes on");
     stack
+}
+
+/// What waits along with `s1` for its limit, in order.
+async fn held_at_limit(stack: &Stack) -> Vec<String> {
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000).await;
+    let mut rows = rows.unwrap();
+    rows.retain(|row| row.held && row.held_for == Some(crate::held_queue::HeldFor::Limit));
+    rows.into_iter().map(|row| row.entry_id).collect()
+}
+
+/// A schedule's message for `s1`, which asks to be carried on. It waits along.
+async fn every_morning(stack: &Stack) {
+    let sent = json!({ "session_id": "s1", "message": "every morning", "provider": "p",
+        "model": "m", "options": { "carry_on": true } });
+    let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
+    assert_eq!(sent.unwrap().queued, Some(true));
 }
 
 fn on_account(stack: &Stack, id: &str) {
@@ -1930,28 +1941,24 @@ async fn another_account_still_ends_a_wait_that_news_came_into() {
     }
 }
 
-// Prevents: the same through the chat's own try, which answers the news once more.
+// Prevents: the same through the chat's own try, which the news waits for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_try_of_news_still_waits_by_the_setting() {
+async fn a_refused_try_before_news_still_waits_by_the_setting() {
     let stack = news_into_a_wait_by_setting(false).await;
     came(&stack, "s1", 0).await;
     round(&stack).await;
     let tried = stack.record("s1").await;
-    assert_eq!((tried.status, tried.news), (TurnStatus::Running, true));
+    assert_eq!((tried.status, tried.news), (TurnStatus::Running, false));
     let resets = AgentMessage::now_ms() + 2 * HOUR;
     end(&stack, "s1", &tried.turn_id, at_limit(resets)).await;
     let wait = stored(&stack, "s1").await.unwrap();
     assert_eq!(wait.shown.by, AskedBy::Setting);
-    assert_eq!((wait.shown.due_at_ms, wait.refused), (Some(resets), 2));
+    assert_eq!((wait.shown.due_at_ms, wait.refused), (Some(resets), 1));
+    assert_eq!(held_at_limit(&stack).await, ["e_news"]);
 
     // Somebody who writes into the chat and asks for it is a send like any other.
-    let sent = json!({ "session_id": "s1", "message": "every morning",
-        "options": { "carry_on": true } });
-    let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
-    let turn = stack.record("s1").await;
-    assert_eq!(sent.unwrap().turn_id, turn.turn_id);
-    assert!(turn.carry_on && !turn.news);
-    end(&stack, "s1", &turn.turn_id, at_limit(resets)).await;
+    every_morning(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 2);
     let wait = stored(&stack, "s1").await.unwrap().shown;
     assert_eq!((wait.state, wait.by), (WaitState::Waiting, AskedBy::Send));
 }
@@ -2118,28 +2125,27 @@ async fn iiis_loop_asks_the_provider_when_somebody_wants_an_answer_now() {
     }
 }
 
-// Prevents: a chat that waits again although the setting was switched off, because news
-// was just being answered then.
+// Prevents: a chat that waits again although the setting was switched off, because it was
+// just trying its limit then, with news or a schedule's message behind it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_setting_switched_off_while_news_runs_ends_its_wait_too() {
-    let resets = AgentMessage::now_ms() + HOUR;
+async fn a_setting_switched_off_while_the_chat_tries_ends_its_wait_too() {
     for by_send in [false, true] {
         let stack = agent().await;
         hit(&stack).await;
         if by_send {
-            let sent = json!({ "session_id": "s1", "message": "every morning",
-                "options": { "carry_on": true } });
-            let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
-            sent.unwrap();
+            every_morning(&stack).await;
         } else {
-            news_to(&stack, "s1", "e_news").await;
+            assert!(news_to(&stack, "s1", "e_news").await.queued);
         }
+        came(&stack, "s1", 0).await;
+        round(&stack).await;
         let turn = stack.record("s1").await;
-        assert_eq!((turn.status, turn.news), (TurnStatus::Running, !by_send));
+        assert_eq!((turn.status, turn.news), (TurnStatus::Running, false));
         set_carry_on(&stack.deps, false).await;
         crate::limit_wait::setting_changed(&stack.deps, false)
             .await
             .unwrap();
+        let resets = AgentMessage::now_ms() + HOUR;
         end(&stack, "s1", &turn.turn_id, at_limit(resets)).await;
         // What a send asks for outlasts the setting.
         let expected = match by_send {
@@ -2148,6 +2154,8 @@ async fn a_setting_switched_off_while_news_runs_ends_its_wait_too() {
         };
         let wait = stored(&stack, "s1").await.unwrap().shown;
         assert_eq!((wait.state, wait.by), expected);
+        assert_eq!(stack.calls(TURN).len(), 2);
+        assert_eq!(held_at_limit(&stack).await.len(), usize::from(by_send));
     }
 }
 
@@ -2157,23 +2165,17 @@ async fn a_setting_switched_off_while_news_runs_ends_its_wait_too() {
 async fn what_comes_behind_held_news_keeps_it_held() {
     let stack = news_into_a_wait_by_setting(true).await;
     assert!(news_to(&stack, "s1", "e_second").await.queued);
-    assert_eq!(stack.calls(TURN).len(), 1, "nobody was asked");
-    let held = stack.record("s1").await;
-    assert_eq!(held.undelivered_entry_id.as_deref(), Some("e_news"));
-    assert!(held.carry_on && held.news);
+    assert_eq!(held_at_limit(&stack).await, ["e_news", "e_second"]);
     let wait = stored(&stack, "s1").await.unwrap().shown;
     assert_eq!(
         (wait.state, wait.by),
         (WaitState::Waiting, AskedBy::Setting)
     );
 
-    let sent = json!({ "session_id": "s1", "message": "every morning", "provider": "p",
-        "model": "m", "options": { "carry_on": true } });
-    let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
-    assert_eq!(sent.unwrap().queued, Some(true));
-    assert_eq!(stack.calls(TURN).len(), 1);
-    let held = stack.record("s1").await;
-    assert!(held.carry_on && !held.news);
+    every_morning(&stack).await;
+    let held = held_at_limit(&stack).await;
+    assert_eq!((held.len(), &held[0]), (3, &"e_news".to_string()));
+    assert_eq!(stack.calls(TURN).len(), 1, "nobody was asked");
     let wait = stored(&stack, "s1").await.unwrap().shown;
     assert_eq!((wait.state, wait.by), (WaitState::Waiting, AskedBy::Send));
 }
@@ -2272,21 +2274,18 @@ async fn a_send_behind_news_in_the_queue_outlasts_the_setting() {
     let tried = stack.record("s1").await;
     assert_eq!(tried.status, TurnStatus::Running);
     assert!(news_to(&stack, "s1", "e_second").await.queued);
-    let sent = json!({ "session_id": "s1", "message": "every morning", "provider": "p",
-        "model": "m", "options": { "carry_on": true } });
-    let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
-    assert_eq!(sent.unwrap().queued, Some(true));
+    every_morning(&stack).await;
     let resets = AgentMessage::now_ms() + HOUR;
     end(&stack, "s1", &tried.turn_id, at_limit(resets)).await;
-    // The news is held at the limit that is known, and the message behind it.
+    // All of it waits along again, and the message keeps the chat trying.
     assert_eq!(stack.calls(TURN).len(), 2);
-    let held = stack.record("s1").await;
-    assert_eq!(held.undelivered_entry_id.as_deref(), Some("e_second"));
-    assert!(held.carry_on && !held.news);
+    let held = held_at_limit(&stack).await;
+    assert_eq!((held.len(), &held[1]), (3, &"e_second".to_string()));
     set_carry_on(&stack.deps, false).await;
     crate::limit_wait::setting_changed(&stack.deps, false)
         .await
         .unwrap();
     let wait = stored(&stack, "s1").await.unwrap().shown;
     assert_eq!((wait.state, wait.by), (WaitState::Waiting, AskedBy::Send));
+    assert_eq!(held_at_limit(&stack).await, held);
 }
