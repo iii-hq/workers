@@ -15,8 +15,7 @@ import { cn } from '@/lib/utils'
 import type { AssistantMessage, Attachment } from '@/types/chat'
 import { DrawnCheck } from './ChatGlyphs'
 
-/** Every button under a message. */
-export const messageActionClassName =
+const actionClassName =
   'chat-message-action relative flex size-12 shrink-0 cursor-pointer items-center justify-center text-ink-ghost hover:text-ink sm:size-5'
 
 // The tap-scale needs a motion element; Pressable keeps the shared focus ring.
@@ -73,7 +72,7 @@ export const CopyMessageButton = forwardRef<
       whileTap={reduceMotion ? undefined : { scale: 0.9 }}
       data-message-action="copy"
       onClick={copy}
-      className={cn(messageActionClassName, className)}
+      className={cn(actionClassName, className)}
       aria-label={copied ? 'copied' : label}
     >
       <span
@@ -137,7 +136,7 @@ export function AskInSideChatButton({
               pressedSelection.current = ''
               sideChat.ask({ messageId, text: quote || text, agent })
             }}
-            className={cn(messageActionClassName, className)}
+            className={cn(actionClassName, className)}
             aria-label="Ask in side chat"
           >
             <span
@@ -179,7 +178,7 @@ export const DownloadMessageButton = forwardRef<
             whileTap={reduceMotion ? undefined : { scale: 0.9 }}
             data-message-action="download"
             onClick={() => downloadReply(message)}
-            className={cn(messageActionClassName, className)}
+            className={cn(actionClassName, className)}
             aria-label="Download reply as Markdown"
           >
             <span
