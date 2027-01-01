@@ -22,8 +22,9 @@ import {
 } from '@/lib/composer-editor/list-edit-indent'
 import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-source-edits'
 import { type SendKey, type SendTo, sendTo } from '@/lib/send-key'
+import { isWritingKey } from '../../writing-key'
 import { moveToBoundary } from './boundary-keys'
-import { applyMarkdownEdit, markdownSelection } from './draft'
+import { applyMarkdownEdit, leaveChip, markdownSelection } from './draft'
 import { hasAncestor } from './input-rules'
 
 /** What the composer around the editor does with a key; true = it took it. */
@@ -43,6 +44,8 @@ export interface ComposerKeyHandlers {
 
 /** The new line the caret's block expects. */
 function newLine(editor: Editor, view: EditorView): boolean {
+  // Splitting a list item would take the selected chip away.
+  leaveChip(view)
   const { state } = view
   const dispatch = (tr: typeof state.tr) => view.dispatch(tr.scrollIntoView())
   if (selectionInOneCodeBlock(state)) {
@@ -136,6 +139,7 @@ export function handleComposerKey(
   event: KeyboardEvent,
   handlers: ComposerKeyHandlers,
 ): boolean {
+  if (isWritingKey(event)) leaveChip(view)
   // The Enter that picks an IME candidate belongs to the IME.
   if (event.isComposing || event.keyCode === 229) return event.key === 'Enter'
   if (handlers.menu(event) || moveToBoundary(view, event)) return true

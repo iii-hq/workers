@@ -3,6 +3,7 @@
 // Changed for ADE.
 
 import { Slice } from '@tiptap/pm/model'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { act, createRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -435,6 +436,151 @@ it.each([
   const [chip] = onCopy.mock.lastCall![1]
   expect(copied).toBe(text)
   expect(copied.slice(chip.offset)).toMatch(new RegExp(`^${word}`))
+})
+
+// Prevents: a file that is gone without a word, since a letter takes the place
+// of the chip that was pressed.
+it.each([
+  ['a letter', { key: 'p' }],
+  ["a phone's keyboard", { key: 'Unidentified', keyCode: 229 }],
+  ['a sign with AltGr', { key: '@', ctrlKey: true, altKey: true }],
+])('writes behind a chip that was pressed, with %s', async (_, init) => {
+  await open('check  now', [{ ...file('a'), offset: 6 }])
+  const { view } = ref.current?.editor() ?? {}
+  if (!view) throw Error('no editor')
+  let at = -1
+  view.state.doc.descendants((node, pos) => {
+    if (node.attrs.id === 'a') at = pos
+  })
+  const press = (key: KeyboardEventInit) =>
+    act(async () => {
+      view.dispatch(
+        view.state.tr.setSelection(NodeSelection.create(view.state.doc, at)),
+      )
+      view.dom.dispatchEvent(
+        new KeyboardEvent('keydown', { ...key, bubbles: true }),
+      )
+    })
+  await press(init)
+  expect(view.state.selection).toBeInstanceOf(TextSelection)
+  await type('please')
+  expect(saved()).toBe('check please now')
+  expect(onChange.mock.lastCall?.[1]).toEqual(['a'])
+  // A key that takes it out still does.
+  await press({ key: 'Shift' })
+  expect(view.state.selection).toBeInstanceOf(NodeSelection)
+})
+
+// Prevents: a file, text or a new line in the place of that chip.
+it.each<[string, string, string, (box: DraftEditorHandle) => unknown]>([
+  [
+    'a file',
+    'check  now',
+    'check   now',
+    (box) => box.insertChips(['b'], 'caret'),
+  ],
+  [
+    'text',
+    'check  now',
+    'check  please now',
+    (box) => box.insertText(' please'),
+  ],
+  [
+    'lines',
+    'check  now',
+    'check one\ntwo now',
+    (box) => box.insertText('one\ntwo'),
+  ],
+  // Without its space the token would not be read as one.
+  [
+    'a pasted token',
+    'check  now',
+    'check  /skill:plan now',
+    () => paste('/skill:plan'),
+  ],
+  [
+    'a new line',
+    'check  now',
+    'check \n now',
+    () => press('Enter', { shiftKey: true }),
+  ],
+  [
+    'a new item',
+    '- see  now',
+    '- see \n-  now',
+    () => press('Enter', { shiftKey: true }),
+  ],
+  [
+    'a word of an input method',
+    'check  now',
+    'check  now',
+    (box) => {
+      box
+        .editor()!
+        .view.dom.dispatchEvent(new CompositionEvent('compositionstart'))
+      box
+        .editor()!
+        .view.dom.dispatchEvent(new CompositionEvent('compositionend'))
+    },
+  ],
+])('puts %s behind a chip that was pressed', async (_, draft, text, put) => {
+  const box = await open(draft, [{ ...file('a'), offset: 6 }])
+  const { view } = box.editor() ?? {}
+  if (!view) throw Error('no editor')
+  await act(async () => {
+    view.state.doc.descendants((node, at) => {
+      if (node.attrs.id !== 'a') return
+      view.dispatch(
+        view.state.tr.setSelection(NodeSelection.create(view.state.doc, at)),
+      )
+    })
+  })
+  await act(async () => void (await put(box)))
+  const sent = box.read()
+  expect(sent.text).toBe(text)
+  expect(sent.chips[0]).toEqual({ id: 'a', offset: 6 })
+  expect(view.state.selection).toBeInstanceOf(TextSelection)
+})
+
+it.each(['one\r\ntwo', 'one\rtwo', 'one\ntwo'])(
+  'takes %j from a dictation tool as two lines',
+  async (data) => {
+    const { view } = (await open('')).editor()!
+    await act(async () => {
+      const event = new InputEvent('beforeinput', {
+        inputType: 'insertText',
+        data,
+        cancelable: true,
+      })
+      view.someProp('handleDOMEvents', (on) => on.beforeinput?.(view, event))
+      expect(event.defaultPrevented).toBe(true)
+    })
+    expect(saved()).toBe('one\ntwo')
+  },
+)
+
+it('puts lines from a dictation tool where the browser says', async () => {
+  const { view } = (await open('a old b')).editor()!
+  const text = view.domAtPos(1).node.firstChild ?? view.domAtPos(1).node
+  const event = new InputEvent('beforeinput', {
+    inputType: 'insertText',
+    data: 'New.\nMore.',
+    cancelable: true,
+  })
+  Object.assign(event, {
+    getTargetRanges: () => [
+      {
+        startContainer: text,
+        startOffset: 2,
+        endContainer: text,
+        endOffset: 5,
+      },
+    ],
+  })
+  await act(async () => {
+    view.someProp('handleDOMEvents', (on) => on.beforeinput?.(view, event))
+  })
+  expect(saved()).toBe('a New.\nMore. b')
 })
 
 it('breaks the line on every Enter that does not send', async () => {

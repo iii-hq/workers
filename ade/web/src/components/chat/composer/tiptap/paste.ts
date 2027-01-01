@@ -21,7 +21,7 @@ import {
   isSelectionInInlineCode,
   pastesIntoCode,
 } from './code-position'
-import { type DraftChip, insertChips, withChips } from './draft'
+import { type DraftChip, insertChips, leaveChip, withChips } from './draft'
 import { hasAncestor } from './input-rules'
 import { listToPaste, pasteList } from './paste-list'
 
@@ -81,8 +81,9 @@ export function insertDraftText(
     return
   }
   const { view } = editor
-  const { selection, schema, doc } = view.state
   const ownLine = newLineAt !== undefined
+  if (!ownLine) leaveChip(view)
+  const { selection, schema, doc } = view.state
   const $from = ownLine ? doc.resolve(newLineAt) : selection.$from
   const source = schema.marks[MARKDOWN_SOURCE_MARK]
   // Inline code is one line, and a backtick would end it.
