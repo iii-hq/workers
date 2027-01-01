@@ -16,8 +16,8 @@ worker:
    `filesystem_access` hold, so the raw rejection does not reach the model.
    See [Folder-access grant watch](#folder-access-grant-watch) below.
 3. **The decision plane** — `approval::resolve` plus the per-session settings
-   RPCs (`set_mode`, `add_always_allow`, `approve_always`, …). Human/console
-   only.
+   RPCs (`set_mode`, `add_always_allow`, `approve_always`, …). Only for a caller
+   `deciders` names.
 4. **The pending inbox** — an **ephemeral** index of held calls
    (`approval::list-pending` / `approval::get-pending`) plus two event
    functions (`approval::on-pending-created` /
@@ -74,7 +74,8 @@ wins over a seed that loads, too; when the seed's `never`, `always_ask` or
 `policy` differ from it, the gate logs that they were not applied. Change a
 running gate's floor with `configuration::set`, not with its seed.
 
-Hold → decide → release, from any client:
+Hold → decide → release, from any client `deciders` admits, by default all but
+a few (see [Who decides](#who-decides)); here, `iii call`:
 
 ```bash
 # A held call shows up in the inbox…
@@ -272,7 +273,8 @@ input and in `approval::evaluate`): it judges the call by them right after the
 gate. In such a session the mode is what the limits stand in for, so `manual`
 asks about nothing they don't. `limits: false`, or clearing the session's
 settings, takes it back. A sub-agent's session is its own: the gate asks
-there as before. Human-only, as the rest of `approval::*`.
+there as before. Only a caller `deciders` names may say it (see
+[Who decides](#who-decides)).
 
 | Mode | `never` | `always_ask` | `always_ask` + `approved_always` | `rules` `allow` | `approved_always` | `always_allow` | `rules` `deny` | otherwise (`policy`, else hold) |
 |---|---|---|---|---|---|---|---|---|
@@ -382,6 +384,81 @@ belongs in an `allow` rule or an auto-mode `add-always-allow` entry, both
 written by an operator. A grant stored before namespaces existed
 covers only the namespace a call without `namespace` runs in. Modes are
 unchanged.
+
+## Who decides
+
+The engine stamps every call with the name of the connection that made it
+(`caller.worker_name`). On iii 0.27.1:
+
+| Caller | Name |
+|---|---|
+| a call an agent makes through the harness | `harness` |
+| a call through `mcp-server` | `mcp-server`, or the name it runs under: compose names it after its container |
+| a call through `rbac-proxy` | `rbac-proxy:<...>:<name>`, or `<name>` when the proxy's auth function granted that name in `worker_names` |
+| an observer's delivery | `iii-engine` |
+| `iii call` | `iii-cli:call`, or `<hostname>:<pid>` when the CLI's telemetry is off (as in CI) |
+| a page the console hosts | `browser:` and eight hex characters, new with every connection |
+| any other worker | the name it connects under |
+
+The functions that decide for a person (`approval::resolve`,
+`approval::approve-always`, `approval::let-through`, `approval::set-mode`,
+`approval::add-always-allow`, `approval::remove-always-allow`,
+`approval::clear-settings`) accept only a
+caller the configuration's `deciders` names, and answer anyone else
+`approval/not_a_decider` without changing anything.
+
+- **The default is `["*"]`**: every caller except those that never decide. The
+  console, `iii call` and every other worker decide as they do without the
+  list.
+- **`harness`, `mcp-server`, `iii-engine` and every name that starts with
+  `rbac-proxy:` never decide**, whatever the list says, and a list that names
+  one is refused as a whole. No other name is always refused. A client behind
+  `rbac-proxy` that decides for a person needs a fixed name, granted in the
+  proxy's `worker_names`. A page the console hosts takes a new name with every
+  connection, so behind the proxy it cannot decide.
+- **A harness or MCP server under another name can decide by default.** The
+  gate knows them by the names `harness` and `mcp-server` alone. One that
+  compose named after its container, such as `mcp-server-team`, or that
+  `rbac-proxy` granted another name, is a worker like any other to it, and its
+  agents can approve calls under `*`. List the connections people decide from
+  instead, and leave `*` out.
+- **`["iii-cli:call"]`** takes decisions only from `iii call`.
+- **A prefix entry** ends in `:` and admits every name that starts with it.
+  `browser:` lets the console decide, and with it every page the console
+  hosts, any worker's page among them. The gate logs a warning at start and on
+  every reload while one is set.
+- **`approval::get-settings` tells a caller beforehand**: its answer carries
+  `not_a_decider`, the reason, when the caller may not decide. The console
+  then shows the permission mode without offering a change; it asks when a
+  chat opens and after a refused change, so reopen the chat once the list
+  names it.
+- **A call without a caller name is refused**; call again. A client that
+  calls before the engine knows its connection's name can arrive without one.
+
+**A name is a connection, not a person,** and a connection chooses its own:
+any worker that can reach the engine can connect as `iii-cli:call`. The list
+keeps out callers that use their own names; it is no protection against a
+worker that lies about its name. An agent that runs `iii call` itself,
+as those behind the `codex`, `devin` and `acp-client` workers can,
+arrives under the same name as a person at a terminal, and `deciders` cannot
+tell them apart. Neither the default nor `["iii-cli:call"]` keeps such an agent
+from deciding. Where one runs, name only connections it cannot use.
+
+`deciders` covers the seven decision functions. It does not cover trust a worker
+can change another way: `configuration::set` on this worker's entry (mode
+defaults, rules, `always_ask`, `deciders` itself) and `state::set` on the
+settings scope (mode, grants). Keep those away from workers you do not trust as
+you would a decider. In a session where `approval::let-through` was said, what
+asks is up to the harness's own limits, which `deciders` does not cover either.
+
+Once `deciders` is narrowed, any client that decides for a person needs its
+connection's name in it: the `telegram-bot` worker's buttons call
+`approval::resolve` and `approval::approve-always`, and get
+`approval/not_a_decider` unless the list names that worker. `harness-tui`
+connects under a new name each time (`harness-tui-<id>`), and so do the iii
+apps (`ide-android-<id>`, `ide-apple-<id>`, `iii-desktop-<id>`). A prefix entry
+ends in `:`, so only `*` admits those, and they cannot decide once the list is
+narrowed.
 
 ## Event functions
 
@@ -510,7 +587,8 @@ stored values are never overwritten except to add a missing `rules` field.
     "timeout_ms": 2000             // default 2000, at most 3999; a slower answer denies the call
   },
   "never": ["secrets::*"],         // denied in every mode; no grant lifts it (default [])
-  "always_ask": ["shell::*"]       // held in every mode unless "approve always" (default [])
+  "always_ask": ["shell::*"],      // held in every mode unless "approve always" (default [])
+  "deciders": ["*"]                // who may decide (default); see "Who decides"
 }
 ```
 

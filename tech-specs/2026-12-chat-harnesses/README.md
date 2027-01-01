@@ -1246,7 +1246,7 @@ forget { session_id } -> { forgotten: number }
 // harness::hook::on-pre-call input, and approval::evaluate, gain
 limited?: true              // the conversation has limits: the harness judges the call by them too
 
-// approval::let-through (approval-gate, human only)
+// approval::let-through (approval-gate, only a caller its `deciders` names)
 { session_id, limits: boolean } -> { settings }   // `settings.limits_ask`; `false` takes it back
 
 // harness/rejected

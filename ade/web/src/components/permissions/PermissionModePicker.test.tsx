@@ -46,4 +46,29 @@ describe('PermissionModePicker', () => {
     expect(panel({ manual: says })).not.toContain('Asks before each function.')
     expect(panel({ auto: says })).not.toContain('the rest ask')
   })
+
+  it('names the mode without a choice where this console may not change it', () => {
+    const html = renderToStaticMarkup(
+      <PermissionModePicker
+        value="auto"
+        onChange={() => {}}
+        lockedReason="Not in the list."
+      />,
+    )
+    expect(html).toContain('aria-label="approval mode: Auto, locked"')
+    expect(html).not.toContain('combobox')
+    expect(html).not.toContain(GEAR)
+
+    const page = renderToStaticMarkup(
+      <PermissionModePickerPanel
+        value="auto"
+        onChange={() => {}}
+        onRequestFull={() => {}}
+        lockedReason="Not in the list."
+      />,
+    )
+    expect(page).toContain(
+      'This console may not change the permission mode. Not in the list.',
+    )
+  })
 })
