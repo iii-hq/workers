@@ -404,7 +404,7 @@ describe('a chat whose folder is gone', () => {
   // while git still made it.
   it('stays in a folder picked while the worktree is made', async () => {
     cleanedUp()
-    let made = (_: unknown) => {}
+    let made: (value: { folder: string; branch: string }) => void = () => {}
     mocks.restore.mockReturnValue(
       new Promise((resolve) => {
         made = resolve
@@ -414,13 +414,17 @@ describe('a chat whose folder is gone', () => {
     await press('Bring it back')
     await press('Choose folder')
     await press('other')
+    // As the page hands the picked folder back.
+    await open({ ...conversation(), workingDir: '/work/other' })
     await act(async () => {
       made({ folder: WORKTREE, branch: 'chat-8' })
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
     expect(onUpdateWorkingDir.mock.calls).toEqual([['root', '/work/other']])
     const said = JSON.stringify(onAppendMessage.mock.calls)
-    expect(said).toContain(`the worktree is back: ${WORKTREE}, on branch chat-8`)
+    expect(said).toContain(
+      `the worktree is back: ${WORKTREE}, on branch chat-8`,
+    )
     expect(said).toContain('goes on in /work/other, as you chose')
   })
 
