@@ -124,7 +124,7 @@ export async function readBrowserSessions(iii: ExtensionIii): Promise<BrowserSes
 }
 
 /** Every request that waits for a person, live. */
-export function useWaitingHandoffs(host: Host): readonly WaitingHandoff[] {
+export function useWaitingHandoffs(host: Host, refresh?: () => void): readonly WaitingHandoff[] {
   const all = useSyncExternalStore(subscribeHandoffs, waitingHandoffs, waitingHandoffs)
   const listen = { host, enabled: true }
   useBrowserEvent({
@@ -150,7 +150,11 @@ export function useWaitingHandoffs(host: Host): readonly WaitingHandoff[] {
   useEffect(() => {
     let again: number | undefined
     const once = () => {
-      if (!document.hidden) readBrowserSessions(host.iii).catch(() => {})
+      if (document.hidden) return
+      // On the page, update the tab strip and its holders from this same read.
+      // A floating preview has no strip.
+      if (refresh) refresh()
+      else readBrowserSessions(host.iii).catch(() => {})
     }
     // Nothing tells when an observer is active: a second read finds what was
     // asked between the first one and that moment.
@@ -159,7 +163,9 @@ export function useWaitingHandoffs(host: Host): readonly WaitingHandoff[] {
       window.clearTimeout(again)
       again = window.setTimeout(once, SETTLED_MS)
     }
-    read()
+    // The tab strip already reads once on mount.
+    if (refresh) again = window.setTimeout(once, SETTLED_MS)
+    else read()
     let connected = true
     const off = host.iii.addConnectionStateListener((state) => {
       const now = state === 'connected'
@@ -174,7 +180,7 @@ export function useWaitingHandoffs(host: Host): readonly WaitingHandoff[] {
       document.removeEventListener('visibilitychange', read)
       window.removeEventListener('online', read)
     }
-  }, [host])
+  }, [host, refresh])
   return all
 }
 

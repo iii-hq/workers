@@ -72,6 +72,13 @@ export const handoffSchema = z.object({
 })
 export type BrowserHandoff = z.infer<typeof handoffSchema>
 
+const holderSchema = z.object({
+  kind: z.enum(['agent', 'asked', 'person']),
+  viewer_id: z.string().optional(),
+  conversation: z.object({ name: z.string().optional() }).optional(),
+})
+export type BrowserHolder = z.infer<typeof holderSchema>
+
 export const sessionInfoSchema = z.object({
   session_id: z.string(),
   url: z.string(),
@@ -90,6 +97,8 @@ export const sessionInfoSchema = z.object({
   ttl_ms: z.number().optional(),
   /** What the tab waits for a person to do, oldest first. */
   handoffs: z.array(handoffSchema).optional(),
+  // An unfamiliar holder must not make the whole tab disappear.
+  holder: holderSchema.nullish().catch(undefined),
 })
 export type BrowserSessionInfo = z.infer<typeof sessionInfoSchema>
 
@@ -466,6 +475,23 @@ function asPerson<T>(
   payload: Record<string, unknown>,
 ): Promise<T> {
   return iii.call<T>(functionId, { ...payload, by: 'person' })
+}
+
+// One id for this screen, even when a different tab is selected and then we come back.
+export const VIEWER = `browser-ui-${Math.random().toString(36).slice(2, 10)}`
+
+const controlReply = z.object({
+  ok: z.boolean(),
+  holder: holderSchema.nullish(),
+  detail: z.string().optional(),
+})
+
+export async function changeBrowserHolder(iii: ExtensionIii, sessionId: string, action: 'take' | 'give_back') {
+  const result = await asPerson<unknown>(iii, `browser::sessions::${action}`, {
+    session_id: sessionId,
+    ...(action === 'take' ? { viewer_id: VIEWER } : {}),
+  })
+  return controlReply.parse(result)
 }
 
 export async function listBrowserSessions(

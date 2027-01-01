@@ -102,6 +102,7 @@ import {
 } from './annotations'
 import { saveAnnotationSet } from './annotations-store'
 import { ConsolePanel } from './ConsolePanel'
+import { ControlBar } from './ControlBar'
 import {
   type DevicePreset,
   type DeviceState,
@@ -110,7 +111,6 @@ import {
 import { DoctorDialog } from './DoctorDialog'
 import { DownloadsPanel, useDownloadCount } from './DownloadsPanel'
 import { FindBar, type FindState } from './FindBar'
-import { HandoffBar } from './HandoffBar'
 import { HistoryPanel } from './HistoryPanel'
 import { NetworkPanel } from './NetworkPanel'
 import { PageMenu } from './PageMenu'
@@ -1343,7 +1343,7 @@ export function SessionView({
             onReset={resetDevice}
           />
         ) : null}
-        <HandoffBar host={host} sessionId={sessionId} handoffs={handoffs} />
+        <ControlBar host={host} session={session} handoffs={handoffs} refresh={onSessionsRefresh} />
         <input
           ref={cookieInputRef}
           type="file"

@@ -82,7 +82,7 @@ export function BrowserPage({
   // then back again.
   const pendingIdRef = useRef<string | null>(null)
 
-  const waiting = useWaitingHandoffs(host)
+  const waiting = useWaitingHandoffs(host, refresh)
   const waitingIds = useMemo(() => new Set(waiting.map((h) => h.session_id)), [waiting])
 
   // Fall back to the first tab when nothing (or a closed tab) is selected. A
