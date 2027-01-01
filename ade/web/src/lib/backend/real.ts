@@ -23,9 +23,11 @@ import { type PlacedFileBlock, placeBlocks } from '@/lib/attachments/placement'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { errText } from '@/lib/errors'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
+import { SKILL_PREFIX } from '@/lib/slash-search'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
 import {
@@ -210,6 +212,7 @@ export function buildMessageInput(
   attachedImages: HarnessImageBlock[] = [],
   attachedFiles: PlacedFileBlock[] = [],
   marks = false,
+  harness: string = DEFAULT_HARNESS_ID,
 ) {
   if (
     attachedBlocks.length === 0 &&
@@ -226,13 +229,21 @@ export function buildMessageInput(
     ? writeMarks(prompt, attachedFiles, attachedImages)
     : { prompt, files: attachedFiles, rest: attachedImages }
   const { lead, rest } = placeBlocks(marked.prompt, marked.files, marked.rest)
+  const blocks = attachedBlocks.map((text) => ({ type: 'text' as const, text }))
+  // Another harness's agent reads a message that starts with `/` as a command
+  // of its own, and `/skill:` is none: the skill's text goes first there. In
+  // iii's own chats the words stay first, for the chat is named after them.
+  const skillLeads =
+    harness !== DEFAULT_HARNESS_ID &&
+    prompt.trimStart().startsWith(SKILL_PREFIX)
   return {
     role: 'user' as const,
     content: [
+      ...(skillLeads ? blocks : []),
       // The sentence stays together, then what was read from its files. What
       // has no place goes last.
       ...lead,
-      ...attachedBlocks.map((text) => ({ type: 'text' as const, text })),
+      ...(skillLeads ? [] : blocks),
       ...rest,
     ],
     timestamp: Date.now(),
@@ -281,6 +292,7 @@ async function buildSendRequest(
     opts?.attachedImages ?? [],
     opts?.attachedFiles ?? [],
     readsMarks(opts?.harness),
+    opts?.harness,
   )
 
   return {
@@ -324,6 +336,7 @@ export function buildLockedSendRequest(
       opts?.attachedImages ?? [],
       opts?.attachedFiles ?? [],
       readsMarks(opts?.harness),
+      opts?.harness,
     ),
     idempotency_key: messageId,
     session: { metadata: { surface: 'console' } },
@@ -576,13 +589,14 @@ async function* realStream(
 /**
  * The session's server-side message queue: `harness::status` → `queued` rows
  * mapped to previews keyed by their eventual transcript entry id. Includes
- * messages queued by other tabs and subagent/observer notifications.
+ * messages queued by other tabs and subagent/observer notifications. A read
+ * that fails rejects: a queue nobody could read is not an empty one.
  */
 async function realListQueued(
   sessionId: string,
 ): Promise<QueuedMessagePreview[]> {
   const client = await getIiiClient()
-  const status = await getTurnStatus(client, sessionId).catch(() => null)
+  const status = await getTurnStatus(client, sessionId)
   return (status?.queued ?? []).map((row) => ({
     id: row.entry_id,
     text: queuedText(row.message.content),
@@ -590,6 +604,17 @@ async function realListQueued(
     channel: row.channel,
     origin: row.origin,
   }))
+}
+
+async function realConnected(): Promise<void> {
+  const client = await getIiiClient()
+  let off = () => {}
+  await new Promise<void>((resolve) => {
+    off = client.addConnectionStateListener((state) => {
+      if (state === 'connected') resolve()
+    })
+  })
+  off()
 }
 
 /** The words of a waiting message. A file's mark is none of them. */
@@ -784,15 +809,21 @@ function realOnQueuedMessage(
 ): () => void {
   let disposed = false
   let off: (() => void) | null = null
+  let offConn: (() => void) | null = null
   getIiiClient()
     .then((client) => {
       if (disposed) return
       off = startQueuedEventsSubscription(client, sessionId, () => onEvent())
+      // What was queued while the connection was down rang nobody.
+      offConn = client.addConnectionStateListener((state) => {
+        if (state === 'connected') onEvent()
+      })
     })
     .catch(() => {})
   return () => {
     disposed = true
     off?.()
+    offConn?.()
   }
 }
 
@@ -1258,6 +1289,7 @@ export const realBackend: ChatBackend = {
   stream: realStream,
   queueMessage: realQueueMessage,
   listQueued: realListQueued,
+  connected: realConnected,
   hasMessage: realHasMessage,
   contextUsage: realContextUsage,
   checklist: realChecklist,

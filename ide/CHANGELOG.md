@@ -99,6 +99,9 @@
   the main worktree nor the one the IDE is in is removed. Remove is the
   rail's, the menu's and the Delete key's alone: the rows no longer carry
   it. Prune, on the rail, drops every worktree whose folder is gone at once.
+- **`shell::scm::repository` tells every remote of a folder**, not only `origin`:
+  `remotes: [{ name, repository, host }]`. In a fork that has the repository its
+  pull requests are in. Never an address, as before.
 - **Commit panel in Source control.** The view becomes a commit panel
   with Commit, Stash and History tabs. Commit lists every uncommitted change
   (HEAD → working copy) in Changes and Unversioned files groups with a tick

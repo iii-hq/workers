@@ -6,7 +6,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import type { Conversation, Message } from '@/types/chat'
-import type { ComposerSubmitPayload } from './Composer'
+import type { ComposerSubmitPayload } from './composer/host'
 
 const mocks = vi.hoisted(() => ({
   conversations: [] as unknown[],

@@ -1,4 +1,14 @@
-import { ChevronDown, ChevronRight } from '@iii-workers/icons'
+import {
+  Blocks,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  GitPullRequest,
+  GitPullRequestDraft,
+  type IconComponent,
+  Package,
+  UserRound,
+} from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import {
   MentionGlyph,
@@ -7,6 +17,8 @@ import {
 } from '@/components/chat/mentions/appearance'
 import { Kbd } from '@/components/ui/Kbd'
 import type { MentionItem, MentionProvider } from '@/lib/mentions/types'
+import type { PullRequestHit } from '@/lib/pull-request-search'
+import type { SkillOrigin } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
 import { PathGlyph } from './FileMentionNode'
 
@@ -52,25 +64,59 @@ export function MentionRow({ icon, name, detail, quiet }: MentionRowProps) {
   )
 }
 
+const ORIGIN_ICON: Record<SkillOrigin['kind'], IconComponent> = {
+  project: Folder,
+  personal: UserRound,
+  worker: Blocks,
+  kit: Package,
+}
+
 /**
  * A `/` menu row: the slug in 14px ink, its description trailing in muted
- * ink and giving way to the ellipsis first.
+ * ink and giving way to the ellipsis first, and where a skill comes from.
  */
-export function SlashRow({ name, detail }: { name: string; detail?: string }) {
+export function SlashRow({
+  sign = '/',
+  name,
+  detail,
+  origin,
+  hint = true,
+}: {
+  /** What was typed to open the menu. */
+  sign?: string
+  name: string
+  detail?: string
+  origin?: SkillOrigin
+  /** The browser's own tooltip; off where a card shows the row in full. */
+  hint?: boolean
+}) {
+  const OriginIcon = origin && ORIGIN_ICON[origin.kind]
   return (
     <>
       <span
         aria-hidden="true"
         className="flex w-3 shrink-0 justify-center font-mono text-sm text-muted-foreground"
       >
-        /
+        {sign}
       </span>
       <span className="min-w-0 max-w-[45%] shrink-0 truncate font-inter text-sm font-medium text-foreground">
         {name}
       </span>
       {detail ? (
-        <span className="min-w-0 flex-1 truncate font-inter text-sm text-muted-foreground">
+        <span
+          title={hint ? detail : undefined}
+          className="min-w-0 flex-1 truncate font-inter text-sm text-muted-foreground"
+        >
           {detail}
+        </span>
+      ) : null}
+      {origin && OriginIcon ? (
+        <span
+          data-skill-origin={origin.kind}
+          className="ms-auto flex max-w-[30%] shrink-0 items-center gap-1 font-inter text-xs text-muted-foreground"
+        >
+          <OriginIcon aria-hidden="true" className="size-4 shrink-0" />
+          <span className="truncate">{origin.label}</span>
         </span>
       ) : null}
     </>
@@ -85,6 +131,34 @@ export function FunctionGlyph() {
 /** File or folder outline, the same one the inserted pill shows. */
 export function FileGlyph({ path }: { path: string }) {
   return <PathGlyph path={path} />
+}
+
+export function pullRequestState({ state, author }: PullRequestHit): string {
+  return author ? `${state} · ${author}` : state
+}
+
+/** A pull request: number and title, then its state and who opened it. */
+export function PullRequestMenuRow({ pull }: { pull: PullRequestHit }) {
+  const Icon = pull.state === 'draft' ? GitPullRequestDraft : GitPullRequest
+  return (
+    <>
+      <span
+        aria-hidden="true"
+        className="flex w-4 shrink-0 items-center justify-center text-ink-faint"
+      >
+        <Icon className="size-4" />
+      </span>
+      <span className="shrink-0 font-mono text-meta text-ink-faint">
+        #{pull.number}
+      </span>
+      <span className="min-w-0 max-w-[60%] shrink truncate font-sans text-xs font-medium text-ink">
+        {pull.title}
+      </span>
+      <span className="min-w-0 flex-1 truncate font-sans text-meta text-ink-faint">
+        {pullRequestState(pull)}
+      </span>
+    </>
+  )
 }
 
 /** A worker's mention source: picking it scopes the menu to `@<name>:`. */

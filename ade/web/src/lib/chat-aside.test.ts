@@ -278,6 +278,15 @@ describe('collectChatLinks', () => {
 describe('git parsing', () => {
   it.each([
     ['on GitHub', { repository: 'O/r', host: 'github.com' }, 'o/r'],
+    [
+      "of a fork's own origin",
+      {
+        repository: 'me/r',
+        host: 'github.com',
+        remotes: [{ name: 'upstream', repository: 'o/r', host: 'github.com' }],
+      },
+      'me/r',
+    ],
     ['on another host', { repository: 'o/r', host: 'gitlab.com' }, null],
     [
       'on a look-alike',

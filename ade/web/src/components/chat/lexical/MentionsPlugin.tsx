@@ -4,6 +4,8 @@ import {
 } from '@lexical/react/LexicalTypeaheadMenuPlugin'
 import {
   $createTextNode,
+  $getSelection,
+  $isRangeSelection,
   COMMAND_PRIORITY_NORMAL,
   type LexicalEditor,
   type TextNode,
@@ -25,12 +27,14 @@ import {
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
 import {
+  fullText,
   mentionDetail,
   mentionKey,
   mentionName,
   paginateMentions,
   rankMentions,
 } from '@/lib/mention-search'
+import { useAtNames, useAtTrigger } from '@/lib/mentions/at-trigger'
 import {
   buildGlobalMenu,
   buildScopedMenu,
@@ -62,6 +66,7 @@ import {
   ProviderMoreRow,
   ProviderRow,
 } from './MentionRow'
+import { useClosedSign } from './use-closed-sign'
 import { useFileSearch } from './use-file-search'
 import { $createWorkerMentionNode } from './WorkerMentionNode'
 
@@ -86,7 +91,7 @@ const AT_PATTERN = /(^|\s|\()(@([^\s@()]{0,200}))$/
 const SCOPED_PATTERN =
   /(^|\s|\()(@([a-z][a-z0-9-]{0,39}:(?!:)[^\n@()]{0,120}))$/
 
-export function atTriggerFn(text: string, _editor: LexicalEditor) {
+export function atTriggerFn(text: string, _editor?: LexicalEditor) {
   const match = SCOPED_PATTERN.exec(text) ?? AT_PATTERN.exec(text)
   if (!match) return null
   return {
@@ -119,6 +124,8 @@ interface MentionsPluginProps {
  *  group per worker with its best items.
  * - `@<worker>:text` (typed, or reached with Tab/Enter on a source): that
  *  worker's own search. Picking an item inserts `@<worker>(id="…")`.
+ * - `@two words`: stays open past a space while a found name still contains
+ *  what was typed (see `lib/mentions/at-trigger`).
  */
 export function MentionsPlugin({
   menuOpenRef,
@@ -127,7 +134,9 @@ export function MentionsPlugin({
   frameRef,
   mentionContext,
 }: MentionsPluginProps = {}) {
-  const [query, setQuery] = useState<string | null>(null)
+  const at = useAtTrigger()
+  const { searchQuery, follow } = at
+  const query = at.trigger?.matchingString ?? null
   const [page, setPage] = useState(0)
   const providers = useMentionProviders()
   const scoped = useMemo(
@@ -137,15 +146,46 @@ export function MentionsPlugin({
   // Files only belong to the global menu.
   const { files, loading: filesLoading } = useFileSearch(
     searchFiles,
-    scoped ? null : query,
+    scoped ? null : searchQuery,
   )
   const providerResults = useMentionSearch({
     providers: scoped ? [scoped.provider] : providers.providers,
-    query: scoped ? scoped.query : query,
+    query: scoped ? scoped.query : searchQuery,
     limit: scoped ? SCOPED_PROVIDER_ROWS : GLOBAL_PROVIDER_LIMIT,
     context: mentionContext,
     minQueryLength: scoped ? 0 : PROVIDER_MIN_QUERY,
   })
+  const ranked = useMemo(
+    () =>
+      scoped ? [] : rankMentions(searchQuery ?? '', functionEntries, files),
+    [scoped, searchQuery, functionEntries, files],
+  )
+  const fits = useAtNames(at, {
+    providers,
+    catalog: ranked,
+    results: providerResults,
+    loading: filesLoading,
+  })
+  const openRef = useRef(false)
+  const typedAt = useClosedSign(
+    atTriggerFn,
+    () => openRef.current && (options.length > 0 || scoped !== null),
+    () => at.trigger?.leadOffset,
+  )
+  const triggerFn = useCallback(
+    (text: string, editor: LexicalEditor) => {
+      const selection = $getSelection()
+      const node = $isRangeSelection(selection)
+        ? selection.anchor.getNode()
+        : null
+      return follow(typedAt(text, editor), {
+        block: node?.getKey() ?? '',
+        text: node?.getTextContent() ?? text,
+        caret: text.length,
+      })
+    },
+    [follow, typedAt],
+  )
   /* Where the highlight should land after a page is revealed. */
   const revealAtRef = useRef<number | null>(null)
   const isOpen = query !== null
@@ -161,30 +201,28 @@ export function MentionsPlugin({
   }, [isOpen])
 
   const options = useMemo(() => {
+    // The search has ended, but the typeahead stays until the next key: with
+    // nothing to pick, Enter sends the sentence.
+    if (query === null) return []
     const entries = scoped
       ? buildScopedMenu(scoped, providerResults)
       : (() => {
-          const ranked = rankMentions(query ?? '', functionEntries, files)
-          const { visible, remaining } = paginateMentions(ranked, page)
+          const { visible, remaining } = paginateMentions(
+            ranked.filter((candidate) => fits(fullText(candidate))),
+            page,
+          )
           return buildGlobalMenu({
-            query: query ?? '',
+            query,
             providers: providers.providers,
             catalog: visible,
             catalogRemaining: remaining,
             catalogKey: mentionKey,
             results: providerResults,
+            fits,
           })
         })()
     return entries.map((entry) => new MentionOption(entry))
-  }, [
-    scoped,
-    providerResults,
-    query,
-    functionEntries,
-    files,
-    page,
-    providers.providers,
-  ])
+  }, [scoped, providerResults, query, ranked, fits, page, providers.providers])
 
   const sectioned = useMemo(
     () => showsSectionHeaders(options.map((o) => o.entry)),
@@ -198,7 +236,6 @@ export function MentionsPlugin({
      `@worker:` menu always claims it: Enter there means "pick", never
      "send the half-typed search". Written only while this menu is open, so
  it never clears another menu's claim. */
-  const openRef = useRef(false)
   useEffect(() => {
     if (menuOpenRef && openRef.current) {
       menuOpenRef.current = options.length > 0 || scoped !== null
@@ -206,6 +243,7 @@ export function MentionsPlugin({
   }, [options, scoped, menuOpenRef])
 
   const release = () => {
+    at.drop()
     openRef.current = false
     if (menuOpenRef) menuOpenRef.current = false
   }
@@ -277,7 +315,7 @@ export function MentionsPlugin({
     <LexicalTypeaheadMenuPlugin<MentionOption>
       options={options}
       onQueryChange={(next) => {
-        setQuery(next)
+        // `triggerFn` has told `at` already.
         // Typed on before the menu was drawn: the plugin calls no `onClose`,
         // and Enter would do nothing from then on.
         if (next === null && openRef.current) release()
@@ -289,7 +327,7 @@ export function MentionsPlugin({
           menuOpenRef.current = options.length > 0 || scoped !== null
       }}
       onClose={release}
-      triggerFn={atTriggerFn}
+      triggerFn={triggerFn}
       /* Run the typeahead's KEY_ENTER_COMMAND (and arrows/tab/escape) at NORMAL
  so it consumes Enter before the composer's send, which listens at
  the front of LOW. */
@@ -373,7 +411,7 @@ function MentionMenu({
   )
 }
 
-function menuSection(entry: MentionMenuEntry): MenuSection {
+export function menuSection(entry: MentionMenuEntry): MenuSection {
   const { section } = entry
   const provider = section.provider
   return {

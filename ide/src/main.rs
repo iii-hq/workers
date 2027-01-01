@@ -705,8 +705,9 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
             })
             .description(
                 "Console-only: the repository of the folder `path`, as `owner/name` of its git \
-                 remote `origin`, and the host it is on. Returns { repository, host }, both null \
-                 without one. The remote's address is never returned, because it can hold a \
+                 remote `origin`, and the host it is on. Returns { repository, host, remotes }, \
+                 the first two null without one; `remotes` has { name, repository, host } of \
+                 every remote. A remote's address is never returned, because it can hold a \
                  password. GIT_FAILED: git couldn't be asked.",
             )
             .metadata(serde_json::json!({ "internal": true })),

@@ -14,9 +14,15 @@ const DEBOUNCE_MS = 90
 export function useFileSearch(
   searchFiles: FileSearchFn | undefined,
   query: string | null,
-): { files: FileHit[]; loading: boolean } {
+): {
+  files: FileHit[]
+  loading: boolean
+  /** The last query that was answered, also with a failure. */
+  answered: string | null
+} {
   const [files, setFiles] = useState<FileHit[]>([])
   const [loading, setLoading] = useState(false)
+  const [answered, setAnswered] = useState<string | null>(null)
   const seqRef = useRef(0)
 
   useEffect(() => {
@@ -24,6 +30,7 @@ export function useFileSearch(
       seqRef.current += 1
       setFiles([])
       setLoading(false)
+      setAnswered(null)
       return
     }
     const seq = ++seqRef.current
@@ -34,14 +41,16 @@ export function useFileSearch(
           if (seqRef.current !== seq) return
           setFiles(hits)
           setLoading(false)
+          setAnswered(query)
         })
         .catch(() => {
           if (seqRef.current !== seq) return
           setLoading(false)
+          setAnswered(query)
         })
     }, DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
   }, [searchFiles, query])
 
-  return { files, loading }
+  return { files, loading, answered }
 }

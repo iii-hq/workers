@@ -230,7 +230,7 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::scm::commit-message-config` | *(console only)* The live `commit_messages` settings: `{}` → `{ model: string \| null, thinking, instructions }`. See [Commit messages](#commit-messages-shellscm). |
 | `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff, through `router::draft` unless a model is set: `{ changes, recent_subjects?, scope?, fallback_model?, previous?, change? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
 | `shell::scm::branch-name`, `shell::scm::stash-message` | *(console only)* Write that text through `router::draft`: `{ text, scope?, previous?, change? }` → `{ text, model }`. See [Other texts](#other-texts). |
-| `shell::scm::repository` | *(console only)* The repository of a folder: `{ path }` → `{ repository: "owner/name" \| null, host: "github.com" \| null }`, from its git remote `origin`; both or neither. The remote's address stays in the worker, because it can hold a password. `GIT_FAILED` when git couldn't be asked. |
+| `shell::scm::repository` | *(console only)* The repository of a folder: `{ path }` → `{ repository: "owner/name" \| null, host: "github.com" \| null, remotes: [{ name, repository, host }] }`. The first two are of its git remote `origin`; both or neither. `remotes` has every remote that leads to a repository on a host, such as a fork's `upstream`, by name. A remote's address stays in the worker, because it can hold a password. `GIT_FAILED` when git couldn't be asked. |
 
 Every `shell::fs::*` call accepts the same optional `target` as `exec`, so host and sandbox share one wire shape.
 

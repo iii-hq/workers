@@ -56,15 +56,16 @@ export interface AttachmentReadSummary {
 export type CallFn = (
   functionId: string,
   payload: Record<string, unknown>,
+  options?: { timeoutMs?: number },
 ) => Promise<unknown>
 
 /** The live call, or the caller's stand-in. */
 export function callOr(invoke: CallFn | undefined): CallFn {
   return (
     invoke ??
-    (async (functionId, payload) => {
+    (async (functionId, payload, options) => {
       const client = await getIiiClient()
-      return client.call(functionId, payload)
+      return client.call(functionId, payload, options)
     })
   )
 }

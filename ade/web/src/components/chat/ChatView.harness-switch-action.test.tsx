@@ -12,7 +12,7 @@ import {
   setHarnessCatalogForTests,
 } from '@/lib/harnesses'
 import type { Conversation } from '@/types/chat'
-import type { ComposerSubmitPayload } from './Composer'
+import type { ComposerSubmitPayload } from './composer/host'
 import type { HarnessPickerProps } from './HarnessPicker'
 
 const mocks = vi.hoisted(() => ({

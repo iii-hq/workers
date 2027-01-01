@@ -29,6 +29,7 @@ import {
 import { $createFileMentionNode } from './FileMentionNode'
 import { FlipMenu } from './FlipMenu'
 import { FileGlyph, MentionRow, MoreRow } from './MentionRow'
+import { useClosedSign } from './use-closed-sign'
 import { useFileSearch } from './use-file-search'
 
 type FileRowModel =
@@ -47,7 +48,7 @@ class FileMentionOption extends MenuOption {
  space ends the match) never flash the menu; the rest mirrors `@`. */
 const HASH_PATTERN = /(^|\s|\()(#([^\s#()]{1,200}))$/
 
-export function hashTriggerFn(text: string, _editor: LexicalEditor) {
+export function hashTriggerFn(text: string, _editor?: LexicalEditor) {
   const match = HASH_PATTERN.exec(text)
   if (!match) return null
   return {
@@ -105,6 +106,10 @@ export function FileMentionsPlugin({
  Written only while this menu is open, so it never clears another
  menu's claim. */
   const openRef = useRef(false)
+  const triggerFn = useClosedSign(
+    hashTriggerFn,
+    () => openRef.current && options.length > 0,
+  )
   useEffect(() => {
     if (menuOpenRef && openRef.current) {
       menuOpenRef.current = options.length > 0
@@ -153,7 +158,7 @@ export function FileMentionsPlugin({
         if (menuOpenRef) menuOpenRef.current = options.length > 0
       }}
       onClose={release}
-      triggerFn={hashTriggerFn}
+      triggerFn={triggerFn}
       /* Run the typeahead's KEY_ENTER_COMMAND (and arrows/tab/escape) at NORMAL
  so it consumes Enter before the composer's send, which listens at
  the front of LOW. */

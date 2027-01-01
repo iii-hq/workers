@@ -55,7 +55,7 @@ export async function attachmentsFromFiles(
 }
 
 /** A picture dragged out of an archive has no type; its name still says it. */
-function typeOf({ name, type }: File): string {
+function typeOf({ name, type }: Pick<File, 'name' | 'type'>): string {
   if (type) return type
   const nameless = { id: '', name, size: 0, type }
   return isImageAttachment(nameless)
@@ -110,16 +110,17 @@ export function splitOversized<
   const fit: T[] = []
   const over: T[] = []
   for (const item of items) {
-    ;(item.size > attachmentLimit(item.type) ? over : fit).push(item)
+    ;(item.size > attachmentLimit(typeOf(item)) ? over : fit).push(item)
   }
   if (over.length === 0) return { fit, notice: null }
   if (over.length === 1) {
     const [only] = over
+    const type = typeOf(only)
     return {
       fit,
       notice: `${only.name} is ${formatMegabytes(only.size)}. ${
-        only.type.startsWith('image/') ? 'Pictures' : 'Files'
-      } can be up to ${formatMegabytes(attachmentLimit(only.type))}, so it was not attached.`,
+        type.startsWith('image/') ? 'Pictures' : 'Files'
+      } can be up to ${formatMegabytes(attachmentLimit(type))}, so it was not attached.`,
     }
   }
   return {
@@ -130,4 +131,12 @@ export function splitOversized<
       MAX_ATTACHMENT_BYTES,
     )} and pictures up to ${formatMegabytes(MAX_ATTACHMENT_IMAGE_BYTES)}.`,
   }
+}
+
+/** A sentence about folders somebody tried to attach; `null` for none. */
+export function foldersNotice(names: readonly string[]): string | null {
+  if (names.length === 0) return null
+  return names.length === 1
+    ? `${names[0]} is a folder, so it was not attached. Attach the files in it, or write its path in your message.`
+    : `${names.length} folders were not attached: ${names.join(', ')}. Attach the files in them, or write their paths in your message.`
 }
