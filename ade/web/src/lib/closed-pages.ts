@@ -13,7 +13,7 @@
 
 import { createContext } from 'react'
 import { type ChatPanels, chatHasScreen } from '@/lib/chat-panels'
-import type { PartOf } from '@/lib/session-parents'
+import { inOrderStarted, type PartOf } from '@/lib/session-parents'
 import {
   isValidScreen,
   type TabScreen,
@@ -102,7 +102,7 @@ export function pagesElsewhere(
   if (!pages) return []
   const parts = Object.keys(panels)
     .filter((id) => id !== chatId && besideOf(id) === chatId)
-    .sort((a, b) => (partOf(a)?.since ?? 0) - (partOf(b)?.since ?? 0))
+    .sort(inOrderStarted(partOf))
   return pages.flatMap((page) => {
     // Its own copy stands there.
     if (chatHasScreen(panels, chatId, page)) return []

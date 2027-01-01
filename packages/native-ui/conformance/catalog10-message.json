@@ -1,0 +1,161 @@
+{
+  "name": "catalog10-message",
+  "description": "Catalogue 10, a message of the Chat: ready carries the declaration of \"kept\" (of two functions, when done, catalog 10, and reads: the function of its picture) while the app declares 1. The host mounts it for the calls of one answer ([6, inst, \"kept\", {calls: [{fn, input, output, state}]}, {kind: \"message\", w: 660, h: 480, session: \"s1\"}]): the root is a Message (43) whose text (16) is the words, over an Image and a Band (7). One call more is [11, inst, {calls}], which changes the text and adds an Image in place; a third call says nothing (its input has no key): left (17) is [2], and its row stays. Another width is [10, inst, {w, h}]. Open asks openUrl for an address of its own worker, answered without a question. A second message whose view throws is a Message with its text and an empty body, after a reportError that isn't fatal; a third, whose call says nothing, has neither, and left is [0].",
+  "catalog": 1,
+  "encoding": "json-v0",
+  "app": "conformance/apps/catalog10-message.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":12,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"kept\",{\"calls\":[{\"fn\":\"demo::put\",\"input\":{\"bucket\":\"shop\",\"key\":\"mug.png\"},\"output\":{\"size\":48210},\"state\":\"done\"}]},{\"kind\":\"message\",\"w\":660,\"h\":480,\"session\":\"s1\"}]]",
+    "[[11,1,{\"calls\":[{\"fn\":\"demo::put\",\"input\":{\"bucket\":\"shop\",\"key\":\"mug.png\"},\"output\":{\"size\":48210},\"state\":\"done\"},{\"fn\":\"demo::finish\",\"input\":{\"bucket\":\"shop\",\"key\":\"cap.png\"},\"output\":{\"size\":9100},\"state\":\"done\"}]}]]",
+    "[[11,1,{\"calls\":[{\"fn\":\"demo::put\",\"input\":{\"bucket\":\"shop\",\"key\":\"mug.png\"},\"output\":{\"size\":48210},\"state\":\"done\"},{\"fn\":\"demo::finish\",\"input\":{\"bucket\":\"shop\",\"key\":\"cap.png\"},\"output\":{\"size\":9100},\"state\":\"done\"},{\"fn\":\"demo::put\",\"input\":{\"bucket\":\"shop\"},\"output\":{},\"state\":\"done\"}]}]]",
+    "[[10,1,{\"w\":300,\"h\":480}]]",
+    "[[2,6,1,[]]]",
+    "[[8,1,1,{\"opened\":true}]]",
+    "[[6,2,\"kept\",{\"calls\":[{\"fn\":\"demo::put\",\"input\":{\"bucket\":\"shop\",\"key\":\"broken\"},\"output\":{\"size\":1},\"state\":\"done\"}]},{\"kind\":\"message\",\"w\":660,\"h\":480,\"session\":\"s1\"}]]",
+    "[[8,2,1,null]]",
+    "[[6,3,\"kept\",{\"calls\":[{\"fn\":\"demo::put\",\"input\":{},\"output\":{},\"state\":\"done\"}]},{\"kind\":\"message\",\"w\":660,\"h\":480,\"session\":\"s1\"}]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":1,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}],\"messages\":[{\"id\":\"kept\",\"of\":[\"demo::put\",\"demo::finish\"],\"when\":\"done\",\"catalog\":10,\"reads\":[\"demo::read\"]}]}]]",
+    "[[1,7,43],[2,7,16,\"Kept mug.png\"],[2,7,18,1],[1,1,1],[1,2,17],[2,2,17,1],[2,2,19,{\"fn\":\"demo::read\",\"payload\":{\"key\":\"mug.png\"}}],[2,2,20,1.5],[3,1,0,0,2],[1,3,7],[2,3,16,8],[2,3,3,\"band\"],[2,3,8,16],[1,4,11],[2,4,16,\"database\"],[3,3,0,0,4],[1,5,10],[2,5,16,\"mug.png, 660 wide\"],[2,5,17,1],[2,5,3,\"name\"],[3,3,0,1,5],[1,6,20],[2,6,16,\"Open\"],[2,6,17,1],[2,6,2,2],[2,6,3,\"open\"],[3,3,0,2,6],[3,1,0,1,3],[3,7,0,0,1],[7,1,7]]",
+    "[[2,7,16,\"Kept 2 files\"],[1,8,17],[2,8,17,1],[2,8,19,{\"fn\":\"demo::read\",\"payload\":{\"key\":\"cap.png\"}}],[2,8,20,1.5],[3,1,0,1,8],[2,7,18,2]]",
+    "[[2,7,17,[2]],[2,7,18,3]]",
+    "[[2,5,16,\"mug.png, 300 wide\"]]",
+    "[[20,1,31,{\"url\":\"iii://demo/mug.png\"}]]",
+    "[[1,14,43],[2,14,16,\"Kept broken\"],[2,14,18,1],[1,9,1],[1,10,7],[2,10,16,8],[2,10,3,\"band\"],[2,10,8,16],[1,11,11],[2,11,16,\"database\"],[3,10,0,0,11],[1,12,10],[2,12,16,\"broken, 660 wide\"],[2,12,17,1],[2,12,3,\"name\"],[3,10,0,1,12],[1,13,20],[2,13,16,\"Open\"],[2,13,17,1],[2,13,2,2],[2,13,3,\"open\"],[3,10,0,2,13],[3,9,0,0,10],[3,14,0,0,9],[7,2,14],[20,2,50,{\"message\":\"no picture of it\"}],[5,14,0,0],[6,9]]",
+    "[[1,15,43],[2,15,17,[0]],[2,15,18,1],[7,3,15]]"
+  ],
+  "order": [
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "toVm",
+    "fromVm"
+  ],
+  "tree": {
+    "1": {
+      "type": "Message",
+      "id": 7,
+      "props": {
+        "text": "Kept 2 files",
+        "left": [2],
+        "calls": 3
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "Column",
+            "id": 1,
+            "slots": {
+              "children": [
+                {
+                  "type": "Image",
+                  "id": 2,
+                  "props": {
+                    "fit": "cover",
+                    "file": {
+                      "fn": "demo::read",
+                      "payload": {
+                        "key": "mug.png"
+                      }
+                    },
+                    "aspect": 1.5
+                  }
+                },
+                {
+                  "type": "Image",
+                  "id": 8,
+                  "props": {
+                    "fit": "cover",
+                    "file": {
+                      "fn": "demo::read",
+                      "payload": {
+                        "key": "cap.png"
+                      }
+                    },
+                    "aspect": 1.5
+                  }
+                },
+                {
+                  "type": "Band",
+                  "id": 3,
+                  "props": {
+                    "testTag": "band",
+                    "padding": 16,
+                    "gap": 8
+                  },
+                  "slots": {
+                    "children": [
+                      {
+                        "type": "Icon",
+                        "id": 4,
+                        "props": {
+                          "name": "database"
+                        }
+                      },
+                      {
+                        "type": "Text",
+                        "id": 5,
+                        "props": {
+                          "testTag": "name",
+                          "text": "mug.png, 300 wide",
+                          "role": "strong"
+                        }
+                      },
+                      {
+                        "type": "Button",
+                        "id": 6,
+                        "props": {
+                          "events": ["press"],
+                          "testTag": "open",
+                          "text": "Open",
+                          "kind": "primary"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "2": {
+      "type": "Message",
+      "id": 14,
+      "props": {
+        "text": "Kept broken",
+        "calls": 1
+      }
+    },
+    "3": {
+      "type": "Message",
+      "id": 15,
+      "props": {
+        "left": [0],
+        "calls": 1
+      }
+    }
+  },
+  "host": {
+    "errors": [
+      {
+        "message": "no picture of it"
+      }
+    ]
+  }
+}

@@ -576,6 +576,14 @@ needs a newer one.
   one, the newest artifact, the repositories, the next release, what the
   agents have open. None of them approves or merges: they open the page that
   does.
+- **In the Chat**: where an agent opened a pull request, took it out of draft or
+  merged it (`github::pr::create`, `ready`, `merge`; also `iii call` in a shell),
+  the Chat shows it instead of the call: its title, who approved it, how many
+  lines it changes, an i for each check, and how it stands. It is read again
+  while a check runs. Merge is there when nothing holds it; it asks once more
+  where it was pressed, names the way and the branch, and merges only the commit
+  that was on screen. Several of one answer are a list, for which GitHub isn't
+  asked. The Chat shows it in an app with catalogue 10.
 
 The device keeps the first page of what waits, for the person who was signed in:
 the app opens with it, says from when it is, and reads GitHub behind it. Nothing

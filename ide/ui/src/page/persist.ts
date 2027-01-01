@@ -92,6 +92,10 @@ async function fetchStoredState(
     behind the page's own "connecting" state. */
 export const LOAD_RETRY_DELAYS_MS: readonly number[] = [300, 1000, 3000]
 
+/** Writes under way, by pane key. A pane that leaves with its chat and comes
+    right back would otherwise read what stood there before its last one. */
+const writing = new Map<string, Promise<void>>()
+
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
 
 /** `fetchStoredState` with retries on failure; null once the retries are
@@ -128,6 +132,7 @@ export async function loadTabUiState(
   retry: { delays?: readonly number[]; wait?: (ms: number) => Promise<void> } = {},
 ): Promise<TabUiState | null> {
   if (key === '') return null
+  await writing.get(key)
   const raw = await fetchStoredStateWithRetry(
     host,
     key,
@@ -224,6 +229,11 @@ export function createTabUiStateSaver(
       } catch (err) {
         console.warn('[shell-ui] failed to persist pane state', err)
       }
+    })
+    const mine = chain
+    writing.set(key, mine)
+    void mine.then(() => {
+      if (writing.get(key) === mine) writing.delete(key)
     })
   }
 

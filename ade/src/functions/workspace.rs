@@ -1125,7 +1125,15 @@ fn panel_size(
             ),
         ));
     };
-    Ok(Some(validated_sizes(sizes, count)?[at]))
+    let share = validated_sizes(sizes, count)?[at];
+    // Rounded up to the whole tab, it would be read back as no width at all.
+    if share >= 1.0 {
+        return Err(remote(
+            CODE_INVALID_SIZES,
+            "the entries of `sizes` are too far apart to normalize",
+        ));
+    }
+    Ok(Some(share))
 }
 
 /// Open `screen` as `chat`'s own panel. `None` when every chat already shares
@@ -2170,6 +2178,9 @@ mod tests {
         let out = open(&store, Some("c2"), input(counted)).await.unwrap();
         assert_eq!(out.sizes, vec![2.0 / (columns + 2) as f64]);
         let wrong = json!({ "screen": "ext:browser", "sizes": vec![1; columns + 5] });
+        assert!(open(&store, Some("c2"), input(wrong)).await.is_err());
+        // The whole tab is no width a panel can have.
+        let wrong = json!({ "screen": "ext:browser", "sizes": [1e-20, 1] });
         assert!(open(&store, Some("c2"), input(wrong)).await.is_err());
         let _ = std::fs::remove_dir_all(store.dir().await);
     }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatPath, ChatPaths } from '../lib/chat-paths'
 import { handoffKey, readBrowserSessions } from '../lib/handoffs'
-import { forgetTabChat, noteTabChats, tabChats } from '../lib/tab-chats'
+import { forgetTabChat, noteTabChats, tabChats, tabListRead } from '../lib/tab-chats'
 import { asksAnew, deckOrder, isOtherChats } from './overlay-chat'
 
 const CHATS = new Map([
@@ -94,5 +94,16 @@ describe('whose tab a card shows', () => {
     expect(tabChats().get('c3')).toBe('B')
     forgetTabChat('c3')
     expect(tabChats().has('c3')).toBe(false)
+  })
+
+  it('goes with a tab the list leaves out, but not with one newer than the list', () => {
+    noteTabChats([session('c4', 'B'), session('c5', 'B')])
+    const read = tabListRead()
+    noteTabChats([session('c6', 'B')])
+    forgetTabChat('c5')
+    read([session('c5', 'B'), session('c7', 'A')])
+    expect([...tabChats().keys()].sort()).toEqual(['c6', 'c7'])
+    tabListRead()([])
+    expect(tabChats().size).toBe(0)
   })
 })

@@ -31,9 +31,15 @@ export function panelRequest(context: unknown): PanelRequest {
 /** The last request a tab was opened for, over all pages. */
 interface Opening {
   id: number
-  /** Until it has answered. */
   tab: Promise<BrowserSessionStart | null> | null
+  /** When it answered, epoch ms. */
+  at?: number
+  /** The pages that have it. */
+  had?: Set<string>
 }
+
+/** A page that the request itself put on screen may come after the answer. */
+const LATE_MS = 5_000
 
 /** Kept outside this module: an updated worker brings a new copy of it, while
  * the console goes on counting its requests, and both start over together
@@ -44,8 +50,8 @@ const kept = globalThis as { [OPENING]?: Opening }
 /**
  * The tab a panel request opens, for the chat the request came from, else the
  * page's `conversation`. A request opens one tab: every page on screen gets it,
- * and those that ask before the tab is there share it. Null when there is
- * nothing to open any more: a console hands the last request again to a page
+ * and those that ask before the tab is there, or right after, share it. Each
+ * (`page`) gets it once. Null when there is nothing to open any more: a console hands the last request again to a page
  * that comes back, and the standalone shell (`fromAddress`) has it in its
  * address and sends it again when that is reloaded.
  */
@@ -55,10 +61,16 @@ export function openRequested(
   open: NonNullable<PanelRequest['open']>,
   conversation: string | null,
   fromAddress: boolean,
+  page = '',
 ): Promise<BrowserSessionStart | null> | null {
   const last = kept[OPENING]
-  if (last && event.id <= last.id) return event.id === last.id ? last.tab : null
-  const opening: Opening = { id: event.id, tab: null }
+  if (last && event.id <= last.id) {
+    const late = last.at !== undefined && Date.now() - last.at > LATE_MS
+    if (event.id < last.id || late || (last.at !== undefined && last.had?.has(page))) return null
+    last.had?.add(page)
+    return last.tab
+  }
+  const opening: Opening = { id: event.id, tab: null, had: new Set([page]) }
   kept[OPENING] = opening
   if (!last && fromAddress && reloaded() && addressAsks()) return null
   // Asked for on purpose: the page shows it, no preview needed.
@@ -67,11 +79,15 @@ export function openRequested(
     preview: false,
     conversationId: event.conversationId ?? conversation,
   })
-  const settled = () => {
-    opening.tab = null
-  }
   opening.tab = tab
-  tab.then(settled, settled)
+  tab.then(
+    () => {
+      opening.at = Date.now()
+    },
+    () => {
+      opening.tab = null
+    },
+  )
   return tab
 }
 
