@@ -525,17 +525,141 @@ it('nor after the next break', async () => {
   expect(setSessionDraft).not.toHaveBeenCalled()
 })
 
-it('empties a copy it kept once it hears that it was sent', async () => {
+it.each([
+  ['continue', 'continue'],
+  ['send now here', 'send nowhere'],
+])(
+  'keeps a copy of "%s" in the box when the window is focused',
+  async (words, said) => {
+    messages.push({ id: 'older', text: said })
+    draft = words
+    await start()
+    await goes()
+    draft = ''
+    await comes()
+    expect(text()).toBe(words)
+    await act(async () => void window.dispatchEvent(new Event('focus')))
+    await wait(4_000)
+    expect(text()).toBe(words)
+  },
+)
+
+it('lets nothing else empty a box while its draft is compared', async () => {
+  messages.push({ id: 'older', text: 'continue' })
+  draft = 'continue'
+  await start()
+  await goes()
+  draft = ''
+  answersSlowly()
+  await act(async () => connect('connected'))
+  // A new title, for example: the session is read for its time then.
+  await act(async () =>
+    vi
+      .mocked(subscribeSessionDirectory)
+      .mock.calls.at(-1)?.[1]
+      .onMetaUpdated?.({
+        session_id: 's_1',
+        title: 'Garden',
+        description: '',
+        metadata: {},
+        timestamp: 5,
+      } as never),
+  )
+  await wait(8_000)
+  expect(text()).toBe('continue')
+})
+
+it('shows a file from elsewhere also when its bytes come before the comparison', async () => {
+  await start()
+  await goes()
+  files = ['plan']
+  answersSlowly()
+  await act(async () => connect('connected'))
+  await wait(100)
+  const listed = api.getDraftAttachments('s_1') ?? []
+  await act(async () =>
+    api.setDraftAttachments(
+      's_1',
+      listed.map((chip) => ({ ...chip, file: new File(['x'], 'plan') })),
+      { reason: 'hydrate' },
+    ),
+  )
+  await wait(6_000)
+  expect(api.getDraftAttachments('s_1')).toHaveLength(1)
+  expect(refilled).toHaveBeenCalled()
+})
+
+it('saves the files that stayed with the words when somebody writes on', async () => {
+  draft = 'water the beds'
+  files = ['plan']
+  await start()
+  await goes()
+  draft = ''
+  files = []
+  await comes()
+  expect(text()).toBe('water the beds')
+  await type('water the beds today')
+  expect(draft).toBe('water the beds today')
+  expect(files).toEqual(['plan'])
+})
+
+it('leaves a file from another device in the draft when words that stayed are changed', async () => {
+  draft = 'water the beds'
+  files = ['plan']
+  await start()
+  await goes()
+  draft = ''
+  files = []
+  await comes()
+  await act(async () => void window.dispatchEvent(new Event('focus')))
+  await wait(1_000)
+  files = ['photo']
+  await type('water the beds today')
+  await wait(1_000)
+  expect(draft).toBe('water the beds today')
+  expect([...files].sort()).toEqual(['photo', 'plan'])
+})
+
+it('takes no file out of a draft it could not read, with words that stayed', async () => {
   draft = 'water the beds'
   await start()
   await goes()
   draft = ''
   await comes()
+  files = ['photo']
+  vi.mocked(getSession).mockRejectedValue(new Error('not there'))
+  await type('water the beds today')
+  expect(draft).toBe('water the beds today')
+  expect(files).toEqual(['photo'])
+})
+
+it('does not put words that stayed into the next draft once they were sent', async () => {
+  await start()
+  await type('water the beds')
+  await goes()
+  draft = ''
+  await comes()
   expect(text()).toBe('water the beds')
+  await goes()
   sendElsewhere('water the beds')
+  draft = 'buy seeds'
+  await comes()
+  expect(text()).toBe('buy seeds')
+  expect(draft).toBe('buy seeds')
+})
+
+it('looks before the next key when emptying the draft got no answer', async () => {
+  await start()
+  await type('water the beds')
+  losing = 'answers'
+  await type('')
+  losing = 'nothing'
+  // No break: another device writes the next one.
+  draft = 'buy seeds'
   await act(async () => void window.dispatchEvent(new Event('focus')))
-  await wait(4_000)
-  expect(text()).toBe('')
+  await wait(1_000)
+  await type(`${text()} and soil`)
+  expect(draft).toBe('buy seeds and soil')
 })
 
 it('has both when words written here were kept and another device wrote more', async () => {

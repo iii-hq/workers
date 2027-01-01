@@ -83,7 +83,9 @@ describe('both changed', () => {
       expect(draftAfterBreak(gone, false)).toBe('keep')
       expect(draftAfterBreak(gone, true)).toBe('take')
       const newer = { ...facts, there: { text: 'cut the hedge', files: [] } }
-      expect(asksIfSent(newer)).toBe(false)
+      // A copy gives way in any case; own words only when they were sent.
+      expect(asksIfSent(newer)).toBe(kept === 'own')
+      expect(draftAfterBreak(newer, true)).toBe('take')
       expect(draftAfterBreak(newer, false)).toBe(
         kept === 'copy' ? 'take' : 'join',
       )

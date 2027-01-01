@@ -2711,14 +2711,18 @@ export function useConversations(
   const lastSavedDraftRef = useRef(new Map<string, SavedDraft>())
   /** Changes when a chat's saves begin anew after a break. */
   const draftSaveRunRef = useRef(new Map<string, symbol>())
-  /** Saves since the last confirmed one: without their answer nobody knows
-      whether they arrived. */
-  const draftAttemptsRef = useRef(new Map<string, DraftContent[]>())
+  /** Saves without their answer: nobody knows whether they arrived. `over` is
+      what the session held before them, for the comparison after a break. */
+  const draftAttemptsRef = useRef(
+    new Map<string, { over: DraftContent; saves: DraftContent[] }>(),
+  )
   /** The stored files a session came with, before this tab changed its list. */
   const loadedDraftFilesRef = useRef(new Map<string, Attachment[]>())
   const draftBreakRef = useRef<ReturnType<typeof useDraftAfterBreak>>(null)
   /** What the session holds unsent, as it last confirmed it. */
   const confirmedDraft = useCallback((id: string): DraftContent => {
+    const over = draftAttemptsRef.current.get(id)?.over
+    if (over) return over
     const saved = lastSavedDraftRef.current.get(id)
     const chat = conversationsRef.current.find((c) => c.id === id)
     return {
@@ -2755,7 +2759,6 @@ export function useConversations(
   const savesDraft = useCallback((id: string): boolean => {
     if (
       pendingDraftRef.current?.id === id ||
-      draftAttemptsRef.current.has(id) ||
       draftSaveChainRef.current.has(id) ||
       draftUploadChainRef.current.has(id)
     )
@@ -2814,6 +2817,8 @@ export function useConversations(
       }
       const isOurs = () =>
         writtenHereRef.current.has(id) ||
+        keptDraftsRef.current.has(id) ||
+        draftBreakRef.current?.shown(id) !== undefined ||
         savesDraft(id) ||
         !watchCountsRef.current.has(id)
       const here = shown()
@@ -2833,8 +2838,8 @@ export function useConversations(
           }, SENT_LOOK_AGAIN_MS)
         return
       }
-      keptDraftsRef.current.delete(id)
       catchUpRef.current?.emptied(id)
+      draftAttemptsRef.current.delete(id)
       draftTextsRef.current.set(id, '')
       draftAttachmentsRef.current.delete(id)
       draftAttachmentsRef.current.set(id, [])
@@ -2855,7 +2860,7 @@ export function useConversations(
   const followServerDraft = useCallback(
     async (id: string, meta: SessionMeta) => {
       const chat = conversationsRef.current.find((c) => c.id === id)
-      if (!chat || chat.draft) return
+      if (!chat || chat.draft || draftBreakRef.current?.shown(id)) return
       if (watchCountsRef.current.has(id)) return emptySentBox(id, meta)
       const here: DraftContent = {
         text: draftTextsRef.current.get(id) ?? chat.draftText ?? '',
@@ -2881,13 +2886,15 @@ export function useConversations(
           if (savesDraft(id) || !isDraftIn(here, there, ...sent)) return
         }
       }
-      if (watchCountsRef.current.has(id)) return
+      if (watchCountsRef.current.has(id) || draftBreakRef.current?.shown(id))
+        return
       draftTextsRef.current.delete(id)
       draftAttachmentsRef.current.delete(id)
       loadedDraftFilesRef.current.delete(id)
       lastSavedDraftRef.current.delete(id)
       writtenHereRef.current.delete(id)
       keptDraftsRef.current.delete(id)
+      draftAttemptsRef.current.delete(id)
       publishLiveDraft(id, undefined)
       patchConversation(id, (c) => withServerDraft(c, meta))
     },
@@ -5309,13 +5316,13 @@ export function useConversations(
     // Over a break it waits until it is clear what the session holds.
     if (!pending || draftBreakRef.current?.holds(pending.id)) return
     const chain = draftSaveChainRef.current
-    // Only while none is on its way or lost: what it leaves there is not what
-    // was saved last (sending empties the draft while its words are still on
-    // their way).
-    const isSaved = () =>
-      !draftAttemptsRef.current.has(pending.id) &&
+    // Only while no save runs: what it leaves there is not what was saved last
+    // (sending empties the draft while its words are still on their way).
+    if (
+      !chain.has(pending.id) &&
       draftSaveIsRedundant(lastSavedDraftRef.current.get(pending.id), pending)
-    if (!chain.has(pending.id) && isSaved()) return
+    )
+      return
     const runs = draftSaveRunRef.current
     const run = runs.get(pending.id)
     /** What a break left behind says and saves nothing any more. */
@@ -5329,15 +5336,16 @@ export function useConversations(
         // value already. The saved-marker moves only AFTER the RPC resolves —
         // a failed save stays eligible for retry on the next flush.
         const saved = lastSavedDraftRef.current.get(pending.id)
-        if (isSaved()) return
+        if (draftSaveIsRedundant(saved, pending)) return
         const attempts = draftAttemptsRef.current
-        attempts.set(pending.id, [
-          ...(attempts.get(pending.id) ?? []),
-          {
-            text: pending.text,
-            files: pending.attachmentIds ?? confirmedDraft(pending.id).files,
-          },
-        ])
+        const over = confirmedDraft(pending.id)
+        attempts.set(pending.id, {
+          over,
+          saves: [
+            ...(attempts.get(pending.id)?.saves ?? []),
+            { text: pending.text, files: pending.attachmentIds ?? over.files },
+          ],
+        })
         catchUpRef.current?.noteSaved(pending.id, pending.text)
         await setSessionDraft(
           pending.id,
@@ -5354,7 +5362,8 @@ export function useConversations(
       })
       .catch((err) => {
         // It may have landed all the same: nobody knows what is saved now, so
-        // the next save goes, whatever it carries (`draftAttemptsRef`).
+        // the next save goes, whatever it carries. After a break that is clear.
+        if (!isOver()) lastSavedDraftRef.current.delete(pending.id)
         if (import.meta.env.DEV) {
           console.warn('[conversations] set-draft failed', err)
         }
@@ -5401,6 +5410,12 @@ export function useConversations(
       const isChanged =
         text !== (draftTextsRef.current.get(id) ?? conv?.draftText ?? '')
       if (isChanged) catchUpRef.current?.beforeKey(id)
+      // Files that stayed here with the words after a break: the session has
+      // them in no list any more.
+      const stayed =
+        isChanged && keptDraftsRef.current.has(id)
+          ? draftAttachmentsRef.current.get(id)
+          : undefined
       draftTextsRef.current.set(id, text)
       if (isChanged) noteWritten(id)
       // Local drafts have no session yet; their text lives in the ref map so
@@ -5413,7 +5428,12 @@ export function useConversations(
       if (!conv || conv.draft) return
       // A composer also reports a draft it was only filled with.
       if (!isChanged && !savesDraft(id)) return
-      queueDraftSave(id, { text })
+      queueDraftSave(id, {
+        text,
+        ...(stayed?.length
+          ? { attachmentIds: draftAttachmentIds(stayed) }
+          : {}),
+      })
     },
     [serverEnabled, noteWritten, savesDraft, queueDraftSave, keepUnsentText],
   )
@@ -5543,6 +5563,22 @@ export function useConversations(
       const conv = conversationsRef.current.find((c) => c.id === id)
       if (change.reason === 'attach' || change.reason === 'remove')
         catchUpRef.current?.beforeKey(id)
+      // While a draft is compared after a break, the list read again can name
+      // files which its composer doesn't show: they come with the answer.
+      const box =
+        change.reason === 'hydrate'
+          ? draftBreakRef.current?.shown(id)
+          : undefined
+      if (box) {
+        const held = draftAttachmentsRef.current.get(id) ?? box.attachments
+        attachments = attachments.filter((a) =>
+          held.some(
+            (one) =>
+              one.id === a.id ||
+              (a.attachmentId && one.attachmentId === a.attachmentId),
+          ),
+        )
+      }
       const previous =
         draftAttachmentsRef.current.get(id) ?? conv?.draftAttachments ?? []
       if (!draftAttachmentsRef.current.get(id))
@@ -5607,6 +5643,10 @@ export function useConversations(
     setConversations,
     save: queueDraftSave,
     follow: followServerDraft,
+    read: (id, there) => {
+      if (draftAttemptsRef.current.has(id))
+        draftAttemptsRef.current.set(id, { over: there, saves: [] })
+    },
   })
 
   draftBreakRef.current = useDraftAfterBreak({
@@ -5639,7 +5679,7 @@ export function useConversations(
         (message) => message.id.replace(/:\d+$/, ''),
       ),
     confirmed: confirmedDraft,
-    attempts: (id) => draftAttemptsRef.current.get(id) ?? [],
+    attempts: (id) => draftAttemptsRef.current.get(id)?.saves ?? [],
     idle: async (id) => {
       await draftUploadChainRef.current.get(id)
       await draftSaveChainRef.current.get(id)

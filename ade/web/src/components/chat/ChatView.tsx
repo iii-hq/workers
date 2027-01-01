@@ -2730,6 +2730,7 @@ export function ChatView({
     ?.filter(needsHydration)
     .map((a) => a.id)
     .join(' ')
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a composer that starts over may have new chips.
   useEffect(() => {
     if (backend.id !== 'real' || !getDraftAttachments || !setDraftAttachments)
       return
@@ -2756,6 +2757,7 @@ export function ChatView({
   }, [
     backend.id,
     conversation.id,
+    composerGeneration,
     unfetched,
     getDraftAttachments,
     setDraftAttachments,

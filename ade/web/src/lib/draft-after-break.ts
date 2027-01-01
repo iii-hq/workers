@@ -132,7 +132,11 @@ export function asksIfSent({
   there,
   kept,
 }: DraftFacts): boolean {
-  if (kept) return !isEmptyDraft(here) && isEmptyDraft(there)
+  if (kept)
+    return (
+      !isEmptyDraft(here) &&
+      (isEmptyDraft(there) || (kept === 'own' && !isSameDraft(here, there)))
+    )
   const had = [confirmed, ...attempts]
   if (isEmptyDraft(here) || had.every(isEmptyDraft)) return false
   if (isEmptyDraft(there)) return true

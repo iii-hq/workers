@@ -121,6 +121,9 @@ export function useDraftAfterBreak(drafts: {
   holds: (id: string) => boolean
   /** The chat's composer comes on screen. */
   opened: (id: string) => void
+  /** What the chat's composer showed when the connection went, until it is
+   *  clear what became of its draft. */
+  shown: (id: string) => HeldDraft | undefined
   /** The list of chats was read again, and their drafts with it. */
   listed: () => void
 } {
@@ -399,6 +402,7 @@ export function useDraftAfterBreak(drafts: {
         note(id, 'opening')
         if (!offline.current) void settleSoon([id])
       },
+      shown: (id) => breaks.current.get(id)?.shown,
       listed: () => {
         isListOld.current = offline.current
       },
