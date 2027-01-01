@@ -257,7 +257,8 @@ impl Bench {
         call: iii_sdk::InvocationCtx,
     ) -> Result<StopState, String> {
         // What the caller writes itself never counts.
-        let request = json!({ "id": id, "session_id": "a", "__harness_own_turn": "a" });
+        let request = json!({ "id": id, "session_id": "a", "__harness_session": "a",
+            "__harness_agent_call": true });
         iii_sdk::scope(
             call,
             self.servers
@@ -317,7 +318,7 @@ fn call_with(metadata: Option<Value>, baggage: Option<&str>) -> iii_sdk::Invocat
 
 /// As the harness's turn loop calls for chat `session`.
 fn own_turn(session: &str) -> Option<Value> {
-    Some(json!({ "__harness_session": session, "__harness_own_turn": session }))
+    Some(json!({ "__harness_session": session, "__harness_agent_call": true }))
 }
 
 async fn written(report: &Path) -> String {
@@ -1108,11 +1109,13 @@ async fn an_agent_stops_what_its_own_chat_started_and_nothing_else() {
     let own = bench.at(a.port).await.unwrap().id;
     let other = bench.at(b.port).await.unwrap().id;
     let unmarked = bench.at(hand_made.port).await.unwrap().id;
-    // Only the harness's turn loop sets the mark `stop-own` goes by.
+    // A call for the chat, but not its agent's own; and an agent's of no chat.
     for metadata in [
         None,
         Some(json!({ "__harness_session": "a" })),
-        Some(json!({ "__harness_own_turn": "" })),
+        Some(json!({ "__harness_session": "a", "__harness_agent_call": "true" })),
+        Some(json!({ "__harness_agent_call": true })),
+        Some(json!({ "__harness_session": "", "__harness_agent_call": true })),
     ] {
         let refused = bench.stop_own(&own, metadata).await;
         assert_eq!(refused, Err("no_chat".to_string()));

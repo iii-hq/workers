@@ -112,9 +112,8 @@
 - **Agents link the chats they name.** The default prompt says to write
   `@session(id="…")` for a chat, never a bare id, also without the `judge`
   worker, whose `<mention_providers>` block was the only thing that named it.
-- **An agent may stop its own chat's servers.** `shell::servers::stop-own` hears
-  from the call's metadata (`__harness_own_turn`) which chat's own turn calls it.
-  Only the turn loop sets that, also for a call the person released.
+- **An agent may stop its own chat's servers.** `shell::servers::stop-own` goes by
+  the two marks of an agent's own call, which a call the person released has too.
   `shell::servers::stop`, the person's, is refused to agents, as a call, a
   binding's target and an observed function.
 - **An agent's `shell::exec` names its session**, as its `shell::exec_bg` does:

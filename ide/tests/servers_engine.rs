@@ -215,7 +215,7 @@ async fn only_the_worker_that_is_the_harness_says_whose_turn_it_is() {
     // No server has this id. `gone` says so, once the caller is believed.
     let stop = async |iii: &IIIClient| {
         let request = CallRequest::new(STOP_OWN_FN, json!({ "id": "1-1-1" }))
-            .metadata(json!({ "__harness_own_turn": "chat" }));
+            .metadata(json!({ "__harness_session": "chat", "__harness_agent_call": true }));
         iii.call(request).await
     };
     // What was registered a moment ago may take one.

@@ -1165,9 +1165,9 @@ async fn a_direct_call_is_recorded_as_the_agent_call_it_ran_as() {
     assert!(sent.get("payload").is_none() && sent.get("description").is_none());
 }
 
-/// The one function that asks whose turn calls it hears it from the turn loop.
+/// `shell::servers::stop-own` goes by these two.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_turns_own_call_names_its_chat_for_stop_own() {
+async fn a_turns_own_call_says_whose_agent_makes_it() {
     let id = "shell::servers::stop-own";
     let (result, calls, _) = generate(reply_with(json!([{
         "type": "function_call", "id": "call_stop", "function_id": "agent_call",
@@ -1181,7 +1181,7 @@ async fn a_turns_own_call_names_its_chat_for_stop_own() {
         .expect("the target runs");
     assert_eq!(
         *metadata,
-        json!({"__harness_session": "s", "__harness_own_turn": "s"})
+        json!({"__harness_session": "s", "__harness_agent_call": true})
     );
 }
 
