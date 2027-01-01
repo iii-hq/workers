@@ -31,6 +31,7 @@
 //! message waits until Claude Code ends that turn.
 
 use std::borrow::Cow;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
@@ -40,6 +41,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::cli::chat::user_text;
 use crate::cli::pane;
 use crate::cli::sess::{Sess, Steer};
+use crate::cli::turns::THEIR_WORDS;
 use crate::cli::worker::Worker;
 
 /// What the Chat says when Claude Code runs a message sent into a turn that
@@ -129,8 +131,8 @@ impl Worker {
             });
             let (id, entry_id) = (id.clone(), entry_id.clone());
             s.typing.push(Box::pin(async move {
-                me.type_steer(&id, &entry_id, &message, |s| !pane::shows_dialog(s))
-                    .await;
+                let free = |s: &str| !pane::shows_dialog(s);
+                me.type_steer(&id, &entry_id, &message, free, false).await;
             }));
             Ok(())
         });
@@ -146,13 +148,15 @@ impl Worker {
 
     /// Types a message taken into the turn, its attachments saved first.
     /// One that cannot be typed is said in the Chat, which shows it already.
-    /// `free`: whether the screen takes it.
+    /// `free`: whether the screen takes it. `waited`: for a question of Claude
+    /// Code's (`behind.rs`).
     pub(crate) async fn type_steer(
         self: &Arc<Self>,
         id: &str,
         entry_id: &str,
         message: &Value,
         free: fn(&str) -> bool,
+        waited: bool,
     ) {
         // One with files is not on its way before they are saved: until then
         // a Stop drops it, as one that waits for a question (`behind.rs`).
@@ -199,8 +203,11 @@ impl Worker {
         let typed = match self.pane(id).filter(|p| p.alive()) {
             Some(p) if !free(&p.screen()) => Err("Claude Code shows a dialog".to_string()),
             Some(p) => {
-                self.clear_prompt(id, &p, given_up).await;
-                let entered = p.paste_and_enter(&text, given_up).await;
+                let entered = if self.clear_prompt(id, &p, waited, given_up).await {
+                    p.paste_and_enter(&text, given_up).await
+                } else {
+                    Ok(false)
+                };
                 self.with(id, |s| p.note_paste(&text, &mut s.pasted));
                 self.save_state();
                 entered.map_err(|e| e.to_string())
@@ -212,24 +219,30 @@ impl Worker {
                 tracing::info!(session = %id, entry = %entry_id, "the message is typed into Claude Code");
                 return;
             }
-            Ok(false) => "it was stopped under a dialog".to_string(),
+            Ok(false) => {
+                "it was stopped under a dialog, or the person's words stand there since".to_string()
+            }
             Err(error) => error,
         };
         let end = self
             .with(id, |s| {
                 let at = s.steers.iter().position(|p| p.entry_id == entry_id)?;
                 s.steers.remove(at);
-                Some(s.steers.is_empty() && s.turn.as_ref().is_some_and(|t| t.held))
+                // Sent again, it would be kept from them again.
+                let kept = s.kept.load(Ordering::SeqCst);
+                let said = if kept { THEIR_WORDS } else { LOST };
+                let end = s.steers.is_empty() && s.turn.as_ref().is_some_and(|t| t.held);
+                Some((end, said))
             })
             .flatten();
         // Claude Code took it meanwhile, sent in the terminal, or whoever gave
         // it up said so in the Chat.
-        let Some(end) = end else {
+        let Some((end, said)) = end else {
             return;
         };
         tracing::warn!(session = %id, entry = %entry_id, %error, "typing a message sent into the turn failed");
         self.save_state();
-        self.notice(id, LOST).await;
+        self.notice(id, said).await;
         if end {
             self.end_turn(id, "completed", json!({}), false).await;
         }
@@ -1219,7 +1232,7 @@ esac
         let w = crate::cli::worker::tests_support::worker(dir);
         w.mark_resumed();
         w.world().sessions.insert("s1".into(), running("t1"));
-        let pane = crate::cli::pane::Pane::attach(&w.config, "bg1").unwrap();
+        let pane = crate::cli::pane::Pane::attach(&w.config, "bg1", Default::default()).unwrap();
         w.set_pane("s1", Some(pane));
         (w, typed)
     }

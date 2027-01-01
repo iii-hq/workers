@@ -1222,34 +1222,46 @@ async fn a_stop_ends_what_waits_under_the_dialog() {
     assert!(!pane.paste_and_enter("hello", || true).await.unwrap());
     assert_eq!(typed(root).len(), before);
     // Stopped after it, and the next message typed before any look: the
-    // draft goes first.
+    // draft goes first, also when that one waits for the dialog to go.
     std::fs::remove_file(root.join("msgs/2")).unwrap();
-    until("shortcuts").await;
-    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let typing = tokio::spawn({
-        let (pane, stopped) = (pane.clone(), stopped.clone());
-        async move {
-            pane.paste_and_enter("bye", || stopped.load(std::sync::atomic::Ordering::SeqCst))
-                .await
+    for (n, waits) in [(3, false), (4, true)] {
+        until("shortcuts").await;
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let typing = tokio::spawn({
+            let (pane, stopped) = (pane.clone(), stopped.clone());
+            async move {
+                pane.paste_and_enter("bye", || stopped.load(std::sync::atomic::Ordering::SeqCst))
+                    .await
+            }
+        });
+        sleep_ms(60).await;
+        hold(root, n, "three");
+        until("esc to cancel").await;
+        sleep_ms(1_000).await;
+        stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(!typing.await.unwrap().unwrap());
+        let (before, sent) = (typed(root).len(), entered(root));
+        let goes = async {
+            sleep_ms(300).await;
+            std::fs::remove_file(root.join(format!("msgs/{n}"))).unwrap();
+            until("shortcuts").await;
+        };
+        let next = pane.paste_and_enter("ok", || false);
+        let next = if waits {
+            tokio::join!(next, goes).0
+        } else {
+            goes.await;
+            next.await
+        };
+        assert!(next.unwrap());
+        let end = now_ms() + 5_000;
+        while entered(root) == sent && now_ms() < end {
+            sleep_ms(20).await;
         }
-    });
-    sleep_ms(60).await;
-    hold(root, 3, "three");
-    until("esc to cancel").await;
-    sleep_ms(1_000).await;
-    stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-    assert!(!typing.await.unwrap().unwrap());
-    std::fs::remove_file(root.join("msgs/3")).unwrap();
-    until("shortcuts").await;
-    let before = typed(root).len();
-    assert!(pane.paste_and_enter("ok", || false).await.unwrap());
-    let end = now_ms() + 5_000;
-    while entered(root) == 0 && now_ms() < end {
-        sleep_ms(20).await;
+        let keys = typed(root)[before..].to_vec();
+        assert_eq!(keys[..4], ["key \u{7f}"; 4], "{keys:?}");
+        assert_eq!(keys.last().unwrap(), "enter at the prompt");
     }
-    let keys = typed(root)[before..].to_vec();
-    assert_eq!(keys[..4], ["key \u{7f}"; 4], "{keys:?}");
-    assert_eq!(keys.last().unwrap(), "enter at the prompt");
     // With the person's words behind it, it stays.
     std::fs::write(root.join("under"), " five\n").unwrap();
     assert!(!pane.paste_and_enter("mind", || true).await.unwrap());
@@ -1261,6 +1273,18 @@ async fn a_stop_ends_what_waits_under_the_dialog() {
     pane.erase_left().unwrap();
     sleep_ms(500).await;
     assert_eq!(erased(root), before);
+    // Nor is the next one typed behind them, once it waited for a dialog.
+    hold(root, 5, "five");
+    until("esc to cancel").await;
+    let before = typed(root).len();
+    let goes = async {
+        sleep_ms(300).await;
+        std::fs::remove_file(root.join("msgs/5")).unwrap();
+    };
+    let (sent, ()) = tokio::join!(pane.paste_and_enter("ok", || false), goes);
+    assert!(!sent.unwrap());
+    sleep_ms(500).await;
+    assert_eq!(typed(root).len(), before, "{:?}", typed(root));
     w.stop();
 }
 

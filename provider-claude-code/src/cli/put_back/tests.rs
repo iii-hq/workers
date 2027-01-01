@@ -87,6 +87,32 @@ fn a_paste_is_known_by_its_number() {
     assert_eq!(sure("command", "/plain HANG 1\n2\n3\n4\n5"), Some(true));
 }
 
+// Prevents: the person's words, or a paste of theirs, sent for the Chat's
+// message that they end like; or the message itself taken for theirs.
+#[test]
+fn what_the_person_wrote_instead_is_known() {
+    let draft = |text: &str| Draft {
+        text: text.into(),
+        cut: false,
+        moved: false,
+    };
+    let (ours, theirs) = ("[Pastedtext#4+4lines]", "[Pastedtext#5+4lines]");
+    for (stands, text, shown, others) in [
+        (ours, "1\n2\n3\n4\n5", Some(ours), false),
+        (theirs, "1\n2\n3\n4\n5", Some(ours), true),
+        // Not drawn before the dialog.
+        (ours, "1\n2\n3\n4\n5", None, false),
+        ("mine:ok", "ok", Some("mine:ok"), false),
+        ("notok", "ok", Some("ok"), true),
+        ("andth", "ok", None, true),
+        ("", "ok", Some("ok"), false),
+    ] {
+        let shown = shown.map(draft);
+        let said = draft(stands).is_others(text, shown.as_ref());
+        assert_eq!(said, others, "{stands} {text:?} {shown:?}");
+    }
+}
+
 // Prevents: a message with an emoji made of several, of which the terminal
 // keeps the first, left there; or one the person added taken for its rest.
 // As 2.1.339 and 2.1.358 drew them.
@@ -297,7 +323,9 @@ async fn what_ran_after_a_stop_is_followed_too() {
 /// the last one back a moment later, with `<root>/more` behind it, or not at all
 /// when `<root>/keeps` is there. `<root>/type` is typed by the person. While
 /// `<root>/dialog` is there, that dialog has the keys unless words stand in the
-/// prompt; what they chose in it is in `<root>/answered`.
+/// prompt, and with `<root>/hides` then too; what they chose in it is in
+/// `<root>/answered`. `<root>/next` becomes it with the next paste. With
+/// `<root>/late` the prompt is drawn a moment after the dialog went.
 fn worker(root: &Path) -> Arc<Worker> {
     let script = format!(
         r#"#!/bin/bash
@@ -309,7 +337,7 @@ agents) echo '[{{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","s
 attach)
   stty raw -echo 2>/dev/null; exec < <(exec cat)
   key() {{ k=; IFS= read -r -N1 -t $1 k; [ $? != 1 ] || exit 0; }}
-  asks() {{ [ -z "$box" ] && [ -e dialog ]; }}
+  asks() {{ [ -e dialog ] && {{ [ -z "$box" ] || [ -e hides ]; }}; }}
   answer() {{ echo "$1" >> answered; rm dialog; }}
   rule=────────────────────────────────────────
   box=$(cat box 2>/dev/null); last=; n=0
@@ -318,8 +346,9 @@ attach)
     case "$text" in '!'*) mark='!'; text=${{text#!}}; foot='! for shell mode' ;; esac
     text=${{text//$'\n'/$'\r\n  '}}
     printf '%s' "$box" > box.new; mv box.new box
-    asks && over=1 || over=
+    gone=$over; asks && over=1 || over=
     [ -z "$over" ] || {{ printf '%s' $'\033[2J\033[H'"$(<dialog)"; return; }}
+    [ -z "$gone" ] || [ ! -e late ] || {{ printf '\033[2J\033[H❯ first'; sleep 0.4; }}
     printf '%s' $'\033[2J\033[H● done\r\n'"$rule"$'\r\n'"$mark $text"$'\r\n'"$rule"$'\r\n'"  $foot"
   }}
   printf '\033[?2004h'; draw
@@ -342,6 +371,7 @@ attach)
         [ ${{#ends}} -ge 3 ] && n=$((n+1)) && paste="[Pasted text #$n +${{#ends}} lines]"
         box=$box$paste
         k=; while [ "$k" != '~' ]; do key 5; done
+        [ ! -e next ] || mv next dialog
       elif asks; then answer no
       elif [ -z "$box" ] && [ ! -e keeps ]; then
         case "$last" in '[Pasted'*) n=$((n+1)); last="[Pasted text #$n +${{last#*+}}" ;; esac
@@ -680,6 +710,41 @@ async fn a_dialog_after_a_held_message_keeps_the_enter_from_their_words() {
     assert_eq!(rig.read("answered"), "");
 }
 
+// Prevents: a long message left in the prompt without its Enter, taken for a
+// paste of the person's, once a dialog that hid it went: also one that came
+// before the message was drawn, and with a paste of theirs before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_message_under_a_dialog_is_sent_after_it() {
+    let hidden = async |at_once: bool, before: &str| {
+        let mut rig = Rig::new();
+        std::fs::write(rig.root.join("hides"), "").unwrap();
+        std::fs::write(rig.root.join("box"), before).unwrap();
+        if at_once {
+            rig.ask();
+            std::fs::rename(rig.root.join("dialog"), rig.root.join("next")).unwrap();
+        }
+        // Its Enter is more than a second away.
+        rig.start(&"a line of it\n".repeat(1700)).await;
+        let all = format!("{before}[Pasted text #1 +1700 lines]");
+        rig.until("not pasted", |rig| rig.read("box") == all).await;
+        if !at_once {
+            sleep_ms(400).await;
+            rig.ask();
+        }
+        sleep_ms(2_000).await;
+        assert!(rig.untyped());
+        rig.answered();
+        rig.until("not sent", |rig| rig.sent() == [all.as_str()])
+            .await;
+        assert_eq!(rig.read("answered"), "");
+    };
+    tokio::join!(
+        hidden(false, ""),
+        hidden(true, ""),
+        hidden(true, "[Pasted text #0 +1700 lines]")
+    );
+}
+
 // Prevents: a dialog, or a screen they opened, closed as the command's, when
 // the person sent or cleared it themselves and wrote on; or its turn that never
 // ends then.
@@ -708,28 +773,33 @@ async fn a_command_without_our_enter_has_no_screen_to_close() {
 }
 
 // Prevents: the turn of a message the person cleared before its Enter, to write
-// their own, running for good with nothing said in the Chat; or one that Claude
-// Code took said to be lost.
+// their own, running for good with nothing said in the Chat, also when their
+// words read like a dialog's; or one that Claude Code took said to be lost; or
+// a paste of theirs, with as many lines, sent for it, also when the prompt is
+// drawn after the dialog went.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_cleared_before_its_enter_ends_its_turn() {
-    let cleared = async |taken: bool| {
+    let cleared = async |taken: bool, theirs: &str, left: &str| {
         let mut rig = Rig::new();
+        std::fs::write(rig.root.join("late"), "").unwrap();
         crate::cli::worker::tests_support::record_calls(&rig.w);
         rig.start(&long()).await;
         rig.until("not pasted", |rig| rig.read("box").ends_with("lines]"))
             .await;
+        sleep_ms(200).await;
         rig.ask();
         let pane = rig.w.pane("c1").unwrap();
         pane.write(b"\x7f").unwrap();
         rig.until("not asked", |_| pane.screen().contains("tab to amend"))
             .await;
         sleep_ms(2_000).await;
-        std::fs::write(rig.root.join("type"), "and th").unwrap();
+        pane.write(format!("\x1b[200~{theirs}\x1b[201~").as_bytes())
+            .unwrap();
         rig.until("still waits", |rig| !rig.untyped()).await;
         rig.w
             .with("c1", |s| s.turn.as_mut().unwrap().prompt_seen = taken);
         sleep_ms(9_000).await;
-        assert_eq!((rig.read("box").as_str(), rig.sent().len()), ("and th", 0));
+        assert_eq!((rig.read("box").as_str(), rig.sent().len()), (left, 0));
         assert_eq!(rig.read("answered"), "");
         let said = crate::cli::worker::tests_support::notices(&rig.w);
         (
@@ -737,7 +807,11 @@ async fn a_message_cleared_before_its_enter_ends_its_turn() {
             said.iter().any(|said| said == crate::cli::steer::LOST),
         )
     };
-    let (lost, taken) = tokio::join!(cleared(false), cleared(true));
+    let words = "Do you want coffee?";
+    let (lost, taken) = tokio::join!(
+        cleared(false, words, words),
+        cleared(true, "1\n2\n3\n4\n5", "[Pasted text #2 +4 lines]")
+    );
     assert_eq!(lost, (false, true), "runs, said lost");
     assert_eq!(taken, (true, false), "runs, said lost");
 }
@@ -777,6 +851,216 @@ async fn a_message_waits_for_the_dialog_before_it() {
     assert!(typing.await.unwrap().unwrap());
     rig.until("not sent", |rig| rig.sent() == ["first", "second"])
         .await;
+}
+
+// Prevents: what the person wrote once they answered a dialog sent by the Enter
+// of a message that waited for it, also when the prompt is drawn after the
+// dialog went; or that message lost with nothing said, or said to be sent again
+// when it still waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_waited_is_not_typed_behind_their_words() {
+    use crate::cli::worker::tests_support::{calls, notices, record_calls};
+    let mut rig = Rig::new();
+    std::fs::write(rig.root.join("late"), "").unwrap();
+    rig.send("first").await;
+    rig.w.end_turn("c1", "completed", json!({}), false).await;
+    let pane = rig.w.pane("c1").unwrap();
+    let root = rig.root.clone();
+    let writes = async || {
+        sleep_ms(1_000).await;
+        std::fs::write(root.join("type"), "and th").unwrap();
+    };
+    let message = json!({ "role": "user", "content": "second" });
+    let steer = || Steer {
+        entry_id: "e9".into(),
+        turn_id: "t9".into(),
+        text: None,
+        typed: None,
+        held: false,
+    };
+    // One that waited behind the dialog's card, which went with their words.
+    let behind = async |rig: &Rig, tries: u8| {
+        writes().await;
+        // To its last row: it is looked at twice, and not again.
+        rig.until("not drawn", |_| pane.screen().contains("? for shortcuts"))
+            .await;
+        rig.w.with("c1", |s| {
+            let mut turn = crate::cli::sess::Turn::new("t8", now_ms());
+            turn.behind = true;
+            s.turn = Some(turn);
+            let waits = json!({ "message": message, "entry": "e8", "tries": tries });
+            s.behind.push(serde_json::from_value(waits).unwrap());
+        });
+        for _ in 0..2 {
+            rig.w.behind_tick("c1").await;
+        }
+    };
+    let again = [crate::cli::turns::THEIR_WORDS];
+    for way in [
+        "pasted",
+        "steered",
+        "a turn's",
+        "behind",
+        "behind, given up",
+        "behind, steered",
+    ] {
+        // Each for its own wait, not for the words that kept the one before.
+        pane.write(&[0x7f; 6]).unwrap();
+        rig.until("not cleared", |_| {
+            pane.draft().is_some_and(|d| d.is_empty())
+        })
+        .await;
+        assert!(!pane.keeps_words(false).unwrap());
+        rig.ask();
+        rig.until("not asked", |_| pane.screen().contains("tab to amend"))
+            .await;
+        record_calls(&rig.w);
+        match way {
+            "pasted" => {
+                let typing = pane.paste_and_enter("second", || false);
+                assert!(!tokio::join!(typing, writes()).0.unwrap());
+            }
+            "steered" => {
+                rig.w.with("c1", |s| s.steers.push(steer()));
+                let typing = rig.w.type_steer("c1", "e9", &message, |_| true, false);
+                tokio::join!(typing, writes());
+                assert_eq!(notices(&rig.w), again);
+            }
+            "a turn's" => {
+                rig.start("second").await;
+                writes().await;
+                rig.stopped().await;
+            }
+            "behind" => {
+                behind(&rig, 0).await;
+                rig.stopped().await;
+                // It waits on, for the next turn.
+                assert_eq!(rig.w.forget_behind("c1", "over"), 1);
+            }
+            "behind, given up" => {
+                behind(&rig, crate::cli::behind::TRIES - 1).await;
+                rig.stopped().await;
+                assert_eq!(rig.w.forget_behind("c1", "over"), 0);
+            }
+            _ => {
+                // Into the work that another is on its way to.
+                rig.w.with("c1", |s| s.steers.push(steer()));
+                behind(&rig, 0).await;
+                rig.until("not said", |rig| notices(&rig.w) == again).await;
+                assert_eq!(rig.w.with("c1", |s| s.steers.len()), Some(1));
+            }
+        }
+        sleep_ms(500).await;
+        assert_eq!(rig.read("box"), "and th", "{way}");
+        assert_eq!(rig.sent(), ["first"], "{way}");
+        let ends: Vec<Value> = calls(&rig.w)
+            .into_iter()
+            .filter(|(function, _)| function == "harness::turn::report")
+            .map(|(_, end)| json!([end["status"], end["undelivered"], end["reason"] == again[0]]))
+            .collect();
+        let wanted = match way {
+            // The harness's retry hands it over again.
+            "a turn's" => vec![json!(["failed", true, true])],
+            "behind" => vec![json!(["failed", null, false])],
+            "behind, given up" => vec![json!(["failed", null, true])],
+            _ => vec![],
+        };
+        assert_eq!(ends, wanted, "{way}");
+        rig.answered();
+    }
+    assert_eq!(rig.read("answered"), "");
+
+    // What Claude Code put back there is the Chat's: it goes, and the next
+    // message is typed.
+    rig.ask();
+    pane.write(&[0x7f; 6]).unwrap();
+    rig.until("not asked", |_| pane.screen().contains("tab to amend"))
+        .await;
+    rig.w.with("c1", |s| (s.steers.clear(), s.turn = None));
+    assert_eq!(rig.w.with("c1", |s| s.typed.is_some()), Some(true));
+    rig.start("second").await;
+    sleep_ms(1_000).await;
+    std::fs::write(rig.root.join("type"), "first").unwrap();
+    rig.until("not sent", |rig| rig.sent().len() == 2).await;
+    assert_eq!(rig.sent(), ["first", "second"]);
+}
+
+// Prevents: their words sent by the message behind one that was kept from them,
+// queued or sent into the turn with it, which waited for no dialog itself, or
+// typed by a worker that started again; or one kept from what they write later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_behind_one_kept_from_their_words_is_kept_too() {
+    let mut rig = Rig::new();
+    rig.send("first").await;
+    rig.w.end_turn("c1", "completed", json!({}), false).await;
+    let pane = rig.w.pane("c1").unwrap();
+    rig.ask();
+    rig.until("not asked", |_| pane.screen().contains("tab to amend"))
+        .await;
+    rig.start("second").await;
+    sleep_ms(1_000).await;
+    std::fs::write(rig.root.join("type"), "and th").unwrap();
+    rig.stopped().await;
+    rig.until("not on the disk", |rig| {
+        let state = std::fs::read(rig.w.config.state_file()).unwrap();
+        let state: Value = serde_json::from_slice(&state).unwrap();
+        state["sessions"][0]["kept"] == true
+    })
+    .await;
+    // The end of its turn starts the next one in the queue.
+    rig.start("third").await;
+    rig.stopped().await;
+    assert_eq!((rig.read("box").as_str(), rig.sent().len()), ("and th", 1));
+    let again = worker(&rig.root);
+    again.load_state().await;
+    pane.close();
+    rig.w = again;
+    rig.start("third").await;
+    rig.stopped().await;
+    assert_eq!((rig.read("box").as_str(), rig.sent().len()), ("and th", 1));
+    let pane = rig.w.pane("c1").unwrap();
+
+    // Gone, they are forgotten, and the next message goes as any other.
+    rig.answered();
+    pane.write(&[0x7f; 6]).unwrap();
+    rig.until("not cleared", |_| {
+        pane.draft().is_some_and(|d| d.is_empty())
+    })
+    .await;
+    rig.w.terminal_tick().await;
+    std::fs::write(rig.root.join("type"), "mine: ").unwrap();
+    rig.until("not written", |rig| rig.read("box") == "mine: ")
+        .await;
+    rig.send("fourth").await;
+    assert_eq!(rig.sent(), ["first", "mine: fourth"]);
+
+    // Two sent into its turn, and they clear the first before its Enter.
+    crate::cli::worker::tests_support::record_calls(&rig.w);
+    rig.w.mark_resumed();
+    rig.w
+        .with("c1", |s| s.turn.as_mut().unwrap().prompt_seen = true);
+    for (entry, message) in [("e8", long()), ("e9", "last".into())] {
+        let sent = json!({
+            "session_id": "c1", "turn_id": "t5", "user_entry_id": entry,
+            "message": { "role": "user", "content": message },
+        });
+        assert_eq!(rig.w.on_steer(sent).await["accepted"], true);
+    }
+    rig.until("not pasted", |rig| rig.read("box").ends_with("lines]"))
+        .await;
+    rig.ask();
+    pane.write(b"\x7f").unwrap();
+    rig.until("not asked", |_| pane.screen().contains("tab to amend"))
+        .await;
+    sleep_ms(2_000).await;
+    std::fs::write(rig.root.join("type"), "and th").unwrap();
+    let typing = rig.w.with("c1", |s| s.typing.clone()).unwrap();
+    typing.push(Box::pin(async {})).await.unwrap();
+    sleep_ms(500).await;
+    assert_eq!((rig.read("box").as_str(), rig.sent().len()), ("and th", 2));
+    let said = crate::cli::worker::tests_support::notices(&rig.w);
+    assert_eq!(said, [crate::cli::turns::THEIR_WORDS]);
+    assert_eq!(rig.read("answered"), "");
 }
 
 // Prevents: "did not reach it; send it again" said of a message that Claude

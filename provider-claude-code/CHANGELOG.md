@@ -196,8 +196,11 @@
 - **The Enter of a message never chooses in a dialog of Claude Code's.** It comes a
   moment after the text. When a dialog, such as a permission's, has the keys by then,
   the Enter now waits until the person answered it, and what they write in the prompt
-  meanwhile is not sent. A message that Claude Code took while its Enter waited is not
-  said to be lost, and a permission's dialog is not closed as the screen of a command.
+  meanwhile is not sent. A message that waited for a dialog before it was typed is not
+  typed behind their words, nor are those after it while the words stand there, and the
+  Chat says why. A message that Claude Code took while its Enter waited is not said to be
+  lost, and a permission's dialog is not closed as the screen of a command. Words in the
+  prompt that read like a dialog's ("Do you want …") no longer keep a turn from ending.
 - **A worker that runs for long doesn't end up asking about every call.** What a
   conversation runs reaches the internet through the worker's proxy. When a program
   was gone and the server it had talked to never closed its side, the proxy kept both

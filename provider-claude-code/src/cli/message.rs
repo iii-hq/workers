@@ -1183,7 +1183,8 @@ impl Worker {
             return;
         }
         if pane::open_dialog(screen).is_none() {
-            let _ = pane.erase_left();
+            // It also forgets that the person's words kept one, once they went.
+            let _ = pane.keeps_words(false);
             self.take_back(id, pane, true).await;
         }
         if self.with(id, |s| s.stop_owed.is_some()) != Some(true) {

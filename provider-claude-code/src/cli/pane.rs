@@ -17,7 +17,7 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 use serde_json::Value;
 
 use crate::cli::config::{Config, clean_env, home_dir};
-use crate::cli::put_back::{Draft, backspaces};
+use crate::cli::put_back::{Draft, backspaces, prompt_rows};
 use crate::cli::util::now_ms;
 
 /// The size the daemon gives a background session's terminal.
@@ -31,6 +31,9 @@ pub enum Entered {
     /// Not pressed: somebody at the terminal sent the text, or cleared it, and
     /// their own words stand there.
     Theirs,
+    /// Not even pasted: the person's words stand in the prompt, which the Enter
+    /// would send with it ([`Pane::keeps_words`]).
+    Untyped,
     /// Not pressed: the turn was stopped before it.
     Stopped,
 }
@@ -51,11 +54,14 @@ pub struct Pane {
     typing: tokio::sync::Mutex<()>,
     /// The number Claude Code gave the last paste ([`Self::note_paste`]).
     pasted: Mutex<Option<u32>>,
+    /// The person's words in the prompt kept a message from being sent
+    /// ([`Self::keeps_words`]): the conversation's (`Sess::kept`).
+    kept: Arc<AtomicBool>,
 }
 
 impl Pane {
     /// Attaches a client to the background session `id`.
-    pub fn attach(config: &Config, id: &str) -> Result<Arc<Pane>> {
+    pub fn attach(config: &Config, id: &str, kept: Arc<AtomicBool>) -> Result<Arc<Pane>> {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: ROWS,
@@ -130,6 +136,7 @@ impl Pane {
             left: Mutex::new(None),
             typing: tokio::sync::Mutex::new(()),
             pasted: Mutex::new(None),
+            kept,
         }))
     }
 
@@ -179,7 +186,8 @@ impl Pane {
     /// keys ([`Self::dialog_gone`]). Answers whether the text went.
     pub async fn paste_and_enter(&self, text: &str, stopped: impl Fn() -> bool) -> Result<bool> {
         let text = typed_text(text);
-        Ok(self.enter([&text], stopped).await? != Entered::Stopped)
+        let entered = self.enter([&text], stopped).await?;
+        Ok(matches!(entered, Entered::Pressed | Entered::Theirs))
     }
 
     /// [`Self::paste_and_enter`] of a `/name` with its arguments in a paste of
@@ -203,18 +211,35 @@ impl Pane {
     ) -> Result<Entered> {
         let text = pastes.concat();
         let _typing = self.typing.lock().await;
-        if self.dialog_gone(&stopped).await?.is_none() {
+        let Some(waited) = self.dialog_gone(false, &stopped, |_| true).await? else {
             return Ok(Entered::Stopped);
+        };
+        if self.keeps_words(waited)? {
+            return Ok(Entered::Untyped);
         }
-        self.erase_left()?;
+        let before = self.draft();
         let pastes = pastes.iter().filter(|paste| !paste.is_empty());
         let pastes: String = pastes
             .map(|paste| format!("\x1b[200~{paste}\x1b[201~"))
             .collect();
         self.write(pastes.as_bytes())?;
-        let settle = 200 + (text.len() as u64 / 20).min(1500);
-        tokio::time::sleep(Duration::from_millis(settle)).await;
-        let Some(waited) = self.dialog_gone(&stopped).await? else {
+        let settle = Duration::from_millis(200 + (text.len() as u64 / 20).min(1500));
+        // The prompt as the text is first seen in it: once it went, words of the
+        // person's may end like it, or a paste of theirs have as many lines.
+        let mut shown = None;
+        let ours = |draft: &Draft| Some(draft) != before.as_ref() && draft.ends_in(&text);
+        let reads = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                shown = shown.take().or_else(|| self.draft().filter(ours));
+            }
+        };
+        // No longer for what they take: what is typed by then goes with it.
+        let _: Result<(), _> = tokio::time::timeout(settle, reads).await;
+        // Not a held message's: the text stands under that one, whatever it is
+        // drawn as.
+        let counts = |screen: &str| !crate::cli::held::shows(screen);
+        let Some(waited) = self.dialog_gone(false, &stopped, counts).await? else {
             // The keys that erase it would go to the dialog over it.
             self.leave(text);
             return Ok(Entered::Stopped);
@@ -223,7 +248,9 @@ impl Pane {
         self.set_pasted(draft.as_ref().and_then(|draft| draft.number_of(&text)));
         // The dialog had the keys because somebody at the terminal sent the
         // text, or cleared it: what they write there since is not sent.
-        if waited && draft.as_ref().is_some_and(|draft| draft.is_others(&text)) {
+        let others = |draft: &Draft| draft.is_others(&text, shown.as_ref());
+        if waited && draft.as_ref().is_some_and(others) {
+            self.kept.store(true, Ordering::SeqCst);
             return Ok(Entered::Theirs);
         }
         if stopped() {
@@ -261,13 +288,26 @@ impl Pane {
 
     /// Waits while a dialog has the keys ([`dialog_has_keys`]): Claude Code
     /// draws one at any time, and an Enter there chooses in it, which only the
-    /// person does. The draft may stay under it. Answers whether it waited,
-    /// but for a held message's: the text stands under that one, whatever it
-    /// is drawn as. None once `stopped`, with the dialog still up.
-    pub(crate) async fn dialog_gone(&self, stopped: impl Fn() -> bool) -> Result<Option<bool>> {
-        let mut waited = false;
-        while let Some(screen) = self.dialog_with_keys() {
-            waited |= !crate::cli::held::shows(&screen);
+    /// person does. The draft may stay under it. Answers whether it `waited`,
+    /// before this or for one that `counts`: then also for the prompt to be
+    /// drawn, which shows what they wrote there. None once `stopped` meanwhile.
+    pub(crate) async fn dialog_gone(
+        &self,
+        mut waited: bool,
+        stopped: impl Fn() -> bool,
+        counts: impl Fn(&str) -> bool,
+    ) -> Result<Option<bool>> {
+        let mut undrawn = 0;
+        loop {
+            match self.dialog_with_keys() {
+                Some(screen) => {
+                    waited |= counts(&screen);
+                    undrawn = 0;
+                }
+                // For a second: one that cannot be read takes messages too.
+                None if waited && undrawn < 10 && self.draft().is_none() => undrawn += 1,
+                None => return Ok(Some(waited)),
+            }
             if !self.alive() {
                 anyhow::bail!("the terminal closed");
             }
@@ -276,7 +316,6 @@ impl Pane {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        Ok(Some(waited))
     }
 
     /// `text` stands in the prompt under a dialog, and goes before anything
@@ -289,13 +328,28 @@ impl Pane {
 
     /// Erases the draft a stopped [`Self::paste_and_enter`] left under a
     /// dialog, now that the prompt takes keys again. With the person's words
-    /// beside it, it stays.
-    pub fn erase_left(&self) -> Result<()> {
+    /// beside it, it stays. True when it was erased.
+    pub fn erase_left(&self) -> Result<bool> {
         self.erase_with(|left| {
             let text = left.take_if(|_| self.draft().is_some())?;
             self.find(&[text], None).map(|found| found.keys)
-        })?;
-        Ok(())
+        })
+    }
+
+    /// Whether the person's words stand in the prompt and the next message is
+    /// not typed behind them: it `waited` for a dialog, or they kept one before
+    /// it, whose failure may be what starts it. What a stopped message left
+    /// there is erased, which may still be drawn.
+    pub(crate) fn keeps_words(&self, waited: bool) -> Result<bool> {
+        if self.erase_left()? {
+            return Ok(false);
+        }
+        match self.draft() {
+            Some(draft) if draft.is_empty() => self.kept.store(false, Ordering::SeqCst),
+            Some(_) if waited => self.kept.store(true, Ordering::SeqCst),
+            _ => {}
+        }
+        Ok(self.kept.load(Ordering::SeqCst))
     }
 
     /// Presses Backspace as often as `keys` says, if it does. What is pasted
@@ -314,7 +368,11 @@ impl Pane {
         };
         // Written with the lock held: `enter` takes it before it pastes.
         match keys(&mut left) {
-            Some(keys) => self.write(&vec![0x7f; keys]).map(|()| true),
+            Some(keys) => {
+                // They erase all that stands there.
+                self.kept.store(false, Ordering::SeqCst);
+                self.write(&vec![0x7f; keys]).map(|()| true)
+            }
             None => Ok(false),
         }
     }
@@ -1491,7 +1549,8 @@ fn identity_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Claude Code waits at its prompt: no work, no dialog.
+/// Claude Code waits at its prompt: no work, no dialog. What stands in the
+/// prompt is the person's, and says nothing of either.
 pub fn idle_screen(screen: &str) -> bool {
     static BUSY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
@@ -1501,10 +1560,12 @@ pub fn idle_screen(screen: &str) -> bool {
     });
     static MENU: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"❯ \d+\.").unwrap());
-    if BUSY.is_match(screen) || MENU.is_match(screen) {
-        return false;
-    }
-    screen.contains('❯')
+    let mut rows: Vec<&str> = screen.lines().collect();
+    let prompt = prompt_rows(&rows);
+    let shown = prompt.is_some() || screen.contains('❯');
+    rows.drain(prompt.unwrap_or_default());
+    let around = rows.join("\n");
+    shown && !BUSY.is_match(&around) && !MENU.is_match(&around)
 }
 
 /// The screen a command opened, as text, or None when none shows: Claude
@@ -1584,23 +1645,31 @@ pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
-    // Prevents: an Enter that chooses in a dialog; or a message never sent,
-    // because it quotes one or stands under one. As Claude Code 2.1.358 drew
-    // a permission's.
-    #[test]
-    fn a_dialog_has_the_keys_unless_words_stand_in_the_prompt() {
-        let has_keys = |screen: &str| {
-            let mut parser = vt100::Parser::new(ROWS, COLS, 0);
-            parser.process(screen.replace('\n', "\r\n").as_bytes());
-            dialog_has_keys(parser.screen())
-        };
-        let screens =
-            include_str!("../../tests/fixtures/permission/claude-2.1.358-over-the-prompt.txt");
-        let drawn: Vec<(&str, bool)> = screens
+    /// A permission's dialog as Claude Code 2.1.358 drew it, while words stand
+    /// in the prompt and once they went.
+    fn over_the_prompt() -> Vec<(&'static str, vt100::Parser)> {
+        include_str!("../../tests/fixtures/permission/claude-2.1.358-over-the-prompt.txt")
             .split("=== ")
             .skip(1)
             .map(|screen| screen.split_once('\n').unwrap())
-            .map(|(name, screen)| (name, has_keys(screen.trim_end())))
+            .map(|(name, screen)| (name, drawn_as(screen.trim_end())))
+            .collect()
+    }
+
+    fn drawn_as(screen: &str) -> vt100::Parser {
+        let mut parser = vt100::Parser::new(ROWS, COLS, 0);
+        parser.process(screen.replace('\n', "\r\n").as_bytes());
+        parser
+    }
+
+    // Prevents: an Enter that chooses in a dialog; or a message never sent,
+    // because it quotes one or stands under one.
+    #[test]
+    fn a_dialog_has_the_keys_unless_words_stand_in_the_prompt() {
+        let has_keys = |screen: &str| dialog_has_keys(drawn_as(screen).screen());
+        let drawn: Vec<(&str, bool)> = over_the_prompt()
+            .iter()
+            .map(|(name, screen)| (*name, dialog_has_keys(screen.screen())))
             .collect();
         let wanted = [
             ("a draft", false),
@@ -1985,6 +2054,31 @@ pub(crate) mod tests {
         assert!(idle_screen("──\n❯ \n──\n⏵⏵ auto mode on"));
         assert!(!idle_screen("✻ Thinking… (esc to interrupt)\n❯ "));
         assert!(!idle_screen("Do you want to proceed?\n❯ 1. Yes\n  2. No"));
+    }
+
+    // Prevents: a turn that never ends, for what the person's own words in the
+    // prompt read like; or one that ends while a permission waits over them.
+    #[test]
+    fn words_in_the_prompt_are_no_dialog() {
+        let rule = "─".repeat(200);
+        let prompt = |said: &str, draft: &str| {
+            let screen = format!("● {said}\n\n{rule}\n{draft}\n{rule}\n  ? for shortcuts");
+            screen_text(drawn_as(&screen).screen())
+        };
+        for draft in [
+            "❯ Do you want coffee?",
+            "❯ 1. tea\n\n  2. press Esc to cancel",
+            "! echo Do you want coffee",
+        ] {
+            assert!(idle_screen(&prompt("Done.", draft)), "{draft}");
+            assert!(!idle_screen(&prompt("Working… (esc to interrupt)", draft)));
+        }
+        for (name, screen) in over_the_prompt() {
+            let screen = screen_text(screen.screen());
+            assert!(!idle_screen(&screen), "{name}");
+            let theirs = screen.replace("and look at the logs too", "Do you want coffee?");
+            assert!(!idle_screen(&theirs), "{name}");
+        }
     }
 
     // Prevents: a message sent while Claude Code works typed into a dialog,

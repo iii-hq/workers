@@ -49,6 +49,10 @@ pub const RETRY_PROMPT: &str = "continue";
 /// The code of the Chat's row for a turn that failed for a reason of the
 /// worker's own, which has no code of its own.
 const TURN_FAILED_CODE: &str = "harness_turn_failed";
+/// Why a message was not typed ([`Entered::Untyped`]).
+pub const THEIR_WORDS: &str = "Other words stand in the prompt of Claude Code's terminal since it showed a dialog, so your message was not typed behind them. Send or clear them there, then send your message again.";
+/// The same, of one that the next turn types (`behind.rs`).
+const THEIR_WORDS_FIRST: &str = "Other words stand in the prompt of Claude Code's terminal since it showed a dialog, so your message was not typed behind them. Send or clear them there: it still waits, and goes before your next one.";
 const CANCEL_GRACE_MS: u64 = if cfg!(test) { 1_000 } else { 8_000 };
 /// How long a turn's end waits for its cards to be withdrawn. With
 /// `CANCEL_GRACE_MS` it stays under the harness's 15 s deadline for a Stop.
@@ -299,7 +303,8 @@ impl Worker {
         if let Some(pane) = self.pane(id).filter(|p| p.id == bg_id && p.alive()) {
             return Ok(pane);
         }
-        let pane = Pane::attach(&self.claude_config(id), bg_id).map_err(|e| e.to_string())?;
+        let kept = self.with(id, |s| s.kept.clone()).unwrap_or_default();
+        let pane = Pane::attach(&self.claude_config(id), bg_id, kept).map_err(|e| e.to_string())?;
         self.set_pane(id, Some(pane.clone()));
         Ok(pane)
     }
@@ -1877,9 +1882,15 @@ impl Worker {
         let typed = match self.pane(id) {
             Some(pane) => {
                 let stopped = || !self.turn_runs(id, &turn_id);
-                self.clear_prompt(id, &pane, stopped).await;
+                let waited = self.with(id, |s| {
+                    let turn = s.turn.as_ref();
+                    turn.is_some_and(|t| t.dialog || t.waited.is_some())
+                }) == Some(true);
+                let clear = self.clear_prompt(id, &pane, waited, stopped).await;
                 if stopped() {
                     Ok(Entered::Stopped)
+                } else if !clear {
+                    Ok(Entered::Untyped)
                 } else {
                     // Known before the Enter: a short command is over at once.
                     let message = Typed::new(&prompt);
@@ -1889,7 +1900,7 @@ impl Worker {
                     let entered = pane.paste_command_and_enter(&prompt, stopped).await;
                     self.with(id, |s| {
                         pane.note_paste(&prompt, &mut s.pasted);
-                        if matches!(entered, Ok(Entered::Stopped) | Err(_)) {
+                        if !matches!(entered, Ok(Entered::Pressed | Entered::Theirs)) {
                             s.typed.take_if(|typed| typed.id == paste);
                         }
                     });
@@ -1935,6 +1946,23 @@ impl Worker {
             }
             Ok(Entered::Stopped) => {
                 tracing::info!(turn = %turn_id, "turn stopped before its prompt was sent")
+            }
+            Ok(Entered::Untyped) => {
+                tracing::info!(turn = %turn_id, "the person's words stand in the prompt since a dialog; the message is not typed behind them");
+                self.save_state();
+                let waits = self.with(id, |s| {
+                    let last = Some(crate::cli::behind::TRIES - 1);
+                    let turn = s.turn.as_ref();
+                    turn.is_some_and(|t| t.borrowed && t.waited < last)
+                }) == Some(true);
+                let reason = if waits {
+                    THEIR_WORDS_FIRST
+                } else {
+                    THEIR_WORDS
+                };
+                let extra = json!({ "reason": reason });
+                self.end_turn_of(id, Some(&turn_id), "failed", extra, false)
+                    .await;
             }
             Err(error) => {
                 tracing::warn!(%error, "typing the prompt failed");
@@ -3874,6 +3902,13 @@ impl Worker {
                 continue;
             }
             deaf_since = None;
+            if dialog.is_some() {
+                self.with(id, |s| {
+                    if let Some(t) = s.turn.as_mut().filter(|t| Some(t.id.as_str()) == turn) {
+                        t.dialog = true;
+                    }
+                });
+            }
             if now_ms() >= until {
                 return Err(EnsureError::Failed(match dialog {
                     Some(text) => {
