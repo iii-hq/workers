@@ -37,7 +37,10 @@ use super::{No, check, hooked, observation, observing, record_of};
 use crate::bindings::SourceSpec;
 use crate::deps::Deps;
 use crate::functions::observe::OBSERVE_ID;
-use crate::functions::observer_deliver::{DeliverInput, Origin, delivered, heard_by, may_hear};
+use crate::functions::observer_deliver::{
+    DeliverInput, Origin, Readable, delivered, heard_by, may_hear, readable,
+};
+use crate::private_form::{Held, Reader, clean_value, for_the_log};
 use crate::stack::boxed;
 use crate::types::turn::TurnRecord;
 
@@ -226,8 +229,10 @@ fn coded(error: Error) -> ObserveRejection {
 }
 
 /// An event as the code of a widget reads it, or `None` when it hears nothing of it.
-/// Each one passes here, once, and leaves no other way: what a widget may not read of
-/// it is cut here.
+/// Each one that it may hear passes here, once, and leaves no other way: what a widget may
+/// not read of it is cut here, a private value above all, and that counts as read. A filter
+/// is an answer as well: a call that `args.filters` match only by what is cut is no event,
+/// and neither is one that is held back, or that nobody can check.
 async fn heard_here(
     deps: &Deps,
     args: &FeedArgs,
@@ -237,18 +242,25 @@ async fn heard_here(
     if crate::clients::session::is_person_only(&event) {
         return None;
     }
-    if let Some(origin) = origin
-        && heard_by(deps, origin, &args.session_id).await.is_err()
-    {
-        return None;
+    let widgets = Reader::widgets(&args.session_id);
+    match readable(deps, widgets, Some(&args.filters), origin, event).await {
+        Readable::Event(event) => Some(event),
+        Readable::Unmatched | Readable::Held(_) => None,
     }
-    Some(event)
 }
 
 /// What a source said when it refused, or stopped, in the words a widget reads. Each one
-/// passes here, as an event by [`heard_here`]: a worker quotes what it likes.
-async fn told_here(_deps: &Deps, _args: &FeedArgs, reason: ObserveRejection) -> ObserveRejection {
-    reason
+/// passes here, as an event by [`heard_here`]: a worker quotes what it likes, in the code
+/// too. The two are one thing read, and held back they are the harness's own.
+async fn told_here(deps: &Deps, args: &FeedArgs, reason: ObserveRejection) -> ObserveRejection {
+    let widgets = Reader::widgets(&args.session_id);
+    let said = clean_value(deps, widgets, json!([reason.code, reason.message])).await;
+    let said = said
+        .and_then(|said| serde_json::from_value::<[String; 2]>(said).map_err(|_| Held::Unchecked));
+    match said {
+        Ok([code, message]) => ObserveRejection::new(code, message),
+        Err(held) => ObserveRejection::new(held.code(), held.told()),
+    }
 }
 
 impl Feeds {
@@ -378,8 +390,8 @@ impl Feeds {
         });
     }
 
-    /// The events of one observer, in their order. The rules have the last word: once
-    /// their yes is given, or still good, nothing is waited for before the event goes out.
+    /// The events of one observer, in their order. The rules have the last word: an event is
+    /// read once they say yes, and goes out while that yes is good.
     async fn passes_on(
         self,
         observer: Observer,
@@ -390,15 +402,20 @@ impl Feeds {
         mut heard: mpsc::Receiver<Heard>,
     ) {
         let deps = &self.deps;
-        'events: while let Some(Heard { event, origin }) = heard.recv().await {
+        'events: while let Some(Heard { mut event, origin }) = heard.recv().await {
             let origin = origin.as_ref();
-            let Some(event) = heard_here(deps, &args, event, origin).await else {
+            if let Some(origin) = origin
+                && heard_by(deps, origin, &args.session_id).await.is_err()
+            {
                 continue;
-            };
+            }
+            let mut read = None;
             loop {
                 let seen = changes.now();
                 // Before the rules: its answer may take longer than theirs is good for.
-                let hears = boxed(|| may_hear(deps, &source, &args.session_id, origin)).await;
+                let widgets = Reader::widgets(&args.session_id);
+                let hears =
+                    boxed(|| may_hear(deps, &source, &args.session_id, widgets, origin)).await;
                 // Also for a call that is kept back: the rules' no ends the observer.
                 if judged.asked.elapsed() >= self.judged_for || judged.seen != changes.now() {
                     let asks = Judged {
@@ -411,7 +428,7 @@ impl Feeds {
                         Ok(_) => judged = asks,
                         // Nobody says yes now. Whoever does may be back for the next one.
                         Err(No("gate_away", why)) => {
-                            tracing::warn!(by = %args.by, function_id = %args.function_id, "an event was not passed on: {why}");
+                            tracing::warn!(by = %args.by, function_id = %args.function_id, "an event was not passed on: {}", for_the_log(&why));
                             continue 'events;
                         }
                         Err(No(code, why)) => {
@@ -421,14 +438,26 @@ impl Feeds {
                     }
                 }
                 if let Err(why) = hears {
-                    tracing::warn!(by = %args.by, function_id = %args.function_id, "a call was not passed on: {why}");
+                    tracing::warn!(by = %args.by, function_id = %args.function_id, "a call was not passed on: {}", for_the_log(&why));
                     continue 'events;
                 }
+                // Not before: a call that is kept back uses up nothing of what the widgets
+                // may still read of a private value.
+                if read.is_none() {
+                    read = heard_here(deps, &args, event.take(), origin).await;
+                    // The yes ran out meanwhile.
+                    if read.is_some() && judged.asked.elapsed() >= self.judged_for {
+                        continue;
+                    }
+                }
                 // A yes is good for no longer than the rules it went by.
-                if seen == changes.now() {
+                if read.is_none() || seen == changes.now() {
                     break;
                 }
             }
+            let Some(event) = read else {
+                continue;
+            };
             let feeding = Feeding {
                 observer: observer.id().to_string(),
                 event,

@@ -617,6 +617,7 @@ pub async fn release(
     } else {
         deps.hooks
             .run_pre_call(
+                deps,
                 record,
                 record.step,
                 call_id,

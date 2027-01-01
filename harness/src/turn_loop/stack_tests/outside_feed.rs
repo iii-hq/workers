@@ -1,9 +1,10 @@
 //! What is observed for a conversation while none of its turns observes it, on the
 //! fake engine of the turn's own tests.
-use super::outside::{GATE, on, runs};
+use super::outside::{GATE, from_widgets, of, on, runs, the_agent_read_enough};
 use super::*;
 use crate::functions::outside::feed::{FEED_ID, ON_EVENT_ID, register_judging_every};
 use crate::functions::outside::{Decision, JudgeRequest, judge};
+use crate::private_form::Held;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -343,6 +344,154 @@ async fn a_source_that_comes_late_may_still_refuse() {
     assert_eq!(answered(&calls), [Value::Null, json!("invalid_args")]);
 }
 
+/// What a person typed in a private form, repeated by a worker: in an event, by which
+/// of its filters an event matches, and in the reason a source gives. It counts as read
+/// by the conversation's widgets, and not by its agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_private_value_reaches_the_code_of_a_widget() {
+    const KEY: &str = "qy_live_canary_7f3a91c2";
+    let sale = json!({ "key": KEY, "total": 700, "why": format!("{KEY} was refused") });
+    for (filters, heard) in [
+        (json!({}), true),
+        (json!({ "output.total": { "$gte": 500 } }), true),
+        (json!({ "output.key": { "$prefix": "qy_live" } }), false),
+        (json!({ "output.key": { "$eq": KEY } }), false),
+    ] {
+        let mut engine = engine();
+        engine["private"] = json!(KEY);
+        let given = json!({ "filters": filters });
+        let events = json!([call_of("photos", None, sale.clone())]);
+        let (_, calls) = on(engine, |deps| async move {
+            the_agent_read_enough(&deps, KEY).await;
+            observes(&deps, given).await;
+            engine_sends(&deps, events).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            engine_sends(&deps, json!([refuses(&no_album(KEY))])).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        })
+        .await;
+        let cut = json!({ "key": "[private]", "total": 700, "why": "[private] was refused" });
+        let events = passed_on(&calls);
+        assert_eq!(events, if heard { vec![cut] } else { vec![] }, "{filters}");
+        assert_eq!(
+            reasons(&calls),
+            [Value::Null, no_album("[private]")],
+            "{filters}"
+        );
+    }
+}
+
+/// What a source says as it refuses or stops, with `key` in the message and in the code:
+/// both are words of its own.
+fn no_album(key: &str) -> Value {
+    json!({ "code": format!("no_album_{key}"), "message": format!("{key} is no album") })
+}
+
+fn refuses(reason: &Value) -> Value {
+    json!({ "type": "observerstatechanged", "id": OURS, "state": "error", "reason": reason,
+        "fires": 1 })
+}
+
+/// Why the worker's observer was refused, each time it was answered.
+fn reasons(calls: &[(String, Value)]) -> Vec<Value> {
+    let acks = told(calls, "observerack").into_iter();
+    acks.filter(|ack| ack["id"] == THEIRS)
+        .map(|ack| match &ack["error"] {
+            Value::Null => Value::Null,
+            error => json!({ "code": error["code"], "message": error["message"] }),
+        })
+        .collect()
+}
+
+/// The source refuses at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_private_value_reaches_a_widget_in_why_a_source_refuses_it() {
+    const KEY: &str = "qy_live_canary_7f3a91c2";
+    let mut engine = engine();
+    engine["private"] = json!(KEY);
+    engine["observes"] = json!("error");
+    engine["refused"] = no_album(KEY);
+    let (_, calls) = on(engine, |deps| async move {
+        the_agent_read_enough(&deps, KEY).await;
+        observes(&deps, json!({})).await;
+        assert!(!deps.iii.is_observed(FEED_ID));
+    })
+    .await;
+    let reasons = reasons(&calls);
+    assert!(!reasons.is_empty());
+    for reason in reasons {
+        assert_eq!(reason, no_album("[private]"));
+    }
+}
+
+/// A code is read like a message, and both at once: they count as one answer. Held back,
+/// nothing of the source's is left, its code neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_source_says_is_held_back_with_its_code() {
+    const KEY: &str = "qy_live_canary_7f3a91c2";
+    let in_the_code = json!({ "code": KEY, "message": "No such album." });
+    let held = json!({ "code": Held::Again.code(), "message": Held::Again.told() });
+    for (before, said, read) in [
+        (4, no_album(KEY), no_album("[private]")),
+        (5, in_the_code, held),
+    ] {
+        let mut engine = engine();
+        engine["private"] = json!(KEY);
+        for n in 0..before {
+            let why = json!({ "why": format!("{KEY} was refused by {n}") });
+            engine[format!("photos::of-{n}")] = why;
+        }
+        let (_, calls) = on(engine, |deps| async move {
+            for n in 0..before {
+                from_widgets(&deps, of(&format!("photos::of-{n}"))).await;
+            }
+            observes(&deps, json!({})).await;
+            engine_sends(&deps, json!([refuses(&said)])).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        })
+        .await;
+        assert_eq!(reasons(&calls), [Value::Null, read], "after {before}");
+    }
+}
+
+/// An agent is answered so many things with a private value cut out, and then none. Its
+/// widgets have a count of their own: a busy one takes nothing from the agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_widget_is_answered_counts_as_no_answer_of_its_agents() {
+    const KEY: &str = "qy_live_canary_7f3a91c2";
+    let mut engine = json!({ "private": KEY });
+    let ids: Vec<_> = (0..7).map(|n| format!("photos::of-{n}")).collect();
+    for id in &ids {
+        engine[id] = json!({ "why": format!("{KEY} was refused by {id}") });
+    }
+    let ((widgets, agents), _) = on(engine, |deps| async move {
+        let mut widgets = Vec::new();
+        for id in &ids[..6] {
+            widgets.push(from_widgets(&deps, of(id)).await);
+        }
+        let everything: crate::types::turn::FunctionPolicy =
+            serde_json::from_value(json!({ "allow": ["*"] })).unwrap();
+        let (engine, given) = (deps.engine().await, json!({}));
+        let policy = CompiledPolicy::from(Some(&everything));
+        let agents = Box::pin(crate::functions::observe::invoke(
+            &deps, &engine, &policy, &ids[6], None, &given, "s", false, None,
+        ));
+        let agents = agents.await;
+        (widgets, agents)
+    })
+    .await;
+    for (n, answer) in widgets.iter().enumerate() {
+        let said = json!(answer).to_string();
+        assert!(!said.contains(KEY), "{said}");
+        assert_eq!(said.contains("[private] was refused"), n < 5, "{n}: {said}");
+    }
+    let said = json!(agents.details).to_string();
+    assert!(
+        said.contains("[private] was refused by photos::of-6"),
+        "{said}"
+    );
+}
+
 /// Without the gate nothing is passed on, and with it back the rest is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_gate_that_is_away_for_a_moment_ends_nothing() {
@@ -447,6 +596,23 @@ async fn a_function_the_gate_asks_about_is_not_observed() {
     }
 }
 
+/// The gate words its reason itself, also about a function that it is asked about for
+/// what a widget would hear.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_private_value_reaches_a_widget_in_why_a_function_is_not_observed() {
+    const KEY: &str = "qy_live_canary_7f3a91c2";
+    let mut engine = gated(json!([{ "function_id": READ }]));
+    engine["private"] = json!(KEY);
+    engine["asks_because"] = json!(format!("{KEY} is no album"));
+    let (_, calls) = on(engine, |deps| async move {
+        observes_reads(&deps, FOREVER).await;
+    })
+    .await;
+    let said = json!(reasons(&calls)).to_string();
+    assert!(said.contains("[private] is no album"), "{said}");
+    assert!(!said.contains(KEY), "{said}");
+}
+
 /// A rule can allow a function for some arguments alone, so the gate judges the very
 /// call. One that it would ask about is not passed on, and takes nothing of the next.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -468,6 +634,33 @@ async fn a_call_is_passed_on_when_the_gate_allows_it_with_its_own_arguments() {
         assert!(asked.contains(&input), "{asked:?}");
     }
     assert_eq!(answered(&calls), [Value::Null]);
+}
+
+/// The widgets are told of a private value, cut out, only so many times. A call that the
+/// gate keeps back is none of them. The gate is a worker too, and is asked without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_kept_back_uses_up_nothing_the_widgets_may_read() {
+    const KEY: &str = "qy_live_canary_7f3a91c2";
+    let private = json!({ "album": "Private" });
+    let lisbon = json!({ "album": "Lisbon", "key": KEY });
+    let mut engine = gated(json!([{ "function_id": READ, "arguments": private }]));
+    engine["private"] = json!(KEY);
+    let answered = |input: &Value, n: usize| {
+        let mut call = read_by("ade", input.clone());
+        call["data"]["output"] = json!({ "n": n, "key": KEY });
+        call
+    };
+    let mut events: Vec<_> = (0..9).map(|n| answered(&private, n)).collect();
+    events.push(answered(&lisbon, 9));
+    let (_, calls) = on(engine, |deps| async move {
+        observes_reads(&deps, FOREVER).await;
+        come(&deps, &events).await;
+    })
+    .await;
+    assert_eq!(passed_on(&calls), [json!({ "n": 9, "key": "[private]" })]);
+    let asked = asked_of_reads(&calls);
+    let cut = json!({ "album": "Lisbon", "key": "[private]" });
+    assert_eq!(asked.last(), Some(&&cut), "{asked:?}");
 }
 
 /// The gate reads the conversation's settings to answer. Told of that, this would ask
@@ -718,6 +911,40 @@ async fn a_slow_answer_about_a_call_does_not_outlive_the_rules() {
     assert_eq!(answered(&calls), [Value::Null, json!("not_allowed")]);
     // The gate allowed the call: it is the rules that kept it back.
     assert_eq!(asked_of_reads(&calls), [&json!({}), &json!({ "n": 1 })]);
+}
+
+/// The same while the private values are cut out of it, which comes after the yes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_is_slow_to_read_does_not_outlive_the_rules() {
+    const GOOD_FOR: Duration = Duration::from_millis(600);
+    static CHANGED: AtomicBool = AtomicBool::new(false);
+    let given = json!({ "n": 1 });
+    let call = read_by("ade", given.clone());
+    let mut engine = gated(json!([]));
+    engine["private"] = json!("qy_live_canary_7f3a91c2");
+    let (_, calls, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        engine,
+        |function, data| {
+            if function == "secrets::form::scrub" && data["value"] == json!({ "n": 1 }) {
+                std::thread::sleep(GOOD_FOR);
+                CHANGED.store(true, Ordering::SeqCst);
+            }
+            function == EVALUATE && CHANGED.load(Ordering::SeqCst)
+        },
+        |deps| async move {
+            observes_reads(&deps, GOOD_FOR).await;
+            come(&deps, &[call]).await;
+            tokio::time::sleep(GOOD_FOR).await;
+            assert!(deps.iii.is_observed(FEED_ID));
+        },
+    )
+    .await;
+    assert!(CHANGED.load(Ordering::SeqCst));
+    assert_eq!(passed_on(&calls), [] as [Value; 0]);
+    assert!(asked_of_reads(&calls).contains(&&given));
 }
 
 /// What the rules say is good for no time at all here, so that every answer takes

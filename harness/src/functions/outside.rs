@@ -38,6 +38,7 @@ use crate::error::HarnessError;
 use crate::hooks::runner::{PostCallOutcome, PreCallOutcome};
 use crate::limits::{self, OutsideTurn};
 use crate::policy::CompiledPolicy;
+use crate::private_form::{Reader, clean_text, for_the_log};
 use crate::stack::boxed;
 use crate::subscriptions::hears_others_calls;
 use crate::types::content::ContentBlock;
@@ -383,16 +384,25 @@ async fn ruled(
     match verdict {
         Ok(Verdict::Allow) => Ok(runs),
         Ok(Verdict::Withheld { verdict, .. }) if verdict == "needs_approval" => Ok(false),
-        Ok(Verdict::Withheld { reason, .. }) => Err(No::new("not_allowed", reason)),
-        Err(problem) => Err(gate_away(function_id, problem)),
+        Ok(Verdict::Withheld { reason, .. }) => Err(No::new(
+            "not_allowed",
+            for_widgets(deps, record, reason).await,
+        )),
+        Err(problem) => Err(gate_away(deps, record, function_id, problem).await),
     }
 }
 
 /// Nobody could say. What is observed goes on through this one ([`feed`]), and ends on
 /// any other.
-fn gate_away(function_id: &str, problem: String) -> No {
-    tracing::warn!(function_id, error = %problem, "the approval gate could not be asked; the call is refused");
-    No::new("gate_away", problem)
+async fn gate_away(deps: &Deps, record: &TurnRecord, function_id: &str, problem: String) -> No {
+    tracing::warn!(function_id, error = %for_the_log(&problem), "the approval gate could not be asked; the call is refused");
+    No::new("gate_away", for_widgets(deps, record, problem).await)
+}
+
+/// What a worker said of a call, as the code of a widget may read it. What the agent is
+/// told is cut once more as it is written to the conversation; this is written nowhere.
+async fn for_widgets(deps: &Deps, record: &TurnRecord, said: String) -> String {
+    clean_text(deps, Reader::widgets(&record.session_id), said).await
 }
 
 /// An observation, as the agent's own `harness::observe` would say it.
@@ -440,19 +450,20 @@ async fn observing(
         match verdict.await {
             Ok(Verdict::Allow) => {}
             Ok(Verdict::Withheld { verdict, reason }) => {
+                let reason = for_widgets(deps, record, reason).await;
                 return Err(refused(format!(
                     "{function_id} is `{verdict}` for this conversation: {reason}. {}",
                     observe::SOURCE_ADVICE
                 )));
             }
-            Err(problem) => return Err(gate_away(function_id, problem)),
+            Err(problem) => return Err(gate_away(deps, record, function_id, problem).await),
         }
     }
     Ok((runs, source))
 }
 
 /// What the hooks beside the gate make of a call: what it is given then, or why
-/// it doesn't run.
+/// it doesn't run, in words without private values.
 async fn hooked(
     deps: &Deps,
     record: &TurnRecord,
@@ -462,8 +473,17 @@ async fn hooked(
     given: &Value,
 ) -> Result<Value, No> {
     let hooks = &deps.hooks;
+    let widgets = Reader::widgets(&record.session_id);
     let outcome = hooks
-        .run_pre_call_beside_gate(record, call_id, function_id, namespace, given)
+        .run_pre_call_beside_gate(
+            deps,
+            widgets,
+            record,
+            call_id,
+            function_id,
+            namespace,
+            given,
+        )
         .await;
     match outcome {
         PreCallOutcome::Continue { arguments, .. } => Ok(arguments),
@@ -601,8 +621,10 @@ async fn made(
     }
     let started = Instant::now();
     let policy = CompiledPolicy::from(record.options.functions.as_ref());
-    let raw = Box::pin(observe::invoke(
+    let widgets = Reader::widgets(&req.session_id);
+    let raw = Box::pin(observe::invoke_for(
         deps,
+        widgets,
         &deps.engine().await,
         &policy,
         function_id,
@@ -617,7 +639,16 @@ async fn made(
     let duration_ms = started.elapsed().as_millis() as u64;
     let hooked = deps
         .hooks
-        .run_post_call_beside_gate(&record, &call_id, function_id, &namespace, &arguments, raw)
+        .run_post_call_beside_gate(
+            deps,
+            widgets,
+            &record,
+            &call_id,
+            function_id,
+            &namespace,
+            &arguments,
+            raw,
+        )
         .await;
     let result = match hooked {
         PostCallOutcome::Result { result, .. } => result,

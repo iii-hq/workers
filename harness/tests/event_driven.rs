@@ -99,6 +99,8 @@ impl Store {
                 .filter(|(s, _)| s == scope)
                 .map(|(_, k)| k.clone())
                 .collect::<Vec<_>>() })),
+            // No private value is kept: nothing is cut, and nobody asks again.
+            "secrets::form::scrub" => Ok(json!({ "value": data["value"], "cut": 0, "any": false })),
             "state::list" | "harness::state::list" => Ok(Value::Array(
                 self.state
                     .iter()
@@ -461,7 +463,8 @@ fn asks_the_person() -> Result<Value, String> {
 /// A standing observer of `source` that calls `sink::record`.
 fn observer_of(source: &str) -> Binding {
     let mut binding = call_binding("sub_source", false, AgentMessage::now_ms() + 60_000);
-    binding.source.as_mut().unwrap().function_id = source.into();
+    let observed = binding.source.as_mut().unwrap();
+    (observed.function_id, observed.filters) = (source.into(), None);
     binding
 }
 
@@ -472,7 +475,7 @@ fn called(source: &str, input: Option<Value>) -> Origin {
         worker_name: Some("ade".into()),
         handler: None,
         session: None,
-        input,
+        call: input.map_or_else(|| json!({}), |input| json!({ "input": input })),
     }
 }
 
@@ -527,8 +530,10 @@ async fn an_observer_hears_a_function_only_while_the_gate_allows_it() {
                 assert_eq!(result.delivered, delivers, "{case}: {result:?}");
             }
 
+            // `secrets` cuts the private values out of it before anybody reads it.
             let told = |store: &Store| {
-                let mut calls = store.calls.iter();
+                let calls = store.calls.iter();
+                let mut calls = calls.filter(|(f, ..)| f != "secrets::form::scrub");
                 calls.any(|(_, data, _)| data.to_string().contains("marker-7f3a"))
             };
             {

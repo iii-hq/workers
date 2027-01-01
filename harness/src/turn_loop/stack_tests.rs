@@ -5057,7 +5057,8 @@ async fn send_frames(
 }
 
 /// Whether the approval gate asks the person about the call in `question`. `asks_about`
-/// lists what it asks about, each entry a part of such a question.
+/// lists what it asks about, each entry a part of such a question, and `asks_because`
+/// is the reason it gives.
 fn gate_asks(hooks: &Value, question: &Value) -> bool {
     let parts = hooks["asks_about"].as_array().into_iter().flatten();
     parts.filter_map(Value::as_object).any(|part| {
@@ -5198,7 +5199,8 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
             {
                 let state = match kind.as_str() {
                     "observe" => json!({"type": "observeresult", "id": message["id"],
-                        "state": hooks["observes"].as_str().unwrap_or("active")}),
+                        "state": hooks["observes"].as_str().unwrap_or("active"),
+                        "error": hooks["refused"]}),
                     "unobserve" => json!({"type": "observerstatechanged", "id": message["id"],
                         "state": "disposed", "fires": 0}),
                     _ => Value::Null,
@@ -5276,10 +5278,15 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
             }
             let result = match function.as_str() {
                 "approval::evaluate" if gate_asks(&hooks, &data) => {
-                    json!({"verdict": "needs_approval", "reason": "no rule allows it"})
+                    let why = hooks["asks_because"].as_str();
+                    json!({"verdict": "needs_approval", "reason": why.unwrap_or("no rule allows it")})
                 }
                 hook if !hooks[hook].is_null() => hooks[hook].clone(),
                 "engine::workers::register" => json!({"success": true}),
+                // `private`: what `secrets` keeps.
+                "secrets::form::scrub" => {
+                    crate::private_form::tests::scrubbed(&data, hooks["private"].as_str())
+                }
                 // `other_turns`: the turn records of other sessions, by session.
                 "state::get" | "harness::state::get" if data["scope"] == "harness_turn" => {
                     let other = hooks["other_turns"].get(data["key"].as_str().unwrap());
