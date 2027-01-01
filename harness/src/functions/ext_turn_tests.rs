@@ -740,7 +740,9 @@ async fn the_first_turn_of_a_foreign_session_records_how_it_was_started() {
         stack.data.lock().unwrap().made_at = Some(NEW);
         if notified {
             let note = AgentMessage::user_text("Your sub-agent is done");
-            inject(&stack.deps, "s1", note, None, None).await.unwrap();
+            inject(&stack.deps, "s1", note, None, Marks::default())
+                .await
+                .unwrap();
         } else {
             let send = request(json!({ "session_id": "s1", "message": "hello",
                 "options": { "require_existing_session": true } }));
