@@ -35,7 +35,7 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   without approval-gate. If approval-gate goes away, a chat whose mode it had set
   counts as Manual. Other agents
   keep their own mode. The options view has a new `mode_follows`, and with it
-  `manual_says`: what Manual means for such an agent, for the permission picker.
+  `mode_says`: what Manual and Auto mean for such an agent, for the permission picker.
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for
   several tools at once lost all but the first.

@@ -3,22 +3,23 @@ import { useState } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
 import { Select } from '@/components/ui/Select'
 import { SheetOptionList } from '@/components/ui/SheetNavigation'
+import type { ModeSays } from '@/lib/backend/acp-options'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import { GENERAL_ANCHOR } from '@/pages/Configuration/lib/general-settings-index'
 import { openGeneralSettingsRow } from '@/pages/Configuration/lib/reveal-general-row'
 import { FullModeConfirmDialog } from './FullModeConfirmDialog'
 
-function modeOptions(manualSays = 'Asks before each function.') {
+function modeOptions(says?: ModeSays) {
   return [
     {
       value: 'manual' as const,
       label: 'Manual',
-      description: manualSays,
+      description: says?.manual ?? 'Asks before each function.',
     },
     {
       value: 'auto' as const,
       label: 'Auto',
-      description: 'Allowed functions run, the rest ask.',
+      description: says?.auto ?? 'Allowed functions run, the rest ask.',
     },
     {
       value: 'full' as const,
@@ -29,8 +30,8 @@ function modeOptions(manualSays = 'Asks before each function.') {
 }
 
 interface PermissionModePickerProps {
-  /** What Manual means in this chat, where the agent asks less than iii's own. */
-  manualSays?: string
+  /** What a mode means in this chat, where the agent asks otherwise than iii's own. */
+  says?: ModeSays
   /** Backend-owned mode for THIS conversation. */
   value: PermissionMode
   /** Sets mode for THIS conversation; selecting full goes through a confirm. */
@@ -49,7 +50,7 @@ export function PermissionModePicker({
   value,
   onChange,
   disabled,
-  manualSays,
+  says,
 }: PermissionModePickerProps) {
   const [pendingFull, setPendingFull] = useState(false)
 
@@ -76,7 +77,7 @@ export function PermissionModePicker({
           leading={<ShieldCheck className="size-4" />}
           appearance="pill"
           popupClassName="min-w-64 max-w-80"
-          options={modeOptions(manualSays)}
+          options={modeOptions(says)}
         />
         {value === 'auto' ? (
           <span className="composer-fold-extra inline-flex">
@@ -106,7 +107,7 @@ export function PermissionModePicker({
 }
 
 interface PermissionModePickerPanelProps {
-  manualSays?: string
+  says?: ModeSays
   value: PermissionMode
   onChange: (next: PermissionMode) => void
   onRequestFull: () => void
@@ -121,7 +122,7 @@ export function PermissionModePickerPanel({
   onRequestFull,
   disabled,
   className,
-  manualSays,
+  says,
 }: PermissionModePickerPanelProps) {
   return (
     <SheetOptionList
@@ -132,7 +133,7 @@ export function PermissionModePickerPanel({
         if (next === 'full') onRequestFull()
         else onChange(next)
       }}
-      options={modeOptions(manualSays)}
+      options={modeOptions(says)}
     />
   )
 }

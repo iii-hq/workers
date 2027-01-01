@@ -159,6 +159,7 @@ fn view(
     let options = cache.map(AgentCache::chat_options).unwrap_or_default();
     let mode = cache.and_then(AgentCache::mode_id);
     let mut follows = false;
+    let mut says = serde_json::Map::new();
     let options: Vec<Value> = (options.into_iter())
         .map(|option| {
             let is_mode = Some(&option.id) == mode.as_ref();
@@ -174,6 +175,10 @@ fn view(
             // On `full` too, where the session is in the mode it started in.
             let manual = ChatMode::Manual.agents(&option, start.as_ref());
             follows |= chat.is_some() && manual.is_some();
+            if chat.is_some() {
+                let auto = ChatMode::Auto.agents(&option, start.as_ref());
+                says.extend(what_modes_mean(&entry.name, manual.is_some(), auto.is_some()));
+            }
             let default = entry.mode.clone().filter(|_| is_mode);
             // The mode this session started in, where it is or goes back to.
             let own =
@@ -203,14 +208,25 @@ fn view(
         "auto_allow": now != AutoAllow::Off,
         "auto_allow_level": setting.to_json(),
     });
-    if follows {
-        // `workspace-write` asks less than "before each function".
-        view["manual_says"] = json!(format!(
-            "{} asks before it leaves the chat's folder or uses the internet. Inside the folder it works without asking.",
-            entry.name
-        ));
+    if !says.is_empty() {
+        view["mode_says"] = Value::Object(says);
     }
     view
+}
+
+/// What the chat's permission modes mean for an agent with Codex's modes, for
+/// the person: `workspace-write` asks less than before each function, and
+/// `agent` asks a second model in the person's place.
+fn what_modes_mean(name: &str, manual: bool, auto: bool) -> Vec<(String, Value)> {
+    let manual = manual.then(|| {
+        format!("{name} asks before it changes files outside the chat's folder or uses the internet. Everything else, reading other files too, runs without asking.")
+    });
+    let auto = auto.then(|| {
+        format!("A second model decides when {name} wants to change files outside the chat's folder or use the internet. You are not asked.")
+    });
+    let says = [("manual", manual), ("auto", auto)].into_iter();
+    says.filter_map(|(mode, says)| Some((mode.to_string(), json!(says?))))
+        .collect()
 }
 
 /// The strictest of Codex's modes where the chat's option `id` has it: of a

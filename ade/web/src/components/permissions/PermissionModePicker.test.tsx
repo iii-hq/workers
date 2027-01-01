@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
+import type { ModeSays } from '@/lib/backend/acp-options'
 import {
   PermissionModePicker,
   PermissionModePickerPanel,
@@ -29,19 +30,20 @@ describe('PermissionModePicker', () => {
     expect(html).toContain(GEAR)
   })
 
-  it('says what Manual means for the agent', () => {
-    const panel = (manualSays?: string) =>
+  it('says what the modes mean for the agent', () => {
+    const panel = (says?: ModeSays) =>
       renderToStaticMarkup(
         <PermissionModePickerPanel
           value="manual"
           onChange={() => {}}
           onRequestFull={() => {}}
-          manualSays={manualSays}
+          says={says}
         />,
       )
     expect(panel()).toContain('Asks before each function.')
-    const says = 'Codex asks before it leaves the folder.'
-    expect(panel(says)).toContain(says)
-    expect(panel(says)).not.toContain('Asks before each function.')
+    const says = 'Codex asks before it changes other files.'
+    expect(panel({ manual: says })).toContain(says)
+    expect(panel({ manual: says })).not.toContain('Asks before each function.')
+    expect(panel({ auto: says })).not.toContain('the rest ask')
   })
 })

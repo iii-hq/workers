@@ -37,7 +37,7 @@
 - **An ACP agent's requests follow the permission mode in the composer.** With an acp-client
   that follows it, Manual, Auto and Full count for the requests Codex and the other ACP agents send, and set Codex's
   own mode too. The agent's mode menu says whether the permission mode sets it, and the
-  permission picker says what Manual means for such an agent. Where
+  permission picker says what Manual and Auto mean for such an agent. Where
   something else decides, acp-client's settings or a mode picked in the agent's list, the composer
   shows that ("Allows all", "Allows edits" or "Shows requests") in place of a permission mode that
   would not count. The acp-client form has the choice "Follow the chat's

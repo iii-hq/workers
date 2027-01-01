@@ -1621,12 +1621,12 @@ async fn the_chats_permission_mode_sets_the_agents_before_the_prompt() {
         );
         let own = ["read-only", LOCKED].contains(&start);
         assert_eq!(view["mode_follows"], !own, "{chat}, {start}");
-        let says = view["manual_says"].as_str().unwrap_or_default();
-        assert_eq!(
-            says.contains("asks before it leaves the chat's folder"),
-            !own,
-            "{chat}, {start}"
-        );
+        let says = |mode: &str| view["mode_says"][mode].as_str().unwrap_or_default();
+        let asks = "asks before it changes files outside the chat's folder";
+        assert_eq!(says("manual").contains(asks), !own, "{chat}, {start}");
+        // Nobody is told of a second model where the agent stays in a mode that asks.
+        let second = !own && start != "workspace-write";
+        assert_eq!(says("auto").contains("A second model"), second, "{chat}, {start}");
         assert_eq!(view["chosen"], false);
     }
 }
