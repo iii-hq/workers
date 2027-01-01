@@ -163,6 +163,9 @@ pub struct WorkingRow {
     pub session_id: String,
     /// Agent profile id; empty when nothing says who it is.
     pub who: String,
+    /// On a team board, the member on whose machine it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     pub ticket: TicketRef,
     pub project_id: Option<String>,
     /// The first open milestone the ticket is in.
@@ -194,6 +197,9 @@ pub struct Recent {
     pub at: i64,
     pub kind: RecentKind,
     pub who: String,
+    /// On a team board, the member whose agent that is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     /// Null when the kind is milestone.
     pub ticket: Option<TicketRef>,
     /// Null for the other kinds.
@@ -501,6 +507,7 @@ impl<'a> Reading<'a> {
                     WorkingRow {
                         session_id: worker.session_id.clone(),
                         who: worker.who.clone(),
+                        owner: worker.owner.clone(),
                         ticket: TicketRef::of(ticket, &self.stages),
                         project_id: ticket.project_id.clone(),
                         milestone_id,
@@ -518,7 +525,7 @@ impl<'a> Reading<'a> {
     /// The last things that happened to these tickets and projects.
     fn recent(&self, tickets: &[&'a Ticket], in_scope: impl Fn(&str) -> bool) -> Vec<Recent> {
         enum What<'a> {
-            Ticket(&'a Ticket, RecentKind, &'a str),
+            Ticket(&'a Ticket, RecentKind, &'a str, Option<&'a String>),
             Milestone(&'a crate::store::Milestone),
         }
         let mut found: Vec<(&str, What<'_>)> = Vec::new();
@@ -543,7 +550,8 @@ impl<'a> Reading<'a> {
                         })
                 };
                 if let Some(kind) = kind {
-                    found.push((&entry.at, What::Ticket(ticket, kind, &entry.actor)));
+                    let owner = entry.owner.as_ref();
+                    found.push((&entry.at, What::Ticket(ticket, kind, &entry.actor, owner)));
                 }
             }
             let kind = |comment: &Comment| match comment {
@@ -555,9 +563,10 @@ impl<'a> Reading<'a> {
             };
             for comment in &ticket.comments {
                 if let Some(kind) = kind(comment) {
+                    let owner = comment.owner.as_ref();
                     found.push((
                         &comment.created_at,
-                        What::Ticket(ticket, kind, &comment.author),
+                        What::Ticket(ticket, kind, &comment.author, owner),
                     ));
                 }
             }
@@ -578,10 +587,11 @@ impl<'a> Reading<'a> {
             .map(|(at, what)| {
                 let at = millis(at).unwrap_or(0);
                 match what {
-                    What::Ticket(ticket, kind, who) => Recent {
+                    What::Ticket(ticket, kind, who, owner) => Recent {
                         at,
                         kind,
                         who: who.to_string(),
+                        owner: owner.cloned(),
                         ticket: Some(TicketRef::of(ticket, &self.stages)),
                         milestone: None,
                         project_id: ticket.project_id.clone(),
@@ -590,6 +600,7 @@ impl<'a> Reading<'a> {
                         at,
                         kind: RecentKind::Milestone,
                         who: milestone.completed_by.clone().unwrap_or_default(),
+                        owner: None,
                         ticket: None,
                         milestone: Some(MilestoneRef::from(milestone)),
                         project_id: Some(milestone.project_id.clone()),
@@ -695,7 +706,7 @@ fn projects(board: &Board) -> Vec<&Project> {
 }
 
 /// The live tickets of each project, canceled ones too.
-fn by_project(board: &Board) -> HashMap<&str, Vec<&Ticket>> {
+pub(crate) fn by_project(board: &Board) -> HashMap<&str, Vec<&Ticket>> {
     let mut tickets: HashMap<&str, Vec<&Ticket>> = HashMap::new();
     for ticket in board.tickets.values() {
         if ticket.deleted_at.is_none()
@@ -725,8 +736,10 @@ fn reading<'a>(
         .values()
         .filter(|ticket| in_scope(ticket))
         .filter_map(|ticket| {
-            let count = match need(ticket, &stages, busy.contains(ticket.id.as_str()), today)? {
-                Need::Ask => asked(ticket).count() as u64,
+            let person = &moment.person;
+            let busy = busy.contains(ticket.id.as_str());
+            let count = match need(ticket, person, &stages, busy, today)? {
+                Need::Ask => person.asked(ticket).count() as u64,
                 Need::Ready | Need::Yours => 1,
             };
             Some((ticket.id.clone(), count))
@@ -828,7 +841,8 @@ pub fn overview(
         None => ticket.deleted_at.is_none(),
     });
     let busy = |id: &str| reading.busy.contains(id);
-    let mut waiting = for_you(board, asking, &reading.stages, busy, calendar);
+    let person = &moment.person;
+    let mut waiting = for_you(board, asking, person, &reading.stages, busy, calendar);
     left_out.for_you = waiting.len().saturating_sub(MAX_FOR_YOU) as u64;
     waiting.truncate(MAX_FOR_YOU);
 

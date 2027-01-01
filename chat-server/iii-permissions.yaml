@@ -1,0 +1,11 @@
+# Agent permissions for the chat-server worker.
+version: 1
+
+rules:
+  # The door of the members' machines, and plumbing: never an agent's.
+  - '!chat-server::team::*'
+  - '!chat-server::host::*'
+  - '!chat-server::on-config-change'
+  - '!chat-server::on-team-change'
+  # Counts only.
+  - chat-server::status

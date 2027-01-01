@@ -422,7 +422,7 @@ async fn on_job_finished_reaches_each_observer_of_a_job_once_live_or_replayed() 
 #[cfg(unix)]
 async fn a_job_that_stays_stopped_answers_its_observer(owner: &IIIClient, consumer: &IIIClient) {
     let stopped = format!("e2e-stopped-{}", uuid::Uuid::new_v4());
-    let stopped_events = recorder(consumer, "e2e::jobs::stopped");
+    let stopped_events = output_recorder(consumer, "e2e::jobs::stopped");
     let _stopped = observe(
         consumer,
         job(&stopped).capture([Capture::Output]),

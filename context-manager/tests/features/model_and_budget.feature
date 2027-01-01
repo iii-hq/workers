@@ -50,6 +50,15 @@ Feature: model resolution and the usable token budget
     And the response field "usable" is 12800
     And the router was asked for model "small"
 
+  # Prevents: a model that is gone from the catalog passing for one the router
+  # knows, because its last known limits stand in.
+  Scenario: limits the router gave before are used and marked as such
+    Given the router knows model "small" with context window 32000 and max output 16000
+    And the router's limits are remembered ones
+    When I assemble the history with model "small"
+    Then the response field "model_resolved" is "remembered"
+    And the response field "usable" is 12800
+
   # Prevents: silent fallback — a caller must be able to detect that
   # conservative limits were used instead of real catalog data.
   Scenario: an unknown model falls back conservatively and says so

@@ -147,7 +147,7 @@ pub fn register(ctx: &Arc<Ctx>) {
     register_fn::<NameRequest, Option<SecretMeta>, _, _>(
         ctx,
         ids::GET,
-        "One secret's metadata (masked hint, fingerprint, consumers, timestamps; for store \"env\", where the variable is read from), or null. Never the value.",
+        "One secret's metadata (masked hint, consumers, timestamps; for store \"env\", where the variable is read from), or null. Never the value.",
         get,
     );
     register_fn::<EmptyRequest, ListResponse, _, _>(

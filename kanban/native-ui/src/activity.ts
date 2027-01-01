@@ -117,6 +117,11 @@ function changeSentence(change: Change, columns: readonly Column[], nameOf: (id:
     case 'release':
     case 'milestone':
       return planSentence(change)
+    case 'claim':
+      return change.to ? 'started working on this' : 'stopped working on this'
+    // Between one's own board and the team's.
+    case 'board':
+      return `moved this from ${text(change.from)} to ${text(change.to)}`
     case 'criterion':
       return pointSentence(change)
     case 'criterion_dropped':
@@ -196,11 +201,14 @@ const addedKey = (entry: Activity): string | null =>
   entry.type === 'subtask.added' ? text(entry.changes.find((c) => c.field === 'subtask')?.to) : null
 
 export interface Who {
-  name(id: string): string
+  /** `owner`: whose agent it is, on a team's board. */
+  name(id: string, owner?: string | null): string
   /** The colour of their face. */
   hue(id: string): string
   /** Who asked a question: `id` may be a session nobody named. */
-  asker(id: string): string
+  asker(id: string, owner?: string | null): string
+  /** Somebody of the team, not an agent. */
+  person(id: string): boolean
 }
 
 const time = (iso: string) => {
@@ -243,7 +251,7 @@ function commentText(c: Comment, comments: readonly Comment[], who: Who): string
   const said = wholeAnswer(c.answer.text, question?.question?.items ?? [])
   if (question?.recorded_by) return `Chose without asking: ${said}`
   if (c.answer.outcome === 'not_delivered') return [said, `*${UNHEARD}.*`].filter(Boolean).join('\n\n')
-  return c.answer.outcome === 'answered' ? said : endWords(c.answer, who.name(c.author))
+  return c.answer.outcome === 'answered' ? said : endWords(c.answer, who.name(c.author, c.owner))
 }
 
 /**
@@ -295,7 +303,8 @@ export function conversation(
     // The one who asked speaks too where nobody answered: it took the question back, or went on by itself.
     const alone =
       !!question?.recorded_by || c.answer?.outcome === 'withdrawn' || c.answer?.outcome === 'expired_default'
-    const name = question && (c.question || alone) ? who.asker(question.author) : who.name(c.author)
+    const speaker = question && (c.question || alone) ? question : c
+    const name = speaker === question ? who.asker(question.author, question.owner) : who.name(c.author, c.owner)
     const you = name === 'You'
     return {
       ...BLANK,
@@ -304,8 +313,8 @@ export function conversation(
       isReply: reply,
       who: name,
       face: you ? '' : name,
-      icon: you ? 'user-round' : 'bot',
-      hue: you ? 'none' : who.hue(question && alone ? question.author : c.author),
+      icon: you || who.person(speaker.author) ? 'user-round' : 'bot',
+      hue: you ? 'none' : who.hue(speaker.author),
       text: commentText(c, ticket.comments, who),
       at,
       hasAt: at !== null,
@@ -324,8 +333,8 @@ export function conversation(
       return {
         ...BLANK,
         key: `a:${entry.id}`,
-        who: who.name(entry.actor),
-        text: `${who.name(entry.actor)} ${words}`,
+        who: who.name(entry.actor, entry.owner),
+        text: `${who.name(entry.actor, entry.owner)} ${words}`,
         icon,
         at,
         hasAt: at !== null,
@@ -368,7 +377,8 @@ export function conversation(
     }
     const key = addedKey(entry)
     const before = last(run)
-    if (key && before?.added.length && before.entry.actor === entry.actor) {
+    const same = before?.entry.actor === entry.actor && before.entry.owner === entry.owner
+    if (key && before?.added.length && same) {
       before.added.push(key)
       before.text = `added ${before.added.length} subtasks, ${before.added[0]} to ${key}`
       continue

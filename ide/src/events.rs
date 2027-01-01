@@ -44,6 +44,7 @@ use tokio::sync::mpsc::error::TrySendError;
 
 use crate::code::path::PathResolver;
 use crate::code::state::ResolverCell;
+use crate::quiet_git;
 
 /// The function a surface observes to watch a directory change.
 pub const ON_CHANGED_FN: &str = "shell::on-changed";
@@ -547,8 +548,14 @@ pub(crate) async fn watch_new_dirs(
     .ok()
 }
 
+/// How long the watch waits for git to say what is ignored. The rules can be
+/// a file git never gets to the end of, such as a pipe.
+const IGNORED_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The subset of root-relative `paths` git ignores under `root`. A root
-/// that is not a repository, or a host without git, ignores nothing.
+/// that is not a repository, a host without git, or a git that does not
+/// answer ignores nothing. It runs for every change under a watched root, so
+/// git is a quiet one.
 pub(crate) async fn git_ignored<'a>(
     root: &Path,
     paths: impl Iterator<Item = &'a String>,
@@ -562,12 +569,15 @@ pub(crate) async fn git_ignored<'a>(
         return HashSet::new();
     }
     let Ok(mut child) = tokio::process::Command::new("git")
+        .args(quiet_git::QUIET)
         .arg("-C")
         .arg(root)
         .args(["check-ignore", "--stdin", "-z"])
+        .envs(quiet_git::QUIET_ENV)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .kill_on_drop(true)
         .spawn()
     else {
         return HashSet::new();
@@ -580,9 +590,9 @@ pub(crate) async fn git_ignored<'a>(
             let _ = stdin.shutdown().await;
         }
     });
-    let output = child.wait_with_output().await;
+    let output = tokio::time::timeout(IGNORED_TIMEOUT, child.wait_with_output()).await;
     let _ = writer.await;
-    let Ok(out) = output else {
+    let Ok(Ok(out)) = output else {
         return HashSet::new();
     };
     out.stdout
@@ -1008,6 +1018,57 @@ mod tests {
         assert!(ignored.contains("data/session-manager/a.jsonl"));
         assert!(ignored.contains("build.log"));
         assert!(!ignored.contains("src/main.rs"));
+    }
+
+    /// It runs for every change under a watched root, so it asks for the
+    /// ignore rules and nothing else.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn git_ignored_runs_nothing_the_folder_names() {
+        use crate::quiet_git::testing::{Programs, git, partial_clone, plain, repository};
+        let dir = tempfile::tempdir().unwrap();
+        let programs = Programs::new();
+        let (origin, root) = (dir.path().join("origin"), dir.path().join("work"));
+        repository(&origin, &[(".gitignore", "*.log\n"), ("a.txt", "a\n")]);
+        partial_clone(&origin, &root, &programs.add("fetch", "exit 1"));
+        // A rule file that a sparse checkout left out and the clone lacks.
+        let rules = git(&origin, &["rev-parse", "HEAD:.gitignore"]);
+        let entry = format!("100644,{rules},.gitignore");
+        git(&root, &["update-index", "--add", "--cacheinfo", &entry]);
+        git(&root, &["update-index", "--skip-worktree", ".gitignore"]);
+        let watch = programs.add("watch", "printf '1\\0/\\0'");
+        git(&root, &["config", "core.fsmonitor", &watch]);
+        std::fs::write(root.join(".git/info/exclude"), "data/\n").unwrap();
+        programs.ran();
+        plain(
+            &root,
+            &["check-ignore", "--stdin", "-z"],
+            "data/a.jsonl\0a.txt\0",
+        );
+        assert_eq!(programs.ran(), ["fetch", "watch"]);
+
+        let paths = ["data/a.jsonl".to_string(), "a.txt".to_string()];
+        let ignored = super::git_ignored(&root, paths.iter()).await;
+        assert_eq!(programs.ran(), Vec::<String>::new());
+        assert_eq!(ignored, HashSet::from(["data/a.jsonl".to_string()]));
+    }
+
+    /// The watch goes on without the answer. Time is paused, so it runs to
+    /// the limit as soon as there is only git left to wait for.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn git_ignored_does_not_wait_for_a_git_that_does_not_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::quiet_git::testing::repository(dir.path(), &[("a.txt", "a\n")]);
+        // Rules that never come: nothing writes to this pipe.
+        let made = std::process::Command::new("mkfifo")
+            .arg(dir.path().join(".gitignore"))
+            .status();
+        assert!(made.unwrap().success());
+        let paths = ["a.txt".to_string(), "b.txt".to_string()];
+        let ignored = super::git_ignored(dir.path(), paths.iter());
+        let ignored = tokio::time::timeout(Duration::from_secs(600), ignored).await;
+        assert_eq!(ignored.expect("still waiting for git"), HashSet::new());
     }
 
     #[tokio::test]

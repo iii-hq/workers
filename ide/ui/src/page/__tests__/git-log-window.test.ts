@@ -71,7 +71,7 @@ describe('readRefs', () => {
     ({
       iii: {
         call: vi.fn(async (_fn: string, payload: { args: string[] }) =>
-          payload.args[0] === 'rev-parse' ? probe : exec({ stdout: LISTING }),
+          payload.args.includes('rev-parse') ? probe : exec({ stdout: LISTING }),
         ),
       },
     }) as unknown as Parameters<typeof readRefs>[0]

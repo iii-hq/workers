@@ -58,7 +58,7 @@ const readArchived = async (): Promise<void> => {
   const mine = ++shelf
   shelfAt = Date.now()
   try {
-    const all = await kanban.projects()
+    const all = await kanban.projects('local')
     if (mine === shelf) setArchived(new Map(all.filter((p) => p.archived).map((p) => [p.id, p.name])))
   } catch {
     // Nothing is said of it: it is asked again within the minute.
@@ -115,6 +115,8 @@ function hear(): () => void {
   // Without them the widgets say the agents' ids. Not followed: what is heard doesn't begin again as they come.
   if (!untrack(agents).length) void loadAgents()
   const news = (event?: ChangeEvent) => {
+    // The widgets are about this machine's board.
+    if (event?.board === 'team') return
     if (event?.event === PLAN_EVENT && wanted) void readArchived()
     for (const key of seen.keys()) keepers.get(key)?.soon()
   }

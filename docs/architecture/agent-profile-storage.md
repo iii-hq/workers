@@ -75,9 +75,10 @@ Profiles reach `agents_folder` from three places, and `directory::agents::list`
 `global` and `builtin` mark the user-global root and the bundled profiles.
 `modified` says whether a kit's or worker's file differs from what it wrote.
 A kit install or update never replaces an existing profile without saying so:
-each collision is a warning in the plan with a replace / keep choice, and a
-kept file is recorded as `skipped` in `kits.lock` (see the iii-directory
-README, Kits).
+each collision is a warning in the plan with a replace / keep choice, a
+profile written or edited in the project is never replaced without that
+choice, and a kept file is recorded as `skipped` in `kits.lock` (see the
+iii-directory README, Kits).
 
 ## Composer placeholder
 
@@ -114,11 +115,13 @@ instead of failing the session. `list` carries `function_count`.
 Besides the full-file `create`/`update`, two targeted verbs edit only this
 field: `directory::agents::functions::add { id, functions }` appends ids the
 profile's own list lacks, `directory::agents::functions::remove { id,
-functions }` drops the ones present. Both rewrite just the `functions:`
-frontmatter field in block style, leave every other byte of the file alone,
-write atomically, copy-on-write a bundled profile's shadow like `update`,
-and fan out `directory::agents::on-change` as an `update` — a request that
-changes nothing writes nothing. They edit the profile's OWN list: ids
+functions }` drops the ones present. Both edit just the items of the
+`functions:` list, in the style the author wrote it in, leave every other
+byte of the file alone, write atomically, copy-on-write a bundled profile's
+shadow like `update`, and fan out `directory::agents::on-change` as an
+`update` — a request that changes nothing writes nothing. The result is read
+back before it is written: when anything but the list would change, the call
+is refused with `D416`. They edit the profile's OWN list: ids
 inherited through `extends` stay in the resolved union and are removed on
 the parent that declares them.
 

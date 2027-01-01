@@ -37,7 +37,9 @@ stack; traces need the engine's OpenTelemetry export.
 - A worker must ship a console page, renderer, or configuration form — read
   `ade/injectable-ui` (the delivery contract) first, then
   `ade/design-console-ui` (responsive UX and forms), with
-  `ade/design-system` open for every visual rule and number.
+  `ade/design-system` open for every visual rule and number. The iii app
+  doesn't show these pages: when the person didn't say where a new one
+  opens, `ade/injectable-ui` › Where the person opens it comes first.
 - A worker's records should be mentionable in chat (`@calendar(id="…")`:
   composer autocomplete, pills with a hover preview, agents receiving the
   record resolved): read `ade/mentions` — two functions and a metadata

@@ -22,6 +22,7 @@ import {
   ago,
   barTotal,
   dealtIn,
+  defaultBranch,
   deployOrigin,
   deployState,
   envPageUrl,
@@ -30,8 +31,10 @@ import {
   LIST_SHOWN,
   needsAction,
   type Origin,
+  ownBranch,
   percent,
   plainMessage,
+  refPath,
   rollbackTarget,
   servingId,
   servingNumberOf,
@@ -349,9 +352,39 @@ export function Deployments({
     else groups.push({ day, rows: [r] })
   }
   const project = status.project?.cloud_project?.name
+  const github = status.project?.repository ? `https://github.com/${status.project.repository}` : null
+  // Its deploys go to a branch of its own, so their commits are not in a `git log` of the default one: say where.
+  const branch = status.project?.environments.find((e) => e.id === envId)?.branch
+  const main = defaultBranch(status)
+  const apart = envName && branch === ownBranch(envName) && main && main !== branch ? main : null
   return (
     <>
-      <cl.PageHead eyebrow={[project, envName].filter(Boolean).join(' · ')} title="Deployments" actions={inCloud} />
+      <cl.PageHead
+        eyebrow={[project, envName].filter(Boolean).join(' · ')}
+        title="Deployments"
+        sub={
+          apart ? (
+            <>
+              {env} deploys from its own branch, <Mono>{branch}</Mono>, not from <Mono>{apart}</Mono>.
+              {github ? (
+                <>
+                  {' '}
+                  <a
+                    className="iii-cloud-link"
+                    href={`${github}/compare/${refPath(apart)}...${refPath(branch ?? '')}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    See what {apart} doesn't have
+                    <NewTabHint />
+                  </a>
+                </>
+              ) : null}
+            </>
+          ) : undefined
+        }
+        actions={inCloud}
+      />
       {head ? (
         <Notice
           className="iii-cloud-dnotice"
@@ -534,7 +567,8 @@ export function Deployments({
                           : ''
                       const pips = pipsOf(r)
                       const title = d ? titleOf(d, back) : cloudTitle(c as CloudDeployment, back)
-                      const sha = sha7((d ?? (c as CloudDeployment)).commit?.sha)
+                      const full = (d ?? (c as CloudDeployment)).commit?.sha
+                      const sha = sha7(full)
                       const sub = bad && d ? failureTitle(d) : null
                       const replaced =
                         d?.outcome === 'canceled' && d.replaced_by
@@ -567,7 +601,19 @@ export function Deployments({
                               </span>
                               <span className="iii-cloud-desc">
                                 <Mono>
-                                  {sha}
+                                  {github && full ? (
+                                    <a
+                                      className="iii-cloud-link"
+                                      href={`${github}/commit/${full}`}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                    >
+                                      {sha}
+                                      <NewTabHint />
+                                    </a>
+                                  ) : (
+                                    sha
+                                  )}
                                   {c?.commit?.branch ? ` · ${c.commit.branch}` : ''}
                                 </Mono>
                               </span>

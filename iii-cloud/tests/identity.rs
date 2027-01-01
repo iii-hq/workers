@@ -220,6 +220,59 @@ async fn who_has_no_token_is_told_what_to_do() {
 }
 
 #[tokio::test]
+async fn the_computers_a_person_may_open_are_of_all_their_teams() {
+    let cloud = MockServer::start().await;
+    let get = |of: &str, answer: ResponseTemplate| {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1{of}")))
+            .and(header("authorization", "Bearer iiia_tok"))
+            .respond_with(answer)
+            .mount(&cloud)
+    };
+    let ok = |body: Value| ResponseTemplate::new(200).set_body_json(body);
+    let team = |id: &str| json!({ "id": id, "name": id, "slug": id, "role": "member" });
+    let computer = |name: &str, state: &str, open: bool| {
+        json!({
+            "id": name, "name": name, "url": format!("https://{name}.iii.cloud"),
+            "engine_url": format!("wss://{name}.iii.cloud/_iii/ws"), "state": state, "can": { "open": open },
+        })
+    };
+    let user = json!({ "id": "u-1", "email": "cleo@example.com" });
+    let teams = [team("t-1"), team("t-2"), team("t-3"), team("t-4")];
+    get("/me", ok(json!({ "user": user, "teams": teams }))).await;
+    let first = [
+        computer("team-box", "running", true),
+        computer("asleep", "stopped", true),
+        computer("private", "running", false),
+    ];
+    get("/teams/t-1/computers", ok(json!({ "computers": first }))).await;
+    let error = json!({ "code": "INTERNAL", "message": "Something went wrong." });
+    let down = ResponseTemplate::new(500).set_body_json(error);
+    get("/teams/t-2/computers", down).await;
+    let third = [computer("other-box", "running", true)];
+    get("/teams/t-3/computers", ok(json!({ "computers": third }))).await;
+    let slow = ok(json!({ "computers": [computer("slow-box", "running", true)] }));
+    get(
+        "/teams/t-4/computers",
+        slow.set_delay(Duration::from_secs(20)),
+    )
+    .await;
+
+    let h = signed_in(&cloud).await;
+    let found = Provider::new(h.ctx.clone()).servers().await.unwrap();
+    assert_eq!(
+        json!(found.servers),
+        json!([
+            { "url": "wss://team-box.iii.cloud/_iii/ws", "name": "team-box" },
+            { "url": "wss://other-box.iii.cloud/_iii/ws", "name": "other-box" },
+        ])
+    );
+    let nobody = harness(&cloud.uri(), Arc::new(Fake::default()));
+    let refused = Provider::new(nobody.ctx.clone()).servers().await;
+    assert_eq!(refused.unwrap_err().code, "SIGN_IN_REQUIRED");
+}
+
+#[tokio::test]
 async fn a_sign_in_that_ended_has_to_sign_in_again() {
     let cloud = MockServer::start().await;
     let out = json!({"code": "UNAUTHENTICATED", "message": "Sign in."});
@@ -475,6 +528,15 @@ async fn a_member_joins_a_team_with_their_iii_cloud_account() {
         })
         .mount(&cloud)
         .await;
+    let get = |of: &str, body: Value| {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1{of}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&cloud)
+    };
+    get("/me", json!({ "teams": [{ "id": "t-1" }] })).await;
+    let computer = json!({ "name": "team-box", "engine_url": server.url, "state": "running", "can": { "open": true } });
+    get("/teams/t-1/computers", json!({ "computers": [computer] })).await;
     // Nobody is signed in on the server.
     let on_server = harness(&cloud.uri(), Arc::new(Fake::default()));
     let on_theirs = signed_in(&cloud).await;
@@ -486,7 +548,13 @@ async fn a_member_joins_a_team_with_their_iii_cloud_account() {
     let setup = json!({ "name": "clara", "url": server.url });
     call(&admin, "identity::team::setup", setup).await.unwrap();
 
-    let joined = call(&cleo, "identity::join", json!({ "url": server.url })).await;
+    let found = call(&cleo, "identity::servers::find", json!({})).await;
+    let found = &found.unwrap()["teams"][0];
+    assert_eq!(
+        (&found["computer"], &found["url"], &found["name"]),
+        (&json!("team-box"), &json!(server.url), &Value::Null)
+    );
+    let joined = call(&cleo, "identity::join", json!({ "url": found["url"] })).await;
     let joined = joined.unwrap();
     assert_eq!(
         (joined["name"].as_str(), joined["provider"].as_str()),
@@ -501,7 +569,7 @@ async fn a_member_joins_a_team_with_their_iii_cloud_account() {
         .unwrap();
     assert_eq!(person["display_name"], "Cleo");
     assert_eq!(person["machine"], claims("")["machine"]);
-    // One token for the join and for the worker.
+    // One token for the look, the join and the worker.
     assert_eq!(requests(&cloud, "/api/v1/identity-tokens").await, 1);
 
     call(

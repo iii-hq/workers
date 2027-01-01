@@ -1226,7 +1226,7 @@ pub async fn milestone_complete(ctx: Arc<Ctx>, input: CompleteInput) -> Result<C
             &input.milestone,
             input.project.as_deref(),
             input.move_open_to.clone(),
-            &crate::store::default_actor(),
+            &crate::members::me(),
             context,
             at,
         )?;
@@ -1260,7 +1260,7 @@ pub async fn milestone_delete(ctx: Arc<Ctx>, input: RefInput) -> Result<Mileston
             board,
             &input.milestone,
             input.project.as_deref(),
-            &crate::store::default_actor(),
+            &crate::members::me(),
             at,
         )?;
         Ok(Outcome {

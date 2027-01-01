@@ -36,7 +36,9 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - run: pip install --quiet pytest pytest-xdist pyyaml
-      # The app-skills kit tests run the skills' shell blocks under bash and zsh (Claude Code's shell on macOS).
+      # The app-skills kit tests run the skills' shell blocks under bash and zsh (Claude Code's shell on macOS), and
+      # those ask pnpm.
+      - run: npm install --global --silent pnpm@11
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh
       - run: pytest -n auto .github/scripts/tests/ ade/web/e2e/test_namespaced_provider_ports.py kits/app-skills/tests/ -v
       # One geometry for the iii mark in every drawing and favicon (the same
@@ -385,6 +387,11 @@ jobs:
         if: matrix.worker == 'voice'
         run: sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
 
+      # image-resize compiles libjpeg-turbo, whose x86-64 SIMD is NASM assembly.
+      - name: Provision libjpeg-turbo build tools (image-resize)
+        if: matrix.worker == 'image-resize'
+        run: sh scripts/provision-build-tools.sh
+
       - name: Run clippy
         if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun'
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
@@ -407,9 +414,12 @@ jobs:
       # iii-cloud: its real-engine tests (delivery, traces: a secret value is
       # not recorded) need III_ENGINE_BIN. harness: so do its *_engine tests
       # (observers, accounts, the ask relay), two of them an iii 0.28 or later
-      # (tests/support/engine.rs). Under CI=true they fail without it.
-      - name: Install pinned iii engine (iii-cloud, harness)
-        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness'
+      # (tests/support/engine.rs). provider-claude-code: so does its test of
+      # who receives an install's status (src/register.rs). widgets: a widget
+      # from the agent that writes it to the finger that touches it
+      # (tests/whole.rs). Under CI=true they fail without it.
+      - name: Install pinned iii engine (iii-cloud, harness, provider-claude-code, widgets)
+        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness' || matrix.worker == 'provider-claude-code' || matrix.worker == 'widgets'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           III_RELEASE_TAG: ${{ matrix.worker == 'harness' && 'iii/v0.28.0' || env.III_RELEASE_TAG }}
@@ -501,16 +511,10 @@ jobs:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e_saved
 
-      - name: End to end (home)
-        if: matrix.worker == 'home'
-        env:
-          III_E2E_REQUIRE: '1'
-        run: cargo test --locked --test e2e
-
-      # identity: two machines against engines the tests start themselves, a real
-      # secrets worker and a real rbac-proxy. Without them the suite above skips.
-      - name: Install pinned iii engine and build secrets and rbac-proxy (identity)
-        if: matrix.worker == 'identity'
+      # tailscale: a new key's value handed to the real `secrets` worker over a
+      # real engine. Without both the suite above skips it.
+      - name: Install pinned iii engine and build secrets (tailscale)
+        if: matrix.worker == 'tailscale'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -521,8 +525,44 @@ jobs:
           engine_bin=$(command -v iii)
           [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
           iii --version
+          cargo build --locked --manifest-path ../secrets/Cargo.toml --bin secrets
+          secrets_bin="$GITHUB_WORKSPACE/secrets/target/debug/secrets"
+          [[ -x "$secrets_bin" ]] || { echo "::error::secrets worker is unavailable"; exit 3; }
+          {
+            echo "III_ENGINE_BIN=$engine_bin"
+            echo "III_SECRETS_BIN=$secrets_bin"
+          } >> "$GITHUB_ENV"
+
+      - name: New keys end to end (tailscale)
+        if: matrix.worker == 'tailscale'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --test e2e_secrets
+
+      - name: End to end (home)
+        if: matrix.worker == 'home'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --test e2e
+
+      # identity, chat-client: several machines against engines the tests start
+      # themselves, with real workers next to them. Without those the suite above
+      # skips.
+      - name: Install pinned iii engine and build the workers next to it (identity, chat-client)
+        if: matrix.worker == 'identity' || matrix.worker == 'chat-client'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORKERS: secrets rbac-proxy ${{ matrix.worker == 'chat-client' && 'identity chat-server' || '' }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          iii --version
           echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
-          for worker in secrets rbac-proxy; do
+          for worker in $WORKERS; do
             cargo build --locked --manifest-path "../$worker/Cargo.toml" --bin "$worker"
             built="$GITHUB_WORKSPACE/$worker/target/debug/$worker"
             [[ -x "$built" ]] || { echo "::error::$worker is unavailable"; exit 3; }
@@ -530,8 +570,8 @@ jobs:
             echo "III_${name}_BIN=$built" >> "$GITHUB_ENV"
           done
 
-      - name: End to end (identity)
-        if: matrix.worker == 'identity'
+      - name: End to end (identity, chat-client)
+        if: matrix.worker == 'identity' || matrix.worker == 'chat-client'
         env:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e
@@ -1450,6 +1490,37 @@ jobs:
 
       - name: Docs build (every example through buildNativeUi, then next build)
         run: pnpm --filter '@iii-dev/native-ui-docs' build
+
+      - name: Docs static build (what iii.dev serves)
+        run: pnpm --filter '@iii-dev/native-ui-docs' build:static
+
+  # iii.dev/components is part of iii.dev's static site: deploy-website.yml of
+  # iii-hq/iii builds this repository's main and uploads it to the site's
+  # bucket. This asks for that deploy when a push changed the site and the job
+  # above passed (it is skipped with it). The III_CI_APP GitHub App must be
+  # installed on iii-hq/iii with Actions: write.
+  native-ui-docs-publish:
+    name: "native-ui-docs: publish to iii.dev"
+    needs: native-ui-docs
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Mint a token that can run iii-hq/iii's workflows
+        id: app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ secrets.III_CI_APP_ID }}
+          private-key: ${{ secrets.III_CI_APP_PRIVATE_KEY }}
+          owner: iii-hq
+          repositories: iii
+          permission-actions: write
+
+      - name: Deploy iii.dev
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: gh workflow run deploy-website.yml --repo iii-hq/iii --ref main
 
   # ──────────────────────────────────────────────────────────────
   # The ADE console's vitest suite (ade/web, chat-app) and ade/ui's tests. The

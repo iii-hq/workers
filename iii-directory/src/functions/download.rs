@@ -491,7 +491,7 @@ pub fn has_completion_marker(skills_folder: &std::path::Path, worker: &str) -> b
 //
 //   boot, and on every             ─┐
 //   worker_connected event:         ├─► download_worker_skills(name, tag=latest)
-//   each compose worker            ─┘       │
+//   each registry worker           ─┘       │
 //     without a marker                      ▼
 //                              validate name
 //                                    │

@@ -45,7 +45,7 @@ pub struct HookRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OnError {
-    /// The point is denied.
+    /// It counts as the answer `deny`.
     FailClosed,
     /// The observer is skipped.
     FailOpen,

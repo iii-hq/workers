@@ -247,7 +247,8 @@ function ProjectsTab({
   const realBackend = getDefaultBackend().id === 'real'
   const chatProjects = useChatProjects(realBackend)
   const ctx = useConversationsCtxOptional()
-  // The counts come from one `session::list` page (the 200 most recent).
+  // The counts come from the sidebar's list, which may stop short of the
+  // oldest chats.
   const more = useSyncExternalStore(
     subscribeSessionListHasMore,
     sessionListHasMore,

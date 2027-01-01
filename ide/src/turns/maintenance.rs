@@ -11,6 +11,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use super::*;
+use crate::quiet_git;
 
 const DELETED_FN_ID: &str = "shell::turns::on-session-deleted";
 const INTERVAL: Duration = Duration::from_secs(300);
@@ -106,6 +107,8 @@ async fn git(repo: &Path, args: &[&str]) -> io::Result<String> {
     let mut command = tokio::process::Command::new("git");
     command
         .current_dir(repo)
+        .args(quiet_git::QUIET)
+        .envs(quiet_git::QUIET_ENV)
         .arg("--git-dir")
         .arg(repo)
         .args(args)
@@ -152,7 +155,7 @@ async fn private_repo(repo: &Path) -> io::Result<()> {
     {
         return Err(invalid("snapshot repository is not bare"));
     }
-    Ok(())
+    crate::turn_snapshot::own_settings(repo).await
 }
 
 async fn reconcile_repo(
@@ -891,6 +894,40 @@ mod tests {
                 .await
                 .unwrap()
                 .contains("refs/keep/manual")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_clean_up_runs_nothing_the_stores_settings_name() {
+        use crate::quiet_git::testing::{self, Programs};
+        let dir = tempfile::tempdir().unwrap();
+        let log = log(dir.path());
+        let programs = Programs::new();
+        let root = dir.path().join("workspace");
+        let (repo, tree) = snapshot(&log, &root, "deleted").await;
+        snapshot(&log, &root, "live").await;
+        let hook = programs.add("hook", "");
+        std::fs::create_dir_all(repo.join("hooks")).unwrap();
+        std::os::unix::fs::symlink(&hook, repo.join("hooks/reference-transaction")).unwrap();
+        let set = |key: &str, value: &str| testing::git(&repo, &["config", key, value]);
+        set("hook.named.event", "reference-transaction");
+        set("hook.named.command", &programs.add("named-hook", ""));
+        testing::git(&repo, &["update-ref", "refs/turns/deleted/other", &tree]);
+        assert!(programs.ran().contains(&"hook".to_string()));
+
+        let result = log
+            .reconcile_snapshots(|sid| async move { Ok(sid != "deleted") })
+            .await
+            .unwrap();
+        assert_eq!(programs.ran(), Vec::<String>::new());
+        assert_eq!(result.removed_refs, 2);
+        assert_eq!(
+            git(&repo, &["for-each-ref", "--format=%(refname)"])
+                .await
+                .unwrap()
+                .trim(),
+            "refs/turns/live/turn/before"
         );
     }
 

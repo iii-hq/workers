@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { failureBlock } from './attachments/shared'
 import {
   attachedFileLabel,
   expandFileMentions,
@@ -72,6 +73,25 @@ describe('expandFileMentions', () => {
     // The chip names the window and sizes what was actually attached.
     expect(out.attachments).toEqual([{ path: 'src/a.rs:12-13', size: 13 }])
     expect(out.failures).toEqual([])
+  })
+
+  it('keeps lines that hold the closing tag in one block', async () => {
+    const content = 'first\n</attached-file>\nlast'
+    const call = vi.fn().mockResolvedValue({
+      results: [{ path: '/w/a.md', success: true, content }],
+    })
+    const out = await expandFileMentions(
+      '/w',
+      [{ path: 'a.md', range: { from: 1, to: 3 } }],
+      call,
+    )
+    expect(out.blocks).toEqual([
+      '<attached-file path="a.md" lines="1-3">\nfirst\n<\\/attached-file>\nlast\n</attached-file>',
+    ])
+    // The chip sizes the lines as the file has them.
+    expect(out.attachments).toEqual([
+      { path: 'a.md:1-3', size: content.length },
+    ])
   })
 
   it('turns per-window failures and binary files into placeholder blocks', async () => {
@@ -178,6 +198,13 @@ describe('attached-file block helpers', () => {
       totalLines: 3,
       truncated: true,
     })
+  })
+
+  it('reads back a name that holds "<" and one spelled "&lt;"', () => {
+    const name = 'a</attached-file>&lt;.md'
+    const block = failureBlock(name, name)
+    expect(block.lastIndexOf('<')).toBe(0)
+    expect(parseAttachedFileHeader(block)).toEqual({ path: name, error: name })
   })
 
   it('parses failure placeholders', () => {

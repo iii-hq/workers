@@ -92,22 +92,28 @@ answer.
 ```
 approval-gate calls approval::on-pending-created ─► on-pending-created:
      post inline keyboard [Approve a:<tok>] [Reject d:<tok>] [Approve always w:<tok>]
-     store cb:<tok> → ApprovalCallbackData{ session_id, function_call_id, function_id }
+     store cb:<tok> → ApprovalCallbackData{ session_id, function_call_id, function_id, pending_at }
      remember approval:<sid>:<fcid>:msg (the keyboard message id)
 
 user taps a button ─► webhook handle_callback:
      a: → approval::resolve(Allow)
      d: → approval::resolve(Deny, reason)
-     w: → approval::approve-always(function_id) THEN approval::resolve(Allow)
-     answerCallbackQuery(toast); delete cb token
+     w: → approval::resolve(Allow) THEN, if it settled the hold, approval::approve-always(function_id)
+     delete cb token; answerCallbackQuery(toast)
 
 approval-gate calls approval::on-pending-resolved ─► on-pending-resolved:
      clear the inline keyboard (editMessageReplyMarkup)
 ```
 
-The callback token is a non-cryptographic 32-bit hash of `function_call_id`;
-`resolve_callback` is a silent no-op if the token was already consumed, so
-double-taps and redelivery are safe. `catch_up_approvals` reconciles any pending
+The callback token is random and of one message. `approval::resolve` is sent the
+`pending_at` that message was for, so buttons left from an earlier hold of the
+same call decide nothing and store no rule: the toast says "Already answered,
+or not waiting any more", as it does for a token already consumed (a double tap,
+a redelivery) and for a second tap while the call the first one approved runs.
+The gate answers an approval only when the released call is over. A tap waits
+`timeout_ms` for it, then the toast says "Sent": the token and the rule of
+"Approve always" are settled in the background when the gate answers.
+`catch_up_approvals` reconciles any pending
 approvals that have no keyboard message yet (e.g. created while the bot was down).
 
 ## 4. Sibling RPC clients
@@ -258,9 +264,6 @@ stale refresh ticks can't fire.
   ids, order keys, and finalized flags in KV; in-memory `finalized_entries` plus
   the KV finalized flag gate re-rendering. `harness::send` dedupes via
   `idempotency_key`.
-- **Approval token collisions** are possible (32-bit hash of `function_call_id`)
-  across concurrent holds in one chat; resolution is idempotent so a stale token
-  is a no-op rather than a wrong-approval.
 - **Pending observers**: if a sibling worker is absent, its observer stays
   `pending` and nothing reaches the handler until the sibling registers its
   function. The webhook ingress route likewise waits on the http worker.

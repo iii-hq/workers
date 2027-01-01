@@ -93,9 +93,6 @@
   "src/components/chat/ContextUsage.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 2
-    },
-    "shadcn/no-restyle": {
-      "count": 16
     }
   },
   "src/components/chat/ConversationSkeleton.tsx": {
@@ -127,9 +124,6 @@
   "src/components/chat/FolderBrowser.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 7
-    },
-    "shadcn/no-restyle": {
-      "count": 49
     }
   },
   "src/components/chat/ImportConversationsDialog.tsx": {
@@ -146,9 +140,6 @@
   "src/components/chat/MemoryChip.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 2
-    },
-    "shadcn/no-restyle": {
-      "count": 19
     }
   },
   "src/components/chat/Message.tsx": {

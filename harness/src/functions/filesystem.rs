@@ -41,8 +41,8 @@ pub struct FilesystemInfoResponse {
     /// nor the cwd is available.
     pub default_root: Option<String>,
     /// Effective per-session boundary for shell/coder calls: the configured
-    /// `filesystem_boundary`, or under `auto`, `workspace` when the filesystem
-    /// approval hook can widen it, otherwise `configured_roots`.
+    /// `filesystem_boundary`, or under `auto`, `workspace` when the project has
+    /// approval-gate, which can widen it, otherwise `configured_roots`.
     pub boundary: crate::filesystem_scope::FilesystemBoundary,
     /// A send may ask for `workspace` for its own session with
     /// `options.metadata.fs_scope.boundary`, whatever `boundary` is. Absent

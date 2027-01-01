@@ -9,6 +9,7 @@ import type { ConfigurationSchemaView } from './tabs/WorkersTab/api'
 const harness = vi.hoisted(() => ({
   narrow: false,
   assetsStatus: 'ready' as UiAssetsStatus,
+  pagesOff: false,
   entries: [
     {
       id: 'browser',
@@ -46,10 +47,13 @@ vi.mock('@/hooks/use-hash-route', () => ({
   ],
 }))
 
-vi.mock('@/lib/ui-slots', () => ({
+vi.mock('@/lib/ui-slots', async (original) => ({
+  WORKER_PAGES_OFF: (await original<typeof import('@/lib/ui-slots')>())
+    .WORKER_PAGES_OFF,
   useExtConfigForms: () =>
     harness.formIds.map((configurationId) => ({ configurationId })),
   useUiAssetsStatus: () => harness.assetsStatus,
+  useWorkerPagesOff: () => harness.pagesOff,
 }))
 
 vi.mock('./lib/settings-search', { spy: true })
@@ -150,6 +154,7 @@ describe('Configuration settings workspace', () => {
     vi.mocked(searchSettings).mockClear()
     harness.narrow = false
     harness.assetsStatus = 'ready'
+    harness.pagesOff = false
     harness.entries = [
       {
         id: 'browser',
@@ -216,6 +221,17 @@ describe('Configuration settings workspace', () => {
 
     harness.formIds = ['database']
     expect(renderConfiguration()).toContain('data-worker-id="database"')
+  })
+
+  it('says a form is missing because worker pages are off on this engine', () => {
+    harness.formIds = []
+    harness.pagesOff = true
+    harness.route = { open: true, configurationId: 'database', fieldPath: [] }
+
+    const html = renderConfiguration()
+    expect(html).toContain('Worker pages are off on this engine')
+    expect(html).toContain('Trust this engine')
+    expect(html).not.toContain('No settings form')
   })
 
   it('explains when the ADE cannot load worker interfaces', () => {

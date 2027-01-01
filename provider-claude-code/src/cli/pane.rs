@@ -17,6 +17,7 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 use serde_json::Value;
 
 use crate::cli::config::{Config, clean_env, home_dir};
+use crate::cli::put_back::backspaces;
 use crate::cli::util::now_ms;
 
 /// The size the daemon gives a background session's terminal.
@@ -34,6 +35,11 @@ pub struct Pane {
     /// What stands in the prompt, to erase before anything is typed
     /// ([`Self::leave`]).
     left: Mutex<Option<String>>,
+    /// One paste at a time, from its first key to its Enter: what erases it
+    /// when it was stopped would go to the next one.
+    typing: tokio::sync::Mutex<()>,
+    /// The number Claude Code gave the last paste ([`Self::note_paste`]).
+    pasted: Mutex<Option<u32>>,
 }
 
 impl Pane {
@@ -111,6 +117,8 @@ impl Pane {
             killer: Mutex::new(killer),
             _master: Mutex::new(pair.master),
             left: Mutex::new(None),
+            typing: tokio::sync::Mutex::new(()),
+            pasted: Mutex::new(None),
         }))
     }
 
@@ -126,10 +134,12 @@ impl Pane {
 
     /// The screen as text, one line per row, without trailing blanks.
     pub fn screen(&self) -> String {
-        let Ok(parser) = self.parser.lock() else {
-            return String::new();
-        };
-        screen_text(parser.screen())
+        self.with_screen(screen_text).unwrap_or_default()
+    }
+
+    /// `read` of the screen as it is drawn.
+    pub(crate) fn with_screen<T>(&self, read: impl FnOnce(&vt100::Screen) -> T) -> Option<T> {
+        Some(read(self.parser.lock().ok()?.screen()))
     }
 
     /// Whether Claude Code reads its input now: it turns bracketed paste on
@@ -181,6 +191,7 @@ impl Pane {
         stopped: impl Fn() -> bool,
     ) -> Result<bool> {
         let text = pastes.concat();
+        let _typing = self.typing.lock().await;
         if !self.held_message_gone(&stopped).await? {
             return Ok(false);
         }
@@ -197,21 +208,40 @@ impl Pane {
             self.leave(text);
             return Ok(false);
         }
+        let draft = self.draft();
+        self.set_pasted(draft.as_ref().and_then(|draft| draft.number_of(&text)));
         if stopped() {
             // The Stop's single Escape leaves a draft in place, and the next
             // prompt would be typed after it.
-            self.write(&erase_draft(&text))?;
+            // One Backspace takes a long paste, and what the person wrote before
+            // it stays.
+            let keys = draft.map(|draft| draft.keys_behind(&text));
+            self.write(&vec![0x7f; keys.unwrap_or_else(|| backspaces(&text))])?;
             return Ok(false);
         }
         self.write(b"\r")?;
         Ok(true)
     }
 
+    fn set_pasted(&self, number: Option<u32>) {
+        if let Ok(mut pasted) = self.pasted.lock() {
+            *pasted = number;
+        }
+    }
+
+    /// Keeps in `pasted` the number of `text`, which was just typed, when it is
+    /// one that has a number: None when the terminal had not drawn it.
+    pub(crate) fn note_paste(&self, text: &str, pasted: &mut Option<u32>) {
+        if crate::cli::put_back::long(text) {
+            *pasted = self.pasted.lock().ok().and_then(|number| *number);
+        }
+    }
+
     /// Waits while Claude Code asks about a held message (`held.rs`): it
     /// draws that over the prompt at any time, and an Enter there declines
     /// the message. The draft stays under it. False once `stopped`, with the
     /// dialog still up.
-    async fn held_message_gone(&self, stopped: impl Fn() -> bool) -> Result<bool> {
+    pub(crate) async fn held_message_gone(&self, stopped: impl Fn() -> bool) -> Result<bool> {
         while crate::cli::held::shows(&self.screen()) {
             if !self.alive() {
                 anyhow::bail!("the terminal closed");
@@ -224,24 +254,43 @@ impl Pane {
         Ok(true)
     }
 
-    /// `text` stands in the prompt, and goes before anything else is typed.
-    pub fn leave(&self, text: String) {
+    /// `text` stands in the prompt under a dialog, and goes before anything
+    /// else is typed.
+    fn leave(&self, text: String) {
         if let Ok(mut left) = self.left.lock() {
             *left = Some(text);
         }
     }
 
-    /// Erases what [`Self::leave`] says stands in the prompt, such as the
-    /// draft a stopped [`Self::paste_and_enter`] left under a held message's
-    /// dialog, now that the prompt takes keys again.
+    /// Erases the draft a stopped [`Self::paste_and_enter`] left under a held
+    /// message's dialog, now that the prompt takes keys again. With the
+    /// person's words beside it, it stays.
     pub fn erase_left(&self) -> Result<()> {
-        let Ok(mut left) = self.left.lock() else {
-            return Ok(());
+        self.erase_with(|left| {
+            let text = left.take_if(|_| self.draft().is_some())?;
+            self.find(&[text], None).map(|found| found.keys)
+        })?;
+        Ok(())
+    }
+
+    /// Presses Backspace as often as `keys` says, if it does. What is pasted
+    /// next comes after them. True when they were pressed: not into a paste
+    /// on its way to its Enter, which goes or erases itself.
+    pub(crate) fn erase(&self, keys: impl FnOnce() -> Option<usize>) -> Result<bool> {
+        let Ok(_typing) = self.typing.try_lock() else {
+            return Ok(false);
         };
-        // Written with the lock held: what is pasted next comes after it.
-        match left.take() {
-            Some(text) => self.write(&erase_draft(&text)),
-            None => Ok(()),
+        self.erase_with(|_| keys())
+    }
+
+    fn erase_with(&self, keys: impl FnOnce(&mut Option<String>) -> Option<usize>) -> Result<bool> {
+        let Ok(mut left) = self.left.lock() else {
+            return Ok(false);
+        };
+        // Written with the lock held: `enter` takes it before it pastes.
+        match keys(&mut left) {
+            Some(keys) => self.write(&vec![0x7f; keys]).map(|()| true),
+            None => Ok(false),
         }
     }
 
@@ -254,6 +303,12 @@ impl Pane {
         }
         self.write(b"\x1b")?;
         Ok(true)
+    }
+
+    /// Nothing written reaches the terminal any more.
+    #[cfg(test)]
+    pub(crate) fn break_writer(&self) {
+        *self.writer.lock().unwrap() = Box::new(std::io::Cursor::new([0u8; 0]));
     }
 
     /// Leaves the session running and closes this client.
@@ -524,14 +579,6 @@ fn shapes(c: char, before: Option<char>, after: Option<char>) -> bool {
         '\u{180b}'..='\u{180f}' => within(before, |c| matches!(c, '\u{1800}'..='\u{18af}')),
         _ => false,
     }
-}
-
-/// The Backspaces that erase a pasted draft: one per character, eight per
-/// tab (which may be drawn as spaces). Extra ones on an empty prompt do
-/// nothing, and a long paste shown as "[Pasted text …]" is shorter still.
-fn erase_draft(text: &str) -> Vec<u8> {
-    let keys: usize = text.chars().map(|c| if c == '\t' { 8 } else { 1 }).sum();
-    vec![0x7f; keys]
 }
 
 /// Claude Code draws its prompt: ready for a message.
@@ -1137,6 +1184,14 @@ pub fn dialog_shows_call(dialog: &str, tool: &str, input: &Value) -> bool {
     !command.trim().is_empty() && solid(&shown) == solid(command)
 }
 
+/// How the line begins that Claude Code (2.1.358) draws under the path of a file
+/// behind a link: inside its working folder, outside of it, or not known where.
+const LINK_NOTES: [&str; 3] = [
+    "Symlink target:",
+    "This will modify",
+    "Could not check where this path leads",
+];
+
 /// Whether the permission dialog `dialog` surely asks about another call than
 /// that of `tool` with `input`: one of another kind, or one that shows
 /// another command, file or address. Claude Code asks for several calls at
@@ -1176,7 +1231,11 @@ pub fn dialog_is_anothers(dialog: &str, tool: &str, input: &Value) -> bool {
         }
         Kind::File => {
             let path = told("file_path").replace('\\', "/");
-            let title: String = lines.take_while(|l| !is_dashes(l)).collect();
+            // Under the path of a file behind a link stands where it is.
+            let about_link = |l: &str| LINK_NOTES.iter().any(|n| l.trim_start().starts_with(n));
+            let title: String = lines
+                .take_while(|l| !is_dashes(l) && !about_link(l))
+                .collect();
             // From the folder Claude Code works in, or from the home folder.
             let drawn = ascii(&title).replace('\\', "/");
             let from = drawn.trim_start_matches("../").trim_start_matches("~/");
@@ -1813,13 +1872,6 @@ pub(crate) mod tests {
             let typed = typed_text(&text);
             assert_eq!(typed_text(&typed), typed, "{text:?}");
         }
-    }
-
-    #[test]
-    fn a_stopped_draft_is_erased_key_by_key() {
-        assert_eq!(erase_draft("olá\nok"), vec![0x7f; 6]);
-        assert_eq!(erase_draft("a\tb").len(), 10);
-        assert!(erase_draft("").is_empty());
     }
 
     #[test]
@@ -2514,6 +2566,21 @@ pub(crate) mod tests {
             "Bash",
             &bash("sed -i s/3/5/ src/billing.ts")
         ));
+        // A file behind a link.
+        for note in [
+            "Symlink target: /w/shared/billing.ts",
+            "This will modify /srv/a-shared-folder/billing.ts\n (outside working directory) via a symlink",
+            "This will modify\n /srv/a-shared-folder/billing.ts (outside working directory) via a symlink",
+            "Could not check where this path leads on disk",
+        ] {
+            let linked = dialog(
+                &format!("Edit file\n src/billing.ts\n {note}"),
+                " 5 -const A = 3;",
+            );
+            let of = |path| of(&linked, "Edit", &file(path));
+            assert_eq!(of("/w/src/billing.ts"), MAY, "{note}");
+            assert_eq!(of("/w/src/retry.ts"), NOT, "{note}");
+        }
         // An edit of a file that is not there creates it.
         let create = dialog("Create file\n src/new.ts", "  1 export {};");
         assert_eq!(of(&create, "Write", &file("/w/src/new.ts")), MAY);

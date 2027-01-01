@@ -65,7 +65,7 @@ pub struct SourceSearchRequest {
 pub struct SourceHit {
     /// The message's number, as the outline writes it (`#41`).
     pub id: String,
-    /// `person`, the agent's name or `result`.
+    /// `person`, `another chat`, `notification`, the agent's name or `result`.
     pub who: String,
     pub text: String,
 }
@@ -97,6 +97,10 @@ pub struct SourceReadResponse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Who {
     Person,
+    /// Another chat's agent, which sent it here.
+    OtherChat,
+    /// An observer's notification or a child report.
+    Notification,
     Agent,
     Result,
 }
@@ -263,7 +267,13 @@ impl Source {
                         Item {
                             n,
                             entry_id,
-                            who: Who::Person,
+                            who: if entry.is_notification() {
+                                Who::Notification
+                            } else if entry.is_from_a_chat() {
+                                Who::OtherChat
+                            } else {
+                                Who::Person
+                            },
                             raw_full: said.clone(),
                             raw: said,
                             calls: vec![],
@@ -339,6 +349,8 @@ impl Source {
     fn who(&self, who: Who) -> &str {
         match who {
             Who::Person => "person",
+            Who::OtherChat => "another chat",
+            Who::Notification => "notification",
             Who::Agent => &self.agent,
             Who::Result => "result",
         }
@@ -927,6 +939,63 @@ mod tests {
             "{outline}"
         );
         assert!(outline.contains("This one\n[file plan.md]"), "{outline}");
+    }
+
+    #[test]
+    fn what_another_chat_sent_is_not_what_the_person_said() {
+        let mut sent = person("u_1", "The release is out");
+        sent.sender =
+            serde_json::from_value(json!({ "kind": "session", "session_id": "s_2" })).ok();
+        let source = Source::new(&[sent, person("u_2", "Tell the others")], "C");
+        let outline = source.outline().unwrap();
+        for said in [
+            "[another chat] #1\nThe release is out",
+            "[person] #2\nTell the others",
+        ] {
+            assert!(outline.contains(said), "{outline}");
+        }
+        let (digest, _) = source.digest("Release").unwrap();
+        assert!(
+            digest.contains("It began with:\nTell the others"),
+            "{digest}"
+        );
+    }
+
+    #[test]
+    fn a_notification_is_not_what_the_person_said() {
+        let origin = |mut entry: LoadedEntry, origin: Value| {
+            entry.origin = Some(origin);
+            entry
+        };
+        let source = Source::new(
+            &[
+                origin(
+                    person("u_1", "The nightly build failed"),
+                    json!({ "notification": true, "binding": "sub_1" }),
+                ),
+                person("u_2", "Why did it fail?"),
+                origin(
+                    person("u_3", "And yesterday?"),
+                    json!({ "spoken": { "by": "person" } }),
+                ),
+            ],
+            "C",
+        );
+        let outline = source.outline().unwrap();
+        for said in [
+            "[notification] #1\nThe nightly build failed",
+            "[person] #2\nWhy did it fail?",
+            "[person] #3\nAnd yesterday?",
+        ] {
+            assert!(outline.contains(said), "{outline}");
+        }
+        assert_eq!(source.search("nightly").hits[0].who, "notification");
+        // A talk is told how the person began, not what iii told them first.
+        let (digest, _) = source.digest("Build").unwrap();
+        assert!(
+            digest.contains("It began with:\nWhy did it fail?"),
+            "{digest}"
+        );
     }
 
     #[test]

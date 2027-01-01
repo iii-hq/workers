@@ -12,6 +12,8 @@ description: >-
 
 Use this skill to create or restructure a Node.js/TypeScript iii worker, especially when the worker ships an injectable UI into the iii Console. A new worker is scaffolded from the `worker-node-ade` template, never written by hand (Scaffold a new worker); the rest of this file holds the conventions that still apply when you edit it. This skill is self-contained and may be copied into a different project; do not assume any example worker, monorepo, sibling package, or repository-specific path exists.
 
+The iii app (phones, tablets, computers) doesn't show the ADE page this scaffold makes. When the request, your profile or your task doesn't already say that the page opens in the ADE, settle it first: `ade/injectable-ui` › Where the person opens it.
+
 ## Required references
 
 Read the relevant references before implementing:
