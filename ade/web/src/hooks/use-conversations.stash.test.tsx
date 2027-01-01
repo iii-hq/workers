@@ -279,3 +279,17 @@ it("leaves another tab's words in another unsent chat alone", async () => {
   await act(async () => api.setWorkingDir(other.id, '/work/acme'))
   expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').text).toBe('plums, too')
 })
+
+it('lets go of files alone in a chat whose words were there on loading', async () => {
+  const other = { id: 'console-other', text: 'plums', createdAt: 5 }
+  await act(async () => root.unmount())
+  localStorage.setItem('iii-unsent-chat:console-other', JSON.stringify(other))
+  root = createRoot(document.createElement('div'))
+  await act(async () => root.render(<Probe />))
+  const file = new File(['x'], 'pears.txt', { type: 'text/plain' })
+  const chip = { id: 'alone', name: file.name, size: 1, type: file.type, file }
+  await act(async () => api.setDraftAttachments(other.id, [chip as Attachment]))
+  expect(letGo).not.toHaveBeenCalled()
+  await act(async () => store.done.shift()?.())
+  expect(letGo).toHaveBeenCalledWith(other.id)
+})

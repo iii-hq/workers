@@ -4230,19 +4230,30 @@ export function useConversations(
   /** New chats whose session is being made, or was: what is kept of them here
       is handed to that, and only then it is safe. */
   const gettingSessionRef = useRef(new Set<string>())
+  /** What is in a chat's box: as typed here, or as the chat was loaded. */
+  const wordsIn = useCallback(
+    (id: string) =>
+      draftTextsRef.current.get(id) ??
+      conversationsRef.current.find((c) => c.id === id)?.draftText ??
+      '',
+    [],
+  )
   /** The stash lets go of a prompt that is back in an unsent chat once this
       browser has the chat's words and every file. */
-  const settleStashedHere = useCallback((id: string) => {
-    if (gettingSessionRef.current.has(id)) return
-    settleStashedIn(id, () => {
-      const kept = loadUnsentChat(id)
-      const files = draftAttachmentsRef.current.get(id) ?? []
-      return (
-        (kept?.text ?? '') === (draftTextsRef.current.get(id) ?? '') &&
-        files.every((file) => kept?.files?.some(({ id }) => id === file.id))
-      )
-    })
-  }, [])
+  const settleStashedHere = useCallback(
+    (id: string) => {
+      if (gettingSessionRef.current.has(id)) return
+      settleStashedIn(id, () => {
+        const kept = loadUnsentChat(id)
+        const files = draftAttachmentsRef.current.get(id) ?? []
+        return (
+          (kept?.text ?? '') === wordsIn(id) &&
+          files.every((file) => kept?.files?.some(({ id }) => id === file.id))
+        )
+      })
+    },
+    [wordsIn],
+  )
   const {
     isWritten,
     keepText: keepUnsentText,
@@ -5257,21 +5268,23 @@ export function useConversations(
      just-materialised session as still-local. */
   /** The stash lets go of a prompt only once all of it is saved here, and no
       other save is on its way that could take it away again. */
-  const settleStashed = useCallback((id: string) => {
-    if (pendingDraftRef.current?.id === id) return
-    const saved = lastSavedDraftRef.current.get(id)
-    const files = draftAttachmentsRef.current.get(id) ?? []
-    settleStashedIn(
-      id,
-      () =>
-        saved?.text === (draftTextsRef.current.get(id) ?? '') &&
-        files.every(
-          ({ attachmentId }) =>
-            attachmentId && saved.attachmentIds?.includes(attachmentId),
-        ),
-    )
-  }, [])
-
+  const settleStashed = useCallback(
+    (id: string) => {
+      if (pendingDraftRef.current?.id === id) return
+      const saved = lastSavedDraftRef.current.get(id)
+      const files = draftAttachmentsRef.current.get(id) ?? []
+      settleStashedIn(
+        id,
+        () =>
+          saved?.text === wordsIn(id) &&
+          files.every(
+            ({ attachmentId }) =>
+              attachmentId && saved.attachmentIds?.includes(attachmentId),
+          ),
+      )
+    },
+    [wordsIn],
+  )
   const flushDraft = useCallback(() => {
     if (draftTimerRef.current) {
       clearTimeout(draftTimerRef.current)
