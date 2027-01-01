@@ -69,6 +69,9 @@ pub enum Op {
     Leave,
     Archive,
     Restore,
+    /// A change that a newer version made and this one can not read. It is never written.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -86,6 +89,10 @@ pub struct Conversation {
     pub created_at: i64,
     /// The hash of the last change: what the next one names.
     pub last: String,
+    /// A change was made to it that this version can not read ([`Conversation::pass_over`]): who is in it may be others
+    /// than it says here, so nothing is written to it until a newer version read it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub newer: bool,
 }
 
 /// A change by somebody who had not seen the last one.
@@ -228,6 +235,7 @@ impl Conversation {
             created_by: by.to_owned(),
             created_at: at,
             last: String::new(),
+            newer: false,
         })
     }
 
@@ -247,13 +255,7 @@ impl Conversation {
                 Self::create(&entry.conversation, &entry.person, entry.at, change)?
             }
             Some(before) => {
-                // Who is in a private channel must be the same for everybody, so its changes have one order.
-                if before.kind.sealed() && after.as_ref() != Some(&before.last) {
-                    return Err(ChatError::new(
-                        CHANGED_MEANWHILE,
-                        "Somebody changed this channel meanwhile. Try again.",
-                    ));
-                }
+                before.comes_next(after.as_ref())?;
                 let mut next = before.clone();
                 next.apply(&entry.person, change)?;
                 next
@@ -263,8 +265,39 @@ impl Conversation {
         Ok(next)
     }
 
+    /// Who is in a private channel must be the same for everybody, so its changes have one order.
+    fn comes_next(&self, after: Option<&String>) -> Res<()> {
+        if self.kind.sealed() && after != Some(&self.last) {
+            return Err(ChatError::new(
+                CHANGED_MEANWHILE,
+                "Somebody changed this channel meanwhile. Try again.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The conversation after a change that a client can not read: the next one names it all the same, and nothing is
+    /// written here any more. A server never does this: it takes no change it can not check.
+    pub fn pass_over(&self, entry: &Entry, signed: &Signed) -> Res<Self> {
+        let Body::Op { after, .. } = &entry.body else {
+            return Err(ChatError::invalid("this is not a change"));
+        };
+        self.comes_next(after.as_ref())?;
+        Ok(Self {
+            last: hash(&[signed.payload.as_bytes()]),
+            newer: true,
+            ..self.clone()
+        })
+    }
+
     /// Whether `person` may do `op`, and the conversation after it.
     pub fn apply(&mut self, by: &str, op: &Op) -> Res<()> {
+        if *op == Op::Unknown {
+            return Err(ChatError::new(
+                "OTHER_VERSION",
+                "A newer version of the chat made this change. Update the chat here.",
+            ));
+        }
         let member = self.members.contains(by);
         if self.archived && *op != Op::Restore {
             return Err(refused("This channel is archived."));
@@ -277,6 +310,7 @@ impl Conversation {
         }
         match op {
             Op::Create { .. } => return Err(ChatError::invalid("it exists already")),
+            Op::Unknown => unreachable!("refused above"),
             Op::Rename { name } => {
                 if channel_name(name)? != *name {
                     return Err(ChatError::invalid("this is not a channel name"));

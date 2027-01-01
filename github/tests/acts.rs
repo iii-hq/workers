@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 #[path = "support/loopback.rs"]
 mod loopback;
-use loopback::{Engine, Worker, worker};
+use loopback::{Engine, Worker, at, now, worker};
 
 const HEAD: &str = "9f2c1ab000000000000000000000000000000000";
 /// The one before it, still in the pull request.
@@ -87,9 +87,9 @@ fn push(state: &mut Value) {
     let item = the(state, 482);
     item["sha"] = json!("eeeeeee");
     item["talk"].as_array_mut().unwrap().push(json!({
-        "__typename": "PullRequestCommit", "createdAt": "2026-12-18T17:25:00Z",
+        "__typename": "PullRequestCommit", "createdAt": at("17:25:00"),
         "commit": { "oid": format!("eeeeeee{}", "0".repeat(33)), "abbreviatedOid": "eeeeeee", "messageHeadline": "One more thing",
-            "committedDate": "2026-12-18T17:25:00Z", "author": { "name": "acme-agent", "user": "acme-agent" } }
+            "committedDate": at("17:25:00"), "author": { "name": "acme-agent", "user": "acme-agent" } }
     }));
 }
 
@@ -207,7 +207,7 @@ async fn the_longest_conversation_is_still_read() {
         let item = the(s, 482);
         let said = |n: usize| {
             json!({ "__typename": "IssueComment", "fullDatabaseId": (9_000 + n).to_string(), "author": "leo", "body": long,
-                "createdAt": "2026-12-18T17:07:00Z", "isMinimized": false, "minimizedReason": null })
+                "createdAt": at("17:07:00"), "isMinimized": false, "minimizedReason": null })
         };
         item["talk"] = json!((0..80).map(said).collect::<Vec<_>>());
         let thread = item["threads"][0].clone();
@@ -403,7 +403,7 @@ async fn only_what_writes_makes_the_lists_old() {
 async fn after_a_write_the_next_read_is_a_new_one() {
     let day = Day::new(json!({})).await;
     day.change(|s| {
-        *s = json!({ "now": "2026-12-18T17:26:00Z", "labels": { "area: a, b": ["ededed", ""], "say \"hi\"": ["ededed", ""] } });
+        *s = json!({ "now": now(), "labels": { "area: a, b": ["ededed", ""], "say \"hi\"": ["ededed", ""] } });
     });
     let on = |number: u64, more: Value| {
         let mut data = json!({ "repo": "acme/shop", "number": number });
@@ -752,7 +752,7 @@ async fn an_answer_belongs_to_the_account_it_was_read_with() {
     let active = day.folder.path().join("active-login");
     let other = day.folder.path().join("leo.json");
     std::fs::write(&active, day.state().to_str().unwrap()).unwrap();
-    std::fs::write(&other, r#"{"now":"2026-12-18T17:26:00Z"}"#).unwrap();
+    std::fs::write(&other, json!({ "now": now() }).to_string()).unwrap();
     let ana = day.call("github::pending", json!({})).await;
     assert_eq!(ana["viewer"]["login"], "ana");
     std::fs::write(&active, other.to_str().unwrap()).unwrap();
@@ -797,8 +797,6 @@ async fn an_answer_read_during_a_switch_is_not_kept_for_the_one_before() {
     assert_eq!(day.item(482).await["viewer"]["login"], "ana");
 }
 
-const NOW: &str = "2026-12-18T17:26:00Z";
-
 /// A day of nobody's yet, for gh signed in as ana and as leo: their states, and
 /// how gh becomes leo's (or nobody's, with "") once a run with `been` was there
 /// and before one with `now`.
@@ -822,8 +820,8 @@ fn switch(day: &Day, been: &str, now: &str, to: &str) {
 /// hers is no answer for them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_list_without_its_checks_is_only_for_who_it_was_read_for() {
-    let part = json!({ "now": NOW, "fails_on": "...PullChecks" });
-    let down = json!({ "now": NOW, "fails": "error connecting to api.github.com" });
+    let part = json!({ "now": now(), "fails_on": "...PullChecks" });
+    let down = json!({ "now": now(), "fails": "error connecting to api.github.com" });
     for (to, wants) in [("leo", "offline"), ("", "not_signed_in")] {
         let (day, [_, leo]) = two_accounts(part.clone(), down.clone()).await;
         let to = if to.is_empty() {
@@ -851,7 +849,7 @@ async fn a_list_without_its_checks_is_only_for_who_it_was_read_for() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn who_takes_it_out_of_draft_is_who_asks() {
     let ready = json!({ "repo": "acme/shop", "number": 474, "reviewers": ["mira"] });
-    let whole = json!({ "now": NOW });
+    let whole = json!({ "now": now() });
     let asked = |file: &Path| {
         let runs = read(file)["calls"].as_array().cloned().unwrap_or_default();
         let asks = |run: &&Value| run.to_string().contains("requested_reviewers");

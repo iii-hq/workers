@@ -1,13 +1,13 @@
 /**
  * The address bar's rules. What a typed address becomes is the console UI's
- * own rule (`toUrl`, imported so both bars agree); on top of it the native
- * bar opens web addresses only (D10): http or https with a host, never a
- * control character. The rest is how a URL reads on a phone: without its
+ * own rule (`toUrlOrSearch`, imported so both bars agree on which is an
+ * address); on top of it the native bar opens web addresses only (D10): http
+ * or https with a host, never a control character. The rest is how a URL reads on a phone: without its
  * scheme, the host as the subtitle, the lock on https. No SDK import:
  * unit-testable in node.
  */
 
-import { toUrl } from '../../ui/src/lib/address'
+import { SEARCH_URL, toUrlOrSearch } from '../../ui/src/lib/address'
 
 export { isLocalHost, toUrl } from '../../ui/src/lib/address'
 
@@ -47,18 +47,40 @@ export function webUrl(url: unknown): string | null {
   return WEB_HOST.test(hostOf(u)) ? u : null
 }
 
-/** What a typed address becomes on the bar: the console UI's `toUrl` adds the scheme, then `webUrl` decides. */
-export function webAddress(draft: unknown): string | null {
-  return webUrl(toUrl(stripControls(draft)))
+/** Where words go, once the person asks for it: nothing of what is typed leaves the device before. */
+const SEARCH = 'https://duckduckgo.com/?q='
+
+/** Schemes that open nothing here. They are no words to look up either: a search would send them away. */
+const REFUSED =
+  /^(?:javascript|data|file|blob|about|chrome|chrome-extension|devtools|view-source|intent|filesystem|ftp|ws|wss|mailto|tel|sms):/i
+
+export type Typed = { kind: 'address' | 'search'; url: string } | { kind: 'refused' }
+
+/**
+ * What the person typed is: an address (the console bar's rule: a scheme, a
+ * local host, a dot or a port in the host), words to search for, or an
+ * address that isn't opened here. Null for nothing.
+ */
+export function typedAs(draft: unknown): Typed | null {
+  const text = stripControls(draft).trim()
+  if (!text) return null
+  if (REFUSED.test(text) || (/^[a-z][a-z0-9+.-]*:\/\//i.test(text) && !/^https?:/i.test(text)))
+    return { kind: 'refused' }
+  const url = toUrlOrSearch(text)
+  if (url === `${SEARCH_URL}${encodeURIComponent(text)}`) {
+    return { kind: 'search', url: `${SEARCH}${encodeURIComponent(text)}` }
+  }
+  const address = webUrl(url)
+  return address ? { kind: 'address', url: address } : { kind: 'refused' }
 }
 
 /** What the app says when it refuses an address. */
 export const NOT_WEB = 'Only web addresses open here'
 
-/** The URL as the pill and the rows show it: http(s) without its scheme; '' for a blank tab. */
+/** The URL as the pill and the rows show it: http(s) without its scheme; '' for a blank tab and for a fault. */
 export function displayUrl(url: string): string {
   const u = stripControls(url).trim()
-  if (!u || u === BLANK) return ''
+  if (!u || u === BLANK || isFault(u)) return ''
   return u.replace(/^https?:\/\//i, '')
 }
 
@@ -74,6 +96,11 @@ export function isWebUrl(url: string): boolean {
 export function isBlank(url: string): boolean {
   const u = stripControls(url).trim()
   return !u || u === BLANK
+}
+
+/** Chromium's own page in the place of one that didn't load: no address of anybody's. */
+export function isFault(url: string): boolean {
+  return /^chrome-error:/i.test(stripControls(url).trim())
 }
 
 /** A tab's name: its title (without controls), else its host, else "New tab". */

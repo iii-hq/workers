@@ -9,6 +9,16 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// What an agent reads to know when its rows are an answer.
+pub const DESCRIPTION: &str = "Run a read-only SQL query and return the result rows. When the rows \
+     are what the person asked for, add show: { title }: the conversation then shows them under that \
+     title, as bars (one name and one number a row, 8 rows at most) or as a small table (8 rows and 4 \
+     columns). Write the query for that: few rows in the order that matters, the columns that answer, \
+     named in the person's words. Asked \"where do our orders come from?\": SELECT country, count(*) AS \
+     orders FROM orders GROUP BY country ORDER BY orders DESC LIMIT 8, with show: { title: \"Orders by \
+     country\" }. Leave show out when you read to find something out for yourself, such as SELECT * FROM \
+     orders LIMIT 3 to see what a row has.";
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct QueryReq {
     /// Logical database name. Optional — omitting it targets the sole
@@ -27,6 +37,12 @@ pub struct QueryReq {
     /// rewrites the SQL. Absent: every row.
     #[serde(default)]
     pub max_rows: Option<u64>,
+    /// The rows are the answer that the person asked for: an app that can
+    /// shows them in the conversation under this title, as bars or as a small
+    /// table, instead of the call. It changes nothing of what is read or
+    /// returned. Leave it out when you read to find something out yourself.
+    #[serde(default)]
+    pub show: Option<Show>,
     /// Whether this run belongs in `database::history`.
     // Internal only — never deserialized, so a statement arriving over the
     // wire always records. The catalog reads behind `describeSchema`,
@@ -36,6 +52,14 @@ pub struct QueryReq {
     // `state::get` and `state::set` per internal read.
     #[serde(skip, default = "records_history")]
     pub record_history: bool,
+}
+
+/// How the rows are shown to a person.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct Show {
+    /// What the rows are, in a few words of the person's language: `Orders by
+    /// country`.
+    pub title: String,
 }
 
 fn records_history() -> bool {
@@ -177,6 +201,24 @@ mod tests {
 
     fn req(v: Value) -> QueryReq {
         serde_json::from_value(v).unwrap()
+    }
+
+    /// `show` is for who draws the conversation: the rows are the same.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn how_the_rows_are_shown_changes_nothing_of_them() {
+        let st = state();
+        let sql = "SELECT 'Portugal' AS country, 412 AS orders";
+        let plain = json!({"db": "primary", "sql": sql});
+        let mut shown = plain.clone();
+        shown["show"] = json!({"title": "Orders by country"});
+        assert_eq!(req(shown.clone()).show.unwrap().title, "Orders by country");
+        let plain = handle(&st, req(plain)).await.unwrap();
+        let shown = handle(&st, req(shown)).await.unwrap();
+        assert_eq!(plain.rows, shown.rows);
+        assert_eq!(plain.row_count, 1);
+        // An agent reads it in the function's description, with one that shows its rows and one that doesn't.
+        assert_eq!(DESCRIPTION.matches("SELECT").count(), 2);
+        assert!(!DESCRIPTION.contains("  "));
     }
 
     #[tokio::test(flavor = "multi_thread")]

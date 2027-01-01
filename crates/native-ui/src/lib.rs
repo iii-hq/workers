@@ -50,6 +50,8 @@ use tokio::sync::RwLock;
 
 /// The descriptor format this crate writes (`native_ui.v`).
 pub const DESCRIPTOR_VERSION: u32 = 1;
+/// The `v` of a descriptor with `replaces`: an iii app from before it refuses the whole descriptor.
+pub const REPLACES_VERSION: u32 = 2;
 /// The error code of a fetch for a path this worker does not serve.
 pub const UNKNOWN_ASSET: &str = "UNKNOWN_NATIVE_UI_ASSET";
 /// `limits.maxBundleBytes` of the catalogue: the app refuses a larger bundle.
@@ -65,9 +67,19 @@ const MAX_WIDGET_PARAMS: usize = 12;
 /// The catalogue that added widgets (`Widget`, `widget.v1`).
 const WIDGET_CATALOG: u64 = 4;
 const WIDGET_SIZES: [&str; 4] = ["S", "M", "L", "XL"];
+const WIDGET_PLACES: [&str; 2] = ["dashboard", "context"];
 const PARAM_KINDS: [&str; 6] = ["one", "many", "toggle", "text", "number", "from"];
 /// The file `buildNativeUi` writes the widget declarations to, next to the bundle.
 pub const WIDGETS_FILE: &str = "native.widgets.json";
+/// `limits.maxMessagesPerApp` and `limits.maxMessageFunctions` of the catalogue.
+const MAX_MESSAGES: usize = 24;
+const MAX_MESSAGE_FUNCTIONS: usize = 32;
+/// The catalogue that added messages of the Chat (`Message`).
+const MESSAGE_CATALOG: u64 = 10;
+/// The catalogue that added widgets of the Context (`places`, `context`): the same.
+const CONTEXT_CATALOG: u64 = MESSAGE_CATALOG;
+/// The file `buildNativeUi` writes the message declarations to, next to the bundle.
+pub const MESSAGES_FILE: &str = "native.messages.json";
 /// How often the dev watcher looks at the built bundle. Each look is one
 /// `stat`; the file is read and hashed only when it may have changed.
 const WATCH_POLL: Duration = Duration::from_millis(250);
@@ -104,7 +116,9 @@ struct AppInfo {
 
 /// Builder for a worker's native app. Construct with [`NativeUi::new`], give
 /// it [`app`](NativeUi::app) and [`bundle`](NativeUi::bundle), then
-/// [`register`](NativeUi::register).
+/// [`register`](NativeUi::register). A worker that only has
+/// [`messages`](NativeUi::messages) of the Chat, and no page anybody opens,
+/// leaves `app` out.
 pub struct NativeUi {
     ns: String,
     function_id: String,
@@ -114,7 +128,8 @@ pub struct NativeUi {
     bundle_path: Option<String>,
     source: Option<String>,
     catalog: u32,
-    widgets: Option<Value>,
+    replaces: Option<String>,
+    declared: Declared,
 }
 
 impl NativeUi {
@@ -146,7 +161,8 @@ impl NativeUi {
             bundle_path: None,
             source: None,
             catalog: 1,
-            widgets: None,
+            replaces: None,
+            declared: Declared::default(),
         }
     }
 
@@ -187,20 +203,56 @@ impl NativeUi {
         self
     }
 
+    /// The worker's own UI takes the place of something the iii app has built
+    /// in, by its key there (`storage`). The descriptor is then `v: 2`: an iii
+    /// app that can't draw this UI's catalogue keeps its own and has only the
+    /// worker's messages; one from before catalogue 10 refuses it whole.
+    ///
+    /// Panics on what is no key: `^[a-z][a-z0-9-]{0,31}$`. An app with nothing
+    /// built in by that name reads the descriptor as any other.
+    pub fn replaces(mut self, built_in: impl Into<String>) -> Self {
+        let key = built_in.into();
+        assert!(
+            is_widget_key(&key),
+            "native ui replaces '{key}' must match [a-z][a-z0-9-]{{0,31}}"
+        );
+        self.replaces = Some(key);
+        self
+    }
+
     /// The app's widgets (catalogue 4): the declarations `buildNativeUi`
     /// wrote next to the bundle, typically
     /// `include_str!("../native-ui/dist/native.widgets.json")`. They go in the
     /// descriptor (`native_ui.widgets`), so the app lists them without the VM.
     /// An empty array means none.
     ///
+    /// One of the Context (`places`, catalogue 10) says which function of the
+    /// worker knows a conversation; without `dashboard` among its places it
+    /// has no sizes, by which an app of an older catalogue leaves it out.
+    ///
     /// Panics when the JSON is not a list of widget declarations (catalog.json
-    /// `widget.declaration`), when a `from` parameter names a function
-    /// outside `<ns>::`, or when a parameter's `sizes` are not some of the
-    /// widget's sizes, in their order.
+    /// `widget.declaration`), when a `from` parameter or `context` names a
+    /// function outside `<ns>::`, or when a parameter's `sizes` are not some
+    /// of the widget's sizes, in their order.
     pub fn widgets(mut self, json: &str) -> Self {
         let widgets = parse_widgets(&self.ns, json)
             .unwrap_or_else(|e| panic!("NativeUi::new(\"{}\").widgets: {e}", self.ns));
-        self.widgets = widgets;
+        self.declared.widgets = widgets;
+        self
+    }
+
+    /// The worker's messages of the Chat (catalogue 10): the declarations
+    /// `buildNativeUi` wrote next to the bundle, typically
+    /// `include_str!("../native-ui/dist/native.messages.json")`. They go in
+    /// the descriptor (`native_ui.messages`), so the app knows which calls to
+    /// draw without the VM. An empty array means none.
+    ///
+    /// Panics when the JSON is not a list of message declarations
+    /// (catalog.json `message.declaration`), or when one names a function
+    /// outside `<ns>::`, or one that another already has.
+    pub fn messages(mut self, json: &str) -> Self {
+        self.declared.messages = parse_messages(&self.ns, json)
+            .unwrap_or_else(|e| panic!("NativeUi::new(\"{}\").messages: {e}", self.ns));
         self
     }
 
@@ -223,24 +275,31 @@ impl NativeUi {
     }
 
     /// The function's metadata as the app reads it (`internal` and
-    /// `native_ui`), for the bundle as given. Panics without `app`/`bundle`.
+    /// `native_ui`), for the bundle as given. Panics without `bundle`, and
+    /// without `app` unless all it has is messages and widgets of the Context.
     pub fn metadata(&self) -> Value {
         let (app, path, source) = self.parts();
         metadata(
             app,
+            self.replaces.as_deref(),
             path,
-            &BundleState::of(source.to_string(), false).with_widgets(self.widgets.clone()),
+            &BundleState::of(source.to_string(), false, self.declared.clone()),
             self.catalog,
         )
     }
 
-    fn parts(&self) -> (&AppInfo, &str, &str) {
-        let app = self.app.as_ref().unwrap_or_else(|| {
-            panic!(
-                "NativeUi::new(\"{}\") needs .app(title, icon, blurb)",
-                self.ns
-            )
-        });
+    fn parts(&self) -> (Option<&AppInfo>, &str, &str) {
+        let app = self.app.as_ref();
+        assert!(
+            app.is_some() || self.replaces.is_none(),
+            "NativeUi::new(\"{}\").replaces needs .app(title, icon, blurb): what takes a built-in's place opens",
+            self.ns
+        );
+        assert!(
+            app.is_some() || self.declared.only_in_conversations(),
+            "NativeUi::new(\"{}\") needs .app(title, icon, blurb): only a worker with nothing but messages and widgets of the Context goes without",
+            self.ns
+        );
         let (Some(path), Some(source)) = (self.bundle_path.as_deref(), self.source.as_deref())
         else {
             panic!("NativeUi::new(\"{}\") needs .bundle(path, source)", self.ns)
@@ -253,14 +312,13 @@ impl NativeUi {
     /// Call once, after the worker's own functions. Must run inside a tokio
     /// runtime when the watcher is enabled.
     ///
-    /// Panics without [`app`](Self::app) and [`bundle`](Self::bundle).
+    /// Panics as [`metadata`](Self::metadata) does.
     pub fn register(self, iii: &Arc<IIIClient>) -> NativeUiHandle {
         let (app, path, source) = self.parts();
         // With the watch on, the bundle may change under the app from the first look: the descriptor says
         // `dev: true` from the start, so the app polls it before the first rebuild too.
         let watch = watch_target(&self.watch_env, &self.watch_default_dir);
-        let state =
-            BundleState::of(source.to_string(), watch.is_some()).with_widgets(self.widgets.clone());
+        let state = BundleState::of(source.to_string(), watch.is_some(), self.declared.clone());
         let served = Arc::new(Served {
             path: path.to_string(),
             state: RwLock::new(state.clone()),
@@ -268,9 +326,10 @@ impl NativeUi {
         let spec = Arc::new(Spec {
             function_id: self.function_id.clone(),
             ns: self.ns.clone(),
-            app: app.clone(),
+            app: app.cloned(),
             path: path.to_string(),
             catalog: self.catalog,
+            replaces: self.replaces.clone(),
         });
         let function = register_content_function(iii, &spec, &served, &state);
         tracing::info!(
@@ -327,9 +386,50 @@ impl NativeUiHandle {
 struct Spec {
     function_id: String,
     ns: String,
-    app: AppInfo,
+    app: Option<AppInfo>,
     path: String,
     catalog: u32,
+    replaces: Option<String>,
+}
+
+/// What the build declared beside the bundle, as the descriptor carries it (None: nothing of it).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Declared {
+    widgets: Option<Value>,
+    messages: Option<Value>,
+}
+
+impl Declared {
+    /// It has something, and all of it is drawn in a conversation or beside one.
+    fn only_in_conversations(&self) -> bool {
+        let widgets = self.widgets.as_ref().and_then(Value::as_array);
+        let on_dashboard = |w: &Value| w.get("sizes").is_some();
+        (self.messages.is_some() || widgets.is_some())
+            && !widgets.is_some_and(|all| all.iter().any(on_dashboard))
+    }
+
+    /// The files next to a rebuilt bundle, which may have changed with it: no file is none, and one that can't be read
+    /// or isn't valid keeps what `self` has.
+    async fn reload(self, ns: &str, bundle: &Path) -> Self {
+        type Parse = fn(&str, &str) -> Result<Option<Value>, String>;
+        async fn one(
+            ns: &str,
+            file: PathBuf,
+            parse: Parse,
+            previous: Option<Value>,
+        ) -> Option<Value> {
+            let json = tokio::fs::read_to_string(&file).await.ok()?;
+            parse(ns, &json).unwrap_or_else(|e| {
+                tracing::warn!(file = %file.display(), error = %e, "native ui declarations not reloaded");
+                previous
+            })
+        }
+        let beside = |name| bundle.with_file_name(name);
+        Self {
+            widgets: one(ns, beside(WIDGETS_FILE), parse_widgets, self.widgets).await,
+            messages: one(ns, beside(MESSAGES_FILE), parse_messages, self.messages).await,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -338,24 +438,18 @@ struct BundleState {
     hash: String,
     size: usize,
     dev: bool,
-    /// The widget declarations the descriptor carries (None: no widgets).
-    widgets: Option<Value>,
+    declared: Declared,
 }
 
 impl BundleState {
-    fn of(content: String, dev: bool) -> Self {
+    fn of(content: String, dev: bool, declared: Declared) -> Self {
         Self {
             hash: sha256_hex(&content),
             size: content.len(),
             content,
             dev,
-            widgets: None,
+            declared,
         }
-    }
-
-    fn with_widgets(mut self, widgets: Option<Value>) -> Self {
-        self.widgets = widgets;
-        self
     }
 }
 
@@ -394,17 +488,31 @@ pub fn sha256_hex(content: &str) -> String {
         .collect()
 }
 
-fn metadata(app: &AppInfo, path: &str, state: &BundleState, catalog: u32) -> Value {
+fn metadata(
+    app: Option<&AppInfo>,
+    replaces: Option<&str>,
+    path: &str,
+    state: &BundleState,
+    catalog: u32,
+) -> Value {
     let mut native_ui = json!({
-        "v": DESCRIPTOR_VERSION,
-        "app": { "title": app.title, "icon": app.icon, "blurb": app.blurb },
+        "v": if replaces.is_some() { REPLACES_VERSION } else { DESCRIPTOR_VERSION },
         "bundle": { "path": path, "hash": state.hash, "size": state.size },
         "catalog": catalog,
         "dev": state.dev,
     });
-    // Apps before widgets read the descriptor field by field and ignore this key.
-    if let Some(widgets) = &state.widgets {
+    if let Some(key) = replaces {
+        native_ui["replaces"] = json!(key);
+    }
+    if let Some(app) = app {
+        native_ui["app"] = json!({ "title": app.title, "icon": app.icon, "blurb": app.blurb });
+    }
+    // Apps before widgets, or before messages, read the descriptor field by field and ignore these keys.
+    if let Some(widgets) = &state.declared.widgets {
         native_ui["widgets"] = widgets.clone();
+    }
+    if let Some(messages) = &state.declared.messages {
+        native_ui["messages"] = messages.clone();
     }
     json!({ "internal": true, "native_ui": native_ui })
 }
@@ -453,18 +561,31 @@ fn parse_widgets(ns: &str, json: &str) -> Result<Option<Value>, String> {
             .copied()
             .filter(|s| sizes.contains(s))
             .collect();
-        if sizes.is_empty() || ordered != sizes {
-            return Err(format!(
-                "widget \"{id}\": sizes must be some of S, M, L, XL, in that order"
-            ));
+        let in_context = in_context(ns, id, w)?;
+        if in_context && !in_places(w, "dashboard") {
+            // By that an app of an older catalogue leaves it out.
+            if w.get("sizes").is_some() || w.get("size").is_some() {
+                return Err(format!(
+                    "widget \"{id}\": sizes are for the dashboard, which isn't one of its places"
+                ));
+            }
+        } else {
+            if sizes.is_empty() || ordered != sizes {
+                return Err(format!(
+                    "widget \"{id}\": sizes must be some of S, M, L, XL, in that order"
+                ));
+            }
+            if !w["size"].as_str().is_some_and(|s| sizes.contains(&s)) {
+                return Err(format!("widget \"{id}\": size must be one of its sizes"));
+            }
         }
-        if !w["size"].as_str().is_some_and(|s| sizes.contains(&s)) {
-            return Err(format!("widget \"{id}\": size must be one of its sizes"));
-        }
-        if !w["catalog"].as_u64().is_some_and(|c| c >= WIDGET_CATALOG) {
-            return Err(format!(
-                "widget \"{id}\": catalog must be {WIDGET_CATALOG} or more"
-            ));
+        let least = if in_context {
+            CONTEXT_CATALOG
+        } else {
+            WIDGET_CATALOG
+        };
+        if !w["catalog"].as_u64().is_some_and(|c| c >= least) {
+            return Err(format!("widget \"{id}\": catalog must be {least} or more"));
         }
         let params = w["params"]
             .as_array()
@@ -519,6 +640,120 @@ fn parse_widgets(ns: &str, json: &str) -> Result<Option<Value>, String> {
     Ok((!list.is_empty()).then_some(value))
 }
 
+fn in_places(widget: &Value, place: &str) -> bool {
+    match widget["places"].as_array() {
+        Some(places) => places.iter().any(|p| p == place),
+        None => place == "dashboard",
+    }
+}
+
+/// Whether widget `id` stands in the Context too, with what it asks there checked.
+fn in_context(ns: &str, id: &str, w: &Value) -> Result<bool, String> {
+    let there = in_places(w, "context");
+    if let Some(places) = w.get("places") {
+        let named: Vec<&str> = (places.as_array().into_iter().flatten())
+            .filter_map(Value::as_str)
+            .collect();
+        let known = WIDGET_PLACES.iter().copied().filter(|p| named.contains(p));
+        if named.is_empty() || known.collect::<Vec<_>>() != named {
+            return Err(format!(
+                "widget \"{id}\": places must be some of dashboard, context, in that order"
+            ));
+        }
+    }
+    let of_it = &w["context"];
+    if there != of_it.is_object() {
+        return Err(format!(
+            "widget \"{id}\": context goes with the place context, and only with it"
+        ));
+    }
+    if there {
+        let what = format!("widget \"{id}\" context");
+        let whole = |key: &str| Value::Array(of_it.get(key).cloned().into_iter().collect());
+        own_functions(ns, &what, "of", &whole("of"), 1)?;
+        own_functions(ns, &what, "on", &whole("on"), 0)?;
+        own_functions(ns, &what, "reads", &of_it["reads"], 0)?;
+    }
+    Ok(there)
+}
+
+/// The functions a declaration names in `key`, at least `least` of them, each one of the worker's own.
+fn own_functions<'a>(
+    ns: &str,
+    what: &str,
+    key: &str,
+    named: &'a Value,
+    least: usize,
+) -> Result<Vec<&'a str>, String> {
+    let named = named.as_array().map_or(&[][..], Vec::as_slice);
+    if named.len() < least || named.len() > MAX_MESSAGE_FUNCTIONS {
+        return Err(format!(
+            "{what}: {key} must name {least} to {MAX_MESSAGE_FUNCTIONS} functions"
+        ));
+    }
+    let own = format!("{ns}::");
+    let named: Vec<&str> = (named.iter().map(|f| f.as_str().unwrap_or_default())).collect();
+    let other = named
+        .iter()
+        .find(|f| f.len() <= own.len() || !f.starts_with(&own));
+    match other {
+        Some(other) => Err(format!(
+            "{what}: {key} must be functions of {ns} ({own}…), got \"{other}\""
+        )),
+        None => Ok(named),
+    }
+}
+
+/// The message declarations of `json` (what `buildNativeUi` wrote), checked:
+/// `None` for an empty list.
+fn parse_messages(ns: &str, json: &str) -> Result<Option<Value>, String> {
+    let value: Value = serde_json::from_str(json).map_err(|e| format!("not JSON: {e}"))?;
+    let list = value
+        .as_array()
+        .ok_or("not a JSON array of message declarations")?;
+    if list.len() > MAX_MESSAGES {
+        return Err(format!(
+            "at most {MAX_MESSAGES} messages, got {}",
+            list.len()
+        ));
+    }
+    let mut ids: Vec<&str> = Vec::new();
+    let mut taken: Vec<&str> = Vec::new();
+    for message in list {
+        let id = message["id"].as_str().unwrap_or_default();
+        if !is_widget_key(id) {
+            return Err(format!(
+                "a message needs an id of [a-z][a-z0-9-]{{0,31}}, got \"{id}\""
+            ));
+        }
+        if ids.contains(&id) {
+            return Err(format!("message \"{id}\" appears twice"));
+        }
+        ids.push(id);
+        let what = format!("message \"{id}\"");
+        let functions =
+            |key: &str, least: usize| own_functions(ns, &what, key, &message[key], least);
+        functions("reads", 0)?;
+        for function in functions("of", 1)? {
+            if taken.contains(&function) {
+                return Err(format!(
+                    "message \"{id}\": {function} already has a message"
+                ));
+            }
+            taken.push(function);
+        }
+        if !matches!(message["when"].as_str(), Some("done" | "started")) {
+            return Err(format!("message \"{id}\": when is done or started"));
+        }
+        if message["catalog"].as_u64().unwrap_or_default() < MESSAGE_CATALOG {
+            return Err(format!(
+                "message \"{id}\": catalog must be {MESSAGE_CATALOG} or more"
+            ));
+        }
+    }
+    Ok((!list.is_empty()).then_some(value))
+}
+
 fn is_widget_key(key: &str) -> bool {
     let mut chars = key.chars();
     key.len() <= 32
@@ -555,7 +790,13 @@ fn register_content_function(
             spec.ns
         ))
         // App plumbing, not an API for agents or other workers.
-        .metadata(metadata(&spec.app, &spec.path, state, spec.catalog)),
+        .metadata(metadata(
+            spec.app.as_ref(),
+            spec.replaces.as_deref(),
+            &spec.path,
+            state,
+            spec.catalog,
+        )),
     )
 }
 
@@ -720,7 +961,7 @@ async fn poll_once(file: &Path, current_hash: &str) -> Option<BundleState> {
         );
         return None;
     }
-    let state = BundleState::of(next, true);
+    let state = BundleState::of(next, true, Declared::default());
     (state.hash != current_hash).then_some(state)
 }
 
@@ -746,21 +987,11 @@ fn spawn_watcher(
         loop {
             tokio::time::sleep(WATCH_POLL).await;
             let current = served.state.read().await.hash.clone();
-            let Some(next) = watch.next(&current).await else {
+            let Some(mut next) = watch.next(&current).await else {
                 continue;
             };
-            // The build writes the widget declarations next to the bundle: a
-            // rebuild may change them too. Unreadable or invalid: keep the last.
-            let widgets_file = watch.file.with_file_name(WIDGETS_FILE);
-            let previous_widgets = served.state.read().await.widgets.clone();
-            let widgets = match tokio::fs::read_to_string(&widgets_file).await {
-                Ok(json) => parse_widgets(&spec.ns, &json).unwrap_or_else(|e| {
-                    tracing::warn!(file = %widgets_file.display(), error = %e, "native ui widgets not reloaded");
-                    previous_widgets
-                }),
-                Err(_) => None,
-            };
-            let next = next.with_widgets(widgets);
+            let declared = served.state.read().await.declared.clone();
+            next.declared = declared.reload(&spec.ns, &watch.file).await;
             *served.state.write().await = next.clone();
             let mut slot = function.lock().unwrap_or_else(|e| e.into_inner());
             let Some(previous) = slot.take() else {
@@ -841,6 +1072,54 @@ mod tests {
         );
     }
 
+    /// The descriptors an iii app is held to (`vectors/message.json`): this crate writes those of `v` 1 and 2 alike.
+    #[test]
+    fn a_descriptor_that_replaces_a_built_in_is_v2() {
+        let vectors: Value = serde_json::from_str(include_str!(
+            "../../../packages/native-ui/vectors/message.json"
+        ))
+        .unwrap();
+        let mut seen = 0;
+        for case in vectors["descriptors"].as_array().unwrap() {
+            let want = &case["descriptor"];
+            // What this crate never writes: a replaces with v 1, one that is no key, and a v nobody knows.
+            let replaces = want["replaces"].as_str();
+            if replaces.is_some() != (want["v"] == 2) || want["app"] != true {
+                continue;
+            }
+            seen += 1;
+            let mut ui = browser().catalog(want["catalog"].as_u64().unwrap() as u32);
+            if want["messages"] == 1 {
+                ui = ui.messages(MESSAGES);
+            }
+            if let Some(key) = replaces {
+                ui = ui.replaces(key);
+            }
+            let is = &ui.metadata()["native_ui"];
+            for key in ["v", "replaces", "catalog"] {
+                assert_eq!(is.get(key), want.get(key), "{}: {key}", case["name"]);
+            }
+            assert!(is.get("app").is_some());
+        }
+        assert_eq!(seen, 6);
+    }
+
+    #[test]
+    #[should_panic(expected = "must match [a-z][a-z0-9-]{0,31}")]
+    fn replaces_that_is_no_key_panics() {
+        let _ = browser().replaces("Storage app");
+    }
+
+    #[test]
+    #[should_panic(expected = ".replaces needs .app")]
+    fn replaces_without_an_app_panics() {
+        let _ = NativeUi::new("browser")
+            .bundle("browser/native.js", BUNDLE)
+            .messages(MESSAGES)
+            .replaces("storage")
+            .metadata();
+    }
+
     const WIDGETS: &str = r#"[{"id":"machine","title":"Machine","icon":"cpu","blurb":"","sizes":["S","M","XL"],"size":"M","catalog":4,
       "params":[{"key":"metrics","kind":"many","label":"Metrics","default":["cpu"],"options":[{"value":"cpu","label":"CPU"}]},
                 {"key":"volume","kind":"from","label":"Volume","default":"","fn":"browser::volumes"},
@@ -909,10 +1188,183 @@ mod tests {
         }
     }
 
+    /// Widget "a" with the rest of its declaration.
+    fn widget(rest: &str) -> String {
+        format!(
+            r#"[{{"id":"a","title":"A","icon":"box","blurb":"","catalog":10,"params":[]{rest}}}]"#
+        )
+    }
+
+    const BESIDE: &str = r#","places":["context"],"context":{"of":"browser::sessions::tabs","on":"browser::on-tabs","pip":true,"reads":["browser::state"]}"#;
+
+    #[test]
+    fn a_widget_of_the_context_goes_in_as_it_is() {
+        let both = widget(&format!(
+            r#"{},"sizes":["M"],"size":"M""#,
+            BESIDE.replace(r#"["context"]"#, r#"["dashboard","context"]"#)
+        ));
+        for json in [widget(BESIDE), both.clone()] {
+            let meta = browser().widgets(&json).metadata();
+            assert_eq!(
+                meta["native_ui"]["widgets"],
+                serde_json::from_str::<Value>(&json).unwrap()
+            );
+        }
+        // Nobody opens a page of a worker that is only in conversations.
+        let bare = |json: &str| {
+            NativeUi::new("browser")
+                .bundle("browser/native.js", BUNDLE)
+                .widgets(json)
+        };
+        let meta = bare(&widget(BESIDE)).metadata();
+        assert!(meta["native_ui"].get("app").is_none());
+        assert!(std::panic::catch_unwind(|| bare(&both).metadata()).is_err());
+    }
+
+    #[test]
+    fn a_wrong_widget_of_the_context_is_refused() {
+        let with = |from: &str, to: &str| {
+            assert!(BESIDE.contains(from), "{from}");
+            widget(&BESIDE.replace(from, to))
+        };
+        for (json, error) in [
+            (with(r#"["context"]"#, "[]"), "places must be some of"),
+            (
+                with(r#"["context"]"#, r#"["context","dashboard"]"#),
+                "in that order",
+            ),
+            (with(r#"["context"]"#, r#"["dashboard"]"#), "only with it"),
+            (
+                widget(r#","places":["context"]"#),
+                "context goes with the place context",
+            ),
+            (
+                with(r#""of":"browser::sessions::tabs","#, ""),
+                "of must name 1",
+            ),
+            (
+                with("browser::sessions::tabs", "other::tabs"),
+                "of must be functions of browser",
+            ),
+            (
+                with("browser::on-tabs", "other::on"),
+                "on must be functions",
+            ),
+            (with("browser::state", "other::state"), "reads must be"),
+            (
+                widget(&format!(r#"{BESIDE},"sizes":["M"],"size":"M""#)),
+                "sizes are for the dashboard",
+            ),
+            (
+                widget(BESIDE).replace(r#""catalog":10"#, r#""catalog":9"#),
+                "catalog must be 10",
+            ),
+        ] {
+            let err = parse_widgets("browser", &json).unwrap_err();
+            assert!(err.contains(error), "{json}: {err}");
+        }
+    }
+
     #[test]
     #[should_panic(expected = "widgets: not JSON")]
     fn widgets_panic_on_garbage() {
         let _ = browser().widgets("nope");
+    }
+
+    const MESSAGES: &str = r#"[
+        { "id": "tab", "of": ["browser::open", "browser::navigate"], "when": "done", "catalog": 10 },
+        { "id": "run", "of": ["browser::run"], "when": "started", "catalog": 11, "reads": ["browser::state"] }
+    ]"#;
+
+    #[test]
+    fn messages_go_in_the_descriptor_beside_the_app() {
+        let meta = browser().messages(MESSAGES).metadata();
+        assert_eq!(
+            meta["native_ui"]["messages"],
+            serde_json::from_str::<Value>(MESSAGES).unwrap()
+        );
+        assert_eq!(meta["native_ui"]["app"]["title"], "Browser");
+        assert_eq!(meta["native_ui"]["catalog"], 1);
+        let none = browser().messages("[]").metadata();
+        assert!(none["native_ui"].get("messages").is_none());
+    }
+
+    #[test]
+    fn a_worker_with_only_messages_has_no_app_to_open() {
+        let meta = NativeUi::new("browser")
+            .bundle("browser/native.js", BUNDLE)
+            .messages(MESSAGES)
+            .metadata();
+        assert_eq!(meta["internal"], true);
+        assert!(meta["native_ui"].get("app").is_none());
+        assert_eq!(meta["native_ui"]["bundle"]["path"], "browser/native.js");
+    }
+
+    #[test]
+    fn invalid_messages_are_refused() {
+        let one = |of: &str, rest: &str| format!(r#"[{{ "id": "a", "of": {of}, {rest} }}]"#);
+        let whole = r#""when": "done", "catalog": 10"#;
+        for (json, expected) in [
+            ("{}".to_string(), "not a JSON array"),
+            (r#"[{ "id": "A" }]"#.into(), "needs an id"),
+            (one("[]", whole), "of must name 1 to 32 functions"),
+            (
+                one(r#"["storage::putObject"]"#, whole),
+                "of must be functions of browser",
+            ),
+            (
+                one(r#"["browser::"]"#, whole),
+                "of must be functions of browser",
+            ),
+            (
+                one(
+                    r#"["browser::open"]"#,
+                    &format!(r#""reads": ["storage::get"], {whole}"#),
+                ),
+                "reads must be functions of browser",
+            ),
+            (
+                one(r#"["browser::open", "browser::open"]"#, whole),
+                "already has a message",
+            ),
+            (
+                one(r#"["browser::open"]"#, r#""catalog": 10"#),
+                "when is done or started",
+            ),
+            (
+                one(r#"["browser::open"]"#, r#""when": "done", "catalog": 9"#),
+                "catalog must be 10 or more",
+            ),
+            (
+                format!(
+                    r#"[{0}, {0}]"#,
+                    r#"{ "id": "a", "of": ["browser::open"], "when": "done", "catalog": 10 }"#
+                ),
+                "appears twice",
+            ),
+        ] {
+            let err = parse_messages("browser", &json).unwrap_err();
+            assert!(err.contains(expected), "{json}: {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rebuild_brings_its_declarations() {
+        let dir = std::env::temp_dir().join(format!("native-ui-declared-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bundle = dir.join("native.js");
+        let had = Declared {
+            widgets: parse_widgets("browser", WIDGETS).unwrap(),
+            messages: None,
+        };
+        std::fs::write(dir.join(MESSAGES_FILE), MESSAGES).unwrap();
+        std::fs::write(dir.join(WIDGETS_FILE), "nope").unwrap();
+        let now = had.clone().reload("browser", &bundle).await;
+        assert_eq!(now.widgets, had.widgets, "what isn't valid keeps the last");
+        assert_eq!(now.messages.as_ref().unwrap()[0]["id"], "tab");
+        std::fs::remove_file(dir.join(MESSAGES_FILE)).unwrap();
+        assert_eq!(now.reload("browser", &bundle).await.messages, None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -930,7 +1382,7 @@ mod tests {
             sha256_hex("iii — ✓ native"),
             "78568b522f7c117c28cea9d8931ac0ae9c379117abea3790bf0d045320ba16b1"
         );
-        let state = BundleState::of("iii — ✓ native".to_string(), false);
+        let state = BundleState::of("iii — ✓ native".to_string(), false, Declared::default());
         assert_eq!(state.size, "iii — ✓ native".len());
         assert_eq!(state.size, 18);
     }
@@ -938,7 +1390,11 @@ mod tests {
     fn served(content: &str) -> Served {
         Served {
             path: "browser/native.js".to_string(),
-            state: RwLock::new(BundleState::of(content.to_string(), false)),
+            state: RwLock::new(BundleState::of(
+                content.to_string(),
+                false,
+                Declared::default(),
+            )),
         }
     }
 
@@ -1025,7 +1481,7 @@ mod tests {
         let next = poll_once(&file, &sha256_hex(BUNDLE)).await.unwrap();
         assert_eq!(next.hash, sha256_hex("(()=>{})();"));
         assert!(next.dev);
-        let meta = metadata(&browser().app.unwrap(), "browser/native.js", &next, 1);
+        let meta = metadata(browser().app.as_ref(), None, "browser/native.js", &next, 1);
         assert_eq!(meta["native_ui"]["dev"], json!(true));
         assert_eq!(meta["native_ui"]["bundle"]["hash"], json!(next.hash));
 

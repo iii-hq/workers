@@ -24,6 +24,8 @@ interface RowProps {
   isWriting: boolean
   error: string | null
   said: string
+  /** The model that wrote what stands in the field. */
+  model: string | null
   /** Whether a text was written. */
   generate: (change?: MessageChange) => Promise<boolean>
   stop: () => void
@@ -38,6 +40,7 @@ export function useWrittenText(initial: string, write: Write | undefined): Writt
   const [error, setError] = useState<string | null>(null)
   /** What happened to the text, for a screen reader. */
   const [said, setSaid] = useState('')
+  const [model, setModel] = useState<string | null>(null)
   // An answer counts only while nothing newer was asked, stopped or closed.
   const asked = useRef(0)
 
@@ -57,6 +60,7 @@ export function useWrittenText(initial: string, write: Write | undefined): Writt
       setVersions({ ...NO_MESSAGE, text })
       setError(null)
       setSaid('')
+      setModel(null)
     },
     [stop],
   )
@@ -71,8 +75,9 @@ export function useWrittenText(initial: string, write: Write | undefined): Writt
     try {
       const next = await write(change && text.trim() !== '' ? { previous: text, change } : undefined)
       if (asked.current !== mine) return false
-      setVersions((current) => written(current, next))
+      setVersions((current) => written(current, next.text))
       setSaid('Text written')
+      setModel(next.model || null)
       setIsWriting(false)
       return true
     } catch (err: unknown) {
@@ -88,6 +93,7 @@ export function useWrittenText(initial: string, write: Write | undefined): Writt
     setVersions(back)
     setError(null)
     setSaid(back.own ? 'Your own text is back' : 'The earlier version is back')
+    setModel(null)
     return back.earlier.length > 0
   }
 
@@ -96,17 +102,18 @@ export function useWrittenText(initial: string, write: Write | undefined): Writt
     type: (text) => {
       setVersions((current) => typed(current, text))
       setSaid('')
+      setModel(null)
     },
     reset,
     isWriting,
     row:
       write === undefined
         ? null
-        : { versions, isWriting, error, said, generate, stop, undo },
+        : { versions, isWriting, error, said, model, generate, stop, undo },
   }
 }
 
-export function WrittenTextRow({ versions, isWriting, error, said, generate, stop, undo }: RowProps) {
+export function WrittenTextRow({ versions, isWriting, error, said, model, generate, stop, undo }: RowProps) {
   const { own, earlier } = versions
   /** Back to the field once a text is there, where Enter takes it. Not from
       somewhere the person has gone meanwhile. */
@@ -143,7 +150,7 @@ export function WrittenTextRow({ versions, isWriting, error, said, generate, sto
             })
           : null}
         <span className="shui-written-said" role="status">
-          {isWriting ? 'Writing…' : <span className="shui-sr-only">{said}</span>}
+          {isWriting ? 'Writing…' : model ? `Written by ${model}` : <span className="shui-sr-only">{said}</span>}
         </span>
       </div>
       {error === null ? null : (

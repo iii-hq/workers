@@ -2,7 +2,7 @@
 
 [package]
 name = "ios-simulator"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2024"
 publish = false
 
@@ -18,6 +18,8 @@ path = "src/lib.rs"
 iii-sdk = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
 iii-console-ui = { path = "../crates/console-ui" }
+# Keeps what is typed in a simulator out of the errors and off the traces.
+iii-quiet-traces = { path = "../crates/quiet-traces" }
 arc-swap = "1"
 anyhow = "1"
 base64 = "0.22"

@@ -1546,6 +1546,9 @@ async fn launch(
     // tells "ask" from a harness without this feature (no key).
     if let Some(skip_permissions) = &skip_permissions {
         payload["skip_permissions"] = json!(skip_permissions);
+        if let Some(auto) = crate::claude_auto_compact::resolve(deps, session_id).await {
+            payload["auto_compact"] = json!(auto);
+        }
     }
     let function_id = format!("{}{TURN_SUFFIX}", target.namespace);
     let failed = call_turn(deps, &function_id, payload)
