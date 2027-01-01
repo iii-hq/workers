@@ -293,7 +293,7 @@ async fn refuse_wait(
     leave(deps, session_id, WaitState::Off, |wait| {
         let meant = is_meant(wait);
         wait.person_said_no |= meant;
-        if meant && wait.shown.trying.is_some() {
+        if meant {
             wait.ended_at_ms = Some(AgentMessage::now_ms());
         }
         meant
@@ -327,7 +327,7 @@ pub(crate) async fn setting_changed(deps: &Deps, carry_on: bool) -> Result<(), H
             leave(deps, &session_id, WaitState::Off, |wait| {
                 let waits = wait.shown.state == WaitState::Waiting;
                 let ends = waits && wait.shown.by == AskedBy::Setting;
-                if ends && wait.shown.trying.is_some() {
+                if ends {
                     wait.ended_at_ms = Some(AgentMessage::now_ms());
                 }
                 ends

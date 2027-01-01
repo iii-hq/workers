@@ -1871,7 +1871,7 @@ async fn iiis_own_loop_waits_by_the_setting_after_news_too() {
     put_turn(&stack, &first).await;
     turn_ended(&stack.deps, &first).await;
     let mut of_news = failed_at_limit("s1", "t2");
-    of_news.options.carry_on_news();
+    of_news.options.carry_on_news(1);
     put_turn(&stack, &of_news).await;
     turn_ended(&stack.deps, &of_news).await;
     let wait = stored(&stack, "s1").await.unwrap().shown;
@@ -2089,12 +2089,16 @@ async fn what_comes_behind_held_news_keeps_it_held() {
 #[test]
 fn a_send_that_joins_news_is_new() {
     let mut options = failed_at_limit("s1", "t1").options;
-    options.carry_on_news();
-    assert!(!options.carry_on_with(false) && options.news);
-    assert!(options.carry_on_with(true));
+    options.carry_on_news(7);
+    assert!(!options.carry_on_with(None) && options.news);
+    assert!(options.carry_on_with(Some(5)), "the send's own time");
     assert!(options.carry_on && !options.news);
-    options.carry_on_news();
+    assert_eq!(options.carry_on_at, Some(5));
+    assert!(!options.carry_on_with(Some(5)), "delivered twice");
+    assert!(options.carry_on_with(Some(6)));
+    options.carry_on_news(8);
     assert!(!options.news, "a send asked for it already");
+    assert_eq!(options.carry_on_at, Some(6));
 }
 
 // Prevents: a wait that somebody ended coming back with the next failure, because a message
@@ -2102,15 +2106,18 @@ fn a_send_that_joins_news_is_new() {
 // that which doesn't count.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wait_ended_during_a_try_stays_ended_when_the_queue_goes_on() {
-    for asked_again in [false, true] {
+    // Also where it was ended just before that try was noted.
+    for (asked_again, before) in [(false, false), (false, true), (true, false)] {
         let stack = Stack::new().await;
         let person = crate::limit_wait::Trier::Person;
         let mut failed = failed_at_limit("s1", "t1");
-        failed.options.carry_on_with(true);
+        failed.options.carry_on_with(Some(AgentMessage::now_ms()));
         put_turn(&stack, &failed).await;
         turn_ended(&stack.deps, &failed).await;
         assert_eq!(state(&stack).await, Some(WaitState::Waiting));
-        starting(&stack.deps, "s1", person).await.unwrap();
+        if !before {
+            starting(&stack.deps, "s1", person).await.unwrap();
+        }
         let stop = crate::limit_wait::DontWaitRequest {
             session_id: "s1".into(),
             by: None,
@@ -2123,7 +2130,7 @@ async fn a_wait_ended_during_a_try_stays_ended_when_the_queue_goes_on() {
         let mut again = failed_at_limit("s1", "t2");
         again.options = failed.options.clone();
         if asked_again {
-            again.options.carry_on_with(true);
+            again.options.carry_on_with(Some(AgentMessage::now_ms()));
         }
         starting(&stack.deps, "s1", person).await.unwrap();
         put_turn(&stack, &again).await;
@@ -2159,4 +2166,37 @@ async fn news_behind_a_send_leaves_the_persons_wait_theirs() {
     assert_eq!(stack.calls(TURN).len(), 1);
     let wait = stored(&stack, "s2").await.unwrap().shown;
     assert_eq!((wait.state, wait.by), (WaitState::Waiting, AskedBy::Person));
+}
+
+// Prevents: a schedule's message that nobody carries on once the setting is off, because
+// news stood before it in the queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_behind_news_in_the_queue_outlasts_the_setting() {
+    let stack = news_into_a_wait_by_setting(false).await;
+    came(&stack, "s1", 0).await;
+    round(&stack).await;
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
+    assert!(news_to(&stack, "s1", "e_second").await.queued);
+    let sent = json!({ "session_id": "s1", "message": "every morning",
+        "options": { "carry_on": true } });
+    let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
+    assert_eq!(sent.unwrap().queued, Some(true));
+    let resets = AgentMessage::now_ms() + HOUR;
+    // The try, and the news after it, meet the limit.
+    for _ in 0..2 {
+        let turn = stack.record("s1").await;
+        assert_eq!(turn.status, TurnStatus::Running);
+        end(&stack, "s1", &turn.turn_id, at_limit(resets)).await;
+    }
+    let turn = stack.record("s1").await;
+    assert!(turn.carry_on && !turn.news);
+    if turn.status == TurnStatus::Running {
+        end(&stack, "s1", &turn.turn_id, at_limit(resets)).await;
+    }
+    set_carry_on(&stack.deps, false).await;
+    crate::limit_wait::setting_changed(&stack.deps, false)
+        .await
+        .unwrap();
+    let wait = stored(&stack, "s1").await.unwrap().shown;
+    assert_eq!((wait.state, wait.by), (WaitState::Waiting, AskedBy::Send));
 }

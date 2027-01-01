@@ -49,7 +49,7 @@ pub(super) fn next(
 ) -> Option<Wait> {
     let waits_for_send =
         |wait: &&Wait| wait.shown.state == WaitState::Waiting && wait.shown.by == AskedBy::Send;
-    // Somebody ended the wait since that was asked, while a turn was trying.
+    // Somebody ended the wait since that was asked.
     let ended_since = previous.is_some_and(|wait| wait.ended_since(ended.asked_at, ended.by_news));
     let waited_already =
         previous.filter(|wait| ended.by_news && waits_without_a_send(wait, ended, now));
@@ -133,8 +133,10 @@ fn too_early(wait: &Wait, ended: &Ended, now: i64) -> Option<Wait> {
     let shown = &wait.shown;
     let by_harness = shown.trying == Some(Trier::Harness);
     let by_send = shown.by == AskedBy::Send;
-    // Another limit, or a new message whose own send asked to be carried on.
-    if !is_same(shown, ended) || ended.asked_by_send && !by_send && !by_harness {
+    // Another limit, or a new message whose own send asked to be carried on. What the
+    // chat's own try answers was asked before that try.
+    let anew = !by_harness || ended.asked_at > shown.last_tried_at_ms;
+    if !is_same(shown, ended) || ended.asked_by_send && !by_send && anew {
         return None;
     }
     let limit = match &ended.how {

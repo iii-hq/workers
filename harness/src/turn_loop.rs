@@ -3838,13 +3838,17 @@ fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage])
     let counts = |row: &&crate::state::QueuedMessage| {
         record.stopped_at.is_none() || row.written_at >= record.stopped_at
     };
-    let carry_on = rows.iter().filter(counts).any(|row| row.carry_on);
+    // As it was queued: delivered twice, a message asks for nothing anew.
+    let asked_at = (rows.iter().filter(counts))
+        .filter(|row| row.carry_on)
+        .map(|row| row.queued_at)
+        .max();
     let somebodys = |row: &crate::state::QueuedMessage| row.written_at.is_some() && !row.carry_on;
     let asked_now = rows.iter().filter(counts).any(somebodys);
     record.asked_now |= asked_now;
     note_written(record, rows)
         | crate::side_chat::voice::mark_delivered(&mut record.options, rows)
-        | record.options.carry_on_with(carry_on)
+        | record.options.carry_on_with(asked_at)
         | rows.iter().fold(false, |new, row| {
             crate::bindings::note_fired_observer(record, &row.entry_id, row.origin.as_ref()) | new
         })
@@ -3902,7 +3906,8 @@ async fn drain_queued_best_effort(
         && rows.iter().all(news)
         && boxed(|| crate::limit_wait::may_wait(deps, &record.session_id)).await
     {
-        record.options.carry_on_news();
+        let came_at = rows.iter().map(|row| row.queued_at).max();
+        record.options.carry_on_news(came_at.unwrap_or_default());
     }
     if let Err(error) = drained {
         tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
@@ -4352,7 +4357,9 @@ async fn finalize_completed_unboxed(
     // strand — queued against a turn that will never drain again. It runs
     // before the completion event so `terminal` and `continues` count its row.
     let late = drain_queued_best_effort(deps, session, record, None).await;
-    if late && !drained_message {
+    // Written also when the first sweep had it continue: this one may have brought what
+    // the next turn goes by.
+    if late {
         record.continues = true;
         // Best effort: failing the step here would skip the reseed below.
         if let Err(error) = crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await
@@ -4749,7 +4756,7 @@ async fn finalize_failed_unboxed(
     // and before the proof and the event, so both count a row enqueued between
     // the first drain and that write.
     let late = drain_queued_best_effort(deps, session, record, Some(failure)).await;
-    if late && !drained_message {
+    if late {
         terminal = false;
         record.exchange_finished = false;
         record.continues = true;

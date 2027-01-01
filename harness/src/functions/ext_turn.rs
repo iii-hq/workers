@@ -136,10 +136,9 @@ fn in_force<'a>(
 
 impl TurnOpts {
     /// As [`crate::types::turn::TurnOptions::carry_on_news`].
-    fn carry_on_news(&mut self) {
+    fn carry_on_news(&mut self, at: i64) {
         if !self.carry_on {
-            (self.carry_on, self.news) = (true, true);
-            self.carry_on_at = Some(AgentMessage::now_ms());
+            (self.carry_on, self.news, self.carry_on_at) = (true, true, Some(at));
         }
     }
 
@@ -1174,7 +1173,7 @@ pub(crate) async fn inject(
     // Nobody sits in front of news.
     let mut opts = opts;
     if Box::pin(crate::limit_wait::may_wait(deps, session_id)).await {
-        opts.carry_on_news();
+        opts.carry_on_news(AgentMessage::now_ms());
     }
     let turn_id = start_turn_locked(
         deps,
@@ -2113,13 +2112,20 @@ async fn start_queued(
         .await?;
         crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
         let mut opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
-        // What a send asked for counts from when a turn takes its message in.
-        opts.carry_on_at = opts.carry_on.then(AgentMessage::now_ms);
+        let asked_at = |row: &QueuedMessage| {
+            let opts = row.turn_opts.as_ref().filter(|opts| opts.carry_on)?;
+            opts.carry_on_at.or(Some(row.queued_at))
+        };
+        opts.carry_on_at = asked_at(&row);
         // Nobody sits in front of news.
-        if row.channel == Some(DeliveryChannel::Notification)
-            && Box::pin(crate::limit_wait::may_wait(deps, session_id)).await
-        {
-            opts.carry_on_news();
+        if row.channel == Some(DeliveryChannel::Notification) {
+            // Held at a known limit, it holds what waits behind it, and so it goes on for
+            // the send that asked.
+            if let Some(at) = queued.iter().filter_map(asked_at).max() {
+                (opts.carry_on, opts.news, opts.carry_on_at) = (true, false, Some(at));
+            } else if Box::pin(crate::limit_wait::may_wait(deps, session_id)).await {
+                opts.carry_on_news(row.queued_at);
+            }
         }
         // Held, it would hold what somebody wrote after it too.
         opts.asked_now = queued.iter().any(wants_an_answer_now);

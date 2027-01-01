@@ -882,3 +882,20 @@ fn a_limit_matters_to_others_while_it_may_hold() {
     waits.note_read(&[], waits.writes());
     assert!(waits.any() && waits.has("s"));
 }
+
+// Prevents: a schedule's word that gets lost, because its message joined the chat's own
+// try before the time.
+#[test]
+fn a_send_that_joins_a_look_before_the_time_counts() {
+    for (asked_at, by) in [(NOW - 1, AskedBy::Setting), (NOW + 1, AskedBy::Send)] {
+        let mut wait = waiting(Some(NOW + HOUR));
+        room_again(&mut wait, NOW, NOW);
+        let mut wait = tried_by(wait, Trier::Harness);
+        wait.shown.last_tried_at_ms = Some(NOW);
+        let mut joined = sent(at_limit(Some(NOW + HOUR)));
+        joined.asked_at = Some(asked_at);
+        let after = next(Some(&wait), &joined, true, NOW + 2).unwrap().shown;
+        assert_eq!((after.state, after.by), (WaitState::Waiting, by));
+        assert_eq!(after.due_at_ms, Some(NOW + HOUR));
+    }
+}

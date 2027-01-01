@@ -3256,7 +3256,7 @@ async fn seed_or_merge(
                     let changed = r.options.refresh_filesystem_root_from(&options)
                         | r.options.adopt_response_language_from(&options)
                         | crate::side_chat::voice::adopt(&mut r.options, &options)
-                        | (!queued && r.options.carry_on_with(options.carry_on))
+                        | (!queued && r.options.carry_on_with(options.carry_on_at))
                         | merge_explicit_skill_filter(&mut r.options, &options, skills_explicit)?
                         | crate::bindings::note_fired_observer(
                             &mut r,
@@ -3288,7 +3288,7 @@ async fn seed_or_merge(
                 recheck => {
                     let previous = latest_seed_record(&rec, recheck.as_ref());
                     if news {
-                        options.carry_on_news();
+                        options.carry_on_news(AgentMessage::now_ms());
                     }
                     rebase_seed_options(&mut options, Some(previous), d)?;
                     boxed(|| {
@@ -3308,7 +3308,7 @@ async fn seed_or_merge(
         }
         previous => {
             if news {
-                options.carry_on_news();
+                options.carry_on_news(AgentMessage::now_ms());
             }
             rebase_seed_options(&mut options, previous.as_ref(), d)?;
             boxed(|| {

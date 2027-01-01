@@ -366,22 +366,23 @@ fn default_max_transient_resumes() -> u32 {
 }
 
 impl TurnOptions {
-    /// The turn answers one more message, which `asks` to be carried on or not.
-    /// True when it does: the record then holds since when.
-    pub(crate) fn carry_on_with(&mut self, asks: bool) -> bool {
-        if asks {
-            (self.carry_on, self.news) = (true, false);
-            self.carry_on_at = Some(AgentMessage::now_ms());
+    /// The turn answers one more message, whose send asked at `asked_at` to be carried
+    /// on, or didn't. True when that is new.
+    pub(crate) fn carry_on_with(&mut self, asked_at: Option<i64>) -> bool {
+        let by_send = self.carry_on && !self.news;
+        let before = self.carry_on_at.filter(|_| by_send);
+        if asked_at.is_none() || (by_send && asked_at <= before) {
+            return false;
         }
-        asks
+        (self.carry_on, self.news, self.carry_on_at) = (true, false, asked_at);
+        true
     }
 
-    /// Nobody sits in front of the turn, which news starts: where no send asked for it,
-    /// it is carried on all the same.
-    pub(crate) fn carry_on_news(&mut self) {
+    /// Nobody sits in front of the turn, which news that came at `at` starts: where no
+    /// send asked for it, it is carried on all the same.
+    pub(crate) fn carry_on_news(&mut self, at: i64) {
         if !self.carry_on {
-            (self.carry_on, self.news) = (true, true);
-            self.carry_on_at = Some(AgentMessage::now_ms());
+            (self.carry_on, self.news, self.carry_on_at) = (true, true, Some(at));
         }
     }
 

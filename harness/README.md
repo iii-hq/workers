@@ -2595,6 +2595,8 @@ What a send asked for counts for the turn that takes its message in. A person's 
 a notification that comes while the chat waits is answered together with it, so the wait
 goes on should that turn fail too; once there was an answer, or `dont-wait`, they start
 none. A `harness::send` that itself answers with an error leaves no wait behind.
+What was sent before somebody ended the wait is over with it, also where it still stood
+in the queue then; what is sent after that has its own word.
 
 `harness::status` and `harness::on-turn-completed` carry `waiting_for_provider: {
 reason, until_ms, since_ms, tries }` while the chat waits for its provider or a

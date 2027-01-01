@@ -187,7 +187,7 @@ struct Wait {
     /// The person said not to wait: switching the setting on leaves it so.
     #[serde(default)]
     person_said_no: bool,
-    /// When the wait was ended while a turn was trying the limit ([`Wait::ended_since`]).
+    /// When a person or the setting last ended the wait ([`Wait::ended_since`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ended_at_ms: Option<i64>,
     /// The person asked it to wait while a turn was trying the limit: they mean
