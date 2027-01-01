@@ -209,6 +209,11 @@
 
 ### Fixed
 
+- **A Monitor's permission card says what it runs.** It showed only the description
+  Claude wrote. A Monitor that runs a command now has the card the same command has in
+  `Bash`: the command, its marks and its Always choices. One that opens a WebSocket shows
+  the address and says that it reaches the internet. A `Bash` rule or "accept edits" that
+  you removed in the Chat has Claude Code ask again for a Monitor's command too.
 - **A worker that runs for long doesn't end up asking about every call.** What a
   conversation runs reaches the internet through the worker's proxy. When a program
   was gone and the server it had talked to never closed its side, the proxy kept both
