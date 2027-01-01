@@ -1,6 +1,7 @@
 import {
   Box,
   Brain,
+  CircleDot,
   Clock,
   Code,
   Database,
@@ -189,6 +190,22 @@ export function useScreenOptions(): {
           icon: Traces,
           description: 'Execution traces and spans.',
           keywords: ['observability', 'logs'],
+        }
+      }
+      if (option.value === 'pull-requests') {
+        return {
+          ...option,
+          icon: GitPullRequest,
+          description: 'What is open, waits for you or can go in.',
+          keywords: ['merge requests', 'reviews', 'checks', 'github', 'gitlab'],
+        }
+      }
+      if (option.value === 'issues') {
+        return {
+          ...option,
+          icon: CircleDot,
+          description: 'Issues of every connected service.',
+          keywords: ['tickets', 'bugs', 'github', 'gitlab', 'jira'],
         }
       }
       return {

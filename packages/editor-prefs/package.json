@@ -2,7 +2,7 @@
   "name": "@iii-workers/editor-prefs",
   "version": "0.1.0",
   "private": true,
-  "description": "The IDE editor's display preferences (code size, and whether the editor header shows file size, line count and a Save button): one localStorage value and a React hook. Shared by the IDE page and its Settings section. Source-only — each UI bundles it.",
+  "description": "What the person at this screen prefers: the IDE editor's display (code size, what its header shows) and how every diff looks (layout, colours, whitespace). One localStorage value each and a React hook, shared by the console, the IDE page and their settings. Source-only — each UI bundles it.",
   "type": "module",
   "main": "./src/index.ts",
   "exports": {

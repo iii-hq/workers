@@ -855,6 +855,74 @@ async fn console_assets_served(client: &IIIClient) {
     }
 }
 
+/// The views people saved, through the engine as the pages call them: their
+/// input, their answers and the code of a refusal.
+#[tokio::test]
+async fn saved_views_are_kept_renamed_and_deleted_through_the_engine() {
+    if !in_private_home("saved_views_are_kept_renamed_and_deleted_through_the_engine") {
+        return;
+    }
+    let Some(harness) = boot().await else {
+        return;
+    };
+    let call = |name: &str, payload: Value| {
+        let request = CallRequest {
+            function_id: format!("ade::saved-views::{name}"),
+            payload,
+            action: None,
+            timeout_ms: Some(5_000),
+        };
+        harness.client.call(request)
+    };
+    // The worker listens before its functions are all known to the engine.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let none = loop {
+        match call("list", json!({ "kind": "issue" })).await {
+            Ok(answer) => break answer,
+            Err(error) if Instant::now() > deadline => panic!("never listed: {error}"),
+            Err(_) => sleep(Duration::from_millis(100)).await,
+        }
+    };
+    assert_eq!(none, json!({ "views": [] }));
+
+    let bugs =
+        json!({ "id": "a", "kind": "issue", "name": "Bugs", "view": { "query": "label:bug" } });
+    assert_eq!(call("save", bugs).await.unwrap(), json!({ "ok": true }));
+    // Only the name is given: the filters stay.
+    let renamed = json!({ "id": "a", "kind": "issue", "name": "All bugs" });
+    assert_eq!(
+        call("change", renamed).await.unwrap(),
+        json!({ "ok": true })
+    );
+    let kept =
+        json!({ "id": "a", "kind": "issue", "name": "All bugs", "view": { "query": "label:bug" } });
+    let listed = call("list", json!({ "kind": "issue" })).await.unwrap();
+    assert_eq!(listed, json!({ "views": [kept] }));
+    let others = call("list", json!({ "kind": "pull_request" }))
+        .await
+        .unwrap();
+    assert_eq!(others, json!({ "views": [] }));
+
+    let nameless = json!({ "id": "b", "kind": "issue", "name": " ", "view": {} });
+    let gone = json!({ "id": "c", "kind": "issue", "name": "Not there" });
+    for (name, payload) in [("save", nameless), ("change", gone)] {
+        match call(name, payload).await {
+            Err(Error::Remote { code, .. }) => assert_eq!(code, "SAVED_VIEWS_INVALID", "{name}"),
+            other => panic!("{name} was not refused: {other:?}"),
+        }
+    }
+    let odd = json!({ "id": "b", "kind": "letter", "name": "Odd", "view": {} });
+    assert!(call("save", odd).await.is_err());
+
+    let it = json!({ "id": "a", "kind": "issue" });
+    assert_eq!(
+        call("delete", it.clone()).await.unwrap(),
+        json!({ "ok": true })
+    );
+    assert_eq!(call("delete", it).await.unwrap(), json!({ "ok": false }));
+    harness.client.shutdown_async().await;
+}
+
 /// iii decision 52 against the engine: the call the console makes for one
 /// new observer (the workspace ring, a tab's asset `sync`, an asset's
 /// content fetch) reaches that observer alone, and reaches it in the shape

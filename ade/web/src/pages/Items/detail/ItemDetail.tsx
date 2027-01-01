@@ -1,0 +1,185 @@
+// From T3 Code (MIT), see ade/NOTICE.
+import { X } from '@iii-workers/icons'
+import { useQueryClient } from '@tanstack/react-query'
+import type { ReactNode } from 'react'
+import { Button } from '@/components/shadcn/button'
+import { EmptyState } from '@/components/ui/EmptyState'
+import { IconButton } from '@/components/ui/IconButton'
+import { problemOf } from '../api/calls'
+import { lookAgain } from '../api/fresh'
+import {
+  itemKey,
+  useItem,
+  useItemSources,
+  useItemsChange,
+} from '../api/queries'
+import { SharedHints } from '../list/hint'
+import type { ItemRow, Problem } from '../types'
+import { Clock, useNow } from './Ago'
+import { DetailGhost, RowCrumbs } from './Ghosts'
+import { IssueDetail } from './IssueDetail'
+import { ItemActionsProvider } from './item-actions'
+import { problemWords } from './notice-words'
+import { type DetailProps, PullRequestDetail } from './PullRequestDetail'
+import { webUrl } from './ServiceLink'
+import { useSeenCommit } from './seen-commit'
+
+const TITLES: Partial<Record<Problem['code'], string>> = {
+  not_found: "Not found, or this account can't see it",
+  forbidden: 'This account may not see it',
+  not_signed_in: 'Sign in to see it',
+}
+
+function Unreadable({
+  problem,
+  row,
+  reading,
+  onRetry,
+}: {
+  problem: Problem
+  row?: ItemRow
+  reading: boolean
+  onRetry: () => void
+}) {
+  const now = useNow()
+  const link = (url: string | null, words: string) =>
+    url ? (
+      <Button
+        size="sm"
+        variant="secondary"
+        nativeButton={false}
+        render={<a href={url} target="_blank" rel="noopener noreferrer" />}
+      >
+        {words}
+      </Button>
+    ) : null
+  return (
+    <div role="alert" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <EmptyState
+        className="flex-none"
+        title={TITLES[problem.code] ?? "It couldn't be read"}
+        description={problemWords(problem, row?.host ?? 'The service', now)}
+      />
+      <div className="flex flex-wrap justify-center gap-2 px-4 pb-8">
+        <Button size="sm" disabled={reading} onClick={onRetry}>
+          {reading ? 'Reading…' : 'Try again'}
+        </Button>
+        {link(webUrl(problem.sign_in_url), 'Sign in')}
+        {link(webUrl(row?.url), 'Open it there')}
+      </div>
+    </div>
+  )
+}
+
+function Bare({
+  row,
+  onClose,
+  children,
+}: {
+  row?: ItemRow
+  onClose: () => void
+  children: ReactNode
+}) {
+  return (
+    <>
+      <header className="flex shrink-0 items-center gap-2 pt-2 pr-3 pl-4">
+        <RowCrumbs row={row} />
+        <IconButton
+          label="Close"
+          size="xs"
+          className="ml-auto"
+          onClick={onClose}
+        >
+          <X />
+        </IconButton>
+      </header>
+      {children}
+    </>
+  )
+}
+
+/** One pull request or issue, opened as what it is. */
+export function ItemDetail({
+  worker,
+  id,
+  row,
+  visible,
+  onClose,
+}: {
+  worker: string
+  id: string
+  row?: ItemRow
+  visible: boolean
+  onClose: () => void
+}) {
+  const queries = useQueryClient()
+  const {
+    data: latest,
+    error,
+    isFetching,
+    refetch,
+  } = useItem(worker, id, visible)
+  const { answer, moved, load } = useSeenCommit(latest)
+  const item = answer?.item ?? row
+  useItemsChange(
+    item?.kind ?? 'pull_request',
+    [worker],
+    visible && !!item,
+    item && { host: item.host, scope: item.scope, ids: [item.id, id] },
+  )
+  const { sources } = useItemSources(
+    item?.kind ?? 'pull_request',
+    [worker],
+    visible,
+  )
+  const here = sources.filter(
+    ({ host, provider }) => host === item?.host && provider === item.provider,
+  )
+  const service = here[0]?.name ?? item?.host ?? worker
+  const failed = error ? problemOf(error) : null
+
+  const props: DetailProps = {
+    failed,
+    reading: isFetching,
+    visible,
+    onRefresh: () => {
+      void lookAgain(queries, itemKey(worker, id))
+      void lookAgain(queries, ['items', 'threads', worker, id])
+    },
+    onLoad: load,
+    onClose,
+  }
+  return (
+    <Clock>
+      <SharedHints>
+        {answer ? (
+          <ItemActionsProvider
+            worker={worker}
+            answer={answer}
+            service={service}
+            moved={moved}
+          >
+            {answer.item.kind === 'issue' ? (
+              <IssueDetail {...props} />
+            ) : (
+              <PullRequestDetail {...props} />
+            )}
+          </ItemActionsProvider>
+        ) : (
+          <Bare row={row} onClose={onClose}>
+            {failed ? (
+              <Unreadable
+                problem={failed}
+                row={row}
+                reading={isFetching}
+                onRetry={() => void refetch()}
+              />
+            ) : (
+              <DetailGhost row={row} />
+            )}
+          </Bare>
+        )}
+      </SharedHints>
+    </Clock>
+  )
+}

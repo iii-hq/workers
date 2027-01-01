@@ -830,6 +830,7 @@ fn forbidden_unprefixed_step(
     if function_id.starts_with("shell::scm::")
         || function_id.starts_with("github::webhooks::")
         || function_id.starts_with("ade::conversations::")
+        || function_id.starts_with("ade::saved-views::")
         || matches!(
             function_id,
             "directory::pre-generate"
@@ -2378,6 +2379,8 @@ pub(crate) mod tests {
             ("shell::scm::commit-message", "policy denies"),
             ("github::webhooks::receive", "policy denies"),
             ("ade::conversations::import", "policy denies"),
+            ("ade::saved-views::list", "policy denies"),
+            ("ade::saved-views::delete", "policy denies"),
             ("kanban::ticket::delete", "policy denies"),
             ("kanban::release::delete", "policy denies"),
             ("eval::step", "policy denies"),
