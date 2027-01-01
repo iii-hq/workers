@@ -12,7 +12,8 @@
     "src/reply_as.iii": "sha256:7a1bf0677eb1bba565d339e84d6493ba6f7b116f995745e09a8c00e3489b0663",
     "src/router.iii": "sha256:33892ec7c55326dfc533aaf9ba54cfaf46e7ea1e75e3543133b80c90126ce888",
     "src/salvage.iii": "sha256:b0a0330a40069dc10a2f7e2f2a1b204f7f6f57f2de13560a996a241bbe6d8dbf",
-    "src/stream.iii": "sha256:a0d74fbda530ccaaa0265c2440c59f61af639ffc84391a09a500e0df202e2358",
+    "src/stream.iii": "sha256:eb7b8823259fae8b19482105fc3ffc0db3c3429962f514806fa7a84c7c64b1cf",
+    "src/tests.iii": "sha256:898cbc386314bc3c56749724022b19ad6da5526f94e2959407ddb2570b60f97d",
     "src/thinking.iii": "sha256:55698b18984ec2b4702007ee4c4113d3f5b79ba2073a08a7ec8c54fae5f87b80",
     "src/wire.iii": "sha256:96356aa44a0773ee340b911d58048a0ac3476b6ae0d414bba5c2d7ed3707f50d",
     "icon.svg": "sha256:f83adf8ff239ac33ff28254cee941852b725bb114bcbb533a3cd86840ef0b565"

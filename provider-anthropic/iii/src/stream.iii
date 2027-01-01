@@ -120,9 +120,10 @@ fn json_text(b: Body): String {
   return j.text()
 }
 
+fn asked_speed(options: Json): String = options.get("speed").then(s => s.string()).or("").trim()
 /// `fast`, when somebody asked for it and the model has it. Otherwise it runs as always, and says so.
 fn speed_for(options: Json, model: String, known: Known?, mut warnings: String[]): String? {
-  const want = options.get("speed").then(s => s.string()).or("").trim()
+  const want = asked_speed(options)
   if want == "" || want.lower() == "standard" { return None }
   const has = known ?> { Some(k) => k.speeds.or([]).any(s => s.speed == want), None => want == "fast" && fast_card(model) != None }
   if has { return Some(want) }
@@ -196,7 +197,7 @@ fn relay(run: { key: String, run: String }, x: Asked, first: Request, plain: Req
     const why = if limit == None && plain != None { refused_fast(back.head.status, text) } else { None }
     const reason = why ?> { Some(w) => w, None => { return Some(failed(x.model, back.head, limit, text)) } }
     log.warn("anthropic refused fast mode; retrying at standard speed", { session_id: x.session_id, model: x.model, status: back.head.status, upstream: text.take(300) })
-    a.warnings.push("speed \"fast\" was refused for ${x.model} (${reason}); retried at standard speed")
+    a.warnings.push("speed \"${asked_speed(x.options)}\" was refused for ${x.model} (${reason}); retried at standard speed")
     back = asked(run, x.out, plain.or(first), mut t, most) ?> { Ok(b) => b, Err(Unwanted) => { return None }, Err(e) => { return Some(broke(answering(x.model, []), Transient, "anthropic fetch failed: ${e.message}")) } }
     if !is_good(back.head) {
       const now_limit = limit_reached(back.head)

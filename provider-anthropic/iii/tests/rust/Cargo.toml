@@ -24,6 +24,7 @@ futures = "0.3"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+tokio-tungstenite = "0.28"
 iii-function-titles = { path = "../../../../crates/function-titles" }
 
 [[test]]

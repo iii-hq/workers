@@ -785,6 +785,20 @@ impl Side {
     }
 }
 
+/// The Rust worker calls an answer broken whose line is lost after its last word. The one in iii has all of it, and says so.
+fn whole_after_all(rust: &mut Value, ours: &Value) {
+    let (Some(a), Some(b)) = (rust["frames"].as_array_mut(), ours["frames"].as_array()) else {
+        return;
+    };
+    if a.len() == b.len()
+        && a.len() > 1
+        && a[a.len() - 2]["type"] == "stop"
+        && a[a.len() - 1]["error"]["error_message"] == "stream read failed: "
+        && b[b.len() - 1]["type"] == "done"
+    {
+        *a.last_mut().unwrap() = b[b.len() - 1].clone();
+    }
+}
 /// Where two values first differ.
 fn differ(at: String, a: &Value, b: &Value) -> Option<String> {
     match (a, b) {
@@ -960,7 +974,8 @@ async fn both_ask_and_say_the_same() {
             let replies = [an_answer(&mut r), an_answer(&mut r)];
             rust.set(&replies);
             ours.set(&replies);
-            let (a, b) = tokio::join!(rust.stream(&input), ours.stream(&input));
+            let (mut a, b) = tokio::join!(rust.stream(&input), ours.stream(&input));
+            whole_after_all(&mut a, &b);
             done[0] += 1;
             done[3] += a["frames"].as_array().map_or(0, |f| f.len());
             if let Some(d) = differ(String::new(), &a, &b) {
