@@ -140,6 +140,7 @@ impl Inner {
 pub struct Reader<'a> {
     session_id: &'a str,
     counted: Counted,
+    counts: bool,
     /// Who sent it there, and hears whether it was taken in.
     sent_by: Option<&'a str>,
 }
@@ -156,6 +157,7 @@ impl<'a> Reader<'a> {
         Self {
             session_id,
             counted: Counted::Agent,
+            counts: true,
             sent_by: None,
         }
     }
@@ -175,8 +177,15 @@ impl<'a> Reader<'a> {
         Self {
             session_id,
             counted: Counted::Widgets,
+            counts: true,
             sent_by: None,
         }
+    }
+
+    /// Whether what is cut for it counts as read. Not what is cut for the gate to
+    /// judge by: the reader itself may never be told of it.
+    pub fn counting(self, counts: bool) -> Self {
+        Self { counts, ..self }
     }
 
     /// Where what it reads counts.
@@ -592,9 +601,10 @@ async fn guessed(deps: &Deps, reader: Reader<'_>, words: Option<u64>, list: List
     let Reader {
         session_id,
         counted,
+        counts,
         ..
     } = reader;
-    if words.is_none() && !list.has_a_value && !list.may_have {
+    if !counts || (words.is_none() && !list.has_a_value && !list.may_have) {
         return None;
     }
     let place = reader.place(deps).await;

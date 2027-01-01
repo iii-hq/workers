@@ -7,8 +7,9 @@ use futures_util::{SinkExt, StreamExt};
 use std::sync::{Arc, Mutex};
 use tokio_tungstenite::tungstenite::Message as Frame;
 
+use crate::ask_store::{self, AskState, Entry};
 use crate::functions::send;
-use crate::types::turn::{ParentLink, SkillContext};
+use crate::types::turn::{CallCheckpoint, CallState, ParentLink, SkillContext};
 
 pub(crate) const MAIN: &str = "s_main";
 const TIMEOUT: u64 = 2_000;
@@ -35,6 +36,8 @@ pub(crate) struct Data {
     pub(crate) unread_turns: usize,
     /// How many `state::list` fail before one answers.
     pub(crate) unread_lists: usize,
+    /// How many writes that close an answered card fail before one lands.
+    pub(crate) unclosed_cards: usize,
     /// What approval-gate denies, whatever the conversation: a function, or
     /// one of another namespace as `namespace/function`.
     pub(crate) denied: std::collections::BTreeSet<String>,
@@ -42,6 +45,8 @@ pub(crate) struct Data {
     pub(crate) open: std::collections::BTreeSet<String>,
     /// It answers what the harness can't read.
     pub(crate) unread_verdicts: bool,
+    /// It fails, and its error quotes the arguments it was asked about.
+    pub(crate) verdicts_fail: bool,
     /// Functions that never answer.
     pub(crate) silent: std::collections::BTreeSet<String>,
     /// The background jobs the shell worker has; `None`: it is not there, or
@@ -131,6 +136,12 @@ impl Data {
                 .filter(|(s, _)| *s == scope)
                 .map(|(_, k)| k.clone())
                 .collect::<Vec<_>>() }),
+            "harness::state::compare-and-set"
+                if p["value"]["state"] == "answered" && self.unclosed_cards > 0 =>
+            {
+                self.unclosed_cards -= 1;
+                return Err(("adapter_error".into(), "the store is away".into()));
+            }
             "harness::state::compare-and-set" => {
                 let old = self.get(&scope, &key);
                 let swapped = old == p["expected"];
@@ -346,7 +357,12 @@ impl Data {
             }
             shell if shell.starts_with("shell::background::") => self.shell_answers(shell, p)?,
             READ => read_as_the_ide(p)?,
+            crate::hooks::APPROVAL_GATE_ID => json!({ "decision": "hold" }),
             "approval::evaluate" if self.unread_verdicts => json!({}),
+            "approval::evaluate" if self.verdicts_fail => {
+                let said = format!("cannot judge {}", p["arguments"]);
+                return Err(("invocation_failed".into(), said));
+            }
             "approval::evaluate"
                 if {
                     let [function, namespace] =
@@ -503,8 +519,29 @@ fn meta(id: &str, title: &str, metadata: Value, message_count: u64) -> Value {
             "created_at": 100, "updated_at": 500 })
 }
 
+/// How an answer that a card handed over once comes a second time. Each starts
+/// with the write that closes the card, which fails.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Again {
+    /// The harness tries again a moment later.
+    Retried,
+    /// The harness restarts, and finds the card still open.
+    Restarted,
+    /// It tries again while the first one waits for the session's lock.
+    Queued,
+}
+
+impl Again {
+    pub(crate) const ALL: [Self; 3] = [Self::Retried, Self::Restarted, Self::Queued];
+}
+
 impl Fake {
     pub(crate) async fn new() -> Self {
+        Self::start(None).await
+    }
+
+    /// `gate_at`: the hook point where approval-gate holds every call.
+    async fn start(gate_at: Option<&'static str>) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data {
@@ -583,7 +620,12 @@ impl Fake {
                     // that it sees them.
                     let seen = [RETURNED, NEEDS_YOU, crate::background::ON_CHANGED_ID]
                         .contains(&request["id"].as_str().unwrap());
-                    let observers = seen.then(|| json!({ "id": "o_1", "target": "test::app" }));
+                    let target = if gate_at == request["id"].as_str() {
+                        Some(crate::hooks::APPROVAL_GATE_ID)
+                    } else {
+                        seen.then_some("test::app")
+                    };
+                    let observers = target.map(|target| json!({ "id": "o_1", "target": target }));
                     let observers: Vec<_> = observers.into_iter().collect();
                     json!({ "type": "functionregistered", "id": request["id"],
                         "namespace": "default", "revision": revision,
@@ -668,7 +710,17 @@ impl Fake {
     /// The conversation: four messages, its turn record, a project, a name
     /// and a description the user wrote.
     pub(crate) async fn with_conversation() -> Self {
-        let fake = Self::new().await;
+        Self::conversation(None).await
+    }
+
+    /// [`Self::with_conversation`], where approval-gate holds every call at the
+    /// hook `point`.
+    pub(crate) async fn with_a_gate_at(point: &'static str) -> Self {
+        Self::conversation(Some(point)).await
+    }
+
+    async fn conversation(gate_at: Option<&'static str>) -> Self {
+        let fake = Self::start(gate_at).await;
         {
             let mut data = fake.data.lock().unwrap();
             data.sessions.insert(
@@ -729,6 +781,55 @@ impl Fake {
             .collect()
     }
 
+    /// The person says yes on `card`, whose call `fc_1` waits for it, and the
+    /// answer is handed over twice. The call and the card after both.
+    pub(crate) async fn allowed_twice(
+        &self,
+        card: &Entry,
+        again: Again,
+    ) -> (CallCheckpoint, Entry) {
+        let sid = &card.session_id;
+        let call = async || self.turn(sid).await.unwrap().calls["fc_1"].clone();
+        let asked = call().await.held_by;
+        // The card's call has moved on: another holds it, or it is over.
+        let released = async || {
+            until(async || {
+                let call = call().await;
+                call.held_by != asked || call.state == CallState::Done
+            })
+            .await;
+        };
+        let stored = async || {
+            let cards = ask_store::all(&self.deps).await.unwrap();
+            let mut cards = cards.into_iter();
+            cards.find(|c| c.question_id == card.question_id).unwrap()
+        };
+
+        let busy = match again {
+            Again::Queued => Some(self.deps.locks.guard(sid).await),
+            Again::Retried | Again::Restarted => None,
+        };
+        self.data.lock().unwrap().unclosed_cards = 1;
+        let yes = json!({ "session_id": sid, "question_id": card.question_id,
+            "answers": [{ "header": "Permission", "choice": "Allow once" }],
+            "by": { "channel": "chat" } });
+        let yes = ask_store::answer(&self.deps, serde_json::from_value(yes).unwrap()).await;
+        assert!(yes.is_err(), "{again:?}: {yes:?}");
+        if let Again::Restarted = again {
+            let retry = format!("ask-retry:{sid}/{}", card.question_id);
+            self.deps.ask_timers.cancel(&retry);
+            released().await;
+            assert_eq!(stored().await.state, AskState::Answering);
+            ask_store::recover(&self.deps).await.unwrap();
+        }
+        until(async || stored().await.state == AskState::Answered).await;
+        drop(busy);
+        released().await;
+        // Time for the second one, which goes on in the background.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        (call().await, stored().await)
+    }
+
     pub(crate) async fn open(&self) -> SideChatOpenResponse {
         open(
             &self.deps,
@@ -763,6 +864,16 @@ impl Fake {
         assert_ne!(turn.turn_id, failed.turn_id);
         turn
     }
+}
+
+async fn until(mut done: impl AsyncFnMut() -> bool) {
+    for _ in 0..500 {
+        if done().await {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("it never happened");
 }
 
 pub(crate) fn code(error: &HarnessError) -> Option<String> {

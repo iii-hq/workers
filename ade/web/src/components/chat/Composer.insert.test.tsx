@@ -22,6 +22,8 @@ const onTextChange = vi.fn()
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  // jsdom has no layout; the editor asks where the caret is after text is put in.
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect()
   for (const spy of [onSubmit, onAttachmentsChange, onTextChange]) {
     spy.mockReset()
   }
@@ -74,7 +76,19 @@ it('keeps the file when a page inserts text', async () => {
 it('knows of text inserted before anybody was in the editor', async () => {
   await render()
   await insert('look at this')
-  expect(onTextChange).toHaveBeenLastCalledWith('look at this')
+  expect(onTextChange).toHaveBeenLastCalledWith('look at this', undefined)
+})
+
+// Prevents: a draft saved without the places of its files.
+it('says where the files stand in the text it reports', async () => {
+  await render({
+    initialText: 'compare  with that',
+    initialAttachments: [{ ...plan, offset: 8 }],
+  })
+  await insert('please')
+  const [text, places] = onTextChange.mock.lastCall ?? []
+  expect(text).toContain('please')
+  expect(text.slice(0, places.get('a1'))).toMatch(/compare $/)
 })
 
 it('sends an answer once, on its own, and leaves the file in the draft', async () => {
