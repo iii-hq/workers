@@ -265,9 +265,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **Antigravity's used-up usage limit shows as one.** The turn fails with
   "Antigravity's usage limit is reached." and the time it resets, when
   Antigravity recorded that, and the harness gets both as `llm.usage_limit` with
-  `resets_at_ms`. For the time the worker reads Antigravity's own database of the
-  conversation, read-only; without it the sentence names no time. An error there
-  that is another one fails the turn with the server's sentence instead.
+  `resets_at_ms`. The worker reads Antigravity's own database of the conversation
+  for it, read-only. An error there that is another one fails the turn with the
+  server's sentence, and a refusal without any is shown as a refusal.
 - **Antigravity's steps show as one checklist.** Each `update_steps` call
   updates the plan in the chat. An unfamiliar input stays a tool card.
 - **A name for a delegated task.** `acp-<agent>::task` takes `display`

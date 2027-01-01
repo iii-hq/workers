@@ -102,13 +102,26 @@ async fn a_used_up_limit_reaches_the_harness_with_its_reset() {
 
 #[tokio::test]
 async fn a_limit_whose_reset_nobody_knows_names_no_time() {
-    let (_s, completed) = answered("agy", "refusal", &[]).await;
+    let said: &[u8] = b"Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[reason:QUOTA_EXHAUSTED]]";
+    let error = [(USER, DONE, &b"hi"[..]), (ERROR, DONE, said)];
+    let (_s, completed) = answered("agy", "refusal", &error).await;
     assert_eq!(completed["status"], "failed", "{completed}");
     assert_eq!(completed["reason"], "Antigravity's usage limit is reached.");
     assert_eq!(
         completed["failure"],
         json!({"code": "llm.usage_limit", "retryable": false, "details": {"usage_limit": true}})
     );
+}
+
+// Prevents: a person who waits for a limit, or changes the account, because of
+// a request that was only refused.
+#[tokio::test]
+async fn a_refusal_that_nothing_explains_is_no_limit() {
+    let (s, completed) = answered("agy", "refusal", &[]).await;
+    assert_eq!(completed["status"], "completed", "{completed}");
+    assert!(completed.get("failure").is_none(), "{completed}");
+    assert!(wrote(&s, "refused this request"));
+    assert!(!wrote(&s, "usage limit"));
 }
 
 #[tokio::test]

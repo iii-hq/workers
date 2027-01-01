@@ -138,31 +138,26 @@ impl Watch {
     }
 
     /// The words and the report of a prompt that failed, from the `answer` it
-    /// got. `agy` answers `refusal` for nothing but a used-up quota, as T3 Code
-    /// found, so that alone says so, unless the error kept with it names
-    /// something else. It ends a prompt whose request failed like any other,
-    /// with an error as its last step.
+    /// got. `agy` answers `refusal` when its quota is used up, and ends a prompt
+    /// whose request failed like any other: only the error it kept as its last
+    /// step says which it was. Without one it is a refusal as any agent's, or
+    /// an end: nobody is told to wait for a limit that may not be there.
     pub(crate) async fn failure(&self, answer: &Value) -> Option<(String, Option<Failure>)> {
         let stop = answer["stopReason"].as_str();
         let refused = stop == Some("refusal");
         if !refused && stop != Some("end_turn") {
             return None;
         }
-        let error = self.last_error().await;
+        let text = self.last_error().await?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let now_ms = now.map_or(0, |now| now.as_millis() as u64);
-        let resets = match error {
-            Some(text) if errors::is_limit(&text, refused, now_ms) => errors::reset(&text, now_ms),
-            Some(text) => {
-                let says = errors::sentence(&text).map(|says| format!(": {says}"));
-                let says = says.unwrap_or_else(|| ".".into());
-                let words = format!("{} stopped because of an error{says}", self.agent);
-                return Some((words, None));
-            }
-            None if refused => None,
-            None => return None,
-        };
-        let (words, failure) = quota::used_up(&self.agent, resets);
+        if !errors::is_limit(&text, refused, now_ms) {
+            let says = errors::sentence(&text).map(|says| format!(": {says}"));
+            let says = says.unwrap_or_else(|| ".".into());
+            let words = format!("{} stopped because of an error{says}", self.agent);
+            return Some((words, None));
+        }
+        let (words, failure) = quota::used_up(&self.agent, errors::reset(&text, now_ms));
         Some((words, Some(failure)))
     }
 
@@ -293,7 +288,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refusal_is_the_limit_with_the_reset_of_this_prompts_error() {
+    async fn a_refusal_is_the_limit_only_with_this_prompts_error() {
         let home = tempfile::tempdir().unwrap();
         let entry = agent(home.path(), &["acp"]);
         // The first prompt makes the database.
@@ -305,10 +300,10 @@ mod tests {
         }
         // That error is of the message before.
         let watch = Watch::begin(&entry, SESSION, READ, &mut None).await;
-        assert_eq!(resets(watch.failure(&refusal()).await), None);
+        assert_eq!(watch.failure(&refusal()).await, None);
         // What the model wrote is no error, whatever it says.
         write(home.path(), "antigravity-cli", &[(14, b"hi"), (15, QUOTA)]);
-        assert_eq!(resets(watch.failure(&refusal()).await), None);
+        assert_eq!(watch.failure(&refusal()).await, None);
     }
 
     #[tokio::test]
@@ -328,40 +323,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_database_that_cant_be_read_costs_only_the_time() {
+    async fn without_a_database_to_read_a_refusal_is_no_limit() {
         let limit = [(17, QUOTA)];
         // None at all.
         let home = tempfile::tempdir().unwrap();
         let missing = home.path().join("missing");
         let watch = Watch::begin(&agent(&missing, &["acp"]), SESSION, READ, &mut None).await;
-        assert_eq!(resets(watch.failure(&refusal()).await), None);
+        assert_eq!(watch.failure(&refusal()).await, None);
         // A name that is no file's.
         let entry = agent(home.path(), &["acp"]);
         let watch = Watch::begin(&entry, "../other", READ, &mut None).await;
-        assert_eq!(resets(watch.failure(&refusal()).await), None);
+        assert_eq!(watch.failure(&refusal()).await, None);
         // Locked by a write.
         let watch = Watch::begin(&entry, SESSION, READ, &mut None).await;
         let file = write(home.path(), "antigravity-cli", &limit);
         let writer = Connection::open(&file).unwrap();
         writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
-        assert_eq!(resets(watch.failure(&refusal()).await), None);
+        assert_eq!(watch.failure(&refusal()).await, None);
         drop(writer);
         assert_eq!(resets(watch.failure(&refusal()).await), Some(RESET));
         // Two of one session.
         write(home.path(), "antigravity-acp", &limit);
-        assert_eq!(resets(watch.failure(&refusal()).await), None);
+        assert_eq!(watch.failure(&refusal()).await, None);
         // No database, and one with other tables.
         let home = tempfile::tempdir().unwrap();
         let entry = agent(home.path(), &["acp"]);
         let watch = Watch::begin(&entry, SESSION, READ, &mut None).await;
         let file = write(home.path(), "antigravity-cli", &limit);
         std::fs::write(&file, "something else").unwrap();
-        assert_eq!(resets(watch.failure(&refusal()).await), None);
+        assert_eq!(watch.failure(&refusal()).await, None);
         std::fs::remove_file(&file).unwrap();
         let database = Connection::open(&file).unwrap();
         database.execute("CREATE TABLE steps (a)", []).unwrap();
         drop(database);
-        assert_eq!(resets(watch.failure(&refusal()).await), None);
+        assert_eq!(watch.failure(&refusal()).await, None);
     }
 
     /// What the log gets: the cause, and nothing of the steps.
@@ -408,7 +403,7 @@ mod tests {
             std::os::unix::fs::symlink(other.path().join(name), home.path().join(name)).unwrap();
         };
         link("antigravity-cli");
-        assert_eq!(resets(watch.failure(&refusal()).await), None);
+        assert_eq!(watch.failure(&refusal()).await, None);
     }
 
     #[tokio::test]
