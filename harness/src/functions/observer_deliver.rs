@@ -120,10 +120,17 @@ impl JsonSchema for DeliverInput {
 /// value is a payload sent through the observer, and is the event as the
 /// source sent it: the top-level `_caller_worker_id` the engine stamps on
 /// every call through an observer (the host's connection id) is removed.
+/// Neither has the text of a message that waits for the person.
 pub fn delivered(
     input: Value,
     metadata: Option<&Value>,
 ) -> (Option<String>, Value, Option<Origin>) {
+    let (binding, mut event, origin) = as_delivered(input, metadata);
+    crate::tell::held::keep_from_agents(&mut event);
+    (binding, event, origin)
+}
+
+fn as_delivered(input: Value, metadata: Option<&Value>) -> (Option<String>, Value, Option<Origin>) {
     let sidecar = metadata
         .and_then(|metadata| metadata.get("__binding"))
         .and_then(Value::as_str);
@@ -409,6 +416,13 @@ async fn fire(
             "no __binding in the observer metadata",
         ));
     };
+
+    if crate::clients::session::is_person_only(&event) {
+        return Ok(DeliverResult::stopped(
+            "person-only",
+            "only the person sees this entry of the conversation",
+        ));
+    }
 
     let store = deps.bindings().await;
     let binding = match store.get(&meta.binding).await {
@@ -1561,6 +1575,18 @@ mod tests {
             let result = result.unwrap();
             assert_eq!(result.delivered, !limited, "{result:?}");
             assert_eq!(result.gate.as_deref(), limited.then_some("own-call"));
+
+            // Prevents: a message that waits for the person handed to the
+            // agent that would get it, which observes its own chat.
+            let mut kept = binding(added, false);
+            kept.id = format!("b_added_{limited}");
+            fake.deps.bindings().await.reserve(&kept).await.unwrap();
+            let shown = json!({ "session_id": "s_other", "origin": { "person_only": true } });
+            let mut observed = envelope_of(&kept.id, shown);
+            observed["function_id"] = json!(added);
+            let sidecar = Some(json!({ "__binding": kept.id }));
+            let result = deliver(&fake.deps, DeliverInput(observed), sidecar).await;
+            assert_eq!(result.unwrap().gate.as_deref(), Some("person-only"));
         }
     }
 
@@ -2307,6 +2333,30 @@ mod tests {
         );
         assert_eq!(binding.as_deref(), Some("sub_1"));
         assert_eq!(event, output);
+    }
+
+    /// Prevents: an agent that observes who reads its chat, or its questions,
+    /// getting a message before the person lets it through.
+    #[test]
+    fn an_event_has_no_text_of_a_message_that_waits_for_the_person() {
+        let said = json!({ "entry_id": "e_2" });
+        let shown = json!({ "entry_id": "e_1", "origin": { "person_only": true } });
+        let page = json!({ "messages": [shown, said] });
+        let card =
+            json!({ "deliver_to": "harness::tell", "held_message": { "body": "secret", "v": 1 } });
+        for (given, event) in [
+            (page, json!({ "messages": [said] })),
+            (
+                card,
+                json!({ "deliver_to": "harness::tell", "held_message": { "v": 1 } }),
+            ),
+        ] {
+            assert_eq!(
+                delivered(envelope_of("sub_1", given.clone()), None).1,
+                event
+            );
+            assert_eq!(delivered(given, None).1, event);
+        }
     }
 
     /// An envelope without a sidecar names its binding by the observer id it
