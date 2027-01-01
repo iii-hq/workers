@@ -22,6 +22,7 @@
  */
 
 import { type RefObject, useEffect, useRef, useState } from 'react'
+import { pastedParts } from '@/lib/attachments/paste'
 
 /** Marks the chat pane. `ChatView` puts this on its root `<section>`. */
 const CHAT_PANE_SELECTOR = '[data-chat-session-id]'
@@ -35,6 +36,10 @@ function carriesFiles(e: DragEvent): boolean {
   // `dragover` for the whole gesture, so there is nothing to copy it into.
   return (e.dataTransfer?.types ?? []).includes('Files')
 }
+
+/** What takes pasted text. */
+const FIELD =
+  'input, textarea, [contenteditable]:not([contenteditable="false"])'
 
 interface FileDropOptions {
   /** Any node inside the pane that should accept drops. */
@@ -110,13 +115,19 @@ export function useFileDrop({
 
     // A screenshot pasted from the clipboard carries no text, and a file copied
     // from a file manager carries only its name as text — which would land in
-    // the message beside its own chip. Consume the paste in both cases.
+    // the message beside its own chip. Consume the paste in both cases. Text
+    // that says more goes on to the field it was pasted into; without one, as
+    // with the focus in the transcript, the files are all there is to take.
     const handlePaste = (e: ClipboardEvent) => {
-      const files = Array.from(e.clipboardData?.files ?? [])
-      if (files.length === 0) return
-      e.preventDefault()
-      e.stopPropagation()
-      if (disabledRef.current) return
+      const field = (e.target as Element | null)?.closest?.(FIELD)
+      const { files, text } = field
+        ? pastedParts(e.clipboardData)
+        : { files: Array.from(e.clipboardData?.files ?? []), text: false }
+      if (!text && files.length > 0) {
+        e.preventDefault()
+        e.stopPropagation()
+      }
+      if (files.length === 0 || disabledRef.current) return
       onFilesRef.current(files)
     }
 

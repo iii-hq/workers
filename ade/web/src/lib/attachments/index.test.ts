@@ -52,7 +52,15 @@ vi.mock('@/lib/iii-client', () => ({
   }),
 }))
 
-function attachment(name: string, type = '', content = 'bytes'): Attachment {
+const PNG = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
+
+function attachment(
+  name: string,
+  type = '',
+  content: string | Uint8Array<ArrayBuffer> = type === 'image/png'
+    ? PNG
+    : 'bytes',
+): Attachment {
   return {
     id: name,
     name,
@@ -148,6 +156,18 @@ describe('expandAttachments', () => {
     expect(result.failures).toEqual([])
   })
 
+  it('reads a text file nobody knows by name, and names a binary one', async () => {
+    const result = await expandAttachments([
+      attachment('main.tf', '', 'resource "x" "y" {}'),
+      attachment('Makefile', 'application/octet-stream', 'all: build'),
+      attachment('app.bin', '', 'MZ\0\u0001'),
+    ])
+
+    expect(result.blocks.join('\n')).toContain('resource "x" "y" {}')
+    expect(result.blocks.join('\n')).toContain('all: build')
+    expect(result.failures.map((failure) => failure.name)).toEqual(['app.bin'])
+  })
+
   /* A model with no vision receives an image block and does nothing with it:
      the picture disappears downstream and the answer arrives as though nothing
      was attached. DeepSeek V4, the cheap default on the rig, is exactly this
@@ -202,7 +222,7 @@ describe('expandAttachments', () => {
      model as a block that says so, rather than vanishing. */
   it('names a file no path can read', async () => {
     const result = await expandAttachments([
-      attachment('archive.zip', 'application/zip'),
+      attachment('archive.zip', 'application/zip', 'PK\u0003\u0004\0'),
     ])
 
     expect(result.blocks).toHaveLength(1)
@@ -218,7 +238,7 @@ describe('expandAttachments', () => {
           attachmentId: 'a_0',
         },
         {
-          ...attachment('archive.zip', 'application/zip'),
+          ...attachment('archive.zip', 'application/zip', 'PK\u0003\u0004\0'),
           attachmentId: 'a_1',
         },
       ],

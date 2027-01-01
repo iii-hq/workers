@@ -17,6 +17,7 @@ export const GENERAL_ANCHOR = {
   soundCheck: 'settings-general-sound-check',
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
+  shrinkPictures: 'settings-general-shrink-pictures',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -126,6 +127,25 @@ const BASE_FIELDS: SettingsSearchField[] = [
       'composer',
     ],
     anchor: A.sendKey,
+  },
+  {
+    key: 'shrink-pictures',
+    label: 'Shrink large pictures',
+    trail: ['Chat'],
+    description:
+      'Attached pictures are sent at the size models read, or at their own.',
+    keywords: [
+      'image',
+      'photo',
+      'screenshot',
+      'attachment',
+      'resize',
+      'original',
+      'full size',
+      'resolution',
+      'detail',
+    ],
+    anchor: A.shrinkPictures,
   },
 ]
 

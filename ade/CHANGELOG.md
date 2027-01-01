@@ -29,11 +29,23 @@
   screen, and in the ADE it lets the person choose.
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **Attached pictures keep more detail.** A large picture is shrunk to 2576 px on its long edge,
+  what Claude 4.7 and later read, instead of 1568 px. A PNG stays a PNG, so the small text of a
+  screenshot isn't smeared, and a picture that has to become a JPEG gets a white background where it
+  was transparent, not a black one. "Shrink large pictures" in Settings, General turns the
+  shrinking off: a picture then keeps its own size, up to 8,000 px and 3.5 MB.
+- **A picture is sent as what it is.** The console reads an attached picture's type from its
+  bytes, not from its name, and opens it before sending. A WebP saved as `.png` goes out as WebP.
+  A damaged file, or one that is no picture, is left out with a notice. Before, the provider
+  refused it, and every later message in that chat too.
 - **Update `ide` together with the ADE.** The chat's side panel asks the `ide` worker which repository
   on GitHub a folder belongs to (`shell::scm::repository`) and no longer reads the remote's address
   itself. Beside an `ide` up to 0.13.24 it shows no repository and no pull requests for the folder.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
+- **A text file of any kind can be attached.** `main.tf`, `schema.prisma`, `Makefile`: a file the
+  console doesn't know by its name is recognised by its content. Before, the agent only got a
+  sentence that the file couldn't be read.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.
@@ -61,6 +73,11 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **An iPhone photo that can't be read says so before you send.** Only Safari can convert HEIC. In
+  other browsers the composer now tells you when you attach one, not after the agent answered
+  without it.
+- **A file you send right after attaching it is stored once.** A message sent before the file had
+  arrived in the store sent it a second time. It now goes out with the copy that was on its way.
 - **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
   where you put it, with its name and the picture itself, small. One tap opens it. Before, all chips
   moved to a row above the words. The same after a reload and in a fork, and in the message box.
@@ -239,6 +256,9 @@
 - **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
+- **Text copied together with a picture keeps its text.** Cells from Excel and text from Word bring a
+  picture of themselves, and the message box attached that picture and dropped the text. The text is
+  pasted now. A message copied with its photo brings both, and a picture alone is attached as before.
 - **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
   after a save whose answer got lost, a message stayed in the session as an unsent draft and was
   back in the composer after a reload.

@@ -8,15 +8,28 @@
  * so the picture was being dropped one layer above the plumbing that could
  * have delivered it.
  *
- * Two things happen here before an image goes out. It is checked against the
- * formats every vision model accepts, because a `.heic` from a phone is a file
- * no provider will decode and a block saying so is more useful than an API
- * error. And it is downscaled when it is larger than a model can take: a
+ * Two things happen here before an image goes out. Its bytes, not its name, are
+ * checked against the formats every vision model accepts, because a `.heic`
+ * from a phone or a damaged file is one no provider will decode, and a block
+ * saying so is more useful than an API error. And it is downscaled when it is larger than a model can take: a
  * screenshot on a retina display is routinely eight megabytes, and no answer
  * gets better for the pixels beyond the long-edge ceiling.
  */
 
+import { shrinksPictures } from '@/lib/picture-size'
 import type { Attachment } from '@/types/chat'
+import {
+  type Downscaler,
+  downscaleInBrowser,
+  FULL_SIZE_EDGE,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGE_EDGE,
+} from './downscale'
+import {
+  opensInBrowser,
+  type PictureCheck,
+  sniffImageMime,
+} from './image-bytes'
 import { isOffset, type PlacedImageBlock } from './placement'
 import {
   type AttachmentFailure,
@@ -43,25 +56,18 @@ export const SUPPORTED_IMAGE_MIME = new Set([
 ])
 
 /**
- * Longest edge kept when an image is downscaled. Beyond roughly this size the
- * models resize server-side anyway, so the extra pixels only cost upload time
- * and tokens.
- */
-export const MAX_IMAGE_EDGE = 1568
-
-/**
- * Bytes above which an image is downscaled before sending. Providers cap the
- * encoded payload at around five megabytes, and base64 inflates by a third, so
- * the ceiling here is on the raw file.
- */
-export const MAX_IMAGE_BYTES = 3.5 * 1024 * 1024
-
-/**
  * Hard refusal ceiling. Past this the browser is decoding a file large enough
  * to stall the tab, and the answer is to point at the file rather than paste
  * it.
  */
 export const MAX_SOURCE_IMAGE_BYTES = 32 * 1024 * 1024
+
+/**
+ * Bytes of one message's pictures up to which they may keep their own size.
+ * Every picture goes out again with each later request, and some providers cap
+ * a whole request at 20 to 30 megabytes.
+ */
+export const MAX_FULL_SIZE_BYTES = 12 * 1024 * 1024
 
 export interface ExpandedImages {
   /** Native image content blocks for the outgoing message. */
@@ -100,25 +106,6 @@ export function imageMimeOf(attachment: Attachment): string {
   return ext ? `image/${ext}` : 'application/octet-stream'
 }
 
-/**
- * The dimensions an image is downscaled to: the same aspect ratio, longest
- * edge at the ceiling. An image already inside the ceiling keeps its size —
- * upscaling a small screenshot would add bytes and no detail.
- */
-export function fitWithin(
-  width: number,
-  height: number,
-  edge = MAX_IMAGE_EDGE,
-): { width: number; height: number } {
-  const longest = Math.max(width, height)
-  if (longest <= edge) return { width, height }
-  const scale = edge / longest
-  return {
-    width: Math.max(1, Math.round(width * scale)),
-    height: Math.max(1, Math.round(height * scale)),
-  }
-}
-
 /** Whether this file has to be re-encoded before it can be sent. */
 export function needsDownscale(file: { size: number }): boolean {
   return file.size > MAX_IMAGE_BYTES
@@ -147,6 +134,8 @@ export function dimensionsOf(
     bytes[at] * 0x1000000 +
     ((bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3])
 
+  const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4))
+
   // PNG: IHDR is always the first chunk, width and height at a fixed offset.
   if (bytes.length > 24 && bytes[0] === 0x89 && bytes[1] === 0x50) {
     return { width: u32(16), height: u32(20) }
@@ -155,6 +144,25 @@ export function dimensionsOf(
   // GIF: little-endian, straight after the signature.
   if (bytes.length > 10 && bytes[0] === 0x47 && bytes[1] === 0x49) {
     return { width: u16le(6), height: u16le(8) }
+  }
+
+  // WebP: three kinds of first chunk, each with the size in another place.
+  if (bytes.length > 29 && tag(0) === 'RIFF' && tag(8) === 'WEBP') {
+    const kind = tag(12)
+    if (kind === 'VP8X') {
+      const u24le = (at: number) => u16le(at) | (bytes[at + 2] << 16)
+      return { width: u24le(24) + 1, height: u24le(27) + 1 }
+    }
+    if (kind === 'VP8L') {
+      const [a, b, c, d] = bytes.subarray(21, 25)
+      return {
+        width: (((b & 0x3f) << 8) | a) + 1,
+        height: (((d & 0x0f) << 10) | (c << 2) | (b >> 6)) + 1,
+      }
+    }
+    if (kind === 'VP8 ') {
+      return { width: u16le(26) & 0x3fff, height: u16le(28) & 0x3fff }
+    }
   }
 
   // JPEG: walk the segment chain to the start-of-frame, which is the only
@@ -186,46 +194,6 @@ export function exceedsEdge(bytes: Uint8Array, edge = MAX_IMAGE_EDGE): boolean {
 }
 
 /**
- * Re-encode an oversized image at the long-edge ceiling.
- *
- * Everything runs in the browser: the bytes are already here, and a round trip
- * to a worker to shrink a screenshot would be slower than decoding it in
- * place. Injectable so the decision logic above stays testable without a
- * canvas.
- */
-export type Downscaler = (
-  file: File,
-) => Promise<{ blob: Blob; mime: string } | null>
-
-const downscaleInBrowser: Downscaler = async (file) => {
-  if (typeof createImageBitmap !== 'function') return null
-  let bitmap: ImageBitmap
-  try {
-    bitmap = await createImageBitmap(file)
-  } catch {
-    return null
-  }
-  try {
-    const { width, height } = fitWithin(bitmap.width, bitmap.height)
-    const canvas = document.createElement('canvas')
-    canvas.width = width
-    canvas.height = height
-    const context = canvas.getContext('2d')
-    if (!context) return null
-    context.drawImage(bitmap, 0, 0, width, height)
-    // JPEG for photographs and screenshots alike: a PNG re-encode of a
-    // photograph is frequently larger than the original, which is the opposite
-    // of the point.
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, 'image/jpeg', 0.85),
-    )
-    return blob ? { blob, mime: 'image/jpeg' } : null
-  } finally {
-    bitmap.close()
-  }
-}
-
-/**
  * Turn every attached image into an image content block.
  *
  * Attachments without their underlying `File` are skipped silently: a
@@ -234,6 +202,8 @@ const downscaleInBrowser: Downscaler = async (file) => {
 export async function expandImageAttachments(
   attachments: Attachment[],
   downscale: Downscaler = downscaleInBrowser,
+  opens: PictureCheck = opensInBrowser,
+  edge = shrinksPictures() ? MAX_IMAGE_EDGE : FULL_SIZE_EDGE,
 ): Promise<ExpandedImages> {
   const candidates = attachments.filter((a) => isImageAttachment(a) && a.file)
   if (candidates.length === 0)
@@ -249,8 +219,8 @@ export async function expandImageAttachments(
     failures.push({ name: attachment.name, reason })
   }
 
+  let sentBytes = 0
   for (const attachment of candidates.slice(0, MAX_IMAGES_PER_SEND)) {
-    const mime = imageMimeOf(attachment)
     const file = attachment.file as File
 
     if (attachment.size > MAX_SOURCE_IMAGE_BYTES) {
@@ -261,31 +231,51 @@ export async function expandImageAttachments(
       continue
     }
 
-    const unreadableFormat = !SUPPORTED_IMAGE_MIME.has(mime)
+    const bytes = await file.arrayBuffer().then(
+      (buffer) => new Uint8Array(buffer),
+      () => null,
+    )
+    if (!bytes) {
+      refuse(attachment, 'the file could not be read; attach it again')
+      continue
+    }
+    const sniffed = sniffImageMime(bytes)
+    const mime = sniffed ?? imageMimeOf(attachment)
+    const unreadableFormat =
+      sniffed === null || !SUPPORTED_IMAGE_MIME.has(sniffed)
     // Both ceilings matter, and neither implies the other: a photograph busts
     // the byte limit at a sane resolution, while a flat-coloured screenshot
     // eight thousand pixels wide compresses under it and still costs tokens for
     // detail no model uses.
-    const tooLarge =
-      needsDownscale(file) ||
-      exceedsEdge(new Uint8Array(await file.arrayBuffer()))
-    // One re-encode covers all three problems: it lands on JPEG at the
-    // long-edge ceiling, which is a format every model reads and a size every
-    // model takes.
+    // Above its own limit a picture is compressed to it first.
+    const about = sentBytes + Math.min(file.size, MAX_IMAGE_BYTES)
+    const keep = about > MAX_FULL_SIZE_BYTES ? MAX_IMAGE_EDGE : edge
+    const tooLarge = needsDownscale(file) || exceedsEdge(bytes, keep)
+    // One re-encode covers all three problems: it lands on a format every model
+    // reads, at a size every model takes.
     const converted =
-      unreadableFormat || tooLarge ? await downscale(file) : null
+      unreadableFormat || tooLarge ? await downscale(file, keep) : null
 
-    if (!converted && (unreadableFormat || tooLarge)) {
-      refuse(
-        attachment,
-        unreadableFormat
-          ? `${mime} is not a format a model can read, and this browser could not convert it`
-          : `${formatBytes(attachment.size)} or ${MAX_IMAGE_EDGE}px is over the limit for one image and it could not be resized here`,
-      )
+    let problem: string | null = null
+    if (!converted) {
+      const opened =
+        sniffed !== null &&
+        (unreadableFormat || (await opens(new Blob([bytes], { type: mime }))))
+      if (!opened) {
+        problem = 'the file is damaged or is not a picture'
+      } else if (unreadableFormat) {
+        problem = `${mime} is not a format a model can read, and this browser could not convert it`
+      } else if (tooLarge) {
+        problem = `${formatBytes(attachment.size)} or ${keep}px is over the limit for one image and it could not be resized here`
+      }
+    }
+    if (problem) {
+      refuse(attachment, problem)
       continue
     }
 
     const payload: Blob = converted?.blob ?? file
+    sentBytes += payload.size
     images.push({
       type: 'image',
       mime: converted?.mime ?? mime,

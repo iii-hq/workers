@@ -9,7 +9,7 @@
 //!   the shell's hash, so each release installs a new service worker.
 //! - [`icon_handler`] — serves install icons revalidated on every load:
 //!   their names stay fixed while their bytes change between releases.
-//! - [`notice_handler`] — serves the notices of the logos in the bundle
+//! - [`notice_handler`] — serves the third-party notices of the bundle
 //!   (`ade/NOTICE`), followed by the Apache License.
 //! - [`asset_handler`] — serves `/assets/<file>` with an
 //!   `immutable` cache header (Vite emits content-hashed filenames).

@@ -262,7 +262,13 @@ impl ChatOutcome {
     /// (a stream past its time limit, which the provider may have run) carry
     /// other codes and are not refusals.
     pub fn refused_as_invalid(&self) -> bool {
-        self.failed_with_nothing_produced()
+        !self.streamed && self.rejected_by_provider()
+    }
+
+    /// As [`Self::refused_as_invalid`], also after a keepalive: a provider
+    /// that takes a while over a large request pings before it refuses.
+    pub fn rejected_by_provider(&self) -> bool {
+        self.produced_nothing()
             && self.error.as_ref().is_some_and(|error| {
                 error.kind == Some(ErrorKind::Permanent)
                     && matches!(
@@ -273,8 +279,11 @@ impl ChatOutcome {
     }
 
     fn failed_with_nothing_produced(&self) -> bool {
+        !self.streamed && self.produced_nothing()
+    }
+
+    fn produced_nothing(&self) -> bool {
         !self.ok
-            && !self.streamed
             && self.retried_usage.is_none()
             && self
                 .message

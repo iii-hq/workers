@@ -1,4 +1,4 @@
-ADE third-party notices: the logos in the console
+ADE third-party notices
 
 The logos of harnesses and model services belong to their companies and are
 used to name them. iii's own is iii's.
@@ -33,6 +33,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+web/src/lib/attachments/paste.ts takes the reading of a copied picture's HTML
+from T3 Code too (apps/web/src/components/chat/composerAttachmentFiles.ts), under
+the same license.
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at

@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/shadcn/dialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { attachmentsFromFiles } from '@/lib/attachments/from-files'
 import { withOwnNames } from '@/lib/attachments/names'
+import { pastedParts } from '@/lib/attachments/paste'
 import { recentFolderPaths } from '@/lib/backend/folders'
 import { formatBinding } from '@/lib/keybindings/bindings'
 import { isSendEvent, sendBinding, useSendKey } from '@/lib/send-key'
@@ -264,10 +265,9 @@ export function NewChatDialog({
           }}
           // A pasted screenshot or file attaches, as it does in the composer.
           onPaste={async (event) => {
-            const files = Array.from(event.clipboardData.files)
-            if (files.length === 0) return
-            event.preventDefault()
-            attach(await attachmentsFromFiles(files))
+            const { files, text } = pastedParts(event.clipboardData)
+            if (!text) event.preventDefault()
+            if (files.length > 0) attach(await attachmentsFromFiles(files))
           }}
           rows={6}
           className="min-h-44 w-full resize-none bg-transparent px-4 py-3 text-sm leading-6 text-foreground outline-none placeholder:text-ink-ghost"

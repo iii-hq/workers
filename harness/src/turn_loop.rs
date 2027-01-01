@@ -581,6 +581,8 @@ struct GeneratedStep {
     /// The stored reply of a redelivered step, not a new generation: it was
     /// counted when it generated, or by [`restore_checkpoints`].
     replayed: bool,
+    /// The pictures this generation was refused over.
+    refused_pictures: Vec<String>,
 }
 
 pub async fn run_step(
@@ -983,6 +985,7 @@ async fn generate_step(
     if crate::window::strips_thinking_at_compaction(&record.options.model) {
         crate::window::strip_thinking_logged_before(&mut window, &entries[..anchor.record_index]);
     }
+    crate::refused_pictures::leave_out(&record, &entries, &mut window.candidate);
 
     // Build every deterministic model-facing input before context assembly.
     // Everything the model is shown is append-only: the system prompt is the
@@ -1440,6 +1443,14 @@ async fn generate_step(
         let hook_appended = !new_notices.is_empty();
         let mut gen_messages = assembled.messages.clone();
         gen_messages.extend(new_notices.iter().map(|(_, m)| m.clone()));
+        if crate::refused_pictures::leave_out_of_request(
+            &record.refused_pictures,
+            &mut gen_messages,
+        ) {
+            // The slots name messages by what they were.
+            source_hints.slots.clear();
+            source_hints.complete = false;
+        }
 
         // Post-assembly invariant guard: providers reject a context where an
         // assistant function_call has no function_result, or a function_result
@@ -1902,6 +1913,8 @@ async fn generate_step(
     if let Some(reservation) = budget_reservation.as_ref() {
         boxed(|| crate::budget::settle_send(deps, reservation, &outcome)).await?;
     }
+    let refused_pictures =
+        crate::refused_pictures::refused(&outcome, &sent_messages, &record.refused_pictures);
     // The account ledger (D133): `claude-code` usage carries no cost.
     boxed(|| crate::accounts::record_usage(deps, &record, &outcome.message)).await;
     // The daily usage ledger (`harness::metrics::usage`), under the root.
@@ -2109,6 +2122,7 @@ async fn generate_step(
         durable_abort,
         guard: _guard,
         replayed: false,
+        refused_pictures,
     })))
 }
 
@@ -2279,6 +2293,7 @@ async fn replay_step(
         durable_abort: false,
         guard,
         replayed: true,
+        refused_pictures: Vec::new(),
     }))
 }
 
@@ -2400,6 +2415,7 @@ async fn finish_step(
         durable_abort,
         guard: _guard,
         replayed,
+        refused_pictures,
     } = *generated;
     if !replayed {
         record.turn_count += 1;
@@ -2409,6 +2425,19 @@ async fn finish_step(
     if cancel_requested(record.abort, durable_abort, outcome.message.stop_reason) {
         record.abort = true;
         return Box::pin(finalize_cancelled(deps, &session, &mut record, "cancelled")).await;
+    }
+    // A provider that will not read a picture gets the step again without it,
+    // uncounted like a refused schema below.
+    if !refused_pictures.is_empty() {
+        record.turn_count = record.turn_count.saturating_sub(1);
+        tracing::info!(
+            session_id = %record.session_id,
+            turn_id = %record.turn_id,
+            pictures = refused_pictures.len(),
+            "the provider refused a picture; retrying without it"
+        );
+        record.refused_pictures.add(refused_pictures, &outcome);
+        return Box::pin(advance(deps, &mut record)).await;
     }
     // A provider that will not take the native JSON schema (Anthropic refuses
     // `oneOf`, `not`, recursion) refused before producing anything: ask again,
@@ -2422,6 +2451,8 @@ async fn finish_step(
         && outcome.refused_as_invalid()
     {
         record.native_json_refused = true;
+        // The schema may be what the refusals before this one were about.
+        record.refused_pictures = Default::default();
         // Replayed outcomes are never refusals, so this one was counted above.
         record.turn_count = record.turn_count.saturating_sub(1);
         tracing::info!(
@@ -2527,6 +2558,24 @@ async fn finish_step(
             failure,
         ))
         .await;
+    }
+
+    // Only now is it known that the pictures were what the provider refused.
+    // One that can't be written stays owed to the turn's next reply. After the
+    // last one the next turn is refused once more, and tells it then: failing
+    // the step would ask the model for the reply again.
+    if !record.refused_pictures.is_empty()
+        && Box::pin(session.append_custom(
+            &record.session_id,
+            "notice",
+            crate::refused_pictures::notice(&record, &outcome.message.provider),
+            &ids::pictures_left_out_entry_id(&record.turn_id, payload.step),
+            Some(&origin(&record.turn_id)),
+        ))
+        .await
+        .is_ok()
+    {
+        record.refused_pictures = Default::default();
     }
 
     if let Some((attempt, entry)) = end_transient_streak(&mut record) {

@@ -164,6 +164,12 @@ pub fn length_cut_entry_id(turn_id: &str, step: u64) -> String {
     format!("e_{turn_id}_{step}_length_cut")
 }
 
+/// The notice that step `step` was answered without the pictures its provider
+/// refused: `e_<turn_id>_<step>_pictures_left_out`.
+pub fn pictures_left_out_entry_id(turn_id: &str, step: u64) -> String {
+    format!("e_{turn_id}_{step}_pictures_left_out")
+}
+
 /// User-visible lifecycle entries for one transient recovery attempt.
 pub fn transient_recovery_entry_id(turn_id: &str, attempt: u32, outcome: &str) -> String {
     format!(

@@ -59,6 +59,7 @@ import {
 } from '@/lib/new-chat-mode'
 import { requestOnboardingWizard } from '@/lib/onboarding/open'
 import { filterAllowlistCandidates } from '@/lib/permissions/allowlist-filter'
+import { saveShrinksPictures, useShrinksPictures } from '@/lib/picture-size'
 import { type SendKey, saveSendKey, useSendKey } from '@/lib/send-key'
 import {
   loadUiSoundsEnabled,
@@ -171,6 +172,7 @@ export function ConsoleSettingsTab({
   const [autocompactOpen, setAutocompactOpen] = useState(false)
   const newChatMode = useNewChatMode()
   const sendKey = useSendKey()
+  const shrinksPictures = useShrinksPictures()
   const sendKeyOptions = useMemo(buildSendKeyOptions, [])
 
   // Deployment defaults from the approval-gate configuration entry (single source).
@@ -554,6 +556,24 @@ export function ConsoleSettingsTab({
                   ))}
                 </SelectContent>
               </Select>
+            }
+          />
+          <SettingsRow
+            id={GENERAL_ANCHOR.shrinkPictures}
+            label="Shrink large pictures"
+            description={
+              shrinksPictures
+                ? 'Attached pictures are sent at the size models read.'
+                : 'Pictures keep their own size. Over 3.5 MB they are compressed, and Claude refuses more than 20 at once if one is over 3,000 px.'
+            }
+            control={
+              <Switch
+                aria-label="Shrink large pictures"
+                checked={shrinksPictures}
+                onCheckedChange={(checked) =>
+                  saveShrinksPictures(checked === true)
+                }
+              />
             }
           />
         </SettingsList>

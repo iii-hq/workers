@@ -69,6 +69,7 @@ pub mod prompt;
 pub mod queue;
 pub mod quiet_traces;
 pub mod reconcile;
+pub mod refused_pictures;
 pub mod said;
 pub mod sender_note;
 pub mod session_status;

@@ -816,6 +816,14 @@ pub struct TurnRecord {
     /// is retried that way at most once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native_json_refused: bool,
+    /// The pictures the provider refused in this turn, left out of its later
+    /// requests. Emptied once a reply came without them and the transcript's
+    /// notice keeps them ([`crate::refused_pictures`]).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::refused_pictures::RefusedPictures::is_empty"
+    )]
+    pub refused_pictures: crate::refused_pictures::RefusedPictures,
     /// The step whose `harness::ask` was accepted (its card is shown). Read
     /// back to end the turn on the question, also when the step is
     /// redelivered after a crash.
@@ -1079,6 +1087,7 @@ pub(crate) mod tests {
             transient_resumes_total: 0,
             length_cuts: 0,
             native_json_refused: false,
+            refused_pictures: Default::default(),
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,

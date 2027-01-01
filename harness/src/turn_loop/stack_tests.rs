@@ -11,6 +11,7 @@ mod agent_validator;
 mod gate_away;
 mod outside;
 mod outside_feed;
+mod refused_picture;
 
 #[test]
 fn completion_future_keeps_finalization_out_of_its_inline_state() {
@@ -253,6 +254,7 @@ async fn complete_child(parent_prompt_present: bool) {
         durable_abort: false,
         guard: deps.locks.guard("child").await,
         replayed: false,
+        refused_pictures: Vec::new(),
     });
     let deps = Arc::new(deps);
     let generated = Arc::new(Mutex::new(Some(generated)));

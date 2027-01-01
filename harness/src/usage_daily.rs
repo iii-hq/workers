@@ -473,9 +473,11 @@ pub async fn record_generation(
         };
         let key = model_key(provider, model);
         let subagent = (root != record.session_id).then_some(record.session_id.as_str());
-        // A JSON step asked again after a refused schema is not the turn's
-        // start again: the refused attempt already counted it.
-        let turn_start = record.turn_count == 0 && !record.native_json_refused;
+        // A step asked again is not the turn's start again. One refused over
+        // a picture may not have been counted: it seldom has a usage.
+        let turn_start = record.turn_count == 0
+            && !record.native_json_refused
+            && !record.refused_pictures.counted;
         update_row(deps, &root, |row| {
             row.add_generation_of_turn(&key, message.usage.as_ref(), subagent, turn_start);
         })

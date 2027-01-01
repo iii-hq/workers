@@ -59,6 +59,7 @@ import {
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
+import { createDraftUploads } from '@/lib/attachments/draft-uploads'
 import { inNameOrder } from '@/lib/attachments/names'
 import { uploadAttachments } from '@/lib/attachments/store'
 import { setConversationAccount } from '@/lib/backend/claude-accounts'
@@ -2128,6 +2129,12 @@ export interface ConversationsApi {
    * is nothing to restore.
    */
   getDraftAttachments: (id: string) => Attachment[] | undefined
+  /**
+   * The files of a message about to be stored. One whose upload the draft had
+   * started comes back with that upload's id, once it is done, so the send
+   * does not store it a second time.
+   */
+  takeDraftUploads: (attachments: Attachment[]) => Promise<Attachment[]>
 }
 
 /**
@@ -2699,6 +2706,7 @@ export function useConversations(
   /** Per-session tail of the chip uploads, so two attach gestures in a row
       store their files one at a time and the list is saved once, after. */
   const draftUploadChainRef = useRef(new Map<string, Promise<void>>())
+  const [draftUploads] = useState(createDraftUploads)
   const lastSavedDraftRef = useRef(new Map<string, SavedDraft>())
   /** The stored files a session came with, before this tab changed its list. */
   const loadedDraftFilesRef = useRef(new Map<string, Attachment[]>())
@@ -5391,16 +5399,13 @@ export function useConversations(
               (a) => a.file && !a.attachmentId && !failed.has(a.id),
             )
             if (!chip) break
-            const stored = await uploadAttachments(
-              id,
-              [chip],
-              undefined,
-              undefined,
-              chips,
+            const stored = await draftUploads.start(chip, () =>
+              uploadAttachments(id, [chip], undefined, undefined, chips),
             )
             const uploaded = stored.uploaded[0]
             if (!uploaded) {
               failed.add(chip.id)
+              draftUploads.failed(chip.id)
               if (import.meta.env.DEV) {
                 console.warn(
                   '[conversations] draft attachment upload failed',
@@ -5415,7 +5420,10 @@ export function useConversations(
               // while this ran.
               ...(uploaded.name === chip.name ? {} : { name: uploaded.name }),
             })
+            const unwanted = draftUploads.stored(chip.id, Boolean(patched))
             if (!patched) {
+              // It went out with a message, which takes this copy.
+              if (!unwanted) continue
               // Removed from the composer while its bytes were in flight:
               // nothing references the copy, so it goes straight back out.
               void deleteAttachment({
@@ -5448,7 +5456,7 @@ export function useConversations(
         })
       chain.set(id, tail)
     },
-    [patchConversation, queueDraftSave, keepUnsentChips],
+    [patchConversation, queueDraftSave, draftUploads, keepUnsentChips],
   )
 
   const setDraftAttachments = useCallback(
@@ -5465,6 +5473,7 @@ export function useConversations(
       if (!draftAttachmentsRef.current.get(id))
         loadedDraftFilesRef.current.set(id, previous)
       const next = draftAttachmentsRef.current.set(id, attachments)
+      draftUploads.changed(previous, next, change.reason)
       if (!sameIds(idsOf(previous), idsOf(next))) noteWritten(id)
       // The record mirrors the live list so ChatView can hand ids and bytes
       // learned later back to the composer, and so a not-yet-refreshed
@@ -5494,6 +5503,7 @@ export function useConversations(
       patchConversation,
       storeDraftAttachments,
       queueDraftSave,
+      draftUploads,
       keepUnsentChips,
     ],
   )
@@ -5587,6 +5597,7 @@ export function useConversations(
     setDraftText,
     getDraftText,
     setDraftAttachments,
+    takeDraftUploads: draftUploads.take,
     getDraftAttachments,
   }
 }

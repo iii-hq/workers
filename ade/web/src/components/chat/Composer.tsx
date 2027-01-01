@@ -48,6 +48,7 @@ import {
   splitOversized,
 } from '@/lib/attachments/from-files'
 import { withOwnNames } from '@/lib/attachments/names'
+import { photoNotice } from '@/lib/attachments/photo-notice'
 import { chipsInOrder, promptPieces } from '@/lib/attachments/placement'
 import {
   attachmentsFromPromptClipboard,
@@ -1080,13 +1081,24 @@ export function Composer({
   // send, after the message is in the transcript. What was turned away, and
   // why, shows at the top of the card until the next attach or a dismiss.
   const [attachNotice, setAttachNotice] = useState<string | null>(null)
+  const attachCountRef = useRef(0)
   const handleAttach = useCallback(
     (picked: Attachment[], placement: AttachmentPlacement = 'caret') => {
       if (picked.length === 0) return
       const { fit, notice } = splitOversized(picked)
       setAttachNotice(notice)
+      const attach = ++attachCountRef.current
       if (fit.length === 0) return
       const next = withOwnNames(fit, attachmentsRef.current)
+      // A photo the browser can't convert stays attached (the agent can still
+      // open the file), but the person hears before sending.
+      void photoNotice(next).then((photos) => {
+        const still = attachmentsRef.current.some(({ id }) =>
+          next.some((attached) => attached.id === id),
+        )
+        if (!photos || !still || attach !== attachCountRef.current) return
+        setAttachNotice(notice ? `${notice} ${photos}` : photos)
+      })
       updateAttachments([...attachmentsRef.current, ...next], {
         reason: 'attach',
       })
@@ -1699,7 +1711,10 @@ export function Composer({
                 label="Dismiss notice"
                 tooltip={false}
                 size="sm"
-                onClick={() => setAttachNotice(null)}
+                onClick={() => {
+                  attachCountRef.current++
+                  setAttachNotice(null)
+                }}
               >
                 <X aria-hidden />
               </IconButton>

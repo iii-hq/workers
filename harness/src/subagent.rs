@@ -1676,6 +1676,7 @@ mod tests {
             transient_resumes_total: 0,
             length_cuts: 0,
             native_json_refused: false,
+            refused_pictures: Default::default(),
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,

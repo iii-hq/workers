@@ -167,3 +167,17 @@ describe('Settings › Chat › Skip permission prompts', () => {
     expect(document.getElementById(GENERAL_ANCHOR.skipPermissions)).toBeNull()
   })
 })
+
+describe('Settings › Chat › Shrink large pictures', () => {
+  it('is on until somebody switches it off, and says what that means', () => {
+    const row = () => document.getElementById(GENERAL_ANCHOR.shrinkPictures)
+    const toggle = () => row()?.querySelector<HTMLElement>('[role="switch"]')
+    expect(toggle()?.getAttribute('aria-checked')).toBe('true')
+    expect(row()?.textContent).toContain('the size models read')
+    act(() => toggle()?.click())
+    expect(toggle()?.getAttribute('aria-checked')).toBe('false')
+    expect(row()?.textContent).toContain('keep their own size')
+    act(() => toggle()?.click())
+    expect(row()?.textContent).toContain('the size models read')
+  })
+})

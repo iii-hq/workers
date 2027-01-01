@@ -3194,31 +3194,42 @@ export function ChatView({
         // says what the send is doing — storing each file, then reading them
         // for the model — so a slow upload never reads as a dropped message.
         // A queued send has no bubble yet (its draft chip stands in).
-        const newIds = payload.attachments
-          .filter((a) => a.file && !a.attachmentId)
-          .map((a) => a.id)
+        const unstored = (files: Attachment[]) =>
+          files.filter((a) => a.file && !a.attachmentId).map((a) => a.id)
         const showUpload = (upload: MessagePatch['upload']) => {
           if (!willQueue) onPatchMessage(conversationId, userMsg.id, { upload })
         }
         let uploadSettled = false
         try {
+          // One the draft was still storing goes out with that copy.
+          const pendingIds = unstored(payload.attachments)
+          if (pendingIds.length > 0) {
+            showUpload({
+              phase: 'uploading',
+              done: 0,
+              total: pendingIds.length,
+              pendingIds,
+            })
+          }
+          const attachments =
+            (await conversationsCtx?.takeDraftUploads(payload.attachments)) ??
+            payload.attachments
+          const newIds = unstored(attachments)
+          const total = pendingIds.length
+          const taken = total - newIds.length
           const stored = await uploadAttachments(
             sessionId,
-            payload.attachments,
+            attachments,
             undefined,
-            ({ done, total }) =>
+            ({ done }) =>
               showUpload({
                 phase: 'uploading',
-                done,
+                done: taken + done,
                 total,
                 pendingIds: newIds.slice(done),
               }),
           )
-          showUpload({
-            phase: 'reading',
-            done: newIds.length,
-            total: newIds.length,
-          })
+          showUpload({ phase: 'reading', done: total, total })
           if (stored.blocks.length > 0) attachedFiles = stored.blocks
           for (const failure of stored.failures) {
             onAppendMessage(
@@ -3235,7 +3246,7 @@ export function ChatView({
           // chip scrolls into view, instead of pulling every past screenshot
           // on open.
           const expanded = await expandAttachments(
-            linkStoredAttachments(payload.attachments, stored.uploaded),
+            linkStoredAttachments(attachments, stored.uploaded),
             {
               vision: visionRef.current.supports,
               model: visionRef.current.model,

@@ -22,6 +22,7 @@ import {
   isImageAttachment,
 } from './images'
 import { expandPdfAttachments, isPdfAttachment } from './pdf'
+import { isTextFile } from './recognise'
 import { extensionOf, failureBlock, reportDropped } from './shared'
 import { expandTextAttachments, isTextAttachment } from './text'
 
@@ -82,7 +83,8 @@ export type AttachmentKind = 'pdf' | 'document' | 'image' | 'text' | 'unknown'
  * structure only their worker can reconstruct. Markup — SVG, HTML, XML — is
  * text a model reads directly, and is worth more as characters than as a
  * picture it may not be able to decode. A raster image is worth more as pixels
- * than as the bytes underneath. Everything else that is text goes in as text.
+ * than as the bytes underneath. Everything else that is text goes in as text;
+ * what is `unknown` by name and type is recognised by its bytes when it is sent.
  */
 export function classifyAttachment(attachment: Attachment): AttachmentKind {
   if (isPdfAttachment(attachment)) return 'pdf'
@@ -135,8 +137,12 @@ export async function expandAttachments(
   if (withBytes.length === 0) return EMPTY_EXPANSION
 
   const byKind = new Map<AttachmentKind, Attachment[]>()
-  for (const attachment of withBytes) {
-    const kind = classifyAttachment(attachment)
+  for (let attachment of withBytes) {
+    let kind = classifyAttachment(attachment)
+    if (kind === 'unknown' && (await isTextFile(attachment.file as File))) {
+      kind = 'text'
+      attachment = { ...attachment, type: 'text/plain' }
+    }
     byKind.set(kind, [...(byKind.get(kind) ?? []), attachment])
   }
   const of = (kind: AttachmentKind) => byKind.get(kind) ?? []
