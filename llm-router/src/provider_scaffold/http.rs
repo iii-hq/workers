@@ -239,7 +239,7 @@ mod tests {
             "127.0.0.1:8317/v1/responses",
             "localhost:8317/v1/responses",
             "//127.0.0.1:8317/v1/responses",
-            "ws://127.0.0.1:8317/v1/responses",
+            "ws://127.0.0.1:1/v1/responses",
             "http://",
             "sk-key",
             "",
