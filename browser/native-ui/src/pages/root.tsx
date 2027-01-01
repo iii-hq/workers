@@ -32,6 +32,7 @@ import {
   type SessionStopped,
   type SessionUpdated,
 } from '../api'
+import { filmOf, followRecordings, readRecordings } from '../recordings'
 import {
   closeNow,
   desk,
@@ -51,7 +52,7 @@ import {
 import { ChromiumSetup, useChromium } from './chromium'
 import { NewTab } from './new'
 import { TabPage } from './tab'
-import { Foot, Grid, ListError, Middle, NewTabButton, newTabMenu, TabList } from './tabs'
+import { Foot, Grid, ListError, Middle, NewTabButton, newTabMenu, RecordingsButton, TabList } from './tabs'
 
 const PANEL = 'tabs-panel'
 
@@ -83,7 +84,7 @@ export function RootPage() {
   }
 
   // The rows follow the tabs and the selection, where a list draws them.
-  if (!grid) createEffect(() => tabs.set(rowsOf(sessions(), selected())))
+  if (!grid) createEffect(() => tabs.set(rowsOf(sessions(), selected(), (id) => filmOf(id) !== undefined)))
 
   // Live only while some page of the app is on screen: the four lifecycle
   // functions, unfiltered, then one read; visible again observes and reads again.
@@ -102,6 +103,11 @@ export function RootPage() {
     })
   })
 
+  // What is being recorded, by whomever, while somebody looks.
+  createEffect(() => {
+    if (iii.env.visible && ready()) onCleanup(followRecordings())
+  })
+
   // Nobody looks any more: a tab that was closed doesn't wait for its Undo.
   createEffect(() => {
     if (!iii.env.visible) closeNow()
@@ -112,7 +118,9 @@ export function RootPage() {
     on(
       () => iii.env.online,
       (now, before) => {
-        if (now && before === false && iii.env.visible) refreshSoon(0)
+        if (!now || before !== false || !iii.env.visible) return
+        refreshSoon(0)
+        void readRecordings()
       },
     ),
   )
@@ -144,6 +152,7 @@ export function RootPage() {
     <Column testTag="tabs-panel" width={desk() ? 248 : 300}>
       <Row height={52} gap={4} padding={[0, 8, 0, 16]}>
         <Text role="heading" weight={1} text="Browser" />
+        <RecordingsButton />
         <NewTabButton />
         <Show when={open()}>
           <IconButton
@@ -170,6 +179,9 @@ export function RootPage() {
         <Show when={ready()}>
           <Show when={!grid}>
             <NewTabButton />
+          </Show>
+          <Show when={!beside()}>
+            <RecordingsButton />
           </Show>
           <IconButton
             testTag="browser-menu"
