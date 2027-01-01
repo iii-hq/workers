@@ -150,7 +150,7 @@ fn own_effect(
             (false, false) => None,
         };
     }
-    if running && needs(record, workers) {
+    if running && needs(record, workers, owners) {
         return Some(Effect::MayEnd);
     }
     cut.then_some(Effect::CallCut)
@@ -167,17 +167,39 @@ fn owned_by(call: &CallCheckpoint, worker: &str, owners: &Owners) -> bool {
         .is_some_and(|owner| owner == worker)
 }
 
-/// Whether the turn's next step calls one of `workers`.
-fn needs(record: &TurnRecord, workers: &BTreeSet<&str>) -> bool {
-    let provider = match record.options.provider.as_deref() {
+/// Whether the turn's next step, or the answer it streams now, needs one of
+/// `workers`.
+fn needs(record: &TurnRecord, workers: &BTreeSet<&str>, owners: &Owners) -> bool {
+    EVERY_STEP.iter().any(|worker| workers.contains(worker))
+        || runs_provider(record.options.provider.as_deref(), workers, owners)
+}
+
+/// Whether one of `workers` runs `provider`. The router calls
+/// `provider::<id>::stream` by its id, so the worker that registered it counts,
+/// whatever its name: Cursor's is `cursor`. `None`: the router picked the
+/// provider and the turn does not say which, so any worker with one counts.
+fn runs_provider(provider: Option<&str>, workers: &BTreeSet<&str>, owners: &Owners) -> bool {
+    let mut registered = owners
+        .iter()
+        .filter(|((_, function_id), _)| {
+            let id = function_id
+                .strip_prefix("provider::")
+                .and_then(|rest| rest.strip_suffix("::stream"));
+            id.is_some_and(|id| provider.is_none_or(|provider| provider == id))
+        })
+        .map(|(_, worker)| worker.as_str())
+        .peekable();
+    if registered.peek().is_some() {
+        return registered.any(|worker| workers.contains(worker));
+    }
+    // Nobody has it registered now, or the list could not be read.
+    match provider {
         // `opencode_go` runs in `provider-opencode-go`.
         Some(provider) => {
             workers.contains(format!("provider-{}", provider.replace('_', "-")).as_str())
         }
-        // The router picked it, and the turn does not say which.
         None => workers.iter().any(|worker| worker.starts_with("provider-")),
-    };
-    provider || EVERY_STEP.iter().any(|worker| workers.contains(worker))
+    }
 }
 
 /// `read`, or `None` when it fails or takes too long, with a line in the log.
@@ -309,12 +331,16 @@ async fn own_chats(deps: &Deps, workers: &BTreeSet<&str>, stop: bool) -> (Vec<Fo
     .await;
     let mut all = records.iter().all(Option::is_some);
     let records: Vec<TurnRecord> = records.into_iter().flatten().flatten().collect();
-    let calling = records
-        .iter()
-        .flat_map(|record| record.calls.values())
-        .any(|call| call.state == CallState::Dispatched);
+    // A running turn needs its provider's worker, a call under way its function's.
+    let at_work = records.iter().any(|record| {
+        record.status == TurnStatus::Running
+            || record
+                .calls
+                .values()
+                .any(|call| call.state == CallState::Dispatched)
+    });
     let mut owners = Owners::new();
-    if calling {
+    if at_work {
         let engine = deps.engine().await;
         let read = async {
             engine.function_owners().await.ok_or_else(|| {

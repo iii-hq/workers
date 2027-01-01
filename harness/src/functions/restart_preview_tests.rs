@@ -158,6 +158,41 @@ async fn iiis_own_turns_go_on_after_the_harness_and_may_end_without_what_a_step_
     );
 }
 
+// Prevents: no question before a restart of `cursor` while a chat streams one of
+// its models, because the worker is not called `provider-cursor`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_providers_worker_is_the_one_that_registered_it() {
+    let stack = stack(json!({}), false).await;
+    let own = [("Fix the login form", "iii", Effect::MayEnd)];
+    {
+        let mut data = stack.data.lock().unwrap();
+        for (provider, worker) in [("cursor", "cursor"), ("anthropic", "provider-anthropic")] {
+            let stream = format!("provider::{provider}::stream");
+            data.owners.insert(stream, worker.into());
+        }
+    }
+    // By its own provider only, or by any when the turn does not name it.
+    for (provider, reached) in [
+        (json!("cursor"), vec!["cursor"]),
+        (json!("anthropic"), vec!["provider-anthropic"]),
+        (json!(null), vec!["cursor", "provider-anthropic"]),
+        // Not registered now: its name says it.
+        (json!("openai"), vec!["provider-openai"]),
+    ] {
+        let named = provider.clone();
+        own_turn(&stack, |turn| turn["options"]["provider"] = named);
+        for worker in ["cursor", "provider-anthropic", "provider-openai", "ide"] {
+            let answer = preview(&stack, &[worker], false).await;
+            let expected = if reached.contains(&worker) {
+                &own[..]
+            } else {
+                &[]
+            };
+            assert_eq!(rows(&answer), expected, "{provider} {worker}");
+        }
+    }
+}
+
 // Prevents: "it goes on by itself" for a chat whose command is cut: after the
 // harness's restart nobody knows how it ended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
