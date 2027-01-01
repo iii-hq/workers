@@ -199,6 +199,7 @@ describe('ChatPanel on a phone', () => {
       })
     mocks.isPhone = true
     await onTheList(ids, activeId)
+    await then(() => {})
     await then(() => mocks.discard('closed'))
     await then(() => mocks.discard('open'))
     expect(shown('blank')).toBe(false)
