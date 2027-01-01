@@ -35,10 +35,10 @@ longer waits on.
 
 ## Event functions
 
-`approval::on-pending-created` and `approval::on-pending-resolved` are
-private functions: only this worker calls them, and anyone may observe them.
+`approval::on-pending-created`, `approval::on-pending-resolved` and
+`approval::on-settings-changed` are private functions: only this worker calls them, and anyone may observe them.
 Each handler returns the event it is called with, so an observer's `input`
-and `output` are both the event. Neither takes args; select events with
+and `output` are both the event. None takes args; select events with
 filters. The worker calls each function only while something observes it.
 iii's delivery is fire-and-forget, at-most-once (drops are counted per
 function and reason) and **unordered** — reconcile with one
@@ -68,6 +68,19 @@ A pending call left the inbox. Called **exactly once per record** — your
 badge-clearing logic can trust it. Event: ids plus
 `outcome: "allow" | "deny" | "aborted"`, operator `reason` (deny
 only), `session_metadata`, `resolved_at`.
+
+### `approval::on-settings-changed`
+
+A settings function wrote or cleared a session's settings, or session deletion
+removed them. The event carries `session_id`, `event_id` and `changed_at` (epoch
+milliseconds). It takes no args. Filter on `input.session_id`. It carries no
+settings or `session_metadata`.
+
+Observe first, then read `approval::get-settings` once. Read again on each event
+and after reconnecting. Delivery is unordered and nothing is replayed. To act
+once, remember each `event_id` and compare with `settings.event_id` in the read.
+Two changes can have the same `changed_at`. An unchanged record and a change
+to configuration defaults raise no event.
 
 ### Observing them
 

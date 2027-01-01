@@ -1,0 +1,54 @@
+{
+  "description": "Called after a session's approval settings (mode, lists, let-through) are stored or cleared, including on session deletion. No args. Filter on input.session_id. Nothing is replayed. Observe first, then read approval::get-settings once and again on each event or reconnect. The same change keeps its event_id across deliveries.",
+  "function_id": "approval::on-settings-changed",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Event of `approval::on-settings-changed` — a session's stored settings were changed or dropped. Delivery is unordered, so it names no value: read `approval::get-settings` for what holds.",
+    "properties": {
+      "changed_at": {
+        "description": "ms epoch",
+        "format": "int64",
+        "type": "integer"
+      },
+      "event_id": {
+        "description": "Identifies this change across deliveries, even within the same millisecond.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "changed_at",
+      "event_id",
+      "session_id"
+    ],
+    "title": "SettingsChangedEvent",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Event of `approval::on-settings-changed` — a session's stored settings were changed or dropped. Delivery is unordered, so it names no value: read `approval::get-settings` for what holds.",
+    "properties": {
+      "changed_at": {
+        "description": "ms epoch",
+        "format": "int64",
+        "type": "integer"
+      },
+      "event_id": {
+        "description": "Identifies this change across deliveries, even within the same millisecond.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "changed_at",
+      "event_id",
+      "session_id"
+    ],
+    "title": "SettingsChangedEvent",
+    "type": "object"
+  }
+}

@@ -31,7 +31,8 @@ optional policy function for calls no rule matched, under a deployment
 floor no mode lifts (`never`, `always_ask`); a decision
 plane (`approval::resolve` + settings RPCs, human/console-only); and an
 **ephemeral** pending inbox (state scope `approval_pending`, two event
-functions) that exists only while calls are held. It never executes the held
+functions) that exists only while calls are held. A third event function
+says when a session's settings changed. It never executes the held
 function itself — on allow it asks the harness to release the call through
 its own call pipeline (`harness::function::resolve`, `action: "execute"`); on
 deny it delivers an `is_error` result. No decision history is kept: the
@@ -49,6 +50,8 @@ flowchart LR
   R -- "execute / deliver" --> H
   R -- "delete (emit gate)" --> S
   R -. "approval::on-pending-resolved" .-> N
+  UI -- "settings RPCs" --> P[(approval_settings)]
+  P -. "approval::on-settings-changed" .-> N
   C[(configuration entry\napproval-gate)] -. "reactive reload" .-> G
 ```
 

@@ -15,8 +15,9 @@
 //!      is a required boot dependency: a failed register/fetch aborts
 //!      startup — the gate must run on a known, authoritative policy
 //!      surface, never a guessed one.
-//!   4. Register the two event functions (`approval::on-pending-created`,
-//!      `approval::on-pending-resolved`) — first, because the function
+//!   4. Register the event functions (`approval::on-pending-created`,
+//!      `approval::on-pending-resolved`,
+//!      `approval::on-settings-changed`) — first, because the function
 //!      handlers call them through the emitter.
 //!   5. Register the 13 `approval::*` functions (each reads the live config
 //!      snapshot per call).
@@ -222,7 +223,7 @@ async fn main() -> Result<()> {
     // snapshot cell.
     configuration::observe_config_changes(&iii, cell);
 
-    tracing::info!("approval-gate ready: 13 approval::* functions + 2 event functions");
+    tracing::info!("approval-gate ready: 13 approval::* functions + 3 event functions");
 
     tokio::signal::ctrl_c().await?;
     tracing::info!("approval-gate shutting down");

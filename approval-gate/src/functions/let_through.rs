@@ -13,13 +13,12 @@ pub async fn handle(
     deps: &Deps,
     req: LetThroughRequest,
 ) -> Result<SettingsResponse, ApprovalError> {
-    let cfg = deps.config().await;
     let limits_ask = req.limits;
-    let settings =
-        settings::materialize_and(deps.iii.as_ref(), &req.session_id, &cfg, |base, _| {
-            ApprovalSettings { limits_ask, ..base }
-        })
-        .await?;
+    let settings = settings::change(deps, &req.session_id, |base, _| ApprovalSettings {
+        limits_ask,
+        ..base
+    })
+    .await?;
     Ok(SettingsResponse { settings })
 }
 

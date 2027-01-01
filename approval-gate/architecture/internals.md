@@ -21,7 +21,7 @@ For maintainers changing this worker. The integration contract lives in
 | `pending.rs` | Inbox record store: `get`/`put`/`list_all` and **`delete_with_gate`** — the single deletion helper. |
 | `config.rs` | The single `WorkerConfig` (Path B): serde + schemars schema, `from_yaml`/`from_json` (parse, then the checks serde cannot express)/`to_json`/`json_schema` and `permissions()` (compiles the inline `rules`). |
 | `configuration.rs` | `configuration` worker integration: `register_config` / `fetch_config`, the `ConfigCell` snapshot, `reloadable`, the typed, re-fetching `approval::on-config-change` handler and its observer of `configuration::on-updated`, and the fixed observers of the harness hook functions. |
-| `events.rs` | The two event functions (private, handler returns the event), the `EventSink` trait + `Emitter` (Void-action calls, made only while observed). |
+| `events.rs` | The three event functions (private, handler returns the event), the `EventSink` trait + `Emitter` (Void-action calls, made only while observed). |
 | `functions/` | One file per `approval::*` function; `mod.rs` holds `Deps` and the typed registration helper. |
 | `main.rs` | Boot order: register+fetch config (fatal) → event functions → functions → hook/session observers → `observe_config_changes` (last). |
 
@@ -243,13 +243,19 @@ unreadable rule for it, and no `allow` scoped to `auto` without `args`
 instead. `user_click` entries always count. Reads — including the gate's hot path and
 `get_settings` — never write. The first mutation materializes the record
 from the **current** defaults, applies the change, and writes the whole
-record once (`materialize_and`); from then on the stored record wins and
+record once (`settings::change`); from then on the stored record wins and
 later seed changes don't retroactively edit it, except that a mutation starts
 from `effective`, so it drops the seeds that no longer count (one left in
 would swallow a person's `add-always-allow` for the same function). Mutations use a **strict**
 read (a state outage errors rather than re-seeding over an unreadable
 record); the gate uses a **tolerant** read (outage degrades to defaults —
 manual mode allows nothing extra, so degradation can't widen access).
+
+A changed record gets a fresh UUID in `event_id` before it is written. Defaults
+and older records have none. Clearing a record names the removed revision with
+a `clear:` prefix, allocating a UUID at deletion if the old record has none.
+The event keeps its id across deliveries. If a write or delete loses its reply,
+the gate checks state under the same lock and announces only a confirmed change.
 
 Mutation helpers are immutable: `with_grant` (idempotent on exact
 `function_id`) and `without_grant` return new lists.

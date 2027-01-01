@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { errText, isFunctionNotFound } from './errors'
+import { errText, isFunctionNotFound, isUnanswered } from './errors'
 
 describe('isFunctionNotFound', () => {
   it('recognises the engine code on the outer envelope', () => {
@@ -83,5 +83,17 @@ describe('errText', () => {
     const cyclic: Record<string, unknown> = {}
     cyclic.self = cyclic
     expect(errText(cyclic)).toBe('Unknown error')
+  })
+})
+
+describe('isUnanswered', () => {
+  it.each([
+    ['TIMEOUT', true],
+    ['invocation_stopped', true],
+    ['invocation_error', true],
+    ['invocation_failed', false],
+    ['function_not_found', false],
+  ])('%s: %s', (code, unanswered) => {
+    expect(isUnanswered({ code, message: 'x' })).toBe(unanswered)
   })
 })

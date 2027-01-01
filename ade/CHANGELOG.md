@@ -269,6 +269,11 @@
   above the composer, on its card and on its task. They kept the name it was spawned with.
 - **No empty space above a reply that was fed no memory.** The memory worker notes the bank also when
   it recalled nothing, and the reply got a header line with nothing in it.
+- **No permission mode shows before it is known.** While the first read ran, and after it failed, the
+  composer showed "Manual", whatever the chat's mode was. It now says "Loading" and asks again until
+  `approval-gate` answers. A change that was refused, or that got no answer and doesn't hold, says so
+  in a line above the composer beside the mode that does. The default mode in Settings says "Loading"
+  too.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
   rejects a key by answering with no models; when its `refresh_models` fails instead
   (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"
@@ -280,6 +285,11 @@
 - **The clean-up of answered side chats no longer lists every chat.** On opening and after each
   break in the connection it read all sessions, a page at a time, to find the few it looks after.
   It asks for those alone.
+- **A permission mode changes in every window.** `approval-gate` says when a chat's settings changed
+  (`approval::on-settings-changed`), so a chat that is open twice shows a mode that was picked in the
+  other window, and a pick that was stored late. An older gate doesn't say so. The mode is then read
+  when the chat opens, after a break, when a pick fails, and when an answer speaks of another mode; a
+  pick that got no answer and is stored later shows once the chat is opened again.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose

@@ -34,7 +34,7 @@ pub async fn handle(
     deps: &Deps,
     event: SessionDeletedEvent,
 ) -> Result<EventAck, crate::error::ApprovalError> {
-    if let Err(e) = settings::clear(deps.iii.as_ref(), &event.session_id).await {
+    if let Err(e) = settings::clear(deps, &event.session_id).await {
         tracing::warn!(session_id = %event.session_id, error = %e, "settings purge failed");
     }
     if let Err(e) =
@@ -134,6 +134,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn purges_grant_denied_memory_and_only_the_sessions_attempt_counters() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
+            state_set(&stack.iii, SETTINGS_SCOPE, "s_1", json!({ "mode": "auto" })).await;
             state_set(
                 &stack.iii,
                 filesystem_access_state::DENIED_SCOPE,
@@ -165,6 +166,12 @@ mod tests {
             .await
             .unwrap();
 
+            assert!(wait_for(3_000, || !log_snapshot(&stack.settings_changed).is_empty()).await);
+            settle().await;
+            let events = log_snapshot(&stack.settings_changed);
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0]["session_id"], "s_1");
+            assert!(events[0]["event_id"].as_str().unwrap().starts_with("clear:"));
             assert!(state_get(&stack.iii, filesystem_access_state::DENIED_SCOPE, "s_1")
                 .await
                 .is_null());

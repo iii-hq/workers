@@ -3,7 +3,7 @@
 //! session" directory list and the per-call re-ask attempt counter.
 //!
 //! Both scopes follow the same read-modify-write discipline as
-//! `settings.rs` (materialize_and) — the crate has no atomic `state::update`
+//! `settings.rs` (`change`) — the crate has no atomic `state::update`
 //! wrapper today (`state.rs` exposes only get/set/delete/list) and these
 //! counters are a soft cap, not a security boundary, so a tolerant RMW is
 //! the same tradeoff the codebase already makes elsewhere. See

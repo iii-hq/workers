@@ -18,7 +18,9 @@ use serde_json::{Value, json};
 use tokio::sync::{OnceCell, RwLock};
 
 use crate::configuration::{self, ConfigCell};
-use crate::events::{self, Emitter, ON_PENDING_CREATED_FN, ON_PENDING_RESOLVED_FN};
+use crate::events::{
+    self, Emitter, ON_PENDING_CREATED_FN, ON_PENDING_RESOLVED_FN, ON_SETTINGS_CHANGED_FN,
+};
 use crate::functions::{self, Deps};
 
 pub struct Engine {
@@ -461,6 +463,8 @@ pub struct TestStack {
     pub created: CallLog,
     /// `approval::on-pending-resolved` events, delivered as output.
     pub resolved: CallLog,
+    /// `approval::on-settings-changed` events, delivered as output.
+    pub settings_changed: CallLog,
     _harness_workers: TestWorkers,
 }
 
@@ -657,12 +661,27 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
             }),
         );
     }
-    // The recorders observe both event functions; wait until each observer
+    let settings_changed: CallLog = Arc::default();
+    {
+        let log = settings_changed.clone();
+        iii.register_function(
+            "recorder::on_settings_changed",
+            RegisterFunction::new_async(move |req: Value| {
+                let log = log.clone();
+                async move {
+                    log_push(&log, req["output"].clone());
+                    Ok::<_, iii_sdk::errors::Error>(Value::Null)
+                }
+            }),
+        );
+    }
+    // The recorders observe the event functions; wait until each observer
     // is active, so the emitter (which calls only while observed) reaches
     // them from the first test step on.
     for (function_id, recorder) in [
         (ON_PENDING_CREATED_FN, "recorder::on_created"),
         (ON_PENDING_RESOLVED_FN, "recorder::on_resolved"),
+        (ON_SETTINGS_CHANGED_FN, "recorder::on_settings_changed"),
     ] {
         let handle = iii.observe(
             Source::function(function_id).capture([Capture::Output]),
@@ -731,6 +750,7 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
         pending_at_resolve,
         created,
         resolved,
+        settings_changed,
         _harness_workers: harness_workers,
     }
 }

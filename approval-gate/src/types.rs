@@ -100,6 +100,9 @@ pub struct ApprovalSettings {
     /// ms epoch
     #[serde(default)]
     pub mode_set_at: i64,
+    /// Id of the change that wrote this record. Absent on defaults and older records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -278,6 +281,18 @@ pub struct PendingResolvedEvent {
     pub session_metadata: Option<JsonMap>,
     /// ms epoch
     pub resolved_at: i64,
+}
+
+/// Event of `approval::on-settings-changed` — a session's stored settings
+/// were changed or dropped. Delivery is unordered, so it names no value:
+/// read `approval::get-settings` for what holds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SettingsChangedEvent {
+    /// Identifies this change across deliveries, even within the same millisecond.
+    pub event_id: String,
+    pub session_id: String,
+    /// ms epoch
+    pub changed_at: i64,
 }
 
 // ---------------------------------------------------------------------------

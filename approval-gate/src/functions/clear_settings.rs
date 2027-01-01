@@ -11,7 +11,7 @@ pub async fn handle(
     deps: &Deps,
     req: ClearSettingsRequest,
 ) -> Result<ClearSettingsResponse, ApprovalError> {
-    let cleared = settings::clear(deps.iii.as_ref(), &req.session_id).await?;
+    let cleared = settings::clear(deps, &req.session_id).await?;
     Ok(ClearSettingsResponse { cleared })
 }
 

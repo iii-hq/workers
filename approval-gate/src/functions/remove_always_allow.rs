@@ -13,19 +13,15 @@ pub async fn handle(
     req: AlwaysAllowMutationRequest,
 ) -> Result<SettingsResponse, ApprovalError> {
     super::validate_namespace(req.namespace.as_deref())?;
-    let cfg = deps.config().await;
-    let settings =
-        settings::materialize_and(deps.iii.as_ref(), &req.session_id, &cfg, |base, _now| {
-            ApprovalSettings {
-                always_allow: without_grant(
-                    &base.always_allow,
-                    req.namespace.as_deref(),
-                    &req.function_id,
-                ),
-                ..base
-            }
-        })
-        .await?;
+    let settings = settings::change(deps, &req.session_id, |base, _now| ApprovalSettings {
+        always_allow: without_grant(
+            &base.always_allow,
+            req.namespace.as_deref(),
+            &req.function_id,
+        ),
+        ..base
+    })
+    .await?;
     Ok(SettingsResponse { settings })
 }
 

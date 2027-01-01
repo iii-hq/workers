@@ -16,20 +16,16 @@ pub async fn handle(
             "function_id must be a non-empty string".to_string(),
         ));
     }
-    let cfg = deps.config().await;
-    let settings =
-        settings::materialize_and(deps.iii.as_ref(), &req.session_id, &cfg, |base, now| {
-            ApprovalSettings {
-                always_allow: with_grant(
-                    &base.always_allow,
-                    req.namespace.as_deref(),
-                    &req.function_id,
-                    now,
-                ),
-                ..base
-            }
-        })
-        .await?;
+    let settings = settings::change(deps, &req.session_id, |base, now| ApprovalSettings {
+        always_allow: with_grant(
+            &base.always_allow,
+            req.namespace.as_deref(),
+            &req.function_id,
+            now,
+        ),
+        ..base
+    })
+    .await?;
     Ok(SettingsResponse { settings })
 }
 
