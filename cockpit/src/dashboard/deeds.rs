@@ -7,10 +7,10 @@ use std::cmp::Ordering;
 
 use serde_json::Value;
 
-use crate::change::Record;
-use crate::model::{PAGE, View};
-use crate::said::{Telling, text};
-use crate::words::line;
+use crate::dashboard::change::Record;
+use crate::dashboard::model::{PAGE, View};
+use crate::dashboard::said::{Telling, text};
+use crate::dashboard::words::line;
 
 pub const NOTHING: &str = "Changed nothing";
 pub const NOBODY_LOOKS: &str = "No device shows Home now";

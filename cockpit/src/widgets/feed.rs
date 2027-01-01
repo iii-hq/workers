@@ -27,12 +27,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::broker::{At, No, codes, not_put_away, seen};
-use crate::error::codes::NOT_FOUND;
-use crate::functions::{About, Spec};
-use crate::lists::{does_more, never, not_told};
-use crate::shelf::Widget;
-use crate::worker::Worker;
+use crate::widgets::broker::{At, No, codes, not_put_away, seen};
+use crate::widgets::error::codes::NOT_FOUND;
+use crate::widgets::functions::{About, Spec};
+use crate::widgets::lists::{does_more, never, not_told};
+use crate::widgets::shelf::Widget;
+use crate::widgets::worker::Worker;
 
 pub const FEED: &str = "widget::feed";
 /// The harness, observing for a conversation while none of its turns does.
@@ -232,7 +232,7 @@ impl Feeds {
 
     /// The widget and where it is drawn, when it may observe what `args` names.
     async fn allowed(&self, args: &FeedArgs) -> Result<(Widget, At), ObserveRejection> {
-        let away = |refusal: crate::error::Refusal| no(codes::GATE_AWAY, refusal.message);
+        let away = |refusal: crate::widgets::error::Refusal| no(codes::GATE_AWAY, refusal.message);
         let widget = self.worker.behind(&args.pass).await.map_err(away)?;
         let (widget, at) = widget.map_err(rejection)?;
         let id = &args.r#fn;

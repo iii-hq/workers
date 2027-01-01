@@ -22,6 +22,7 @@ const WORKER_NAMESPACES: &[&str] = &[
     "claude",
     "claude-code",
     "cli",
+    "cockpit",
     "code-runner",
     "coder",
     "codex",

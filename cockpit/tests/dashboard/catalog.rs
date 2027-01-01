@@ -3,12 +3,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iii_home::bus::{Answer, Bus, Event, Outgoing};
-use iii_home::catalog::Catalog;
-use iii_home::model::{Board, By};
-use iii_home::presence::{Device, Looking, Presence, Said};
-use iii_home::said::Telling;
-use iii_home::{deeds, look};
+use cockpit::dashboard::bus::{Answer, Bus, Event, Outgoing};
+use cockpit::dashboard::catalog::Catalog;
+use cockpit::dashboard::model::{Board, By};
+use cockpit::dashboard::presence::{Device, Looking, Presence, Said};
+use cockpit::dashboard::said::Telling;
+use cockpit::dashboard::{deeds, look};
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 

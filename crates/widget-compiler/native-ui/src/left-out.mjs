@@ -2,11 +2,11 @@ import HAD from './had.json' with { type: 'json' }
 
 /**
  * What the SDK has and a widget that an agent wrote doesn't, with what the
- * agent does instead. The compiler says these words (`src/compiler/check.rs`).
+ * agent does instead. The compiler says these words (`src/check.rs`).
  *
  * This keeps a mistake from being drawn. What keeps a hostile script in is the
  * host, which lets a widget reach `widget::call` and `widget::feed` alone (see
- * the wire contract in ../../README.md).
+ * the wire contract in cockpit/docs/widgets.md).
  */
 const LEFT_OUT = {
   defineApp: 'End the file with the component: export default function Main() { … }',

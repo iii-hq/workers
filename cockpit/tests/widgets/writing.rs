@@ -1,22 +1,20 @@
 //! `widgets::write` and what follows it.
 
-mod support;
-
 use std::collections::HashMap;
 use std::fs;
 use std::sync::Arc;
 
+use crate::support::mini::Mini;
+use crate::support::{Bench, PHONE, TALK, bench, draws, ids, source, writing};
+use cockpit::widgets::broker::At;
+use cockpit::widgets::error::{Refusal, codes};
+use cockpit::widgets::functions;
+use cockpit::widgets::others::Decision;
+use cockpit::widgets::shelf::Place;
+use cockpit::widgets::worker::{App, Can, Does, Writing};
 use iii_sdk::{InitOptions, register_worker};
-use iii_widgets::broker::At;
-use iii_widgets::error::{Refusal, codes};
-use iii_widgets::functions;
-use iii_widgets::others::Decision;
-use iii_widgets::sdk::TABLE;
-use iii_widgets::shelf::Place;
-use iii_widgets::worker::{App, Can, Does, Writing};
+use iii_widget_compiler::sdk::TABLE;
 use serde_json::{Value, json};
-use support::mini::Mini;
-use support::{Bench, PHONE, TALK, bench, draws, ids, source, writing};
 
 async fn refusal(bench: &Bench, writing: Writing) -> Refusal {
     match bench.worker.write(writing).await {

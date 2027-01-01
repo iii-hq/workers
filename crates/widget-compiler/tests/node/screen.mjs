@@ -1,4 +1,4 @@
-// One screen of the iii app, for tests/support/app.rs, which is the app: the
+// One screen of the iii app, for cockpit/tests/widgets/support/app.rs, which is the app: the
 // SDK's test host runs the script in the file named first. Lines of JSON come
 // in, what to do, and go out, what the script asks and what came of each.
 import { readFileSync } from 'node:fs'
@@ -9,7 +9,7 @@ import { drawn, keep } from './rules.mjs'
 /**
  * A script reaches the app by the SDK alone: it has no `eval`, no `globalThis`
  * and no name of what the app put there. For the test of what holds one that
- * found the way all the same (tests/widgets/escape.tsx), here it is.
+ * found the way all the same (cockpit/tests/widgets/widgets/escape.tsx), here it is.
  */
 const FOUND = "Object.defineProperty(Object.prototype, 'outside', { value: (...all) => __iiiui_request(...all) });\n"
 

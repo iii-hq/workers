@@ -1,5 +1,5 @@
 //! The iii app, as far as a widget goes: it opens one, runs its script in the
-//! SDK's test host (`tests/node/screen.mjs`), and keeps the rules that every
+//! SDK's test host (`crates/widget-compiler/tests/node/screen.mjs`), and keeps the rules that every
 //! host of the README's wire contract does.
 
 use std::collections::HashMap;
@@ -67,7 +67,7 @@ impl App {
         let node = Command::new("node")
             .arg(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/tests/node/screen.mjs"
+                "/../crates/widget-compiler/tests/node/screen.mjs"
             ))
             .arg(&file)
             .stdin(Stdio::piped())

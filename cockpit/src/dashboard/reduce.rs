@@ -1,5 +1,5 @@
 //! The reducer: a board and a list of ops, to the board they make. Pure, and
-//! the same in the iii app's devices: `tests/fixtures/ops.json` holds the
+//! the same in the iii app's devices: `tests/dashboard/fixtures/ops.json` holds the
 //! cases every one of them runs.
 //!
 //! *Strictly* (an agent), one op that cannot be done refuses them all.
@@ -11,9 +11,9 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value, json};
 
-use crate::kinds::{Kinds, is_built_in};
-use crate::model::{Board, By, Item, Opens, PAGE, SAW, Temp, View, Who};
-use crate::refusal::{
+use crate::dashboard::kinds::{Kinds, is_built_in};
+use crate::dashboard::model::{Board, By, Item, Opens, PAGE, SAW, Temp, View, Who};
+use crate::dashboard::refusal::{
     BAD_PARAMS, LAST_VIEW, LIMIT, PERSON_ONLY, Refusal, UNKNOWN_VIEW, UNKNOWN_WIDGET, bad_op,
     joined, quoted,
 };

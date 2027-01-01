@@ -1,15 +1,13 @@
 //! `widget::call`: what runs, for whom, and what is refused.
 
-mod support;
-
 use std::sync::Arc;
 use std::time::Duration;
 
-use iii_widgets::broker::{Asked, At};
-use iii_widgets::others::{Called, Outcome};
-use iii_widgets::worker::Worker;
+use crate::support::{Bench, TALK, bench, done, payload, writing};
+use cockpit::widgets::broker::{Asked, At};
+use cockpit::widgets::others::{Called, Outcome};
+use cockpit::widgets::worker::Worker;
 use serde_json::{Value, json};
-use support::{Bench, TALK, bench, done, payload, writing};
 
 const READS: &str = "orders::by-day";
 const CHANGES: &str = "photos::pause";
@@ -179,7 +177,7 @@ async fn a_pass_is_of_one_widget_at_one_version() {
     };
     refused(&call(worker, guessed).await, "pass_gone");
 
-    let again = iii_widgets::worker::Writing {
+    let again = cockpit::widgets::worker::Writing {
         widget_id: Some(screen.id.clone()),
         version: Some(1),
         ..writing(&[READS])

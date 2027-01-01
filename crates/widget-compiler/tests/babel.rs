@@ -4,12 +4,12 @@
 
 use std::process::Command;
 
-/// Runs a script of `tests/node` with the worker's binary.
+/// Runs a script of `tests/node` with the compiler's binary.
 fn node(script: &str) {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/node/");
     let mut node = Command::new("node");
     node.arg(format!("{folder}{script}"))
-        .arg(env!("CARGO_BIN_EXE_widgets"));
+        .arg(env!("CARGO_BIN_EXE_widget-compiler"));
     let ran = match node.output() {
         Ok(ran) => ran,
         Err(error) if std::env::var_os("CI").is_none() => {

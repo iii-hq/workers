@@ -18,15 +18,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, OnceCell};
 
-use crate::bus::{Bus, Event, Outgoing};
-use crate::functions::{Home, event, serve};
-use crate::ideas::Idea;
-use crate::keeper::now_ms;
-use crate::records::{Records, Unavailable};
-use crate::refusal::{
+use crate::dashboard::bus::{Bus, Event, Outgoing};
+use crate::dashboard::functions::{Home, event, serve};
+use crate::dashboard::ideas::Idea;
+use crate::dashboard::keeper::now_ms;
+use crate::dashboard::records::{Records, Unavailable};
+use crate::dashboard::refusal::{
     BAD_CHOICE, HARNESS_UNAVAILABLE, Refusal, STALE, STATE_UNAVAILABLE, TALK_MISSING, TALK_OLD,
 };
-use crate::words::line;
+use crate::dashboard::words::line;
 
 pub mod harnesses;
 pub mod lines;
@@ -1070,7 +1070,7 @@ fn checked(mut who: Who) -> Result<Who, Refusal> {
         if let Some(other) = options.keys().find(|key| !EFFORT.contains(&key.as_str())) {
             let message = format!(
                 "`options` is the effort, {} and nothing else: not {other}",
-                crate::refusal::joined(EFFORT.map(str::to_string))
+                crate::dashboard::refusal::joined(EFFORT.map(str::to_string))
             );
             return Err(bad_choice(message));
         }

@@ -7,11 +7,11 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::change::Record;
-use crate::keeper::Whose;
-use crate::model::{Board, By, Item, View, Who};
-use crate::refusal::joined;
-use crate::table::TABLE;
+use crate::dashboard::change::Record;
+use crate::dashboard::keeper::Whose;
+use crate::dashboard::model::{Board, By, Item, View, Who};
+use crate::dashboard::refusal::joined;
+use crate::dashboard::table::TABLE;
 
 /// Things that a sentence names; it counts the others.
 const MOST_SAID: usize = 3;

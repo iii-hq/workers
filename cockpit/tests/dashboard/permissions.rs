@@ -3,8 +3,8 @@
 
 /// The rules for agents: this worker's, and the ones of the repository.
 const RULES: [&str; 2] = [
-    include_str!("../iii-permissions.yaml"),
     include_str!("../../iii-permissions.yaml"),
+    include_str!("../../../iii-permissions.yaml"),
 ];
 
 const FREE: [&str; 6] = [
@@ -15,7 +15,7 @@ const FREE: [&str; 6] = [
     "home::undo",
     "home::show",
 ];
-const REFUSED: [&str; 14] = [
+const REFUSED: [&str; 15] = [
     "home::import",
     "home::here",
     "home::on-engine-change",
@@ -29,6 +29,7 @@ const REFUSED: [&str; 14] = [
     "home::context::get",
     "home::context::set",
     "home::context::on-changed",
+    "cockpit::state::compare-and-set",
     "home::state::compare-and-set",
 ];
 /// A deny would keep agents from observing them.
@@ -72,7 +73,8 @@ fn both_files_let_agents_arrange_home_and_speak_for_no_device() {
 /// Every function there is, is decided above.
 #[tokio::test]
 async fn no_function_is_forgotten() {
-    let functions = iii_function_titles::registered(async |iii| iii_home::boot::start(iii)).await;
+    let functions =
+        iii_function_titles::registered(async |iii| cockpit::dashboard::boot::start(iii)).await;
     for id in functions.keys() {
         let decided = FREE.iter().chain(&REFUSED).chain(&NO_RULE);
         assert!(decided.clone().any(|known| known == id), "{id}");

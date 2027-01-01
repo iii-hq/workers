@@ -4,9 +4,9 @@
 use std::fmt::Write as _;
 use std::sync::LazyLock;
 
-use crate::compiler::check::closest;
-use crate::error::{Res, bad};
-use crate::sdk::{Component, Prop, TABLE};
+use crate::widgets::error::{Res, bad};
+use iii_widget_compiler::check::closest;
+use iii_widget_compiler::sdk::{Component, Prop, TABLE};
 
 /// Names of one request.
 const NAMES: usize = 12;
@@ -29,7 +29,7 @@ pub const EXAMPLES: [Example; 3] = [
         calls: &["photos::progress", "photos::pause", "photos::resume"],
         observes: &["photos::on-progress"],
         places: &[],
-        source: include_str!("../native-ui/examples/photos.tsx"),
+        source: include_str!("../../../crates/widget-compiler/native-ui/examples/photos.tsx"),
     },
     Example {
         what: "Something to try, with nothing from the engine",
@@ -37,7 +37,7 @@ pub const EXAMPLES: [Example; 3] = [
         calls: &[],
         observes: &[],
         places: &[],
-        source: include_str!("../native-ui/examples/seats.tsx"),
+        source: include_str!("../../../crates/widget-compiler/native-ui/examples/seats.tsx"),
     },
     Example {
         what: "Numbers, read again for another time",
@@ -45,7 +45,7 @@ pub const EXAMPLES: [Example; 3] = [
         calls: &["orders::by-day"],
         observes: &[],
         places: &[],
-        source: include_str!("../native-ui/examples/orders.tsx"),
+        source: include_str!("../../../crates/widget-compiler/native-ui/examples/orders.tsx"),
     },
 ];
 
@@ -56,7 +56,7 @@ pub const PAGE: Example = Example {
     calls: &["shop::sale"],
     observes: &["shop::on-sale"],
     places: &["page"],
-    source: include_str!("../native-ui/examples/sale.tsx"),
+    source: include_str!("../../../crates/widget-compiler/native-ui/examples/sale.tsx"),
 };
 
 pub static TEXT: LazyLock<String> = LazyLock::new(|| {
@@ -220,7 +220,7 @@ fn written(is: &Prop) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compiler::{Options, compile};
+    use iii_widget_compiler::{Options, compile};
 
     #[test]
     fn its_examples_compile_and_their_lists_are_what_they_reach() {

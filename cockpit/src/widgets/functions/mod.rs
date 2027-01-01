@@ -15,9 +15,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::caller::Caller;
-use crate::error::{Res, bad, codes, refuse};
-use crate::worker::Worker;
+use crate::widgets::caller::Caller;
+use crate::widgets::error::{Res, bad, codes, refuse};
+use crate::widgets::worker::Worker;
 
 /// A function as callers see it.
 #[derive(Debug, Clone, Copy)]
@@ -177,9 +177,9 @@ impl Book for Catalog {
 pub fn catalog() -> Vec<Spec> {
     let mut catalog = Catalog::default();
     every(&mut catalog);
-    catalog.0.extend(crate::events::specs());
-    catalog.0.extend(crate::feed::specs());
-    catalog.0.push(crate::bundles::spec());
+    catalog.0.extend(crate::widgets::events::specs());
+    catalog.0.extend(crate::widgets::feed::specs());
+    catalog.0.push(crate::widgets::bundles::spec());
     catalog.0
 }
 

@@ -3,11 +3,11 @@
 
 use serde_json::{Value, json};
 
-use crate::functions::{
+use crate::dashboard::functions::{
     APPLY_FN, GET_FN, HERE_FN, IMPORT_FN, LOOK_FN, ON_CHANGED_FN, ON_SHOW_FN, SHOW_FN, UNDO_FN,
     WIDGETS_FN,
 };
-use crate::{chat, context};
+use crate::dashboard::{chat, context};
 
 const TITLES: [(&str, &str); 19] = [
     (GET_FN, "Read Home"),

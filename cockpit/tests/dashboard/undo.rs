@@ -1,19 +1,17 @@
 //! Undo: whose it is, there and back again, and that the later change of a
 //! thing wins.
 
-mod common;
-
 use std::sync::Arc;
 
-use common::chance::Chance;
-use common::store::Store;
-use common::worker::{Worker, add, agent, ana, asked, code, on, today};
-use iii_home::change::Answer;
-use iii_home::keeper::{Asked, now_ms};
-use iii_home::kinds::Kinds;
-use iii_home::model::{Board, By, Item, View, Who};
-use iii_home::refusal::{self, Refusal};
-use iii_home::said::Titles;
+use crate::common::chance::Chance;
+use crate::common::store::Store;
+use crate::common::worker::{Worker, add, agent, ana, asked, code, on, today};
+use cockpit::dashboard::change::Answer;
+use cockpit::dashboard::keeper::{Asked, now_ms};
+use cockpit::dashboard::kinds::Kinds;
+use cockpit::dashboard::model::{Board, By, Item, View, Who};
+use cockpit::dashboard::refusal::{self, Refusal};
+use cockpit::dashboard::said::Titles;
 use serde_json::{Value, json};
 
 #[tokio::test]
@@ -748,7 +746,7 @@ async fn a_change_that_nobody_knows_the_later_ones_of_is_not_undone() {
     worker.apply(today(), "a").await.unwrap();
     worker.apply(add("tmux"), "b").await.unwrap();
     worker.apply(add("engine"), "c").await.unwrap();
-    store.put("home_changes_02/002", json!(null));
+    store.put("cockpit_changes_02/002", json!(null));
     let refused = worker.undo(Some("b")).await;
     assert_eq!(code(refused), refusal::NOTHING_TO_UNDO);
     assert_eq!(worker.shows().await, ["Today: chat tmux engine"]);

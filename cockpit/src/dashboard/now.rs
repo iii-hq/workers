@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::bus::{Bus, Outgoing};
-use crate::caller::harness_of;
-use crate::words::{ago, unquoted};
+use crate::dashboard::bus::{Bus, Outgoing};
+use crate::dashboard::caller::harness_of;
+use crate::dashboard::words::{ago, unquoted};
 
 /// Nobody waits longer for this part: without both answers it is not there.
 pub const WITHIN: Duration = Duration::from_secs(1);

@@ -4,10 +4,10 @@
 
 use serde_json::Value;
 
-use crate::catalog::Catalog;
-use crate::model::{Board, Item, View};
-use crate::presence::Looking;
-use crate::words::{line, unquoted};
+use crate::dashboard::catalog::Catalog;
+use crate::dashboard::model::{Board, Item, View};
+use crate::dashboard::presence::Looking;
+use crate::dashboard::words::{line, unquoted};
 
 /// Bytes in the whole text.
 const MAX_TEXT: usize = 6 * 1024;

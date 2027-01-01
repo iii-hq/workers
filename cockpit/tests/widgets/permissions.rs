@@ -1,11 +1,11 @@
 //! What an agent may call, said the same in both files of rules.
 
-use iii_widgets::functions::catalog;
+use cockpit::widgets::functions::catalog;
 
 /// The rules for agents: this worker's, and the ones of the repository.
 const RULES: [&str; 2] = [
-    include_str!("../iii-permissions.yaml"),
     include_str!("../../iii-permissions.yaml"),
+    include_str!("../../../iii-permissions.yaml"),
 ];
 
 /// The first rule that is about `id` decides: `Some(true)` lets it through.

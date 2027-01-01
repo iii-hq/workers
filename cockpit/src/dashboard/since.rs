@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::{Value, json};
 
-use crate::model::Board;
+use crate::dashboard::model::Board;
 
 /// A change, as its record has it.
 #[derive(Debug, Clone, Copy)]

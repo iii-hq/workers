@@ -1,16 +1,14 @@
 //! What the person chose for the widgets beside a conversation. With a State
 //! in memory that can fail.
 
-mod common;
-
 use std::sync::Arc;
 
-use common::store::{Fault, Store, Wire};
-use iii_home::context::{Contexts, SetRequest};
-use iii_home::refusal::Refusal;
+use crate::common::store::{Fault, Store, Wire};
+use cockpit::dashboard::context::{Contexts, SetRequest};
+use cockpit::dashboard::refusal::Refusal;
 use serde_json::{Value, json};
 
-const AT: &str = "home_context/choices";
+const AT: &str = "cockpit_context/choices";
 
 fn on(store: &Arc<Store>) -> (Contexts, Arc<Wire>) {
     let wire = Wire::to(store);

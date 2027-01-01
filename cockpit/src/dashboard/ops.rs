@@ -1,11 +1,11 @@
 //! The ops as whoever calls `home::apply` reads them: the schema of what
-//! [`crate::reduce`] does.
+//! [`crate::dashboard::reduce`] does.
 
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::model::Opens;
+use crate::dashboard::model::Opens;
 
 /// One change of Home. `view` is a view's id or name, also of one that an
 /// earlier op of the same call added. At most one of `at` (an index from 0),

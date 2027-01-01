@@ -3,11 +3,11 @@
 //! for a conversation while none of its turns makes it, the person's answer to
 //! what such a call asks, and what is observed meanwhile.
 //!
-//! The harness is the real one. The worker `widgets` is not: a connection of
-//! that name makes the calls that the real one makes (`widgets/src/others.rs`,
-//! `widgets/src/feed.rs`), since that one is a crate of its own, with a
-//! compiler, and this suite would have to build it. `widgets/tests/whole.rs`
-//! has the other half: the real worker, with a harness that stands in, or with
+//! The harness is the real one. The worker of the widgets, `cockpit`, is not: a
+//! connection makes the calls that the real one makes
+//! (`cockpit/src/widgets/others.rs`, `cockpit/src/widgets/feed.rs`), since that
+//! one is a crate of its own, with a compiler, and this suite would have to
+//! build it. `cockpit/tests/widgets/whole.rs` has the other half: the real worker, with a harness that stands in, or with
 //! a real one that `WIDGETS_TEST_HARNESS` names. The state and session-manager
 //! stand in here too: they hold two conversations.
 
@@ -120,7 +120,7 @@ fn photos(iii: &IIIClient, ran: &Ran) {
 }
 
 struct Stack {
-    /// The worker `widgets`.
+    /// The worker of the widgets.
     widgets: Arc<IIIClient>,
     /// The person's own app.
     app: Arc<IIIClient>,

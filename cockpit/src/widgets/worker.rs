@@ -10,14 +10,14 @@ use serde::Serialize;
 use tokio::sync::{Notify, broadcast};
 use tokio::time::Instant;
 
-use crate::broker::{Asked, At, Broker, No, Opened, codes as why, no, pass_gone, seen};
-use crate::compiler::child::{Broken, Compiler};
-use crate::compiler::{Built, Diag, Options};
-use crate::error::{Res, bad, codes, not_found, refuse};
-use crate::events::Changed;
-use crate::lists::{is_an_id, never, not_told, only_reads};
-use crate::others::{Called, Decision, Harness, Kept, Others};
-use crate::shelf::{Draft, Place, Saw, Shelf, Widget, Wrote, now_ms};
+use crate::widgets::broker::{Asked, At, Broker, No, Opened, codes as why, no, pass_gone, seen};
+use crate::widgets::error::{Res, bad, codes, not_found, refuse};
+use crate::widgets::events::Changed;
+use crate::widgets::lists::{is_an_id, never, not_told, only_reads};
+use crate::widgets::others::{Called, Decision, Harness, Kept, Others};
+use crate::widgets::shelf::{Draft, Place, Saw, Shelf, Widget, Wrote, now_ms};
+use iii_widget_compiler::child::{Broken, Compiler};
+use iii_widget_compiler::{Built, Diag, Options};
 
 /// What an agent may write in one file.
 const LONGEST_SOURCE: usize = 64 << 10;

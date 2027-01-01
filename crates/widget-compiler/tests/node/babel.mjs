@@ -30,7 +30,7 @@ function printed(code) {
 }
 
 const screens = globSync(join(repository, '*/native-ui/src/**/*.tsx'))
-const corners = globSync(join(repository, 'widgets/tests/corners/*.tsx'))
+const corners = globSync(join(repository, 'crates/widget-compiler/tests/corners/*.tsx'))
 const wrong = []
 for (const file of [...screens, ...corners]) {
   const source = readFileSync(file, 'utf8')

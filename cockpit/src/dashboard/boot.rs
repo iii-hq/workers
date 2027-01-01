@@ -15,8 +15,8 @@ use serde_json::json;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
-use crate::bus::EngineBus;
-use crate::functions::{self, Home};
+use crate::dashboard::bus::EngineBus;
+use crate::dashboard::functions::{self, Home};
 
 /// Called by the engine when a worker brings functions or takes them with it.
 /// (`engine::on-workers-changed` is called for each `iii call` too.)

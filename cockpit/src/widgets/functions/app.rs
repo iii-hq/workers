@@ -8,12 +8,12 @@ use serde_json::Value;
 
 use super::agents::Row;
 use super::{About, Book};
-use crate::broker::{Asked, At};
-use crate::bundles::Bundle;
-use crate::caller::Caller;
-use crate::error::{Res, bad};
-use crate::others::Called;
-use crate::worker::{Can, These, Worker};
+use crate::widgets::broker::{Asked, At};
+use crate::widgets::bundles::Bundle;
+use crate::widgets::caller::Caller;
+use crate::widgets::error::{Res, bad};
+use crate::widgets::others::Called;
+use crate::widgets::worker::{Can, These, Worker};
 
 /// The one function that a widget's own script reaches by itself.
 pub const CALL: &str = "widget::call";

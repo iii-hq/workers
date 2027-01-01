@@ -1,6 +1,6 @@
 //! The whole way, on an engine: an agent writes a widget, the iii app opens and
 //! draws it, a person touches it, and what it does passes by the harness. The
-//! app is the SDK's test host with the rules of `tests/node/rules.mjs`.
+//! app is the SDK's test host with the rules of `crates/widget-compiler/tests/node/rules.mjs`.
 //!
 //! The harness is a stand-in here. With `WIDGETS_TEST_HARNESS=<url>` and
 //! `WIDGETS_TEST_SESSION=<id>` it is a real one, at `url`, where that
@@ -9,16 +9,14 @@
 //! There, one test at a time (`--exact`): a second `photos` on it is refused.
 //! `WIDGETS_TEST_OTHER=<id>` is another conversation there.
 
-mod support;
-
 use std::sync::{Arc, Mutex};
 
+use crate::support::app::{App, call};
+use crate::support::engine::{Engine, Process, connect, engine, state, until, widgets};
+use crate::support::{TALK, harness};
 use iii_sdk::errors::Error;
 use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
 use serde_json::{Value, json};
-use support::app::{App, call};
-use support::engine::{Engine, Process, connect, engine, until, widgets};
-use support::{TALK, harness};
 use tempfile::TempDir;
 
 struct Stack {
@@ -557,29 +555,11 @@ async fn beside_an_older_harness_nobody_is_taken_for_the_person() {
     );
 }
 
-/// The worker `home`, as far as a page on the Dashboard goes: its views, and the
-/// word of each change.
-fn home(iii: &Arc<IIIClient>) -> Arc<Mutex<Vec<Value>>> {
-    let views: Arc<Mutex<Vec<Value>>> = Arc::default();
-    let all = views.clone();
-    let get = move |_: Value| {
-        let views = all.lock().unwrap().clone();
-        Ok::<_, Error>(json!({ "v": 1, "rev": 1, "views": views, "takes": ["page"] }))
-    };
-    iii.register_function("home::get", RegisterFunction::new(get));
-    let all = views.clone();
-    let apply = move |asked: Value| {
-        for op in asked["ops"].as_array().unwrap() {
-            assert_eq!(op["op"], "remove_view", "{asked}");
-            all.lock().unwrap().retain(|view| view["id"] != op["view"]);
-        }
-        Ok::<_, Error>(json!({}))
-    };
-    iii.register_function("home::apply", RegisterFunction::new(apply));
-    iii.register_function(
-        "home::on-changed",
-        RegisterFunction::new(|told: Value| Ok::<_, Error>(told)).private(),
-    );
+/// The views of the Dashboard that have a page.
+async fn pages(app: &IIIClient) -> Vec<Value> {
+    let home = call(app, "home::get", json!({})).await.unwrap();
+    let mut views = home["views"].as_array().unwrap().clone();
+    views.retain(|view| !view["page"].is_null());
     views
 }
 
@@ -592,6 +572,9 @@ async fn a_deleted_conversation_takes_its_widgets_also_off_the_dashboard() {
     if std::env::var_os("WIDGETS_TEST_HARNESS").is_some() {
         return;
     }
+    let Some(_state) = state(&stack.url, &stack.folder) else {
+        return;
+    };
     let drawing = json!({
         "title": "Hello", "text": "Hello",
         "source": "import { Text } from '@iii-dev/native-ui'\nexport default function Main() {\n  return <Text>Hello, Leo</Text>\n}\n",
@@ -599,14 +582,21 @@ async fn a_deleted_conversation_takes_its_widgets_also_off_the_dashboard() {
     let gone = stack.write(drawing.clone()).await;
     let kept = stack.write(drawing).await;
     let id = kept["widget_id"].as_str().unwrap();
-    let home_worker = connect(&stack.url, "home");
-    let views = home(&home_worker);
-    let saw = json!({ "calls": [], "observes": [] });
-    *views.lock().unwrap() = vec![
-        json!({ "id": "today", "name": "Today", "items": [] }),
-        json!({ "id": "sale", "name": "Hello", "items": [], "page": format!("widgets/{id}"), "saw": saw }),
-    ];
-    // It hears by itself of a `home` that came, and of each change of it.
+    let app = connect(&stack.url, "iii-desktop-1a2b3c4d");
+    let mac = json!({ "id": "mac-1", "name": "Ana's Mac", "form": "computer" });
+    until("the Dashboard", async || {
+        let brought = json!({ "device": mac, "items": [], "saved": true });
+        call(&app, "home::import", brought).await.is_ok()
+    })
+    .await;
+    let change = async |op: Value| {
+        let change = json!({ "device": mac, "ops": [op], "strict": false });
+        call(&app, "home::apply", change).await.unwrap()
+    };
+    let keep = json!({ "op": "add_view", "id": "sale", "name": "Hello", "items": [],
+        "page": format!("widgets/{id}"), "saw": { "calls": [], "observes": [] } });
+    change(keep).await;
+    // It hears by itself of each change of the Dashboard.
     let is_kept = async || {
         let list = call(&stack.iii, "widgets::list", json!({})).await.unwrap();
         let list = list["widgets"].as_array().unwrap().clone();
@@ -616,12 +606,10 @@ async fn a_deleted_conversation_takes_its_widgets_also_off_the_dashboard() {
         its.unwrap()["kept"] == true
     };
     until("the page on the Dashboard", is_kept).await;
-    let sale = views.lock().unwrap().pop().unwrap();
-    let changed = CallRequest::new("home::on-changed", json!({ "rev": 2 }));
-    home_worker.call(changed.clone()).await.unwrap();
+    let off = change(json!({ "op": "remove_view", "view": "sale" })).await;
     until("the page off the Dashboard", async || !is_kept().await).await;
-    views.lock().unwrap().push(sale);
-    home_worker.call(changed).await.unwrap();
+    let back = json!({ "change_id": off["change"]["id"] });
+    call(&app, "home::undo", back).await.unwrap();
     until("the page on the Dashboard again", is_kept).await;
     let named = async |asks| call(&stack.iii, "widgets::kept", asks).await.unwrap();
     let hello = json!({ "widget_id": id, "session_id": TALK, "title": "Hello" });
@@ -662,8 +650,7 @@ async fn a_deleted_conversation_takes_its_widgets_also_off_the_dashboard() {
         );
     }
     until("the view off the Dashboard", async || {
-        views.lock().unwrap().len() == 1
+        pages(&app).await.is_empty()
     })
     .await;
-    assert_eq!(views.lock().unwrap()[0]["id"], "today");
 }

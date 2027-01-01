@@ -1,9 +1,9 @@
 //! `home::apply` says of its ops what the reducer takes.
 
-use iii_home::kinds::Kinds;
-use iii_home::model::{Board, By, Who};
-use iii_home::ops::Op;
-use iii_home::reduce::{Putting, reduce};
+use cockpit::dashboard::kinds::Kinds;
+use cockpit::dashboard::model::{Board, By, Who};
+use cockpit::dashboard::ops::Op;
+use cockpit::dashboard::reduce::{Putting, reduce};
 use serde_json::{Value, json};
 
 /// The keys the reducer names when an op has one that it does not take.

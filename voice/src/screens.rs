@@ -17,7 +17,7 @@ use crate::problem::Problem;
 
 /// How the names of the person's apps begin: the iii app on Android, on
 /// iPhone, iPad and Mac, the one for desktops, and a page in a browser, which
-/// the ADE is. The home worker knows them by the same (`home/src/caller.rs`).
+/// the ADE is. The cockpit worker knows them by the same (`cockpit/src/dashboard/caller.rs`).
 const APPS: [&str; 4] = ["ide-android-", "ide-apple-", "iii-desktop-", "browser:"];
 /// The digits a process id has at most.
 const PID: usize = 7;
@@ -153,7 +153,7 @@ mod tests {
             assert!(!is_screen(other), "{other}");
         }
         // Who may talk is asked of both.
-        let home = include_str!("../../home/src/caller.rs");
+        let home = include_str!("../../cockpit/src/dashboard/caller.rs");
         assert!(home.contains(&format!("const APPS: [&str; 4] = {APPS:?};")));
     }
 

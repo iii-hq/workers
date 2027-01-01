@@ -1,18 +1,16 @@
 //! What is kept, and what is never lost: the keeper over a store that fails.
 
-mod common;
-
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::device::Device;
-use common::store::{Fault, Store};
-use common::worker::{Worker, add, agent, ana, asked, code, shows, today};
-use iii_home::keeper::{Asked, now_ms};
-use iii_home::kinds::{Kinds, Shape};
-use iii_home::model::{Board, By};
-use iii_home::presence;
-use iii_home::refusal;
+use crate::common::device::Device;
+use crate::common::store::{Fault, Store};
+use crate::common::worker::{Worker, add, agent, ana, asked, code, shows, today};
+use cockpit::dashboard::keeper::{Asked, now_ms};
+use cockpit::dashboard::kinds::{Kinds, Shape};
+use cockpit::dashboard::model::{Board, By};
+use cockpit::dashboard::presence;
+use cockpit::dashboard::refusal;
 use serde_json::{Value, json};
 
 #[tokio::test]
@@ -233,7 +231,7 @@ async fn a_change_that_cannot_be_read_is_told_when_it_can_be() {
 
     one.apply(add("tmux"), "").await.unwrap();
     one.apply(add("engine"), "").await.unwrap();
-    store.hides(Some("home_changes_01/001"));
+    store.hides(Some("cockpit_changes_01/001"));
     two.keeper.refresh().await.unwrap_err();
     two.apply(add("folders"), "").await.unwrap();
     assert!(two.wire.told().is_empty(), "nothing goes past it");
@@ -252,7 +250,7 @@ async fn a_change_that_is_never_read_holds_the_others_for_a_minute() {
     two.wire.told();
     one.apply(add("tmux"), "").await.unwrap();
     one.apply(add("engine"), "").await.unwrap();
-    store.hides(Some("home_changes_01/001"));
+    store.hides(Some("cockpit_changes_01/001"));
     tokio::time::pause();
     two.keeper.refresh().await.unwrap_err();
     tokio::time::advance(Duration::from_secs(50)).await;
@@ -278,7 +276,7 @@ async fn the_board_is_told_in_the_place_of_a_last_change_that_is_gone() {
     one.apply(night, "").await.unwrap();
     let last = one.apply(add("tmux"), "mine").await.unwrap();
     for n in ["01/001", "02/002"] {
-        store.put(&format!("home_changes_{n}"), json!(null));
+        store.put(&format!("cockpit_changes_{n}"), json!(null));
     }
     two.keeper.refresh().await.unwrap();
     let told = two.wire.changes();
@@ -305,7 +303,7 @@ async fn the_board_is_told_in_the_place_of_a_last_change_that_is_never_read() {
     two.keeper.refresh().await.unwrap();
     two.wire.told();
     let last = one.apply(add("tmux"), "").await.unwrap().rev;
-    store.hides(Some("home_changes_01/001"));
+    store.hides(Some("cockpit_changes_01/001"));
     tokio::time::pause();
     two.keeper.refresh().await.unwrap_err();
     tokio::time::advance(Duration::from_secs(61)).await;
@@ -460,20 +458,20 @@ async fn at_once() -> (Arc<Store>, Worker) {
     let (one, two) = (Worker::on(&store), Worker::on(&store));
     one.apply(today(), "").await.unwrap();
     two.keeper.refresh().await.unwrap();
-    let before = store.records()["home_board/board"].clone();
+    let before = store.records()["cockpit_board/board"].clone();
     one.apply(add("tmux"), "a").await.unwrap();
-    let after = store.records()["home_board/board"].clone();
-    store.put("home_board/board", before);
-    store.is_overtaken_by("home_board/board", after);
+    let after = store.records()["cockpit_board/board"].clone();
+    store.put("cockpit_board/board", before);
+    store.is_overtaken_by("cockpit_board/board", after);
     two.wire.told();
     (store, two)
 }
 
 /// Breaks the views of the board that is stored.
 fn breaks(store: &Store) {
-    let mut raw = store.records()["home_board/board"].clone();
+    let mut raw = store.records()["cockpit_board/board"].clone();
     raw["board"]["views"] = json!(null);
-    store.put("home_board/board", raw);
+    store.put("cockpit_board/board", raw);
 }
 
 #[tokio::test]
@@ -625,7 +623,7 @@ async fn a_board_made_again_without_any_revision_begins_at_the_time() {
     let store = Arc::new(Store::default());
     // The scopes are claimed by whoever wrote it.
     Worker::on(&store).board().await;
-    store.put("home_board/board", json!("Home"));
+    store.put("cockpit_board/board", json!("Home"));
     let before = now_ms();
     let rev = Worker::on(&store).board().await.rev;
     assert!((before..=now_ms() + 1).contains(&rev), "{rev}");
@@ -637,13 +635,13 @@ async fn what_a_newer_worker_wrote_is_left_alone() {
     let newer = json!({ "v": 2, "tabs": [] });
     // The scopes are claimed by whoever wrote it.
     Worker::on(&store).board().await;
-    store.put("home_board/board", newer.clone());
+    store.put("cockpit_board/board", newer.clone());
     let worker = Worker::on(&store);
     assert_eq!(
         code(worker.apply(today(), "").await),
         refusal::STATE_UNAVAILABLE
     );
-    assert_eq!(store.records()["home_board/board"], newer);
+    assert_eq!(store.records()["cockpit_board/board"], newer);
 }
 
 type Breaks = fn(&mut Value);
@@ -657,7 +655,7 @@ async fn stored_home() -> (Arc<Store>, Worker, Value) {
     worker.apply(night, "b").await.unwrap();
     let ops = json!([{ "op": "add", "view": "Night", "kind": "tmux" }]);
     worker.apply(ops, "c").await.unwrap();
-    let raw = store.records()["home_board/board"].clone();
+    let raw = store.records()["cockpit_board/board"].clone();
     (store, worker, raw)
 }
 
@@ -675,10 +673,10 @@ async fn a_board_that_cannot_be_read_is_made_again_of_its_changes_and_kept_aside
         let (store, worker, mut raw) = stored_home().await;
         let before = worker.board().await.rev;
         breaks(&mut raw);
-        store.put("home_board/board", raw.clone());
+        store.put("cockpit_board/board", raw.clone());
         let worker = Worker::on(&store);
         assert_eq!(worker.shows().await, home, "{what}");
-        assert_eq!(store.records()["home_board/unreadable"], raw, "{what}");
+        assert_eq!(store.records()["cockpit_board/unreadable"], raw, "{what}");
         // A device that has the board of before is behind this one, and hears
         // of it.
         let again = worker.board().await.rev;
@@ -702,10 +700,10 @@ async fn a_board_that_cannot_be_read_is_made_again_of_its_changes_and_kept_aside
 async fn a_view_that_did_not_change_lately_is_as_the_broken_board_has_it() {
     let (store, _, mut raw) = stored_home().await;
     raw["next"] = json!(-1);
-    store.put("home_board/board", raw);
+    store.put("cockpit_board/board", raw);
     // The records of before the last change are gone.
     for n in ["00/000", "01/001"] {
-        store.put(&format!("home_changes_{n}"), json!(null));
+        store.put(&format!("cockpit_changes_{n}"), json!(null));
     }
     let worker = Worker::on(&store);
     let home = ["Today: chat", "Night: engine tmux"];
@@ -718,12 +716,12 @@ async fn a_change_that_was_never_made_is_not_in_what_is_made_again() {
     store.fails([Fault::None, Fault::Away]);
     let refused = worker.apply(add("storage"), "d").await;
     assert_eq!(code(refused), refusal::STATE_UNAVAILABLE);
-    let raw = store.records()["home_board/board"].clone();
+    let raw = store.records()["cockpit_board/board"].clone();
     // The board's own revision tells when the names of the changes are broken.
     for broken in ["/board/v", "/changes"] {
         let mut raw = raw.clone();
         *raw.pointer_mut(broken).unwrap() = json!(null);
-        store.put("home_board/board", raw);
+        store.put("cockpit_board/board", raw);
         let worker = Worker::on(&store);
         assert_eq!(worker.shows().await, ["Today: chat", "Night: engine tmux"]);
     }
@@ -732,14 +730,17 @@ async fn a_change_that_was_never_made_is_not_in_what_is_made_again() {
 #[tokio::test]
 async fn a_board_broken_under_a_worker_is_the_one_it_has_again() {
     let (store, worker, raw) = stored_home().await;
-    store.put("home_board/board", json!({ "v": 1 }));
+    store.put("cockpit_board/board", json!({ "v": 1 }));
     // It finds out when it writes.
     worker.apply(add("folders"), "d").await.unwrap();
     assert_eq!(
         Worker::on(&store).shows().await,
         ["Today: chat folders", "Night: engine tmux"]
     );
-    assert_eq!(store.records()["home_board/unreadable"], json!({ "v": 1 }));
+    assert_eq!(
+        store.records()["cockpit_board/unreadable"],
+        json!({ "v": 1 })
+    );
     worker.undo(Some("c")).await.unwrap();
     assert_eq!(raw["next"], 3);
 }
@@ -752,11 +753,11 @@ async fn what_follows_a_board_made_again_is_the_newest_there_is() {
     behind.board().await;
     one.apply(add("folders"), "").await.unwrap();
     one.apply(add("agents"), "").await.unwrap();
-    store.put("home_board/board", json!("Home"));
+    store.put("cockpit_board/board", json!("Home"));
     behind.keeper.refresh().await.unwrap();
     let done = behind.apply(add("engine"), "").await.unwrap();
     let there = behind.shows().await;
-    store.put("home_board/board", json!("Home"));
+    store.put("cockpit_board/board", json!("Home"));
     let after = Worker::on(&store);
     assert_eq!(after.shows().await, there);
     assert!(after.board().await.rev > done.rev);
@@ -771,11 +772,11 @@ async fn what_follows_a_board_made_again_goes_past_changes_it_did_not_name() {
     one.apply(add("folders"), "").await.unwrap();
     one.apply(add("agents"), "").await.unwrap();
     old["board"]["views"][0]["items"] = json!(3);
-    store.put("home_board/board", old);
+    store.put("cockpit_board/board", old);
     behind.keeper.refresh().await.unwrap();
     behind.apply(add("engine"), "").await.unwrap();
     let there = behind.shows().await;
-    store.put("home_board/board", json!("Home"));
+    store.put("cockpit_board/board", json!("Home"));
     assert_eq!(Worker::on(&store).shows().await, there);
 }
 
@@ -786,13 +787,13 @@ async fn a_board_made_again_is_above_every_change_there_is() {
     // One that is not the last, and one that the board does not name.
     for (at, named) in [("01/001", 3), ("02/002", 1)] {
         let (store, _, mut raw) = stored_home().await;
-        let at = format!("home_changes_{at}");
+        let at = format!("cockpit_changes_{at}");
         let mut change = store.records()[&at].clone();
         change["changed"]["rev"] = json!(ahead);
         store.put(&at, change);
         raw["changes"].as_array_mut().unwrap().truncate(named);
         raw["board"]["views"] = json!(null);
-        store.put("home_board/board", raw);
+        store.put("cockpit_board/board", raw);
         assert_eq!(Worker::on(&store).board().await.rev, ahead + 1, "{at}");
     }
 }
@@ -807,10 +808,10 @@ async fn two_that_are_behind_do_not_make_two_boards_of_one_revision() {
     let three = Worker::on(&store);
     three.board().await;
     one.apply(add("agents"), "").await.unwrap();
-    store.put("home_board/board", json!("Home"));
+    store.put("cockpit_board/board", json!("Home"));
     three.keeper.refresh().await.unwrap();
     tokio::time::sleep(Duration::from_millis(5)).await;
-    store.put("home_board/board", json!("Home"));
+    store.put("cockpit_board/board", json!("Home"));
     two.keeper.refresh().await.unwrap();
     assert!(two.board().await.rev > three.board().await.rev);
 }
@@ -821,9 +822,9 @@ async fn an_old_board_that_is_broken_does_not_bring_its_revision_back() {
     let before = worker.board().await.rev;
     raw["board"]["rev"] = json!(7);
     raw["board"]["views"] = json!(3);
-    store.put("home_board/board", raw);
+    store.put("cockpit_board/board", raw);
     for n in ["00/000", "01/001", "02/002"] {
-        store.put(&format!("home_changes_{n}"), json!(null));
+        store.put(&format!("cockpit_changes_{n}"), json!(null));
     }
     worker.keeper.refresh().await.unwrap();
     assert!(worker.board().await.rev > before);
@@ -843,9 +844,9 @@ async fn a_worker_that_is_behind_makes_the_board_again_above_what_devices_have()
         behind.wire.told();
         one.apply(add("folders"), "").await.unwrap();
         let last = one.apply(add("agents"), "").await.unwrap().rev;
-        let mut raw = store.records()["home_board/board"].clone();
+        let mut raw = store.records()["cockpit_board/board"].clone();
         breaks(&mut raw);
-        store.put("home_board/board", raw);
+        store.put("cockpit_board/board", raw);
 
         behind.keeper.refresh().await.unwrap();
         let board = behind.board().await;
@@ -869,7 +870,7 @@ async fn numbers_that_make_no_sense_stop_nothing() {
     for kept in raw["changes"].as_array_mut().unwrap() {
         kept["rev"] = json!(0);
     }
-    store.put("home_board/board", raw);
+    store.put("cockpit_board/board", raw);
     let worker = Worker::on(&store);
     worker.board().await;
     worker.apply(add("folders"), "").await.unwrap();

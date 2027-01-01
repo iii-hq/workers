@@ -115,7 +115,7 @@ pub async fn engine() -> Option<Engine> {
 
 /// This worker, as it is installed: its own process on `url`.
 pub async fn widgets(url: &str, folder: &TempDir) -> Process {
-    let process = Command::new(env!("CARGO_BIN_EXE_widgets"))
+    let process = Command::new(env!("CARGO_BIN_EXE_cockpit"))
         .args(["--url", url, "--data-dir"])
         .arg(folder.path())
         .env("RUST_LOG", "warn")
@@ -134,4 +134,31 @@ pub async fn widgets(url: &str, folder: &TempDir) -> Process {
     .await;
     probe.shutdown_async().await;
     process
+}
+
+/// State, which the Dashboard is kept in. `None`: there is none to test with
+/// here (`III_STATE_BIN`).
+pub fn state(url: &str, folder: &TempDir) -> Option<Process> {
+    let built = concat!(env!("CARGO_MANIFEST_DIR"), "/../state/target/debug/state");
+    let binary = std::env::var_os("III_STATE_BIN").unwrap_or_else(|| built.into());
+    if !std::path::Path::new(&binary).is_file() {
+        assert!(
+            std::env::var_os("III_E2E_REQUIRE").is_none(),
+            "e2e requires a state worker (III_STATE_BIN)"
+        );
+        eprintln!("skipped, for there is no state worker here (III_STATE_BIN)");
+        return None;
+    }
+    let config = folder.path().join("state.yaml");
+    let memory = json!({ "adapter": { "name": "kv", "config": { "store_method": "in_memory" } } });
+    std::fs::write(&config, memory.to_string()).unwrap();
+    let process = Command::new(binary)
+        .args(["--url", url, "--config"])
+        .arg(&config)
+        .current_dir(folder.path())
+        .env("RUST_LOG", "warn")
+        .env("III_TELEMETRY_ENABLED", "false")
+        .stdout(Stdio::null())
+        .spawn();
+    Some(Process(process.unwrap()))
 }

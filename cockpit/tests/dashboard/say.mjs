@@ -1,5 +1,5 @@
 // A widget's settings read as one sentence, from its `say`: what the iii app's three devices do in the form of a
-// widget. tests/fixtures/say.json holds the cases they run too; tests/declared.mjs reads every sentence there is.
+// widget. tests/dashboard/fixtures/say.json holds the cases they run too; tests/dashboard/declared.mjs reads every sentence there is.
 
 const SLOT = /^\{([a-z][A-Za-z0-9_-]*)(?:(:)([^|]*)(\|.*)?)?\}$/s
 

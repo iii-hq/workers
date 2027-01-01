@@ -1,13 +1,11 @@
 //! The worker against an engine and State of its own: see `common/live.rs`.
 
-mod common;
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::live::{Live, call, call_as_agent};
-use iii_home::bus::{Bus, EngineBus, Event};
-use iii_home::model::Board;
+use crate::common::live::{Live, call, call_as_agent};
+use cockpit::dashboard::bus::{Bus, EngineBus, Event};
+use cockpit::dashboard::model::Board;
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::IIIConnectionState;
 use iii_sdk::{Capture, IIIClient, ObserverOptions, RegisterFunction, Source};
@@ -601,7 +599,7 @@ async fn the_person_is_only_who_is_known_to_be_one_of_their_apps() {
 /// that has the page takes it off when it is gone.
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
-async fn a_page_is_kept_by_the_person_and_taken_off_by_its_worker() {
+async fn a_page_is_kept_by_the_person_and_taken_off_by_a_worker() {
     let Some(live) = Live::start().await else {
         return;
     };
@@ -617,7 +615,6 @@ async fn a_page_is_kept_by_the_person_and_taken_off_by_its_worker() {
         json!({ "ops": [op], "strict": false })
     };
     let off = |view: &str| json!({ "ops": [{ "op": "remove_view", "view": view }] });
-    let widgets = live.connect("widgets").await;
     let billing = live.connect("billing").await;
     for (who, kept) in [
         (
@@ -631,8 +628,6 @@ async fn a_page_is_kept_by_the_person_and_taken_off_by_its_worker() {
     }
     let refused = live.cli(false, "home::apply", &keep("c")).unwrap();
     assert_eq!(refused["skipped"][0]["code"], "HOME_PERSON_ONLY");
-    let refused = call(&widgets, "home::apply", keep("d")).await;
-    assert_eq!(code(refused), "HOME_PERSON_ONLY");
     assert_eq!(get(&desktop).await.views.len(), 1);
 
     let kept = call(&desktop, "home::apply", keep("sale")).await.unwrap();
@@ -651,17 +646,7 @@ async fn a_page_is_kept_by_the_person_and_taken_off_by_its_worker() {
     let fits = call(&desktop, "home::widgets", fits).await.unwrap();
     assert_eq!(fits["fits"], json!([]));
 
-    // Its worker takes off that one and nothing else, and does nothing more.
-    for wrong in [
-        off("today"),
-        json!({ "ops": [{ "op": "remove_view", "view": "sale" }, { "op": "remove_view", "view": "Today" }] }),
-        json!({ "ops": [{ "op": "set_view", "view": "sale", "name": "Mine" }] }),
-    ] {
-        let refused = call(&widgets, "home::apply", wrong).await;
-        assert_eq!(code(refused), "HOME_PERSON_ONLY");
-    }
-    assert_eq!(get(&desktop).await.views.len(), 2);
-    let gone = call(&widgets, "home::apply", off("sale")).await.unwrap();
+    let gone = call(&billing, "home::apply", off("sale")).await.unwrap();
     assert_eq!(get(&desktop).await.views.len(), 1);
 
     // Whoever takes the change back brings back all of it.
@@ -917,7 +902,7 @@ async fn two_devices_at_once_lose_nothing_and_end_the_same() {
     let mut heard = start;
     for event in changes.lock().unwrap().iter() {
         assert_eq!(event["prev_rev"], heard.rev);
-        let views: Vec<iii_home::model::View> =
+        let views: Vec<cockpit::dashboard::model::View> =
             serde_json::from_value(event["views"].clone()).unwrap();
         for view in views {
             match heard.views.iter_mut().find(|old| old.id == view.id) {
@@ -1007,8 +992,8 @@ async fn a_state_that_keeps_nothing_gets_home_again() {
     live.start_state("in_memory");
     let kept = get(&iii).await;
     live.until("Home is written again", async || {
-        let ask = json!({ "scope": "home_board", "key": "board" });
-        let stored = call(&iii, "home::state::get", ask).await;
+        let ask = json!({ "scope": "cockpit_board", "key": "board" });
+        let stored = call(&iii, "cockpit::state::get", ask).await;
         stored.is_ok_and(|stored| stored["board"] == json!(kept))
     })
     .await;
@@ -1144,14 +1129,16 @@ async fn a_stored_board_that_cannot_be_read_is_made_again() {
     call(&iii, "home::apply", add("tmux", "a")).await.unwrap();
     let kept = get(&iii).await;
 
-    let at = |key: &str| json!({ "scope": "home_board", "key": key });
-    let stored = call(&iii, "home::state::get", at("board")).await.unwrap();
+    let at = |key: &str| json!({ "scope": "cockpit_board", "key": key });
+    let stored = call(&iii, "cockpit::state::get", at("board"))
+        .await
+        .unwrap();
     let mut broken = stored.clone();
     broken["board"]["views"][1]["items"] = json!("none");
     let mut write = at("board");
     write["expected"] = stored;
     write["value"] = broken.clone();
-    let written = call(&iii, "home::state::compare-and-set", write).await;
+    let written = call(&iii, "cockpit::state::compare-and-set", write).await;
     assert_eq!(written.unwrap()["swapped"], true);
     live.kill_home();
     live.start_home();
@@ -1160,7 +1147,7 @@ async fn a_stored_board_that_cannot_be_read_is_made_again() {
     let mended = get(&iii).await;
     assert_eq!(mended.views, kept.views);
     assert!(mended.rev > kept.rev);
-    let aside = call(&iii, "home::state::get", at("unreadable")).await;
+    let aside = call(&iii, "cockpit::state::get", at("unreadable")).await;
     assert_eq!(aside.unwrap(), broken);
     let undone = call(&iii, "home::undo", json!({ "change_id": "a" })).await;
     assert_eq!(undone.unwrap()["rev"], json!(mended.rev + 1));
@@ -1190,7 +1177,7 @@ async fn killed_between_the_record_and_the_board_it_did_nothing() {
     );
     let records = has.clone();
     state.register_function(
-        "home::state::get",
+        "cockpit::state::get",
         RegisterFunction::new(move |ask: Value| {
             let record = records.lock().unwrap().get(&at(&ask)).cloned();
             Ok::<_, Error>(record.unwrap_or_default())
@@ -1198,11 +1185,11 @@ async fn killed_between_the_record_and_the_board_it_did_nothing() {
     );
     let (records, stop, stopped_at) = (has.clone(), stops.clone(), stopped.clone());
     state.register_function(
-        "home::state::compare-and-set",
+        "cockpit::state::compare-and-set",
         RegisterFunction::new_async(move |ask: Value| {
             let (records, stop, stopped_at) = (records.clone(), stop.clone(), stopped_at.clone());
             async move {
-                if at(&ask) == "home_board/board" && *stop.lock().unwrap() {
+                if at(&ask) == "cockpit_board/board" && *stop.lock().unwrap() {
                     stopped_at.notify_one();
                     std::future::pending::<()>().await;
                 }

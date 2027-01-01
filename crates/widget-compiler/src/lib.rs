@@ -9,6 +9,7 @@
 pub mod check;
 pub mod child;
 pub mod jsx;
+pub mod sdk;
 
 use std::path::Path;
 

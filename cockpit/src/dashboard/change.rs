@@ -5,8 +5,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::{Board, By, View, Who};
-use crate::reduce::Refused;
+use crate::dashboard::model::{Board, By, View, Who};
+use crate::dashboard::reduce::Refused;
 
 /// `home::on-changed`: one call for each change.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

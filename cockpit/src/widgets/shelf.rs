@@ -16,8 +16,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::error::{Res, codes, disk, not_found, refuse};
-use crate::sdk;
+use crate::widgets::error::{Res, codes, disk, not_found, refuse};
+use iii_widget_compiler::sdk;
 
 /// The largest file the iii app runs (`limits.maxBundleBytes`).
 pub const LARGEST_BUNDLE: usize = 1 << 20;
@@ -606,7 +606,7 @@ impl Shelf {
     }
 }
 
-fn gone(id: &str) -> crate::error::Refusal {
+fn gone(id: &str) -> crate::widgets::error::Refusal {
     let id: String = id.chars().take(80).collect();
     not_found(format!("there is no widget {id:?}, or not any more"))
 }

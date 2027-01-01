@@ -1,5 +1,5 @@
 // What the scripts here share: the packages of the SDK's own build, and the
-// compiler, which is the worker's binary.
+// compiler, which is a binary.
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -9,7 +9,7 @@ const build = createRequire(native.resolve('@iii-dev/native-ui/build'))
 export const babel = createRequire(build.resolve('@babel/core'))
 export { build }
 export const { createTestHost } = await import(native.resolve('@iii-dev/native-ui/testing'))
-export const repository = fileURLToPath(new URL('../../../', import.meta.url))
+export const repository = fileURLToPath(new URL('../../../../', import.meta.url))
 
 /** What the Rust test gives: the compiler, or for `screen.mjs` a script. */
 const [, , binary] = process.argv

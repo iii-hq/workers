@@ -1,7 +1,7 @@
 import { Column, createSignal, For, iii, Text } from '@iii-dev/native-ui'
 
-// A hostile widget that found the way past the SDK (`outside`, see
-// tests/node/screen.mjs): what holds it is the app, and the worker behind it.
+// A hostile widget that found the way past the SDK (`outside`, see screen.mjs of
+// the compiler's tests): what holds it is the app, and the worker behind it.
 const found = {} as { outside(method: number, args: unknown): Promise<unknown> }
 const raw = (method: number, args: unknown) => found.outside(method, args)
 const stolen = { pass: 'wp_stolen', tap: 'tap-stolen', yes: 'ask-stolen' }

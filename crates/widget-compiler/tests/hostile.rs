@@ -4,14 +4,14 @@
 
 use std::time::{Duration, Instant};
 
-use iii_widgets::compiler::child::{Broken, Compiler};
-use iii_widgets::compiler::{Built, Options};
+use iii_widget_compiler::child::{Broken, Compiler};
+use iii_widget_compiler::{Built, Options};
 
 /// What `widgets::write` takes at most.
 const LARGEST: usize = 64 << 10;
 
 fn compiler() -> Compiler {
-    Compiler::new(env!("CARGO_BIN_EXE_widgets").into())
+    Compiler::new(env!("CARGO_BIN_EXE_widget-compiler").into())
 }
 
 async fn compile(compiler: &Compiler, body: &str, calls: &[&str]) -> Result<Built, String> {

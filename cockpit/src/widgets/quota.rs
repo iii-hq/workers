@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::broker::Key;
+use crate::widgets::broker::Key;
 
 /// The same read, with the same arguments, again from the same opening of a widget.
 const AGAIN: Duration = Duration::from_secs(60);

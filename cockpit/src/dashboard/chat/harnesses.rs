@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::III;
-use crate::words::line;
+use crate::dashboard::words::line;
 
 /// Characters of a name, and of what is to be done about a harness.
 const MAX_NAME: usize = 48;

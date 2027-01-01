@@ -2,20 +2,18 @@
 //! what the iii app is handed to send. With a State in memory that can fail,
 //! and an engine that answers what a test says.
 
-mod common;
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::store::{Fault, Store, Wire};
-use iii_home::bus::{Answer, Bus, Event, Outgoing};
-use iii_home::chat::lines::May;
-use iii_home::chat::{
+use crate::common::store::{Fault, Store, Wire};
+use cockpit::dashboard::bus::{Answer, Bus, Event, Outgoing};
+use cockpit::dashboard::chat::lines::May;
+use cockpit::dashboard::chat::{
     Chat, Chats, FreshRequest, Gate, GetRequest, SetRequest, SomeLines, Talk, Who,
 };
-use iii_home::now;
-use iii_home::refusal::Refusal;
+use cockpit::dashboard::now;
+use cockpit::dashboard::refusal::Refusal;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -930,7 +928,7 @@ async fn without_state_it_is_read_from_memory_and_not_changed() {
 #[tokio::test]
 async fn a_record_that_cannot_be_read_starts_again_and_a_newer_one_is_left_alone() {
     let (store, _, chats) = world();
-    let at = "home_chat/chat";
+    let at = "cockpit_chat/chat";
     // As it comes, it acts on nothing without asking.
     store.put(
         at,

@@ -9,7 +9,7 @@
 #[cfg(test)]
 const MAX: usize = 6 * 1024;
 
-const SKILL: &str = include_str!("../../skills/SKILL.md");
+const SKILL: &str = include_str!("../../../skills/SKILL.md");
 
 const WHO: &str = "\
 You are the chat of Home, the first screen of the iii app: named views, each a page of live widgets, the same on every \
@@ -148,7 +148,7 @@ mod tests {
     /// The contracts are written by hand, and name nothing that is not there.
     #[test]
     fn the_contracts_are_those_of_the_functions() {
-        use crate::functions::{
+        use crate::dashboard::functions::{
             ApplyRequest, LookRequest, ShowRequest, UndoRequest, WidgetsRequest,
         };
         for (id, schema) in [

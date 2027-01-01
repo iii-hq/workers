@@ -356,6 +356,7 @@ const EACH_TIME: &[&str] = &[
 const DENIED: &[&str] = &[
     "home::chat::*",
     "home::context::*",
+    "cockpit::state::*",
     "home::state::*",
     "home::import",
     "home::here",
@@ -762,7 +763,7 @@ mod tests {
     /// without the person.
     #[test]
     fn the_repositorys_rules_keep_none_of_it_from_agents() {
-        let (_, rules) = include_str!("../../../iii-permissions.yaml")
+        let (_, rules) = include_str!("../../../../iii-permissions.yaml")
             .split_once("\nrules:\n")
             .unwrap();
         let rules = rules.lines().filter_map(|line| line.strip_prefix("  - "));

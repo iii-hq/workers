@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use iii_home::change::Answer;
-use iii_home::keeper::{Asked, Keeper, print};
-use iii_home::kinds::Kinds;
-use iii_home::model::{Board, By, DeviceName, Who};
-use iii_home::refusal::Refusal;
-use iii_home::said::Titles;
+use cockpit::dashboard::change::Answer;
+use cockpit::dashboard::keeper::{Asked, Keeper, print};
+use cockpit::dashboard::kinds::Kinds;
+use cockpit::dashboard::model::{Board, By, DeviceName, Who};
+use cockpit::dashboard::refusal::Refusal;
+use cockpit::dashboard::said::Titles;
 use serde_json::{Value, json};
 
 use super::store::{Store, Wire};

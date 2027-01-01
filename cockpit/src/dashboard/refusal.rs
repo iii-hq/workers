@@ -4,7 +4,7 @@
 use iii_sdk::errors::Error;
 use serde_json::Value;
 
-use crate::words;
+use crate::dashboard::words;
 
 pub const UNKNOWN_VIEW: &str = "HOME_UNKNOWN_VIEW";
 pub const UNKNOWN_WIDGET: &str = "HOME_UNKNOWN_WIDGET";

@@ -1,27 +1,30 @@
 [workspace]
 
 [package]
-name = "widgets"
+name = "cockpit"
 version = "0.1.0"
 edition = "2024"
-description = "Widgets that agents write in a conversation: checked, compiled, kept, and held to what the conversation may do"
+description = "What people and agents arrange in the iii app, kept on the engine: the Dashboard, what shows beside a conversation, and the widgets that agents write"
 license = "Apache-2.0"
 repository = "https://github.com/iii-hq/workers"
 publish = false
 
 [lib]
-name = "iii_widgets"
+name = "cockpit"
 path = "src/lib.rs"
 
 [[bin]]
-name = "widgets"
+name = "cockpit"
 path = "src/main.rs"
 
 [dependencies]
 iii-sdk = "=0.27.0"
-# What only reads runs without a touch (src/lists.rs).
+iii-helpers = "=0.27.0"
+# What only reads runs without a touch (src/widgets/lists.rs).
 iii-read-functions = { path = "../crates/read-functions" }
 iii-worker-paths = { path = "../crates/worker-paths" }
+# What reads, checks and compiles a widget; the only user of OXC.
+iii-widget-compiler = { path = "../crates/widget-compiler" }
 async-trait = "0.1"
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
 serde = { version = "1", features = ["derive"] }
@@ -35,27 +38,12 @@ clap = { version = "4", features = ["derive", "env"] }
 schemars = "0.8"
 sha2 = "0.10"
 hex = "0.4"
-uuid = { version = "1", features = ["v4"] }
-# The compiler (src/compiler): OXC reads TSX, takes the types off and prints.
-# One release of all of them, pinned: its tree changes between minors.
-oxc_allocator = "=0.158.0"
-oxc_ast = "=0.158.0"
-oxc_ast_visit = "=0.158.0"
-oxc_codegen = "=0.158.0"
-oxc_diagnostics = "=0.158.0"
-oxc_parser = "=0.158.0"
-oxc_semantic = "=0.158.0"
-oxc_span = "=0.158.0"
-oxc_syntax = "=0.158.0"
-oxc_transformer = { version = "=0.158.0", default-features = false }
-
-[target.'cfg(unix)'.dependencies]
-# How much a compilation may take of the machine.
-rustix = { version = "1", features = ["process"] }
+uuid = { version = "1", features = ["v4", "v5"] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", features = ["sink"] }
 iii-function-titles = { path = "../crates/function-titles" }
+serial_test = "3"
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = "0.28"

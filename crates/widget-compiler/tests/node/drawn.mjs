@@ -6,7 +6,7 @@ import { basename, join } from 'node:path'
 import { build } from '../../native-ui/test/build.mjs'
 import { compile, createTestHost, finish, repository } from './kit.mjs'
 
-const SDK = readFileSync(join(repository, 'widgets/native-ui/dist/sdk.js'), 'utf8')
+const SDK = readFileSync(join(repository, 'crates/widget-compiler/native-ui/dist/sdk.js'), 'utf8')
 const TITLE = 'A "widget"'
 const TEXT = 'What is in “it”'
 /** What the app mounts a widget with, in a conversation. */
@@ -65,7 +65,7 @@ async function drawn(bundle, touch) {
 }
 
 const wrong = []
-const files = globSync(join(repository, 'widgets/{tests/corners,native-ui/examples}/*.tsx'))
+const files = globSync(join(repository, 'crates/widget-compiler/{tests/corners,native-ui/examples}/*.tsx'))
 let messages = 0
 for (const file of files) {
   const name = basename(file)

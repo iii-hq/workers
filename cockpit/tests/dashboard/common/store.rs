@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use iii_home::bus::{Answer, Bus, Event, Outgoing};
-use iii_home::change::Changed;
+use cockpit::dashboard::bus::{Answer, Bus, Event, Outgoing};
+use cockpit::dashboard::change::Changed;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
@@ -109,14 +109,14 @@ impl Store {
         );
         match call.function_id.as_str() {
             "state::claim-namespace" => {
-                assert_eq!(ask["functions_prefix"], "home");
+                assert_eq!(ask["functions_prefix"], "cockpit");
                 has.claimed = true;
                 Ok(json!({ "claimed": true }))
             }
-            id if id.starts_with("home::state::") && !has.claimed => Err(absent()),
-            "home::state::get" if has.hidden.as_ref() == Some(&at) => Err(Error::Timeout),
-            "home::state::get" => Ok(has.records.get(&at).cloned().unwrap_or_default()),
-            "home::state::compare-and-set" => {
+            id if id.starts_with("cockpit::state::") && !has.claimed => Err(absent()),
+            "cockpit::state::get" if has.hidden.as_ref() == Some(&at) => Err(Error::Timeout),
+            "cockpit::state::get" => Ok(has.records.get(&at).cloned().unwrap_or_default()),
+            "cockpit::state::compare-and-set" => {
                 assert_eq!(ask["durable"], true);
                 if let Some((at, value)) = has.first.take() {
                     has.records.insert(at, value);

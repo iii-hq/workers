@@ -3,10 +3,11 @@
 
     new_for_home.py --base origin/main
 
-Home's chat asks the person before it calls a function that neither `home/src/
-chat/lines.rs` nor `crates/read-functions` names, and they may answer "Always
-allow this here". What deletes, spends, sends something out or runs what it is
-given belongs in EACH_TIME in the first, which asks every time.
+Home's chat asks the person before it calls a function that neither
+`cockpit/src/dashboard/chat/lines.rs` nor `crates/read-functions` names, and
+they may answer "Always allow this here". What deletes, spends, sends something
+out or runs what it is given belongs in EACH_TIME in the first, which asks every
+time.
 
 A pull request that adds such a function doesn't run Home's tests, so this says
 it there, on the function's schema file. It is only a warning: the exit code is
@@ -24,7 +25,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-LINES = ROOT / "home/src/chat/lines.rs"
+LINES = ROOT / "cockpit/src/dashboard/chat/lines.rs"
 READS = ROOT / "crates/read-functions/src/lib.rs"
 TABLES = (("ARRANGE", "ACT", "EACH_TIME", "DENIED"), ("READ", "READ_AND_MORE"))
 
@@ -88,7 +89,7 @@ def main() -> int:
         print(
             f"::warning file={file},title=New for the chat on Home::{names}: the chat asks before it calls one of "
             'these, and the person may answer "Always allow this here". What deletes, spends, sends something out '
-            "or runs what it is given belongs in EACH_TIME in home/src/chat/lines.rs, so that it asks every time. "
+            "or runs what it is given belongs in EACH_TIME in cockpit/src/dashboard/chat/lines.rs, so that it asks every time. "
             "For anything else there is nothing to do."
         )
     print(f"{len(paths)} new schema files, {len(new)} functions to look at.")

@@ -1,5 +1,5 @@
 // A widget built as a worker's own screens are, with Babel: what the tests here
-// run, and what tests/node/screens.mjs holds the worker's compiler to.
+// run, and what ../../tests/node/screens.mjs holds the compiler to.
 import { fileURLToPath } from 'node:url'
 import { nativeUiPlugin } from '@iii-dev/native-ui/build'
 import esbuild from 'esbuild'

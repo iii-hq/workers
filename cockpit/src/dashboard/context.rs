@@ -21,10 +21,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
 
-use crate::bus::{Bus, Event};
-use crate::functions::{Home, event, serve};
-use crate::records::{CONTEXT, Records, Unavailable};
-use crate::refusal::{BAD_CHOICE, Refusal, STALE, STATE_UNAVAILABLE};
+use crate::dashboard::bus::{Bus, Event};
+use crate::dashboard::functions::{Home, event, serve};
+use crate::dashboard::records::{CONTEXT, Records, Unavailable};
+use crate::dashboard::refusal::{BAD_CHOICE, Refusal, STALE, STATE_UNAVAILABLE};
 
 pub const GET_FN: &str = "home::context::get";
 pub const SET_FN: &str = "home::context::set";

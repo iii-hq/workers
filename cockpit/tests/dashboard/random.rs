@@ -1,18 +1,16 @@
 //! What holds for any board and any ops: thousands of them, the same at every
 //! run.
 
-mod common;
-
 use std::collections::BTreeSet;
 
-use common::chance::Chance;
-use iii_home::kinds::Kinds;
-use iii_home::model::{Board, By, Who};
-use iii_home::reduce::{
+use crate::common::chance::Chance;
+use cockpit::dashboard::kinds::Kinds;
+use cockpit::dashboard::model::{Board, By, Who};
+use cockpit::dashboard::reduce::{
     MAX_ALL_TEMP, MAX_BYTES, MAX_ITEMS, MAX_NAME, MAX_TEMP, MAX_VIEWS, Putting, RESERVED, Reduced,
     Refused, reduce,
 };
-use iii_home::refusal::LAST_VIEW;
+use cockpit::dashboard::refusal::LAST_VIEW;
 use serde_json::{Map, Value, json};
 
 const CALLS: usize = 3_000;

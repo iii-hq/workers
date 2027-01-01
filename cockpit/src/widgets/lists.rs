@@ -4,7 +4,7 @@
 use iii_read_functions::{READ, SPENDS, TELLS, more_in};
 use serde_json::Value;
 
-use crate::others::Function;
+use crate::widgets::others::Function;
 
 /// Whole families that no widget calls or observes, whatever its conversation
 /// may: what is said in conversations and what they are allowed, secrets and

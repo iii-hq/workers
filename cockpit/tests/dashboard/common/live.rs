@@ -156,7 +156,7 @@ impl Live {
     }
 
     pub fn start_home(&mut self) {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_home"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cockpit"));
         command.arg("--url").arg(self.url());
         self.home = self.spawn("home", &mut command);
     }

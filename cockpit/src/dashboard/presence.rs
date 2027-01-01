@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Board, DeviceName};
+use crate::dashboard::model::{Board, DeviceName};
 
 /// A device says it is there every 60 seconds.
 const FORGOTTEN: Duration = Duration::from_secs(150);

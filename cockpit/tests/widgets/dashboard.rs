@@ -1,13 +1,11 @@
 //! A page that the person keeps on the Dashboard: who says that it is there, what
 //! runs there, and how it goes.
 
-mod support;
-
-use iii_widgets::broker::{Asked, At};
-use iii_widgets::error::codes;
-use iii_widgets::others::{Called, Outcome};
-use iii_widgets::worker::{Open, These, Writing};
-use support::{Bench, TALK, bench, done, ids, payload, source, writing};
+use crate::support::{Bench, TALK, bench, done, ids, payload, source, writing};
+use cockpit::widgets::broker::{Asked, At};
+use cockpit::widgets::error::codes;
+use cockpit::widgets::others::{Called, Outcome};
+use cockpit::widgets::worker::{Open, These, Writing};
 
 const READS: &str = "orders::by-day";
 const CHANGES: &str = "photos::pause";

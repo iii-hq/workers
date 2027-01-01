@@ -1,5 +1,5 @@
-//! `widgets` binary entry: connects to the engine, registers the functions and
-//! sleeps until SIGINT or SIGTERM. Started as `widgets __compile`, it is the
+//! `cockpit` binary entry: connects to the engine, registers the functions and
+//! sleeps until SIGINT or SIGTERM. Started as `cockpit __compile`, it is the
 //! compiler of one source instead.
 
 use std::sync::Arc;
@@ -12,15 +12,19 @@ use tracing::Level;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::prelude::*;
 
-use iii_widgets::compiler::child::{self, Compiler};
-use iii_widgets::{boot, manifest};
+use cockpit::{dashboard, widgets};
+use iii_widget_compiler::child::{self, Compiler};
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "widgets",
-    about = "Widgets that agents write, for the iii app."
+    name = "cockpit",
+    about = "Keeps what people and agents arrange in the iii app."
 )]
 struct Cli {
+    /// The engine passes a worker's `config:` block as `--config <file>`. This
+    /// worker has no settings and does not read the file.
+    #[arg(long, hide = true)]
+    config: Option<String>,
     #[arg(long, env = "III_URL", default_value = "ws://127.0.0.1:49134")]
     url: String,
     /// Where the widgets are kept. A relative path is of the project's folder.
@@ -34,7 +38,7 @@ fn worker_metadata() -> WorkerMetadata {
     WorkerMetadata {
         runtime: "rust".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
-        name: "widgets".to_string(),
+        name: "cockpit".to_string(),
         os: std::env::consts::OS.to_string(),
         pid: Some(std::process::id()),
         telemetry: None,
@@ -45,7 +49,8 @@ fn worker_metadata() -> WorkerMetadata {
 /// Turns off the payloads iii-sdk records on every handler's span
 /// (`iii.invocation.input` and `iii.invocation.output`): what a widget reads
 /// and sends is the person's, the passes are the app's, and the engine's trace
-/// store would keep both. Always, whatever the environment says.
+/// store would keep both. Always, whatever the environment says, and for every
+/// function of the process.
 ///
 /// # Safety
 /// The entire process must be single-threaded.
@@ -80,7 +85,7 @@ fn main() -> Result<()> {
     if cli.manifest {
         println!(
             "{}",
-            serde_json::to_string_pretty(&manifest::build_manifest())?
+            serde_json::to_string_pretty(&widgets::manifest::build_manifest())?
         );
         return Ok(());
     }
@@ -92,6 +97,9 @@ fn main() -> Result<()> {
 }
 
 async fn run(cli: Cli) -> Result<()> {
+    if let Some(path) = cli.config.as_deref() {
+        tracing::info!(path = %path, "the cockpit worker has no settings; --config is not read");
+    }
     let iii = Arc::new(register_worker(
         &cli.url,
         InitOptions {
@@ -100,13 +108,32 @@ async fn run(cli: Cli) -> Result<()> {
         },
     ));
     let folder = iii_worker_paths::resolve_path(&cli.data_dir);
-    let _worker = boot::start(&iii, folder.clone(), Compiler::own()?)?;
-    tracing::info!(folder = %folder.display(), "widgets ready");
+    let dashboard = dashboard::boot::start(iii.clone());
+    let widgets = Compiler::own()
+        .map_err(|error| error.to_string())
+        .and_then(|compiler| {
+            let started = widgets::boot::start(&iii, folder.clone(), compiler);
+            started.map_err(|refusal| refusal.to_string())
+        });
+    // The Dashboard needs no folder, and goes on without them.
+    if let Err(error) = &widgets {
+        tracing::error!(folder = %folder.display(), %error, "the widgets that agents write are off");
+    }
+    tracing::info!(folder = %folder.display(), "cockpit ready");
 
-    wait_for_shutdown_signal().await?;
-    tracing::info!("widgets shutting down");
+    let ended = tokio::select! {
+        signal = wait_for_shutdown_signal() => {
+            tracing::info!("cockpit shutting down");
+            signal.map_err(anyhow::Error::new)
+        }
+        refused = dashboard::boot::refused(&iii) => Err(anyhow::Error::new(refused).context(
+            "the engine refused this worker's registration: another cockpit worker is \
+             connected to it",
+        )),
+    };
+    dashboard.shutdown();
     iii.shutdown_async().await;
-    Ok(())
+    ended
 }
 
 /// Ctrl+C or SIGTERM: compose stops workers with the second.

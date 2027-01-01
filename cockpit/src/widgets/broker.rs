@@ -26,10 +26,10 @@ use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
-use crate::lists::{does_more, never, only_reads, spends};
-use crate::others::{Called, Made, Others, Outcome};
-use crate::quota::{Quota, Wait};
-use crate::shelf::Widget;
+use crate::widgets::lists::{does_more, never, only_reads, spends};
+use crate::widgets::others::{Called, Made, Others, Outcome};
+use crate::widgets::quota::{Quota, Wait};
+use crate::widgets::shelf::Widget;
 
 /// Passes at once: every place of every app where a widget is.
 const PASSES: usize = 1_000;
@@ -70,7 +70,7 @@ pub mod codes {
     /// page that the person keeps on the Dashboard.
     pub const ARCHIVED: &str = "archived";
     /// The person took the page off the Dashboard.
-    pub const NOT_KEPT: &str = crate::error::codes::NOT_KEPT;
+    pub const NOT_KEPT: &str = crate::widgets::error::codes::NOT_KEPT;
     /// The person hasn't seen that the page on the Dashboard may do this.
     pub const NOT_SEEN: &str = "not_seen";
     /// Who has to say so isn't here.

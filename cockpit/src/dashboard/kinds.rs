@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::refusal::{BAD_PARAMS, BAD_SIZE, Refusal, UNKNOWN_KIND, joined, quoted};
-use crate::table::TABLE;
+use crate::dashboard::refusal::{BAD_PARAMS, BAD_SIZE, Refusal, UNKNOWN_KIND, joined, quoted};
+use crate::dashboard::table::TABLE;
 
 /// The size of a kind that nobody here knows.
 const ANY_SIZE: &str = "M";

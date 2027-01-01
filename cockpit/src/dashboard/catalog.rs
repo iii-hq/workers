@@ -11,12 +11,12 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::bus::{Bus, Outgoing};
-use crate::kinds::{Kinds, Shape, dice, middle};
-use crate::model::View;
-use crate::said::Titles;
-use crate::table::TABLE;
-use crate::words::line;
+use crate::dashboard::bus::{Bus, Outgoing};
+use crate::dashboard::kinds::{Kinds, Shape, dice, middle};
+use crate::dashboard::model::View;
+use crate::dashboard::said::Titles;
+use crate::dashboard::table::TABLE;
+use crate::dashboard::words::line;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// A form does not wait longer for the names one of its settings offers.
@@ -578,7 +578,7 @@ fn small(label: &str) -> String {
     first.chain(letters).collect()
 }
 
-/// The words of a blurb that say which of [`crate::table::ASKS`] it answers.
+/// The words of a blurb that say which of [`crate::dashboard::table::ASKS`] it answers.
 const HINTS: [(&str, &[&str]); 6] = [
     (
         "me",

@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::bus::{Bus, Outgoing};
-use crate::model::{By, DeviceName, Who};
-use crate::refusal::{Refusal, bad_op};
+use crate::dashboard::bus::{Bus, Outgoing};
+use crate::dashboard::model::{By, DeviceName, Who};
+use crate::dashboard::refusal::{Refusal, bad_op};
 
 /// What the harness writes in the metadata of a call it makes for an agent.
 const STAMP: &str = "__harness_session";

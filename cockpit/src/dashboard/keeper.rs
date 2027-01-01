@@ -21,21 +21,21 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, Notify};
 use tokio::time::Instant;
 
-use crate::bus::{Bus, Event};
-use crate::change::{Answer, Changed, Record, Skipped};
-use crate::deeds;
-use crate::functions::ON_CHANGED_FN;
-use crate::kinds::Kinds;
-use crate::model::{Board, By, DeviceName, Item, VERSION, View, Who};
-use crate::presence::Device;
-use crate::records::{KEPT, Records, Unavailable};
-use crate::reduce::{MAX_NAME, MAX_OPS, Putting, Reduced, Refused, reduce};
-use crate::refusal::{
+use crate::dashboard::bus::{Bus, Event};
+use crate::dashboard::change::{Answer, Changed, Record, Skipped};
+use crate::dashboard::deeds;
+use crate::dashboard::functions::ON_CHANGED_FN;
+use crate::dashboard::kinds::Kinds;
+use crate::dashboard::model::{Board, By, DeviceName, Item, VERSION, View, Who};
+use crate::dashboard::presence::Device;
+use crate::dashboard::records::{KEPT, Records, Unavailable};
+use crate::dashboard::reduce::{MAX_NAME, MAX_OPS, Putting, Reduced, Refused, reduce};
+use crate::dashboard::refusal::{
     LIMIT, NOTHING_TO_UNDO, Refusal, STALE, STATE_UNAVAILABLE, UNKNOWN_VIEW, UNKNOWN_WIDGET, bad_op,
 };
-use crate::said::{Reason, Telling, Titles, stays};
-use crate::since::{Left, Past, Undoing, undoing};
-use crate::words::{self, ago};
+use crate::dashboard::said::{Reason, Telling, Titles, stays};
+use crate::dashboard::since::{Left, Past, Undoing, undoing};
+use crate::dashboard::words::{self, ago};
 
 /// Characters in a change's id.
 const MAX_CHANGE_ID: usize = 64;
@@ -662,7 +662,7 @@ impl Keeper {
         }
         tracing::error!(
             views = stored.board.views.len(),
-            "Home was made again of its last changes; what was stored is under home_board/unreadable"
+            "Home was made again of its last changes; what was stored is under cockpit_board/unreadable"
         );
         Ok((raw, stored))
     }

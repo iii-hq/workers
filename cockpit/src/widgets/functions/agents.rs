@@ -6,11 +6,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{About, Book};
-use crate::caller::Caller;
-use crate::error::{Res, bad, codes, refuse};
-use crate::guide;
-use crate::shelf::{Place, Trouble, Widget};
-use crate::worker::{Can, Worker, Writing};
+use crate::widgets::caller::Caller;
+use crate::widgets::error::{Res, bad, codes, refuse};
+use crate::widgets::guide;
+use crate::widgets::shelf::{Place, Trouble, Widget};
+use crate::widgets::worker::{Can, Worker, Writing};
 
 pub const WRITE: &str = "widgets::write";
 pub const READ: &str = "widgets::read";

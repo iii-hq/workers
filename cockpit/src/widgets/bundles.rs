@@ -11,11 +11,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::error::not_found;
-use crate::functions::{About, Spec};
-use crate::sdk::TABLE;
-use crate::shelf::Version;
-use crate::worker::Worker;
+use crate::widgets::error::not_found;
+use crate::widgets::functions::{About, Spec};
+use crate::widgets::shelf::Version;
+use crate::widgets::worker::Worker;
+use iii_widget_compiler::sdk::TABLE;
 
 pub const NATIVE_UI: &str = "widget::native-ui";
 

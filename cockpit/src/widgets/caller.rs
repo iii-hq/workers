@@ -7,7 +7,7 @@
 
 use serde_json::Value;
 
-use crate::error::{Res, bad, codes, refuse};
+use crate::widgets::error::{Res, bad, codes, refuse};
 
 /// What the harness writes in the metadata of a call it makes for an agent.
 const STAMP: &str = "__harness_session";

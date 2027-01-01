@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::functions::{About, Spec};
-use crate::worker::{App, Worker};
+use crate::widgets::functions::{About, Spec};
+use crate::widgets::worker::{App, Worker};
 
 pub const ON_CHANGE: &str = "widgets::on-change";
 

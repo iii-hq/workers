@@ -1,19 +1,17 @@
 //! `widget::feed`, and who brings it its events.
 
-mod support;
-
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::support::mini::{Mini, observed};
+use crate::support::{Bench, TALK, bench, ids, source, writing};
+use cockpit::widgets::broker::At;
+use cockpit::widgets::error::codes;
+use cockpit::widgets::worker::{Worker, Writing};
+use cockpit::widgets::{boot, feed};
 use iii_sdk::{IIIClient, InitOptions, register_worker};
-use iii_widgets::broker::At;
-use iii_widgets::compiler::child::Compiler;
-use iii_widgets::error::codes;
-use iii_widgets::worker::{Worker, Writing};
-use iii_widgets::{boot, feed};
+use iii_widget_compiler::child::Compiler;
 use serde_json::{Value, json};
-use support::mini::{Mini, observed};
-use support::{Bench, TALK, bench, ids, source, writing};
 
 /// What only tells, by the table that iii's workers share.
 const TELLS: &str = "kanban::on-change";
@@ -338,7 +336,7 @@ async fn booted(bench: &Bench) -> (Mini, Arc<IIIClient>, Arc<Worker>) {
 
 fn booted_on(mini: Mini, bench: &Bench) -> (Mini, Arc<IIIClient>, Arc<Worker>) {
     let iii = Arc::new(register_worker(&mini.url, InitOptions::default()));
-    let compiler = Compiler::new(env!("CARGO_BIN_EXE_widgets").into());
+    let compiler = Compiler::new(env!("CARGO_BIN_EXE_cockpit").into());
     let worker = boot::start(&iii, bench.folder().join("widgets"), compiler);
     let worker = worker.unwrap_or_else(|refusal| panic!("{refusal}"));
     (mini, iii, worker)

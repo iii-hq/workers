@@ -1,4 +1,4 @@
-# widgets
+# The widgets that agents write
 
 Small screens that an agent writes in a conversation and the iii app draws
 there: how far a job got, numbers to compare, a choice to play with, a button.
@@ -6,7 +6,7 @@ A widget is one TSX file. It reads and observes by itself, and what changes
 something waits for the person's finger and has the permissions of the
 conversation, never more.
 
-This worker checks and compiles the file, keeps it, gives it to the iii app, and
+The [`cockpit`](../README.md) worker checks and compiles the file, keeps it, gives it to the iii app, and
 makes the calls of its script. Nothing else that the script asks for leaves the
 app.
 
@@ -27,12 +27,12 @@ app.
 ## Install
 
 ```bash
-iii call compose::add worker=widgets
+iii call compose::add worker=cockpit
 ```
 
-`harness` and `session-manager` come with it: the rules of a conversation are the
-harness's to say. While they are away a widget is still drawn, and each of its
-calls is refused with `gate_away`.
+It needs `harness` and `session-manager`, which don't come with it: the rules of a
+conversation are the harness's to say. While they are away a widget is still drawn,
+and each of its calls is refused with `gate_away`.
 
 The harness must be the one that came out with this worker, or newer. An older one
 lets an agent have a queue call `widgets::*` for it, and the call arrives as if it
@@ -66,8 +66,8 @@ wont_compile: nothing was written: put one thing right and send the file again.
     Did you mean Slider?
 ```
 
-The guide's three examples are in `native-ui/examples/`, and so is the page that it
-has for who asks (`of: ["page"]`).
+The guide's three examples are in `crates/widget-compiler/native-ui/examples/`, and so
+is the page that it has for who asks (`of: ["page"]`).
 
 ## What a widget may do
 
@@ -268,7 +268,7 @@ holds its script, from the outside in:
 
 **The compiler is no wall.** It reads the names in the source and says what is
 wrong, for the author. A name put together as the widget runs, it can't read;
-the broker can. `tests/whole.rs` runs a widget that found a way past the SDK and
+the broker can. `tests/widgets/whole.rs` runs a widget that found a way past the SDK and
 tries fourteen roads out.
 
 **What the touch is worth.** The app says it, as it says everything the person
@@ -297,7 +297,7 @@ it, and gets words back.
 ## The wire contract
 
 For a host: the iii app on each platform. The worker's side is as it is built.
-`tests/support/app.rs` with `tests/node/rules.mjs` is a small host that follows
+`tests/widgets/support/app.rs` with `rules.mjs` of the compiler's tests is a small host that follows
 it, against the real functions; what only a screen can show (a finger, a link, a
 card, two VMs) is for the tests of each host.
 
@@ -484,11 +484,10 @@ over: don't observe again by yourself, and keep what is drawn.
 
 ### On the Dashboard
 
-The person keeps a page there, and the worker
-[`home`](https://github.com/iii-hq/workers/tree/main/home) has it: a view with
+The person keeps a page there, and [the Dashboard](../README.md) has it: a view with
 `page: "widgets/<widget_id>"` and `saw: { calls, observes }`, the lists of the
-widget as the person saw them. `home` takes both from the person's apps and from
-nobody else. This worker reads `home::get` and observes `home::on-changed`. What
+widget as the person saw them. It takes both from the person's apps and from
+nobody else. What draws it reads `home::get` and observes `home::on-changed`. What
 it learns there is all it goes by: an app that says `place: "dashboard"` of a
 page that isn't there gets `not_kept`.
 
@@ -505,7 +504,7 @@ page that isn't there gets `not_kept`.
   or the one that its own was started from. Reads and observers go on, by the
   rules of the conversation as always. A change is refused (`archived`).
 - Its conversation is deleted: the widget goes, and this worker takes its views
-  off, by a change of Home as any other. While `home` can't, it stays to be done.
+  off, by a change of Home as any other. While State is away, it stays to be done.
   Somebody may undo that change: the view is back with nothing in it, and
   `widgets::open` says `not_found`.
 - `widgets::kept { session_ids }` → `{ widgets: [{ widget_id, session_id, title
@@ -517,7 +516,7 @@ page that isn't there gets `not_kept`.
 
 A host must refuse what the script asks for unless it is in this list, so that
 what a later catalogue brings is refused until somebody thinks of it. Each line
-is a test in every host, with `tests/widgets/escape.tsx` as the script or one
+is a test in every host, with `tests/widgets/widgets/escape.tsx` as the script or one
 like it.
 
 | The rule | The test |
@@ -548,21 +547,23 @@ calls.
 ## Development
 
 ```bash
-cargo test --all-features
-cd native-ui && pnpm run build && pnpm test
+cargo test --all-features                                     # here, and in crates/widget-compiler
+cd ../crates/widget-compiler/native-ui && pnpm run build && pnpm test
 ```
 
-- `build.rs` builds `native-ui/dist` with pnpm when it isn't there: the SDK the
+- The compiler is a crate of its own, `crates/widget-compiler`, so that its tests
+  run when it changes and not with each change of this worker.
+- Its `build.rs` builds `native-ui/dist` with pnpm when it isn't there: the SDK the
   scripts run with, and `sdk.json`, the table of components, props and types that
   the compiler checks a source against and `widgets::guide` shows. Both come from
   `packages/native-ui`.
-- `src/compiler/` reads with OXC and does Solid's part by itself.
+- It reads with OXC and does Solid's part by itself.
   `tests/babel.rs` holds it to what Babel gives for the screens of this
   repository, byte for byte, and runs the corners and the examples in the SDK's
   test host built by both. It needs Node, which CI has; without it the test says
   that it was skipped.
-- `tests/whole.rs` is the whole way on an engine: `III_ENGINE_BIN` or `iii`. With
+- `tests/widgets/whole.rs` is the whole way on an engine: `III_ENGINE_BIN` or `iii`. With
   `WIDGETS_TEST_HARNESS=<url>` and `WIDGETS_TEST_SESSION=<id>` it runs against a
   real harness, and `WIDGETS_TEST_OTHER=<id>` is a second conversation there.
 - `tests/golden/schemas/` are the schemas the engine gets: `UPDATE_GOLDENS=1
-  cargo test --test schemas` writes them again.
+  cargo test --test widgets` writes them again.

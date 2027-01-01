@@ -1,7 +1,7 @@
 //! The compiler in a process of its own: a source that nests without end, or
 //! that keeps it busy, takes that process with it and not the worker.
 //!
-//! It is this same binary, started as `widgets __compile`, with nothing in its
+//! It is this same binary, started as `cockpit __compile`, with nothing in its
 //! environment: a source on its stdin, what came of it on its stdout.
 
 use std::io::{Read, Write};

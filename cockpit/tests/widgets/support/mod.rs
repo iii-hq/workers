@@ -11,13 +11,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use iii_widgets::compiler::child::Compiler;
-use iii_widgets::error::{Res, codes, refuse};
-use iii_widgets::others::{
+use cockpit::widgets::error::{Res, codes, refuse};
+use cockpit::widgets::others::{
     Called, Decision, Function, Harness, Judged, Kept, Made, Others, Outcome, Talk,
 };
-use iii_widgets::shelf::Saw;
-use iii_widgets::worker::{App, Worker, Writing};
+use cockpit::widgets::shelf::Saw;
+use cockpit::widgets::worker::{App, Worker, Writing};
+use iii_widget_compiler::child::Compiler;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::Semaphore;
@@ -304,7 +304,7 @@ pub fn draws(draws: u32) -> App {
 pub const PHONE: &str = "phone";
 
 fn start(folder: &TempDir, fake: &Arc<Fake>) -> Arc<Worker> {
-    let compiler = Compiler::new(env!("CARGO_BIN_EXE_widgets").into());
+    let compiler = Compiler::new(env!("CARGO_BIN_EXE_cockpit").into());
     let worker = Worker::new(folder.path().join("widgets"), compiler, fake.clone()).unwrap();
     worker.app_came(PHONE, draws(10));
     worker

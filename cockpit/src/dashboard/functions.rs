@@ -13,24 +13,24 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
-use crate::bus::{Bus, Event};
-use crate::caller::{Caller, Callers};
-use crate::catalog::{Catalog, Widget};
-use crate::change::{Answer, Changed};
-use crate::chat::{self, Chat, Chats};
-use crate::context::{self, Contexts};
-use crate::keeper::{Asked, Keeper, Stored, now_ms, print};
-use crate::look;
-use crate::model::{Board, By, DeviceName, PAGE, View, Who};
-use crate::now;
-use crate::ops::Op;
-use crate::presence::{Device, Looking, Presence, Said};
-use crate::reduce::{find_view, unknown_widget};
-use crate::refusal::{PERSON_ONLY, Refusal, bad_op, quoted};
-use crate::said::Telling;
-use crate::titles;
-use crate::words::line;
-use crate::{deeds, ideas};
+use crate::dashboard::bus::{Bus, Event};
+use crate::dashboard::caller::{Caller, Callers};
+use crate::dashboard::catalog::{Catalog, Widget};
+use crate::dashboard::change::{Answer, Changed};
+use crate::dashboard::chat::{self, Chat, Chats};
+use crate::dashboard::context::{self, Contexts};
+use crate::dashboard::keeper::{Asked, Keeper, Stored, now_ms, print};
+use crate::dashboard::look;
+use crate::dashboard::model::{Board, By, DeviceName, PAGE, View, Who};
+use crate::dashboard::now;
+use crate::dashboard::ops::Op;
+use crate::dashboard::presence::{Device, Looking, Presence, Said};
+use crate::dashboard::reduce::{find_view, unknown_widget};
+use crate::dashboard::refusal::{PERSON_ONLY, Refusal, bad_op, quoted};
+use crate::dashboard::said::Telling;
+use crate::dashboard::titles;
+use crate::dashboard::words::line;
+use crate::dashboard::{deeds, ideas};
 
 pub const GET_FN: &str = "home::get";
 pub const LOOK_FN: &str = "home::look";
@@ -97,27 +97,6 @@ pub struct GetRequest {}
 /// doesn't know; without a word, this worker would keep the key and do nothing
 /// with it.
 const TAKES: [&str; 1] = [PAGE];
-
-/// The worker that has the pages of agents.
-const PAGES: &str = "widgets";
-
-/// What [`PAGES`] may change here: it takes off the view of a page of its own,
-/// when the page went with its conversation.
-fn only_its_pages(ops: &[Value], board: &Board) -> Result<(), Refusal> {
-    let its = |view: &View| {
-        let page = view.page().and_then(|page| page.split_once('/'));
-        page.is_some_and(|(worker, _)| worker == PAGES)
-    };
-    for op in ops {
-        let named = op["view"].as_str().unwrap_or_default();
-        let fine = op["op"] == "remove_view" && its(&board.views[find_view(board, named)?]);
-        if !fine {
-            let message = format!("{PAGES} only takes off the views of its own pages");
-            return Err(Refusal::new(PERSON_ONLY, message));
-        }
-    }
-    Ok(())
-}
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct GetAnswer {
@@ -442,9 +421,6 @@ impl Home {
             }
         }
         let device = known.of(&caller, request.device)?;
-        if caller.worker.as_deref() == Some(PAGES) {
-            only_its_pages(&request.ops, &stored.board)?;
-        }
         let strict = request.strict.unwrap_or(true);
         // A person's app knows its own id better than this worker does, which
         // may not have heard of it since it started.

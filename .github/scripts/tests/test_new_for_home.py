@@ -43,7 +43,7 @@ def test_it_reads_the_tables_as_home_does() -> None:
     patterns = new_for_home.sorted_already()
     schemas = ROOT.glob("*/tests/golden/schemas/*.json")
     there = {json.loads(path.read_text()).get("function_id") for path in schemas}
-    lines = (ROOT / "home/tests/golden/lines.txt").read_text().splitlines()
+    lines = (ROOT / "cockpit/tests/golden/lines.txt").read_text().splitlines()
     kept = [line.split("  ", 1) for line in lines]
     kept = [(function, line) for function, line in kept if function in there]
     assert len(kept) > 500

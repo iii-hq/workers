@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-use iii_widgets::functions::{Spec, catalog};
+use cockpit::widgets::functions::{Spec, catalog};
 use serde_json::json;
 
 fn folder() -> PathBuf {

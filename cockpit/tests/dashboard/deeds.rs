@@ -1,15 +1,13 @@
 //! What a call did, in the sentence that a person reads of it.
 
-mod common;
-
 use std::sync::Arc;
 
-use common::store::Store;
-use common::worker::{Worker, ana, asked, today};
-use iii_home::change::Answer;
-use iii_home::keeper::Asked;
-use iii_home::kinds::Kinds;
-use iii_home::said::Titles;
+use crate::common::store::Store;
+use crate::common::worker::{Worker, ana, asked, today};
+use cockpit::dashboard::change::Answer;
+use cockpit::dashboard::keeper::Asked;
+use cockpit::dashboard::kinds::Kinds;
+use cockpit::dashboard::said::Titles;
 use serde_json::{Value, json};
 
 fn titles() -> Titles {

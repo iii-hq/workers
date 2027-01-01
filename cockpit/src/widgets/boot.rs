@@ -11,12 +11,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::compiler::child::Compiler;
-use crate::error::Res;
-use crate::feed::Feeds;
-use crate::others::Engine;
-use crate::worker::Worker;
-use crate::{bundles, events, feed, functions};
+use crate::widgets::error::Res;
+use crate::widgets::feed::Feeds;
+use crate::widgets::others::Engine;
+use crate::widgets::worker::Worker;
+use crate::widgets::{bundles, events, feed, functions};
+use iii_widget_compiler::child::Compiler;
 
 /// Called by session-manager when a conversation and what is in it are gone.
 const ON_DELETED: &str = "session::on-deleted";

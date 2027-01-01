@@ -13,8 +13,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::error::{Refusal, Res, codes, refuse};
-use crate::shelf::Saw;
+use crate::widgets::error::{Refusal, Res, codes, refuse};
+use crate::widgets::shelf::Saw;
 
 /// A question about what is there.
 const ASK_MS: u64 = 10_000;

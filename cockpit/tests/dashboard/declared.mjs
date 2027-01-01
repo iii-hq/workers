@@ -7,7 +7,7 @@
 // Reads what each native app's build leaves in dist/native.widgets.json:
 //
 //   pnpm --filter '@iii-workers/*-native-ui' exec node build.mjs
-//   node home/tests/declared.mjs          the sentences too: --read
+//   node cockpit/tests/dashboard/declared.mjs          the sentences too: --read
 //
 // With --warn it says what is missing and passes: a change of another worker does
 // not wait for a row here.
@@ -17,8 +17,8 @@ import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { pieces, plain, read as readSay } from './say.mjs'
 
-const ROOT = join(fileURLToPath(import.meta.url), '../../..')
-const TABLE = 'home/src/widgets.json'
+const ROOT = join(fileURLToPath(import.meta.url), '../../../..')
+const TABLE = 'cockpit/src/dashboard/widgets.json'
 const read = (path) => JSON.parse(readFileSync(join(ROOT, path), 'utf8'))
 
 /** The words of a text, as somebody would type them. */
@@ -182,7 +182,6 @@ function problems(table, declared) {
 function declarations() {
   const declared = new Map()
   for (const worker of readdirSync(ROOT)) {
-    // widgets/native-ui is no app: it is what the widgets that agents write import.
     if (!existsSync(join(ROOT, worker, 'native-ui/src/app.tsx'))) continue
     const dist = `${worker}/native-ui/dist`
     if (!existsSync(join(ROOT, dist, 'native.js'))) throw new Error(`${dist} is missing: build the native apps first`)
@@ -197,7 +196,7 @@ function declarations() {
   return declared
 }
 
-for (const { name, parts, say, params, ...given } of read('home/tests/fixtures/say.json')) {
+for (const { name, parts, say, params, ...given } of read('cockpit/tests/dashboard/fixtures/say.json')) {
   const got = readSay(say, params, given)
   if (!isDeepStrictEqual(got, parts))
     throw new Error(`say.json, "${name}": reads "${plain(got)}", not "${plain(parts)}"`)

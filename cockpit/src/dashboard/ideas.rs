@@ -7,10 +7,10 @@ use std::cmp::Reverse;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::kinds::Kinds;
-use crate::model::{Item, View};
-use crate::table::TABLE;
-use crate::words::line;
+use crate::dashboard::kinds::Kinds;
+use crate::dashboard::model::{Item, View};
+use crate::dashboard::table::TABLE;
+use crate::dashboard::words::line;
 
 /// Those that ask, before the one that changes Home.
 const ASK: usize = 2;
@@ -174,7 +174,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::kinds::Shape;
+    use crate::dashboard::kinds::Shape;
 
     fn kinds() -> Kinds {
         let from =

@@ -1,8 +1,8 @@
 //! This worker's private records in the State worker.
 //!
-//! `state::claim-namespace` reserves scopes for the worker named `home`: they
+//! `state::claim-namespace` reserves scopes for the worker named `cockpit`: they
 //! leave the public `state::*` functions and `state::on-changed`, and State
-//! serves them through `home::state::get` and `compare-and-set`. The last is
+//! serves them through `cockpit::state::get` and `compare-and-set`. The last is
 //! the only way to write, so two writers never overwrite each other, and with
 //! `durable` it answers once the scope is on disk.
 
@@ -13,21 +13,21 @@ use std::time::Duration;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
-use crate::bus::{Bus, Outgoing};
+use crate::dashboard::bus::{Bus, Outgoing};
 
 /// The scope and the key of the board.
-const BOARD: (&str, &str) = ("home_board", "board");
+const BOARD: (&str, &str) = ("cockpit_board", "board");
 /// Where a board goes that cannot be read.
-const UNREADABLE: (&str, &str) = ("home_board", "unreadable");
+const UNREADABLE: (&str, &str) = ("cockpit_board", "unreadable");
 /// Home's chat: which conversation it is, who runs it and what it may do. Apart
 /// from the board, which it does not wait for.
-const CHAT: (&str, &str) = ("home_chat", "chat");
+const CHAT: (&str, &str) = ("cockpit_chat", "chat");
 /// What the person chose for the widgets beside a conversation.
-pub const CONTEXT: (&str, &str) = ("home_context", "choices");
+pub const CONTEXT: (&str, &str) = ("cockpit_context", "choices");
 /// What each change was, in as many places as changes are kept. Apart from
 /// the board, and in several scopes, because State's `kv` adapter writes a
 /// whole scope at a time.
-const CHANGES: &str = "home_changes";
+const CHANGES: &str = "cockpit_changes";
 const CHANGE_SCOPES: u64 = 16;
 /// How many changes are kept: a repeated one is answered as the first time,
 /// and any of them can be undone.
@@ -38,7 +38,7 @@ pub const KEPT: u64 = 200;
 const PLACES: u64 = KEPT + 1;
 
 /// The namespace is named after this worker: State gives it to no other.
-const PREFIX: &str = "home";
+const PREFIX: &str = "cockpit";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// State did not do what it was asked, or did not say so.
@@ -158,7 +158,7 @@ impl Records {
     }
 
     pub async fn get(&self, (scope, key): (&str, &str)) -> Result<Value, Unavailable> {
-        self.ask("home::state::get", json!({ "scope": scope, "key": key }))
+        self.ask("cockpit::state::get", json!({ "scope": scope, "key": key }))
             .await
     }
 
@@ -175,7 +175,7 @@ impl Records {
         if !expected.is_null() {
             request["expected"] = expected.clone();
         }
-        let answer = self.ask("home::state::compare-and-set", request).await?;
+        let answer = self.ask("cockpit::state::compare-and-set", request).await?;
         // Home works all the same: that is how somebody set State up.
         let kept = answer["durable"] == true && answer["volatile"] != true;
         if !kept && !self.forgets.swap(true, Ordering::Relaxed) {
@@ -257,9 +257,9 @@ mod tests {
             let (scope, key) = place(n);
             format!("{scope}/{key}")
         };
-        assert_eq!(at(0), "home_changes_00/000");
-        assert_eq!(at(17), "home_changes_01/017");
-        assert_eq!(at(200), "home_changes_08/200");
+        assert_eq!(at(0), "cockpit_changes_00/000");
+        assert_eq!(at(17), "cockpit_changes_01/017");
+        assert_eq!(at(200), "cockpit_changes_08/200");
         assert_eq!(at(201), at(0));
     }
 }

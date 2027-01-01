@@ -1,17 +1,15 @@
-//! The cases the iii app's devices run too: `tests/fixtures/ops.json` of the
+//! The cases the iii app's devices run too: `tests/dashboard/fixtures/ops.json` of the
 //! reducer, `sync.json` of what a device does with what it hears. After a
 //! change of the rules or a new case, `HOME_FIXTURES=write cargo test --test
 //! fixtures` writes what the code does into each `result`: read the difference
 //! before keeping it.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 
-use common::device::{Change, Device, Heard};
-use iii_home::kinds::{Kinds, Shape};
-use iii_home::model::{Board, By};
-use iii_home::reduce::{Putting, Reduced, Refused, reduce};
+use crate::common::device::{Change, Device, Heard};
+use cockpit::dashboard::kinds::{Kinds, Shape};
+use cockpit::dashboard::model::{Board, By};
+use cockpit::dashboard::reduce::{Putting, Reduced, Refused, reduce};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -39,7 +37,7 @@ struct Case {
 
 fn path(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
+        .join("tests/dashboard/fixtures")
         .join(name)
 }
 

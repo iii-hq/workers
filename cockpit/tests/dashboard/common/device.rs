@@ -1,11 +1,11 @@
 //! A device, as the iii app's three are (`tech-specs/2026-12-home-views`,
 //! "The devices"): what it last heard, what it still has to say, and what it
-//! shows. Pure: `tests/fixtures/sync.json` holds its cases, and the tests with
+//! shows. Pure: `tests/dashboard/fixtures/sync.json` holds its cases, and the tests with
 //! an engine check with it that the worker's answers and events are enough.
 
-use iii_home::kinds::Kinds;
-use iii_home::model::{Board, By, View};
-use iii_home::reduce::{Putting, reduce};
+use cockpit::dashboard::kinds::Kinds;
+use cockpit::dashboard::model::{Board, By, View};
+use cockpit::dashboard::reduce::{Putting, reduce};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

@@ -1,4 +1,4 @@
-# home
+# cockpit
 
 The Home of the [iii app](https://github.com/iii-hq/app), kept on the engine: its views ("Today", "Release 2.4") and the
 widgets in each, the same on every phone, tablet and computer that opens it. A change on one device is on the others at
@@ -9,7 +9,7 @@ undone.
 ## Install
 
 ```bash
-iii call compose::add worker=home
+iii call compose::add worker=cockpit
 ```
 
 It needs the [`state`](https://github.com/iii-hq/workers/tree/main/state) worker, which comes with it. The first device
@@ -86,12 +86,11 @@ itself after a day, unless you keep it (`set_view` with `temp: false`).
 ### A page that an agent made
 
 A view has widgets, or one page in their place: what an agent wrote with the
-[`widgets`](https://github.com/iii-hq/workers/tree/main/widgets) worker and the person keeps. Their app adds it:
+[widgets of this worker](https://github.com/iii-hq/workers/blob/main/cockpit/docs/widgets.md) and the person keeps. Their app adds it:
 `add_view { name, items: [], page: "widgets/<id>", saw: { calls, observes } }`, where `saw` has the functions that the
 person saw the page call and observe, and `set_view { view, saw }` when a later version has more and they say yes. Both
 keys are taken from the person's apps alone (`HOME_PERSON_ONLY`). Such a view takes no widgets and is no start of another;
-it is renamed, moved, removed and brought back by `home::undo` as any. `widgets` takes it off when the page is gone, and
-may change nothing else here.
+it is renamed, moved, removed and brought back by `home::undo` as any. It is taken off when the page is gone.
 
 The board of `home::get` and `home::import` says in `takes` what a view may have beside widgets: `["page"]`. An app that
 doesn't know a word there skips it, and one that doesn't find `page` offers no page.
@@ -166,7 +165,7 @@ widget, 1 MB for Home, 200 ops in a call, 200 changes to undo.
 Home is in [`state`](https://github.com/iii-hq/workers/tree/main/state), in scopes that only this worker reads. While
 State is away Home is still read, and a change is refused with `HOME_STATE_UNAVAILABLE`; the iii app sends it again. Run
 one instance of this worker on an engine. If what is stored can't be read one day, Home is made again of its last changes,
-and what was there is kept in `home_board` under the key `unreadable`. With a `state` that keeps everything in memory
+and what was there is kept in `cockpit_board` under the key `unreadable`. With a `state` that keeps everything in memory
 (`store_method: in_memory`) Home works too, and is lost when both workers have stopped: the log says so once.
 
 ## Event functions
@@ -185,8 +184,8 @@ permission.
 ## Agents
 
 The rules in
-[`iii-permissions.yaml`](https://github.com/iii-hq/workers/blob/main/home/iii-permissions.yaml) let agents look, arrange,
+[`iii-permissions.yaml`](https://github.com/iii-hq/workers/blob/main/cockpit/iii-permissions.yaml) let agents look, arrange,
 undo and point without asking, and keep from them `home::import` and `home::here`, where a device speaks for itself, and
 all of `home::chat::*`. The worker refuses those two, what changes the chat, and a page, to whoever is not one of the
 person's apps.
-[`skills/SKILL.md`](https://github.com/iii-hq/workers/blob/main/home/skills/SKILL.md) tells them how.
+[`skills/SKILL.md`](https://github.com/iii-hq/workers/blob/main/cockpit/skills/SKILL.md) tells them how.
