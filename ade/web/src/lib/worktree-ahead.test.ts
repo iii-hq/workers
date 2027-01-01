@@ -12,7 +12,11 @@ vi.mock('@/lib/working-dir', () => ({
   fetchNewChatWorkingDir: async () => null,
 }))
 
-import { beginChatStart, startNewChat } from '@/lib/chat-start'
+import {
+  beginChatStart,
+  startNewChat,
+  stopChatStart,
+} from '@/lib/chat-start'
 import { noteAhead, takeBackLeftOvers, WAITS_MS } from '@/lib/unused-worktrees'
 import {
   BEGINS_MS,
@@ -151,6 +155,33 @@ it('makes no second one for what is typed while the chat starts', async () => {
   begun?.end()
   await pass(BEGINS_MS)
   expect(asked(CREATE)).toHaveLength(0)
+})
+
+it('keeps one whose send was stopped while the next message is written', async () => {
+  let ready = (_: unknown) => {}
+  create = () => new Promise((resolve) => (ready = resolve))
+  const one = chat()
+  writing(one, 'Fix')
+  await pass(BEGINS_MS)
+  const begun = beginChatStart(one.id)
+  messageGoesOut(one.id)
+  const sent = startNewChat(one)
+  await pass(0)
+  stopChatStart(one.id)
+  begun?.end()
+  ready({ path: '/w/kept', folder: '/w/kept', branch: 'kept' })
+  await sent
+  // Written at for longer than a left-over is kept, and then another tab looks.
+  for (let minutes = 0; minutes < 25; minutes++) {
+    writing(one, `Fix it ${minutes}`)
+    await pass(60_000)
+  }
+  await takeBackLeftOvers()
+  expect(asked(REMOVE)).toHaveLength(0)
+  beginChatStart(one.id)
+  messageGoesOut(one.id)
+  expect(await startNewChat(one)).toMatchObject({ folder: '/w/kept' })
+  expect(asked(CREATE)).toHaveLength(1)
 })
 
 it('leaves one from another folder behind when the message is sent at once', async () => {

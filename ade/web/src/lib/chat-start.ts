@@ -219,13 +219,20 @@ export async function startAhead(
     return null
   const how = await wanted(chat)
   if (!('from' in how)) return null
+  const from = keyOf(how)
+  // Made ahead of a message that was stopped: it waits for this one now.
+  const there = unused.get(chat.id)
+  if (there?.ahead && there.from === from && wantedStill()) {
+    const path = (await there.start).worktree?.path ?? null
+    if (path && there.ahead && unused.get(chat.id) === there) noteAhead(path)
+    return path
+  }
   const ide = await functions('shell::')
   if (!ide.has(WORKTREE_CREATE_FUNCTION_ID)) return null
   if (!ide.has(WORKTREE_REMOVE_FUNCTION_ID)) return null
   // A send came first, or the message is gone.
   if (starting.has(chat.id) || unused.has(chat.id) || !wantedStill())
     return null
-  const from = keyOf(how)
   const start = makeAhead(how)
   const made: Made = { from, begun: undefined, ahead: true, start }
   unused.set(chat.id, made)
