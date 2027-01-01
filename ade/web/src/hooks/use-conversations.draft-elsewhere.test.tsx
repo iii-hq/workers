@@ -619,6 +619,58 @@ describe('an open composer, once its words were sent elsewhere', () => {
     expect(text()).toBeUndefined()
   })
 
+  it('keeps the next words another window wrote while it looked', async () => {
+    await show('water')
+    sentElsewhere('water the beds')
+    const answer = answersLater()
+    await comeBack()
+    await act(async () =>
+      api.heardDraft({
+        id: 's_1',
+        page: 'other-window',
+        n: 1,
+        since: 0,
+        heard: {},
+        savedAt: Date.now(),
+        text: 'water',
+        files: [],
+        over: { text: '', attachmentIds: [] },
+      }),
+    )
+    await answer(session())
+    await wait(5_000)
+    expect(text()).toBe('water')
+  })
+
+  it('keeps them also when they came while it read the messages', async () => {
+    await show('water')
+    elsewhere()
+    let tell = (_page: unknown) => {}
+    vi.mocked(fetchTranscriptTail).mockReturnValue(
+      new Promise((resolve) => {
+        tell = resolve as typeof tell
+      }),
+    )
+    await comeBack()
+    await act(async () =>
+      api.heardDraft({
+        id: 's_1',
+        page: 'other-window',
+        n: 1,
+        since: 0,
+        heard: {},
+        savedAt: Date.now(),
+        text: 'water',
+        files: [],
+        over: { text: '', attachmentIds: [] },
+      }),
+    )
+    await act(async () =>
+      tell({ items: [message('water the beds')], hasMore: false }),
+    )
+    expect(text()).toBe('water')
+  })
+
   it('keeps what a person wrote in it', async () => {
     await show('water the beds')
     await type('water the beds, and the roses')

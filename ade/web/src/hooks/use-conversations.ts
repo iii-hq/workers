@@ -2857,16 +2857,27 @@ export function useConversations(
       const here = shown()
       if (isOurs() || (!here.text.trim() && here.files.length === 0)) return
       if (meta.draft?.trim() || meta.draft_attachments?.length) return
+      const turn = draftSync.revision(id)
       const tail = await fetchTranscriptTail(id, { limit: SENT_READ_LIMIT })
       const now = shown()
-      if (isOurs() || now.text !== here.text || !sameIds(now.files, here.files))
+      if (
+        isOurs() ||
+        draftSync.revision(id) !== turn ||
+        now.text !== here.text ||
+        !sameIds(now.files, here.files)
+      )
         return
       if (!wasSent(here, tail.items)) {
         // The message may still be on its way into the chat.
         if (looksAgain)
           setTimeout(() => {
+            const turn = draftSync.revision(id)
             getSession(id)
-              .then((later) => later && emptySentBox(id, later, false))
+              .then((later) => {
+                // Another window wrote the next words meanwhile.
+                if (!later || draftSync.revision(id) !== turn) return
+                return emptySentBox(id, later, false)
+              })
               .catch(() => undefined)
           }, SENT_LOOK_AGAIN_MS)
         return
@@ -2938,14 +2949,20 @@ export function useConversations(
         setTimeout(() => {
           timers.delete(key)
           const saved = !savesDraft(sessionId)
+          const turn = draftSync.revision(sessionId)
           void getSession(sessionId).then(
             (meta) => {
               if (!meta) return
               patchConversation(sessionId, (conversation) =>
                 withServerUpdatedAt(conversation, meta),
               )
-              // A read that left before a save landed knows the older draft.
-              if (saved && !savesDraft(sessionId))
+              // A read that left before a save landed, or before another window
+              // told of one, knows the older draft.
+              if (
+                saved &&
+                !savesDraft(sessionId) &&
+                draftSync.revision(sessionId) === turn
+              )
                 followServerDraft(sessionId, meta).catch(() => undefined)
             },
             // The next list read or event brings the time; nothing to show.
@@ -2954,7 +2971,7 @@ export function useConversations(
         }, after),
       )
     },
-    [patchConversation, savesDraft, followServerDraft],
+    [patchConversation, savesDraft, followServerDraft, draftSync],
   )
   useEffect(() => {
     const timers = updatedAtReadTimersRef.current
