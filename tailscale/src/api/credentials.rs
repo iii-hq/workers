@@ -230,7 +230,7 @@ fn parse_hook_answer(answer: &Value) -> Option<(String, Duration)> {
 
 /// Whether `namespace` has `function_id`. `engine::functions::list` answers every namespace, and
 /// a call reaches only one: [`own_namespace`](super::own_namespace) for this worker's.
-pub(crate) fn lists_function(listed: &Value, function_id: &str, namespace: &str) -> bool {
+fn lists_function(listed: &Value, function_id: &str, namespace: &str) -> bool {
     let items = match listed {
         Value::Array(items) => items.as_slice(),
         Value::Object(map) => map

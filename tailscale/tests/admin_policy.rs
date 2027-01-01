@@ -1005,22 +1005,26 @@ async fn an_id_from_one_tailnet_never_picks_the_version_of_another() {
 }
 
 #[tokio::test]
-async fn a_state_worker_that_does_not_admit_to_memory_is_refused() {
+async fn a_state_worker_without_a_saved_claim_is_refused() {
     let (w, tailnet) = tailnet(vec![]).await;
     let first = save(&w, CLOSED).await.unwrap();
     let before = kept(&w);
-    // It would answer `durable: true` whatever it does with the record. The new one the
-    // engine lists beside it is in another namespace.
-    w.engine.lock().unwrap().old_state = true;
-    for error in [
-        save(&w, OPEN).await.unwrap_err(),
-        roll_back(&w, &first.rollback_id, true).await.unwrap_err(),
-    ] {
-        assert!(error.starts_with("rollback_unavailable:"), "{error}");
-        assert!(error.contains("0.24.0"), "{error}");
+    for (old_state, why) in [(true, "0.24.7 or newer"), (false, "in memory")] {
+        {
+            let mut engine = w.engine.lock().unwrap();
+            engine.old_state = old_state;
+            engine.state_in_memory = !old_state;
+        }
+        for error in [
+            save(&w, OPEN).await.unwrap_err(),
+            roll_back(&w, &first.rollback_id, true).await.unwrap_err(),
+        ] {
+            assert!(error.starts_with("rollback_unavailable:"), "{error}");
+            assert!(error.contains(why), "{error}");
+        }
+        assert_eq!(tailnet.lock().unwrap().policy, CLOSED);
+        assert_eq!(kept(&w), before);
     }
-    assert_eq!(tailnet.lock().unwrap().policy, CLOSED);
-    assert_eq!(kept(&w), before);
 }
 
 #[tokio::test]

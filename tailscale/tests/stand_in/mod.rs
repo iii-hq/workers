@@ -33,8 +33,10 @@ pub struct Engine {
     pub state: HashMap<(String, String), Value>,
     /// Scopes claimed by a worker (`state::claim-namespace`).
     pub claimed: Vec<String>,
-    /// A `state` worker from before 0.24.0, without `state::entries`.
+    /// A `state` worker that does not say whether a claim is saved.
     pub old_state: bool,
+    /// A `state` worker that keeps everything in memory, a claim too.
+    pub state_in_memory: bool,
     /// How each `tailscale::state::compare-and-set` ends, in order; `Persisted` once empty.
     pub flushes: VecDeque<Flush>,
     /// Every call made, in order: (function id, payload).
@@ -78,15 +80,11 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
         "engine::functions::list" => {
             let mut functions = vec!["state::get"];
             functions.extend(engine.token_hook.is_some().then_some("auth::get_token"));
-            functions.extend((!engine.old_state).then_some("state::entries"));
             let own = tailscale::api::own_namespace();
             let here = functions.into_iter().map(|id| (id, own.as_str()));
-            // Another namespace has both, and no call of this worker reaches them there.
+            // Another namespace has one, and no call of this worker reaches it there.
             let functions: Vec<Value> = here
-                .chain([
-                    ("state::entries", "elsewhere"),
-                    ("auth::get_token", "elsewhere"),
-                ])
+                .chain([("auth::get_token", "elsewhere")])
                 .filter(|(id, _)| id.starts_with(&text("prefix")))
                 .map(|(id, namespace)| json!({ "function_id": id, "namespace": namespace }))
                 .collect();
@@ -162,7 +160,11 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
                     claimed = true;
                 }
             }
-            Ok(json!({ "claimed": claimed }))
+            let mut answer = json!({ "claimed": claimed });
+            if !engine.old_state {
+                answer["durable"] = json!(!engine.state_in_memory);
+            }
+            Ok(answer)
         }
         "tailscale::state::get" => {
             let key = (text("scope"), text("key"));

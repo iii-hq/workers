@@ -24,8 +24,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{FunctionSpec, register_api_fn, spec};
-use crate::api::credentials::lists_function;
-use crate::api::{Api, Body, HUJSON, Request, WORKER_NAME, hujson, own_namespace};
+use crate::api::{Api, Body, HUJSON, Request, WORKER_NAME, hujson};
 
 pub const GET_ID: &str = "tailscale::policy::get";
 pub const VALIDATE_ID: &str = "tailscale::policy::validate";
@@ -542,7 +541,7 @@ async fn save(
             expected, current.etag
         ));
     }
-    require_state_that_admits_memory(api).await?;
+    require_saved_claim(api).await?;
     let id = rollback_id(&tailnet, &current.policy, &current.etag);
     let (before, previous) = read_kept(api).await?.unzip();
     let earlier = before.map_or_else(Vec::new, |mut before| {
@@ -700,24 +699,17 @@ async fn tailnet_identity(api: &Api) -> Result<String, String> {
         .ok_or_else(|| unknown("it has no device of its own to tell it by".to_string()))
 }
 
-/// Refuses a `state` worker from before 0.24.0: it answers `durable: true` for a record it holds
-/// in memory alone, and nothing in that answer gives it away. `state::entries` came in the same
-/// release as `volatile`, which does. The version a worker reports is no proof: a released one
-/// can report the release before it.
-async fn require_state_that_admits_memory(api: &Api) -> Result<(), String> {
-    const SINCE_0_24: &str = "state::entries";
-    let listed = (api.engine())(
-        "engine::functions::list".to_string(),
-        json!({ "prefix": "state::" }),
-    )
-    .await
-    .map_err(|error| {
-        format!("rollback_unavailable: which `state` worker is there could not be read ({error}); nothing was saved")
-    })?;
-    if lists_function(&listed, SINCE_0_24, &own_namespace()) {
-        return Ok(());
-    }
-    Err("rollback_unavailable: this needs a `state` worker of 0.24.0 or newer, since an older one does not say when it keeps everything in memory; nothing was saved".to_string())
+/// Claims the scope and refuses unless `state` says that the claim is saved. Without that, a
+/// `state` killed right after comes back with the kept policy and without its reservation.
+async fn require_saved_claim(api: &Api) -> Result<(), String> {
+    let why = match claim(api).await? {
+        Some(true) => return Ok(()),
+        Some(false) => "the state worker keeps everything in memory",
+        None => {
+            "the state worker does not say whether its claim is saved; this needs 0.24.7 or newer"
+        }
+    };
+    Err(format!("rollback_unavailable: {why}; nothing was saved"))
 }
 
 /// Make the scope this worker's alone, so no other worker can plant a version to "roll back" to.
@@ -726,7 +718,8 @@ async fn require_state_that_admits_memory(api: &Api) -> Result<(), String> {
 /// A marker says the cleanup ran, so a cleanup cut short by a failure runs again on
 /// the next call. (Only a marker planted before the claim, with that failure on top,
 /// gets past it; a worker that could do that can call the scope's accessors as well.)
-async fn claim(api: &Api) -> Result<(), String> {
+/// Answers whether the claim is saved, `None` when `state` does not say.
+async fn claim(api: &Api) -> Result<Option<bool>, String> {
     // One at a time: a second cleanup could otherwise drop what a save kept after the first.
     static CLAIMING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one_at_a_time = CLAIMING.lock().await;
@@ -749,8 +742,9 @@ async fn claim(api: &Api) -> Result<(), String> {
         .map_err(unavailable)?;
     // A marker found by the call that first claims the scope was put there by someone else.
     let first = claim.get("claimed").and_then(Value::as_bool) == Some(true);
+    let saved = claim.get("durable").and_then(Value::as_bool);
     if !cleaned.is_null() && !first {
-        return Ok(());
+        return Ok(saved);
     }
     let found = call("get", json!({ "scope": SCOPE, "key": KEPT_KEY }))
         .await
@@ -769,7 +763,7 @@ async fn claim(api: &Api) -> Result<(), String> {
     )
     .await
     .map_err(unavailable)?;
-    Ok(())
+    Ok(saved)
 }
 
 /// The kept version, and the record as stored: a compare-and-set compares against that, which a

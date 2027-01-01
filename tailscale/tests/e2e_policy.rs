@@ -34,14 +34,6 @@ impl Process {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-
-    /// As compose stops a worker.
-    fn stop(&mut self) {
-        let pid = self.0.id().to_string();
-        let sent = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
-        assert!(sent.success());
-        self.0.wait().unwrap();
-    }
 }
 
 impl Drop for Process {
@@ -85,8 +77,31 @@ impl Respond for Tailnet {
     }
 }
 
+/// Everything a test writes. It goes when the test ends, also when that fails while it is
+/// still starting; the logs are printed first then.
+struct Folder(PathBuf);
+
+impl std::ops::Deref for Folder {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            for name in ["engine", "state", "tailscale"] {
+                let log = std::fs::read_to_string(self.join(format!("{name}.log")));
+                eprintln!("--- {name}\n{}", log.unwrap_or_default());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 struct World {
-    folder: PathBuf,
+    folder: Folder,
     url: String,
     /// Where all of it runs, as Compose sets it for a project; empty for none.
     namespace: &'static str,
@@ -154,7 +169,7 @@ impl World {
         let (engine_bin, state_bin) = binaries()?;
         let nth = WORLDS.fetch_add(1, Ordering::SeqCst);
         let name = format!("tailscale-policy-e2e-{}-{nth}", std::process::id());
-        let folder = std::env::temp_dir().join(name);
+        let folder = Folder(std::env::temp_dir().join(name));
         for part in ["home", "project"] {
             std::fs::create_dir_all(folder.join(part)).unwrap();
         }
@@ -270,10 +285,6 @@ impl World {
         let deadline = Instant::now() + Duration::from_secs(60);
         while !done().await {
             if Instant::now() > deadline {
-                for name in ["engine", "state", "tailscale"] {
-                    let log = std::fs::read_to_string(self.folder.join(format!("{name}.log")));
-                    eprintln!("--- {name}\n{}", log.unwrap_or_default());
-                }
                 panic!("never happened: {what}");
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -292,9 +303,6 @@ impl Drop for World {
         self.state = None;
         self.tailscale = None;
         self.engine.kill();
-        if !std::thread::panicking() {
-            let _ = std::fs::remove_dir_all(&self.folder);
-        }
     }
 }
 
@@ -309,18 +317,7 @@ async fn the_rollback_point_outlives_a_state_worker_that_is_killed() {
 }
 
 async fn outlives_a_kill(mut world: World) {
-    // The worker claims its scope at start. State saves a claim when it stops, or a few
-    // seconds later: the README says what a kill before that costs.
-    world
-        .until("the scope is claimed", || async {
-            let key = json!({ "scope": SCOPE, "key": "previous" });
-            let read = world.call("state::get", key).await;
-            read.is_err_and(|error| error.contains("RESERVED_SCOPE"))
-        })
-        .await;
-    world.state.as_mut().unwrap().stop();
-    world.start_state().await;
-
+    // Killed right after the first save there ever was: the claim has to be on disk by then.
     let saved = world.save(AFTER).await.unwrap();
     assert_eq!(saved["recorded"], true, "{saved}");
     assert_eq!(world.tailnet.policy(), AFTER);
