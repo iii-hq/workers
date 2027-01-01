@@ -535,11 +535,8 @@ pub async fn linked_chats(
     // named the service by what that service reads in the address.
     let id = id_of(named, &[]);
     let page = item::page(named).ok();
-    // A linked item's own id is found however long it is.
-    let spelled = named.to_lowercase();
     let wanted = |item: &LinkedItem| {
-        item.id == spelled
-            || id.as_ref().is_ok_and(|id| *id == item.id)
+        id.as_ref().is_ok_and(|id| *id == item.id)
             || page.as_ref().is_some_and(|page| item.is_at(page))
     };
     let mut found = None;

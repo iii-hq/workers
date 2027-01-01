@@ -938,9 +938,9 @@ async fn an_address_of_two_items_says_which_is_linked_where() {
     );
 }
 
-/// What can be linked is limited by letters, an id nobody linked by bytes.
+/// Both limits count letters, so what can be linked can be looked up.
 #[tokio::test]
-async fn a_linked_item_is_found_by_its_id_however_long() {
+async fn a_linked_item_is_found_by_its_id_in_any_script() {
     let fixture = fixture(&[("s", json!({}))]).await;
     let mut card = request("s", &[""], LinkSource::Agent);
     card.items[0].kind = Some("issue".into());
@@ -949,7 +949,7 @@ async fn a_linked_item_is_found_by_its_id_however_long() {
     card.items[0].key = Some("界".repeat(128));
     let linked = link(&fixture.deps, card).await.unwrap();
     let item = linked.items[0].id.clone();
-    assert!(item.len() > MAX_ID);
+    assert!(item.len() > 1_024);
     let asked = LinkedChatsRequest { item: item.clone() };
     let found = linked_chats(&fixture.deps, asked).await.unwrap();
     assert_eq!(found.item, item);
@@ -959,7 +959,7 @@ async fn a_linked_item_is_found_by_its_id_however_long() {
     let left = unlink(&fixture.deps, UnlinkRequest { session_id, items }).await;
     assert!(left.unwrap().items.is_empty());
     let gone = linked_chats(&fixture.deps, LinkedChatsRequest { item }).await;
-    assert!(gone.is_err());
+    assert!(gone.unwrap().chats.is_empty());
 }
 
 #[tokio::test]
