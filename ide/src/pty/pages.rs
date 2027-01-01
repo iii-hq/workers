@@ -121,8 +121,8 @@ impl Pages {
             let iii = iii.clone();
             let start = CallRequest {
                 function_id: START.into(),
-                // A person's: they go on with it, as they would in a window of
-                // their own.
+                // A person's command opened it, so the browser shows no agent at
+                // work there. No permission: the chat's agent can use it too.
                 payload: json!({
                     "url": page.as_str(),
                     "conversation_id": conversation_id,

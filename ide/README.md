@@ -396,8 +396,11 @@ outside any chat.
 On a Linux machine without a screen, `gh auth login --web` or a development
 server's `--open` has no browser to start. So a shell that you open from a chat
 has a `BROWSER` there: a small script that opens the address as a tab of this
-chat's browser, as yours, not an agent's, and prints it. It takes http and https addresses, at
-most five in a minute.
+chat and prints it. It takes http and https addresses, at most five in a minute.
+
+It is a tab like any other there: this chat's agent can read it and act in it
+too. For a sign-in that an agent shouldn't see, open the address that the
+terminal prints in a browser of your own.
 
 A `BROWSER` that is set already stays, whether in the worker's environment, by
 the page that opens the terminal or in your shell's own files. There is none
