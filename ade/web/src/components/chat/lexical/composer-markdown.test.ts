@@ -21,7 +21,7 @@ import {
 import { diffLines } from './diff-lines'
 import { FileMentionNode } from './FileMentionNode'
 import { FunctionMentionNode } from './FunctionMentionNode'
-import { SlashCommandNode } from './SlashCommandNode'
+import { $createSlashCommandNode, SlashCommandNode } from './SlashCommandNode'
 
 function headless(): LexicalEditor {
   return createEditor({
@@ -78,6 +78,56 @@ describe('composer markdown round trip', () => {
   it('never escapes or unescapes prose punctuation', () => {
     const text = 'match /\\.(ts|tsx)$/ and snake_case *not bold* \\( \\* &#32;'
     expect(roundTrip(text)).toBe(text)
+  })
+
+  // Prevents: `/skill:reviewplease`, while the box shows the skill.
+  it.each<[string, string, string]>([
+    ['', 'please now', '/skill:review please now'],
+    ['see', '', 'see /skill:review'],
+    ['(', ')', '(/skill:review)'],
+    ['', '. Then', '/skill:review. Then'],
+    ['', '.x', '/skill:review .x'],
+    ['', '-x', '/skill:review -x'],
+    ['', ', and', '/skill:review, and'],
+    ['`x`', ' ok', '`x`/skill:review ok'],
+    ['हिन्दी', '', 'हिन्दी /skill:review'],
+  ])(
+    'writes a space beside a skill between %j and %j',
+    (before, after, text) => {
+      const editor = headless()
+      const exported = () =>
+        editor.getEditorState().read(() => $exportComposerMarkdown())
+      editor.update(
+        () => {
+          const line = $createParagraphNode()
+          if (before) line.append($createTextNode(before))
+          line.append($createSlashCommandNode('/skill:review'))
+          if (after) line.append($createTextNode(after))
+          $getRoot().clear().append(line)
+        },
+        { discrete: true },
+      )
+      expect(exported()).toBe(text)
+    },
+  )
+
+  it('leaves another command and the words beside it alone', () => {
+    const editor = headless()
+    editor.update(
+      () =>
+        $getRoot()
+          .clear()
+          .append(
+            $createParagraphNode().append(
+              $createSlashCommandNode('/compact'),
+              $createTextNode('x'),
+            ),
+          ),
+      { discrete: true },
+    )
+    expect(editor.getEditorState().read(() => $exportComposerMarkdown())).toBe(
+      '/compactx',
+    )
   })
 
   it('keeps a `/skill:` pill and mention tokens as their text', () => {

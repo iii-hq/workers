@@ -27,10 +27,16 @@ import {
   type ElementNode,
   type LexicalNode,
 } from 'lexical'
+import {
+  joinsSkillBefore,
+  joinsSkillBehind,
+  SKILL_PREFIX,
+} from '@/lib/slash-commands'
 import { $isAttachmentNode } from './AttachmentNode'
 import { $appendComposerText } from './composer-text'
 import { diffLines } from './diff-lines'
 import { FENCE_OPEN, fenceClose } from './fence'
+import { $isSlashCommandNode } from './SlashCommandNode'
 
 /**
  * The composer's markdown dialect: bullet and numbered lists, fenced code
@@ -208,27 +214,37 @@ function $exportList(list: ListNode, indent: string): string {
 function $exportInline(node: ElementNode): string {
   let out = ''
   let code = ''
+  let isBehindSkill = false
+  const add = (piece: string, isSkill = false) => {
+    if (piece === '') return
+    const joins = isSkill
+      ? joinsSkillBefore(out.replaceAll(CHIP_MARK, '').slice(-2))
+      : isBehindSkill && joinsSkillBehind(piece)
+    out += joins ? ` ${piece}` : piece
+    isBehindSkill = isSkill || (isBehindSkill && piece === CHIP_MARK)
+  }
   const flush = () => {
-    if (code.length > 0) out += wrapInlineCode(code)
+    if (code.length > 0) add(wrapInlineCode(code))
     code = ''
   }
   for (const child of node.getChildren()) {
     if ($isLineBreakNode(child)) {
       flush()
-      out += '\n'
+      add('\n')
     } else if ($isTextNode(child)) {
       if (child.hasFormat('code')) {
         code += child.getTextContent()
       } else {
         flush()
-        out += child.getTextContent()
+        add(child.getTextContent())
       }
     } else {
       flush()
       // Pills serialize to their tokens (`@fn(…)`, `#file(…)`, `/skill:…`).
-      out += $isElementNode(child)
+      const text = $isElementNode(child)
         ? $exportInline(child)
         : (markChip?.(child) ?? child.getTextContent())
+      add(text, $isSlashCommandNode(child) && text.startsWith(SKILL_PREFIX))
     }
   }
   flush()
