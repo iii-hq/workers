@@ -79,7 +79,7 @@ async fn get_shows_the_settings_default() {
     assert_eq!(
         view,
         json!({"rev": 0, "options": [mode("auto")], "chosen": false, "asks": false,
-            "auto_allow": true, "auto_allow_level": true})
+            "asks_more": false, "auto_allow": true, "auto_allow_level": true, "mode_follows": false})
     );
 
     let s = boot(json!({}), json!({}), fast_run()).await;
@@ -170,7 +170,7 @@ async fn a_picked_mode_asks() {
     assert_eq!(
         view,
         json!({"rev": 1, "options": [mode("default")], "chosen": true, "asks": true,
-            "auto_allow": false, "auto_allow_level": false})
+            "asks_more": true, "auto_allow": false, "auto_allow_level": false, "mode_follows": false})
     );
     let stored = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!(
@@ -255,7 +255,7 @@ async fn reset_goes_back_to_the_settings() {
     assert_eq!(
         view,
         json!({"rev": 2, "options": [mode("default")], "chosen": false, "asks": false,
-            "auto_allow": false, "auto_allow_level": false})
+            "asks_more": false, "auto_allow": false, "auto_allow_level": false, "mode_follows": false})
     );
     let stored = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!((&stored["rev"], &stored["values"]), (&json!(2), &json!({})));
@@ -607,7 +607,8 @@ async fn another_agents_record_is_not_shown() {
     let view = get(&s, "s1").await;
     assert_eq!(
         (&view["chosen"], &view["asks"], &view["rev"]),
-        (&json!(false), &json!(false), &json!(4))
+        (&json!(true), &json!(true), &json!(4)),
+        "nothing of it but that the chat asks"
     );
     assert_eq!(value(&view, "mode"), json!("default"));
 
@@ -620,6 +621,7 @@ async fn another_agents_record_is_not_shown() {
     assert_eq!(stored["agent"], "fake");
     assert_eq!(stored["values"], json!({"fast": true}));
     assert_eq!(stored["picks"], json!([]));
+    assert_eq!(stored["asks"], true);
 }
 
 fn msg(text: &str) -> Value {
@@ -1538,4 +1540,416 @@ async fn a_settings_mode_outside_modes_that_are_no_chat_option_fails_the_turn() 
         );
         assert!(logged(&s, "session/prompt").is_empty());
     }
+}
+
+const CODEX: [&str; 5] = [
+    "read-only",
+    "workspace-write",
+    "agent",
+    "agent-full-access",
+    LOCKED,
+];
+/// A permission profile of the person's, as Codex's adapter offers it.
+const LOCKED: &str = "permission-profile:locked";
+const GATE: &str = "approval::get-settings";
+
+/// An agent with Codex's modes that starts in `start`, one that keeps the
+/// mode it is given, and answers each prompt.
+fn codex(start: &str) -> Value {
+    let session = json!({"sessionId": "fake-1", "configOptions": [select("mode", start, &CODEX)]});
+    json!({
+        "answers": {"session/new": {"result": session}},
+        "prompts": [{"updates": [msg("ok")]}],
+    })
+}
+
+/// `script` in chats that follow their permission mode, `chat` for now.
+async fn following(script: Value, entry: Value, chat: &str) -> Started {
+    let s = boot_with(script, entry, json!({"auto_allow": null}), fast_run(), None).await;
+    on(&s, chat);
+    s
+}
+
+fn on(s: &Started, chat: &str) {
+    let settings = json!({"settings": {"mode": chat}, "source": "stored"});
+    s.host.answer(GATE, settings);
+}
+
+/// Each mode the agent was given, in order.
+fn given(s: &Started) -> Vec<String> {
+    let sets = logged(s, "session/set_config_option");
+    let modes = sets.iter().filter(|set| set["configId"] == "mode");
+    modes
+        .map(|set| set["value"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The record of another ACP agent that `session` ran in before, where the person
+/// picked `mode`; as its release left it when `released`.
+fn came_from_another(s: &Started, session: &str, mode: &str, released: bool) {
+    let record = match released {
+        false => json!({"session_id": session, "agent": "other", "rev": 4,
+            "values": {"mode": mode}, "waiting": [], "picks": ["mode"]}),
+        true => json!({"session_id": session, "agent": "other", "rev": 5,
+            "values": {}, "waiting": [], "picks": [], "asks": true}),
+    };
+    s.host.set_state_value(SCOPE, session, record);
+}
+
+/// Neither the settings nor a chat on Full lift what the person picked.
+#[tokio::test]
+async fn a_chat_that_asked_in_another_agent_asks_here() {
+    for released in [false, true] {
+        for level in [json!(true), json!("edits"), json!(null)] {
+            let top = json!({"auto_allow": level});
+            let script = codex("agent-full-access");
+            let s = boot_with(script, json!({}), top, fast_run(), None).await;
+            on(&s, "full");
+            came_from_another(&s, "s1", "plan", released);
+            let view = get(&s, "s1").await;
+            assert_eq!(
+                (&view["asks"], &view["chosen"], &view["auto_allow"]),
+                (&json!(true), &json!(true), &json!(false)),
+                "{level}"
+            );
+            assert_eq!(value(&view, "mode"), "read-only");
+            assert_eq!(view["mode_follows"], false);
+            // An agent with modes gets the strictest before the prompt.
+            assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+            assert_eq!(given(&s), ["read-only"], "{level}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_chat_that_asks_since_a_handover_shows_each_request() {
+    let permission = json!({
+        "toolCall": {"toolCallId": "c1", "title": "rm -r build", "kind": "execute"},
+        "options": [
+            {"optionId": "yes", "name": "Yes", "kind": "allow_once"},
+            {"optionId": "no", "name": "No", "kind": "reject_once"},
+        ],
+    });
+    let script = json!({"prompts": [{"permission": permission, "updates": [msg("ok")]}]});
+    let all = json!({"auto_allow": true});
+    let s = boot_with(script, json!({}), all, fast_run(), None).await;
+    support::ask_open_echo(&s.host);
+    let cards = || {
+        let calls = s.host.calls().into_iter();
+        calls.filter(|(id, _)| id == "harness::ask::open").count()
+    };
+    s.turn("s2", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s2", "t1").await["status"], "completed");
+    assert_eq!(cards(), 0, "another chat follows the settings");
+
+    came_from_another(&s, "s1", "auto", true);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the card opened", || async { cards() == 1 }).await;
+}
+
+#[tokio::test]
+async fn a_pick_or_a_reset_ends_what_the_handover_kept() {
+    let all = json!({"auto_allow": true});
+    let s = boot_with(codex("agent"), json!({}), all, fast_run(), None).await;
+    came_from_another(&s, "s1", "plan", true);
+    run(&s, "s1", "t1").await;
+    let view = set(&s, "s1", "mode", json!("agent-full-access"))
+        .await
+        .unwrap();
+    assert_eq!(value(&view, "mode"), "agent-full-access");
+    run(&s, "s1", "t2").await;
+
+    // One already read stays in memory, so another chat.
+    came_from_another(&s, "s2", "plan", true);
+    run(&s, "s2", "t3").await;
+    let stored = || s.host.state_value(SCOPE, "s2").unwrap();
+    let view = s.host.invoke(RESET, json!({"session_id": "s2"})).await;
+    let view = view.unwrap();
+    assert_eq!(
+        (&view["asks"], &view["chosen"], &view["auto_allow"]),
+        (&json!(false), &json!(false), &json!(true))
+    );
+    assert!(stored().get("asks").is_none(), "{}", stored());
+    run(&s, "s2", "t4").await;
+    assert_eq!(
+        given(&s),
+        ["read-only", "agent-full-access", "read-only", "agent"]
+    );
+}
+
+/// Only the one mode known to ask nothing: any other may have asked.
+#[tokio::test]
+async fn a_chat_in_full_access_before_asks_no_more_than_the_settings_say() {
+    let all = json!({"auto_allow": true});
+    let s = boot_with(codex("agent"), json!({}), all, fast_run(), None).await;
+    came_from_another(&s, "s1", "agent-full-access", false);
+    let view = get(&s, "s1").await;
+    assert_eq!(
+        (&view["asks"], &view["auto_allow"]),
+        (&json!(false), &json!(true))
+    );
+    run(&s, "s1", "t1").await;
+    assert_eq!(given(&s), Vec::<String>::new());
+}
+
+/// A turn as the harness starts it right after a handover.
+async fn handed_over(s: &Started, session: &str, turn: &str) -> Value {
+    let field = json!({"follow_chat_mode": true});
+    s.turn(session, turn, field).await.unwrap();
+    s.completed(session, turn).await
+}
+
+/// `true` and `"edits"` win over a chat's mode, but not after a handover.
+#[tokio::test]
+async fn after_a_handover_the_chats_mode_decides_whatever_the_settings_allow() {
+    for level in [json!(true), json!("edits"), json!(null), json!(false)] {
+        let top = json!({"auto_allow": level});
+        let s = boot_with(codex("agent"), json!({}), top, fast_run(), None).await;
+        on(&s, "manual");
+        assert_eq!(handed_over(&s, "s1", "t1").await["status"], "completed");
+        assert_eq!(given(&s), ["workspace-write"], "{level}");
+        let stored = s.host.state_value(SCOPE, "s1").unwrap();
+        assert_eq!(stored["follow_chat_mode"], true);
+        // Kept: the field comes with the first turn alone, and a reset is
+        // about what the person picked.
+        s.host
+            .invoke(RESET, json!({"session_id": "s1"}))
+            .await
+            .unwrap();
+        let view = get(&s, "s1").await;
+        assert_eq!(view["auto_allow"], false, "{level}");
+        assert_eq!(
+            (&view["asks"], &view["chosen"], &view["mode_follows"]),
+            (&json!(false), &json!(false), &json!(true)),
+            "{level}"
+        );
+        run(&s, "s1", "t2").await;
+        assert_eq!(given(&s), ["workspace-write"], "{level}");
+
+        // The person puts the chat on Full: only a written `false` still asks.
+        on(&s, "full");
+        let view = get(&s, "s1").await;
+        assert_eq!(view["auto_allow"], level != json!(false), "{level}");
+        run(&s, "s1", "t3").await;
+        assert_eq!(given(&s), ["workspace-write", "agent"], "{level}");
+    }
+}
+
+/// What the chat picked before holds until its mode is Full.
+#[tokio::test]
+async fn full_lifts_what_a_handover_kept_where_the_chats_mode_decides() {
+    let all = json!({"auto_allow": true});
+    let s = boot_with(codex("agent"), json!({}), all, fast_run(), None).await;
+    came_from_another(&s, "s1", "read-only", true);
+    on(&s, "manual");
+    handed_over(&s, "s1", "t1").await;
+    let view = get(&s, "s1").await;
+    assert_eq!(
+        (&view["asks"], &view["chosen"]),
+        (&json!(true), &json!(true))
+    );
+    on(&s, "full");
+    let view = get(&s, "s1").await;
+    assert_eq!(
+        (&view["asks"], &view["chosen"], &view["auto_allow"]),
+        (&json!(false), &json!(false), &json!(true))
+    );
+    run(&s, "s1", "t2").await;
+    assert_eq!(given(&s), ["read-only", "agent"]);
+}
+
+async fn release(s: &Started, session: &str) -> Value {
+    let id = "acp-fake::harness::release";
+    s.host
+        .invoke(id, json!({"session_id": session}))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn what_was_picked_after_a_handover_still_asks_once_the_agent_let_go() {
+    let s = following(codex("agent"), json!({}), "full").await;
+    handed_over(&s, "s1", "t1").await;
+    set(&s, "s1", "mode", json!("read-only")).await.unwrap();
+    // The view says what the release will, on the first try and on the next.
+    for _ in 0..2 {
+        assert_eq!(get(&s, "s1").await["asks_more"], true);
+        let released = release(&s, "s1").await;
+        assert_eq!(released, json!({"status": "released", "asks": true}));
+    }
+    let view = get(&s, "s1").await;
+    assert_eq!(
+        (
+            &view["asks"],
+            &view["asks_more"],
+            &view["chosen"],
+            &view["auto_allow"],
+            &view["mode_follows"]
+        ),
+        (
+            &json!(true),
+            &json!(true),
+            &json!(true),
+            &json!(false),
+            &json!(false)
+        )
+    );
+    assert_eq!(value(&view, "mode"), "read-only");
+    // A turn that says once more that the chat's mode decides changes nothing.
+    handed_over(&s, "s1", "t2").await;
+    assert_eq!(given(&s), ["read-only"]);
+    assert_eq!(get(&s, "s1").await["asks_more"], true);
+
+    // The person's reset ends it, and Full decides.
+    s.host
+        .invoke(RESET, json!({"session_id": "s1"}))
+        .await
+        .unwrap();
+    let view = get(&s, "s1").await;
+    assert_eq!(
+        (&view["asks_more"], &view["chosen"], &view["auto_allow"]),
+        (&json!(false), &json!(false), &json!(true))
+    );
+    let stored = s.host.state_value(SCOPE, "s1").unwrap();
+    assert!(stored.get("asks_on_full").is_none(), "{stored}");
+    run(&s, "s1", "t3").await;
+    assert_eq!(given(&s), ["read-only", "agent"]);
+}
+
+#[tokio::test]
+async fn full_lifts_in_the_next_agent_what_the_former_one_keeps() {
+    let s = following(codex("agent"), json!({}), "manual").await;
+    let left = json!({"session_id": "s1", "agent": "other", "rev": 5, "values": {},
+        "waiting": [], "picks": [], "asks": true, "asks_on_full": true});
+    s.host.set_state_value(SCOPE, "s1", left);
+    handed_over(&s, "s1", "t1").await;
+    assert_eq!(get(&s, "s1").await["asks_more"], true);
+    on(&s, "full");
+    let view = get(&s, "s1").await;
+    assert_eq!(
+        (&view["asks_more"], &view["auto_allow"]),
+        (&json!(false), &json!(true))
+    );
+}
+
+#[tokio::test]
+async fn full_access_is_a_pick_that_asks_no_more() {
+    let s = following(codex("agent"), json!({}), "full").await;
+    for (session, picked, asks_more) in [
+        ("s1", "agent-full-access", false),
+        ("s2", "read-only", true),
+    ] {
+        let view = set(&s, session, "mode", json!(picked)).await.unwrap();
+        assert_eq!(
+            (&view["asks"], &view["asks_more"]),
+            (&json!(true), &json!(asks_more)),
+            "{picked}"
+        );
+        assert_eq!(release(&s, session).await["asks"], asks_more, "{picked}");
+    }
+}
+
+#[tokio::test]
+async fn a_pick_stands_when_the_mode_is_told_again() {
+    let s = following(codex("agent"), json!({}), "manual").await;
+    handed_over(&s, "s1", "t1").await;
+    set(&s, "s1", "mode", json!("agent")).await.unwrap();
+    let before = s.host.state_value(SCOPE, "s1").unwrap();
+    for turn in ["t2", "t3"] {
+        handed_over(&s, "s1", turn).await;
+    }
+    assert_eq!(given(&s), ["workspace-write", "agent"]);
+    let after = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(
+        (&after["picks"], &after["values"]),
+        (&before["picks"], &before["values"])
+    );
+    assert_eq!(after["picks"], json!(["mode"]));
+}
+
+#[tokio::test]
+async fn a_handover_that_cannot_be_kept_sends_no_prompt() {
+    let all = json!({"auto_allow": true});
+    let s = boot_with(codex("agent"), json!({}), all, fast_run(), None).await;
+    s.host.answer_with("session::get", |_| Err("away".into()));
+    let completed = handed_over(&s, "s1", "t1").await;
+    assert_eq!(completed["status"], "failed", "{completed}");
+    assert!(logged(&s, "session/prompt").is_empty());
+}
+
+#[tokio::test]
+async fn the_new_agent_takes_the_released_chats_mode() {
+    let s = following(codex("agent-full-access"), json!({}), "manual").await;
+    s.add_agent("other").await;
+    // A chat that stayed put keeps its starting mode.
+    assert_eq!(run(&s, "s2", "t1").await["status"], "completed");
+    assert!(given(&s).is_empty());
+
+    set(&s, "s1", "mode", json!("read-only")).await.unwrap();
+    assert_eq!(release(&s, "s1").await["asks"], true);
+    s.host
+        .answer("session::get", json!({"meta": {"harness": "acp-other"}}));
+    s.turn_for("other", "s1", "t2", json!({"follow_chat_mode": true}))
+        .await
+        .unwrap();
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    assert_eq!(given(&s), ["read-only"]);
+    let stored = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(stored["agent"], "other");
+    assert_eq!(stored["values"], json!({}));
+    assert_eq!(stored["asks"], true);
+    assert_eq!(stored["follow_chat_mode"], true);
+}
+
+#[tokio::test]
+async fn a_message_after_the_chats_mode_changed_waits_for_the_next_turn() {
+    let session = json!({"sessionId": "fake-1",
+        "configOptions": v2(json!([select("mode", "agent", &CODEX)]))});
+    let script = json!({
+        "protocol": 2,
+        "answers": {"session/new": {"result": session}},
+        "prompts": [{"updates": [msg("before")], "steer": {"after": [msg("after")]}}],
+    });
+    let s = following(script, support::wants_v2(), "full").await;
+    s.turn("s1", "t1", json!({"follow_chat_mode": true}))
+        .await
+        .unwrap();
+    eventually("the first reply", || async {
+        let entries = s.host.transcript("s1");
+        entries.iter().any(|e| e["id"] == "e_t1_1_assistant")
+    })
+    .await;
+    let steer = || async {
+        let text = json!([{"type": "text", "text": "also this"}]);
+        let payload = json!({"session_id": "s1", "turn_id": "t1", "harness": "acp-fake",
+            "message": {"role": "user", "content": text, "timestamp": 0},
+            "user_entry_id": "e_steered", "_caller_worker_id": "w"});
+        let id = "acp-fake::harness::steer";
+        s.host.invoke(id, payload).await.unwrap()
+    };
+    on(&s, "manual");
+    let refused = steer().await;
+    assert_eq!(refused["accepted"], false, "{refused}");
+    let why = "the chat's permission mode changed, which the next turn takes on";
+    assert_eq!(refused["reason"], why);
+    // Auto gives this Codex the mode it is in already.
+    on(&s, "auto");
+    assert_eq!(steer().await, json!({"accepted": true}));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(logged(&s, "session/prompt").len(), 2);
+}
+
+#[tokio::test]
+async fn an_agent_that_does_not_take_the_chats_mode_gets_no_prompt() {
+    let mut script = codex("agent");
+    let kept = json!({"configOptions": [select("mode", "agent", &CODEX)]});
+    script["answers"]["session/set_config_option"] = json!({"result": kept});
+    let s = following(script, json!({}), "manual").await;
+    let failed = handed_over(&s, "s1", "t1").await;
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(
+        failed["reason"],
+        "Fake did not take the mode \"workspace-write\": it reports \"agent\". Pick a mode in the composer."
+    );
+    assert!(logged(&s, "session/prompt").is_empty());
 }

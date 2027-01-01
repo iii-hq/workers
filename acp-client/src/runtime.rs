@@ -100,6 +100,13 @@ pub struct SessionRow {
     /// which every resume gives again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub note_in_system: bool,
+    /// The mode the agent session started in, before any was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_mode: Option<String>,
+    /// The chat's permission mode set the session's mode, which goes back to
+    /// `start_mode` when that no longer does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mode_by_chat: bool,
     /// The `CODEX_HOME` the agent session was opened under (harness-hub
     /// W8, D468): an agent that keeps its sessions there finds it nowhere else.
     /// Absent: the agent's own (`~/.codex`), as every row before.
@@ -125,6 +132,8 @@ impl SessionRow {
             cwd: String::new(),
             adopted: false,
             note_in_system: false,
+            start_mode: None,
+            mode_by_chat: false,
             home: None,
             ..self
         }
@@ -193,6 +202,12 @@ pub struct TurnRequest {
     /// as before.
     #[serde(default)]
     pub account: Option<TurnAccount>,
+    /// With the first turn after a handover: the chat's permission mode
+    /// decides here, whatever the settings' `auto_allow` allows. Kept for
+    /// the chat; `describe` says `follows_chat_mode` where the agent's own
+    /// mode is set by it too.
+    #[serde(default)]
+    pub follow_chat_mode: bool,
     /// What the conversation's client tells the agent about it
     /// (chat-harnesses Part 9, H47): the end of the iii note.
     #[serde(default)]
@@ -376,8 +391,14 @@ pub(crate) fn cannot_resume(name: &str) -> String {
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ReleaseResponse {
-    Released,
-    Busy { reason: BusyReason },
+    Released {
+        /// Something picked in the chat asked more than its permission mode,
+        /// and was not lifted.
+        asks: bool,
+    },
+    Busy {
+        reason: BusyReason,
+    },
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -794,6 +815,7 @@ impl Manager {
         // The chat's options as they are now: a release that gets to them
         // after they changed leaves them.
         let rev = self.options_rev(&req.session_id).await?;
+        let asks = self.asks_more(&req.session_id, key).await;
         let conv = {
             let mut convs = lock(&self.runs.conversations);
             let held = convs.get(&req.session_id);
@@ -821,9 +843,10 @@ impl Manager {
         if let Some(row) = load_row(host, &req.session_id).await? {
             save_row(host, &row.released()).await?;
         }
-        // A chat that comes back to this agent starts from the settings.
+        // A chat that comes back to this agent starts from the settings, but
+        // still asks if it did.
         self.release_options(&req.session_id, key, rev).await?;
-        Ok(ReleaseResponse::Released)
+        Ok(ReleaseResponse::Released { asks })
     }
 
     /// Before a chat's first turn, names the agent session, started outside
@@ -1158,7 +1181,10 @@ fn spawn_idle_stops(convs: &[Arc<Conversation>], stops: &mut JoinSet<()>) {
     }
 }
 
-async fn load_row(host: &dyn Host, session_id: &str) -> Result<Option<SessionRow>, String> {
+pub(crate) async fn load_row(
+    host: &dyn Host,
+    session_id: &str,
+) -> Result<Option<SessionRow>, String> {
     let Some(value) = state_get(host, SESSION_SCOPE, session_id).await? else {
         return Ok(None);
     };

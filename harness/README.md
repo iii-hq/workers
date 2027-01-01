@@ -3201,8 +3201,7 @@ Under the lock, `switch_refused { reason, session_id, from, to }`, and what a re
   something for good in the chat, or it is not running and its record of the
   chat holds something or cannot be read: start it first; `approvals_outdated_gate`: they did, and the
   gate has no `approval::clear-grants` to end it.
-- `mode_unread`: the approval gate did not say which permission mode a chat of
-  iii's own has.
+- `mode_unread`: the approval gate did not say which permission mode the chat has.
 - `needs_yes { id, sentence }`: the move needs the person's confirmation.
   `sentence` is what to show them, and
   `confirmed` with that `id` is their yes. See
@@ -3218,8 +3217,8 @@ move). A client shows their text as is.
 What the person allowed for good in the chat was allowed to the agent that has
 it, and ends with it: the gate's "approve always" grants and the auto-mode
 entries they added (`approval::clear-grants`), and the folders they let the chat
-reach (`harness::filesystem::grant`). The chat's permission mode and its own
-folder stay. They end before the chat moves; when that fails, the chat stays
+reach (`harness::filesystem::grant`). The chat keeps its folder. Its permission mode can change to Manual
+between ACP agents. Standing approvals end before the chat moves; when that fails, the chat stays
 with the old agent (`harness/dependency`). On an engine without an approval
 gate, and without a record of one for the chat (state scope
 `approval_settings`), only the folders end.
@@ -3270,6 +3269,20 @@ as calls of its own.
 
 #### What a chat asks after a switch
 
+Between ACP agents, the harness reads the chat's permission mode and checks
+the old agent's `options::get`. A stricter pick (`asks_more`, or `asks` from
+an older worker) or `asks: true` at release takes the chat to Manual before
+it moves. If the gate cannot set Manual, the chat stays. The pending pick
+and the transcript say when the mode changes.
+
+An agent that declares `follows_chat_mode: true` gets `follow_chat_mode: true`
+on each turn until one completes. Copies of the chat get it on every turn.
+The harness asks for confirmation if the new agent may ask less, including
+when the gate has stopped or the old agent's permissions are unclear on
+Auto or Full. Without a gate, a stricter pick or unknown permissions also
+need confirmation. If the question changes during release, the chat stays
+with the old agent and the new question takes effect.
+
 What a chat of iii's own asks before it acts is set by its permission mode in the
 approval gate (Manual, Auto, Full), which the person sees and can change. A move
 from iii needs confirmation in the following cases.
@@ -3291,8 +3304,8 @@ fails with `harness.agent_no_answer`.
 A yes counts for the sentence that was shown. `needs_yes.id` is made from the
 chat, the two harnesses, its mode and that sentence, and `confirmed` carries it,
 in a switch and in a pick. With another id nothing is confirmed, and the answer
-brings the sentence that holds now. The mode is read once more before anything is
-written: a stricter one that needs a yes nobody gave refuses the switch with
+brings the sentence that holds now. The mode is read again before the chat moves.
+A stricter one that needs a yes nobody gave refuses the switch with
 `needs_yes`, and one that can't be read again with `mode_unread`. A mode the person
 made freer meanwhile is their own word.
 

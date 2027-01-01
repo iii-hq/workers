@@ -65,6 +65,21 @@ fn every_state_reads_as_a_plain_sentence() {
     assert!(sentence(&details, Next::Never).ends_with("to Two (two-large)."));
 }
 
+#[test]
+fn a_changed_permission_mode_is_told_in_every_state() {
+    for state in [State::HandingOver, State::Done, State::Failed] {
+        let mut details = codex_to_two(state);
+        let changed = "This chat goes to Manual, because Codex asked for more than Full.";
+        details.permissions = Some(changed.into());
+        let said = sentence(&details, Next::Again);
+        assert!(
+            said.ends_with(&format!(". {changed}")) || state == State::Failed,
+            "{said}"
+        );
+        assert!(said.ends_with(changed), "{said}");
+    }
+}
+
 // Prevents: a failed move that does not say who has the chat.
 #[test]
 fn a_failure_says_why_and_who_has_the_chat() {
@@ -163,6 +178,7 @@ fn only_a_read_chat_is_done() {
     let done = Some((State::Done, Next::Never));
     let failed = |next| Some((State::Failed, next));
     let row = |asked, next, command| Row {
+        owes_mode: Vec::new(),
         entry_id: "e_switch_1".into(),
         details: codex_to_two(State::HandingOver),
         older: None,
@@ -217,6 +233,7 @@ fn only_a_read_chat_is_done() {
 #[test]
 fn a_move_that_was_never_made_leaves_the_one_before_it() {
     let row = |entry_id: &str, details, older| Row {
+        owes_mode: Vec::new(),
         entry_id: entry_id.into(),
         details,
         older,

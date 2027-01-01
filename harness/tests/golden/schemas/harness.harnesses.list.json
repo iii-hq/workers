@@ -134,6 +134,10 @@
               "null"
             ]
           },
+          "follows_chat_mode": {
+            "description": "The agent asks as the chat's permission mode says, and a turn with `follow_chat_mode: true` has it do so in a chat that was handed over. Of any other, nobody knows what it does without asking.",
+            "type": "boolean"
+          },
           "icon_svg": {
             "description": "The harness's own mark: one monochrome `<svg>` document, for a client that carries none for it.",
             "type": [

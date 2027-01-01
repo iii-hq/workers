@@ -147,7 +147,11 @@ fn untouched(stack: &Stack) {
 pub(crate) async fn switch_stack() -> Stack {
     let stack = Stack::new().await.with_switch_workers().await;
     foreign_session(&stack);
-    stack.data.lock().unwrap().metadata = json!({});
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.patch_meta = true;
+        data.metadata = json!({});
+    }
     stack
 }
 pub(crate) async fn finished_turn(stack: &Stack) -> String {
@@ -815,10 +819,14 @@ async fn a_chat_leaves_a_worker_that_is_gone_when_the_person_says_so() {
         assert_eq!(refusal(&stack, "acp-two").await, expected);
         not_moved(&stack);
         assert!(lines(&stack, "harness_switch_failed").is_empty());
-        let anyway = SwitchRequest {
+        let mut anyway = SwitchRequest {
             anyway: true,
             ..req("acp-two")
         };
+        if registry_knows {
+            // Nobody is there to say how much Fake asked.
+            anyway = agreed(&stack, anyway).await;
+        }
         assert_eq!(handle(&stack.deps, anyway).await.unwrap().to, "acp-two");
         let line = moved_line(&stack);
         assert_eq!(line["state"], "handing_over");
@@ -852,7 +860,8 @@ async fn an_agent_that_is_gone_before_its_first_turn_keeps_its_name() {
         anyway: true,
         ..req("acp-fake")
     };
-    handle(&stack.deps, anyway).await.unwrap();
+    let yes = agreed(&stack, anyway).await;
+    handle(&stack.deps, yes).await.unwrap();
     let mut back = lines(&stack, "harness_switch");
     back.retain(|line| line["to"] == "acp-fake");
     assert_eq!(back.len(), 1, "{back:?}");
@@ -862,7 +871,7 @@ async fn an_agent_that_is_gone_before_its_first_turn_keeps_its_name() {
 // Prevents: a person asked about a worker that is gone when it runs and only the
 // agent was removed from its settings, and that agent shown by its id.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_chat_leaves_a_removed_agent_without_asking() {
+async fn a_chat_leaves_a_removed_agent_with_confirmation() {
     let mut ids: Vec<&str> = SWITCH_REGISTRY
         .into_iter()
         .filter(|id| !id.starts_with("acp-fake::"))
@@ -871,7 +880,8 @@ async fn a_chat_leaves_a_removed_agent_without_asking() {
     let stack = switch_stack().await;
     finished_turn(&stack).await;
     let stack = stack.with_registry(&ids).await;
-    handle(&stack.deps, req("acp-two")).await.unwrap();
+    let yes = agreed(&stack, req("acp-two")).await;
+    handle(&stack.deps, yes).await.unwrap();
     assert!(stack.calls("acp-fake::harness::release").is_empty());
     assert_eq!(
         moved_line(&stack)["message"],
@@ -1003,6 +1013,7 @@ async fn a_failed_move_from_an_unlisted_agent_says_nothing_was_released() {
         anyway: true,
         ..req("acp-two")
     };
+    let anyway = agreed(&stack, anyway).await;
     assert_eq!(
         handle(&stack.deps, anyway).await.unwrap_err().to_string(),
         format!(
@@ -1072,6 +1083,7 @@ async fn the_line_is_done_once_the_new_agent_has_read_the_chat() {
         done["earlier"],
         json!({"messages":2,"calls":0,"left_out":0,"before_entry_id":before})
     );
+    // The first turn completed even though the earlier messages came later.
     assert_eq!(stored_move(&stack), Value::Null);
 
     // What comes later changes nothing any more.
@@ -1224,7 +1236,8 @@ async fn an_unlisted_agent_that_still_registers_release_is_released() {
     ids.push("acp-gone::harness::release");
     let stack = Stack::new().await.with_registry(&ids).await;
     stack.data.lock().unwrap().harness = json!("acp-gone");
-    handle(&stack.deps, req("acp-two")).await.unwrap();
+    let yes = agreed(&stack, req("acp-two")).await;
+    handle(&stack.deps, yes).await.unwrap();
     assert_eq!(
         stack.calls("acp-gone::harness::release"),
         vec![json!({"session_id":"s1","moves":true})]
@@ -1350,7 +1363,7 @@ async fn a_move_that_never_happened_leaves_no_trace() {
         ..Default::default()
     };
     let planned = crate::handover::planned("acp-fake", "acp-three", old, "Three");
-    crate::handover::open(&stack.deps, "s1", planned)
+    crate::handover::open(&stack.deps, "s1", planned, true)
         .await
         .unwrap();
     handle(&stack.deps, req("acp-two")).await.unwrap();
@@ -1370,7 +1383,7 @@ async fn a_move_that_never_happened_keeps_the_one_before_it() {
         ..Default::default()
     };
     let planned = crate::handover::planned("acp-two", "acp-three", old, "Three");
-    crate::handover::open(&stack.deps, "s1", planned)
+    crate::handover::open(&stack.deps, "s1", planned, true)
         .await
         .unwrap();
     let name = crate::handover::name_of(&stack.deps, "s1", "acp-two").await;
@@ -1548,7 +1561,8 @@ async fn a_stopped_gate_is_asked_through_its_record_of_the_chat() {
         assert_eq!(stack.data.lock().unwrap().state[&key], held, "read only");
     }
     record(seeded.clone());
-    handle(&stack.deps, req("acp-two")).await.unwrap();
+    let yes = agreed(&stack, req("acp-two")).await;
+    handle(&stack.deps, yes).await.unwrap();
     assert!(moved_line(&stack)["approvals_ended"].is_null());
     assert_eq!(stack.data.lock().unwrap().state[&key], seeded, "read only");
 }

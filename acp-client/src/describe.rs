@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 use crate::builtin::{self, BUILTINS};
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
+use crate::options;
 
 pub const WORKER: &str = "acp-client";
 
@@ -68,6 +69,12 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
     });
     if let Some(detail) = detail {
         answer["detail"] = Value::String(detail);
+    }
+    // A turn may send `follow_chat_mode`, and this agent then asks as the
+    // chat's permission mode says. Of any other agent only the requests it
+    // sends are known, not whether it sends any.
+    if entry.mode.is_none() && cache.is_some_and(options::mode_follows) {
+        answer["follows_chat_mode"] = json!(true);
     }
     // Its turns get an account of the family (harness-hub W8); a harness
     // that doesn't know the field ignores it.
@@ -240,6 +247,32 @@ mod tests {
         cache.status = status;
         cache.detail = detail.map(str::to_string);
         cache
+    }
+
+    #[test]
+    fn only_an_agent_whose_mode_the_chat_sets_says_it_follows() {
+        let modes = |values: &[&str]| {
+            let mut cache = probed();
+            cache.absorb_session(&json!({"configOptions": [select("mode", values[0], values)]}));
+            cache
+        };
+        let codex = modes(&["agent", "read-only", "workspace-write"]);
+        assert_eq!(
+            describe(&entry(), Some(&codex))["follows_chat_mode"],
+            json!(true)
+        );
+        let own = AgentEntry {
+            mode: Some("agent".into()),
+            ..entry()
+        };
+        for (entry, cache) in [
+            (&own, Some(&codex)),
+            (&entry(), Some(&modes(&["default", "plan"]))),
+            (&entry(), None),
+        ] {
+            let d = describe(entry, cache);
+            assert!(d.get("follows_chat_mode").is_none(), "{d}");
+        }
     }
 
     #[test]

@@ -31,6 +31,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   - The options view's `auto_allow_level` can be `"chat"`.
   - An ADE from before this change shows a missing `auto_allow` as "Allow
     every request" in the form, though it no longer does that.
+- **A chat that asked keeps asking when it moves between ACP agents.**
+  The new agent gets the chat's permission mode when it can follow it.
+  A stricter pick carries over until you pick a mode there, reset the
+  options or put a chat that follows its mode on Full.
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for
   several tools at once lost all but the first.

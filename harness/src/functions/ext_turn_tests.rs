@@ -56,6 +56,14 @@ pub(crate) struct Data {
     /// What `*::harness::release` answers; unset, `{"status":"released"}`.
     pub(crate) release: Value,
     pub(crate) fail_release: bool,
+    /// What `*::harness::options::get` answers; unset, an agent that asks for
+    /// no more than the chat's mode says; `"down"`, it fails.
+    pub(crate) options_view: Value,
+    /// What [`Self::approvals`] is once `*::harness::release` was called: the
+    /// person changed it meanwhile. Unset, it stays.
+    pub(crate) approvals_after_release: Value,
+    /// `approval::set-mode` answers an error.
+    pub(crate) fail_set_mode: bool,
     /// What `approval::get-settings` answers as `settings`: unset, there is no
     /// gate; `"down"`, it fails.
     pub(crate) approvals: Value,
@@ -201,10 +209,23 @@ impl Data {
             f if f.ends_with("::harness::release") && self.fail_release => {
                 Err("release crashed".into())
             }
-            f if f.ends_with("::harness::release") => Ok(if self.release.is_null() {
-                json!({"status":"released"})
+            f if f.ends_with("::harness::release") => {
+                if !self.approvals_after_release.is_null() {
+                    self.approvals = self.approvals_after_release.take();
+                }
+                Ok(if self.release.is_null() {
+                    json!({"status":"released"})
+                } else {
+                    self.release.clone()
+                })
+            }
+            f if f.ends_with("::harness::options::get") && self.options_view == "down" => {
+                Err("no answer in time".into())
+            }
+            f if f.ends_with("::harness::options::get") => Ok(if self.options_view.is_null() {
+                json!({"asks": false, "auto_allow": true, "auto_allow_level": "chat"})
             } else {
-                self.release.clone()
+                self.options_view.clone()
             }),
             "session::set-harness" if self.fail_set_harness => Err("store unavailable".into()),
             "session::set-harness" => {
@@ -233,7 +254,7 @@ impl Data {
             })),
             "acp-two::harness::describe" => Ok(
                 json!({"id":"acp-two","name":"Two","worker":"two","state":"ready",
-                "capabilities":{"switch_from":true,"switch_to":true}}),
+                "capabilities":{"switch_from":true,"switch_to":true},"follows_chat_mode":true}),
             ),
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
@@ -463,6 +484,12 @@ impl Data {
             }
             "approval::list-pending" if self.held_calls.is_null() => Err(NOT_FOUND.into()),
             "approval::list-pending" => Ok(json!({"pending": self.held_calls})),
+            "approval::set-mode" if self.fail_set_mode => Err("gate stopped".into()),
+            "approval::set-mode" if self.approvals.is_null() => Err(NOT_FOUND.into()),
+            "approval::set-mode" => {
+                self.approvals["mode"] = p["mode"].clone();
+                Ok(json!({"settings": self.approvals}))
+            }
             "approval::clear-grants" if self.fail_clear_grants => Err("gate stopped".into()),
             "approval::clear-grants" => {
                 self.approvals["always_allow"] = json!([]);
@@ -485,7 +512,7 @@ impl Data {
             }
             "acp-fake::harness::describe" => Ok(
                 json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",
-                "capabilities":{"switch_from":true,"switch_to":true}}),
+                "capabilities":{"switch_from":true,"switch_to":true},"follows_chat_mode":true}),
             ),
             "acp-fake::harness::turn" if self.fail_turn => Err("no agent here".into()),
             "acp-fake::harness::turn" => Ok(json!({"accepted":true})),
@@ -581,15 +608,17 @@ impl Drop for Stack {
         self.server.abort();
     }
 }
-pub(crate) const SWITCH_REGISTRY: [&str; 9] = [
+pub(crate) const SWITCH_REGISTRY: [&str; 11] = [
     "acp-fake::harness::describe",
     "acp-fake::harness::turn",
     "acp-fake::harness::cancel",
     "acp-fake::harness::release",
+    "acp-fake::harness::options::get",
     "acp-two::harness::describe",
     "acp-two::harness::turn",
     "acp-two::harness::cancel",
     "acp-two::harness::release",
+    "acp-two::harness::options::get",
     "session::set-harness",
 ];
 impl Stack {

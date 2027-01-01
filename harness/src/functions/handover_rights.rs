@@ -1,13 +1,18 @@
-//! What an agent may do without asking once a chat of iii's own was handed
-//! over to it.
+//! What an agent may do without asking once a chat was handed over to it.
 //!
-//! In iii the approval gate asks by the chat's permission mode, which the
-//! person sees and can change. The new agent goes by its own settings, so it
-//! may ask less than the chat did. Then the person has to say yes first
-//! ([`Rights::question`]).
+//! One thing decides: the chat's permission mode in the approval gate, which
+//! the person sees and can change. A handover never leaves the chat freer than
+//! it was, unless the person says so:
 //!
-//! The mode is read before anything changes, and once more right before that.
-//! What nobody can say counts as unknown, never as a no.
+//! - An old agent that asked for more than the mode says takes the chat to
+//!   Manual with it ([`Rights::set_manual`]).
+//! - A new agent that does not follow the mode may ask less than the chat did,
+//!   and so may any without a gate, or on Full when nobody knows what the old
+//!   one asked. Then the person has to say yes first ([`Rights::question`]).
+//!
+//! Everything is read before the old agent is let go, and the mode once more
+//! right before the chat moves. What nobody can say counts as unknown, never as
+//! a no.
 
 use iii_sdk::protocol::CallRequest;
 use schemars::JsonSchema;
@@ -15,11 +20,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::harnesses::{HarnessEntry, III};
+use super::harnesses::{HarnessEntry, III, OPTIONS_SUFFIXES, registered};
 use super::switch::is_gone;
 use super::switch_iii::GATE_ENTRY;
 use crate::deps::Deps;
+use crate::discovery::FunctionsSnapshot;
 use crate::standing_approvals::{GATE_RECORDS, GET_SETTINGS_FN};
+
+/// The one way of writing the mode that counts as chosen.
+const SET_MODE_FN: &str = "approval::set-mode";
+/// `<ns>::harness::options::get`.
+const OPTIONS_GET_SUFFIX: &str = OPTIONS_SUFFIXES[0];
+/// The old agent's worker is asked under the chat's lock.
+const OPTIONS_TIMEOUT_MS: u64 = 5_000;
 
 /// The chat's permission mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +58,14 @@ impl Mode {
     }
 }
 
+/// Whether the old agent asked for more than the chat's mode says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asks {
+    More,
+    NoMore,
+    Unknown,
+}
+
 /// What the person has to say yes to before the chat moves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NeedsYes {
@@ -55,13 +76,18 @@ pub struct NeedsYes {
     pub sentence: String,
 }
 
-/// How much a chat of iii's own asks before a handover, and who gets it.
+/// How much a chat asks before and after a handover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Rights {
     session_id: String,
+    from: String,
+    from_name: String,
     to: String,
     to_name: String,
+    /// The new agent asks as the chat's mode says.
+    follows: bool,
     mode: Mode,
+    asks: Asks,
 }
 
 impl Rights {
@@ -69,14 +95,39 @@ impl Rights {
     pub(super) async fn read(
         deps: &Deps,
         session_id: &str,
+        (from, from_name): (&str, &str),
         to: &HarnessEntry,
+        snapshot: &FunctionsSnapshot,
     ) -> Result<Self, String> {
+        let mode = read_mode(deps, session_id).await?;
+        let options_get = format!("{from}{OPTIONS_GET_SUFFIX}");
+        let asks = if from == III {
+            // The gate holds its calls, by the chat's mode.
+            Asks::NoMore
+        } else if mode != Mode::Manual && registered(snapshot, &options_get) {
+            read_asks(deps, session_id, options_get, mode).await
+        } else {
+            Asks::Unknown
+        };
         Ok(Self {
             session_id: session_id.into(),
+            from: from.into(),
+            from_name: from_name.into(),
             to: to.id.clone(),
             to_name: to.name.clone(),
-            mode: read_mode(deps, session_id).await?,
+            follows: from != III && to.follows_chat_mode,
+            mode,
+            asks,
         })
+    }
+
+    /// What the old agent's worker said when it let the chat go. Only a yes
+    /// counts: a no does not take back what the person has read by then, that
+    /// the chat goes to Manual, and an older worker says nothing.
+    pub(super) fn released(&mut self, asks: Option<bool>) {
+        if asks == Some(true) {
+            self.asks = Asks::More;
+        }
     }
 
     /// The harness the chat goes to.
@@ -84,29 +135,92 @@ impl Rights {
         &self.to
     }
 
-    /// Why the chat may ask less with the new agent, for the person to read;
-    /// none when it asked nothing by itself.
-    pub(super) fn sentence(&self) -> Option<String> {
-        let to = &self.to_name;
-        let why = match self.mode {
-            Mode::Full | Mode::NoGate => return None,
-            Mode::GateStopped => format!(
+    /// Whether the chat has to be set to Manual before it moves. Also one that
+    /// is on Manual by default: from now on that is chosen.
+    /// With a gate that is stopped this fails, and the chat stays.
+    pub(super) fn sets_manual(&self) -> bool {
+        self.asks == Asks::More && self.mode != Mode::NoGate
+    }
+
+    /// The chat has to go to Manual, and there is nobody to set it.
+    pub(super) fn is_stuck(&self) -> bool {
+        self.sets_manual() && self.mode == Mode::GateStopped
+    }
+
+    /// The sentence that says so; none when the chat is on Manual already.
+    pub(super) fn change(&self) -> Option<String> {
+        let mode = match self.mode {
+            Mode::Auto => "Auto",
+            Mode::Full => "Full",
+            _ => return None,
+        };
+        self.sets_manual().then(|| {
+            format!(
+                "This chat goes to Manual, because {} asked for more than {mode}.",
+                self.from_name
+            )
+        })
+    }
+
+    /// Why the chat may ask less with the new agent.
+    fn loose(&self) -> Option<String> {
+        let (from, to) = (&self.from_name, &self.to_name);
+        let why = match (self.mode, self.asks) {
+            (Mode::GateStopped, _) => format!(
                 "The approval gate isn't running, so nobody can say which permission mode this chat has or hold {to} to it"
             ),
-            Mode::Auto => format!("{to} doesn't follow this chat's Auto"),
-            Mode::Manual => format!("{to} doesn't follow this chat's Manual"),
+            (Mode::NoGate, Asks::NoMore) => return None,
+            (Mode::NoGate, Asks::More) => format!(
+                "{from} asked you first in this chat, and without an approval gate nothing holds {to} to that"
+            ),
+            (Mode::NoGate, Asks::Unknown) => format!(
+                "Nobody can say how much {from} asked you in this chat, and without an approval gate nothing holds {to} to it"
+            ),
+            (Mode::Full, Asks::Unknown) if self.follows => {
+                return Some(format!(
+                    "Nobody can say whether {from} asked for more than this chat's Full. {to} follows the chat's mode, and Full lets it act without asking."
+                ));
+            }
+            (Mode::Auto, Asks::Unknown) if self.follows => {
+                return Some(format!(
+                    "Nobody can say whether {from} asked for more than this chat's Auto. {to} follows the chat's mode, and on Auto it may act without asking."
+                ));
+            }
+            _ if self.follows => return None,
+            (Mode::Full, Asks::NoMore) => return None,
+            (Mode::Full, Asks::Unknown) => format!(
+                "Nobody can say whether {from} asked for more than this chat's Full, and {to} doesn't follow the chat's mode"
+            ),
+            (Mode::Auto, Asks::NoMore | Asks::Unknown) => {
+                format!("{to} doesn't follow this chat's Auto")
+            }
+            // The one it goes to, too.
+            (Mode::Manual, _) | (Mode::Auto | Mode::Full, Asks::More) => {
+                format!("{to} doesn't follow this chat's Manual")
+            }
         };
         Some(format!(
             "{why}: what it does without asking is up to its own settings."
         ))
     }
 
+    /// What the handover changes about what is asked, for the person to read;
+    /// none when it changes nothing.
+    pub(super) fn sentence(&self) -> Option<String> {
+        match (self.change(), self.loose()) {
+            (Some(change), Some(loose)) => Some(format!("{change} {loose}")),
+            (change, loose) => change.or(loose),
+        }
+    }
+
     /// The question the person has to answer before the chat moves.
     pub(super) fn question(&self) -> Option<NeedsYes> {
+        self.loose()?;
         let sentence = self.sentence()?;
         let mode = format!("{:?}", self.mode);
-        let asked = [self.session_id.as_str(), III, &self.to, &mode, &sentence];
-        let digest = format!("{:x}", Sha256::digest(asked.join("\n").as_bytes()));
+        let asked = [&self.session_id, &self.from, &self.to, &mode, &sentence];
+        let text = asked.map(String::as_str).join("\n");
+        let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
         Some(NeedsYes {
             id: format!("yes_{}", &digest[..16]),
             sentence,
@@ -117,6 +231,24 @@ impl Rights {
     pub(super) fn unanswered(&self, yes: Option<&str>) -> Option<NeedsYes> {
         self.question()
             .filter(|question| yes != Some(question.id.as_str()))
+    }
+
+    /// The person was told, by the question `id`, that the old agent asked for
+    /// more. Only a release says that where nobody could say it before, and it
+    /// does not say it until the next one: without this, the question before a
+    /// release and the one after it would take turns for ever.
+    pub(super) fn recall(&mut self, id: Option<&str>) {
+        if self.from == III || id.is_none() {
+            return;
+        }
+        let told = Self {
+            asks: Asks::More,
+            ..self.clone()
+        };
+        let asks = |rights: &Self| rights.question().is_some_and(|q| Some(q.id.as_str()) == id);
+        if !asks(self) && asks(&told) {
+            self.asks = Asks::More;
+        }
     }
 
     /// Read the mode once more, right before the chat moves. True when it is
@@ -133,6 +265,18 @@ impl Rights {
             self.mode = now;
         }
         Ok(stricter)
+    }
+
+    /// Set the chat to Manual, as the person would.
+    pub(super) async fn set_manual(&mut self, deps: &Deps) -> Result<(), String> {
+        let payload = json!({ "session_id": self.session_id, "mode": "manual" });
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let answer = call(deps, SET_MODE_FN, payload, timeout).await?;
+        if answer["settings"]["mode"] != "manual" {
+            return Err(format!("{SET_MODE_FN} did not answer with that mode"));
+        }
+        self.mode = Mode::Manual;
+        Ok(())
     }
 }
 
@@ -170,6 +314,33 @@ async fn is_gate_stopped(deps: &Deps, session_id: &str) -> bool {
     }
 }
 
+/// What the old agent's worker says of the chat's options, which changes
+/// nothing there. An agent is known to ask for no more when its every request is
+/// allowed without a card, and on Auto also when the chat's mode is what decides
+/// about them (`chat`). `edits` still asks before a command.
+async fn read_asks(deps: &Deps, session_id: &str, options_get: String, mode: Mode) -> Asks {
+    let payload = json!({ "session_id": session_id });
+    let view = match call(deps, &options_get, payload, OPTIONS_TIMEOUT_MS).await {
+        Ok(view) => view,
+        Err(error) => {
+            tracing::debug!(session_id, %error, "whether the old agent asked for more is not known");
+            return Asks::Unknown;
+        }
+    };
+    let level = &view["auto_allow_level"];
+    let as_the_mode_says = *level == "chat" && (mode == Mode::Auto || view["auto_allow"] == true);
+    let allows_all = *level == true && view["auto_allow"] == true;
+    let asks = view["asks_more"]
+        .as_bool()
+        .or_else(|| view["asks"].as_bool());
+    match asks {
+        Some(true) => Asks::More,
+        // A full-access pick shows cards for requests but asks for no more.
+        Some(false) if view["asks"] == true || as_the_mode_says || allows_all => Asks::NoMore,
+        _ => Asks::Unknown,
+    }
+}
+
 async fn call(
     deps: &Deps,
     function_id: &str,
@@ -185,6 +356,10 @@ async fn call(
     let answer = deps.iii.call(request).await;
     answer.map_err(|error| error.to_string())
 }
+
+#[cfg(test)]
+#[path = "handover_rights_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 #[path = "handover_rights_iii_tests.rs"]

@@ -205,7 +205,7 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
             entry,
             "release",
             // Names no agent, so a rename keeps it registered.
-            "Between turns, stop this ACP agent's process for a Chat session and forget its agent session, before the harness moves the chat to another harness. Answers busy while a turn runs.".to_string(),
+            "Between turns, stop this ACP agent's process for a Chat session and forget its agent session, before the harness moves the chat to another harness. Answers busy while a turn runs, else asks: whether something picked in the chat is stricter than its permission mode.".to_string(),
             serde_json::to_value(schemars::schema_for!(ReleaseRequest)).expect("a schema serializes"),
             handler(manager, &entry.key, |m, key, input| async move {
                 let request: ReleaseRequest = serde_json::from_value(input)
@@ -258,7 +258,7 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
 }
 
 /// The view the options functions answer.
-const VIEW: &str = "{rev, options: [{id, name, description?, type: select | boolean, permission, value, values?: [{value, name, description?}]}], chosen, asks, auto_allow, auto_allow_level}";
+const VIEW: &str = "{rev, options: [{id, name, description?, type: select | boolean, permission, value, values?: [{value, name, description?}]}], chosen, asks, asks_more, auto_allow, auto_allow_level, mode_follows}";
 
 /// The mode and other options a person picks for one chat.
 fn options_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet {
@@ -267,7 +267,7 @@ fn options_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet {
         wanted(
             entry,
             "options::get",
-            format!("This ACP agent's mode and other options as one chat has them, else the settings' defaults: {VIEW}. rev grows with each change; chosen: the chat picked something; asks: a mode was picked, so its permission requests are shown, whatever auto_allow says; auto_allow: a boolean, true when any request is allowed with no card, so for \"edits\" too, and for \"chat\" when the chat's permission mode was full; auto_allow_level: true, \"edits\", \"chat\" or false, as in the settings."),
+            format!("This ACP agent's mode and other options as one chat has them, else the settings' defaults: {VIEW}. rev grows with each change; chosen: the chat picked something, or asks since a handover; asks: a mode was picked here or in the ACP agent the chat came from, so its permission requests are shown, whatever auto_allow says; asks_more: what a release answers as asks, that something picked is stricter than the chat's permission mode, so not for a mode that asks nothing; auto_allow: a boolean, true when any request is allowed with no card, so for \"edits\" too, and for \"chat\" when the chat's permission mode was full; auto_allow_level: true, \"edits\", \"chat\" or false, as in the settings, or as a handover left it for this chat; mode_follows: the chat's permission mode sets the agent's mode, unless one is picked."),
             serde_json::to_value(schemars::schema_for!(OptionsGet)).expect("a schema serializes"),
             handler(manager, &entry.key, |m, key, input| async move {
                 let request: OptionsGet = serde_json::from_value(input)
@@ -289,7 +289,7 @@ fn options_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet {
         wanted(
             entry,
             "options::reset",
-            "Put one chat's options back to the settings' defaults: auto_allow decides again. Answers the view.".to_string(),
+            "Clear this chat's picks and any requests carried over from the previous agent. A chat that follows its permission mode keeps doing so. Answers the view.".to_string(),
             serde_json::to_value(schemars::schema_for!(OptionsReset)).expect("a schema serializes"),
             handler(manager, &entry.key, |m, key, input| async move {
                 let request: OptionsReset = serde_json::from_value(input)

@@ -214,6 +214,10 @@ async fn the_mode_is_read_once_more_right_before_the_move() {
 fn a_yes_is_for_one_chat_one_agent_and_one_mode() {
     let rights = |session_id: &str, to: &str, mode| Rights {
         session_id: session_id.into(),
+        from: III.into(),
+        from_name: III.into(),
+        follows: false,
+        asks: Asks::NoMore,
         to: to.into(),
         to_name: "Two".into(),
         mode,

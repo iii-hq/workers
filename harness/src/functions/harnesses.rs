@@ -49,7 +49,7 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
      icon_svg?, account_family, limits_detail?, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
-     switch_to, accounts, retry, steer, background, permissions, delegation, side_chats, instructions, limits } }], switch_when: [\"next_message\"] }. iii (this worker's own loop) comes first, \
+     switch_to, accounts, retry, steer, background, permissions, delegation, side_chats, instructions, limits }, follows_chat_mode? }], switch_when: [\"next_message\"] }. iii (this worker's own loop) comes first, \
      then every \
      harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
      can start a conversation; one with `model` lists its models in harness::harnesses::models. One \
@@ -349,6 +349,11 @@ pub struct HarnessEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits_detail: Option<String>,
     pub capabilities: HarnessCapabilities,
+    /// The agent asks as the chat's permission mode says, and a turn with
+    /// `follow_chat_mode: true` has it do so in a chat that was handed over.
+    /// Of any other, nobody knows what it does without asking.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows_chat_mode: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -393,6 +398,9 @@ struct Description {
     limits_detail: Option<String>,
     #[serde(default)]
     capabilities: HarnessCapabilities,
+    /// Read as any JSON value too: only `true` says it.
+    #[serde(default)]
+    follows_chat_mode: Option<Value>,
 }
 
 /// The harness worker's own loop, as the catalogue lists it.
@@ -409,6 +417,7 @@ pub fn iii_entry() -> HarnessEntry {
         // Its `claude-code` turns run on Claude Code's accounts (D139).
         account_family: Some(crate::accounts_facade::tmux::CLAUDE_CODE.into()),
         limits_detail: None,
+        follows_chat_mode: false,
         capabilities: HarnessCapabilities {
             model: true,
             effort: true,
@@ -492,6 +501,16 @@ pub(crate) async fn claude_follows_mode(deps: &Deps) -> Option<bool> {
         answer["follows_chat_mode"] == true
             && entry_from(&function_id, answer).is_ok_and(|entry| entry.id == id),
     )
+}
+
+/// Whether `harness` says now that its agent follows the chat's permission
+/// mode. `None` when it can't say: no answer, or it is not ready, as one whose
+/// agent was not looked at yet.
+pub(crate) async fn follows_chat_mode(deps: &Deps, harness: &str) -> Option<bool> {
+    let function_id = format!("{harness}{DESCRIBE_SUFFIX}");
+    let entry = entry_from(&function_id, describe(deps, &function_id).await?).ok()?;
+    let follows = entry.follows_chat_mode;
+    (follows || entry.state == HarnessState::Ready).then_some(follows)
 }
 
 /// One describe call; `None` (logged) when it fails or times out.
@@ -627,6 +646,7 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
         account_family,
         limits_detail: detail(description.limits_detail).filter(|_| !capabilities.limits),
         capabilities,
+        follows_chat_mode: description.follows_chat_mode == Some(Value::Bool(true)),
     })
 }
 
@@ -1508,6 +1528,17 @@ mod tests {
         assert_eq!(wire["harnesses"][0]["capabilities"]["switch_from"], true);
         assert_eq!(wire["harnesses"][0]["capabilities"]["switch_to"], true);
         assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
+        // Only `true` says it, and the rest of a description counts without it.
+        for (said, follows) in [
+            (json!(true), true),
+            (json!("yes"), false),
+            (Value::Null, false),
+        ] {
+            let mut agent = codex("ready");
+            agent["follows_chat_mode"] = said;
+            let entry = entry_from("codex::harness::describe", agent).unwrap();
+            assert_eq!(entry.follows_chat_mode, follows);
+        }
         assert!(LIST_DESC.contains(
             "stop, switch_from, switch_to, accounts, retry, steer, background, permissions, \
              delegation, side_chats, instructions, limits }"

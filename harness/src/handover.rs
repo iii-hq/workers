@@ -9,7 +9,9 @@
 //!
 //! What is still to be settled or written is one row per chat in [`SCOPE`],
 //! stored before the chat moves, so a line that could not be written comes
-//! with the next turn. The row goes once the line says how the move ended.
+//! with the next turn. The row goes once the line says how the move ended, and
+//! the new agent's worker keeps that the chat's permission mode decides there
+//! ([`owes_mode`]).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -26,6 +28,11 @@ use crate::types::message::{AgentMessage, CustomMessage, CustomRoleTag};
 use crate::types::turn::{TurnRecord, TurnStatus};
 
 pub const SCOPE: &str = "harness_handover";
+
+pub(crate) fn between_acp_agents(from: &str, to: &str) -> bool {
+    from.starts_with("acp-") && to.starts_with("acp-")
+}
+
 /// The most characters of a failure's reason the line shows.
 const REASON_CHARS: usize = 300;
 
@@ -100,6 +107,9 @@ pub(crate) struct Details {
     /// The person had allowed something for good in the chat, and it ended.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approvals_ended: bool,
+    /// The chat went to another permission mode with the move, in a sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -124,6 +134,9 @@ struct Row {
     /// The turn that runs was started with a command, which carries nothing.
     #[serde(default)]
     command: bool,
+    /// The new agent hears the chat's mode until a turn completes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    owes_mode: Vec<String>,
 }
 
 /// Whether the earlier part of the chat still comes to the new agent.
@@ -150,6 +163,10 @@ impl Row {
             row = *row.older?;
         }
         Some(row)
+    }
+    /// It brought the chat to `harness`, and its line doesn't say yet how it ended.
+    fn is_open_to(&self, harness: &str) -> bool {
+        self.next != Next::Never && self.details.to == harness
     }
     /// The new agent got what comes before `before_entry_id`.
     fn give(&mut self, before_entry_id: &str, given: Option<&Handoff>) {
@@ -183,6 +200,7 @@ pub(crate) fn planned(from: &str, to: &str, old_agent: Agent, new_name: &str) ->
         left_behind: Vec::new(),
         not_brought_back: None,
         approvals_ended: false,
+        permissions: None,
     }
 }
 
@@ -246,9 +264,14 @@ pub(crate) async fn open(
     deps: &Deps,
     session_id: &str,
     details: Details,
+    follows: bool,
 ) -> Result<(), HarnessError> {
     let before = read(deps, session_id).await?;
     let older = parse(session_id, &before).and_then(|row| row.that_led_to(&details.from));
+    let mut owes_mode = Vec::new();
+    if follows {
+        owes_mode.push(details.to.clone());
+    }
     let row = Row {
         entry_id: crate::ids::switch_entry_id(),
         details,
@@ -258,6 +281,7 @@ pub(crate) async fn open(
         next: Next::Again,
         asked: false,
         command: false,
+        owes_mode,
     };
     swap(deps, session_id, &before, json!(row)).await
 }
@@ -320,8 +344,11 @@ async fn end_older(deps: &Deps, session_id: &str, row: &mut Row) {
             older.details.state = State::Failed;
             older.details.now = Some(row.details.to.clone());
             older.next = Next::Never;
+            older.shown = false;
         }
-        write_line(deps, session_id, &mut older).await;
+        if !older.shown {
+            write_line(deps, session_id, &mut older).await;
+        }
         if !older.shown {
             older.older = row.older.take();
             row.older = Some(older);
@@ -538,9 +565,18 @@ pub(crate) async fn heard(
         return;
     }
     let session_id = record.session_id.as_str();
-    let Some(row) = owed_to(deps, session_id, &record.harness).await else {
+    let Some(mut row) = load(deps, session_id).await else {
         return;
     };
+    // Each turn there carried it, and one whose worker can't keep it fails.
+    let completed = ended.is_some_and(|(status, _)| status == TurnStatus::Completed);
+    if completed && row.owes_mode.contains(&record.harness) {
+        row.owes_mode.clear();
+        keep(deps, session_id, row.clone()).await;
+    }
+    if !row.is_open_to(&record.harness) {
+        return;
+    }
     let ran = Agent {
         model: record.model_ran(),
         account: account_name(deps, record),
@@ -579,7 +615,7 @@ pub(crate) async fn iii_heard(
 /// The chat's move to `harness`, while its line does not say how it ended.
 async fn owed_to(deps: &Deps, session_id: &str, harness: &str) -> Option<Row> {
     let row = load(deps, session_id).await;
-    row.filter(|row| row.next != Next::Never && row.details.to == harness)
+    row.filter(|row| row.is_open_to(harness))
 }
 
 /// Bring the line up to what a turn on `ran` told, or how it ended.
@@ -644,6 +680,49 @@ pub(crate) async fn owes_mode(
     )
 }
 
+/// Whether a turn in the ACP agent `harness` has to say that the chat's permission mode
+/// decides there: from the handover on until one that said so has completed, as
+/// a worker may take a turn and then fail to keep it. A copy of a chat that was
+/// handed over has no such row, whoever made it, so each of its turns says it:
+/// once too often changes nothing. What can't be read counts as owed.
+pub(crate) async fn acp_owes_mode(deps: &Deps, session_id: &str, harness: &str) -> bool {
+    if !harness.starts_with("acp-") {
+        return false;
+    }
+    let owed = async {
+        let stored = read(deps, session_id).await?;
+        let row = parse(session_id, &stored).and_then(|row| row.that_led_to(harness));
+        if row.is_some_and(|row| row.owes_mode.iter().any(|owed| owed == harness)) {
+            return Ok(Some(true));
+        }
+        if !stored.is_null() && Row::deserialize(&stored).is_err() {
+            return Ok(None);
+        }
+        let copied = match deps.session().await.origin(session_id).await? {
+            Some((Some(_), metadata)) => metadata
+                .get(PAST_KEY)
+                .and_then(Value::as_array)
+                .and_then(|past| past.last())
+                .is_some_and(|last| {
+                    last["to"] == harness
+                        && last["harness"]
+                            .as_str()
+                            .is_some_and(|from| between_acp_agents(from, harness))
+                }),
+            _ => false,
+        };
+        Ok::<_, HarnessError>((!copied).then_some(false))
+    };
+    match owed.await {
+        Ok(Some(owed)) => return owed,
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(session_id, %error, "handover: whether the mode is still to be told was not read");
+        }
+    }
+    crate::functions::harnesses::follows_chat_mode(deps, harness).await != Some(false)
+}
+
 /// Whether the chat's last move, as far as it is still told, was to `harness`.
 pub(crate) async fn went_to(deps: &Deps, session_id: &str, harness: &str) -> bool {
     let row = load(deps, session_id).await;
@@ -686,12 +765,17 @@ fn verdict(
     }
 }
 
-/// Write what the row says to the chat, then keep the row, or drop it once
-/// nothing is left to say.
+/// Write the line and keep the row until the worker has the mode too.
 async fn show(deps: &Deps, session_id: &str, mut row: Row) {
     end_older(deps, session_id, &mut row).await;
     write_line(deps, session_id, &mut row).await;
-    let after = if row.next == Next::Never && row.shown && row.older.is_none() {
+    keep(deps, session_id, row).await;
+}
+
+/// Store the row, or drop it once nothing is left to say or to tell.
+async fn keep(deps: &Deps, session_id: &str, row: Row) {
+    let settled = row.next == Next::Never && row.shown && row.older.is_none();
+    let after = if settled && row.owes_mode.is_empty() {
         Value::Null
     } else {
         json!(row)
@@ -786,6 +870,9 @@ fn sentence(details: &Details, next: Next) -> String {
     if details.approvals_ended {
         let old = &details.old_agent.name;
         said += &format!(" What you had always allowed {old} in this chat has ended.");
+    }
+    if let Some(permissions) = &details.permissions {
+        said += &format!(" {permissions}");
     }
     said
 }

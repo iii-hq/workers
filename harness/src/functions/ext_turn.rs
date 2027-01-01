@@ -1594,6 +1594,9 @@ async fn launch(
     message: Option<(&AgentMessage, &str, Option<&Sender>)>,
     opts: TurnOpts,
 ) -> Result<(String, Option<TurnEnd>), HarnessError> {
+    let acp_follows =
+        crate::stack::boxed(|| crate::handover::acp_owes_mode(deps, session_id, &target.harness))
+            .await;
     let turn_id = ids::new_turn_id();
     let given = conversations::giving(&deps.iii);
     let (account, mut refused) = turn_account(deps, target, session_id).await;
@@ -1743,6 +1746,8 @@ async fn launch(
         payload["follow_chat_mode"] = json!(true);
         // Which move it was: what the worker has of the chat from before is over.
         payload["handed_over_at"] = json!(at);
+    } else if acp_follows {
+        payload["follow_chat_mode"] = json!(true);
     }
     if let Some(account) = &account {
         payload["account"] = json!(account.public());

@@ -123,6 +123,14 @@ impl Row {
             anyway,
         }
     }
+
+    /// The question the person was shown last, answered or not.
+    fn shown(&self) -> Option<&str> {
+        let open = self.pick.needs_yes.as_ref();
+        self.yes
+            .as_deref()
+            .or(open.map(|question| question.id.as_str()))
+    }
 }
 
 impl PendingHandover {
@@ -291,8 +299,11 @@ pub(super) async fn pick(deps: &Deps, req: SwitchRequest) -> Result<SwitchRespon
         let _guard = deps.locks.guard(id).await;
         let chat = switch::chat(deps, id).await?;
         // Looked at and let go again: only the next message moves the chat.
-        let ready = switch::check(deps, id, chat, &target, None, req.anyway).await?;
+        let mut ready = switch::check(deps, id, chat, &target, None, req.anyway).await?;
         let yes = req.confirmed.as_deref();
+        if let Some(rights) = &mut ready.rights {
+            rights.recall(yes);
+        }
         let row = Row::judged(pick, req.anyway, ready.rights.as_ref(), yes);
         store(deps, id, &row).await?;
         row
@@ -476,7 +487,10 @@ pub(super) async fn send(
     if let Some(first) = known_send(deps, &req, id, &from).await? {
         return Ok(Met::Sent(ext_turn::deduplicated(first)));
     }
-    let ready = switch::check(deps, id, chat, &target, sent_folder(&req), anyway).await?;
+    let mut ready = switch::check(deps, id, chat, &target, sent_folder(&req), anyway).await?;
+    if let Some(rights) = &mut ready.rights {
+        rights.recall(picked.shown());
+    }
     // The mode as it is now: a yes to another one does not count.
     let yes = picked.yes.as_deref();
     let now = Row::judged(pick.clone(), anyway, ready.rights.as_ref(), yes);
@@ -487,7 +501,7 @@ pub(super) async fn send(
         {
             tracing::warn!(session_id = id, %error, "what a pick needs a yes to was not stored");
         }
-        return Err(switch::needs_yes(needs_yes, (id, &from, &pick.harness)));
+        return Err(switch::needs_yes(needs_yes, "", (id, &from, &pick.harness)));
     }
     let stopped = |moved: bool| match deps.cancels.stopped_since(id, written_at) {
         Some(_) => Err(stopped(

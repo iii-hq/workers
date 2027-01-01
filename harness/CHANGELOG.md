@@ -117,6 +117,10 @@
   the move and requires a worker that follows the chat's permission mode.
   A busy worker can name the commands that keep a chat in place. A pick
   with an effort its model doesn't offer is refused with `unknown_effort`.
+- **The chat's permission mode follows it between ACP agents.** A stricter
+  pick takes the chat to Manual. If the new agent may ask less, the switch
+  waits for your confirmation. A pick for the next message shows the same
+  question in `pending.needs_yes`.
 - **A client can tell whether a handover can wait.** `harness::harnesses::list`
   answers `switch_when: ["next_message"]`. An older harness ignores `when` and
   moves the chat at once.
