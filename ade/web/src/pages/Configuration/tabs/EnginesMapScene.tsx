@@ -336,7 +336,7 @@ export function EnginesMapScene({
               <span className="rounded-full bg-muted px-1.5 text-meta text-muted-foreground tabular-nums">
                 {count}
               </span>
-              <Chevron className="size-3.5 shrink-0 text-muted-foreground" />
+              <Chevron className="size-4 shrink-0 text-muted-foreground" />
             </Pressable>
             {more ? (
               <Pressable
@@ -384,10 +384,7 @@ export function EnginesMapScene({
           >
             <MachineIcon
               kind={engine.icon}
-              className={cn(
-                'shrink-0 text-muted-foreground',
-                inFold ? 'size-3' : 'size-4',
-              )}
+              className="size-4 shrink-0 text-muted-foreground"
             />
             <span className="min-w-0 flex-1">
               <span
