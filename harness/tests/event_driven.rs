@@ -93,6 +93,8 @@ impl Store {
                 .filter(|(s, _)| s == scope)
                 .map(|(_, k)| k.clone())
                 .collect::<Vec<_>>() })),
+            // No private value is kept: nothing is cut, and nobody asks again.
+            "secrets::form::scrub" => Ok(json!({ "value": data["value"], "cut": 0, "any": false })),
             "state::list" | "harness::state::list" => Ok(Value::Array(
                 self.state
                     .iter()

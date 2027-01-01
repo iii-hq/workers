@@ -571,12 +571,12 @@ fn a_truncated_list_clears_nothing() {
 async fn the_gate_is_reconciled_every_minute_or_on_a_worker_change() {
     let kick = tokio::sync::Notify::new();
     let start = tokio::time::Instant::now();
-    approvals::next_round(&kick, approvals::RECONCILE_EVERY).await;
+    approvals::next_round(&kick).await;
     assert_eq!(start.elapsed(), approvals::RECONCILE_EVERY);
 
     let start = tokio::time::Instant::now();
     kick.notify_one();
-    approvals::next_round(&kick, approvals::RECONCILE_EVERY).await;
+    approvals::next_round(&kick).await;
     assert_eq!(start.elapsed(), std::time::Duration::ZERO);
 }
 
