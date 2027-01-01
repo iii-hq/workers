@@ -3,12 +3,14 @@
 //!
 //! Request handlers clone the inner `Arc` under a short read lock, so they
 //! never hold the lock while doing async work. Configuration changes replace
-//! the whole snapshot after re-fetching the authoritative stored value.
+//! the whole snapshot after re-fetching the authoritative stored value, and
+//! wake whoever subscribed to the cell.
 use std::collections::BTreeSet;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use tokio::sync::watch;
 
 use crate::provider_scaffold::cache::RESOLVE_TTL;
 use crate::provider_scaffold::router_client::CALL_TIMEOUT;
@@ -92,21 +94,30 @@ impl Default for ConfigSnapshot {
 }
 
 /// Live configuration shared by every router handler.
-pub type ConfigCell = Arc<RwLock<Arc<ConfigSnapshot>>>;
+pub type ConfigCell = Arc<watch::Sender<Arc<ConfigSnapshot>>>;
 
 pub fn new_config_cell(value: Value) -> ConfigCell {
-    Arc::new(RwLock::new(Arc::new(ConfigSnapshot::from_value(value))))
+    Arc::new(watch::Sender::new(Arc::new(ConfigSnapshot::from_value(
+        value,
+    ))))
 }
 
 pub fn snapshot(cell: &ConfigCell) -> Arc<ConfigSnapshot> {
-    cell.read().unwrap().clone()
+    cell.borrow().clone()
 }
 
 pub fn apply_config(cell: &ConfigCell, value: Value) {
-    let mut current = cell.write().unwrap();
-    if current.value == value {
-        return;
-    }
+    cell.send_if_modified(|current| {
+        let another = current.value != value;
+        if another {
+            *current = Arc::new(replacing(current, value));
+        }
+        another
+    });
+}
+
+/// The snapshot of `value` that comes after `current`.
+fn replacing(current: &ConfigSnapshot, value: Value) -> ConfigSnapshot {
     let mut next = ConfigSnapshot::from_value(value);
     next.revision = current.revision.wrapping_add(1);
     next.settings.keep_valid(&current.settings);
@@ -127,7 +138,7 @@ pub fn apply_config(cell: &ConfigCell, value: Value) {
         .cloned()
         .chain(edited)
         .collect();
-    *current = Arc::new(next);
+    next
 }
 
 #[cfg(test)]
@@ -165,5 +176,15 @@ mod tests {
             json!("new")
         );
         assert!(current.provider_slice("before").is_none());
+    }
+
+    #[test]
+    fn only_another_value_wakes_who_waits_for_one() {
+        let cell = new_config_cell(json!({ "default_provider": "before" }));
+        let edited = cell.subscribe();
+        apply_config(&cell, json!({ "default_provider": "before" }));
+        assert!(!edited.has_changed().unwrap());
+        apply_config(&cell, json!({ "default_provider": "after" }));
+        assert!(edited.has_changed().unwrap());
     }
 }

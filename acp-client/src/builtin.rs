@@ -3,7 +3,7 @@
 //! is skipped when an entry has its key or runs the same command, file or
 //! package.
 
-use crate::config::{AgentEntry, RawConfig, Settings};
+use crate::config::{AgentEntry, Issue, RawConfig, Settings};
 use crate::process::is_executable;
 use serde_json::Value;
 use std::ffi::OsStr;
@@ -31,11 +31,98 @@ pub struct Builtin {
     /// that holds the family names each account's folder, and the agent
     /// starts with it ([`account_home`]).
     pub account_family: Option<&'static str>,
+    /// Set for the agent whatever else is on, as its registry entry says.
+    pub env: &'static [(&'static str, &'static str)],
+    /// Other programs have the command's name too (`fx` is also a JSON
+    /// viewer): the row shows only once the program answered as an ACP agent.
+    pub shared_name: bool,
     /// The modes in which it asks before a command that can reach the
     /// engine: they hold a conversation with limits, which runs in the first
     /// unless the person picked another of them (`limits.rs`). Empty: the
     /// agent alone decides what it asks about.
     pub asks_in: &'static [&'static str],
+    /// Whether it asks before it acts, in a chat on Manual or Auto.
+    pub asks: Asks,
+}
+
+/// What the real program of an agent showed about asking before it acts, in a
+/// chat on Manual or Auto. This is the one place that says it: which agents
+/// come by themselves, the line in a chat, the README's table and the tests
+/// go by it. A scripted agent in a test shows nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Asks {
+    /// It was seen to ask before a command.
+    Seen,
+    /// It was seen to act on some things without asking.
+    Partly,
+    /// Nobody has looked yet.
+    Unchecked,
+    /// Nobody has looked yet, so it stays off until the person turns it on.
+    Off,
+}
+
+impl Asks {
+    /// The line a chat that should ask gets once.
+    pub(crate) fn notice(self, name: &str) -> Option<String> {
+        match self {
+            Asks::Seen => None,
+            Asks::Partly => Some(format!(
+                "{name} asks before only some of what it does, on Manual and Auto too."
+            )),
+            Asks::Unchecked | Asks::Off => Some(format!(
+                "{name} hasn't been checked for asking first: it may act without a card, on Manual and Auto too."
+            )),
+        }
+    }
+}
+
+/// The table's word on the agent that `entry` runs: the row it was made from,
+/// or the one whose command it names. `None` for a program the table doesn't
+/// know, which the person set up themselves.
+pub(crate) fn asks(table: &[Builtin], entry: &AgentEntry) -> Option<Asks> {
+    let same = |row: &&Builtin| match entry.builtin {
+        true => row.key == entry.key,
+        false => runs_by_name(&entry.command, row),
+    };
+    table.iter().find(same).map(|row| row.asks)
+}
+
+/// Tells of each built-in the person turned on that is not there, and why.
+pub(crate) fn tell_missing(settings: &mut Settings, raw: &RawConfig) {
+    let raw_agents = raw.0.get("agents").and_then(Value::as_object);
+    for (key, _) in raw_agents
+        .into_iter()
+        .flatten()
+        .filter(|(k, v)| turns_on(k, v))
+    {
+        if settings.agents.contains_key(key) {
+            continue;
+        }
+        let command = BUILTINS.iter().find(|row| row.key == key.as_str());
+        let command = command.map_or("", |row| row.command);
+        let why = match settings.auto_detect {
+            false => "`auto_detect` is off".to_string(),
+            true => {
+                format!("`{command}` isn't on the agent PATH, or another agent of yours runs it")
+            }
+        };
+        settings.issues.push(Issue {
+            path: format!("agents.{key}"),
+            message: format!("The agent `{key}` is turned on but isn't there: {why}."),
+        });
+    }
+}
+
+/// Whether a raw entry says only that a built-in is on: `{"disabled": false}`.
+pub(crate) fn turns_on(key: &str, value: &Value) -> bool {
+    let Some(entry) = value.as_object() else {
+        return false;
+    };
+    entry.get("disabled") == Some(&Value::Bool(false))
+        && entry
+            .iter()
+            .all(|(field, value)| field == "disabled" || value.is_null())
+        && BUILTINS.iter().any(|row| row.key == key)
 }
 
 /// The variable that names an account's folder, by family.
@@ -81,7 +168,8 @@ pub struct Fallback {
     pub runs_needs: bool,
 }
 
-/// The Codex ACP adapter, pinned to its latest version; not run live yet.
+/// The Codex ACP adapter, pinned to its latest version. Live runs were with
+/// 2.13.0, not with this one yet.
 pub const CODEX_ACP: &str = "@agentclientprotocol/codex-acp@2.18.0";
 
 /// The detail of Codex found with `codex` alone.
@@ -182,6 +270,13 @@ pub fn replaces_family(table: &[Builtin], entry: &AgentEntry) -> bool {
     row.is_some_and(|r| r.account_family.is_some())
 }
 
+/// Whether `entry` is the built-in of a row in `table` whose command's name
+/// other programs have too.
+pub fn shares_name(table: &[Builtin], entry: &AgentEntry) -> bool {
+    let row = table.iter().find(|r| entry.builtin && r.key == entry.key);
+    row.is_some_and(|r| r.shared_name)
+}
+
 /// Whether `entry` is the built-in of a row in `table` whose sessions move
 /// to the folder they are resumed in.
 pub fn moves_sessions(table: &[Builtin], entry: &AgentEntry) -> bool {
@@ -202,13 +297,18 @@ pub fn command_line(entry: &AgentEntry) -> String {
 }
 
 /// The agent CLIs the worker knows, in the README's order: three verified
-/// live, the others from the ACP registry.
+/// live, the others from the ACP registry, and fx from its own site.
 pub const BUILTINS: &[Builtin] = &[
     row("antigravity", "Antigravity", "agy", &["acp"]),
-    row("omp", "omp", "omp", &["acp"]),
-    row("opencode", "OpenCode", "opencode", &["acp"]),
+    looked(Asks::Partly, row("omp", "omp", "omp", &["acp"])),
+    looked(
+        Asks::Seen,
+        row("opencode", "OpenCode", "opencode", &["acp"]),
+    ),
+    looked(Asks::Off, row("amp", "Amp", "amp-acp", &[])),
     row("auggie", "Auggie CLI", "auggie", &["--acp"]),
     row("autohand", "Autohand Code", "autohand", &["--acp"]),
+    looked(Asks::Off, shared("bob", "Bob", "bob", &["acp"])),
     row("cline", "Cline", "cline", &["--acp"]),
     row("codebuddy", "Codebuddy Code", "codebuddy", &["--acp"]),
     Builtin {
@@ -228,9 +328,14 @@ pub const BUILTINS: &[Builtin] = &[
         // Its sandbox has no network there, so a command outside it is a
         // request; in `agent`, Codex reviews that itself.
         asks_in: &["workspace-write", "read-only"],
+        asks: Asks::Seen,
         ..row("codex", "Codex", "codex-acp", &[])
     },
     row("copilot", "GitHub Copilot", "copilot", &["--acp"]),
+    looked(
+        Asks::Off,
+        shared("cortex", "Cortex Code", "cortex", &["acp", "serve"]),
+    ),
     row("corust", "Corust Agent", "corust-agent-acp", &[]),
     row("crow", "crow-cli", "crow-cli", &["acp"]),
     row("cursor", "Cursor", "cursor-agent", &["acp"]),
@@ -243,6 +348,12 @@ pub const BUILTINS: &[Builtin] = &[
         "droid",
         &["exec", "--output-format", "acp-daemon"],
     ),
+    looked(Asks::Off, shared("duo", "GitLab Duo", "duo", &["acp"])),
+    looked(
+        Asks::Off,
+        row("fast-agent", "fast-agent", "fast-agent-acp", &["-x"]),
+    ),
+    looked(Asks::Seen, shared("fx", "fx", "fx", &["acp"])),
     row("gemini", "Gemini CLI", "gemini", &["--acp"]),
     row("glm-acp", "GLM ACP Agent", "glm-acp-agent", &[]),
     row("goose", "goose", "goose", &["acp"]),
@@ -252,8 +363,19 @@ pub const BUILTINS: &[Builtin] = &[
     row("kilo", "Kilo", "kilo", &["acp"]),
     row("kimchi", "Kimchi", "kimchi", &["--mode", "acp"]),
     row("kimi", "Kimi Code", "kimi", &["acp"]),
+    // No engine is named: that is Kiro's choice, or the person's in its
+    // settings. Version 3 rewrites the agent files of the one before.
     row("kiro", "Kiro CLI", "kiro-cli", &["acp"]),
     row("minimax", "MiniMax Code", "code-acp", &["acp"]),
+    looked(
+        Asks::Off,
+        row("minion-code", "Minion Code", "minion-code", &["acp"]),
+    ),
+    Builtin {
+        env: &[("MUSE_EXPERIMENTAL_ACP", "on")],
+        asks: Asks::Off,
+        ..shared("muse", "Muse Code", "muse", &["acp"])
+    },
     Builtin {
         fallback: Some(Fallback {
             needs: "pi",
@@ -263,8 +385,10 @@ pub const BUILTINS: &[Builtin] = &[
             missing: PI_ACP_MISSING,
             runs_needs: true,
         }),
+        asks: Asks::Seen,
         ..row("pi", "pi", "pi-acp", &[])
     },
+    looked(Asks::Off, shared("poolside", "Poolside", "pool", &["acp"])),
     row("qoder", "Qoder CLI", "qodercli", &["--acp"]),
     row(
         "qwen",
@@ -272,8 +396,17 @@ pub const BUILTINS: &[Builtin] = &[
         "qwen",
         &["--acp", "--experimental-skills"],
     ),
+    looked(
+        Asks::Off,
+        shared("sigit", "siGit Code", "sigit", &["--acp"]),
+    ),
     row("stakpak", "Stakpak", "stakpak", &["acp"]),
     row("vibe", "Mistral Vibe", "vibe-acp", &[]),
+    Builtin {
+        env: &[("VT_ACP_ENABLED", "1"), ("VT_ACP_ZED_ENABLED", "1")],
+        asks: Asks::Off,
+        ..row("vtcode", "VT Code", "vtcode", &["acp"])
+    },
 ];
 
 const fn row(
@@ -292,8 +425,28 @@ const fn row(
         protocol: 1,
         moves_sessions: false,
         account_family: None,
+        env: &[],
+        shared_name: false,
         asks_in: &[],
+        asks: Asks::Unchecked,
     }
+}
+
+const fn shared(
+    key: &'static str,
+    name: &'static str,
+    command: &'static str,
+    args: &'static [&'static str],
+) -> Builtin {
+    Builtin {
+        shared_name: true,
+        ..row(key, name, command, args)
+    }
+}
+
+/// A row whose real program was looked at.
+const fn looked(asks: Asks, row: Builtin) -> Builtin {
+    Builtin { asks, ..row }
 }
 
 /// A row's executable found on the agent PATH.
@@ -394,7 +547,9 @@ pub fn merge(
         return;
     }
     let raw_agents = raw.0.get("agents").and_then(Value::as_object);
-    let has_key = |key: &str| raw_agents.is_some_and(|a| a.contains_key(key));
+    let entry = |key: &str| raw_agents.and_then(|a| a.get(key));
+    let on = |key: &str| entry(key).is_some_and(|value| turns_on(key, value));
+    let has_key = |key: &str| entry(key).is_some() && !on(key);
     let commands: Vec<&str> = raw_commands(raw).collect();
     let mut added: Vec<&Path> = Vec::new();
     // Found but skipped for an entry of the person's: never kept from `old`.
@@ -403,6 +558,10 @@ pub fn merge(
         let Some(row) = table.iter().find(|r| r.key == found.key) else {
             continue;
         };
+        if row.asks == Asks::Off && !on(row.key) {
+            skipped.push(row.key);
+            continue;
+        }
         // Through the fallback, `canonical` is the file of `needs`, not one it runs.
         let canonical = found.canonical.as_deref().filter(|_| !found.fallback);
         let same_command = commands.iter().any(|c| {
@@ -447,6 +606,7 @@ pub fn merge(
             .filter(|f| f.runs_needs)
             .zip(found.needs.as_deref().and_then(Path::to_str));
         let env = needs.map(|(f, needs)| (f.env.to_string(), needs.to_string()));
+        let rows = row.env.iter().map(|(k, v)| (k.to_string(), v.to_string()));
         settings.agents.insert(
             row.key.to_string(),
             AgentEntry {
@@ -454,7 +614,7 @@ pub fn merge(
                 name: row.name.to_string(),
                 command: path.to_string(),
                 args,
-                env: env.into_iter().collect(),
+                env: rows.chain(env).collect(),
                 mode: None,
                 cwd: None,
                 disabled: false,
@@ -473,6 +633,10 @@ pub fn merge(
             continue;
         }
         let row = table.iter().find(|r| r.key == key.as_str());
+        // Turned off again, also while its file can't be looked for.
+        if row.is_some_and(|r| r.asks == Asks::Off) && !on(key) {
+            continue;
+        }
         let fallback = fallback_of(table, entry).is_some();
         let file_name = Path::new(&entry.command).file_name();
         let declared = commands.iter().any(|c| {
@@ -596,7 +760,10 @@ mod tests {
             protocol: 1,
             moves_sessions: false,
             account_family: None,
+            env: &[],
+            shared_name: false,
             asks_in: &[],
+            asks: Asks::Seen,
         },
         Builtin {
             key: "k2",
@@ -608,7 +775,10 @@ mod tests {
             protocol: 1,
             moves_sessions: false,
             account_family: None,
+            env: &[],
+            shared_name: false,
             asks_in: &[],
+            asks: Asks::Seen,
         },
     ];
 
@@ -696,7 +866,7 @@ mod tests {
 
     #[test]
     fn the_table_is_the_designs() {
-        assert_eq!(BUILTINS.len(), 32);
+        assert_eq!(BUILTINS.len(), 43);
         let spot = [
             ("antigravity", "Antigravity", "agy", &["acp"][..]),
             ("codex", "Codex", "codex-acp", &[][..]),
@@ -730,10 +900,20 @@ mod tests {
                     protocol: row.protocol,
                     moves_sessions: row.moves_sessions,
                     account_family: row.account_family,
+                    env: &[],
+                    shared_name: false,
                     asks_in: row.asks_in,
+                    asks: row.asks,
                 }
             );
         }
+        // Names a person may have another program under.
+        let shared = BUILTINS.iter().filter(|r| r.shared_name);
+        let shared: Vec<_> = shared.map(|r| r.key).collect();
+        assert_eq!(
+            shared,
+            ["bob", "cortex", "duo", "fx", "muse", "poolside", "sigit"]
+        );
         // Only Codex's accounts are held by a worker (harness-hub W8).
         let on_accounts: Vec<_> = BUILTINS
             .iter()
@@ -784,7 +964,7 @@ mod tests {
         assert!(CODEX_III_CLI_ENV[0].1.contains(r#""III_URL":"{III_URL}""#));
         assert_eq!(with_env[0].key, "codex");
         assert_eq!(BUILTINS[0].key, "antigravity");
-        assert_eq!(BUILTINS[31].key, "vibe");
+        assert_eq!(BUILTINS[42].key, "vtcode");
         // Claude Code is the `claude-code` Chat harness of provider-claude-code, not a built-in.
         assert!(BUILTINS.iter().all(|r| r.key != "claude"));
     }
@@ -798,7 +978,7 @@ mod tests {
             .expect("a Built-in agents section");
         let lines = section
             .lines()
-            .skip_while(|l| *l != "| Key | Name | Command | Source |")
+            .skip_while(|l| *l != "| Key | Name | Command | Source | Asks first |")
             .skip(2);
         let rows: Vec<&str> = lines.take_while(|l| l.starts_with('|')).collect();
         let want: Vec<String> = BUILTINS
@@ -808,7 +988,8 @@ mod tests {
                     .chain(r.args.iter().copied())
                     .collect::<Vec<_>>()
                     .join(" ");
-                let mut command = format!("`{command}`");
+                let env = r.env.iter().map(|(k, v)| format!("{k}={v} "));
+                let mut command = format!("`{}{command}`", env.collect::<String>());
                 if let Some(f) = r.fallback {
                     let args = fallback_args(&f, "<prefix>").join(" ");
                     command += &format!(
@@ -818,10 +999,21 @@ mod tests {
                 }
                 let source = if ["antigravity", "omp", "opencode"].contains(&r.key) {
                     "Verified live"
+                } else if r.key == "fx" {
+                    "[fx.sh](https://fx.sh)"
                 } else {
                     "ACP registry"
                 };
-                format!("| `{}` | {} | {command} | {source} |", r.key, r.name)
+                let asks = match r.asks {
+                    Asks::Seen => "Yes",
+                    Asks::Partly => "Partly",
+                    Asks::Unchecked => "Not checked",
+                    Asks::Off => "Not checked, off",
+                };
+                format!(
+                    "| `{}` | {} | {command} | {source} | {asks} |",
+                    r.key, r.name
+                )
             })
             .collect();
         assert_eq!(rows, want);
@@ -848,7 +1040,10 @@ mod tests {
                     protocol: 1,
                     moves_sessions: false,
                     account_family: None,
+                    env: &[],
+                    shared_name: false,
                     asks_in: &[],
+                    asks: Asks::Seen,
                 })
                 .collect()
         };
@@ -953,6 +1148,23 @@ mod tests {
         );
         assert_eq!(builtins(&s), vec!["k"]);
         assert!(!s.agents["mine"].builtin);
+    }
+
+    #[test]
+    fn a_row_s_variables_are_the_entry_s() {
+        let table = [Builtin {
+            env: &[("AGENT_SPEAKS_ACP", "on")],
+            ..row("muse", "Muse Code", "muse", &["acp"])
+        }];
+        let files = [found("muse", "/bin/muse", "/bin/muse")];
+        let raw = raw(json!({}));
+        let mut settings = parse(&raw);
+        merge(&mut settings, &raw, &table, &files, &[], &empty(), &|_| {
+            false
+        });
+        let entry = &settings.agents["muse"];
+        assert_eq!(entry.env["AGENT_SPEAKS_ACP"], "on");
+        assert!(!shares_name(&table, entry));
     }
 
     #[test]

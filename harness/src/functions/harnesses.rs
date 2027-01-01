@@ -73,8 +73,9 @@ pub const MODELS_ID: &str = "harness::harnesses::models";
 pub const MODELS_DESC: &str = "Internal control-plane: the models a Chat conversation in a harness can \
      pick, { harness, providers: [{ id, display_name?, available?, configured?, default_model?, \
      default_thinking_level?, icon_svg?, … }], models: [{ id, provider, display_name?, context_window?, \
-     supports_thinking?, supports_thinking_off?, reasoning_efforts?, supports_vision?, … }] }, in the \
-     shape of llm-router's catalogue. Takes { harness? } (default iii). iii's are llm-router's \
+     supports_thinking?, supports_thinking_off?, reasoning_efforts?, supports_vision?, … }], \
+     model_options }, in the shape of llm-router's catalogue. `model_options: true` says that \
+     harness::send takes options.model_options, picks from a row's option_descriptors. Takes { harness? } (default iii). iii's are llm-router's \
      (router::provider::list, router::models::list), rows passed through; another harness answers \
      `<namespace>::harness::models`. harness::send takes a row's id as `model` and its provider as \
      `provider`. Read it again on harness::harnesses::on-models-changed.";
@@ -701,7 +702,8 @@ pub struct ModelRow {
     /// Whether the effort can be switched off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_thinking_off: Option<bool>,
-    /// The efforts to pick from, `[{ effort, description? }]`.
+    /// The efforts to pick from, `[{ effort, description?, default? }]`;
+    /// `default: true` marks the one the model runs at when none is named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_efforts: Option<Vec<Value>>,
     /// Whether the model reads images.
@@ -730,6 +732,10 @@ pub struct HarnessModelsResponse {
     /// The models, in the harness's order (for `iii`, llm-router's, best
     /// first). Empty for a harness without the model control.
     pub models: Vec<ModelRow>,
+    /// This harness takes `options.model_options` on `harness::send` and hands
+    /// them on, so a row's `option_descriptors` can be picked. One without this
+    /// field passes the descriptors through and drops the picks.
+    pub model_options: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -819,6 +825,7 @@ pub async fn models(
             harness,
             providers: Vec::new(),
             models: Vec::new(),
+            model_options: true,
         });
     }
     let namespace = function_id
@@ -958,6 +965,7 @@ pub fn model_list(
         harness,
         providers,
         models,
+        model_options: true,
     }
 }
 
@@ -1750,6 +1758,8 @@ mod tests {
         assert_eq!(wire["models"][0]["pricing"]["input"], 5.0);
         assert_eq!(wire["providers"][0]["supports_model_listing"], true);
         assert!(wire["models"][1].get("display_name").is_none());
+        // How a client tells this harness from one that would drop its picks.
+        assert_eq!(wire["model_options"], true);
     }
 
     #[test]

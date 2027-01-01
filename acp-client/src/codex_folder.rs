@@ -629,6 +629,7 @@ mod tests {
             let args: Vec<String> = arg.map(str::to_string).into_iter().collect();
             let cwd = lab.at("repo");
             let spec = SpawnSpec {
+                short: false,
                 command,
                 args: &args,
                 env: &BTreeMap::new(),

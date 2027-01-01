@@ -286,6 +286,7 @@ mod tests {
             while [ ! -e "$0" ]; do sleep 0.01; done"#;
         let args = ["-c".to_string(), script.into(), away.display().to_string()];
         let spec = crate::process::SpawnSpec {
+            short: false,
             command: "/bin/sh",
             args: &args,
             env: &Default::default(),

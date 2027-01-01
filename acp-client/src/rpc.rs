@@ -44,6 +44,11 @@ impl RpcError {
         matches!(self, Self::Remote { code, .. } if *code == Self::AUTH_REQUIRED)
     }
 
+    /// The agent has no such method at all.
+    pub fn is_unknown_method(&self) -> bool {
+        matches!(self, Self::Remote { code, .. } if *code == METHOD_NOT_FOUND)
+    }
+
     /// The agent's sentence when another client has the session open, or
     /// the whole error when that sentence is blank; `data.reason` is the
     /// only stable field.
@@ -363,14 +368,14 @@ impl RpcClient {
 
     /// No timeout inside: callers wrap `tokio::time::timeout`.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        self.send_request(method, params, false).await
+        self.send_now(method, params).await
     }
 
     /// `request`, whose answer also puts an `Inbound::Fence` in the
     /// receiver, so a caller can tell what the agent sent before the answer
     /// from what it sent after.
     pub async fn request_fenced(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        self.send_request(method, params, true).await
+        self.send_fenced(method, params).1.await
     }
 
     /// `request_fenced`, sent before this returns, so the answer can be
@@ -383,23 +388,19 @@ impl RpcClient {
         u64,
         impl Future<Output = Result<Value, RpcError>> + Send + 'static,
     ) {
-        let (id, waiting) = self.start_request(method, params, true);
-        (id, async move {
-            waiting?.await.unwrap_or(Err(RpcError::Closed))
-        })
+        self.start_request(method, params, true)
     }
 
-    async fn send_request(
+    /// Sends before returning, so another request cannot overtake this one
+    /// while the caller selects between the answer and other work.
+    pub(crate) fn send_now(
         &self,
         method: &str,
         params: Value,
-        fenced: bool,
-    ) -> Result<Value, RpcError> {
-        let (_, waiting) = self.start_request(method, params, fenced);
-        waiting?.await.unwrap_or(Err(RpcError::Closed))
+    ) -> impl Future<Output = Result<Value, RpcError>> + Send + 'static {
+        self.start_request(method, params, false).1
     }
 
-    /// Sends a request with the id it returns; the receiver gets its answer.
     fn start_request(
         &self,
         method: &str,
@@ -407,10 +408,13 @@ impl RpcClient {
         fenced: bool,
     ) -> (
         u64,
-        Result<oneshot::Receiver<Result<Value, RpcError>>, RpcError>,
+        impl Future<Output = Result<Value, RpcError>> + Send + 'static,
     ) {
         let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
-        (id, self.send_with_id(id, method, params, fenced))
+        let waiting = self.send_with_id(id, method, params, fenced);
+        (id, async move {
+            waiting?.await.unwrap_or(Err(RpcError::Closed))
+        })
     }
 
     fn send_with_id(

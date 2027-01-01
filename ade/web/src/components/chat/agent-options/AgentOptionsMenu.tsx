@@ -74,12 +74,12 @@ function requestsNote(
     case 'Allows edits':
       return `acp-client allows reads and file changes in this chat's folder, and shows you the rest.${hasMode ? ' Pick a mode to be asked for everything.' : ''}`
     case 'Allows all':
-      return `acp-client allows every request in this chat.${hasMode ? ' Pick a mode to be asked.' : ''}`
+      return `acp-client allows every approval in this chat.${hasMode ? ' Pick a mode to be asked.' : ''}`
     case null:
       if (permissionMode === null) return 'This chat shows you each request.'
       return permissionMode === 'full'
-        ? 'This chat is on Full, so every request is allowed. Switch to Manual to be asked.'
-        : 'This chat shows you each request. On Full, every request is allowed.'
+        ? 'This chat is on Full, so every approval is allowed. Switch to Manual to be asked.'
+        : 'This chat shows you each request. On Full, every approval is allowed.'
   }
 }
 
@@ -89,10 +89,18 @@ export function agentOptionsNotes(
   running: boolean,
   permissionMode: PermissionMode | null,
 ): string[] {
-  const requests = requestsNote(view, permissionMode)
-  return running
-    ? ['Takes effect with your next message.', requests]
-    : [requests]
+  const notes = [requestsNote(view, permissionMode)]
+  // Also beside a picked option such as Plan, which shows every request.
+  if (permissionMode !== null && view.rulesFollow)
+    notes.unshift(
+      'On Manual and Auto, this agent asks before it changes a file or runs a command.',
+    )
+  else if (permissionMode !== null && view.modeFollows)
+    notes.unshift('The permission mode sets this mode too, until you pick one.')
+  else if (permissionMode !== null && requestsRule(view) === null)
+    notes.unshift('What this agent asks about is up to its own mode.')
+  if (running) notes.unshift('Takes effect with your next message.')
+  return notes
 }
 
 function ChoiceText({

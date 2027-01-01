@@ -120,6 +120,7 @@ impl Manager {
         };
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(&entry));
         let spec = SpawnSpec {
+            short: true,
             command: &entry.command,
             args: &entry.args,
             env: &entry.env,

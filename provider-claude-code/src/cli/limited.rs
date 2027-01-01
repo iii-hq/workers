@@ -93,8 +93,7 @@ pub fn restrict(settings: &mut Value, blocks: bool) {
 }
 
 /// Whether no person wrote the message in `payload` (a turn's, or one sent
-/// into a turn) of a conversation with limits. The harness says who did in
-/// those alone.
+/// into a turn) of a conversation with limits.
 pub fn by_no_person(payload: &Value, limited: bool) -> bool {
     (limited || payload["limited"] == true) && payload["person"] != true
 }

@@ -666,3 +666,46 @@ async fn exactly_20_pages_ending_without_a_cursor_are_not_cut() {
     assert_eq!(answer["sessions"].as_array().unwrap().len(), MAX_PAGES);
     assert_eq!(lists(&s).len(), MAX_PAGES);
 }
+
+/// A short check can interrupt Kiro's installer. Keep its chat unchanged,
+/// stop Antigravity updating at every start and respect the entry's own values.
+#[cfg(unix)]
+#[tokio::test]
+async fn updater_defaults_follow_the_program_and_the_reason_it_started() {
+    const AGY: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
+    const KIRO: &str = "KIRO_NO_AUTO_UPDATE";
+    for (program, own, agy, kiro, chat) in [
+        ("agy", json!({}), json!("true"), Value::Null, Value::Null),
+        ("kiro-cli", json!({}), Value::Null, json!("1"), Value::Null),
+        ("other", json!({}), Value::Null, Value::Null, Value::Null),
+        (
+            "agy",
+            json!({(AGY): "false"}),
+            json!("false"),
+            Value::Null,
+            Value::Null,
+        ),
+        (
+            "kiro-cli",
+            json!({(KIRO): "0"}),
+            Value::Null,
+            json!("0"),
+            json!("0"),
+        ),
+    ] {
+        let (_dir, mut entry) = support::fake_agent::as_program(program);
+        entry["env"] = own;
+        let s = boot(listing(page(&[], None)), entry, fast_run()).await;
+        assert_eq!(sessions(&s, json!({})).await["status"], "ok");
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+        let envs = s.agent.envs();
+        assert_eq!(envs.len(), 3, "probe, list, chat for {program}");
+        for env in &envs {
+            assert_eq!(env[AGY], agy, "{program}");
+        }
+        assert_eq!(envs[0][KIRO], kiro, "probe for {program}");
+        assert_eq!(envs[1][KIRO], kiro, "list for {program}");
+        assert_eq!(envs[2][KIRO], chat, "chat for {program}");
+    }
+}

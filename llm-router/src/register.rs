@@ -66,6 +66,7 @@ pub struct RouterRefs {
     pub catalog: Arc<CatalogStore>,
     pub inflight: Arc<InflightMap>,
     pub config: ConfigCell,
+    pub events: Arc<RouterEvents>,
 }
 
 /// Register routing functions and subscribe to updates of this instance's configuration entry.
@@ -493,6 +494,7 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
         catalog,
         inflight,
         config,
+        events,
     })
 }
 

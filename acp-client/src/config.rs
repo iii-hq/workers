@@ -5,7 +5,7 @@
 //! that runs Claude Code's ACP adapter: Claude Code is the `claude-code`
 //! Chat harness of the provider-claude-code worker, never an ACP agent here.
 
-use crate::builtin::names_package;
+use crate::builtin::{names_package, turns_on};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -93,14 +93,18 @@ pub struct Issue {
 /// and `Chat`, which is one of the others per chat, is above `Off` only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AutoAllow {
+    /// As `Off`, because the setting is mistyped or could not be read again.
+    /// The chat's permission mode still sets the agent's own: `Off` alone
+    /// would leave the agent in a mode that sends no request.
+    Unread,
     /// Every permission request shows a card.
     Off,
-    /// As the chat's permission mode says: every request in a chat on `full`,
+    /// As the chat's permission mode says: `All` in a chat on `full`,
     /// else none. `Manager::level_now` reads it.
     Chat,
     /// Reads, and file changes inside the chat's folder; the rest shows a card.
     Edits,
-    /// Every permission request.
+    /// Every approval; what only the person answers shows a card.
     All,
 }
 
@@ -111,8 +115,13 @@ impl AutoAllow {
             AutoAllow::All => json!(true),
             AutoAllow::Edits => json!("edits"),
             AutoAllow::Chat => json!("chat"),
-            AutoAllow::Off => json!(false),
+            AutoAllow::Off | AutoAllow::Unread => json!(false),
         }
+    }
+
+    /// The chat's permission mode sets the mode of an agent that has Codex's.
+    pub(crate) fn chat_sets_mode(self) -> bool {
+        matches!(self, AutoAllow::Chat | AutoAllow::Unread)
     }
 }
 
@@ -153,7 +162,9 @@ pub fn parse(raw: &RawConfig) -> Settings {
     match present(&raw.0, "agents") {
         None => {}
         Some(Value::Object(entries)) => {
-            for (key, value) in entries {
+            // `{"disabled": false}` alone turns a built-in on that is off by itself.
+            let written = entries.iter().filter(|(key, value)| !turns_on(key, value));
+            for (key, value) in written {
                 match check_agent(key, value) {
                     Ok(entry) => {
                         agents.insert(key.clone(), entry);
@@ -197,7 +208,7 @@ pub fn parse(raw: &RawConfig) -> Settings {
                 "auto_allow",
                 "Permission requests must be true, false, \"edits\" or \"chat\".",
             ));
-            AutoAllow::Off
+            AutoAllow::Unread
         }
     };
     // Off when mistyped: it runs the person's shell and its startup files.
@@ -798,7 +809,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_auto_allow_is_an_issue_and_reads_as_off() {
+    fn a_wrong_auto_allow_is_an_issue_and_allows_nothing() {
         let wrong = [
             json!("true"),
             json!("all"),
@@ -809,7 +820,8 @@ mod tests {
         ];
         for bad in wrong {
             let s = settings(json!({ "auto_allow": bad }));
-            assert_eq!(s.auto_allow, AutoAllow::Off, "{bad}");
+            assert_eq!(s.auto_allow, AutoAllow::Unread, "{bad}");
+            assert_eq!(s.auto_allow.to_json(), json!(false), "{bad}");
             assert_eq!(
                 s.issues,
                 vec![issue(

@@ -1223,3 +1223,79 @@ async fn an_agent_that_takes_a_system_prompt_gets_the_note_there() {
     let with = iii_cli_system_prompt(idle, Some("You run the shop's Home."));
     assert_eq!(logged(&s, "session/resume")[1]["systemPrompt"], with);
 }
+
+/// Antigravity sends a new call per revision. Neither its calls nor their
+/// id-only completions should leave extra cards beside the checklist.
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_updates_one_checklist_as_its_steps_change() {
+    let (_dir, agent) = support::fake_agent::as_program("agy");
+    let updates = json!([
+        {"sessionUpdate":"tool_call","toolCallId":"a","title":"Run update_steps","kind":"other",
+         "rawInput":{"steps":[{"title":"Read","status":"in_progress"}]}},
+        {"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"},
+        {"sessionUpdate":"tool_call","toolCallId":"b","title":"Run update_steps",
+         "rawInput":{"steps":[{"title":"Read","status":"done"},{"title":"Write","status":"in_progress"},{"title":"Test"}]}},
+        {"sessionUpdate":"tool_call_update","toolCallId":"b","status":"completed"},
+        msg("Done")
+    ]);
+    let s = boot(json!({"prompts":[{"updates":updates}]}), agent, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(
+        ids(&s),
+        ["e_t1_1_assistant", "e_t1_plan_t1", "e_t1_2_assistant"]
+    );
+    assert_eq!(
+        entry_text(&s, "e_t1_plan_t1"),
+        "Plan: 1 of 3 done\n[x] Read\n[>] Write\n[ ] Test"
+    );
+}
+
+/// An unfamiliar step, a sub-agent's call or another program's tool must
+/// never erase the chat's plan or disappear.
+#[cfg(unix)]
+#[tokio::test]
+async fn only_a_recognized_antigravity_checklist_replaces_a_tool_card() {
+    let valid = json!([{"title":"Read","status":"done"}]);
+    for (name, id, kind, steps) in [
+        (
+            "agy",
+            "a",
+            "other",
+            json!([{"title":"Read"}, {"text":"Write"}]),
+        ),
+        (
+            "agy",
+            "b",
+            "other",
+            json!([{"title":"Read", "status":"unknown"}]),
+        ),
+        ("agy", "c", "execute", valid.clone()),
+        (
+            "agy",
+            "00000000-0000-4000-8000-000000000000:child",
+            "other",
+            valid.clone(),
+        ),
+        ("other", "d", "other", valid),
+    ] {
+        let (_dir, agent) = support::fake_agent::as_program(name);
+        let call = json!({"sessionUpdate":"tool_call","toolCallId":id,"title":"Run update_steps",
+            "kind":kind,"status":"completed","rawInput":{"steps":steps}});
+        let s = boot(
+            json!({"prompts":[{"updates":[call,msg("Done")]}]}),
+            agent,
+            fast_run(),
+        )
+        .await;
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+        let rows = s.host.transcript("s1");
+        assert_eq!(rows[0]["message"]["content"][0]["id"], id, "{rows:?}");
+        assert_eq!(
+            rows[0]["message"]["content"][0]["arguments"]["input"]["steps"],
+            steps
+        );
+    }
+}

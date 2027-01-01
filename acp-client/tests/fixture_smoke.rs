@@ -31,6 +31,7 @@ fn start_with(
     env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     let path = std::env::var("PATH").ok();
     let spec = SpawnSpec {
+        short: false,
         command: BIN,
         args: &[],
         env: &env,
@@ -397,6 +398,7 @@ async fn a_missing_command_is_not_found() {
     let cwd = std::env::temp_dir();
     let path = std::env::var("PATH").ok();
     let spec = SpawnSpec {
+        short: false,
         command: "/nonexistent/acp-agent",
         args: &[],
         env: &env,

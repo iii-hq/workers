@@ -16,6 +16,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
 use crate::elicitation;
+use crate::model_lists::open_models;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::rpc::Inbound;
 use crate::wire::{self, Wire};
@@ -122,6 +123,7 @@ async fn run(
     cache: &mut AgentCache,
 ) -> (ProbeStatus, Option<String>) {
     let spec = SpawnSpec {
+        short: true,
         command: &entry.command,
         args: &entry.args,
         env: &entry.env,
@@ -256,6 +258,9 @@ async fn talk(
             other => sign_in = signed_out(agent, other, asked).unwrap_or(sign_in),
         }
     }
+
+    // What it says of these changes is not read: the answers have it all.
+    open_models(agent, cache, session_id, timings.close).await;
 
     // The cache is complete by now: a failed close or delete does not unmake that.
     let close = async {

@@ -2,14 +2,17 @@
 //! agent key as the state key. It takes in ACP replies and updates as they
 //! come, and answers the agent's model, effort and mode options from them.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::describe::EFFORTS;
 use crate::options::{AgentOption, Choice, Kind, OptionValue};
 use crate::permission::single_line;
 
 pub const SCOPE: &str = "acp_client_agent";
+/// Kiro's own method that compacts a session.
+pub(crate) const KIRO_COMPACT: &str = "_kiro/session/compact";
 
 const MAX_SIGN_IN_LINE_CHARS: usize = 300;
 const MAX_SIGN_IN_DESCRIPTION_CHARS: usize = 200;
@@ -33,6 +36,9 @@ pub struct AgentCaps {
     pub close: bool,
     pub list: bool,
     pub prompt_image: bool,
+    /// fx offers to take another prompt while it works.
+    #[serde(default)]
+    pub fx_steering: bool,
     /// The agent answers `auth/status`; a cache stored before this reads false.
     #[serde(default)]
     pub auth_status: bool,
@@ -51,6 +57,10 @@ pub struct AgentCaps {
     /// before this reads false.
     #[serde(default)]
     pub delete: bool,
+    /// The agent lists `_kiro/session/compact` among its own methods; a
+    /// cache stored before this reads false.
+    #[serde(default)]
+    pub kiro_compact: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67,6 +77,10 @@ pub struct SelectOption {
     /// `(value, name)` pairs, groups flattened in order.
     pub values: Vec<(String, String)>,
 }
+
+/// Names that tell an effort from another option where the agent does not say
+/// which it is. Never what an agent may offer: that is its own list.
+const LEVEL_NAMES: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// The options a turn sets on the agent's session.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -91,6 +105,10 @@ pub struct AgentCache {
     /// Raw `modes`: `{availableModes, currentModeId}`.
     pub legacy_modes: Option<Value>,
     pub context_size: Option<u64>,
+    /// The window of a model in tokens, by its id as the model option has it
+    /// ([`AgentCache::learn_windows`]); a cache stored before this reads none.
+    #[serde(default)]
+    pub windows: BTreeMap<String, u64>,
     pub auth_methods: Vec<Value>,
     pub probed_at_ms: u64,
     /// Raw ACP `availableCommands`, from the last `available_commands_update`;
@@ -105,6 +123,24 @@ pub struct AgentCache {
     /// before this reads false.
     #[serde(default)]
     pub modes_were_thinking_levels: bool,
+    /// By model id, the raw options the agent listed while it was in that
+    /// model, the model's own left out (see `model_lists`); a cache stored
+    /// before this has none.
+    #[serde(default)]
+    pub model_lists: BTreeMap<String, Vec<Value>>,
+    /// The agent the lists are of, where a probe that found it signed out or
+    /// failed only kept them; else they are of `agent_info`.
+    #[serde(default)]
+    pub lists_of: Option<AgentInfo>,
+    /// In a session's cache, the ids of the options it did not list itself:
+    /// they are the agent's last list's (`take_option`).
+    #[serde(skip)]
+    pub lent: BTreeSet<String>,
+    /// The program has answered as an agent, in this probe or an earlier one:
+    /// what shows a built-in whose command's name other programs have too. A
+    /// cache stored before this reads false.
+    #[serde(default)]
+    pub answered: bool,
 }
 
 /// An agent's slash command as the menu can show and send it: a name that
@@ -211,7 +247,9 @@ fn shell_word(word: &str) -> String {
 }
 
 /// The option kinds whose pick makes a chat ask, by category or id.
-pub(crate) const PERMISSION_OPTIONS: [&str; 2] = ["mode", "collaboration_mode"];
+/// `autopilot` is Kiro's, and here for every agent: behind a wrapper nobody
+/// can tell that it is Kiro.
+pub(crate) const PERMISSION_OPTIONS: [&str; 3] = ["mode", "collaboration_mode", "autopilot"];
 
 /// The choice `value` of `item`, with its name and description.
 fn choice(item: &Value, value: &str) -> Choice {
@@ -235,7 +273,7 @@ fn choices(options: &[Value], out: &mut Vec<Choice>) {
 }
 
 /// The values of the raw option's `options`.
-fn option_choices(option: &Value) -> Vec<Choice> {
+pub(crate) fn option_choices(option: &Value) -> Vec<Choice> {
     let mut out = Vec::new();
     let options = option.get("options").and_then(Value::as_array);
     choices(options.map_or(&[], Vec::as_slice), &mut out);
@@ -271,6 +309,24 @@ fn legacy(
     }
 }
 
+/// The option of `category` in `options`, else the one whose id is `category`.
+/// Of several in the category the one with that id: fx lists the service its
+/// models come from as a `model` option too, and first.
+pub(crate) fn option_at(options: &[Value], category: &str) -> Option<usize> {
+    let is = |o: &Value, key: &str| o.get(key).and_then(Value::as_str) == Some(category);
+    let both = |o: &Value| is(o, "category") && is(o, "id");
+    let by = |key: &str| options.iter().position(|o| is(o, key));
+    (options.iter().position(both))
+        .or_else(|| by("category"))
+        .or_else(|| by("id"))
+}
+
+/// Whether the raw option decides what the agent asks: by its category or id.
+pub(crate) fn is_mode(raw: &Value) -> bool {
+    let tags = ["category", "id"].map(|key| raw.get(key).and_then(Value::as_str));
+    (tags.into_iter().flatten()).any(|tag| PERMISSION_OPTIONS.contains(&tag))
+}
+
 /// A config option a chat can pick: a select of two values or more, or a switch.
 fn chat_option(raw: &Value) -> Option<AgentOption> {
     let id = raw.get("id")?.as_str()?;
@@ -282,17 +338,13 @@ fn chat_option(raw: &Value) -> Option<AgentOption> {
         },
         _ => return None,
     };
-    let category = raw.get("category").and_then(Value::as_str);
     let words = |key| raw.get(key).and_then(Value::as_str).map(str::to_string);
     Some(AgentOption {
         id: id.to_string(),
         name: words("name").unwrap_or_else(|| id.to_string()),
         description: words("description"),
         kind,
-        permission: [category, Some(id)]
-            .into_iter()
-            .flatten()
-            .any(|tag| PERMISSION_OPTIONS.contains(&tag)),
+        permission: is_mode(raw),
         current: field(raw, "currentValue", "current_value")
             .and_then(|v| serde_json::from_value(v.clone()).ok()),
     })
@@ -311,11 +363,16 @@ impl AgentCache {
             legacy_models: None,
             legacy_modes: None,
             context_size: None,
+            windows: BTreeMap::new(),
             auth_methods: Vec::new(),
             probed_at_ms: 0,
             available_commands: None,
             v2_refused: false,
             modes_were_thinking_levels: false,
+            model_lists: BTreeMap::new(),
+            lists_of: None,
+            lent: BTreeSet::new(),
+            answered: false,
         }
     }
 
@@ -352,6 +409,8 @@ impl AgentCache {
         let agent = field(result, "agentCapabilities", "agent_capabilities").unwrap_or(&none);
         let session = field(agent, "sessionCapabilities", "session_capabilities").unwrap_or(&none);
         let prompt = field(agent, "promptCapabilities", "prompt_capabilities").unwrap_or(&none);
+        let methods = agent.pointer("/_meta/kiro/extensionMethods");
+        let methods = methods.and_then(Value::as_array);
         self.caps = AgentCaps {
             load_session: field(agent, "loadSession", "load_session") == Some(&Value::Bool(true)),
             resume: advertised(session.get("resume")),
@@ -366,8 +425,10 @@ impl AgentCache {
             system_prompt: advertised(
                 field(session, "systemPrompt", "system_prompt").filter(|v| !v.is_null()),
             ),
+            fx_steering: agent.pointer("/_meta/fx/steering") == Some(&Value::Bool(true)),
             prompt_image: prompt.get("image") == Some(&Value::Bool(true)),
             delete: advertised(session.get("delete").filter(|v| !v.is_null())),
+            kiro_compact: methods.is_some_and(|all| all.iter().any(|m| m == KIRO_COMPACT)),
             // `advertised` counts `null` as present, so it is dropped first.
             auth_status: advertised(
                 agent
@@ -394,12 +455,14 @@ impl AgentCache {
             resume: session,
             close: session,
             list: session,
+            fx_steering: false,
             prompt_image: marked("/session/prompt/image"),
             auth_status: marked("/auth/status"),
             additional_directories: marked("/session/additionalDirectories"),
             system_prompt: marked("/session/systemPrompt"),
             logout: false,
             delete: marked("/session/delete"),
+            kiro_compact: false,
         };
     }
 
@@ -414,6 +477,10 @@ impl AgentCache {
             self.modes_were_thinking_levels = self.thinking_levels(modes);
             self.legacy_modes = (!self.modes_were_thinking_levels).then(|| modes.clone());
         }
+        // Without a list, the one known is of an earlier session.
+        if field(result, "configOptions", "config_options").is_some() {
+            self.learn_model(true);
+        }
     }
 
     /// Drops legacy `modes` that are thinking levels: a cache an earlier
@@ -424,8 +491,7 @@ impl AgentCache {
             return;
         };
         let ids = legacy_choices(modes, ("availableModes", "available_modes"), ("id", "id"));
-        // `max` is pi's highest level, which the harness has no name for.
-        let level = |id: &str| id == "max" || EFFORTS.contains(&id);
+        let level = |id: &str| LEVEL_NAMES.contains(&id);
         let named =
             self.effort().is_some() && !ids.is_empty() && ids.iter().all(|c| level(&c.value));
         if named || self.thinking_levels(modes) {
@@ -438,7 +504,10 @@ impl AgentCache {
     /// agent's options, window or slash commands are ignored.
     pub fn absorb_update(&mut self, update: &Value) {
         match field(update, "sessionUpdate", "session_update").and_then(Value::as_str) {
-            Some("config_option_update") => self.absorb_config_options(update),
+            Some("config_option_update") => {
+                self.absorb_config_options(update);
+                self.learn_model(false);
+            }
             Some("current_mode_update") => {
                 if let Some(mode) = text(update, "currentModeId", "current_mode_id") {
                     self.set_current(OptionKind::Mode, &mode);
@@ -473,10 +542,24 @@ impl AgentCache {
         match field(answer, "configOptions", "config_options").and_then(Value::as_array) {
             Some(options) if !options.is_empty() => {
                 self.config_options = options.clone();
+                self.lent.clear();
+                self.learn_model(false);
                 true
             }
             _ => false,
         }
+    }
+
+    /// As [`Self::absorb_config_answer`]. With `keep_model`, an answer that
+    /// leaves the models out doesn't take away the ones known.
+    pub fn absorb_set_answer(&mut self, answer: &Value, keep_model: bool) -> bool {
+        let index = self.option_index("model").filter(|_| keep_model);
+        let known = index.map(|index| self.config_options[index].clone());
+        let listed = self.absorb_config_answer(answer);
+        if listed && self.option_index("model").is_none() {
+            self.config_options.extend(known);
+        }
+        listed
     }
 
     pub fn model(&self) -> Option<SelectOption> {
@@ -494,6 +577,22 @@ impl AgentCache {
 
     pub fn effort(&self) -> Option<SelectOption> {
         self.select_at(self.effort_index()?, "thought_level")
+    }
+
+    /// The effort option with its texts, as `chat_options` has the others;
+    /// None without a value to pick.
+    pub fn effort_option(&self) -> Option<AgentOption> {
+        let raw = &self.config_options[self.effort_index()?];
+        let values = option_choices(raw);
+        let words = |key| raw.get(key).and_then(Value::as_str).map(str::to_string);
+        (!values.is_empty()).then(|| AgentOption {
+            id: words("id").unwrap_or_else(|| "thought_level".to_string()),
+            name: words("name").unwrap_or_else(|| "Effort".to_string()),
+            description: words("description"),
+            kind: Kind::Select(values),
+            permission: false,
+            current: text(raw, "currentValue", "current_value").map(OptionValue::Text),
+        })
     }
 
     pub fn mode(&self) -> Option<SelectOption> {
@@ -620,14 +719,42 @@ impl AgentCache {
         }
     }
 
+    /// Whether a session said which config options it has. One resumed without
+    /// them has those of the agent's last list.
+    pub(crate) fn lists_options(&self) -> bool {
+        let own = |o: &Value| o["id"].as_str().is_none_or(|id| !self.lent.contains(id));
+        self.config_options.iter().any(own)
+    }
+
+    /// The mode as `from` lists it now, in place of the one here.
+    pub(crate) fn renew_mode(&mut self, from: &AgentCache) {
+        let Some(at) = from.option_index("mode") else {
+            self.legacy_modes = from.legacy_modes.clone();
+            return;
+        };
+        let raw = from.config_options[at].clone();
+        match self.option_index("mode") {
+            Some(here) => self.config_options[here] = raw,
+            None => self.config_options.push(raw),
+        }
+    }
+
     /// Copies the chat option `id` from `from`, with no current value.
     pub fn take_option(&mut self, from: &AgentCache, id: &str) {
         if let Some(raw) = from.config_options.iter().find(|o| o["id"] == id) {
             self.config_options.push(raw.clone());
+            self.lent.insert(id.to_string());
         } else if id == "mode" {
             self.legacy_modes = from.legacy_modes.clone();
         }
         self.forget_option(id);
+    }
+
+    /// Drops the option `id` that `take_option` took.
+    pub fn give_back(&mut self, id: &str) {
+        if self.lent.remove(id) {
+            self.config_options.retain(|o| o["id"] != id);
+        }
     }
 
     /// Drops the current value of the chat option `id`.
@@ -713,31 +840,27 @@ impl AgentCache {
         if let Some(options) = field(v, "configOptions", "config_options").and_then(Value::as_array)
         {
             self.config_options = options.clone();
+            self.lent.clear();
         }
     }
 
     /// The option of `category`, else the one whose id is `category`.
     fn option_index(&self, category: &str) -> Option<usize> {
-        let by = |key: &str| {
-            self.config_options
-                .iter()
-                .position(|o| o.get(key).and_then(Value::as_str) == Some(category))
-        };
-        by("category").or_else(|| by("id"))
+        option_at(&self.config_options, category)
     }
 
     /// The `thought_level` option, else a select of category `thinking`
     /// with an effort level other than `off` (a `thinking` switch, on/off
     /// or auto, is no effort). `effort` and `set_current` both ask here, so
     /// a change moves the option that was read.
-    fn effort_index(&self) -> Option<usize> {
+    pub(crate) fn effort_index(&self) -> Option<usize> {
         self.option_index("thought_level").or_else(|| {
             self.config_options.iter().position(|o| {
                 o.get("category").and_then(Value::as_str) == Some("thinking")
                     && o.get("type").and_then(Value::as_str) == Some("select")
                     && option_choices(o)
                         .iter()
-                        .any(|c| c.value != "off" && EFFORTS.contains(&c.value.as_str()))
+                        .any(|c| c.value != "off" && LEVEL_NAMES.contains(&c.value.as_str()))
             })
         })
     }
@@ -806,12 +929,14 @@ mod tests {
                 resume: true,
                 close: false,
                 list: false,
+                fx_steering: false,
                 prompt_image: true,
                 auth_status: false,
                 additional_directories: false,
                 system_prompt: false,
                 logout: false,
                 delete: false,
+                kiro_compact: false,
             }
         );
         assert_eq!(
@@ -846,12 +971,14 @@ mod tests {
                 resume: false,
                 close: true,
                 list: false,
+                fx_steering: false,
                 prompt_image: false,
                 auth_status: false,
                 additional_directories: false,
                 system_prompt: false,
                 logout: false,
                 delete: true,
+                kiro_compact: false,
             }
         );
 
@@ -875,6 +1002,17 @@ mod tests {
         assert!(!delete(json!({"delete": null})));
         assert!(!delete(json!({"delete": false})));
         assert!(!delete(json!({})));
+
+        let compact = |methods: Value| {
+            let mut cache = AgentCache::new("fp");
+            let meta = json!({"kiro": {"extensionMethods": methods}});
+            cache.absorb_initialize(&json!({"agentCapabilities": {"_meta": meta}}));
+            cache.caps.kiro_compact
+        };
+        assert!(compact(json!(["_kiro/knowledge", "_kiro/session/compact"])));
+        for other in [json!(["_kiro/knowledge"]), json!([]), json!(null)] {
+            assert!(!compact(other));
+        }
     }
 
     #[test]
@@ -906,12 +1044,14 @@ mod tests {
                 resume: true,
                 close: true,
                 list: true,
+                fx_steering: false,
                 prompt_image: true,
                 auth_status: true,
                 additional_directories: true,
                 system_prompt: false,
                 logout: false,
                 delete: true,
+                kiro_compact: false,
             }
         );
         assert_eq!(cache.auth_methods[0]["methodId"], "chat-gpt");
@@ -1409,6 +1549,27 @@ mod tests {
         assert_eq!(cache.mode().and_then(|m| m.current), Some("plan".into()));
     }
 
+    // Prevents: one option taken from the agent's last list passing for a list
+    // the session sent, so that its others are "not there".
+    #[test]
+    fn an_option_taken_over_is_none_the_session_listed() {
+        let mut shared = AgentCache::new("fp");
+        shared.absorb_session(&json!({"configOptions": [
+            select("effort", "thought_level", "low", two("low", "high")),
+            select("mode", "mode", "auto", two("default", "auto")),
+        ]}));
+        let mut session = AgentCache::new("fp");
+        session.take_option(&shared, "effort");
+        assert!(session.effort().is_some() && !session.lists_options());
+        assert!(shared.lists_options());
+        // One that was missing in the session's own list changes nothing.
+        let list =
+            json!({"configOptions": [select("mode", "mode", "auto", two("default", "auto"))]});
+        assert!(session.absorb_config_answer(&list) && session.lists_options());
+        session.take_option(&shared, "effort");
+        assert!(session.lists_options());
+    }
+
     #[test]
     fn keeping_currents_keeps_the_mode_and_takes_the_list() {
         let three = json!([{"value": "default"}, {"value": "auto"}, {"value": "plan"}]);
@@ -1615,6 +1776,30 @@ mod tests {
                 "{method}"
             );
         }
+    }
+
+    #[test]
+    fn of_two_model_options_the_one_called_model_is_the_model() {
+        let select = |id: &str, values: &[&str]| {
+            let options: Vec<Value> = values
+                .iter()
+                .map(|v| json!({"value": v, "name": v}))
+                .collect();
+            json!({"id": id, "name": id, "category": "model", "type": "select",
+                "currentValue": values[0], "options": options})
+        };
+        let mut cache = AgentCache::new("x");
+        let options = [
+            select("provider", &["gateway", "codex"]),
+            select("model", &["small", "large"]),
+        ];
+        cache.absorb_update(
+            &json!({"sessionUpdate": "config_option_update", "configOptions": options}),
+        );
+        assert_eq!(cache.model().unwrap().current.as_deref(), Some("small"));
+        // The other one is an option of the chat's.
+        let ids: Vec<String> = cache.chat_options().into_iter().map(|o| o.id).collect();
+        assert_eq!(ids, ["provider"]);
     }
 
     #[test]

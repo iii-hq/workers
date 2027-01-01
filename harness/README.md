@@ -433,6 +433,33 @@ provider's messages cache). Naming either field replaces the pair —
 `provider_options` slice, so it is sticky with the effort: a send that names
 neither field keeps the prior turn's speed, and naming either replaces it.
 
+`options.model_options` names both in the terms of the model's
+`option_descriptors` (llm-router § Options for a picker), one entry an
+option: `[{ "id": "effort", "value": "max" }, { "id": "fastMode", "value":
+true }]`. It wins over the two fields above, which older clients send, and
+replaces the pair the same way: an option left out is at its default, `[]`
+puts all of them there, and a send without the field keeps the prior turn's.
+`effort` takes the model's own level, `off`, or `default`; naming it, also as
+`default`, beats an agent profile's `reasoning_effort` on the send that starts
+the session; later sends no longer read the profile.
+A level that `thinking_level` has no word for, and a speed, need a provider:
+the send's, the profile's or the last turn's. iii's own loop takes `effort`,
+`fastMode` and `serviceTier` and refuses any other option. Another harness's
+worker gets the list as it was sent, in `model_options` of
+`<namespace>::harness::turn`; from a send without one it gets the native effort
+as `reasoning_effort` there, `default` for a reset.
+
+An exact effort that goes on in another model has to be one that model lists; a
+model that lists none is left to its provider. Else the turn runs at the nearest
+level below it, at the model's lowest where none is below, or at the model's
+default for a level the harness has no order for (it knows `minimal` to `max`).
+An effort goes on when the last turn had it in another model, also when the send
+names it again, as clients do with every message; that lasts until a model lists
+it or a send names another. The chat gets a `notice` with
+`reason: "model_options"` when the model changes. An effort the last turn did not
+have goes to the provider as it was sent, which refuses it or takes the nearest
+level it has.
+
 `options.reasoning: "lowest"` asks the harness to choose the effort instead:
 the first entry other than `none` in the model's `reasoning_efforts`, else
 `minimal` for a model that only reports `supports_thinking`, else no effort
@@ -2060,10 +2087,10 @@ the `harness_*` and `approval_*` scopes of the state worker, or those of workflo
 sub-agent gets its parent's: what it is given on top can only narrow it.
 
 **In another harness** the policy is kept with the conversation's turn record. The worker
-gets `limited: true` with each turn, never the lists, and `person: true` with a turn or a
-message sent into one that a person wrote: any other (a notification, another agent's) must
-not be taken for a command of the agent's (`!ls`, `/login`) or for the answer to a card. One
-that declares `limits` lets its
+gets `limited: true` with each turn, never the lists. With every turn and every message sent
+into one, limits or not, it gets `person`: whether a person wrote it. Under limits any other
+one (`false`: a notification, another agent's) must not be taken for a command of the agent's
+(`!ls`, `/login`) or for the answer to a card. One that declares `limits` lets its
 agent skip none of its own permission questions in such a conversation and puts every shell
 command to `harness::limits::check` before it runs (a call of `widgets::*` in one has to say this
 conversation's `session_id`: its function gets no more than the agent's word). One that does not declare it gets no
@@ -2997,9 +3024,20 @@ harness can pick, grouped, in the shape of llm-router's catalogue:
   "models": [{ "id": "claude-opus-5-5", "provider": "anthropic",
                "display_name": "Claude Opus 5.5", "context_window": 1000000,
                "supports_thinking": true, "reasoning_efforts": [{ "effort": "high" }],
-               "supports_vision": true, "…": "…" }]
+               "supports_vision": true, "…": "…" }],
+  "model_options": true
 }
 ```
+
+`model_options: true` says that this harness takes `options.model_options` on
+`harness::send`. An older one lists a model's `option_descriptors` too, since it
+passes rows through, but drops the picks: without the field a client uses
+`thinking_level` and `provider_options`.
+
+A worker of another harness puts `option_descriptors` on its rows only if it
+reads `model_options` in `<namespace>::harness::turn`: the list is how it says
+so. One that lists none still gets a picked effort as `thinking_level`, if that
+has a word for it.
 
 For `iii` they are llm-router's `router::provider::list` and
 `router::models::list` (chat models), rows passed through in the router's
@@ -3316,7 +3354,7 @@ their text as is.
 Then, in order: `<namespace>::harness::release` (15 s; skipped for a
 harness not listed whose worker registers no release), forget the turn
 record, `session::set-harness` with
-`unset: ["model","thinking_level","speed","account_in_use"]` (the old
+`unset: ["model","model_options","thinking_level","speed","account_in_use"]` (the old
 harness's agent ran on that account), the `harness_switch { from, to }`
 custom entry. A crash between steps leaves a chat that still sends. Callers
 give the call a timeout above the 15 s release (the ADE uses 60 s).

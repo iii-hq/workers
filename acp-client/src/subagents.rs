@@ -193,6 +193,8 @@ pub struct Subagents {
     unsettled: Vec<(Option<String>, Write)>,
     /// The tool calls that stand for a child, of an agent without the capability.
     launches: Launches,
+    /// The children that said something after their end, still to be closed.
+    late: HashSet<String>,
 }
 
 impl Subagents {
@@ -209,7 +211,21 @@ impl Subagents {
             unannounced: HashMap::new(),
             unsettled: Vec::new(),
             launches: Launches::default(),
+            late: HashSet::new(),
         }
+    }
+
+    /// With `tagged`, the agent names the sub-agent in each of the sub-agent's updates.
+    pub(crate) fn tagged(mut self, tagged: bool) -> Self {
+        self.launches.tagged = tagged;
+        self
+    }
+
+    /// The name of the sub-agent that made the tool call `call`, where the
+    /// agent asks about it on the conversation's own session.
+    pub(crate) fn maker(&self, call: &str) -> Option<&str> {
+        let child = self.children.get(self.launches.maker(call)?)?;
+        child.title.as_deref()
     }
 
     /// An update on the conversation's own session, before anything else
@@ -241,6 +257,18 @@ impl Subagents {
                 self.child(Some(&child), &update, turn).await;
                 return None;
             }
+            Read::Own { child, update } => {
+                let known = self.children.get(&child);
+                // Its session could not be made, or is someone else's.
+                if known.is_none_or(|c| c.transcript.is_none()) {
+                    return Some(update);
+                }
+                self.child(Some(&child), &update, turn).await;
+                if self.children.get(&child).is_some_and(|c| !c.working) {
+                    self.late.insert(child);
+                }
+                return None;
+            }
         };
         for update in updates {
             writes.extend(self.conversation(&update, turn, mapper).await);
@@ -248,8 +276,21 @@ impl Subagents {
         None
     }
 
+    /// What children still said after their end is whole: nothing else ends it.
+    async fn close_late(&mut self) {
+        for id in std::mem::take(&mut self.late) {
+            let child = self.children.get_mut(&id).filter(|child| !child.working);
+            if let Some(t) = child.and_then(|child| child.transcript.as_mut()) {
+                let writes = t.mapper.finish(Outcome::Finished.end());
+                t.writer.apply(writes).await;
+                t.writer.flush().await;
+            }
+        }
+    }
+
     /// The turn `turn` is over: the writes for the children that ended with it.
     pub async fn turn_over(&mut self, end: TurnEnd, turn: &str, mapper: &mut Mapper) -> Vec<Write> {
+        self.close_late().await;
         let mut writes = Vec::new();
         for update in self.launches.end_turn(end) {
             writes.extend(self.conversation(&update, Some(turn), mapper).await);
@@ -362,6 +403,7 @@ impl Subagents {
     /// The process stops: every child still working ends as lost. Returns
     /// the writes for the conversation's transcript, whose mapper `mapper` is.
     pub async fn lose(&mut self, mapper: &mut Mapper) -> Vec<Write> {
+        self.close_late().await;
         let working: Vec<String> = self
             .children
             .iter()

@@ -664,6 +664,7 @@ esac
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         };
         std::fs::create_dir_all(&config.state_dir).unwrap();
         let w = Worker::with_accounts(
@@ -760,6 +761,7 @@ esac
                 mode_reset: false,
                 waits_ms: None,
                 own_settings: true,
+                options: Default::default(),
                 limited: false,
                 auto_compact: None,
                 engine_url: None,
@@ -769,6 +771,7 @@ esac
             model: None,
             effort: None,
             skip_permissions: None,
+            options: None,
             auto_compact: None,
         };
         let started = w.ensure_claude("c1", &want).await;
@@ -827,6 +830,7 @@ esac
                 mode_reset: false,
                 waits_ms: None,
                 own_settings: true,
+                options: Default::default(),
                 limited: false,
                 auto_compact: None,
                 engine_url: None,
@@ -836,6 +840,7 @@ esac
             model: None,
             effort: None,
             skip_permissions: None,
+            options: None,
             auto_compact: None,
         };
         let error = match w.ensure_claude("c1", &want).await {

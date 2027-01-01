@@ -1,0 +1,64 @@
+name: ACP agents E2E
+
+# The real OpenCode, pi and fx in chats on Manual and Full, with a made-up model:
+# no account and no LLM tokens. acp-client relies on what these programs do
+# with the rules, the extension and the mode it gives them, and they change without us.
+# Each Monday also with their newest versions, so a red run can mean that a
+# release of theirs no longer asks.
+on:
+  schedule:
+    - cron: '41 7 * * 1'
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - acp-client/src/asked.rs
+      - acp-client/src/habits.rs
+      - acp-client/src/opencode.rs
+      - acp-client/src/permission.rs
+      - acp-client/src/pi.rs
+      - acp-client/src/pi/**
+      - acp-client/tests/real_agents.rs
+      - acp-client/tests/real-agents.sh
+      - acp-client/tests/fixtures/told-model.mjs
+      - .github/workflows/acp-agents-e2e.yml
+
+concurrency:
+  group: acp-agents-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  real:
+    name: Real OpenCode, pi and fx (${{ matrix.versions }})
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        versions: ${{ fromJSON(github.event_name == 'pull_request' && '["pinned"]' || '["pinned", "latest"]') }}
+    env:
+      III_TELEMETRY_ENABLED: 'false'
+      SKIP_UI_BUILD: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '22.23.4'
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: worker-acp-client
+          save-if: 'false'
+          workspaces: acp-client -> target
+      - name: Stub the embedded page
+        run: mkdir -p acp-client/ui/dist && touch acp-client/ui/dist/page.js acp-client/ui/dist/styles.css
+      - name: Who is asked, and what runs
+        run: acp-client/tests/real-agents.sh ${{ matrix.versions }}
