@@ -64,7 +64,11 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             // The turn refuses a steer on a v1 connection, so an early yes is safe.
             "steer": entry.protocol == 2 && !cache.is_some_and(|c| c.v2_refused),
             "said": true,
+            "notes": true,
         },
+        // Before a call it asks permission for, and after each one that ended
+        // ([`crate::iii_hooks`]).
+        "hooks": {"pre_call": {"can": ["deny"], "only_when_asked": true}, "post_call": {"can": []}},
     });
     if let Some(detail) = detail {
         answer["detail"] = Value::String(detail);
@@ -419,13 +423,13 @@ mod tests {
         let all = describe(&entry(), Some(&probed()));
         assert_eq!(
             all["capabilities"],
-            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "attachment_mentions": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "said": true})
+            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "attachment_mentions": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "said": true, "notes": true})
         );
 
         let none = describe(&entry(), None);
         assert_eq!(
             none["capabilities"],
-            json!({"model": false, "effort": false, "profiles": false, "attachments": true, "attachment_mentions": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "said": true})
+            json!({"model": false, "effort": false, "profiles": false, "attachments": true, "attachment_mentions": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "said": true, "notes": true})
         );
     }
 

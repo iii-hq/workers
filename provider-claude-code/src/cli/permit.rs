@@ -420,7 +420,7 @@ impl Worker {
 
     /// The conversation whose terminal asks for the calls of `id`: itself,
     /// or the one its sub-agent works for.
-    fn asks_in(&self, id: &str) -> String {
+    pub(crate) fn asks_in(&self, id: &str) -> String {
         let w = self.world();
         let mut id = id;
         // As deep as sub-agents go, and never around in a circle.
@@ -464,6 +464,7 @@ impl Worker {
     /// The call `call` ended: the answer it had is no other's.
     pub fn call_ended(&self, id: &str, call: &str) {
         self.with(&self.asks_in(id), |s| {
+            s.gated.remove(&call.to_string());
             let Some(at) = s.open_calls.iter().position(|c| c.id == call) else {
                 return;
             };

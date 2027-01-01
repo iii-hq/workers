@@ -73,6 +73,14 @@
           "null"
         ]
       },
+      "note": {
+        "default": null,
+        "description": "What a hook of iii's tells Claude Code with `message`: never typed.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "parent_session_id": {
         "default": null,
         "description": "The iii session whose agent started this conversation as its sub-agent (`harness::spawn { harness: \"claude-code\" }`); on every turn of it. Such a conversation never starts in `bypassPermissions`, and a turn is never typed as the answer to its open card: only the person answers its cards (`delegated.rs`).",
@@ -92,6 +100,14 @@
           "string",
           "null"
         ]
+      },
+      "reports": {
+        "default": [],
+        "description": "What iii's hooks want to hear of the turn: `call_ended`, each call once it ended (`harness::hook::report`).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       },
       "retry": {
         "default": false,
@@ -141,6 +157,10 @@
     "description": "Whether the worker took the turn.",
     "properties": {
       "accepted": {
+        "type": "boolean"
+      },
+      "note": {
+        "description": "The turn's `note` goes with its message. Not when the message answers a card or waits behind one, or Claude Code has it already.",
         "type": "boolean"
       },
       "reason": {

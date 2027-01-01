@@ -200,6 +200,17 @@ pub fn allow_once_option(params: &Value) -> Option<String> {
     allow["optionId"].as_str().map(str::to_string)
 }
 
+/// Whether `outcome` picks a yes of the request `params`, for once or longer.
+pub(crate) fn allows(params: &Value, outcome: &Value) -> bool {
+    let options = params["options"].as_array().into_iter().flatten();
+    let mut picked = options.filter(|o| o["optionId"] == outcome["outcome"]["optionId"]);
+    picked.any(|o| {
+        o["kind"]
+            .as_str()
+            .is_some_and(|kind| kind.starts_with("allow"))
+    })
+}
+
 pub fn selected(option_id: &str) -> Value {
     json!({"outcome": {"outcome": "selected", "optionId": option_id}})
 }

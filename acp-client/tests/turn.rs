@@ -45,6 +45,42 @@ fn reason(report: &Value) -> &str {
     report["reason"].as_str().unwrap_or_default()
 }
 
+// Prevents: a hook that hears of no call an agent made without asking, or a
+// turn that waits for one.
+#[tokio::test]
+async fn a_call_that_ended_is_told_to_iiis_hooks_when_the_turn_says_so() {
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute", "title": "Run ls", "rawInput": {"command": "ls"}, "status": "pending"});
+    let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "failed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "no such folder"}}]});
+    let script = json!({"prompts": [{"updates": [call, done.clone(), done, msg("Done")]}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    const REPORT: &str = "harness::hook::report";
+    s.host.answer_with(REPORT, |_| Err(support::HANG.into()));
+    let told = || {
+        let calls = s.host.calls().into_iter();
+        calls
+            .filter(|(id, _)| id == REPORT)
+            .map(|(_, p)| p)
+            .collect::<Vec<_>>()
+    };
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    assert!(told().is_empty());
+    let heard = json!({"reports": ["call_ended"]});
+    s.turn("s1", "t2", heard).await.unwrap();
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    eventually("the hooks are told", || async { !told().is_empty() }).await;
+    assert_eq!(
+        told(),
+        [json!({
+            "session_id": "s1", "moment": "call_ended",
+            "call": {"id": "c1", "function_id": "agent::execute", "arguments": {
+                "title": "Run ls", "kind": "execute", "input": {"command": "ls"}, "command": "ls"}},
+            "result": {"content": [{"type": "text", "text": "no such folder"}], "is_error": true},
+        })]
+    );
+}
+
 #[tokio::test]
 async fn the_first_message_streams_thinking_text_a_tool_call_and_reports_completed() {
     let call = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute", "title": "Run ls", "rawInput": {"command": "ls"}, "status": "pending"});
@@ -853,17 +889,20 @@ async fn what_was_said_aloud_is_a_block_after_the_persons_message() {
     let path = path_folder(true);
     let s = boot_iii(&path, json!({}), Some(ENGINE)).await;
     let record = "[Said aloud here since the last message you got.]\nSaid aloud: Hi there";
-    let told = json!({ "said": record });
+    let note = "[Note from a hook in iii, not from the person.]\nAna likes rye.";
+    let told = json!({ "said": record, "note": note });
     s.turn("s1", "t1", told).await.unwrap();
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     s.turn("s1", "t2", json!({})).await.unwrap();
     s.completed("s1", "t2").await;
-    let said = json!({"type": "text", "text": record});
+    let block = |text: &str| json!({"type": "text", "text": text});
     let prompts = prompts(&s);
-    assert_eq!(prompts[0].as_array().unwrap()[1..], [hi(), said]);
+    let beside = [hi(), block(record), block(note)];
+    assert_eq!(prompts[0].as_array().unwrap()[1..], beside);
     assert_eq!(prompts[1], json!([hi()]));
     let transcript = serde_json::to_string(&s.host.transcript("s1")).unwrap();
     assert!(!transcript.contains("Said aloud"), "{transcript}");
+    assert!(!transcript.contains("rye"), "{transcript}");
 }
 
 /// The file rule is for every reply, so it follows the sentence that limits

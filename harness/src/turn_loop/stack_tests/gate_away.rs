@@ -330,6 +330,29 @@ async fn hooks_read_without_the_gate_do_not_judge_a_call_that_needs_it() {
     assert!(!ran(&calls, PRE_CALL), "no hook sees either: {calls:?}");
 }
 
+/// A gate that names only another harness checks no call of iii's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gate_for_another_harness_does_not_judge_a_call_that_needs_one() {
+    for (harnesses, judges) in [(json!(["claude-code"]), false), (json!(["*"]), true)] {
+        let gate = json!({ "id": format!("o_{PRE_CALL}#{GATE}"), "target": GATE,
+            "args": { "harnesses": harnesses } });
+        let hooks = json!({ PRE_CALL: { "decision": "continue", "observers": [gate] } });
+        let drive = |deps: Deps| async move {
+            let record = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000);
+            let record = record.await.unwrap().unwrap();
+            let (id, args) = ("test::one", json!({}));
+            let chain = (deps.hooks)
+                .pre_call_chain(&deps, &record, 1, "call_1", id, "", &args, None, None, true);
+            chain.await
+        };
+        let (outcome, calls, _) =
+            run_on_fake_engine(json!({}), json!([]), None, hooks, drive).await;
+        let away = matches!(&outcome, PreCallOutcome::Deny(reason) if reason == GATE_AWAY);
+        assert_eq!(away, !judges, "{outcome:?}");
+        assert_eq!(ran(&calls, PRE_CALL), judges, "{calls:?}");
+    }
+}
+
 /// The gate observes the pre-call hook a moment before its file access watch
 /// observes the post-call one. The first call waits for the gate, the second
 /// runs in that moment.

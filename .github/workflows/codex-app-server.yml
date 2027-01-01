@@ -1,0 +1,82 @@
+name: Codex app server
+run-name: Test · codex_app_server · ${{ github.event_name }}
+
+# acp-client with a real Codex and a made-up model: no account and no cost.
+# Pull requests run the oldest Codex the worker takes and a pinned recent one.
+# The weekly run adds the newest, which can break it with no change here.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'acp-client/Cargo.*'
+      - 'acp-client/src/**'
+      - 'acp-client/tests/real_codex.rs'
+      - 'acp-client/tests/support/**'
+      - 'acp-client/tests/fixtures/fake_acp_agent.rs'
+      - '.github/workflows/codex-app-server.yml'
+  schedule:
+    - cron: '41 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codex-app-server-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: '1'
+  SKIP_UI_BUILD: '1'
+
+jobs:
+  real-codex:
+    name: A chat through a real Codex
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+
+      - name: Setup Node
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '22'
+
+      - name: Install Codex
+        env:
+          VERSIONS: 0.156.0 0.180.0${{ github.event_name != 'pull_request' && ' latest' || '' }}
+        run: |
+          for version in $VERSIONS; do
+            npm install --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/codex/$version" "@openai/codex@$version" &
+          done
+          wait
+          for version in $VERSIONS; do "$RUNNER_TEMP/codex/$version/node_modules/.bin/codex" --version; done
+
+      - name: Build the test
+        working-directory: acp-client
+        run: |
+          # The worker embeds its page; no test here looks at it.
+          mkdir -p ui/dist && touch ui/dist/page.js ui/dist/styles.css
+          cargo test --locked --features test-fixtures --test real_codex --no-run
+
+      - name: Run it with each Codex
+        working-directory: acp-client
+        run: |
+          failed=0
+          for codex in "$RUNNER_TEMP"/codex/*; do
+            echo "::group::Codex $(basename "$codex")"
+            REAL_CODEX="$codex/node_modules/.bin/codex" \
+              cargo test --locked --features test-fixtures --test real_codex -- --ignored || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"

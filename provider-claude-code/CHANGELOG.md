@@ -41,6 +41,10 @@
 - **Claude Code sees a photo it can't open.** A HEIC photo, a TIFF or another picture
   that Claude Code doesn't open is saved as the picture the app made of it, when the
   message has one, with that picture's extension.
+- **What a hook of iii's tells Claude Code with a message** (`note` of a turn)
+  reaches it through its prompt hook, beside the message. The turn's answer says
+  `note: true` when it goes with that message: not when the message answers a
+  card. The description declares `notes`, while the hooks are on.
 - **A conversation with limits** (chat-harnesses Part 9). Where the harness says
   a conversation asks the person first (`limited`), Claude Code runs in the mode
   `default`, and the gate asks the harness about every `Bash` and `Monitor`
@@ -57,6 +61,25 @@
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) reaches
   Claude Code through its prompt hook, beside the message, which is typed as the person
   wrote it. The description declares `said`, while the hooks are on.
+- **iii's hooks hear of Claude Code's calls that ended.** While the turn says that
+  one listens (`reports`), the worker tells the harness of each call once its
+  result is in the transcript, a sub-agent's under the chat it works for, with the
+  arguments and the text the Chat shows. Claude Code waits for nothing. The
+  description declares `post_call`.
+- **iii's hooks count in Claude Code conversations.** An observer of
+  `harness::hook::on-pre-call` whose args name `claude-code` under `harnesses`
+  is asked before a tool call runs, in every permission mode and for sub-agents'
+  calls too, and may refuse it with a reason Claude reads. No hook approves a
+  call, and one that wants it changed refuses it here. A hook that fails
+  refuses the call unless it says `on_error: "fail_open"`. While the harness or
+  this worker is away, a call goes on only where the harness has said that no
+  hook has to agree. Where one had to and is gone, a permission card asks
+  whether to go on without it. A conversation's limits are asked after the hooks. Needs
+  a harness with `harness::hook::report`: update it first, or together with this
+  worker. With an older one, calls go on while it runs, and are refused while
+  it, this worker or the engine is away. The PreToolUse
+  gate now has 60 seconds instead of 5; a running session gets them when it next
+  starts.
 - **What a conversation may do, for its side chat** (chat-harnesses H38).
   `claude-code::permissions::check { session_id, tool, input, allow? }`,
   internal and read-only, says `allow`, `deny` or `ask` of a call nobody made
@@ -254,6 +277,9 @@
   the answer waits for it, up to 5 s. When none comes (Claude Code went away with
   its question), the chat says that the answer did not arrive, with the
   answer to a question in it to send again.
+- **A project's `disableAllHooks` no longer turns off the hooks iii adds.** When
+  your own Claude Code settings turn hooks off, that stays so, and the
+  conversation says once that iii's hooks don't run there.
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the

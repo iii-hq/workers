@@ -879,14 +879,24 @@ pub(crate) fn clean_call<'a>(
     Box::pin(cut_now(deps, reader, value))
 }
 
+/// What another harness's agent reads for a hook's reason that was held back.
+/// The call did not run, unlike those [`Held::told`] is about.
+const REASON_HELD: &str = "A hook of iii refused this. Its reason was held back, since it could \
+     not be checked for private values.";
+
 /// What a hook's chain gave back, without private values. A hook is a worker: its
 /// reasons quote what it read, and what it adds to a prompt reaches the model
 /// without being written anywhere. `arguments` stay: they are the model's, and
 /// a hook that puts a value in them gives it to the called worker.
+///
+/// `by`: another harness's worker waits until then, and without an answer the
+/// call may run. So what is not checked by then is held back, and what the
+/// hooks decided stays.
 pub(crate) async fn clean_outcome(
     deps: &Deps,
     reader: Reader<'_>,
     outcome: HookChainOutcome,
+    by: Option<Instant>,
 ) -> HookChainOutcome {
     let said = json!({
         "reason": outcome.reason,
@@ -906,7 +916,12 @@ pub(crate) async fn clean_outcome(
     if nothing {
         return outcome;
     }
-    let held = match cut(deps, reader, said).await {
+    let cutting = cut(deps, reader, said);
+    let checked = match by {
+        Some(by) => (tokio::time::timeout_at(by.into(), cutting).await).unwrap_or(Err(Held::Late)),
+        None => cutting.await,
+    };
+    let held = match checked {
         Ok(mut said) => {
             let text = |said: &mut Value| said.as_str().map(str::to_owned);
             return HookChainOutcome {
@@ -923,7 +938,10 @@ pub(crate) async fn clean_outcome(
         Err(held) => held,
     };
     HookChainOutcome {
-        reason: outcome.reason.map(|_| held.told().into()),
+        reason: outcome.reason.map(|_| match by {
+            Some(_) => REASON_HELD.into(),
+            None => held.told().into(),
+        }),
         prompt: None,
         system_prompt: None,
         append_messages: Vec::new(),

@@ -46,6 +46,16 @@
               "null"
             ]
           },
+          "harnesses": {
+            "description": "The harnesses whose chats it is asked for; absent for iii's own alone.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "on_error": {
             "$ref": "#/definitions/OnError"
           },

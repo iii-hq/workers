@@ -19,11 +19,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::types::turn::TurnStatus;
+
+pub mod foreign;
 pub(crate) mod gate;
 mod point;
+pub(crate) mod prompt_note;
 pub use point::{
     HookAnswer, HookPoint, ON_POST_CALL_FN, ON_POST_GENERATE_FN, ON_POST_TURN_FN, ON_PRE_CALL_FN,
-    ON_PRE_GENERATE_FN, ON_PRE_TURN_FN,
+    ON_PRE_GENERATE_FN, ON_PRE_PROMPT_FN, ON_PRE_TURN_FN,
 };
 
 /// The fields every hook input carries.
@@ -53,6 +57,104 @@ pub struct HookTurn {
 pub struct PreTurnInput {
     #[serde(flatten)]
     pub turn: HookTurn,
+}
+
+/// `harness::hook::on-pre-prompt` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PrePromptInput {
+    /// The hook point, as `harness::hooks::list` names it (`pre_prompt`).
+    pub point: String,
+    /// The harness that runs the chat (`claude-code`).
+    pub harness: String,
+    pub session_id: String,
+    pub turn_id: String,
+    /// `{ fs_scope: { root } }`: the folder the turn runs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Value>,
+    /// The namespace the harness runs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_namespace: Option<String>,
+    /// The session of the iii agent that started the chat as its sub-agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    /// The chat's turn before this one. When it did not complete, its agent
+    /// may never have got its message, nor what hooks said with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_turn: Option<PreviousTurn>,
+    /// The message the turn opens with.
+    pub prompt: Vec<PromptMessage>,
+}
+
+/// How a chat's turn ended.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PreviousTurn {
+    pub turn_id: String,
+    /// `completed`, `cancelled` or `failed`.
+    pub status: TurnStatus,
+}
+
+/// One message a turn opens with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PromptMessage {
+    /// Its transcript entry; `session::get-message` reads it in full.
+    pub entry_id: String,
+    /// Its words, without its files and pictures.
+    pub text: String,
+    /// The files and pictures that came with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<PromptAttachment>,
+    /// Who wrote it, as its writer says: absent on a person's message,
+    /// `notification: true` on an observer's. A note, not proof.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Value>,
+}
+
+/// A file or picture of a message, without its bytes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PromptAttachment {
+    /// What `session::get-attachment` reads it by; absent on a picture that is
+    /// only in the message (`session::get-message`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The file's name; a picture without a stored file has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub mime: String,
+}
+
+/// The files and pictures of a message. A stored picture is there as its file
+/// and inline: it counts once, as the file.
+fn prompt_attachments(content: &[crate::types::content::ContentBlock]) -> Vec<PromptAttachment> {
+    use crate::types::content::ContentBlock::{File, Image};
+    let stored = |id: &str| {
+        let mut blocks = content.iter();
+        blocks.any(|block| matches!(block, File { attachment_id, .. } if attachment_id == id))
+    };
+    content
+        .iter()
+        .filter_map(|block| match block {
+            File {
+                attachment_id,
+                name,
+                mime,
+                ..
+            } => Some(PromptAttachment {
+                id: Some(attachment_id.clone()),
+                name: Some(name.clone()),
+                mime: mime.clone(),
+            }),
+            Image {
+                mime,
+                attachment_id,
+                ..
+            } if !attachment_id.as_deref().is_some_and(stored) => Some(PromptAttachment {
+                id: attachment_id.clone(),
+                name: None,
+                mime: mime.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// What generation is about to send.
@@ -113,16 +215,48 @@ pub struct CallInput {
     pub description: Option<String>,
 }
 
+/// The turn a function call belongs to, in an iii chat or another harness's.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CallTurn {
+    /// The hook point, as `harness::hooks::list` names it (`pre_call`).
+    pub point: String,
+    /// The harness that runs the chat (`claude-code`); absent in iii's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    pub session_id: String,
+    pub turn_id: String,
+    /// Absent in another harness's chat, which counts none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u64>,
+    /// 0 for a top-level turn. Absent in another harness's chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u32>,
+    /// The turn's `options.metadata`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Value>,
+    /// The namespace the harness runs in; a call without a namespace goes there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_namespace: Option<String>,
+    /// The id of the agent profile the session runs as (`options.agent`), so
+    /// an observer can filter on `input.agent_id`; absent when it runs as none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+}
+
 /// `harness::hook::on-pre-call` input.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PreCallInput {
     #[serde(flatten)]
-    pub turn: HookTurn,
+    pub turn: CallTurn,
     pub call: CallInput,
     /// The session has limits of its own (a policy that asks the person):
     /// the harness judges the call by them after these hooks.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
+    /// The agent's own sub-agent that makes the call, in another harness's
+    /// chat: `{ id, name? }`. `session_id` stays the chat's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<Value>,
     /// Set when a released hold resumes the chain after this holder's
     /// target; removed before any target is called.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -143,9 +277,13 @@ pub struct CallResultInput {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PostCallInput {
     #[serde(flatten)]
-    pub turn: HookTurn,
+    pub turn: CallTurn,
     pub call: CallInput,
     pub result: CallResultInput,
+    /// The agent's own sub-agent that made the call, in another harness's
+    /// chat: `{ id, name? }`. `session_id` stays the chat's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<Value>,
 }
 
 /// `harness::hook::on-post-turn` input.
@@ -171,6 +309,13 @@ pub struct HookArgs {
     /// session_id globs this hook applies to (omit = every session).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions: Option<Vec<String>>,
+    /// on-pre-call, on-post-call and on-pre-prompt: globs of the harnesses whose chats this
+    /// hook applies to, ids of `harness::harnesses::list` (`iii`,
+    /// `claude-code`, `*`). Omit for iii's own chats alone, on on-pre-prompt
+    /// for every other harness's. That list says under `hooks` what a hook can
+    /// do in each. A harness older than this one refuses the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harnesses: Option<Vec<String>>,
     /// on-post-turn only: template mode — send THIS argument object to the
     /// target instead of the hook input, with the turn's parsed result
     /// injected at `result_into`. Lets a plain composition function
@@ -197,7 +342,8 @@ pub struct HookArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
     /// Failure policy, `fail_open` or `fail_closed` (default fail_closed for
-    /// pre-* and post-turn, fail_open for the other post-*).
+    /// pre-* and post-turn, fail_open for the other post-*). on-pre-prompt
+    /// always goes on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_error: Option<String>,
     /// on-pre-generate only: a static system-prompt contribution. It joins
@@ -208,8 +354,8 @@ pub struct HookArgs {
     /// The hook-input fields the target reads, as dotted paths; `[]` after a
     /// name maps over a list (`generate.tools[].name` sends each tool as
     /// `{ name }`). The target gets those plus the envelope (`point`,
-    /// `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`,
-    /// `agent_id`).
+    /// `session_id`, `turn_id`, `harness`, `step`, `depth`, `metadata`,
+    /// `own_namespace`, `agent_id`).
     /// Omit to get the whole input. An on-pre-generate input carries the whole
     /// prompt, so a target that reads a few fields of it should list them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -230,6 +376,8 @@ pub struct HookBinding {
     pub inject_prompt: Option<String>,
     pub functions: Option<Vec<String>>,
     pub sessions: Option<Vec<String>>,
+    /// The harnesses it is asked for ([`HookBinding::covers`]).
+    pub harnesses: Option<Vec<String>>,
     pub payload: Option<Value>,
     pub result_into: Option<String>,
     pub retry_prompt: Option<String>,
@@ -256,17 +404,31 @@ impl HookBinding {
         let args: HookArgs =
             serde_json::from_value(raw).map_err(|e| format!("invalid hook args: {e}"))?;
         let fail_closed = match args.on_error.as_deref() {
+            // It holds nothing back: a hook set like that would seem to.
+            Some("fail_closed") if point == HookPoint::PrePrompt => {
+                return Err(format!(
+                    "{} stops no message, so it takes no `on_error: \"fail_closed\"`; leave it out, \
+                     or say `fail_open`",
+                    point.function_id()
+                ));
+            }
             Some("fail_closed") => true,
             Some("fail_open") => false,
             Some(other) => return Err(format!("invalid on_error `{other}`")),
             None => point.default_fail_closed(),
         };
+        foreign::check_harnesses(point, args.harnesses.as_deref())?;
         Ok(HookBinding {
             observer_id: observer_id.to_string(),
             target: target.to_string(),
             inject_prompt: args.inject_prompt.filter(|prompt| !prompt.is_empty()),
             functions: args.functions,
             sessions: args.sessions,
+            // on-pre-prompt is for other harnesses' chats alone.
+            harnesses: args
+                .harnesses
+                .filter(|names| !names.is_empty())
+                .or_else(|| (point == HookPoint::PrePrompt).then(|| vec!["*".to_string()])),
             payload: args.payload,
             result_into: args.result_into,
             retry_prompt: args.retry_prompt,
@@ -290,6 +452,7 @@ impl HookBinding {
             inject_prompt,
             functions,
             sessions,
+            harnesses,
             payload,
             result_into,
             retry_prompt,
@@ -302,6 +465,7 @@ impl HookBinding {
             && *inject_prompt == other.inject_prompt
             && *functions == other.functions
             && *sessions == other.sessions
+            && *harnesses == other.harnesses
             && *payload == other.payload
             && *result_into == other.result_into
             && *retry_prompt == other.retry_prompt
@@ -402,7 +566,7 @@ impl HookRegistry {
                 async move {
                     let binding = HookBinding::from_observer(point, &obs)
                         .map_err(|message| ObserveRejection::new("CONFIG_ERROR", message))?;
-                    if point == HookPoint::PreCall && binding.target == APPROVAL_GATE_ID {
+                    if point == HookPoint::PreCall && binding.is_own_gate() {
                         gate.added().await;
                     }
                     Ok(())
@@ -452,13 +616,26 @@ impl HookRegistry {
         )
     }
 
+    /// Whether anybody observes `point`.
+    pub(crate) fn judged(&self, point: HookPoint) -> bool {
+        self.iii.is_observed(point.function_id())
+    }
+
+    /// The observers of `point` asked for iii's own chats: one that names only
+    /// other harnesses says nothing about a call here.
+    pub(crate) fn own_bindings(&self, point: HookPoint) -> Vec<HookBinding> {
+        let mut bindings = self.bindings(point);
+        bindings.retain(|binding| binding.covers(crate::functions::harnesses::III));
+        bindings
+    }
+
     /// Whether approval-gate's [`APPROVAL_GATE_ID`] observes the pre-call
     /// hook now: the engine runs the approval gate. Read from the observers
     /// the engine last announced, with no round trip.
     pub fn approval_gate_bound(&self) -> bool {
-        self.bindings(HookPoint::PreCall)
+        self.own_bindings(HookPoint::PreCall)
             .iter()
-            .any(|b| b.target == APPROVAL_GATE_ID)
+            .any(HookBinding::is_own_gate)
     }
 
     /// The `on-pre-generate` observers with a static `inject_prompt` that
@@ -571,7 +748,8 @@ impl HookRegistry {
         target_function_id: &str,
     ) -> crate::filesystem_scope::FilesystemBoundary {
         use crate::filesystem_scope::{FilesystemBoundary, is_stamped_function};
-        let watched = filesystem_boundary(&self.bindings(HookPoint::PostCall), target_function_id);
+        let watched =
+            filesystem_boundary(&self.own_bindings(HookPoint::PostCall), target_function_id);
         if watched == FilesystemBoundary::ConfiguredRoots
             && is_stamped_function(target_function_id)
             && crate::stack::boxed(|| self.has_gate()).await

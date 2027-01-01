@@ -158,6 +158,7 @@ describe('takesArgs', () => {
       'queue::on-message',
       'database::on-row-changed',
       'harness::hook::on-pre-turn',
+      'harness::hook::on-pre-prompt',
       'harness::hook::on-pre-generate',
       'harness::hook::on-post-generate',
       'harness::hook::on-pre-call',

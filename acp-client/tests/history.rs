@@ -8,7 +8,8 @@ mod support;
 use std::time::{Duration, Instant};
 
 use acp_client::history::{
-    FRAMING, History, Loaded, MAX_UPDATE_BYTES, Replay, SAID_ALOUD, batches, from_replay, strip_iii,
+    FRAMING, HOOK_NOTE, History, Loaded, MAX_UPDATE_BYTES, Replay, SAID_ALOUD, batches,
+    from_replay, strip_iii,
 };
 use acp_client::turn::{
     NOTE_HEAD, NOTE_TAIL, NOTE_TAIL_BEFORE_CONTEXT, iii_cli_note, iii_cli_note_before_context,
@@ -172,6 +173,12 @@ fn what_was_said_aloud_is_known_by_the_harnesss_own_words() {
     ));
     let head = format!("const HEAD: &str = \"{SAID_ALOUD}");
     assert!(harness.contains(&head), "{head}");
+    let hooks = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../harness/src/hooks/prompt_note.rs"
+    ));
+    let head = format!("const HEAD: &str = \"{HOOK_NOTE}");
+    assert!(hooks.contains(&head), "{head}");
 }
 
 #[test]
@@ -196,6 +203,7 @@ fn the_note_and_the_earlier_conversation_are_stripped() {
         format!("{context}\n{left_out}"),
         format!("{NOTE_HEAD}\na note cut short"),
         format!("{SAID_ALOUD}the last message you got.]\nSaid aloud: hi"),
+        format!("{HOOK_NOTE}not from the person.]\nAna likes rye."),
     ] {
         assert_eq!(strip_iii(&only_iii), "");
     }
@@ -225,6 +233,45 @@ fn a_block_without_its_tag_is_stripped_too() {
     assert!(history(vec![user_chunk(&block, None)]).rows.is_empty());
     let quoted = format!("hello, you said: {FRAMING}");
     assert_eq!(strip_iii(&quoted), quoted);
+}
+
+// Prevents: iii's own blocks shown as the end of what the person wrote, in a
+// chat that goes on from the agent's session.
+#[test]
+fn what_iii_put_beside_a_message_is_not_glued_to_it() {
+    let beside = [
+        format!("{SAID_ALOUD}the last message you got.]\nSaid aloud: hi"),
+        format!("{HOOK_NOTE}not from the person.]\nAna likes rye."),
+    ];
+    let h = history(vec![
+        user_chunk("bake bread", Some("m1")),
+        user_chunk(&beside[0], Some("m1")),
+        user_chunk(&beside[1], Some("m1")),
+    ]);
+    assert_eq!(h.rows.len(), 1);
+    let row = serde_json::to_string(&h.rows).unwrap();
+    assert!(row.contains("bake bread"), "{row}");
+    assert!(!row.contains("aloud") && !row.contains("rye"), "{row}");
+}
+
+// Prevents: the same where the agent keeps a prompt's texts as one, and a
+// person's own words about such a block cut.
+#[test]
+fn what_iii_put_after_the_words_in_one_text_is_cut() {
+    let aloud = format!("{SAID_ALOUD}the last message you got.]\nSaid aloud: hi");
+    let note = format!("{HOOK_NOTE}not from the person.]\nAna likes rye.\n\nAnd plums.");
+    for beside in [aloud.clone(), note.clone(), format!("{aloud}\n{note}")] {
+        let glued = format!("bake bread\nfor two\n{beside}");
+        let rows = history(vec![user_chunk(&glued, Some("m1"))]).rows;
+        assert_eq!(rows, vec![user("bake bread\nfor two")], "{beside}");
+    }
+    for said in [
+        format!("what is \"{HOOK_NOTE}not from the person.]\" in my chat?"),
+        format!("I read:\n{HOOK_NOTE}and so on\nwhat is it?"),
+    ] {
+        let rows = history(vec![user_chunk(&said, Some("m1"))]).rows;
+        assert_eq!(rows, vec![user(&said)]);
+    }
 }
 
 #[test]

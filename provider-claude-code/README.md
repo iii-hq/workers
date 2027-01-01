@@ -716,7 +716,7 @@ the PreToolUse gate every tool call passes (`hook --gate`) answers
 `permissionDecision: "ask"` for a call the removed rule would still allow
 (for a removed "accept edits", every edit and every shell command: the mode
 also approves common file commands), so Claude Code asks again; any other
-call gets an empty answer (about 1.5 ms with the release build). While the
+call gets an empty answer, unless one of iii's hooks objects (below). While the
 worker does not answer within 3 s (a restart), or does not know the Claude
 session, the gate asks the same from the removed rules the worker keeps
 beside its socket (`hook.removing.json`); a remove fails until that file
@@ -735,6 +735,15 @@ Background sessions start in Claude Code's auto mode, whose classifier does
 not run on an API key: actions are refused there with no PermissionRequest.
 Set `claude_args: ["--permission-mode", "manual"]` to get cards, or turn on
 Skip permission prompts (below) to be asked nothing.
+
+A project's `disableAllHooks` does not turn off the hooks iii adds: each
+conversation's settings file says `disableAllHooks: false`, which comes before
+the folder's `.claude/settings.json` and `.claude/settings.local.json`. In a
+folder that turns hooks off, every other hook runs again too: the folder's own,
+yours and your plugins'. When your own settings (`settings.json` in Claude
+Code's folder) turn hooks off, the file says nothing of it. iii's hooks then
+don't run either, unless the folder itself says `false`, and the conversation
+says so once. A conversation with limits has them on in any case (below).
 
 ### Where it compacts by itself
 
@@ -1622,6 +1631,51 @@ that cannot be told, the failure names no account; so does a limit in a
 lists a session that shows its limit as an `idle`, `blocked` job waiting on
 nothing, which is not busy, so the next turn on another account moves it to
 that account's folder.
+
+### iii's hooks
+
+Claude Code asks the PreToolUse gate before a tool call runs. After the worker's
+own answer (a Stop, a removed rule) and before the conversation's limits, the
+gate asks `harness::hook::report`, and the harness asks the observers of
+`harness::hook::on-pre-call` whose `harnesses` name `claude-code`. They see the call under the transcript's name
+(`claude-code::Bash`, `github::create_issue`) with the tool's own arguments.
+
+- A refusal reaches Claude with its reason, and the turn goes on. Every other
+  answer leaves the call to Claude Code's own permission rules, mode and cards.
+  A hook that changes the call refuses it here.
+- The hooks have 50 seconds in all; one still thinking then has failed. A Stop
+  meanwhile wins.
+- When the harness or this worker cannot be asked, a call goes on only in a
+  conversation the harness has said needs no hook's agreement. In any other, the
+  call first waits up to 30 seconds for a harness that restarts; after that,
+  every call but the question to the person is refused: where a hook refuses on
+  failure, also calls its `functions` leave out, and where the harness has not
+  answered yet. The worker keeps what it was told in `hook.hooks.json` beside the
+  socket, for the hook command to read while it is away; a missing entry, or a
+  file that cannot be read, refuses.
+- Where a hook had to agree to a conversation's calls and none has to any more
+  (its worker stopped, or somebody took it out), the call waits up to 5 seconds
+  for it. Then a permission card asks, in every permission mode and whatever
+  the rules allow: Allow once, Go on without the hook (the conversation's later
+  calls too, until one has to agree again) or Deny. A command that deletes or
+  overwrites offers no "Go on without the hook". When the hook is back before
+  the person answers in the Chat, it decides after all. An answer given in
+  Claude Code's terminal counts as it is.
+- A harness older than `harness::hook::report` lets calls go on while the engine
+  shows that it runs in the worker's namespace. It is asked anew with every call.
+  Such a harness has never said that no hook has to agree, so while it, this
+  worker or the engine is away, calls are refused. Update the harness first, or
+  together with this worker.
+  A Claude Code you start yourself has no gate, also in a conversation's shell.
+- A call that ended is told to the observers of `harness::hook::on-post-call` whose
+  `harnesses` name `claude-code`: once its result is in Claude Code's transcript,
+  so also for a conversation with no gate. Nothing waits for that. A call a hook
+  refused isn't told, nor is `AskUserQuestion`; one that ran while this worker
+  started again comes without its arguments.
+- Not covered by a refusal: what Claude Code never gives to PreToolUse and `AskUserQuestion`,
+  the question to the person. A session that was already running when the worker
+  was updated keeps the short gate until it starts again: a hook that takes
+  longer than about two seconds there counts as one that failed.
 
 ## Configuration
 

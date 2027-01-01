@@ -14,6 +14,16 @@
           "null"
         ]
       },
+      "harnesses": {
+        "description": "on-pre-call, on-post-call and on-pre-prompt: globs of the harnesses whose chats this hook applies to, ids of `harness::harnesses::list` (`iii`, `claude-code`, `*`). Omit for iii's own chats alone, on on-pre-prompt for every other harness's. That list says under `hooks` what a hook can do in each. A harness older than this one refuses the field.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
       "inject_prompt": {
         "description": "on-pre-generate only: a static system-prompt contribution. It joins the prompt before assembly of the turns the observer's `sessions` globs and filters select, and the observer's target is not called.",
         "type": [
@@ -22,7 +32,7 @@
         ]
       },
       "input": {
-        "description": "The hook-input fields the target reads, as dotted paths; `[]` after a name maps over a list (`generate.tools[].name` sends each tool as `{ name }`). The target gets those plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`, `agent_id`). Omit to get the whole input. An on-pre-generate input carries the whole prompt, so a target that reads a few fields of it should list them.",
+        "description": "The hook-input fields the target reads, as dotted paths; `[]` after a name maps over a list (`generate.tools[].name` sends each tool as `{ name }`). The target gets those plus the envelope (`point`, `session_id`, `turn_id`, `harness`, `step`, `depth`, `metadata`, `own_namespace`, `agent_id`). Omit to get the whole input. An on-pre-generate input carries the whole prompt, so a target that reads a few fields of it should list them.",
         "items": {
           "type": "string"
         },
@@ -32,7 +42,7 @@
         ]
       },
       "on_error": {
-        "description": "Failure policy, `fail_open` or `fail_closed` (default fail_closed for pre-* and post-turn, fail_open for the other post-*).",
+        "description": "Failure policy, `fail_open` or `fail_closed` (default fail_closed for pre-* and post-turn, fail_open for the other post-*). on-pre-prompt always goes on.",
         "type": [
           "string",
           "null"

@@ -21,9 +21,6 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
     ACP agents, Permission requests: "Allow every request"), or put the chat
     on Full. Without that, a chat nobody watches, such as a delegated one,
     waits at its first permission request until someone answers the card.
-  - This covers the requests an agent sends, not whether it asks. Codex in
-    its default mode, Auto review, lets a second model decide and sends
-    none, so no card shows for it on Manual either.
   - `true`, `"edits"` and `false` mean what they did, and win over the chat's
     mode. A mode picked in the agent's own list still makes that chat ask.
   - The new value `"chat"` is the default written out. An acp-client from
@@ -31,6 +28,27 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   - The options view's `auto_allow_level` can be `"chat"`.
   - An ADE from before this change shows a missing `auto_allow` as "Allow
     every request" in the form, though it no longer does that.
+- **The chat's permission mode sets Codex's own mode.** Codex starts in Auto
+  review, where a second model decides and no card shows. With no
+  `auto_allow` in the entry, a chat on Manual now runs it in Workspace access,
+  where it asks before it writes outside the chat's folder or uses the
+  network, a chat on Auto in Auto review, and a chat on Full in the mode it
+  started in. So a Codex chat nobody watches, such as a delegated one, waits
+  for a card at its first use of the network, `iii call` included. A mode
+  picked in Codex's Mode list, a `mode` in its entry and an `auto_allow` of
+  `true`, `"edits"` or `false` leave its mode alone, and so does an engine
+  without approval-gate. If approval-gate goes away, a chat whose mode it had set
+  counts as Manual. Other agents
+  keep their own mode. The options view has a new `mode_follows`.
+- **Codex can run without its adapter.** The new setting `codex_app_server`
+  (default `false`) runs a chat's turns through the installed Codex itself.
+  See "Codex without the adapter" in the README for what is different and
+  what isn't there yet.
+- **A Codex chat keeps its session when the adapter changes.** Another version
+  of `codex-acp`, or the installed one in place of `npx`, started a new Codex
+  session with the earlier messages as text. Codex finds a session by its id,
+  so the chat now goes on in it. When the adapter refuses it, the chat still
+  gets a new session, and says so.
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for
   several tools at once lost all but the first.
@@ -44,6 +62,23 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   call` reads since iii 0.27, with the defaults in the entry's own `env`. A
   call that says another conversation still says that one. An entry with
   `"III_CALL_DEFAULTS": ""` in its `env` gets none.
+- **What a hook of iii's tells the agent with a message** (`note` of a turn) is
+  a block after the person's words, and is left out of what is read back from
+  the agent's history. The description declares `notes`.
+- **iii's hooks hear of each call that ended,** one the agent ran without asking
+  included, while the turn says that one listens (`reports`): an `on-post-call`
+  observer whose `harnesses` names the agent gets the call and the text of its
+  result as the Chat shows them. The agent waits for nothing. The description
+  declares `post_call`.
+- **A hook set in iii can refuse what an agent asks permission for.** An
+  `on-pre-call` observer whose `harnesses` names the agent is asked before the
+  request is allowed or shown as a card, and may refuse it; the Chat says why.
+  No hook approves a request. While the harness cannot be asked, a request is
+  refused. What an agent runs without asking, as Codex does in full access,
+  in Auto or inside its sandbox, no hook sees, and the description says so
+  (`only_when_asked`). A card has no "always" of the agent's own where a hook
+  covers the chat. Where a hook had to agree and is gone, a card asks whether to
+  go on without it. Needs a harness with `harness::hook::report`.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;

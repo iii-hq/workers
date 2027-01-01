@@ -385,7 +385,9 @@ harness::hook::on-post-generate  asks
 harness::hook::on-post-turn  asks
 harness::hook::on-pre-call  asks
 harness::hook::on-pre-generate  asks
+harness::hook::on-pre-prompt  asks
 harness::hook::on-pre-turn  asks
+harness::hook::report  asks
 harness::hooks::list  asks
 harness::limits::always  asks
 harness::limits::check  asks

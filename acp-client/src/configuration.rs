@@ -41,6 +41,7 @@ pub fn entry_schema() -> Value {
             "iii_cli": { "type": "boolean" },
             "auto_allow": { "enum": [true, false, "edits", "chat"] },
             "protocol_v2": { "type": "boolean" },
+            "codex_app_server": { "type": "boolean" },
             "login_shell_path": { "type": "boolean" },
             "auto_detect": { "type": "boolean" }
         }

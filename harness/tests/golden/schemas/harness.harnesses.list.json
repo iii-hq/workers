@@ -61,6 +61,11 @@
             "description": "The model picker: the harness lists its models in `harness::harnesses::models`. Without it the harness picks its model and the composer shows no model control.",
             "type": "boolean"
           },
+          "notes": {
+            "default": false,
+            "description": "What a hook tells the agent with a message (`on-pre-prompt`) reaches it beside the message, as the turn's `note`; the worker answers `note: true` when it goes with that message. Without it the hook is not asked.",
+            "type": "boolean"
+          },
           "permissions": {
             "default": false,
             "description": "The permission rules its conversations use, listed and removed in `<id>::permissions::list|remove`, and a failed card relay retried in `<id>::permissions::retry-relay` (chat-harnesses H27–H29): the apps show the Permission rules screen when it is set. This harness keeps the flag and passes it on; iii's own loop has none.",
@@ -131,6 +136,16 @@
             "description": "What to do about the state (\"Run `codex login` on this computer\").",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "hooks": {
+            "additionalProperties": {
+              "$ref": "#/definitions/HookReach"
+            },
+            "description": "What a hook (`harness::hooks::list`) can do in the harness's chats, by point: `can` is what an observer may answer. A point that is missing is never reported by the harness's worker, and without the field none is. `pre_prompt` is there for each that declares `notes`.",
+            "type": [
+              "object",
               "null"
             ]
           },
@@ -213,6 +228,52 @@
             "type": "string"
           }
         ]
+      },
+      "HookAnswer": {
+        "description": "What an observer of a hook point may answer besides `continue`. A point with none is watched only.",
+        "oneOf": [
+          {
+            "description": "`decision: deny`: what was about to happen does not. After a call: its result is withheld.",
+            "enum": [
+              "deny"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`decision: hold`: it waits until the holder releases it.",
+            "enum": [
+              "hold"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`mutations`: it goes on with something changed.",
+            "enum": [
+              "mutate"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "HookReach": {
+        "description": "What a hook can do at a point in one harness.",
+        "properties": {
+          "can": {
+            "description": "What an observer may answer there besides `continue`.",
+            "items": {
+              "$ref": "#/definitions/HookAnswer"
+            },
+            "type": "array"
+          },
+          "only_when_asked": {
+            "description": "The hook is asked only about the calls that the agent asks permission for, by its own mode and rules. What it does without asking runs with no hook asked.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "can"
+        ],
+        "type": "object"
       }
     },
     "properties": {

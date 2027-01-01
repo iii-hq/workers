@@ -53,6 +53,9 @@ pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// harness::handoff::render.
 pub const RENDER_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a request waits for a harness that restarts, before it's refused:
+/// that takes about 16 seconds.
+const HOOKS_RESTART: Duration = Duration::from_secs(30);
 /// What the agent says between turns closes as one message after this long
 /// without a word: a burst of output with no message id of its own.
 pub const QUIET: Duration = Duration::from_secs(2);
@@ -69,7 +72,7 @@ pub struct SessionRow {
     pub session_id: String,
     /// The key of the agent's entry.
     pub agent: String,
-    /// Of the entry the ACP session was opened with.
+    /// Of the entry the ACP session was last opened with.
     pub fingerprint: String,
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,6 +103,13 @@ pub struct SessionRow {
     /// which every resume gives again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub note_in_system: bool,
+    /// The mode the agent session started in, before any was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_mode: Option<String>,
+    /// The chat's permission mode set the session's mode, which goes back to
+    /// `start_mode` when that no longer does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mode_by_chat: bool,
     /// The `CODEX_HOME` the agent session was opened under (harness-hub
     /// W8, D468): an agent that keeps its sessions there finds it nowhere else.
     /// Absent: the agent's own (`~/.codex`), as every row before.
@@ -108,6 +118,10 @@ pub struct SessionRow {
     /// The folder whose own Codex settings the conversation was told stay out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<String>,
+    /// A hook of iii's has to agree to the agent's requests, as the harness
+    /// last said (`iii_hooks.rs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_hook: bool,
 }
 
 impl SessionRow {
@@ -125,6 +139,8 @@ impl SessionRow {
             cwd: String::new(),
             adopted: false,
             note_in_system: false,
+            start_mode: None,
+            mode_by_chat: false,
             home: None,
             ..self
         }
@@ -150,6 +166,9 @@ pub struct RunTimings {
     pub quiet: Duration,
     pub shutdown: Duration,
     pub render_timeout: Duration,
+    /// How long a harness that is away may take to come back before a request
+    /// its hooks have to see is refused.
+    pub hooks_restart: Duration,
 }
 
 impl Default for RunTimings {
@@ -167,6 +186,7 @@ impl Default for RunTimings {
             quiet: QUIET,
             shutdown: SHUTDOWN,
             render_timeout: RENDER_TIMEOUT,
+            hooks_restart: HOOKS_RESTART,
         }
     }
 }
@@ -213,6 +233,13 @@ pub struct TurnRequest {
     /// agent to know: a block of its own, after the person's words.
     #[serde(default)]
     pub said: Option<String>,
+    /// What a hook of iii's tells the agent with `message`: a block after that.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// What iii's hooks want to hear of the turn: `call_ended`, each call once
+    /// it ended (`harness::hook::report`).
+    #[serde(default)]
+    pub reports: Vec<String>,
 }
 
 /// `account` of a turn: as `harness::send` resolved it, frozen for the turn.
@@ -248,6 +275,9 @@ impl TurnAccount {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct TurnResponse {
     pub accepted: bool,
+    /// The turn's `note` goes with its message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -459,6 +489,8 @@ pub(crate) struct Live {
     pub(crate) fingerprint: String,
     /// Of the entry the process was started with: a built-in gets its row's `iii_cli_env`.
     pub(crate) builtin: bool,
+    /// What was to run its turns in place of its command when it started.
+    pub(crate) app_server: Option<&'static str>,
     /// The agent's sign-in count when the process started.
     pub(crate) sign_ins: u64,
     pub(crate) cwd: String,
@@ -484,6 +516,8 @@ pub(crate) struct Live {
     /// What its running tool calls named, which a permission request may
     /// leave out.
     pub(crate) named: Named,
+    /// What the agent said of its running calls, for iii's hooks.
+    pub(crate) calls: crate::iii_hooks::Calls,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -600,6 +634,7 @@ impl Manager {
     }
 
     async fn accept(self: &Arc<Self>, key: &str, req: TurnRequest) -> Result<TurnResponse, String> {
+        let note = req.note.is_some();
         let entry = self
             .entry(key)
             .await
@@ -629,7 +664,10 @@ impl Manager {
             let previous = match slot.take() {
                 Some(h) if h.phase == Phase::Running && h.turn_id == turn_id => {
                     *slot = Some(h);
-                    return Ok(TurnResponse { accepted: true });
+                    return Ok(TurnResponse {
+                        accepted: true,
+                        note,
+                    });
                 }
                 Some(h) => Some(superseded(h)),
                 // A replaced conversation leaves this slot empty.
@@ -686,7 +724,10 @@ impl Manager {
         match saved.await {
             Ok(row) => {
                 let _ = go.send(row);
-                Ok(TurnResponse { accepted: true })
+                Ok(TurnResponse {
+                    accepted: true,
+                    note,
+                })
             }
             Err(error) => {
                 // Dropping `go` ends its task; a newer call may own the slot.
@@ -1142,7 +1183,10 @@ fn spawn_idle_stops(convs: &[Arc<Conversation>], stops: &mut JoinSet<()>) {
     }
 }
 
-async fn load_row(host: &dyn Host, session_id: &str) -> Result<Option<SessionRow>, String> {
+pub(crate) async fn load_row(
+    host: &dyn Host,
+    session_id: &str,
+) -> Result<Option<SessionRow>, String> {
     let Some(value) = state_get(host, SESSION_SCOPE, session_id).await? else {
         return Ok(None);
     };

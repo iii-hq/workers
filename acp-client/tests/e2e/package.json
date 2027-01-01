@@ -1,0 +1,14 @@
+{
+  "name": "acp-client-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "iii's hooks in the conversation of an ACP agent: real engine and workers, a scripted agent.",
+  "scripts": {
+    "test": "node --test --test-force-exit --test-reporter=spec src/hooks.test.mjs"
+  },
+  "dependencies": {
+    "iii-sdk": "0.27.0"
+  },
+  "license": "Apache-2.0"
+}

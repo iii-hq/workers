@@ -8787,6 +8787,7 @@ mod tests {
             inject_prompt: inject_prompt.map(str::to_string),
             functions: None,
             sessions: None,
+            harnesses: None,
             payload: None,
             result_into: None,
             retry_prompt: None,

@@ -50,6 +50,10 @@
           "model": {
             "type": "boolean"
           },
+          "notes": {
+            "description": "What a hook of iii's tells Claude Code with a message reaches it beside the message, as a turn's `note`.",
+            "type": "boolean"
+          },
           "permissions": {
             "description": "Permission cards v2, their relay states and the rules screen (`claude-code::permissions::*`, permission-requests §7.3).",
             "type": "boolean"
@@ -85,6 +89,7 @@
           "instructions",
           "limits",
           "model",
+          "notes",
           "permissions",
           "retry",
           "said",
@@ -109,6 +114,9 @@
           "null"
         ]
       },
+      "hooks": {
+        "description": "What iii's hooks can do in its conversations, by hook point (`iii_hooks.rs`); empty while Claude Code's own hooks don't reach the worker."
+      },
       "id": {
         "description": "`claude-code`.",
         "type": "string"
@@ -132,6 +140,7 @@
     "required": [
       "capabilities",
       "description",
+      "hooks",
       "id",
       "mark",
       "name",

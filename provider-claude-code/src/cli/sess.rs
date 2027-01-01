@@ -110,6 +110,19 @@ pub struct Want {
     pub auto_compact: Option<crate::cli::window::AutoCompact>,
 }
 
+/// What a hook of iii's tells Claude Code with one message (a turn's `note`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    /// The transcript entry of that message. It may be typed much later than
+    /// its turn came: a card can open first.
+    pub entry: String,
+    pub text: String,
+    /// The message is being typed: the next prompt is it. Any prompt before
+    /// is another one, typed in the terminal.
+    #[serde(skip)]
+    pub due: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Turn {
     pub id: String,
@@ -494,9 +507,24 @@ pub struct Sess {
     pub delegated: bool,
     /// The harness holds its iii calls to limits (`limited.rs`).
     pub limited: bool,
+    /// The Chat was told that the person's settings turn its hooks off
+    /// (`hooks::keep_on`); hooks that are on again take it back.
+    pub hooks_off_told: bool,
     /// What was said aloud in it and Claude Code has not read, for the hook of
     /// its next prompt ([`crate::cli::turns::keep_said`]).
     pub said: Option<String>,
+    /// What a hook of iii's tells Claude Code with a message.
+    pub note: Option<Note>,
+    /// A hook of iii's hears of its calls that end, as its last turn said
+    /// (`iii_hooks.rs`), and what they were called with, by call id, while they
+    /// run; its sub-agents' included.
+    pub hears_ended: bool,
+    pub inputs: BoundedMap<String, Value>,
+    /// The calls a hook refused: they end without having run.
+    pub refused: BoundedSet<String>,
+    /// The calls that run or wait for the person where a hook has to agree, by
+    /// their id: what the hooks came to (`iii_hooks.rs`).
+    pub gated: BoundedMap<String, crate::cli::iii_hooks::Gated>,
     /// What its client tells Claude Code about it, after the iii note in the
     /// system prompt (chat-harnesses Part 9, H47). Claude Code keeps the
     /// system prompt of the conversation's first request until it compacts
@@ -707,8 +735,14 @@ impl Sess {
             left: Vec::new(),
             delegated: false,
             limited: false,
+            hooks_off_told: false,
             instructions: None,
             said: None,
+            note: None,
+            hears_ended: false,
+            inputs: BoundedMap::new(500),
+            refused: BoundedSet::new(500),
+            gated: BoundedMap::new(500),
             parent: None,
             agent_id: None,
             file: None,
@@ -870,10 +904,17 @@ pub struct SavedSession {
     /// A conversation with limits (`limited.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hooks_off_told: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<Note>,
+    /// A hook of iii's hears of its calls that end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hears_ended: bool,
     /// Messages sent into the turn that Claude Code had not shown yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steers: Vec<Steer>,

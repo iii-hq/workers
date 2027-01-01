@@ -321,6 +321,7 @@ impl Worker {
                 b["name"].as_str(),
             ) {
                 self.call_began(id, call, tool, &b["input"]);
+                self.note_input(id, call, &b["input"]);
             }
         }
         let msg_id = m["id"]
@@ -422,6 +423,7 @@ impl Worker {
                 .flatten()
                 .unwrap_or_else(|| "claude-code::tool".to_string());
             let content = result_content(&function, b);
+            self.tell_ended(id, &call, &function, &content, b["is_error"] == true);
             self.append(
                 id,
                 format!("cc_r_{call}"),

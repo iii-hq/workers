@@ -8,6 +8,7 @@ use tokio::sync::oneshot;
 use crate::cli::config::{NS, PROVIDER};
 use crate::cli::ended::{Call, Ended};
 use crate::cli::hooks::Abort;
+use crate::cli::iii_hooks::Heard;
 use crate::cli::permission::{self, Decision, Place, Request};
 use crate::cli::sess::{CardAnswer, Pending, Sess};
 use crate::cli::turns::card_answer_json;
@@ -937,22 +938,28 @@ impl Worker {
             crate::cli::limited::unanswered(&event).filter(|_| limited)
         };
         let Some(claude) = event["session_id"].as_str() else {
-            return unanswered();
+            let answer = gate.then(|| self.gate_unknown(&event)).flatten();
+            return answer.or_else(unanswered);
         };
+        let by_chat = gate.then(|| self.conversation_of_gate(&event)).flatten();
         // A session no conversation has (its state lost) that the gate's
         // file names is not a copy on its way, whose id nothing has named
         // yet: no hook adopts it, and the gate answers from the file.
-        if !self
-            .world()
-            .sessions
-            .values()
-            .any(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(claude))
+        if by_chat.is_none()
+            && !self
+                .world()
+                .sessions
+                .values()
+                .any(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(claude))
             && let Some(answer) = self.gate_saved(&event)
         {
-            return answer.filter(|_| gate).or_else(unanswered);
+            let answer = gate.then(|| self.gate_unknown(&event).or(answer)).flatten();
+            return answer.or_else(unanswered);
         }
-        let Some(id) = self.conversation_of_claude(claude, event["cwd"].as_str()) else {
-            return unanswered();
+        let id = by_chat.or_else(|| self.conversation_of_claude(claude, event["cwd"].as_str()));
+        let Some(id) = id else {
+            let answer = gate.then(|| self.gate_unknown(&event)).flatten();
+            return answer.or_else(unanswered);
         };
         if gate {
             // A Stop, and not known to be for the turn that calls: the
@@ -967,7 +974,12 @@ impl Worker {
                 let read = tokio::spawn(async move { me.catch_up(&id).await });
                 let _ = tokio::time::timeout(STOP_READ, read).await;
             }
-            let answer = self.gate(&id, &event);
+            // The hooks before the limits, as in iii's own chats: nobody is
+            // asked about a call that a hook refuses.
+            let answer = self.gate_with_hooks(&id, &event, abort).await;
+            if answer.as_ref().is_some_and(crate::cli::iii_hooks::refuses) {
+                return answer;
+            }
             let answer = self.limits_gate(&id, &event, answer).await;
             return answer.or_else(|| self.tell_gate(&id, &event));
         }
@@ -993,6 +1005,7 @@ impl Worker {
                 let notes: Vec<_> = notes
                     .into_iter()
                     .chain(self.take_said(&id, prompt))
+                    .chain(self.take_note(&id, prompt))
                     .collect();
                 (!notes.is_empty()).then(|| {
                     json!({ "hookSpecificOutput": {
@@ -1105,9 +1118,22 @@ impl Worker {
             req.suggestions.clear();
             req.here = Some(limits["choice"].clone()).filter(Value::is_object);
         }
+        // No rule of the person's stands for a hook that had to agree.
+        let heard = self.heard(id, event);
+        let gone = heard == Heard::Missing;
+        if gone {
+            req.suggestions.clear();
+            req.here = Some(crate::cli::iii_hooks::without_it());
+            req.hook_missing = true;
+        }
         if limits.is_none()
+            && !gone
             && let Some((text, mut entries)) = self.rearm_rule(id, &req.suggestions, &tool, file)
         {
+            if let Some(reason) = self.hooks_after_yes(id, event, heard, false).await {
+                let message = Some(reason);
+                return Some(permission::hook_output(&Decision::Deny { message }, &[]));
+            }
             entries.extend(self.undo_entries(id));
             tracing::info!(%tool, rule = %text, "allowed by a conversation rule, armed again");
             return Some(permission::hook_output(&Decision::AllowOnce, &entries));
@@ -1134,7 +1160,7 @@ impl Worker {
                 }),
             )
             .await?;
-        let decision = if answer.cancelled {
+        let mut decision = if answer.cancelled {
             Decision::Cancelled {
                 stopped: answer.stopped,
             }
@@ -1144,9 +1170,19 @@ impl Worker {
                 &req.suggestions,
             )
         };
+        let here =
+            !answer.cancelled && permission::chose_here(&request, &card_answer_json(&answer));
+        if decision.allows()
+            && let Some(reason) = self.hooks_after_yes(id, event, heard, gone && here).await
+        {
+            decision = Decision::Deny {
+                message: Some(reason),
+            };
+        }
         if let Some(limits) = &limits
-            && !answer.cancelled
-            && permission::chose_here(&request, &card_answer_json(&answer))
+            && here
+            && !gone
+            && decision.allows()
         {
             self.allow_here(id, limits).await;
         }
