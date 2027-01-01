@@ -278,6 +278,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ = sigterm.recv() => {}
         }
         if let Some(harness) = &harness {
+            harness.end_links().await;
             harness.stop();
             // A save still waiting out its delay (a new background session's
             // id, say) would be dropped with the runtime.

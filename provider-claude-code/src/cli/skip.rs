@@ -577,6 +577,7 @@ pub(crate) mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            connection: Default::default(),
         }
     }
 
@@ -969,6 +970,7 @@ esac
             debug: false,
             others_content: Vec::new(),
             engine_url: engine_url.map(str::to_string),
+            connection: Default::default(),
         };
         let w =
             crate::cli::worker::Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);

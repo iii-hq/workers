@@ -650,8 +650,11 @@ esac
     ) -> Arc<Worker> {
         use std::os::unix::fs::PermissionsExt;
         let bin = root.join("claude");
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Put in place whole: the one of the worker before may still run.
+        let new = root.join("claude.new");
+        std::fs::write(&new, script).unwrap();
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&new, &bin).unwrap();
         let config = crate::cli::config::Config {
             claude_bin: bin,
             claude_args: Vec::new(),
@@ -664,6 +667,7 @@ esac
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            connection: Default::default(),
         };
         std::fs::create_dir_all(&config.state_dir).unwrap();
         let w = Worker::with_accounts(

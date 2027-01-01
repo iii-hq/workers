@@ -129,6 +129,11 @@ fn find(folder: &Path, cwd: &str, claude: &str, ctx: &LabelCtx) -> std::io::Resu
 /// What the live process that has the session `claude` open outside the
 /// daemon says of itself, in the Claude Code folder `folder`.
 pub(crate) fn open_in_terminal(folder: &Path, claude: &str) -> Option<Value> {
+    open_by(folder, claude, |_| true)
+}
+
+/// [`open_in_terminal`], of a process whose record is `one`.
+fn open_by(folder: &Path, claude: &str, one: impl Fn(&Value) -> bool) -> Option<Value> {
     let claude = uuid::Uuid::try_parse(claude).ok()?;
     std::fs::read_dir(folder.join("sessions"))
         .ok()?
@@ -137,6 +142,7 @@ pub(crate) fn open_in_terminal(folder: &Path, claude: &str) -> Option<Value> {
         .find(|said| {
             // A record that does not say what it is may be the daemon's.
             said["kind"].as_str().is_some_and(|kind| kind != "bg")
+                && one(said)
                 && peer::session_id(said) == Some(claude)
                 && said["pid"]
                     .as_u64()
@@ -386,18 +392,25 @@ impl Worker {
             .await;
     }
 
-    /// The process that has the session of `id` open in a terminal.
-    pub(crate) fn in_terminal(&self, id: &str) -> Option<Value> {
-        let claude = self.with(id, |s| s.claude_session_id.clone()).flatten()?;
-        open_in_terminal(&self.claude_config(id).config_dir, &claude)
+    /// [`Self::beside_the_chat`], for a session the worker has no other way to
+    /// see: no background session of it is known, and no Claude Code it talks
+    /// to itself works in it (`link`).
+    pub(crate) fn followed_in_terminal(&self, id: &str) -> Option<Value> {
+        if self.with(id, |s| s.bg.is_none()) != Some(true)
+            || self.links.get(id).is_some_and(|open| open.at_work())
+        {
+            return None;
+        }
+        self.beside_the_chat(id)
     }
 
-    /// [`Self::in_terminal`], for a session the worker has no other way to
-    /// see: no background session of it is known.
-    pub(crate) fn followed_in_terminal(&self, id: &str) -> Option<Value> {
-        (self.with(id, |s| s.bg.is_none()) == Some(true))
-            .then(|| self.in_terminal(id))
-            .flatten()
+    /// The process that has the session of `id` open in a terminal. None of the
+    /// worker's own: one it talks to (`link`) keeps the same record, as
+    /// `sdk-cli`.
+    pub(crate) fn beside_the_chat(&self, id: &str) -> Option<Value> {
+        let claude = self.with(id, |s| s.claude_session_id.clone()).flatten()?;
+        let folder = self.claude_config(id).config_dir;
+        open_by(&folder, &claude, |said| said["entrypoint"] != "sdk-cli")
     }
 
     /// A look at the turn of `id` that runs in the person's terminal, whose

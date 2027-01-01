@@ -1,0 +1,9 @@
+{"sent":"message-1"}
+{"type":"system","subtype":"init"}
+{"type":"assistant"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}
+{"type":"result","subtype":"success","terminal_reason":"completed","is_error":false,"num_turns":1,"result":"first fixture turn complete"}
+{"sent":"message-2"}
+{"type":"system","subtype":"init"}
+{"type":"assistant"}
+{"type":"result","subtype":"success","terminal_reason":"completed","is_error":false,"num_turns":1,"result":"second fixture turn complete"}

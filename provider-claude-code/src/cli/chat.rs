@@ -437,14 +437,38 @@ pub fn map_assistant_blocks(
     (out, calls)
 }
 
+/// The most of a result's pictures the Chat gets, as base64.
+const MAX_PICTURES: usize = 4 * 1024 * 1024;
+
+/// The picture in the block `b` of a result, as the Chat has them, when the apps
+/// draw its type and it is no larger than `room`.
+fn picture(b: &Value, room: usize) -> Option<Value> {
+    let source = &b["source"];
+    let (mime, data) = (source["media_type"].as_str()?, source["data"].as_str()?);
+    let drawn = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+    (source["type"] == "base64" && drawn.contains(&mime) && data.len() <= room)
+        .then(|| json!({ "type": "image", "mime": mime, "data": data }))
+}
+
+/// A result as the Chat has it: its text, then its pictures. One the Chat can't
+/// get stands in the text as `[image]`.
 pub fn map_result_content(raw: &Value) -> Value {
+    let mut pictures = Vec::new();
+    let mut room = MAX_PICTURES;
     let text = match raw {
         Value::String(s) => s.clone(),
         Value::Array(blocks) => blocks
             .iter()
             .filter_map(|b| match b["type"].as_str() {
                 Some("text") => b["text"].as_str().map(str::to_string),
-                Some("image") => Some("[image]".to_string()),
+                Some("image") => match picture(b, room) {
+                    Some(picture) => {
+                        room -= picture["data"].as_str().map_or(0, str::len);
+                        pictures.push(picture);
+                        None
+                    }
+                    None => Some("[image]".to_string()),
+                },
                 _ => None,
             })
             .filter(|t| !t.is_empty())
@@ -453,7 +477,12 @@ pub fn map_result_content(raw: &Value) -> Value {
         Value::Null => String::new(),
         other => other.to_string(),
     };
-    json!([{ "type": "text", "text": bounded(text) }])
+    let mut blocks = Vec::new();
+    if !text.is_empty() || pictures.is_empty() {
+        blocks.push(json!({ "type": "text", "text": bounded(text) }));
+    }
+    blocks.append(&mut pictures);
+    blocks.into()
 }
 
 /// `text`, no longer than the Chat takes of a result ([`MAX_RESULT_CHARS`]).
@@ -545,6 +574,29 @@ mod tests {
                 .unwrap()
                 .ends_with("[truncated]")
         );
+    }
+
+    // Prevents: "[image]" where the person could see the picture, or a picture
+    // that fills the conversation.
+    #[test]
+    fn a_result_brings_its_pictures() {
+        let picture = |mime: &str, data: &str| json!({ "type": "image", "source": { "type": "base64", "media_type": mime, "data": data } });
+        let one = json!([picture("image/png", "iVBO")]);
+        assert_eq!(
+            map_result_content(&one),
+            json!([{ "type": "image", "mime": "image/png", "data": "iVBO" }])
+        );
+        let large = "A".repeat(MAX_PICTURES - 3);
+        let some = json!([
+            { "type": "text", "text": "two" },
+            picture("image/jpeg", &large),
+            picture("image/png", "iVBO"),
+            picture("image/svg+xml", "PHN2"),
+        ]);
+        let mapped = map_result_content(&some);
+        assert_eq!(mapped[0]["text"], "two\n[image]\n[image]");
+        assert_eq!(mapped[1]["mime"], "image/jpeg");
+        assert_eq!(mapped.as_array().unwrap().len(), 2);
     }
 
     // Prevents: what a command printed cut short, and the rest of it drawn as

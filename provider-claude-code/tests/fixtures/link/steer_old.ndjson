@@ -1,0 +1,8 @@
+{"sent":"message-1"}
+{"sent":"message-2"}
+{"type":"system","subtype":"init"}
+{"type":"result","subtype":"error_during_execution","terminal_reason":"aborted_streaming","is_error":true,"num_turns":1,"errors":["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null","Error: Request was aborted."]}
+{"type":"system","subtype":"init"}
+{"type":"assistant"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}
+{"type":"result","subtype":"success","terminal_reason":"completed","is_error":false,"num_turns":1,"result":"steering fixture observed"}

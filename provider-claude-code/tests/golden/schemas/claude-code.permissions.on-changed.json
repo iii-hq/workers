@@ -1,0 +1,40 @@
+{
+  "description": "Internal: the permission mode a claude-code conversation runs in, as Claude Code itself says it: when it starts, and when it changes, also in the middle of a turn. Only for a conversation over the stream (harness.connection); of a background session claude-code::permissions::list works it out. Observers filter on input.session_id.",
+  "function_id": "claude-code::permissions::on-changed",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "mode": {
+        "description": "As in `claude-code::permissions::list`.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "mode",
+      "session_id"
+    ],
+    "title": "ModeChanged",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "mode": {
+        "description": "As in `claude-code::permissions::list`.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "mode",
+      "session_id"
+    ],
+    "title": "ModeChanged",
+    "type": "object"
+  }
+}

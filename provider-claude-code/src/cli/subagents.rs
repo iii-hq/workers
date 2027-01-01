@@ -34,6 +34,7 @@ use crate::cli::background::{Seen, parse_entry, timestamp_ms};
 use crate::cli::bg;
 use crate::cli::chat::{child_session_id, user_text};
 use crate::cli::config::NS;
+use crate::cli::link::way::Way;
 use crate::cli::sess::Sess;
 use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
@@ -691,16 +692,24 @@ impl Worker {
     /// process that started after they last wrote (Claude Code restarted
     /// meanwhile). Nothing when Claude Code cannot say.
     pub async fn end_children_of_a_gone_process(self: &Arc<Self>, id: &str) {
-        let Some((bg_id, running)) = self.with(id, |s| (s.bg.clone(), s.children.clone())) else {
+        let Some((bg_id, running, way)) =
+            self.with(id, |s| (s.bg.clone(), s.children.clone(), s.way))
+        else {
             return;
         };
         let any = running
             .iter()
             .any(|(_, cid)| self.with(cid, |c| c.ready && !c.done) == Some(true));
+        let asked_at = SystemTime::now();
+        // Over the stream it ended with the worker before this one.
+        if any && way == Way::Stream {
+            return self
+                .end_children_stopped_before(id, asked_at, "its Claude Code process is gone")
+                .await;
+        }
         let Some(bg_id) = bg_id.filter(|_| any) else {
             return;
         };
-        let asked_at = SystemTime::now();
         let started = match bg::find(&self.claude_config(id), &bg_id).await {
             Ok(Some(row)) if row.running() => {
                 let Some(pid) = row.pid else {
@@ -1027,6 +1036,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            connection: Default::default(),
         };
         let worker = Worker::new(iii, config);
         worker

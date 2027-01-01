@@ -9,6 +9,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::cli::hooks::futures_lite::BoxFuture;
+use crate::cli::link::way::Way;
 use crate::cli::util::{BoundedMap, BoundedSet};
 
 /// Bumped when the way `claude` starts changes: a session started otherwise
@@ -181,6 +182,12 @@ impl Turn {
             waited: None,
             left: false,
         }
+    }
+
+    /// Whether the message the turn types has not reached Claude Code yet:
+    /// what ends now came before it.
+    pub fn to_be_read(&self) -> bool {
+        self.want.is_some() && !self.prompt_seen && !self.stopping
     }
 
     /// Whether the turn is still at a message or a command of its own:
@@ -399,6 +406,8 @@ pub struct Sess {
     pub bg: Option<String>,
     /// Claude Code's session UUID (its transcript's name).
     pub claude_session_id: Option<String>,
+    /// How its Claude Code ran last.
+    pub way: Way,
     pub offset: u64,
     pub started: bool,
     pub launch: Option<Launch>,
@@ -419,6 +428,10 @@ pub struct Sess {
     /// retry (H23) of a turn that failed before handing it over types it
     /// rather than `continue`.
     pub unsent: Option<Value>,
+    /// What the running turn began with over the stream (`link/again.rs`).
+    pub began: Option<crate::cli::link::again::Began>,
+    /// Its Claude Code over the stream (`link/left.rs`).
+    pub process: Option<crate::cli::link::left::Mark>,
     /// The `user_entry_id` of the last message typed into Claude Code: the
     /// harness hands it over again when its start call timed out after this
     /// worker typed it, and Claude Code then continues instead.
@@ -605,6 +618,9 @@ pub struct Sess {
     /// A restart the turns want waits for Claude Code to be idle, and the
     /// Chat was told so (once, until it happens).
     pub restart_held_told: bool,
+    /// The project's MCP servers that stay off in what runs over the stream,
+    /// for nobody has allowed them (`link/servers.rs`).
+    pub servers_off: Vec<String>,
     /// A move to another account waits (D392), and the Chat was told so:
     /// the account in use it was to move to (`in_use.rs`). Told again for
     /// another account.
@@ -662,6 +678,7 @@ impl Sess {
             cwd: cwd.to_string(),
             bg: None,
             claude_session_id: None,
+            way: Way::default(),
             offset: 0,
             started: false,
             launch: None,
@@ -672,6 +689,8 @@ impl Sess {
             busy: false,
             turn: None,
             unsent: None,
+            began: None,
+            process: None,
             typed_entry: None,
             launching: Default::default(),
             retrying: Default::default(),
@@ -733,6 +752,7 @@ impl Sess {
             behind_looks: 0,
             behind_blind: None,
             restart_held_told: false,
+            servers_off: Vec::new(),
             move_held_told: None,
             in_use: Default::default(),
             switching: 0,
@@ -840,6 +860,14 @@ pub struct SavedSession {
     pub bg: Option<String>,
     #[serde(default)]
     pub claude_session_id: Option<String>,
+    /// [`Sess::way`]. One saved before it existed ran in the background.
+    #[serde(default, skip_serializing_if = "Way::is_background")]
+    pub way: Way,
+    /// [`Sess::began`] and [`Sess::process`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub began: Option<crate::cli::link::again::Began>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<crate::cli::link::left::Mark>,
     #[serde(default)]
     pub offset: u64,
     #[serde(default)]

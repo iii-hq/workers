@@ -33,6 +33,16 @@
 - **Claude Code sees a photo it can't open.** A HEIC photo, a TIFF or another picture
   that Claude Code doesn't open is saved as the picture the app made of it, when the
   message has one, with that picture's extension.
+- **Conversations over Claude Code's input and output, as a setting.**
+  `harness.connection: stream` runs a conversation in a `claude` process the
+  worker talks to directly, instead of a background session it types into. When
+  a turn ends and what Claude Code asks come from that process, no longer from
+  its terminal's screen. A conversation keeps its Claude session when the
+  setting changes. Off by default (`background`); the README has what it does
+  not do yet.
+- **A conversation shows the pictures of a result**, such as a screenshot Claude
+  took or an image it read. Before, it said `[image]`. PNG, JPEG, GIF and WebP,
+  about 3 MB in one result; another one still stands there as `[image]`.
 - **A conversation with limits** (chat-harnesses Part 9). Where the harness says
   a conversation asks the person first (`limited`), Claude Code runs in the mode
   `default`, and the gate asks the harness about every `Bash` and `Monitor`

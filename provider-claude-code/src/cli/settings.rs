@@ -46,6 +46,7 @@ use serde_json::{Value, json};
 use crate::cli::bg;
 use crate::cli::config::{Config, NS};
 use crate::cli::hooks;
+use crate::cli::link::way::Way;
 use crate::cli::sess::{Deleted, Left, Sess};
 use crate::cli::window::AutoCompact;
 use crate::cli::worker::{Worker, World};
@@ -179,16 +180,17 @@ impl Worker {
         defaults: &str,
         auto_compact: Option<AutoCompact>,
     ) -> Result<()> {
-        let delegated = self
-            .with(id, |s| s.delegated)
+        let (delegated, way) = self
+            .with(id, |s| (s.delegated, s.way))
             .context("the conversation was deleted")?;
-        self.write_settings_of(id, delegated, waits_ms, defaults, auto_compact)
+        self.write_settings_of(id, delegated, way, waits_ms, defaults, auto_compact)
     }
 
     fn write_settings_of(
         &self,
         id: &str,
         delegated: bool,
+        way: Way,
         waits_ms: Option<u64>,
         defaults: &str,
         auto_compact: Option<AutoCompact>,
@@ -207,6 +209,11 @@ impl Worker {
         }
         if delegated {
             crate::cli::delegated::restrict(&mut settings);
+        }
+        if way == Way::Stream {
+            crate::cli::link::asked::without_hooks(&mut settings);
+            let off = self.with(id, |s| s.servers_off.clone());
+            crate::cli::link::servers::turn_off(&mut settings, &off.unwrap_or_default());
         }
         if self.with(id, |s| s.limited) == Some(true) {
             let version = self.version_known();
@@ -229,7 +236,7 @@ impl Worker {
         if self.settings.get().is_none() {
             return;
         }
-        let own: Vec<(String, bool, Option<u64>, Option<AutoCompact>)> = {
+        let own: Vec<_> = {
             let has_file = |id: &str| self.config.conversation_settings_file(id).exists();
             let w = self.world();
             let live = w.sessions.values().filter(|s| {
@@ -244,11 +251,20 @@ impl Worker {
             // expires by it.
             let waits = |s: &Sess| s.launch.as_ref().and_then(|l| l.waits_ms);
             let auto = |s: &Sess| s.launch.as_ref().and_then(|l| l.auto_compact);
-            live.map(|s| (s.session_id.clone(), s.delegated, waits(s), auto(s)))
-                .chain(deleted.map(|d| (d.session_id.clone(), d.delegated, None, None)))
+            live.map(|s| (s.session_id.clone(), s.delegated, s.way, waits(s), auto(s)))
+                // Only a background session outlives its conversation.
+                .chain(deleted.map(|d| {
+                    (
+                        d.session_id.clone(),
+                        d.delegated,
+                        Way::Background,
+                        None,
+                        None,
+                    )
+                }))
                 .collect()
         };
-        for (id, delegated, waits_ms, auto_compact) in own {
+        for (id, delegated, way, waits_ms, auto_compact) in own {
             // Which functions take its id is read at its start: the engine's
             // workers may not all be there yet at this one's boot.
             let file = self.config.conversation_settings_file(&id);
@@ -263,7 +279,7 @@ impl Worker {
             }
             let defaults = defaults.unwrap_or_default();
             if let Err(error) =
-                self.write_settings_of(&id, delegated, waits_ms, &defaults, auto_compact)
+                self.write_settings_of(&id, delegated, way, waits_ms, &defaults, auto_compact)
             {
                 tracing::warn!(session = %id, error = format!("{error:#}"), "writing the conversation's Claude Code settings failed; its next start tries again");
             }
@@ -501,6 +517,7 @@ esac
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            connection: Default::default(),
         };
         let w = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);
         tests_support::record_calls(&w);
@@ -636,6 +653,7 @@ esac
 
         let config = Config {
             engine_url: Some("ws://127.0.0.1:2".into()),
+            connection: Default::default(),
             ..w.config.clone()
         };
         let again = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);

@@ -366,6 +366,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            connection: Default::default(),
         };
         assert_eq!(settings_mode(&config, &cwd), None);
         std::fs::write(
@@ -409,6 +410,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            connection: Default::default(),
         };
         Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config)
     }

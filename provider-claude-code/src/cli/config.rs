@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use crate::cli::link::way::Way;
+
 /// The harness's namespace, which is also its harness id (harness rule H14).
 pub const NS: &str = "claude-code";
 /// The name the Chat shows for this harness.
@@ -51,6 +53,9 @@ pub struct HarnessFile {
     pub iii_cli: Option<bool>,
     /// How permission cards read requests.
     pub permissions: Option<PermissionsFile>,
+    /// How Claude Code runs a conversation (`link/way.rs`): `background`, the
+    /// default, or `stream`.
+    pub connection: Option<Way>,
 }
 
 /// The `harness.permissions` block.
@@ -113,6 +118,8 @@ pub struct Config {
     /// The engine address sessions get as `III_URL`, with the note on
     /// calling iii functions; none, neither (`harness_config` in `main.rs`).
     pub engine_url: Option<String>,
+    /// How Claude Code runs a conversation.
+    pub connection: Way,
 }
 
 /// `~/…` against `home`; anything else as it is.
@@ -158,7 +165,14 @@ impl Config {
                 .and_then(|p| p.others_content_patterns.clone())
                 .unwrap_or_else(|| OTHERS_CONTENT.iter().map(|p| p.to_string()).collect()),
             engine_url: None,
+            connection: file.connection.unwrap_or_default(),
         }))
+    }
+
+    /// Claude Code's own state for the account: the folders it trusts.
+    pub fn claude_state(&self) -> PathBuf {
+        let folder = self.config_dir_env.clone().or_else(home_dir);
+        folder.unwrap_or_default().join(".claude.json")
     }
 
     pub fn state_file(&self) -> PathBuf {
@@ -305,6 +319,7 @@ mod tests {
         assert_eq!(config.proxy_port, DEFAULT_PROXY_PORT);
         assert!(config.config_dir.ends_with(".claude"));
         assert!(config.config_dir_env.is_none());
+        assert_eq!(config.connection, Way::Background);
         assert!(
             config
                 .state_dir

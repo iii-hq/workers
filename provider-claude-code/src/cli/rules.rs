@@ -1438,6 +1438,9 @@ impl Worker {
             mode
         };
         let mode = crate::cli::delegated::shown_mode(delegated, mode);
+        // Over the stream Claude Code says it itself.
+        let said = self.links.get(&owner).and_then(|open| open.mode());
+        let mode = said.unwrap_or(mode);
         let mut directories = self.added_dirs(&owner);
         for file in files.iter().flatten() {
             for dir in file["permissions"]["additionalDirectories"]
@@ -1545,7 +1548,7 @@ impl Worker {
     /// Whether Claude Code runs the conversation's session: None when the
     /// daemon could not say (`claude agents` failed).
     async fn session_running(&self, owner: &str) -> Option<bool> {
-        if self.pane(owner).is_some() {
+        if self.pane(owner).is_some() || self.links.get(owner).is_some() {
             return Some(true);
         }
         let Some(bg_id) = self.with(owner, |s| s.bg.clone()).flatten() else {
@@ -1591,6 +1594,15 @@ impl Worker {
             let Ok(_launching) = launching.try_lock() else {
                 continue;
             };
+            // Over the stream its process holds them, and the next turn starts
+            // another.
+            if let Some(open) = self.links.get(&id) {
+                if open.at_work() || !self.rules_idle(&id) {
+                    continue;
+                }
+                tracing::info!(session = %id, "ending Claude Code to drop the removed permission rules");
+                self.end_link(&id).await;
+            }
             // The rules go only once Claude Code is known not to hold them:
             // a daemon that does not answer is asked again next time.
             if let Some(bg_id) = self.with(&id, |s| s.bg.clone()).flatten() {

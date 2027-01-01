@@ -155,7 +155,7 @@ fn shown(text: &str, max: usize) -> String {
 }
 
 /// MCP server names as a trust card lists them ([`MCP_NAMES_MAX`]).
-fn mcp_names(names: &[String]) -> String {
+pub(crate) fn mcp_names(names: &[String]) -> String {
     let mut out = String::new();
     for (n, name) in names.iter().enumerate() {
         let name = shown(name, MCP_NAME_MAX);
@@ -1167,6 +1167,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            connection: Default::default(),
         };
         std::fs::create_dir_all(&config.state_dir).unwrap();
         let engine = crate::accounts::testing::FakeEngine::new(|id, _| match id {

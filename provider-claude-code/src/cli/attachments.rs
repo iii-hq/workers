@@ -199,6 +199,8 @@ pub struct MessageText {
     /// The person's own words: the message's text blocks, with the name of
     /// each file they hold.
     pub words: String,
+    /// The same words, block by block.
+    pub texts: Vec<String>,
     /// What the message attached, as the prompt names it (empty without attachments).
     pub attached: String,
     /// The text to paste: the words, then what was attached.
@@ -451,6 +453,7 @@ impl Worker {
         let runs = runs(words);
         MessageText {
             words: words.join("\n"),
+            texts: words.to_vec(),
             attached: prompt_text(&[], listed, missing, runs),
             prompt: prompt_text(words, listed, missing, runs),
         }

@@ -20,7 +20,7 @@
 
 mod argv;
 mod cost;
-mod git;
+pub(crate) mod git;
 mod reads;
 
 use std::borrow::Cow;

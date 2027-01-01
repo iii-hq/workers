@@ -99,7 +99,15 @@ impl Worker {
     /// (it may have taken the file's size before the newest lines), or when
     /// the transcript could not be read: a read is then still due.
     pub async fn poll_session(self: &Arc<Self>, id: &str) -> bool {
+        let stops = self.links.closed();
         let claimed = self.with(id, |s| {
+            // How its Claude Code ends with the worker is for the next one.
+            // One that does not go on is read to the end here.
+            let turn = s.turn.as_ref().map(|t| &t.id);
+            let goes_on = turn.is_some() && s.began.as_ref().map(|b| &b.turn) == turn;
+            if stops && goes_on && s.way == crate::cli::link::way::Way::Stream {
+                return false;
+            }
             if s.busy || !s.started {
                 return false;
             }
@@ -464,7 +472,14 @@ impl Worker {
             let before = self.with(id, |s| {
                 s.stop_owed = None;
                 crate::cli::steer::turn_ended(s);
-                s.turn.as_ref().is_some_and(|t| t.untyped && !t.stopping)
+                let stream = s.way == crate::cli::link::way::Way::Stream;
+                // How the worker before this one ended it (`link/again.rs`).
+                if s.began.as_ref().is_some_and(|began| began.reads) {
+                    return true;
+                }
+                s.turn
+                    .as_ref()
+                    .is_some_and(|t| (t.untyped && !t.stopping) || (stream && t.to_be_read()))
             });
             // The work before a message not typed yet: its turn goes on.
             if before == Some(true) {
@@ -480,12 +495,33 @@ impl Worker {
         let Some(text) = self.on_steered_prompt(id, &text).await else {
             return;
         };
+        // Over the stream the line says which message it is. One of a turn that
+        // ended before it was read is not the next turn's.
+        let said = entry["uuid"].as_str();
+        let said = said.and_then(|uuid| self.links.said.take(uuid));
+        if said.as_ref().is_some_and(|turn| !self.turn_is(id, turn)) {
+            self.with(id, |s| {
+                s.copy_pending = false;
+                s.prompt_owed = None;
+            });
+            return;
+        }
         // Slash commands and their output (older Claude Code writes them as user entries).
         if is_command(&text) {
             return self.on_command(id, &text).await;
         }
         if is_command_output(&text) || (usage && !self.awaits_words(id)) {
             return self.on_command_output(id, &text).await;
+        }
+        // And one of this turn is, whatever was taken for it before.
+        if said.is_some() {
+            self.with(id, |s| {
+                s.copy_pending = false;
+                if let Some(turn) = &mut s.turn {
+                    turn.prompt_seen = true;
+                }
+            });
+            return;
         }
         // A `!` message, or a command run in the terminal's shell mode.
         if self.on_shell(id, entry, &text).await {
@@ -649,49 +685,58 @@ impl Worker {
         if !self.quiet(id) && !compacted {
             self.command_output(id, &output, false).await;
         }
-        if self.with(id, |s| s.turn.as_ref().is_some_and(|t| t.slash)) == Some(true) {
+        let ends = self.with(id, |s| {
+            // Over the stream it may be the output of the turn before.
+            let stream = s.way == crate::cli::link::way::Way::Stream;
+            let turn = s.turn.as_ref();
+            turn.is_some_and(|t| t.slash && !(stream && t.to_be_read()))
+        });
+        if ends == Some(true) {
             self.end_turn(id, "completed", json!({}), false).await;
+        }
+    }
+
+    /// Claude Code ended its turn: the Chat's ends with it, unless a message
+    /// sent into it is still to come.
+    pub(crate) async fn on_idle(self: &Arc<Self>, id: &str) {
+        // What a Stop was owed for ended (`Worker::gate`).
+        let stopped = self.with(id, |s| {
+            let stopped =
+                s.stop_owed.take().is_some() && s.turn.as_ref().is_some_and(|t| t.stopping);
+            if stopped {
+                crate::cli::steer::turn_ended(s);
+            }
+            stopped
+        });
+        if stopped == Some(true) {
+            return self.end_turn(id, "cancelled", json!({}), false).await;
+        }
+        // No Chat turn: the one for this (a typed prompt, a wake) has not
+        // started yet, and ends as soon as it does.
+        match self
+            .with(id, crate::cli::steer::idle)
+            .unwrap_or(crate::cli::steer::Idle::NoTurn)
+        {
+            crate::cli::steer::Idle::NoTurn => {}
+            crate::cli::steer::Idle::Before => {
+                tracing::info!(session = %id, "Claude Code ended the work before the turn's message, not typed yet; the turn goes on")
+            }
+            crate::cli::steer::Idle::End => self.end_turn(id, "completed", json!({}), false).await,
+            crate::cli::steer::Idle::Hold => {
+                tracing::info!(session = %id, "Claude Code ended its turn before a message sent into it; the turn goes on with it")
+            }
+            crate::cli::steer::Idle::Lost(count) => {
+                tracing::warn!(session = %id, count, "messages sent into the turn never reached Claude Code");
+                self.notice(id, crate::cli::steer::LOST).await;
+                self.end_turn(id, "completed", json!({}), false).await;
+            }
         }
     }
 
     async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
         let subtype = entry["subtype"].as_str().unwrap_or_default();
         if subtype == "turn_duration" {
-            // What a Stop was owed for ended (`Worker::gate`).
-            let stopped = self.with(id, |s| {
-                let stopped =
-                    s.stop_owed.take().is_some() && s.turn.as_ref().is_some_and(|t| t.stopping);
-                if stopped {
-                    crate::cli::steer::turn_ended(s);
-                }
-                stopped
-            });
-            if stopped == Some(true) {
-                return self.end_turn(id, "cancelled", json!({}), false).await;
-            }
-            // No Chat turn: the one for this (a typed prompt, a wake) has not
-            // started yet, and ends as soon as it does.
-            match self
-                .with(id, crate::cli::steer::idle)
-                .unwrap_or(crate::cli::steer::Idle::NoTurn)
-            {
-                crate::cli::steer::Idle::NoTurn => {}
-                crate::cli::steer::Idle::Before => {
-                    tracing::info!(session = %id, "Claude Code ended the work before the turn's message, not typed yet; the turn goes on")
-                }
-                crate::cli::steer::Idle::End => {
-                    self.end_turn(id, "completed", json!({}), false).await
-                }
-                crate::cli::steer::Idle::Hold => {
-                    tracing::info!(session = %id, "Claude Code ended its turn before a message sent into it; the turn goes on with it")
-                }
-                crate::cli::steer::Idle::Lost(count) => {
-                    tracing::warn!(session = %id, count, "messages sent into the turn never reached Claude Code");
-                    self.notice(id, crate::cli::steer::LOST).await;
-                    self.end_turn(id, "completed", json!({}), false).await;
-                }
-            }
-            return;
+            return self.on_idle(id).await;
         }
         // What became of a message from another session.
         if self.on_told(id, entry) {
@@ -979,6 +1024,51 @@ mod tests {
 
     fn prompt(text: &str) -> Value {
         json!({ "type": "user", "uuid": "u1", "message": { "role": "user", "content": text } })
+    }
+
+    // Prevents: a turn that ends with the one before it, whose message was read
+    // only once this one had begun, or that message sent to the Chat again.
+    #[tokio::test]
+    async fn a_line_over_the_stream_counts_for_the_turn_it_was_sent_for() {
+        use crate::cli::sess::{Sess, Turn, Want};
+        let dir = tempfile::tempdir().unwrap();
+        let w = tests_support::worker(dir.path());
+        tests_support::record_calls(&w);
+        let line = |uuid: &str, text: &str| json!({ "type": "user", "uuid": uuid, "message": { "role": "user", "content": text } });
+        for uuid in ["u1", "u2"] {
+            w.links.said.note(uuid, &uuid.replace('u', "t"));
+        }
+        let mut s = Sess::new("s1", "/tmp");
+        s.way = crate::cli::link::way::Way::Stream;
+        let mut turn = Turn::new("t2", 1);
+        turn.want = Some(Want::default());
+        s.turn = Some(turn);
+        w.world().sessions.insert("s1".into(), s);
+        let seen = || w.with("s1", |s| s.turn.as_ref().map(|t| t.prompt_seen));
+
+        w.on_user("s1", &line("u1", "bake")).await;
+        let stopped = "[Request interrupted by user for tool use]";
+        w.on_user("s1", &line("i1", stopped)).await;
+        assert_eq!(seen(), Some(Some(false)));
+        // One nobody knows is taken for it: its own still counts.
+        w.on_user("s1", &line("x1", "a prompt of its own")).await;
+        assert_eq!(seen(), Some(Some(true)));
+        w.on_user("s1", &line("u2", "with rye")).await;
+        assert!(tests_support::calls(&w).is_empty());
+
+        // What a command before it printed ends no command to come.
+        w.links.said.note("u3", "t3");
+        let mut turn = Turn::new("t3", 1);
+        turn.want = Some(Want::default());
+        turn.slash = true;
+        w.with("s1", |s| s.turn = Some(turn));
+        let printed = "<local-command-stdout>done</local-command-stdout>";
+        w.on_user("s1", &line("o2", printed)).await;
+        assert!(w.turn_is("s1", "t3"));
+        w.on_user("s1", &line("u3", "<command-name>/cost</command-name>"))
+            .await;
+        w.on_user("s1", &line("o3", printed)).await;
+        assert!(!w.turn_is("s1", "t3"));
     }
 
     // Prevents: a person's message that has those words shown again as Claude
