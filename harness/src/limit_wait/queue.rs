@@ -20,7 +20,6 @@ use serde_json::json;
 use super::{AskedBy, Wait, WaitState, control, store};
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::send::DeliveryChannel;
 use crate::held_queue::{self, HeldFor};
 use crate::state::QueuedMessage;
 use crate::types::turn::TurnStatus;
@@ -78,20 +77,19 @@ pub(crate) fn hold<'a>(deps: &'a Deps, session_id: &'a str) -> BoxFuture<'a, boo
     })
 }
 
-/// Nobody sits in front of some of what is held (`options.carry_on`, or news): the chat
-/// waits for those sends too then, and tries as long as it does for them. Else what they
-/// wrote would stay paused once it gives up, and nobody would know.
+/// The send of something that is held asked to be carried on (`options.carry_on`): the chat
+/// waits for that send too then, and tries as long as it does for one. Else what it wrote
+/// would stay paused once the chat gives up, and nobody would know. Not for news, which
+/// nobody sent: it leaves the wait as it was, and the setting still ends it.
 async fn wait_for_sends(deps: &Deps, session_id: &str) {
-    let nobodys = |row: &QueuedMessage| {
+    let asked = |row: &QueuedMessage| {
         row.held_for == Some(HeldFor::Limit)
-            && (row.carry_on
-                || row.turn_opts.as_ref().is_some_and(|opts| opts.carry_on)
-                || row.channel == Some(DeliveryChannel::Notification))
+            && (row.carry_on || row.turn_opts.as_ref().is_some_and(|opts| opts.carry_on))
     };
     let marked = async {
         let timeout = deps.cfg().await.session_timeout_ms;
         let rows = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
-        if !rows.iter().any(nobodys) {
+        if !rows.iter().any(asked) {
             return Ok(());
         }
         let by_send = |wait: Option<&Wait>| {

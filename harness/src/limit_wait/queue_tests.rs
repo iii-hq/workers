@@ -142,29 +142,71 @@ async fn what_no_person_sent_waits_along() {
     assert_eq!(started_with(&stack)[2], "e_fire");
 }
 
-// Prevents: news paused for good with nobody told, because the chat waits by the setting
-// alone, which gives up after its third try.
+/// A schedule writes into `s1`: nobody sits in front of it.
+async fn scheduled(stack: &Stack) {
+    let req = json!({ "session_id": "s1", "message": "every night",
+        "options": { "carry_on": true } });
+    crate::functions::send::handle(&stack.deps, request(req))
+        .await
+        .unwrap();
+}
+
+async fn waits_by(stack: &Stack) -> AskedBy {
+    stored(stack, "s1").await.unwrap().shown.by
+}
+
+// Prevents: a schedule's message paused for good with nobody told, because the chat waits
+// by the setting alone, which gives up after its third try.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_chat_goes_on_trying_for_what_nobody_sits_in_front_of() {
+async fn a_chat_goes_on_trying_for_a_send_that_asked_for_it() {
+    for came_during_the_turn in [true, false] {
+        let stack = agent().await;
+        let turn = start(&stack, "hello").await;
+        if came_during_the_turn {
+            scheduled(&stack).await;
+        }
+        end(&stack, "s1", &turn, at_limit(0)).await;
+        if !came_during_the_turn {
+            scheduled(&stack).await;
+        }
+        assert_eq!(waits_by(&stack).await, AskedBy::Send);
+        let waiting = rows(&stack).await;
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        for _ in 0..5 {
+            let turn = carries_on(&stack).await;
+            end(&stack, "s1", &turn, at_limit(0)).await;
+            assert_eq!(state(&stack).await, Some(WaitState::Waiting));
+            assert_eq!(rows(&stack).await, waiting);
+        }
+        let turn = carries_on(&stack).await;
+        end(&stack, "s1", &turn, json!({})).await;
+        assert_eq!(started_with(&stack).last().unwrap(), &json!(waiting[0].0));
+    }
+}
+
+// Prevents: news in the queue that makes a wait of the setting one a send asked for, which
+// switching the setting off no longer ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn news_in_the_queue_leaves_the_wait_as_it_was() {
     for came_during_the_turn in [true, false] {
         let stack = agent().await;
         let turn = start(&stack, "hello").await;
         if came_during_the_turn {
             notified(&stack, "e_fire").await;
         }
-        end(&stack, "s1", &turn, at_limit(0)).await;
+        end(&stack, "s1", &turn, at_limit(AgentMessage::now_ms() + HOUR)).await;
         if !came_during_the_turn {
             notified(&stack, "e_fire").await;
         }
-        for _ in 0..5 {
-            let turn = carries_on(&stack).await;
-            end(&stack, "s1", &turn, at_limit(0)).await;
-            assert_eq!(state(&stack).await, Some(WaitState::Waiting));
-            assert_eq!(rows(&stack).await, held(&["e_fire"], HeldFor::Limit));
-        }
-        let turn = carries_on(&stack).await;
-        end(&stack, "s1", &turn, json!({})).await;
-        assert_eq!(started_with(&stack).last().unwrap(), "e_fire");
+        assert_eq!(rows(&stack).await, held(&["e_fire"], HeldFor::Limit));
+        assert_eq!(waits_by(&stack).await, AskedBy::Setting);
+
+        set_carry_on(&stack.deps, false).await;
+        setting_changed(&stack.deps, false).await.unwrap();
+        assert_eq!(state(&stack).await, Some(WaitState::Off));
+        // It stands in sight, paused, with a Resume.
+        assert_eq!(rows(&stack).await, held(&["e_fire"], HeldFor::Stop));
+        assert_eq!(stack.calls(TURN).len(), 1);
     }
 }
 

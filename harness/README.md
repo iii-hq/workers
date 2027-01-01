@@ -2583,9 +2583,11 @@ should it fail, the wait goes on, its time unchanged. An account the person pick
 meanwhile is the one it goes on with. `dont-wait { by: "send" }` ends only such a wait.
 What a send asked for counts for the turn that takes its message in. A person's message
 that comes while the chat waits is answered together with it, so the wait goes on should
-that turn fail too. News, or another such message, is held behind it and follows the
-answer; the chat then tries as long as such a message does, also when only the setting had
-it wait. After `dont-wait` they start none. A `harness::send` that itself answers with an error leaves no wait behind.
+that turn fail too. Another message whose send asked for it is held in the queue and
+follows the answer; the chat then tries as long as that send does, also when only the
+setting had it wait. News is held there too and leaves the wait as it was: when that ends
+without an answer, it stays paused. After `dont-wait` they start none. A `harness::send`
+that itself answers with an error leaves no wait behind.
 
 `harness::status` and `harness::on-turn-completed` carry `waiting_for_provider: {
 reason, until_ms, since_ms, tries }` while the chat waits for its provider or a

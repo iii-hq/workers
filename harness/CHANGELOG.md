@@ -64,7 +64,7 @@
   consults another harness's conversation only says when the limit is back.
   The queue waits along, with what observers and other agents send meanwhile, and goes on
   after the answer; it stays held when the wait ends without one. While a schedule's message
-  or news is in it, the chat tries for up to a day.
+  is in it, the chat tries for up to a day.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
