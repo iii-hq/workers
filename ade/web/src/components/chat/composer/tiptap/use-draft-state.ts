@@ -666,6 +666,11 @@ export function useDraftState(
     }
   }, [attachFiles, composerId, editorRef, externalInput, sessionId, setWaiting])
 
+  const mention = useCallback(
+    (token: string) => editorRef.current?.mention(token),
+    [editorRef],
+  )
+
   return {
     files,
     hasContent: hasText || files.length > 0,
@@ -677,6 +682,7 @@ export function useDraftState(
     submit,
     attach,
     attachFiles,
+    mention,
     history,
     onEditorChange,
     onPaste,

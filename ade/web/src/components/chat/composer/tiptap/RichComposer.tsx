@@ -112,8 +112,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     ...mentionDroppedChat({
       sessionId: chat.sessionId,
       chatTitle: host.commands.chatTitle,
-      mention: (provider, id) =>
-        editorRef.current?.mention(formatMention(provider, id)),
+      mention: (provider, id) => state.mention(formatMention(provider, id)),
     }),
   })
 
