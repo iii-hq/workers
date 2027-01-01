@@ -911,6 +911,7 @@ fn catalog_entry(id: &str, label: &str, model: &AgentModel) -> Model {
                 .map(|effort| ReasoningEffort {
                     effort: effort.clone(),
                     description: None,
+                    default: false,
                 })
                 .collect()
         }),

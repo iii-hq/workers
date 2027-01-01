@@ -157,6 +157,13 @@ start_process session-manager \
   --config "$script_dir/stack-config/session-manager.yaml"
 wait_for_function session::messages
 
+# The model file built into the router: a run must not depend on what is on main.
+wait_for_function configuration::set
+"$III_BIN" call configuration::register --port "$iii_port" --json \
+  '{"id":"llm-router","name":"LLM Router","description":"Model providers, keys and routing.","schema":{"type":"object"}}' \
+  >/dev/null
+"$III_BIN" call configuration::set --port "$iii_port" --json \
+  '{"id":"llm-router","value":{"settings":{"model_manifest_url":""}}}' >/dev/null
 start_process llm-router \
   "$repo_root/llm-router/target/release/llm-router" \
   --url "$iii_url"

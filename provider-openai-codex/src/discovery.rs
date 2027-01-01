@@ -11,7 +11,7 @@ use crate::{PROVIDER_ID, router_client, state as registration_state};
 use futures::future::BoxFuture;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
-use llm_router::chat::speed::FAST;
+use llm_router::chat::speed::{FAST, STANDARD};
 use llm_router::types::model::{Model, ReasoningEffort, SpeedTier};
 use llm_router::types::router::{
     CredentialSource, ProviderResolveResponse, RefreshModelsRequest, RefreshModelsResponse,
@@ -87,15 +87,32 @@ struct ServiceTier {
 /// The backend tier id fast mode maps to (what the Codex CLI's Fast sends).
 pub const PRIORITY_TIER: &str = "priority";
 
-/// A catalog row's `priority` tier → the neutral `fast` speed.
+/// A catalog row's tiers → the speeds to choose from, in its order:
+/// `priority` is the neutral `fast`, any other keeps its own name.
 fn speed_tiers(tiers: &[ServiceTier]) -> Option<Vec<SpeedTier>> {
-    let priority = tiers.iter().find(|tier| tier.id == PRIORITY_TIER)?;
-    Some(vec![SpeedTier {
-        speed: FAST.into(),
-        description: priority.description.clone(),
-        // Subscription backend: usage draws on the plan, not a per-token card.
-        pricing: None,
-    }])
+    let mut seen = HashSet::new();
+    let speeds: Vec<SpeedTier> = tiers
+        .iter()
+        .map(|tier| (speed_of(tier.id.trim()), tier))
+        .filter(|(speed, _)| !["", STANDARD, "default", "auto"].contains(speed))
+        .filter(|(speed, _)| seen.insert(speed.to_string()))
+        .map(|(speed, tier)| SpeedTier {
+            speed: speed.to_string(),
+            description: tier.description.clone(),
+            // Subscription backend: usage draws on the plan, not a per-token card.
+            pricing: None,
+        })
+        .collect();
+    (!speeds.is_empty()).then_some(speeds)
+}
+
+fn speed_of(tier: &str) -> &str {
+    if tier == PRIORITY_TIER { FAST } else { tier }
+}
+
+/// The backend tier of a speed [`speed_tiers`] listed.
+pub fn tier_of(speed: &str) -> &str {
+    if speed == FAST { PRIORITY_TIER } else { speed }
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,12 +154,12 @@ fn models_url(api_url: &str) -> Result<reqwest::Url, Error> {
     Ok(url)
 }
 
-/// Efforts offered for a Codex model: the ones the Codex app shows that the
-/// Responses API also accepts. The catalog advertises two more. `max` the
-/// API accepts but the app does not offer, so neither do we. `ultra`
-/// ("automatic task delegation") is an app mode: the API rejects it with
-/// `Invalid value: 'ultra'`.
-const API_EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh"];
+/// Modes of the Codex app the catalog lists beside the efforts. `ultra`
+/// ("automatic task delegation") the Responses API rejects with `Invalid value:
+/// 'ultra'`. For `persistent` the app sends another word and brings its own
+/// instructions, deadline and clock tool; the API has it as a setting of its own
+/// and no effort. Any other level goes through, also one nobody here knows.
+const APP_MODES: [&str; 2] = ["ultra", "persistent"];
 
 fn map_models(mut remote: Vec<CodexModel>) -> Vec<Model> {
     remote.sort_by(|a, b| a.priority.cmp(&b.priority).then(a.slug.cmp(&b.slug)));
@@ -155,7 +172,7 @@ fn map_models(mut remote: Vec<CodexModel>) -> Vec<Model> {
         .map(|mut model| {
             model
                 .supported_reasoning_levels
-                .retain(|level| API_EFFORTS.contains(&level.effort.as_str()));
+                .retain(|level| !APP_MODES.contains(&level.effort.as_str()));
             let supports_thinking = !model.supported_reasoning_levels.is_empty();
             let supports_xhigh = model
                 .supported_reasoning_levels
@@ -168,6 +185,7 @@ fn map_models(mut remote: Vec<CodexModel>) -> Vec<Model> {
                     .map(|level| ReasoningEffort {
                         effort: level.effort.clone(),
                         description: level.description.clone(),
+                        default: false,
                     })
                     .collect()
             });
@@ -401,13 +419,15 @@ mod tests {
     }
 
     #[test]
-    fn a_priority_service_tier_advertises_fast_mode() {
+    fn service_tiers_are_the_speeds_to_choose_from() {
         let rows: ModelsResponse = serde_json::from_value(serde_json::json!({
             "models": [
                 {
                     "slug": "gpt-fast", "display_name": "GPT Fast", "visibility": "list",
                     "service_tiers": [
-                        { "id": "priority", "name": "Fast", "description": "2x speed, increased usage" }
+                        { "id": "default", "name": "Standard" },
+                        { "id": "priority", "name": "Fast", "description": "2x speed, increased usage" },
+                        { "id": "ultrafast", "name": "Ultrafast" }
                     ]
                 },
                 { "slug": "gpt-plain", "display_name": "GPT Plain", "visibility": "list", "service_tiers": [] },
@@ -424,6 +444,9 @@ mod tests {
             Some("2x speed, increased usage")
         );
         assert!(tiers[0].pricing.is_none());
+        assert_eq!((tiers.len(), tiers[1].speed.as_str()), (2, "ultrafast"));
+        let sent = tiers.iter().map(|tier| tier_of(&tier.speed));
+        assert_eq!(sent.collect::<Vec<_>>(), ["priority", "ultrafast"]);
         for id in ["codex/gpt-plain", "codex/gpt-old"] {
             assert!(
                 models.iter().find(|m| m.id == id).unwrap().speeds.is_none(),
@@ -461,10 +484,12 @@ mod tests {
                     ReasoningEffort {
                         effort: "xhigh".into(),
                         description: Some("Extra high reasoning depth".into()),
+                        default: false,
                     },
                     ReasoningEffort {
                         effort: "high".into(),
                         description: Some("Greater reasoning depth".into()),
+                        default: false,
                     },
                 ]
                 .as_slice(),
@@ -472,13 +497,14 @@ mod tests {
         );
     }
 
-    /// gpt-5.6-terra's catalog row lists `max` and `ultra`. The Codex app
-    /// offers neither, and the Responses API rejects `ultra` (`Invalid value:
-    /// 'ultra'`), so neither becomes a slider stop.
+    /// The catalog lists `ultra` and `persistent` beside the efforts. They are
+    /// modes of the Codex app, not efforts of the Responses API (it answers
+    /// `Invalid value: 'ultra'`), so neither becomes a slider stop. `warp` is a
+    /// level nobody knows: it stays, where the catalog has it.
     #[test]
-    fn efforts_the_app_does_not_offer_are_dropped_from_the_ladder() {
+    fn modes_of_the_app_are_dropped_from_the_ladder() {
         let mut terra = model("gpt-5.6-terra", "list", 1);
-        terra.supported_reasoning_levels = ["low", "xhigh", "max", "ultra"]
+        terra.supported_reasoning_levels = ["low", "warp", "xhigh", "max", "ultra", "persistent"]
             .into_iter()
             .map(|effort| ReasoningLevel {
                 effort: effort.into(),
@@ -493,7 +519,7 @@ mod tests {
             .iter()
             .map(|effort| effort.effort.as_str())
             .collect();
-        assert_eq!(efforts, vec!["low", "xhigh"]);
+        assert_eq!(efforts, vec!["low", "warp", "xhigh", "max"]);
         assert_eq!(models[0].supports_xhigh, Some(true));
     }
 

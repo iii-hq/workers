@@ -633,11 +633,13 @@ pub(super) async fn prepare_send(
             && prev.options.provider.as_deref() == Some(&chosen.provider)
     });
     // Looking something up is short work, and in a talk somebody waits: the
-    // model's lowest effort, unless the send names one.
+    // model's lowest effort, unless the send names one. A list of picks does,
+    // also an empty one: every option it leaves out is at the model's default.
     if !same_model
         && options.thinking_level.is_none()
         && options.provider_options.is_none()
         && options.reasoning.is_none()
+        && options.model_options.is_none()
     {
         options.reasoning = Some(ReasoningPreset::Lowest);
     }

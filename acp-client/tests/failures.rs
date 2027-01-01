@@ -208,6 +208,23 @@ async fn an_agent_that_goes_quiet_is_stopped() {
     .await;
 }
 
+// Prevents: a turn that waits on Codex's clock taken for one that hangs.
+#[tokio::test]
+async fn only_an_agent_that_may_sleep_is_left_silent() {
+    for (effort, status) in [("persistent", "completed"), ("low", "failed")] {
+        let level = |id: &str| json!({"value": id, "name": id});
+        let option = json!({"id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
+            "currentValue": effort, "options": [level("low"), level("persistent")]});
+        let script = json!({
+            "answers": {"session/new": {"result": {"sessionId": "fake-1", "configOptions": [option]}}},
+            "prompts": [{"delay_ms": 900, "updates": [msg("a")]}],
+        });
+        let s = boot(script, json!({}), quiet_after(300)).await;
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        assert_eq!(s.completed("s1", "t1").await["status"], status, "{effort}");
+    }
+}
+
 #[tokio::test]
 async fn an_agent_that_keeps_talking_is_not_stalled() {
     // 800 ms in all, never 500 ms quiet.

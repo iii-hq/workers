@@ -57,6 +57,22 @@ describe('ReasoningEffortSlider', () => {
     ).toHaveLength(5)
   })
 
+  it('calls a level by its label where it has one, and its stop by its name', () => {
+    const html = renderToStaticMarkup(
+      <ReasoningEffortSlider
+        options={[
+          { effort: 'default', label: 'default (medium)' },
+          ...OPTIONS.slice(1),
+        ]}
+        value="default"
+        onChange={() => {}}
+      />,
+    )
+    expect(html).toMatch(/data-effort-label[^>]*>default \(medium\)<\/span>/)
+    expect(html).toContain('aria-valuetext="default (medium)"')
+    expect(html).toContain('aria-label="Default reasoning effort"')
+  })
+
   it('falls back to the first level when nothing matches', () => {
     const html = renderToStaticMarkup(
       <ReasoningEffortSlider
