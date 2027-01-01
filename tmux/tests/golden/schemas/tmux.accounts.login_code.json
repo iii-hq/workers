@@ -6,7 +6,7 @@
     "properties": {
       "code": {
         "default": null,
-        "description": "The same code, in the clear in iii's traces.",
+        "description": "The same code, as older apps send it: `secret_code` is the one iii masks.",
         "type": [
           "string",
           "null"

@@ -6,8 +6,9 @@
 // different element. A new document's registry numbers from `first`, above
 // every id the session handed out before, so a ref read on an earlier page
 // never resolves on a later one. Worker overlays (`iii-*` ids) are never
-// listed. Called with `first`; returns `next` for the session to remember.
-((first) => {
+// listed. Called with `first` and `written.js`; returns `next` for the session to
+// remember.
+((first, isWritten) => {
   if (!document.body) return null;
   const R = (window.__iiiElements ||= { ids: new WeakMap(), nodes: new Map(), next: first });
   const identity = (e) => {
@@ -93,6 +94,12 @@
       continue;
     }
     const el = { ref: 'n' + identity(e), role: rname, label: cap(name(e) || rname, 120), operations: [] };
+    // On an engine that can't tell, it may be.
+    try {
+      if (isWritten(e, false)) el.written = true;
+    } catch {
+      el.written = true;
+    }
     for (const key of ['checked', 'selected', 'expanded']) {
       const value = e.getAttribute('aria-' + key);
       if (value !== null) el[key] = value;

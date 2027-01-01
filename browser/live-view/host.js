@@ -97,7 +97,10 @@ function onTab(tabId, job, late) {
   return next
 }
 
-const exactSize = (size) => ({ width: size.width, height: size.height, frameRate: { max: 60 } })
+/** Without a frame rate, which the capture has already: a track with one of its
+ * own leaves out a frame less than 5 ms after another, and that can be the last
+ * of a page that rests from then on. */
+const exactSize = (size) => ({ width: size.width, height: size.height })
 
 /**
  * Chromium's software compositor (a machine without a GPU) turns the page
@@ -153,6 +156,7 @@ function namedTrack(track) {
   const reader = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable.getReader()
   const writer = generator.writable.getWriter()
   let last = null
+  let page = null
   let came = 0
   let sent = 0
   // How many more times the picture goes soon: an encoder begins anew at a
@@ -183,9 +187,11 @@ function namedTrack(track) {
     for (;;) {
       const { done, value } = await reader.read()
       if (done) return
+      const whole = pageOf(value)
       const frame = await trulyNamed(value).catch(() => null)
       value.close()
       if (!frame) continue
+      page = whole
       const { displayWidth, displayHeight } = last ?? {}
       if (frame.displayWidth !== displayWidth || frame.displayHeight !== displayHeight) soon = 5
       last?.close()
@@ -194,7 +200,7 @@ function namedTrack(track) {
       send(frame)
     }
   }
-  const size = () => last && { width: last.displayWidth, height: last.displayHeight }
+  const size = () => last && sizeOf(last, page)
   run()
     .catch(() => {})
     .then(() => {
@@ -378,33 +384,38 @@ async function resizeCapture(tabId, size) {
   }
   const same = capture.size.width === size.width && capture.size.height === size.height
   capture.size = size
-  if (same) return
-  await capture.track.applyConstraints(exactSize(size)).catch(() => {})
+  if (!same) await capture.track.applyConstraints(exactSize(size)).catch(() => {})
+  // Of the same size too: the page may have been at another meanwhile.
   askFrames(capture)
 }
 
 /** A page at rest paints nothing: a new capture of it can have no picture at
- * all, and after a resize the last one has the size of before, or is cut where
- * the page had not got there yet. Asked again until the streams have one of
- * the page's shape. */
+ * all, and after a resize the last one has the size of before, or is cut out of
+ * the page as it was where that had not got there yet: at the right size, and
+ * for as long as the page rests. Asked again until one was made of the page in
+ * its new shape and the streams have it. */
 async function askFrames(capture) {
   const { size, track, sent } = capture
   for (let tries = 0; tries < 20; tries++) {
     const made = await askFrame(track)
     if (capture.size !== size || track.readyState !== 'live') return
     const got = sent.size ? sent.size() : made
-    if (got && sameShape(got, size)) return
+    if (got && sameShape(got.page, size) && sameShape(got, size)) return
     await new Promise((resolve) => setTimeout(resolve, 60))
   }
 }
 
-/** The size of a picture made now. Chromium makes one for whoever begins to
- * read a track, and every other reader has it as well. */
+/** A picture's size, and that of the picture of its whole `page` it was cut out of. */
+const sizeOf = (frame, page) => ({ width: frame.displayWidth, height: frame.displayHeight, page })
+const pageOf = (frame) => ({ width: frame.codedWidth, height: frame.codedHeight })
+
+/** The size of a picture made now (`sizeOf`). Chromium makes one for whoever
+ * begins to read a track, and every other reader has it as well. */
 async function askFrame(track) {
   const reader = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable.getReader()
   const enough = setTimeout(() => reader.cancel().catch(() => {}), 500)
   const { value } = await reader.read().catch(() => ({}))
-  const size = value && { width: value.displayWidth, height: value.displayHeight }
+  const size = value && sizeOf(value, pageOf(value))
   value?.close()
   clearTimeout(enough)
   reader.cancel().catch(() => {})
@@ -885,6 +896,7 @@ const TOUCH_IN_FLIGHT = 24
 const TOUCH_KEPT = 8
 /** CSS px a finger moves before it moves something (see `touch`). */
 const TOUCH_SLOP = 8
+const isFar = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) > TOUCH_SLOP
 
 /**
  * Fingers over a frame of another site, which has a process of its own.
@@ -1119,6 +1131,9 @@ function takeHand(stream, begin) {
     landed: null,
     /** Where the page last had it. */
     last: undefined,
+    /** Where the only finger landed, for a film of the page (`tapped`); null once
+     * it is no tap. */
+    tap: undefined,
     /** A frame comes in under it: it leaves the page's touches (`letIn`). */
     leaves: null,
     /** When the first finger landed. */
@@ -1548,6 +1563,13 @@ function inputPump(stream) {
       if (hand.down && !hand.mouse && isOver(hand, frame, hand.last)) leaveTouches(hand)
     }
     const timestamp = hand.time(ts)
+    const [finger] = points
+    if (begins && hand.tap === undefined) hand.tap = debuggee.fling ? null : { ...finger, page: stream.viewport }
+    if (hand.tap && finger && (points.length > 1 || isFar(finger, hand.tap))) hand.tap = null
+    if (hand.tap && kind === 'e' && !finger) {
+      const { x, y, page } = hand.tap
+      tapped({ x: x * debuggee.scale, y: y * debuggee.scale, page })
+    }
     if (debuggee.fling && begins) {
       // A finger that stops a flick clicks nothing.
       debuggee.fling.stop()
@@ -1725,6 +1747,13 @@ function inputPump(stream) {
   }
   /** `touch`, `key`, `wheel`, or `up` for the end of one. */
   const pressed = (what) => emit({ event: 'pressed', stream_id: stream.id, what })
+  /** What was pressed there was let go without a move: a film of the page shows
+   * where. As parts of the picture, and of what size the page was as it was
+   * pressed: it may have another by now. */
+  const tapped = ({ x, y, page: { width, height } }) =>
+    emit({ event: 'tapped', stream_id: stream.id, x: x / width, y: y / height, width, height })
+  /** Where the mouse was pressed, until it is dragged. */
+  let clicks = null
   let turned = -Infinity
 
   const take = (message) => {
@@ -1747,6 +1776,7 @@ function inputPump(stream) {
         touch(message)
         return
       case 'm':
+        if (clicks && isFar(message, clicks)) clicks = null
         move({
           type: 'mouseMoved',
           ...onPage(message),
@@ -1763,8 +1793,15 @@ function inputPump(stream) {
         // A press makes any waiting move stale: the press carries its point.
         move.drop()
         pressed(message.t === 'd' ? 'touch' : 'up')
-        if (message.t === 'd') held.buttons.add(message.button | 0)
-        else held.buttons.delete(message.button | 0)
+        if (message.t === 'd') {
+          clicks = held.buttons.size ? null : { ...message, page: stream.viewport }
+          held.buttons.add(message.button | 0)
+        } else {
+          // `letGo` may have, long ago.
+          const isHeld = held.buttons.delete(message.button | 0)
+          if (isHeld && clicks && !isFar(message, clicks)) tapped(clicks)
+          clicks = null
+        }
         sendButton({
           type: message.t === 'd' ? 'mousePressed' : 'mouseReleased',
           ...onPage(message),
