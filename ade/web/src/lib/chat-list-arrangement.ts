@@ -162,7 +162,7 @@ const moveGroup = (
   })
 
 export function useChatListArrangement() {
-  const arrangement = state.use()
+  const arrangement = state.useValue()
   const archivedChats = useMemo(
     () => new Set(arrangement.archivedChats),
     [arrangement.archivedChats],
