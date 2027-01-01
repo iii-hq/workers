@@ -12,6 +12,7 @@
 //! can assert exact ids and timestamps.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
@@ -124,7 +125,8 @@ impl Clock for SystemClock {
     }
 }
 
-/// How many chats a search reads from their files at a time.
+/// How many chats are read from their files at a time, by one search or by all
+/// of them together.
 const SEARCH_READS: usize = 4;
 /// How many function results a search reads to find the one that names a pull
 /// request the chat created. It is among the next few, or there is none.
@@ -251,6 +253,49 @@ impl Drop for SearchDocInvalidation<'_> {
     }
 }
 
+/// One `session::search` under way, among those of its `searcher`.
+struct Searching<'a> {
+    searchers: &'a Mutex<HashMap<String, u64>>,
+    /// Who asked, and which of their searches this is. `None`: nobody named,
+    /// and nothing ends it.
+    own: Option<(String, u64)>,
+}
+
+impl<'a> Searching<'a> {
+    fn begin(searchers: &'a Mutex<HashMap<String, u64>>, searcher: Option<String>) -> Self {
+        // Never the same number twice: one that was ended must not pass for a
+        // later one.
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let own = searcher.filter(|id| !id.is_empty()).map(|id| {
+            let mut newest = searchers.lock().unwrap_or_else(|p| p.into_inner());
+            let number = COUNT.fetch_add(1, Ordering::Relaxed);
+            newest.insert(id.clone(), number);
+            (id, number)
+        });
+        Self { searchers, own }
+    }
+
+    fn is_newest(&self) -> bool {
+        let Some((id, number)) = &self.own else {
+            return true;
+        };
+        let newest = self.searchers.lock().unwrap_or_else(|p| p.into_inner());
+        newest.get(id) == Some(number)
+    }
+}
+
+impl Drop for Searching<'_> {
+    fn drop(&mut self) {
+        let Some((id, number)) = &self.own else {
+            return;
+        };
+        let mut newest = self.searchers.lock().unwrap_or_else(|p| p.into_inner());
+        if newest.get(id) == Some(number) {
+            newest.remove(id);
+        }
+    }
+}
+
 type ServiceResult<T> = Result<(T, Vec<EmittableEvent>), SessionError>;
 
 /// An attachment's name as it is stored; refused when there is none.
@@ -298,6 +343,14 @@ pub struct SessionService {
     /// alone misses an edit landing in the same millisecond as the build
     /// (`update_message` keeps `message_count` and may keep `updated_at`).
     search_generations: Mutex<HashMap<String, u64>>,
+    /// Per session, held while its search text is built, so that searches at
+    /// the same time build each text once and share it. Holds only those in
+    /// use (see [`Self::lock_search_build`]).
+    search_building: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// [`SEARCH_READS`] permits, for all searches together.
+    search_reads: tokio::sync::Semaphore,
+    /// The newest search of each `searcher` that has one under way.
+    searchers: Mutex<HashMap<String, u64>>,
 }
 
 impl SessionService {
@@ -337,6 +390,9 @@ impl SessionService {
             locks: Mutex::new(HashMap::new()),
             search_docs: Mutex::new(SearchCache::default()),
             search_generations: Mutex::new(HashMap::new()),
+            search_building: Mutex::new(HashMap::new()),
+            search_reads: tokio::sync::Semaphore::new(SEARCH_READS),
+            searchers: Mutex::new(HashMap::new()),
         }
     }
 
@@ -491,11 +547,14 @@ impl SessionService {
     /// messages hold every query word (exact, prefix or one typo away),
     /// best tier first and newest first within a tier.
     pub async fn search(&self, req: SearchRequest) -> Result<SearchResponse, SessionError> {
+        // Before anything is awaited: the last one asked for is the newest.
+        let turn = Searching::begin(&self.searchers, req.searcher);
         let Some(query) =
             text_search::Query::parse(&req.query).map_err(SessionError::InvalidRequest)?
         else {
             return Ok(SearchResponse {
                 results: Vec::new(),
+                superseded: false,
             });
         };
         let limit = req
@@ -532,15 +591,35 @@ impl SessionService {
         // time, answered in the order they were asked for.
         let docs: Vec<_> = metas
             .iter()
-            .map(|meta| self.search_doc(meta, &query, origin.is_some(), cache_cap))
+            .map(|meta| self.search_doc(meta, &query, origin.is_some(), cache_cap, &turn))
             .collect();
         let mut docs = futures_util::stream::iter(docs).buffered(SEARCH_READS);
+        let was_built = |doc: &Result<Option<(SearchDoc, bool)>, SessionError>| {
+            matches!(doc, Ok(Some((_, true))))
+        };
         for meta in metas {
             let Some(doc) = docs.next().await else {
                 break;
             };
-            let (doc, rebuilt) = doc?;
-            built |= rebuilt;
+            built |= was_built(&doc);
+            let doc = match turn.is_newest() {
+                true => doc?,
+                false => None,
+            };
+            let Some((doc, _)) = doc else {
+                // The chats being read are read to their end: the newer search
+                // takes them from the cache. No other is begun.
+                while let Some(doc) = docs.next().await {
+                    built |= was_built(&doc);
+                }
+                if built {
+                    crate::memory::release_free_memory();
+                }
+                return Ok(SearchResponse {
+                    results: Vec::new(),
+                    superseded: true,
+                });
+            };
             let found = match &origin {
                 Some(want) => text_search::match_scoped(&query, &doc, want),
                 None => text_search::match_session(&query, meta, &doc),
@@ -597,6 +676,13 @@ impl SessionService {
             // reading freed back to the OS instead of keeping it.
             crate::memory::release_free_memory();
         }
+        // A newer one may have begun since the last chat was read.
+        if !turn.is_newest() {
+            return Ok(SearchResponse {
+                results: Vec::new(),
+                superseded: true,
+            });
+        }
         hits.sort_by(|(a_tier, a), (b_tier, b)| {
             a_tier
                 .cmp(b_tier)
@@ -606,7 +692,22 @@ impl SessionService {
         hits.truncate(limit);
         Ok(SearchResponse {
             results: hits.into_iter().map(|(_, hit)| hit).collect(),
+            superseded: false,
         })
+    }
+
+    /// Wait until no other search builds this session's text.
+    async fn lock_search_build(&self, session_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut building = self
+                .search_building
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            // Whoever holds or waits for one has it too, and gets it only here.
+            building.retain(|_, lock| Arc::strong_count(lock) > 1);
+            building.entry(session_id.to_string()).or_default().clone()
+        };
+        lock.lock_owned().await
     }
 
     /// The searchable text of one session, rebuilt only when the session
@@ -614,34 +715,47 @@ impl SessionService {
     /// dropped of it; `true` with it when it was built now. Building reads the
     /// user and assistant messages, a chunk at a time (as the store reads
     /// best; see `SessionStore::entry_read_chunk_bytes`), so it never holds a
-    /// whole large session's bodies at once.
+    /// whole large session's bodies at once. `None` when a newer search ended
+    /// this one before it began to build.
     async fn search_doc(
         &self,
         meta: &SessionMeta,
         query: &text_search::Query,
         scoped: bool,
         cache_cap: u64,
-    ) -> Result<(SearchDoc, bool), SessionError> {
+        turn: &Searching<'_>,
+    ) -> Result<Option<(SearchDoc, bool)>, SessionError> {
+        if !turn.is_newest() {
+            return Ok(None);
+        }
         let stamp = (meta.updated_at, meta.message_count);
+        let needs_texts = |doc: &SearchDoc| match scoped {
+            true => text_search::needs_texts(query, "", doc),
+            false => text_search::session_needs_texts(query, meta, doc),
+        };
+        let cached = |generation| {
+            let doc = self
+                .search_docs
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .get(&meta.session_id, stamp, generation);
+            doc.filter(|doc| doc.has_texts() || !needs_texts(doc))
+        };
+        if let Some(doc) = cached(self.search_generation(&meta.session_id)) {
+            return Ok(Some((doc, false)));
+        }
+        // In this order: who may read never waits for another's build.
+        let _building = self.lock_search_build(&meta.session_id).await;
+        let _reading = self.search_reads.acquire().await.expect("never closed");
+        if !turn.is_newest() {
+            return Ok(None);
+        }
         // Read before the entries: a write that lands while they load bumps
         // past this value, so the doc built from them is never reused.
         let generation = self.search_generation(&meta.session_id);
-        let cached = self
-            .search_docs
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .get(&meta.session_id, stamp, generation);
-        let needs_texts = |doc: &SearchDoc| {
-            if scoped {
-                text_search::needs_texts(query, "", doc)
-            } else {
-                text_search::session_needs_texts(query, meta, doc)
-            }
-        };
-        if let Some(doc) = cached
-            && (doc.has_texts() || !needs_texts(&doc))
-        {
-            return Ok((doc, false));
+        // The search before this one in line may have built it.
+        if let Some(doc) = cached(generation) {
+            return Ok(Some((doc, false)));
         }
         // The other chats read at the same time must not evict this one's index
         // from the store's cache: every chunk would then read the whole file.
@@ -673,7 +787,7 @@ impl SessionService {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .insert(&meta.session_id, stamp, generation, doc.clone(), cache_cap);
-        Ok((doc, true))
+        Ok(Some((doc, true)))
     }
 
     /// Add the results of the calls that created a pull request, which name
@@ -3495,6 +3609,7 @@ mod tests {
                 roots: None,
                 archived: None,
                 origin: None,
+                searcher: None,
             })
             .await
             .expect("search")
@@ -3832,6 +3947,7 @@ mod tests {
                 roots: None,
                 archived: None,
                 origin: None,
+                searcher: None,
             })
             .await
             .expect_err("17+ words are refused");
@@ -3936,6 +4052,7 @@ mod tests {
                 roots: None,
                 archived: None,
                 origin,
+                searcher: None,
             })
             .await
             .expect("search")
@@ -4403,6 +4520,7 @@ mod tests {
                 roots: Some(true),
                 archived: None,
                 origin: None,
+                searcher: None,
             })
             .await
             .expect("search")
@@ -5149,6 +5267,7 @@ mod tests {
                         roots: None,
                         archived,
                         origin: None,
+                        searcher: None,
                     })
                     .await
                     .expect("search")
@@ -5302,6 +5421,209 @@ mod tests {
             .expect("fork");
         assert_eq!(archive::archived_at(&forked.meta), None);
         assert_eq!(forked.meta.metadata.as_ref().unwrap()["owner"], "u_1");
+    }
+
+    /// Chats about a walrus in a store that counts what is read of it.
+    async fn walrus_chats(
+        dir: &tempfile::TempDir,
+        titles: &[&str],
+    ) -> (Arc<crate::store::counting::CountingStore>, SessionService) {
+        let inner = crate::store::FsStore::new(dir.path()).expect("store");
+        let store = Arc::new(crate::store::counting::CountingStore::new(inner));
+        let clock = Arc::new(TickClock(std::sync::atomic::AtomicI64::new(1_000)));
+        let config = WorkerConfig::default();
+        let service = SessionService::with_parts(store.clone(), Arc::new(UuidIds), clock, &config);
+        for title in titles {
+            session_with(&service, title, serde_json::json!({}), &["a walrus"]).await;
+        }
+        (store, service)
+    }
+
+    fn searched_by(searcher: Option<&str>) -> SearchRequest {
+        let request = serde_json::json!({ "query": "walrus", "searcher": searcher });
+        serde_json::from_value(request).expect("request")
+    }
+
+    /// Prevents: every letter typed after a restart reading all chats again
+    /// beside the search that reads them already.
+    #[tokio::test]
+    async fn searches_at_the_same_time_build_a_chats_text_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (store, service) = walrus_chats(&dir, &["one", "two"]).await;
+        let metas = store.list_metas().await.expect("metas");
+        let turn = Searching::begin(&service.searchers, None);
+        let query = text_search::Query::parse("walrus").unwrap().unwrap();
+
+        let building = service.lock_search_build(&metas[0].session_id).await;
+        let doc = || service.search_doc(&metas[0], &query, false, u64::MAX, &turn);
+        let (first, second, ()) = tokio::join!(doc(), doc(), async {
+            tokio::task::yield_now().await;
+            drop(building);
+        });
+
+        let (_, built) = first.expect("read").expect("newest");
+        let (shared, built_again) = second.expect("read").expect("newest");
+        assert_eq!((built, built_again), (true, false));
+        assert!(shared.has_texts());
+    }
+
+    /// Prevents: an ended search still building the text it waited to build.
+    #[tokio::test]
+    async fn a_search_that_was_ended_while_it_waited_builds_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (store, service) = walrus_chats(&dir, &["one", "two"]).await;
+        let metas = store.list_metas().await.expect("metas");
+        let begin = || Searching::begin(&service.searchers, Some("box".into()));
+        let older = begin();
+        let query = text_search::Query::parse("walrus").unwrap().unwrap();
+
+        let building = service.lock_search_build(&metas[0].session_id).await;
+        let doc = service.search_doc(&metas[0], &query, false, u64::MAX, &older);
+        let (doc, newer) = tokio::join!(doc, async {
+            let newer = begin();
+            tokio::task::yield_now().await;
+            drop(building);
+            newer
+        });
+
+        assert!(doc.expect("read").is_none());
+        assert!(service.search_docs.lock().unwrap().docs.is_empty());
+        // The older one's end leaves the newer one in its place.
+        drop(older);
+        assert!(newer.is_newest());
+    }
+
+    /// Prevents: searches nobody waits for any more going on to their end,
+    /// and a search of somebody else ended with them.
+    #[tokio::test]
+    async fn a_newer_search_ends_the_older_one_of_the_same_searcher() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (store, service) = walrus_chats(&dir, &["one", "two"]).await;
+
+        let search = |by| service.search(searched_by(by));
+        // Nobody gets to a chat's text before all of them have begun.
+        let mut building = Vec::new();
+        for meta in store.list_metas().await.expect("metas") {
+            building.push(service.lock_search_build(&meta.session_id).await);
+        }
+        let (older, other, unnamed, newer, ()) = tokio::join!(
+            search(Some("box")),
+            search(Some("another box")),
+            search(None),
+            search(Some("box")),
+            async {
+                tokio::task::yield_now().await;
+                drop(building);
+            }
+        );
+
+        let older = older.expect("search");
+        assert_eq!((older.results.len(), older.superseded), (0, true));
+        for answer in [other, unnamed, newer] {
+            let answer = answer.expect("search");
+            assert_eq!((answer.results.len(), answer.superseded), (2, false));
+        }
+        assert!(service.searchers.lock().unwrap().is_empty());
+        // One after the other, none ends the other.
+        for _ in 0..2 {
+            let answer = search(Some("box")).await.expect("search");
+            assert_eq!(answer.results.len(), 2);
+        }
+    }
+
+    /// Prevents: a search that had read every chat answering as the newest one,
+    /// after a newer one had begun.
+    #[tokio::test]
+    async fn a_search_is_ended_until_it_answers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (store, service) = walrus_chats(&dir, &["one"]).await;
+        let held = store.hold_entries().await;
+        let before = store.reads().1;
+        let (older, _newer) = tokio::join!(service.search(searched_by(Some("box"))), async {
+            while store.reads().1 == before {
+                tokio::task::yield_now().await;
+            }
+            // Its next look at the settings is its last wait: it has every
+            // chat then.
+            let config = service.config.write().await;
+            drop(held);
+            while service.search_docs.lock().unwrap().docs.is_empty() {
+                tokio::task::yield_now().await;
+            }
+            let newer = Searching::begin(&service.searchers, Some("box".into()));
+            drop(config);
+            newer
+        });
+
+        let older = older.expect("search");
+        assert_eq!((older.results.len(), older.superseded), (0, true));
+    }
+
+    /// Prevents: a search that ends while it reads several chats throwing away
+    /// what it read of them, or going on to the others.
+    #[tokio::test]
+    async fn a_search_ended_among_several_chats_finishes_only_those_it_reads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let titles = ["one", "two", "three", "four", "five", "six"];
+        let (store, service) = walrus_chats(&dir, &titles).await;
+        let before = store.reads().1;
+        let reads = || store.reads().1 - before;
+
+        let held = store.hold_entries().await;
+        let search = || service.search(searched_by(Some("box")));
+        let (older, newer) = tokio::join!(search(), async {
+            while reads() < SEARCH_READS {
+                tokio::task::yield_now().await;
+            }
+            let newer = Searching::begin(&service.searchers, Some("box".into()));
+            drop(held);
+            newer
+        });
+
+        let older = older.expect("search");
+        assert_eq!((older.results.len(), older.superseded), (0, true));
+        let kept = service.search_docs.lock().unwrap().docs.len();
+        assert_eq!(kept, SEARCH_READS);
+
+        drop(newer);
+        let answer = search().await.expect("search");
+        assert_eq!((answer.results.len(), answer.superseded), (6, false));
+        // Each chat once: what it holds, then its messages.
+        assert_eq!(reads(), 2 * titles.len());
+    }
+
+    /// Prevents: a chat whose text was dropped found no more by another
+    /// spelling of its words, or by a word inside a text without spaces.
+    #[tokio::test]
+    async fn a_chat_without_its_cached_text_is_found_by_every_spelling() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        for text in ["im Café, über uns", "この検索を直す", "a penguin"] {
+            session_with(&service, "chat", serde_json::json!({}), &[text]).await;
+        }
+        assert_eq!(search_ids(&service, "penguin").await.len(), 1);
+
+        for (asked, said) in [("cafe", "Café"), ("ueber", "über"), ("検索", "検索")] {
+            for cached in service.search_docs.lock().unwrap().docs.values_mut() {
+                cached.doc.drop_texts();
+            }
+            let request = serde_json::json!({ "query": asked });
+            let found = service
+                .search(serde_json::from_value(request).expect("request"))
+                .await
+                .expect("search");
+            assert_eq!(found.results.len(), 1, "{asked}");
+            let snippet = found.results[0].snippet.as_ref().expect("a message");
+            let [from, to] = snippet.ranges[0];
+            let units: Vec<u16> = snippet.text.encode_utf16().collect();
+            assert_eq!(String::from_utf16_lossy(&units[from..to]), said);
+            let docs = service.search_docs.lock().unwrap();
+            let with_texts = docs.docs.values().filter(|c| c.doc.has_texts()).count();
+            assert_eq!(
+                with_texts, 1,
+                "{asked}: only the chat that can match is read"
+            );
+        }
     }
 
     #[tokio::test]

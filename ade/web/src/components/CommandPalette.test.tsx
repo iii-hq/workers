@@ -3,7 +3,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { PaletteEntry } from '@/lib/palette/sources'
+import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
 import { CommandPalette } from './CommandPalette'
 import { RegistrySearch } from './RegistrySearch'
 
@@ -172,6 +172,7 @@ describe('CommandPalette row tags', () => {
   // title, with the matched words marked.
   it('replaces a chat row with its live hit and shows the snippet', async () => {
     const asked: string[] = []
+    const noop = () => {}
     const liveSearch = async ({ text }: { text: string }) => {
       asked.push(text)
       const entries = [
@@ -179,6 +180,7 @@ describe('CommandPalette row tags', () => {
           id: 'chat:s_1',
           kind: 'chat',
           title: 'Setup notes',
+          titleRanges: [[0, 5]] as const,
           snippet: {
             text: 'we streamlined the ADE setup',
             ranges: [[3, 14]] as const,
@@ -188,33 +190,146 @@ describe('CommandPalette row tags', () => {
       ]
       return { entries, unread: 0 }
     }
-    const chats: PaletteEntry[] = [
-      ...entries,
-      { id: 'chat:s_1', kind: 'chat', title: 'Setup notes', run: () => {} },
-    ]
+    const open = (title: string) =>
+      act(async () => {
+        root.render(
+          <CommandPalette
+            open
+            onClose={() => {}}
+            localEntries={[
+              ...entries,
+              { id: 'chat:s_1', kind: 'chat', title, run: () => {} },
+            ]}
+            onOpenWorker={noop}
+            onOpenFunction={noop}
+            readInventory={readInventory}
+            liveSearch={liveSearch}
+            initialQuery="@stremlined"
+          />,
+        )
+      })
+    await open('Setup notes')
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    })
+    expect(asked).toEqual(['stremlined'])
+    const rows = () => [...document.querySelectorAll('[data-palette-index]')]
+    const marked = () =>
+      [...rows()[0].querySelectorAll('mark')].map((mark) => mark.textContent)
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0].textContent).toContain('Setup notes')
+    expect(rows()[0].textContent).toContain('we streamlined the ADE setup')
+    expect(marked()).toEqual(['Setup', 'streamlined'])
+
+    // It gets another name while its row is on screen: no new search.
+    await open('How the ADE starts')
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    })
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0].textContent).toContain('How the ADE starts')
+    expect(marked()).toEqual(['streamlined'])
+    expect(asked).toEqual(['stremlined'])
+  })
+
+  it('shows the chats that are known while the rest is still read', async () => {
+    const row = (id: string): PaletteEntry => ({
+      id: `chat:${id}`,
+      kind: 'chat',
+      title: `Chat ${id}`,
+      run: () => {},
+    })
+    let finish = () => {}
+    const liveSearch: PaletteLiveSearch = ({ onRows }) => {
+      onRows?.([row('known')])
+      return new Promise((resolve) => {
+        finish = () =>
+          resolve({ entries: [row('read'), row('known')], unread: 0 })
+      })
+    }
     await act(async () => {
       root.render(
         <CommandPalette
           open
           onClose={() => {}}
-          localEntries={chats}
+          localEntries={[]}
           onOpenWorker={() => {}}
           onOpenFunction={() => {}}
           readInventory={readInventory}
           liveSearch={liveSearch}
-          initialQuery="@stremlined"
+          initialQuery="@chat"
         />,
       )
     })
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 200))
     })
-    expect(asked).toEqual(['stremlined'])
-    const rows = [...document.querySelectorAll('[data-palette-index]')]
-    expect(rows).toHaveLength(1)
-    expect(rows[0].textContent).toContain('Setup notes')
-    expect(rows[0].textContent).toContain('we streamlined the ADE setup')
-    expect(rows[0].querySelector('mark')?.textContent).toBe('streamlined')
+    const count = () => document.querySelectorAll('[data-palette-index]').length
+    expect(document.body.textContent).toContain('Chat known')
+    expect(count()).toBe(1)
+    await act(async () => finish())
+    expect(count()).toBe(2)
+    // It came in above, and Enter still opens what was lit.
+    const lit = document.querySelectorAll('[data-selected]')
+    expect(lit).toHaveLength(1)
+    expect(lit[0].textContent).toContain('Chat known')
+  })
+
+  // Prevents: every chat found late, or not at all, because the archive is
+  // slow or can't be read.
+  it('shows what is found first, and puts what takes longer below', async () => {
+    const row = (id: string): PaletteEntry => ({
+      id: `chat:${id}`,
+      kind: 'chat',
+      title: id,
+      run: () => {},
+    })
+    const titles = () =>
+      [...document.querySelectorAll('[data-palette-index]')].map(
+        (shown) => shown.textContent,
+      )
+    for (const answers of [true, false]) {
+      let finish = (_: { entries: PaletteEntry[]; unread: number }) => {}
+      let fail = (_: Error) => {}
+      const more = new Promise<{ entries: PaletteEntry[]; unread: number }>(
+        (resolve, reject) => {
+          finish = resolve
+          fail = reject
+        },
+      )
+      await act(async () => {
+        root.render(
+          <CommandPalette
+            key={String(answers)}
+            open
+            onClose={() => {}}
+            localEntries={[]}
+            onOpenWorker={() => {}}
+            onOpenFunction={() => {}}
+            readInventory={readInventory}
+            liveSearch={async () => ({
+              entries: [row('Harbour')],
+              unread: 0,
+              more,
+            })}
+            initialQuery="@lighthouse"
+          />,
+        )
+      })
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 200))
+      })
+      expect(titles()).toEqual([expect.stringContaining('Harbour')])
+      await act(async () => {
+        if (answers) finish({ entries: [row('Storm')], unread: 0 })
+        else fail(new Error('offline'))
+      })
+      expect(titles()).toEqual(
+        ['Harbour', ...(answers ? ['Storm'] : [])].map((title) =>
+          expect.stringContaining(title),
+        ),
+      )
+    }
   })
 
   it('does not ask the live search for a one-letter query', async () => {
@@ -259,6 +374,14 @@ describe('CommandPalette row tags', () => {
             liveSearch={async ({ text }) => ({
               entries: [],
               unread: text === 'one' ? 1 : 2,
+              more:
+                text === 'stormy'
+                  ? Promise.resolve({
+                      entries: [],
+                      unread: 0,
+                      missed: 'Couldn’t search the archive.',
+                    })
+                  : undefined,
             })}
             initialQuery={initialQuery}
           />,
@@ -271,6 +394,9 @@ describe('CommandPalette row tags', () => {
     }
     const heard = () => document.querySelector('[role=status]')?.textContent
     expect(await show('@one')).toBe('Couldn’t load a matching chat.')
+    expect(await show('stormy')).toBe(
+      'Couldn’t load 2 matching chats. Couldn’t search the archive.',
+    )
     expect(await show('other')).toBe('Couldn’t load 2 matching chats.')
     // A screen reader hears it once nobody types any more.
     expect(heard()).toBe('')

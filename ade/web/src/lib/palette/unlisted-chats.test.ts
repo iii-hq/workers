@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SessionSearchHit } from '@/lib/sessions/api'
 import type { SessionMeta } from '@/lib/sessions/types'
+import { keptReads } from './kept-reads'
 import { type HeldChats, withUnlistedChats } from './unlisted-chats'
 
 function hit(
@@ -38,7 +39,8 @@ async function shownIds(
   hits: SessionSearchHit[],
   read: ReturnType<typeof reader>,
 ) {
-  return [...(await withUnlistedChats(hits, held, read)).chats.keys()]
+  const { chats } = await withUnlistedChats(hits, held, keptReads(read))
+  return [...chats.keys()]
 }
 
 describe('withUnlistedChats', () => {
@@ -47,7 +49,7 @@ describe('withUnlistedChats', () => {
     const { chats } = await withUnlistedChats(
       [hit('new'), hit('old', { root_session_id: 'old' })],
       held,
-      read,
+      keptReads(read),
     )
     expect(chats.get('old')).toEqual({
       id: 'old',
@@ -121,7 +123,7 @@ describe('withUnlistedChats', () => {
         hit('old', { root_session_id: 'old' }),
       ],
       held,
-      read,
+      keptReads(read),
     )
     expect([...chats.keys()]).toEqual(['new', 'old'])
     expect(unread).toBe(1)
@@ -141,7 +143,7 @@ describe('withUnlistedChats', () => {
       const found = withUnlistedChats(
         [child('slow', 'subagent'), hit('old', { root_session_id: 'old' })],
         held,
-        read,
+        keptReads(read),
       )
       await vi.advanceTimersByTimeAsync(2_000)
       const { chats, unread } = await found
@@ -152,6 +154,25 @@ describe('withUnlistedChats', () => {
       warn.mockRestore()
       vi.useRealTimers()
     }
+  })
+
+  it('leaves out and counts a hit with more parents than it reads', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    // p0 has none above it, p9 has nine.
+    const chain = Object.fromEntries(
+      Array.from({ length: 10 }, (_, at) => [
+        `p${at}`,
+        at === 0 ? {} : { parent_session_id: `p${at - 1}` },
+      ]),
+    )
+    const { chats, unread } = await withUnlistedChats(
+      [child('p8', 'subagent'), child('p9', 'subagent')],
+      held,
+      keptReads(reader(chain)),
+    )
+    expect([...chats.keys()]).toEqual(['new', 'p8'])
+    expect(unread).toBe(1)
+    warn.mockRestore()
   })
 
   it('ends on parents that point at each other', async () => {
@@ -174,5 +195,108 @@ describe('withUnlistedChats', () => {
       'above',
       'b',
     ])
+  })
+
+  it('gives the rows that need no read before it reads', async () => {
+    const read = vi.fn((_: string) => new Promise<SessionMeta | null>(() => {}))
+    const onKnown = vi.fn()
+    void withUnlistedChats(
+      [
+        child('slow', 'subagent'),
+        hit('new'),
+        hit('old', { root_session_id: 'old' }),
+      ],
+      held,
+      keptReads(read),
+      { onKnown, signal: AbortSignal.abort() },
+    )
+    expect(onKnown).toHaveBeenCalledTimes(1)
+    expect([...onKnown.mock.calls[0][0].keys()]).toEqual(['new', 'old'])
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  // A hundred sub-agents, each with a parent of its own, typed past meanwhile.
+  it('reads a few at a time, and none for a query that was typed past', async () => {
+    const answers: Array<() => void> = []
+    const read = vi.fn(
+      (id: string) =>
+        new Promise<SessionMeta | null>((resolve) => {
+          const metadata = id.startsWith('sub')
+            ? { parent_session_id: `above-${id}` }
+            : {}
+          answers.push(() =>
+            resolve({ session_id: id, metadata } as unknown as SessionMeta),
+          )
+        }),
+    )
+    const settle = () => new Promise((resolve) => setTimeout(resolve))
+    const hits = Array.from({ length: 100 }, (_, at) =>
+      child(`sub-${at}`, 'subagent'),
+    )
+    const reads = keptReads(read)
+    const typed = new AbortController()
+    const past = withUnlistedChats(hits, held, reads, { signal: typed.signal })
+    await settle()
+    expect(read).toHaveBeenCalledTimes(8)
+    typed.abort()
+    for (const answer of answers.splice(0)) answer()
+    expect([...(await past).chats.keys()]).toEqual(['new'])
+    expect(read).toHaveBeenCalledTimes(8)
+
+    // The next query goes on from what was read, and gets through to the end.
+    const next = withUnlistedChats(hits, held, reads)
+    let most = 0
+    let done = false
+    void next.then(() => {
+      done = true
+    })
+    while (!done) {
+      await settle()
+      most = Math.max(most, answers.length)
+      for (const answer of answers.splice(0)) answer()
+    }
+    expect((await next).chats.size).toBe(101)
+    expect(most).toBeLessThanOrEqual(8)
+    const ids = read.mock.calls.map(([id]) => id)
+    expect(ids).toHaveLength(200)
+    expect(new Set(ids).size).toBe(200)
+  })
+
+  it('gives every chat its turn, however slow, but one that hangs', async () => {
+    vi.useFakeTimers()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      // Eleven rounds of half a second, and one read that never answers.
+      const read = vi.fn(
+        (id: string) =>
+          new Promise<SessionMeta | null>((resolve) => {
+            if (id === 'sub-3') return
+            const meta = { session_id: id, metadata: {} }
+            setTimeout(() => resolve(meta as unknown as SessionMeta), 500)
+          }),
+      )
+      const hits = Array.from({ length: 80 }, (_, at) =>
+        child(`sub-${at}`, 'subagent'),
+      )
+      const found = withUnlistedChats(hits, held, keptReads(read))
+      await vi.advanceTimersByTimeAsync(10_000)
+      const { chats, unread } = await found
+      expect(chats.size).toBe(80)
+      expect(unread).toBe(1)
+    } finally {
+      warn.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('tries a read that failed again with the next query', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const read = reader({ sub: {} })
+    read.mockRejectedValueOnce(new Error('offline'))
+    const reads = keptReads(read)
+    const hits = [child('sub', 'subagent')]
+    expect((await withUnlistedChats(hits, held, reads)).unread).toBe(1)
+    expect((await withUnlistedChats(hits, held, reads)).unread).toBe(0)
+    warn.mockRestore()
   })
 })

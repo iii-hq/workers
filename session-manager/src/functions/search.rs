@@ -54,6 +54,11 @@ pub struct SearchRequest {
     /// or `{}` means no filter.
     #[serde(default)]
     pub origin: Option<JsonMap>,
+    /// Who asks, where only the newest answer counts: one search box in one
+    /// window, say. A newer search with the same `searcher` ends this one,
+    /// which then answers `superseded`. Absent: it runs to its end.
+    #[serde(default)]
+    pub searcher: Option<String>,
 }
 
 /// How a hit's session belongs to its parent conversation.
@@ -191,6 +196,10 @@ pub struct SearchResponse {
     /// message holding every word, then looser hits; last, chats whose
     /// branch holds the query's single word. Newest first within each.
     pub results: Vec<SearchHit>,
+    /// A newer search of the same `searcher` ended this one: `results` is
+    /// empty, and says nothing. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub superseded: bool,
 }
 
 pub async fn handle(deps: &Deps, req: SearchRequest) -> Result<SearchResponse, SessionError> {

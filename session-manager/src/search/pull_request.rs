@@ -14,6 +14,7 @@
 //! out, since one list of pull requests names dozens.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -21,6 +22,7 @@ use serde::Serialize;
 use super::branch::match_words_or_branch;
 use super::{
     DocMatch, DocMessage, Query, SearchDoc, Tier, Vocabulary, mark, match_messages, needs_texts,
+    words,
 };
 use crate::types::{AgentMessage, ContentBlock, SessionMeta};
 
@@ -30,10 +32,11 @@ const CREATE_FN: &str = "github::pr::create";
 /// as `owner/repo#12`.
 const DISMISSED_KEY: &str = "context_dismissed_prs";
 const GITHUB: &str = "https://github.com/";
+const HOST: &str = "github.com/";
 
 /// A pull request on GitHub.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct PullRequest {
+pub(super) struct PullRequest {
     /// `owner/name`, lower case: GitHub ignores it, and one spelling is one
     /// pull request.
     repo: String,
@@ -196,6 +199,37 @@ fn links_in(text: &str) -> impl Iterator<Item = (PullRequest, usize)> + '_ {
     })
 }
 
+/// The pull requests a message with `text` links, each with its place in what a
+/// chat shows: without what is `hidden`. An address behind other words is only read
+/// here, so it counts in any way that opens GitHub, and its place is where they end.
+pub(super) fn linked_in(text: &str, hidden: &[Range<usize>]) -> Vec<(PullRequest, usize)> {
+    if hidden.is_empty() {
+        return links_in(text).collect();
+    }
+    let lower = text.to_ascii_lowercase();
+    let opened = lower.match_indices(HOST).filter_map(|(at, _)| {
+        let before = &lower[..at];
+        let before = before.strip_suffix("www.").unwrap_or(before);
+        if !before.ends_with("https://") && !before.ends_with("http://") {
+            return None;
+        }
+        let path = at + HOST.len();
+        pull_request_at(&lower[path..]).map(|(pr, number)| (pr, path + number))
+    });
+    // Both go forward through the text: what is hidden is read once.
+    let (mut hidden, mut gone) = (hidden.iter().peekable(), 0);
+    let shown = opened.map(|(pr, at)| {
+        while let Some(range) = hidden.next_if(|range| range.end <= at) {
+            gone += range.len();
+        }
+        let within = hidden
+            .peek()
+            .map_or(0, |range| at.saturating_sub(range.start));
+        (pr, at - gone - within)
+    });
+    shown.collect()
+}
+
 /// The ids of the calls in `content` that create a pull request, also through
 /// a function that calls another one it is given.
 pub(super) fn create_calls(content: &[ContentBlock]) -> Vec<String> {
@@ -216,8 +250,9 @@ struct Naming {
     /// When a `github::pr::create` last answered with it, by the entry's
     /// time.
     created: Option<i64>,
-    /// The newest message that links it, by its place in the doc.
-    said: Option<usize>,
+    /// The newest message that links it, by its place in the doc, and where in
+    /// its text.
+    said: Option<(usize, usize)>,
 }
 
 /// The pull requests a transcript names, each once.
@@ -251,11 +286,15 @@ impl ChatPullRequests {
         }
     }
 
-    /// The pull requests linked in the doc's message at `index`; call it in
-    /// message order.
-    pub(super) fn add_said(&mut self, text: &str, index: usize) {
-        for (pr, _) in links_in(text) {
-            self.0.entry(pr).or_default().said = Some(index);
+    /// The pull requests `linked` in the doc's message at `index`, each with its
+    /// place in there; call it in message order.
+    pub(super) fn add_said(&mut self, linked: Vec<(PullRequest, usize)>, index: usize) {
+        for (pr, at) in linked {
+            let said = &mut self.0.entry(pr).or_default().said;
+            // Of several in one message the first.
+            if said.is_none_or(|(message, _)| message != index) {
+                *said = Some((index, at));
+            }
         }
     }
 
@@ -267,13 +306,16 @@ impl ChatPullRequests {
     }
 }
 
-/// The pull requests of a chat, each with how the chat has it and its newest
-/// message with the link. Whoever records them on the session itself adds
+/// A pull request of a chat with how the chat has it, its newest message with
+/// the link and where it stands in there.
+type Named<'a> = (&'a PullRequest, PullRequestSource, Option<(usize, usize)>);
+
+/// The pull requests of a chat. Whoever records them on the session itself adds
 /// them here; the matching below stays as it is.
 fn pull_requests_of<'a>(
     meta: &'a SessionMeta,
     doc: &'a SearchDoc,
-) -> impl Iterator<Item = (&'a PullRequest, PullRequestSource, Option<usize>)> {
+) -> impl Iterator<Item = Named<'a>> {
     let dismissed = meta
         .metadata
         .as_ref()
@@ -308,7 +350,7 @@ fn named<'a>(
     reference: &Reference,
     meta: &'a SessionMeta,
     doc: &'a SearchDoc,
-) -> Option<(&'a PullRequest, PullRequestSource, Option<usize>)> {
+) -> Option<Named<'a>> {
     pull_requests_of(meta, doc)
         .filter(|(pr, ..)| reference.names(pr))
         .max_by_key(|(_, source, said)| (*source == PullRequestSource::Created, *said))
@@ -336,19 +378,28 @@ pub fn match_session(query: &Query, meta: &SessionMeta, doc: &SearchDoc) -> Opti
         return match_written_out(reference, query, &meta.title, doc);
     };
     let number = pr.number.to_string();
-    let snippet = said.and_then(|index| {
+    let snippet = said.and_then(|(index, place)| {
         let message = &doc.messages[index];
         let texts = doc.unpack();
         let text = texts.get(message.text.clone())?;
-        let (_, anchor) = links_in(text).find(|(linked, _)| linked == pr)?;
-        Some(message.snippet(text, anchor, |word| opens_with(word, &number)))
+        // The address may stand behind other words, which the text has alone.
+        let written = links_in(text).find(|(linked, _)| linked == pr);
+        let anchor = written.map_or_else(
+            || {
+                let mut words = words(text).into_iter();
+                let named = words.find(|&(from, to)| opens_with(&text[from..to], &number));
+                named.map_or(place, |(from, _)| from)
+            },
+            |(_, at)| at,
+        );
+        Some(message.snippet(text, anchor..anchor, |word| number_in(word, &number)))
     });
     Some(DocMatch {
         tier: match source {
             PullRequestSource::Created => Tier::PullRequestCreated,
             PullRequestSource::Mentioned => Tier::PullRequestMentioned,
         },
-        title_ranges: mark(&meta.title, |word| opens_with(word, &number)),
+        title_ranges: mark(&meta.title, |word| number_in(word, &number)),
         snippet,
         match_count: None,
         pull_request: Some(PullRequestHit {
@@ -404,6 +455,15 @@ fn match_written_out(
 fn opens_with(word: &str, number: &str) -> bool {
     word.strip_prefix(number)
         .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric()))
+}
+
+/// `word`, to be marked, when it is `number`.
+fn number_in(word: &str, number: &str) -> Vec<Range<usize>> {
+    let whole = 0..word.len();
+    opens_with(word, number)
+        .then_some(whole)
+        .into_iter()
+        .collect()
 }
 
 #[cfg(test)]

@@ -121,6 +121,8 @@ describe('chatSearchEntries', () => {
       text: 'the login fix',
       ranges: [[4, 9]],
     })
+    const wordless = { ...snippet, text: '', ranges: [] }
+    expect(line({ pull_request, snippet: wordless })?.text).toBe('acme/shop#12')
     expect(line({ matched_in: 'title' })).toBeUndefined()
   })
 })

@@ -4,8 +4,9 @@
 //! Each session becomes a [`SearchDoc`]: its title plus the plain text of
 //! every user and assistant message (function calls, their results and
 //! thinking are left out — they are mostly file dumps and would drown the
-//! words people remember). A query is split into words, and every word must
-//! land somewhere in the session, by one of three strengths:
+//! words people remember), read as the chat shows it: a link is its words,
+//! not the address behind them. A query is split into words, and every word
+//! must land somewhere in the session, by one of three strengths:
 //!
 //! - **exact**: the whole word (`login` finds `login`);
 //! - **prefix**: the start of a word (`stream` finds `streamlines`);
@@ -14,6 +15,10 @@
 //!   always right. Shorter words never match fuzzily — `cat` would find
 //!   half the dictionary. Neither does a word of digits only: `2616`
 //!   is not `2617`.
+//!
+//! Accents don't count (`cafe` finds `café` and the other way round), an
+//! umlaut may be spelled out (`ueber` finds `über`), and Chinese, Japanese or
+//! Thai, written without spaces, is found inside a run of text.
 //!
 //! Results rank in tiers (see [`Tier`]): title hits first, then a message
 //! holding the query as a phrase, then a message holding every word, then
@@ -32,19 +37,22 @@
 //! message that answers it.
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::Serialize;
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 use crate::types::{AgentMessage, ContentBlock, JsonMap, SessionEntry, metadata_matches};
 
 mod branch;
 mod pull_request;
 
-use pull_request::{ChatPullRequests, Reference};
+use pull_request::{ChatPullRequests, PullRequest, Reference, linked_in};
 pub use pull_request::{PullRequestHit, PullRequestSource, match_session, session_needs_texts};
 
 /// How strongly one query word matched one transcript word.
@@ -79,9 +87,14 @@ struct DocMessage {
 }
 
 impl DocMessage {
-    /// The message around byte offset `anchor` (a word start) of its `text`,
-    /// with the words `hit` accepts marked.
-    fn snippet(&self, text: &str, anchor: usize, hit: impl Fn(&str) -> bool) -> Snippet {
+    /// The message around `anchor` (see [`snippet_of`]) of its `text`, with what `hit`
+    /// names of its words marked.
+    fn snippet(
+        &self,
+        text: &str,
+        anchor: Range<usize>,
+        hit: impl Fn(&str) -> Vec<Range<usize>>,
+    ) -> Snippet {
         let (text, ranges) = snippet_of(text, anchor, hit);
         Snippet {
             entry_id: self.entry_id.to_string(),
@@ -159,6 +172,99 @@ pub struct SearchDoc {
     vocabulary: Vocabulary,
     /// The pull requests the transcript names.
     pull_requests: Arc<ChatPullRequests>,
+}
+
+/// The other ways to write a word that isn't plain ASCII.
+#[derive(Debug, Clone)]
+struct Spellings {
+    /// Without accents: `uber` for `über`.
+    plain: String,
+    /// With its umlauts spelled out: `ueber`.
+    umlauts: Option<String>,
+}
+
+/// `None` for a word that has only one way.
+fn spellings(lower: &str) -> Option<Box<Spellings>> {
+    if lower.is_ascii() {
+        return None;
+    }
+    let plain = plain(lower);
+    let composed: String = lower.nfc().collect();
+    // Its other accents go as well: `uebercafe` is `Übercafé`.
+    let umlauts = composed.contains(['ä', 'ö', 'ü']).then(|| {
+        let spelled = composed.replace('ä', "ae").replace('ö', "oe");
+        self::plain(&spelled.replace('ü', "ue"))
+    });
+    (umlauts.is_some() || plain != lower).then(|| Box::new(Spellings { plain, umlauts }))
+}
+
+/// `lower` without accents, whether they are part of a letter or follow it, as
+/// in file names from a Mac. Only of Latin and Greek letters: elsewhere such a
+/// mark makes another letter, as in Russian `и` and `й`.
+fn plain(lower: &str) -> String {
+    let mut out = String::with_capacity(lower.len());
+    let mut letter = ' ';
+    for ch in lower.nfd() {
+        if is_combining_mark(ch) {
+            if letter >= '\u{400}' {
+                out.push(ch);
+            }
+            continue;
+        }
+        letter = ch;
+        match ch {
+            'ß' => out.push_str("ss"),
+            'æ' => out.push_str("ae"),
+            'œ' => out.push_str("oe"),
+            'ø' => out.push('o'),
+            'ł' => out.push('l'),
+            'đ' => out.push('d'),
+            _ => out.push(ch),
+        }
+    }
+    // Letters of other scripts were taken apart too.
+    out.nfc().collect()
+}
+
+/// A word of a query or a title.
+#[derive(Debug, Clone)]
+struct Word {
+    lower: String,
+    spellings: Option<Box<Spellings>>,
+}
+
+impl Word {
+    fn new(text: &str) -> Self {
+        let lower = text.to_lowercase();
+        Self {
+            spellings: spellings(&lower),
+            lower,
+        }
+    }
+
+    /// How this query word matches `word`, by the closest of their spellings. A
+    /// typo counts only as they are written: `user` is one letter from `uber`.
+    fn finds(&self, word: &str, other: Option<&Spellings>) -> Option<Strength> {
+        let as_written = strength(&self.lower, word);
+        let own = self.spellings.as_deref();
+        if as_written == Some(Strength::Exact) || (own.is_none() && other.is_none()) {
+            return as_written;
+        }
+        let own_plain = own.map_or(self.lower.as_str(), |own| &own.plain);
+        let other_plain = other.map_or(word, |other| &other.plain);
+        let own_spelled = own.and_then(|own| own.umlauts.as_deref());
+        let other_spelled = other.and_then(|other| other.umlauts.as_deref());
+        let own_ways = [Some(own_plain), own_spelled].into_iter().flatten();
+        own_ways
+            .flat_map(|own| {
+                let other_ways = [Some(other_plain), other_spelled].into_iter().flatten();
+                other_ways.map(move |other| strength(own, other))
+            })
+            .max()
+            .flatten()
+            .filter(|spelled| *spelled >= Strength::Prefix)
+            .max(as_written)
+    }
 }
 
 impl SearchDoc {
@@ -248,6 +354,9 @@ pub struct SearchDocBuilder {
     /// The messages' texts, one after the other.
     texts: String,
     pull_requests: ChatPullRequests,
+    /// The pull requests each message links, by its entry, each with its place in the
+    /// message's text: `texts` lacks the addresses behind a link's words.
+    linked: HashMap<Box<str>, Vec<(PullRequest, usize)>>,
     /// The calls of `github::pr::create` by the entry that makes them.
     create_calls: HashMap<String, Vec<String>>,
 }
@@ -328,17 +437,30 @@ impl SearchDocBuilder {
                 return;
             }
         };
-        let text = content
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .filter(|text| !text.trim().is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if text.trim().is_empty() {
+        let mut text = String::new();
+        let mut linked: Vec<(PullRequest, usize)> = Vec::new();
+        for block in content {
+            let ContentBlock::Text { text: written } = block else {
+                continue;
+            };
+            let hidden = addresses_in(written);
+            let shown = without(written, &hidden);
+            let is_empty = shown.trim().is_empty();
+            if !is_empty && !text.is_empty() {
+                text.push('\n');
+            }
+            let begins = text.len();
+            let links = linked_in(written, &hidden).into_iter();
+            linked.extend(links.map(|(pr, at)| (pr, begins + if is_empty { 0 } else { at })));
+            if !is_empty {
+                text.push_str(&shown);
+            }
+        }
+        if text.is_empty() && linked.is_empty() {
             return;
+        }
+        if !linked.is_empty() {
+            self.linked.insert(id.as_str().into(), linked);
         }
         let start = self.texts.len();
         self.texts.push_str(&text);
@@ -401,9 +523,9 @@ impl SearchDocBuilder {
             message.stamp = stamps.get(&*message.entry_id).cloned().flatten();
         }
         let texts = &self.texts;
-        let mut pull_requests = self.pull_requests;
+        let (mut pull_requests, mut linked) = (self.pull_requests, self.linked);
         for (index, message) in messages.iter().enumerate() {
-            pull_requests.add_said(&texts[message.text.clone()], index);
+            pull_requests.add_said(linked.remove(&*message.entry_id).unwrap_or_default(), index);
         }
         SearchDoc {
             vocabulary: Vocabulary::of(messages.iter().map(|m| &texts[m.text.clone()])),
@@ -412,6 +534,311 @@ impl SearchDocBuilder {
             pull_requests: Arc::new(pull_requests),
         }
     }
+}
+
+/// What a chat doesn't show of `text`, in order. Of each Markdown link its words
+/// alone are left: `see [the plan](https://x.y/1)` reads `see the plan`, and a
+/// search for `github` would find every chat with a link. Nor does a chat show a
+/// line that only names an address for later, `[1]: https://x.y`. A picture keeps
+/// its file name, code its brackets, and an address that stands there itself stays.
+fn addresses_in(text: &str) -> Vec<Range<usize>> {
+    if !text.contains("](") && !text.contains("]:") {
+        return Vec::new();
+    }
+    let mut hidden: Vec<Range<usize>> = Vec::new();
+    // The mark and length of the code block a line is in.
+    let mut fence: Option<(char, usize)> = None;
+    // Where the paragraph began: a link may go on over a line's end.
+    let mut paragraph = 0;
+    // Indented lines belong to the list's item there, and are code elsewhere.
+    let mut in_list = false;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let quoted = line.trim_start_matches([' ', '\t', '>']);
+        let words = after_markers(quoted);
+        // A list's marker ends no code block, and begins a paragraph.
+        let inner = if fence.is_some() { quoted } else { words };
+        if fence.is_none() {
+            let is_item = words.len() < quoted.len();
+            let ends_it = !line.starts_with([' ', '\t']) && !line.trim().is_empty();
+            in_list = is_item || (in_list && !ends_it);
+        }
+        let is_heading = fence.is_none() && is_heading(words);
+        if fence.is_none() && (words.len() < quoted.len() || is_heading) {
+            hide_addresses(&text[paragraph..offset], paragraph, &mut hidden);
+            paragraph = offset;
+        }
+        let mark = inner.chars().next().filter(|ch| ['`', '~'].contains(ch));
+        let run = mark.map_or(0, |mark| inner.chars().take_while(|&ch| ch == mark).count());
+        let begins = text[paragraph..offset].is_empty();
+        let mut is_code = fence.is_some() || (begins && !in_list && is_indented(line));
+        match (fence, mark) {
+            (Some(open), Some(mark)) => {
+                if mark == open.0 && run >= open.1 && inner[run..].trim().is_empty() {
+                    fence = None;
+                }
+            }
+            // "```a```" is code within a line.
+            (None, Some(mark))
+                if !is_code && run >= 3 && !(mark == '`' && inner[run..].contains('`')) =>
+            {
+                fence = Some((mark, run));
+                is_code = true;
+            }
+            _ => {}
+        }
+        if begins && !is_code && names_an_address(words) {
+            hidden.push(offset..offset + line.len());
+            paragraph = offset + line.len();
+        }
+        let is_alone = !is_code && (is_heading || is_rule(words));
+        if is_code || is_alone || line.trim().is_empty() {
+            let end = if is_alone {
+                offset + line.len()
+            } else {
+                offset
+            };
+            hide_addresses(&text[paragraph..end], paragraph, &mut hidden);
+            paragraph = offset + line.len();
+        }
+        offset += line.len();
+    }
+    hide_addresses(&text[paragraph..], paragraph, &mut hidden);
+    hidden.sort_unstable_by_key(|range| (range.start, range.end));
+    hidden
+}
+
+/// `text` without what is `hidden` of it (see [`addresses_in`]).
+fn without<'a>(text: &'a str, hidden: &[Range<usize>]) -> Cow<'a, str> {
+    if hidden.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for range in hidden {
+        out.push_str(&text[from..range.start]);
+        from = range.end;
+    }
+    out.push_str(&text[from..]);
+    Cow::Owned(out)
+}
+
+/// Whether `line` is code by its indentation alone.
+fn is_indented(line: &str) -> bool {
+    let words = line.trim_start_matches([' ', '\t']);
+    let before = &line[..line.len() - words.len()];
+    !words.trim().is_empty() && (before.contains('\t') || before.len() >= 4)
+}
+
+/// Whether `line` is a heading, `## Sources`: the line behind it begins anew.
+fn is_heading(line: &str) -> bool {
+    let words = line.trim_start_matches('#');
+    (1..=6).contains(&(line.len() - words.len()))
+        && (words.trim().is_empty() || words.starts_with([' ', '\t']))
+}
+
+/// Whether `line` is a rule, or underlines the heading above it: `---`, `===`.
+fn is_rule(line: &str) -> bool {
+    let line = line.trim();
+    ["-", "=", "*", "_"]
+        .iter()
+        .any(|mark| line.len() >= 3 && line.trim_start_matches(mark).is_empty())
+}
+
+/// Whether `line` only says where the links `[…][name]` lead: `[name]: address`.
+fn names_an_address(line: &str) -> bool {
+    let Some((name, address)) = line
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once("]:"))
+    else {
+        return false;
+    };
+    // A note, `[^1]: words`, is shown. So is a line with more than a title behind it.
+    let mut parts = address.trim().splitn(2, [' ', '\t']);
+    let is_address = parts.next().is_some_and(|first| !first.is_empty());
+    let title = parts.next().unwrap_or_default().trim();
+    let is_name = !name.is_empty() && !name.starts_with('^') && !name.contains(['[', ']']);
+    is_name && is_address && (title.is_empty() || is_title(title))
+}
+
+/// Whether `text` is a link's title and nothing more: `"Pull 7"`, `'…'` or `(…)`.
+fn is_title(text: &str) -> bool {
+    let closes = match text.chars().next() {
+        Some('(') => ')',
+        Some(quote @ ('"' | '\'')) => quote,
+        _ => return false,
+    };
+    text[1..]
+        .find(closes)
+        .is_some_and(|at| at + 2 == text.len())
+}
+
+/// `line` without the markers a list puts before its words.
+fn after_markers(line: &str) -> &str {
+    let mut inner = line;
+    loop {
+        let number = inner.trim_start_matches(|ch: char| ch.is_ascii_digit());
+        let marks: &[char] = if number.len() < inner.len() {
+            &['.', ')']
+        } else {
+            &['-', '*', '+']
+        };
+        match number.strip_prefix(marks) {
+            Some(rest) if rest.starts_with([' ', '\t']) => {
+                inner = rest.trim_start_matches([' ', '\t', '>']);
+            }
+            _ => return inner,
+        }
+    }
+}
+
+/// Adds to `hidden` what a chat doesn't show of the links in `text`, which
+/// starts at `offset`: the brackets and the address, and of a picture the way
+/// to its file.
+fn hide_addresses(text: &str, offset: usize, hidden: &mut Vec<Range<usize>>) {
+    let bytes = text.as_bytes();
+    let last_ticks = last_ticks(bytes);
+    // Each `[` a link may still come of, and whether it is a picture's.
+    let mut labels: Vec<(usize, bool)> = Vec::new();
+    // How many of the first ones hold a link: none of them is one, as links
+    // hold no links. A picture may hold one.
+    let mut over = 0;
+    // The character that a backslash stands before.
+    let mut escaped = None;
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => {
+                escaped = Some(at + 1);
+                at += 2;
+            }
+            b'`' => {
+                let run = ticks(&bytes[at..]);
+                // Looked for only where they are: a text of openers alone is
+                // read once, not once for each.
+                let closes = last_ticks.get(&run).is_some_and(|&last| last > at);
+                at += run;
+                if closes {
+                    at += code_len(&bytes[at..], run).unwrap_or(0);
+                }
+            }
+            b'[' => {
+                let before = at.checked_sub(1).filter(|&before| escaped != Some(before));
+                let is_picture = before.is_some_and(|before| bytes[before] == b'!');
+                over = over.min(labels.len());
+                labels.push((at, is_picture));
+                at += 1;
+            }
+            b']' => {
+                let label = labels.pop();
+                let label = label.filter(|&(_, is_picture)| is_picture || labels.len() >= over);
+                let address = label.and_then(|_| address_len(&text[at + 1..]));
+                let (Some((label, is_picture)), Some(address)) = (label, address) else {
+                    at += 1;
+                    continue;
+                };
+                let end = at + 1 + address;
+                if is_picture {
+                    hidden.push(offset + label - 1..offset + label + 1);
+                    hidden.push(offset + at..offset + at + 1);
+                    let file = file_in(&text[at + 2..end - 1]);
+                    hidden.push(offset + at + 2..offset + at + 2 + file.start);
+                    hidden.push(offset + at + 2 + file.end..offset + end - 1);
+                } else {
+                    hidden.push(offset + label..offset + label + 1);
+                    hidden.push(offset + at..offset + end);
+                    over = labels.len();
+                }
+                at = end;
+            }
+            _ => at += 1,
+        }
+    }
+}
+
+/// Where the last run of backticks of each length begins.
+fn last_ticks(bytes: &[u8]) -> HashMap<usize, usize> {
+    let mut last = HashMap::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let run = ticks(&bytes[at..]);
+        if run > 0 {
+            last.insert(run, at);
+        }
+        at += run.max(1);
+    }
+    last
+}
+
+/// Where the file name stands in a picture's `address "title"`.
+fn file_in(inner: &str) -> Range<usize> {
+    let from = inner.len() - inner.trim_start_matches([' ', '<']).len();
+    let address = &inner[from..];
+    if address.starts_with("data:") {
+        return from..from;
+    }
+    let ends: &[char] = if inner[..from].contains('<') {
+        &['>', '?', '#']
+    } else {
+        &[' ', '\t', '\n', '?', '#']
+    };
+    let address = &address[..address.find(ends).unwrap_or(address.len())];
+    let name = address.rfind('/').map_or(0, |slash| slash + 1);
+    from + name..from + address.len()
+}
+
+/// How many backticks `bytes` starts with.
+fn ticks(bytes: &[u8]) -> usize {
+    bytes.iter().take_while(|&&byte| byte == b'`').count()
+}
+
+/// The length of the code that `run` backticks opened, with those that close it.
+fn code_len(bytes: &[u8], run: usize) -> Option<usize> {
+    let mut at = 0;
+    while at < bytes.len() {
+        let here = ticks(&bytes[at..]);
+        if here == run {
+            return Some(at + run);
+        }
+        at += here.max(1);
+    }
+    None
+}
+
+/// The longest address looked through, in bytes.
+const MAX_ADDRESS: usize = 4096;
+
+/// The length of the `(address "title")` that `rest` starts with. `None` when
+/// it isn't one, as in `[1](see below)`: a chat shows that as written.
+fn address_len(rest: &str) -> Option<usize> {
+    let inner = rest.strip_prefix('(')?.trim_start();
+    let end = if inner.starts_with('<') {
+        // It stands on one line.
+        let mut bytes = inner.bytes().take(MAX_ADDRESS);
+        let end = bytes.position(|byte| matches!(byte, b'>' | b'\n' | b'\r'))?;
+        inner[end..].starts_with('>').then_some(end + 1)?
+    } else if inner.starts_with("data:") {
+        // A whole picture can stand in there: longer than any other address. No
+        // bracket does, so what isn't one is read once.
+        inner.find([')', '[', ']', ' ', '\n'])?
+    } else {
+        let mut depth = 0usize;
+        inner.bytes().take(MAX_ADDRESS).position(|byte| {
+            match byte {
+                b'(' => depth += 1,
+                b')' if depth == 0 => return true,
+                b')' => depth -= 1,
+                _ => {}
+            }
+            byte.is_ascii_whitespace()
+        })?
+    };
+    let mut tail = inner[end..].trim_start();
+    if let Some(quote) = tail.chars().next().filter(|ch| ['"', '\''].contains(ch)) {
+        let title = &tail[1..];
+        tail = title[title.find(quote)? + 1..].trim_start();
+    }
+    tail.starts_with(')').then(|| rest.len() - tail.len() + 1)
 }
 
 /// Ranking tiers, best first.
@@ -423,7 +850,7 @@ pub enum Tier {
     PullRequestMentioned,
     /// The query, of several words, is the name of this session's branch.
     Branch,
-    /// The title holds the query as typed (case-insensitive).
+    /// The title holds the query as typed, but for case and accents.
     TitlePhrase,
     /// Every word starts a title word.
     TitleWords,
@@ -486,10 +913,11 @@ pub struct DocMatch {
     pub branch: Option<String>,
 }
 
-/// A parsed query: its lowercase words and the phrase they make.
+/// A parsed query: its words and the phrase they make.
 #[derive(Debug, Clone)]
 pub struct Query {
-    terms: Vec<String>,
+    terms: Vec<Word>,
+    /// Lowercase and without accents.
     phrase: String,
     /// The pull request the whole query names; `terms` and `phrase` are then
     /// its short form (`owner/repo#12` for a link).
@@ -514,9 +942,9 @@ impl Query {
         let reference = Reference::parse(text);
         let short = reference.as_ref().map(Reference::short);
         let text = short.as_deref().unwrap_or(text);
-        let terms: Vec<String> = words(text)
+        let terms: Vec<Word> = words(text)
             .into_iter()
-            .map(|(start, end)| text[start..end].to_lowercase())
+            .map(|(start, end)| Word::new(&text[start..end]))
             .collect();
         if terms.len() > MAX_QUERY_TERMS {
             return Err(format!("query has more than {MAX_QUERY_TERMS} words"));
@@ -525,10 +953,66 @@ impl Query {
             return Ok(None);
         }
         Ok(Some(Self {
-            phrase: text.trim().to_lowercase(),
+            phrase: plain(&text.trim().to_lowercase()),
             terms,
             reference,
         }))
+    }
+
+    /// The parts of a matched word to mark: its places, as one where they lie
+    /// over each other.
+    fn parts(&self, word: &str) -> Vec<Range<usize>> {
+        let mut parts: Vec<Range<usize>> = Vec::new();
+        for place in self.places(word) {
+            match parts.last_mut() {
+                Some(last) if place.start < last.end => last.end = last.end.max(place.end),
+                _ => parts.push(place),
+            }
+        }
+        parts
+    }
+
+    /// Where a matched word holds what was asked for, in order, of those that
+    /// begin together the longest first: all of it, or each place in a run of
+    /// text without spaces.
+    fn places(&self, word: &str) -> Vec<Range<usize>> {
+        // As the words are compared, with the letter that each piece is of.
+        let mut folded = String::new();
+        let mut letters: Vec<(usize, usize)> = Vec::new();
+        let mut at = 0;
+        while let Some(first) = word[at..].chars().next() {
+            let marks = word[at + first.len_utf8()..]
+                .chars()
+                .take_while(|&ch| is_combining_mark(ch));
+            let end = at + first.len_utf8() + marks.map(char::len_utf8).sum::<usize>();
+            letters.push((folded.len(), at));
+            folded.push_str(&plain(&word[at..end].to_lowercase()));
+            at = end;
+        }
+        letters.push((folded.len(), word.len()));
+        let mut found: Vec<Range<usize>> = Vec::new();
+        for term in &self.terms {
+            let term = term
+                .spellings
+                .as_deref()
+                .map_or(&term.lower, |ways| &ways.plain);
+            if !term.contains(is_unspaced) {
+                continue;
+            }
+            for (from, &(start, begins)) in letters.iter().enumerate() {
+                if start < folded.len() && folded[start..].starts_with(term.as_str()) {
+                    let end = start + term.len();
+                    let after = letters[from..].iter().find(|&&(start, _)| start >= end);
+                    found.push(begins..after.map_or(word.len(), |&(_, at)| at));
+                }
+            }
+        }
+        if found.is_empty() {
+            let whole = 0..word.len();
+            return vec![whole];
+        }
+        found.sort_unstable_by_key(|place| (place.start, Reverse(place.end)));
+        found
     }
 }
 
@@ -540,19 +1024,23 @@ type Found<'a> = (Vec<Option<Strength>>, Vec<HashMap<&'a str, Strength>>);
 /// vocabulary: word -> strength, so scanning a message is a lookup per word
 /// rather than an edit distance per word. `None` when a word lands nowhere.
 fn find_words<'a>(query: &Query, title: &str, vocabulary: &'a Vocabulary) -> Option<Found<'a>> {
-    let title_words: Vec<String> = words(title)
+    let title_words: Vec<Word> = words(title)
         .into_iter()
-        .map(|(s, e)| title[s..e].to_lowercase())
+        .map(|(s, e)| Word::new(&title[s..e]))
         .collect();
+    // Worked out for each search, not kept: most words have none, and those that
+    // do would take several times their room.
+    let others: Vec<Option<Box<Spellings>>> = vocabulary.iter().map(spellings).collect();
     let mut found = (Vec::new(), Vec::new());
     for term in &query.terms {
         let in_title = title_words
             .iter()
-            .filter_map(|word| strength(term, word))
+            .filter_map(|word| term.finds(&word.lower, word.spellings.as_deref()))
             .max();
         let in_content: HashMap<&str, Strength> = vocabulary
             .iter()
-            .filter_map(|word| strength(term, word).map(|s| (word, s)))
+            .zip(&others)
+            .filter_map(|(word, other)| Some((word, term.finds(word, other.as_deref())?)))
             .collect();
         if in_title.is_none() && in_content.is_empty() {
             return None;
@@ -590,15 +1078,18 @@ fn match_messages<'a>(
     let (title_best, content_hits) = find_words(query, title, vocabulary)?;
     let all_in_title = title_best.iter().all(Option::is_some);
 
-    let title_ranges = mark(title, |word| {
-        query
-            .terms
-            .iter()
-            .any(|term| strength(term, &word.to_lowercase()).is_some())
+    let title_ranges = mark(title, |text| {
+        let word = Word::new(text);
+        let mut terms = query.terms.iter();
+        if terms.any(|term| term.finds(&word.lower, word.spellings.as_deref()).is_some()) {
+            query.parts(text)
+        } else {
+            Vec::new()
+        }
     });
 
     if all_in_title {
-        let tier = if title.to_lowercase().contains(&query.phrase) {
+        let tier = if plain(&title.to_lowercase()).contains(&query.phrase) {
             Tier::TitlePhrase
         } else if title_best.iter().all(|s| *s >= Some(Strength::Prefix)) {
             Tier::TitleWords
@@ -671,9 +1162,16 @@ fn match_messages<'a>(
             spans.iter().map(|&(s, e)| lookup(&text[s..e])).collect();
         let anchor = spans
             .get(densest(&per_word, query.terms.len()))
-            .map_or(0, |&(s, _)| s);
+            .map_or(0..0, |&(s, e)| {
+                let place = query.places(&text[s..e]).swap_remove(0);
+                s + place.start..s + place.end
+            });
         message.snippet(text, anchor, |word| {
-            lookup(word).iter().any(Option::is_some)
+            if lookup(word).iter().any(Option::is_some) {
+                query.parts(word)
+            } else {
+                Vec::new()
+            }
         })
     });
     Some(DocMatch {
@@ -775,6 +1273,9 @@ fn strength(term: &str, word: &str) -> Option<Strength> {
     if word.starts_with(term) {
         return Some(Strength::Prefix);
     }
+    if !term.is_ascii() && word.contains(term) && term.contains(is_unspaced) {
+        return Some(Strength::Prefix);
+    }
     // Cheap rejections before any allocation: this runs once per
     // vocabulary word per query word. A number a digit away is another
     // number, not a typo.
@@ -795,10 +1296,12 @@ fn strength(term: &str, word: &str) -> Option<Strength> {
         return None;
     }
     // The whole word, or its start (a typo in a word still being typed:
-    // `stremlin` for `streamlines`).
+    // `stremlin` for `streamlines`). A run without spaces is no word that is
+    // being typed: only what was asked for is looked for in there.
     let whole = word_chars.len().abs_diff(term_chars.len()) <= budget
         && within(&term_chars, &word_chars, budget);
-    let head = word_chars.len() > term_chars.len()
+    let head = !is_unspaced(term_chars[0])
+        && word_chars.len() > term_chars.len()
         && (term_chars.len().saturating_sub(budget)..=term_chars.len() + budget)
             .filter(|&n| n <= word_chars.len() && n > 0)
             .any(|n| within(&term_chars, &word_chars[..n], budget));
@@ -847,36 +1350,63 @@ fn lowercase(word: &str) -> Cow<'_, str> {
     }
 }
 
-/// Byte spans of the words in `text`: runs of alphanumeric characters.
+/// Whether `ch` is of a script written without spaces: Thai, Japanese,
+/// Chinese. There a word stands anywhere in a run of text.
+fn is_unspaced(ch: char) -> bool {
+    matches!(ch,
+        '\u{e00}'..='\u{e7f}'
+        | '\u{3005}'..='\u{3007}'
+        | '\u{3040}'..='\u{30ff}'
+        | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{ff66}'..='\u{ff9f}'
+        | '\u{20000}'..='\u{3ffff}')
+}
+
+/// Byte spans of the words in `text`: runs of alphanumeric characters, with
+/// the marks that follow a letter (accents, Thai tones). One ends too where a
+/// script without spaces meets another: `把README更新` is three.
 fn words(text: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
-    let mut start = None;
+    // Where it began, and whether its script is one without spaces.
+    let mut word: Option<(usize, bool)> = None;
     for (at, ch) in text.char_indices() {
-        if ch.is_alphanumeric() {
-            start.get_or_insert(at);
-        } else if let Some(s) = start.take() {
-            spans.push((s, at));
+        if word.is_some() && is_combining_mark(ch) {
+            continue;
+        }
+        // A mark alone is no word: without accents, nothing is left of it.
+        let goes_on = ch.is_alphanumeric() && !is_combining_mark(ch);
+        if let Some((start, unspaced)) = word
+            && (!goes_on || is_unspaced(ch) != unspaced)
+        {
+            spans.push((start, at));
+            word = None;
+        }
+        if goes_on {
+            word.get_or_insert((at, is_unspaced(ch)));
         }
     }
-    if let Some(s) = start {
-        spans.push((s, text.len()));
+    if let Some((start, _)) = word {
+        spans.push((start, text.len()));
     }
     spans
 }
 
-/// UTF-16 ranges of the words in `text` that `hit` accepts.
-fn mark(text: &str, hit: impl Fn(&str) -> bool) -> Vec<Range16> {
+/// UTF-16 ranges of what `hit` names of the words in `text`.
+fn mark(text: &str, hit: impl Fn(&str) -> Vec<Range<usize>>) -> Vec<Range16> {
     let mut ranges = Vec::new();
     let mut units = 0usize;
     let mut cursor = 0usize;
     for (start, end) in words(text) {
-        units += text[cursor..start].encode_utf16().count();
-        let len = text[start..end].encode_utf16().count();
-        if hit(&text[start..end]) {
+        for part in hit(&text[start..end]) {
+            let (from, to) = (start + part.start, start + part.end);
+            units += text[cursor..from].encode_utf16().count();
+            let len = text[from..to].encode_utf16().count();
             ranges.push([units, units + len]);
+            units += len;
+            cursor = to;
         }
-        units += len;
-        cursor = end;
     }
     ranges
 }
@@ -886,11 +1416,16 @@ const SNIPPET_BEFORE: usize = 40;
 /// Total characters a snippet aims for.
 const SNIPPET_LENGTH: usize = 160;
 
-/// A window of `text` opening a little before byte offset `first` (a word
-/// start), whitespace collapsed to single spaces, with the accepted words
-/// marked.
-fn snippet_of(text: &str, first: usize, hit: impl Fn(&str) -> bool) -> (String, Vec<Range16>) {
+/// A window of `text` opening a little before `match_at` (a word, or one place in
+/// a run without spaces), whitespace collapsed to single spaces, with what `hit`
+/// names of its words marked.
+fn snippet_of(
+    text: &str,
+    match_at: Range<usize>,
+    hit: impl Fn(&str) -> Vec<Range<usize>>,
+) -> (String, Vec<Range16>) {
     let spans = words(text);
+    let first = match_at.start;
 
     // Walk back SNIPPET_BEFORE characters, then forward to a word start.
     let mut start = text[..first]
@@ -903,31 +1438,50 @@ fn snippet_of(text: &str, first: usize, hit: impl Fn(&str) -> bool) -> (String, 
             .iter()
             .map(|&(s, _)| s)
             .find(|&s| s >= start && s <= first)
-            .unwrap_or(first);
+            // Within a run that is longer than the window.
+            .unwrap_or(start);
     }
     let mut end = text[start..]
         .char_indices()
         .nth(SNIPPET_LENGTH)
         .map_or(text.len(), |(at, _)| start + at);
     if end < text.len() {
-        // Do not cut a word in half: end where the last whole word ends.
-        end = spans
+        // Do not cut a word in half: end where the last whole word ends. A run
+        // without spaces holds many, and may be cut.
+        let cuts_a_run = spans
             .iter()
-            .map(|&(_, e)| e)
-            .rfind(|&e| e > start && e <= end)
-            .unwrap_or(end);
+            .any(|&(s, e)| s < end && e > end && text[s..].starts_with(is_unspaced));
+        if !cuts_a_run {
+            end = spans
+                .iter()
+                .map(|&(_, e)| e)
+                .rfind(|&e| e > start && e <= end)
+                .unwrap_or(end);
+        }
     }
     // The match the window opens on is always inside it, even when that
     // word alone runs past SNIPPET_LENGTH (a long path or identifier); the
-    // reader truncates the row, never the reason it matched.
-    if let Some(&(_, anchor_end)) = spans.iter().find(|&&(s, _)| s == first) {
-        end = end.max(anchor_end);
+    // reader truncates the row, never the reason it matched. In a text without
+    // spaces that is no longer than a query: a match in it whose place isn't
+    // known is all of the text.
+    let mut reason = match_at.end;
+    if text[first..].starts_with(is_unspaced) {
+        // Each letter may have a mark.
+        let longest = text[first..].char_indices().nth(2 * MAX_QUERY_CHARS);
+        reason = longest.map_or(reason, |(at, _)| reason.min(first + at));
     }
+    end = end.max(reason);
 
     let marked: Vec<(usize, usize)> = spans
         .iter()
-        .copied()
-        .filter(|&(s, e)| s >= start && e <= end && hit(&text[s..e]))
+        .filter(|&&(s, e)| s < end && e > start)
+        .flat_map(|&(s, e)| {
+            let parts = hit(&text[s..e]).into_iter();
+            parts.map(move |part| (s + part.start, s + part.end))
+        })
+        // A run, and a match in it, may go on past the window's edge.
+        .filter(|&(s, e)| s < end && e > start)
+        .map(|(s, e)| (s.max(start), e.min(end)))
         .collect();
 
     let mut out = String::new();
@@ -1041,6 +1595,10 @@ fn markdown_syntax(text: &str) -> HashSet<usize> {
 mod tests {
     use super::*;
 
+    fn without_addresses(text: &str) -> Cow<'_, str> {
+        without(text, &addresses_in(text))
+    }
+
     /// An `origin` shared by an assistant message and the user messages
     /// it covers is one allocation, counted once; a distinct map counts
     /// on its own.
@@ -1099,6 +1657,188 @@ mod tests {
     fn slice16(text: &str, [from, to]: Range16) -> String {
         let units: Vec<u16> = text.encode_utf16().collect();
         String::from_utf16(&units[from..to]).expect("valid utf-16 slice")
+    }
+
+    /// Marks the whole of each accepted word.
+    fn whole(hit: impl Fn(&str) -> bool) -> impl Fn(&str) -> Vec<Range<usize>> {
+        move |word| hit(word).then_some(0..word.len()).into_iter().collect()
+    }
+
+    /// The tier `asked` reaches in a message, and what its excerpt marks.
+    fn found(asked: &str, said: &str) -> Option<(Tier, Vec<String>)> {
+        let hit = match_doc(&query(asked), "Misc", &doc(&[(said, SnippetRole::User)]))?;
+        let snippet = hit.snippet.expect("a message was hit");
+        let marked = snippet.ranges.iter().map(|r| slice16(&snippet.text, *r));
+        Some((hit.tier, marked.collect()))
+    }
+
+    #[test]
+    fn accents_do_not_count() {
+        for (asked, said, marked) in [
+            ("cafe", "im Café", "Café"),
+            ("café", "the cafe", "cafe"),
+            // An accent of its own, as in file names from a Mac.
+            (
+                "resume",
+                "my Re\u{301}sume\u{301}.pdf",
+                "Re\u{301}sume\u{301}",
+            ),
+            (
+                "résumé",
+                "my Re\u{301}sume\u{301}.pdf",
+                "Re\u{301}sume\u{301}",
+            ),
+            ("uber", "Über uns", "Über"),
+            ("ueber", "Über uns", "Über"),
+            ("über", "Ueber uns", "Ueber"),
+            ("strasse", "die Straße", "Straße"),
+            ("groesse", "die Größenordnung", "Größenordnung"),
+            ("lodz", "nach Łódź", "Łódź"),
+            // Both at once, and each spelled out in another place.
+            ("uebercafe", "im Übercafé", "Übercafé"),
+            ("maedchenbücher", "die Mädchenbuecher", "Mädchenbuecher"),
+        ] {
+            let hit = found(asked, said);
+            assert_eq!(
+                hit,
+                Some((Tier::ContentPhrase, vec![marked.to_string()])),
+                "{asked} in {said}"
+            );
+        }
+        // "ue" is an umlaut only where one is written.
+        assert_eq!(found("due", "durch"), None);
+        // No typo counts across spellings.
+        for (asked, said) in [
+            ("user", "über"),
+            ("über", "user"),
+            ("tür", "terminal"),
+            ("fuel", "für"),
+        ] {
+            assert_eq!(found(asked, said), None, "{asked} in {said}");
+        }
+        // Another letter in Russian, not an accent.
+        assert_eq!(found("мои", "мой"), None);
+        let title = match_doc(&query("ueber uns"), "Über uns", &SearchDoc::default()).unwrap();
+        assert_eq!(title.tier, Tier::TitleWords);
+        let title = match_doc(&query("uber uns"), "Über uns", &SearchDoc::default()).unwrap();
+        assert_eq!(title.tier, Tier::TitlePhrase);
+    }
+
+    #[test]
+    fn a_word_is_found_in_text_without_spaces() {
+        let hit = |marked: &str| Some((Tier::ContentPhrase, vec![marked.to_string()]));
+        assert_eq!(found("搜索", "请修复搜索结果。"), hit("搜索"));
+        assert_eq!(found("検索", "🚀 この検索を直す"), hit("検索"));
+        assert_eq!(found("搜索", "请修复结果"), None);
+        assert_eq!(found("readme", "把README更新一下"), hit("README"));
+        // Each place in a run, and nothing between them.
+        let (tier, marked) = found("修复 结果", "请修复搜索结果和结果").unwrap();
+        assert_eq!(tier, Tier::ContentWords);
+        assert_eq!(marked, ["修复", "结果", "结果"]);
+        assert_eq!(found("人々", "人は時々"), None);
+        // Thai with its tone marks, and Japanese as a Mac writes a file name.
+        assert_eq!(found("น้ำ", "ดื่มน้ำ"), hit("น้ำ"));
+        assert_eq!(found("น้ำ", "นาำ"), None);
+        let decomposed = "デバッグ";
+        assert_eq!(found("デバッグ", decomposed), hit(decomposed));
+        // Korean has spaces: a word is found by its start, not inside another.
+        assert_eq!(found("검색", "검색을 고쳐"), hit("검색을"));
+        assert_eq!(found("색을", "검색을 고쳐"), None);
+        let title = match_doc(&query("结果"), "搜索结果页面", &SearchDoc::default()).unwrap();
+        assert_eq!(title.title_ranges, [[2, 4]]);
+        let marked = |asked: &str, title: &str| {
+            let found = match_doc(&query(asked), title, &SearchDoc::default());
+            found.unwrap().title_ranges
+        };
+        // Where it stands, also when the title writes its marks apart.
+        let apart = "前テ\u{3099}ハ\u{3099}ック\u{3099}後";
+        assert_eq!(marked("デバッグ", apart), [[1, 8]]);
+        assert_eq!(marked("人人", "人人人"), [[0, 3]]);
+        // A typo only in a run that is as long as what was asked for.
+        assert_eq!(marked("搜索结果", "搜索结里"), [[0, 4]]);
+        assert_eq!(found("搜索结果", "搜索结里和别的"), None);
+    }
+
+    // Prevents: a mark that stands alone, of which nothing is left without
+    // accents, found at the start of every word.
+    #[test]
+    fn a_mark_alone_is_no_word() {
+        for mark in ["\u{345}", "\u{363}", "\u{301}"] {
+            assert!(Query::parse(mark).unwrap().is_none(), "{mark:?}");
+        }
+        assert_eq!(words("\u{363}a b"), [(2, 3), (4, 5)]);
+    }
+
+    // Prevents: a snippet as long as a whole text without spaces, and one that
+    // marks nothing.
+    #[test]
+    fn a_long_run_without_spaces_is_cut_around_the_match() {
+        let text = format!("{}搜索{}", "请修复".repeat(200), "结果".repeat(300));
+        let entries = transcript(&[("v1", None, "assistant", None, text.as_str())]);
+        let doc = SearchDoc::from_entries(&entries);
+        let snippet = match_doc(&query("搜索"), "Misc", &doc).unwrap();
+        let snippet = snippet.snippet.unwrap();
+        assert!(snippet.text.chars().count() <= SNIPPET_LENGTH + 2);
+        let [[from, to]] = snippet.ranges[..] else {
+            panic!("{:?}", snippet.ranges)
+        };
+        // All of them are one UTF-16 unit.
+        let shown: String = snippet.text.chars().skip(from).take(to - from).collect();
+        assert_eq!(shown, "搜索");
+        assert!(from >= SNIPPET_BEFORE - 1, "{from}");
+        // Also behind a word, and when all of it is what was asked for.
+        for (asked, text) in [
+            (
+                "搜索",
+                format!("Hi 请修复请修复请修复请修复搜索{}", "结果".repeat(300)),
+            ),
+            ("搜搜", "搜".repeat(20_000)),
+        ] {
+            let entries = transcript(&[("v1", None, "assistant", None, text.as_str())]);
+            let found = match_doc(&query(asked), "Misc", &SearchDoc::from_entries(&entries));
+            let snippet = found.unwrap().snippet.unwrap();
+            let length = snippet.text.chars().count();
+            assert!(
+                (SNIPPET_LENGTH..=SNIPPET_LENGTH + 2).contains(&length),
+                "{length}"
+            );
+            assert_eq!(snippet.ranges.len(), 1, "{asked}");
+        }
+        // The window ends within the second match: what is left of it is marked.
+        let please = |count| "请".repeat(count);
+        let text = format!("{}搜索{}搜索{}", please(200), please(117), please(100));
+        let entries = transcript(&[("v1", None, "assistant", None, text.as_str())]);
+        let found = match_doc(&query("搜索"), "Misc", &SearchDoc::from_entries(&entries));
+        let ranges = found.unwrap().snippet.unwrap().ranges;
+        assert_eq!(ranges, [[41, 43], [160, 161]]);
+        // A mark that makes another letter of the first one: its place isn't known.
+        let text = format!("か\u{3099}{}", "あ".repeat(20_000));
+        let entries = transcript(&[("v1", None, "assistant", None, text.as_str())]);
+        let found = match_doc(&query("か"), "Misc", &SearchDoc::from_entries(&entries));
+        let shown = found.unwrap().snippet.unwrap().text;
+        assert!(shown.chars().count() <= 2 * MAX_QUERY_CHARS + 2);
+        // What was asked for is there to its end, however long it is.
+        let asked = format!("{}索", "搜".repeat(129));
+        let text = format!("{}{asked}{}", "请".repeat(200), "果".repeat(200));
+        let entries = transcript(&[("v1", None, "assistant", None, text.as_str())]);
+        let found = match_doc(&query(&asked), "Misc", &SearchDoc::from_entries(&entries));
+        let snippet = found.unwrap().snippet.unwrap();
+        let [[from, to]] = snippet.ranges[..] else {
+            panic!("{:?}", snippet.ranges)
+        };
+        let shown: String = snippet.text.chars().skip(from).take(to - from).collect();
+        assert_eq!(shown, asked);
+    }
+
+    // Prevents: an accent of a rarer kind that makes a word another one.
+    #[test]
+    fn every_accent_of_a_latin_letter_is_left_out() {
+        for accent in ['\u{301}', '\u{1ab0}', '\u{1dc4}', '\u{20d7}', '\u{fe20}'] {
+            assert_eq!(plain(&format!("a{accent}b")), "ab", "{accent:?}");
+        }
+        for word in ["й", "が", "ไม่", "नि"] {
+            assert_eq!(plain(word), word);
+        }
     }
 
     #[test]
@@ -1192,7 +1932,7 @@ mod tests {
             "tail ".repeat(60)
         );
         let at = long.find("needle").unwrap();
-        let (text, ranges) = snippet_of(&long, at, |w| w == "needle");
+        let (text, ranges) = snippet_of(&long, at..at + 6, whole(|w| w == "needle"));
         assert!(text.starts_with('…'), "{text}");
         assert!(text.ends_with('…'), "{text}");
         assert!(!text.contains("  "), "{text}");
@@ -1204,7 +1944,7 @@ mod tests {
     #[test]
     fn snippets_read_as_prose_not_markdown() {
         let text = "## Where to start\n- `onboarding.yaml`: the **setup** flow\n> quoted 2 * 3";
-        let (out, ranges) = snippet_of(text, 0, |w| w == "onboarding");
+        let (out, ranges) = snippet_of(text, 0..0, whole(|w| w == "onboarding"));
         assert_eq!(
             out,
             "Where to start onboarding.yaml: the setup flow quoted 2 * 3"
@@ -1216,7 +1956,7 @@ mod tests {
     fn the_anchor_word_stays_in_the_window_however_long() {
         let text = format!("before needle{}", "x".repeat(200));
         let at = text.find("needle").unwrap();
-        let (out, ranges) = snippet_of(&text, at, |w| w.starts_with("needle"));
+        let (out, ranges) = snippet_of(&text, at..text.len(), whole(|w| w.starts_with("needle")));
         assert_eq!(ranges.len(), 1, "{out}");
         assert!(slice16(&out, ranges[0]).starts_with("needle"));
     }
@@ -1233,9 +1973,9 @@ mod tests {
 
     #[test]
     fn ranges_count_utf16_units() {
-        let (text, ranges) = snippet_of("🚀 ship the rocket", 0, |w| w == "rocket");
+        let (text, ranges) = snippet_of("🚀 ship the rocket", 0..0, whole(|w| w == "rocket"));
         assert_eq!(slice16(&text, ranges[0]), "rocket");
-        let ranges = mark("🚀 Rocket launch", |w| w == "Rocket");
+        let ranges = mark("🚀 Rocket launch", whole(|w| w == "Rocket"));
         assert_eq!(slice16("🚀 Rocket launch", ranges[0]), "Rocket");
     }
 
@@ -1334,6 +2074,31 @@ mod tests {
         assert!(!needs_texts(&query("walrus"), "The walrus", &doc), "titled");
         assert!(match_doc(&query("walrus"), "The walrus", &doc).is_some());
         assert!(match_doc(&query("penguin"), "notes", &doc).is_none());
+    }
+
+    // Prevents: a chat that is found only while its texts are in memory.
+    #[test]
+    fn a_doc_without_its_texts_goes_by_the_same_words() {
+        for (asked, said, is_found) in [
+            ("cafe", "im Café", true),
+            ("café", "the cafe", true),
+            ("resume", "my Re\u{301}sume\u{301}.pdf", true),
+            ("ueber", "Über uns", true),
+            ("検索", "この検索を直す", true),
+            ("readme", "把README更新一下", true),
+            ("น้ำ", "ดื่มน้ำ", true),
+            ("user", "über", false),
+            ("мои", "мой", false),
+            ("人々", "人は時々", false),
+            ("색을", "검색을 고쳐", false),
+        ] {
+            let mut doc = doc(&[(said, SnippetRole::User)]);
+            let found = match_doc(&query(asked), "Misc", &doc);
+            assert_eq!(found.is_some(), is_found, "{asked} in {said}");
+            doc.drop_texts();
+            let needed = needs_texts(&query(asked), "Misc", &doc);
+            assert_eq!(needed, is_found, "{asked} in {said}, dropped");
+        }
     }
 
     #[test]
@@ -1499,5 +2264,114 @@ mod tests {
         assert_eq!(doc.messages.len(), 2);
         assert!(doc.vocabulary.iter().any(|word| word == "streamline"));
         assert!(!doc.vocabulary.iter().any(|word| word == "secretword"));
+    }
+
+    // Prevents: `github` finds every chat with a link, and the excerpt shows
+    // an address the chat doesn't.
+    #[test]
+    fn a_link_is_searched_by_its_words() {
+        let entries = transcript(&[(
+            "v1",
+            None,
+            "assistant",
+            None,
+            "See [the **plan**](https://github.com/acme/walrus/pull/7 \"Pull 7\") first",
+        )]);
+        let doc = SearchDoc::from_entries(&entries);
+        assert!(match_doc(&query("github"), "Misc", &doc).is_none());
+        assert!(match_doc(&query("walrus"), "Misc", &doc).is_none());
+        let found = match_doc(&query("plan first"), "Misc", &doc).unwrap();
+        assert_eq!(found.tier, Tier::ContentPhrase);
+        assert_eq!(found.snippet.unwrap().text, "See the plan first");
+    }
+
+    #[test]
+    fn only_what_a_chat_does_not_show_is_left_out() {
+        for (text, shown) in [
+            ("[PR](https://x.y)s", "PRs"),
+            ("a ![diagram](/tmp/a.png) b", "a diagram(a.png) b"),
+            ("![x](data:image/png;base64,iVBOR/w0KG)", "x()"),
+            ("![](https://x.y/) ![]()", "() ()"),
+            ("![a](https://x.y/b.png?z=c/d \"e / f\") g", "a(b.png) g"),
+            ("![a](</b c/d e.png>)", "a(d e.png)"),
+            ("[the\nplan](https://x.y/1) b", "the\nplan b"),
+            ("- a ` b\n- [c](/d) and `e`", "- a ` b\n- c and `e`"),
+            (
+                "```diff\n- ```\n[a](b)\n```\n[c](d)",
+                "```diff\n- ```\n[a](b)\n```\nc",
+            ),
+            ("[[1]](https://x.y/a_(b)) c", "[1] c"),
+            ("[![build](a.svg)](https://x.y)", "build(a.svg)"),
+            ("[a](<b c>) [d]( e 'f' )", "a d"),
+            ("> - [é](/ü) ö", "> - é ö"),
+            // Links hold no links, and pictures may.
+            ("[a [b](/c)](d)", "[a b](d)"),
+            ("![a [b](/c)](d.png)", "a b(d.png)"),
+            ("![a [b [c](/d)](e)](f.png)", "a [b c](e)(f.png)"),
+            ("[a [b](/c)](d) [e](/f)", "[a b](d) e"),
+            ("\\![a](/b)", "\\!a"),
+            // A line that names an address for later is not shown.
+            (
+                "[a][1] b\n\n[1]: https://x.y/c\n[2]: <d> 'e'\n",
+                "[a][1] b\n\n",
+            ),
+            ("[1]: https://x.y (Pull 7)\n", ""),
+            ("## a\n[1]: https://x.y\nb", "## a\nb"),
+            ("a\n===\n[1]: https://x.y\nb", "a\n===\nb"),
+            ("## [a](/b)\n[c](/d)", "## a\nc"),
+            ("- a\n\n    [b](/c)", "- a\n\n    b"),
+            ("a\n    [b](/c)", "a\n    b"),
+        ] {
+            assert_eq!(without_addresses(text), shown);
+        }
+        for shown_as_written in [
+            "https://x.y/walrus",
+            "`handlers[name](event)`",
+            "``a ` [b](c)``",
+            "```js\nrun[name](event)\n```",
+            "> ~~~\n> run[name](event)\n> ```\n> run[name](event)",
+            "\\[a](b)",
+            "[1](see below)",
+            "[a](b",
+            "[plan](<https://x.y/walrus\naddress>)",
+            "[plan](<https://x.y/walrus\r\naddress>)",
+            "a](b)",
+            "[a]\n(b)",
+            "[a\n\nb](c)",
+            "1. ```js\n   run[name](event)\n   ```",
+            "- ~~~\n  run[name](event)",
+            "    run[name](event)\n\n    run[name](event)",
+            "- a\n\nb\n\n\trun[name](event)",
+            "    ```\n    [a](b)",
+            "[^1]: a note",
+            "[1]: more than an address",
+            "a\n[1]: https://x.y",
+            "#a\n[1]: https://x.y",
+            "[Bob]: yes (I think) we should ship the walrus",
+            "[a]: b \"c",
+            "[a]: b (",
+            "# a\n    run[name](event)",
+        ] {
+            assert_eq!(without_addresses(shown_as_written), shown_as_written);
+        }
+        // Prevents: one message that holds up every search. Each of these openers
+        // looked through all that came after it.
+        let openers: String = (1..1000).map(|n| "`".repeat(n) + "x").collect();
+        let begun = std::time::Instant::now();
+        let many = format!("{}{}", "[".repeat(200_000), "[a](b)".repeat(20_000));
+        without_addresses(&many);
+        let pictures = format!("{}{}", "[".repeat(50_000), "](data:".repeat(50_000));
+        assert_eq!(without_addresses(&pictures), pictures);
+        assert_eq!(
+            without_addresses(&format!("{openers}[a](b)")),
+            format!("{openers}a")
+        );
+        assert!(begun.elapsed().as_secs() < 3, "{:?}", begun.elapsed());
+        let long = format!("![a](data:image/png;base64,{}) b", "A".repeat(9000));
+        assert_eq!(without_addresses(&long), "a() b");
+        assert_eq!(
+            without_addresses("```\n[a](b)\n```\n[c](d)"),
+            "```\n[a](b)\n```\nc"
+        );
     }
 }

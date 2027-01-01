@@ -9,6 +9,7 @@ import {
   isMissingFunctionError,
   listSessions,
   loadMoreSessions,
+  searchSessions,
   sessionListHasMore,
   setSessionDraft,
 } from './api'
@@ -268,6 +269,45 @@ describe('listSessions', () => {
     await expect(loadMoreSessions()).rejects.toThrow('offline')
     expect(sessionListHasMore()).toBe(true)
     expect((await loadMoreSessions())[0].session_id).toBe('chat-200')
+  })
+})
+
+describe('searchSessions', () => {
+  // Without it every letter's search runs to its end beside the next one's.
+  it('says which window searches', async () => {
+    const call = vi.fn().mockResolvedValue({ results: [] })
+    const client = { call, browserId: 'b1' }
+    vi.mocked(getIiiClient).mockResolvedValue(client as never)
+    const asked = { query: 'walrus', limit: 20, roots: true }
+    await searchSessions('walrus')
+    expect(call).toHaveBeenLastCalledWith(
+      'session::search',
+      { ...asked, archived: 'exclude', searcher: 'b1' },
+      { timeoutMs: 5_000 },
+    )
+    // The archive is searched beside it, and must not end it.
+    await searchSessions('walrus', { archived: 'only' })
+    expect(call).toHaveBeenLastCalledWith(
+      'session::search',
+      { ...asked, archived: 'only', searcher: 'b1:archive' },
+      { timeoutMs: 5_000 },
+    )
+  })
+
+  // Prevents: no hits for what is typed, because the search of the letter
+  // before arrived later and ended this one.
+  it('asks again when it was ended and is still wanted', async () => {
+    const hit = { session_id: 's1' }
+    const call = vi.fn()
+    vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+    const ended = { results: [], superseded: true }
+    call.mockResolvedValueOnce(ended).mockResolvedValueOnce({ results: [hit] })
+    expect(await searchSessions('walrus')).toEqual([hit])
+
+    call.mockClear().mockResolvedValue(ended)
+    const signal = AbortSignal.abort()
+    expect(await searchSessions('walrus', { signal })).toEqual([])
+    expect(call).toHaveBeenCalledTimes(1)
   })
 })
 

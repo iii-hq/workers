@@ -23,6 +23,7 @@ import {
   File,
   MessageSquareText,
   Search,
+  Settings,
   SquareChevronRight,
   SquareFunction,
   X,
@@ -86,6 +87,7 @@ import {
   matchRanges,
   type PaletteEntry,
   type PaletteKind,
+  type PaletteLiveAnswer,
   type PaletteLiveSearch,
   parseQuery,
   readEngine,
@@ -106,6 +108,7 @@ const FILTERS: Array<{ id: PaletteKind | 'all'; label: string }> = [
   { id: 'workspace', label: 'Workspaces' },
   { id: 'command', label: 'Commands' },
   { id: 'action', label: 'Actions' },
+  { id: 'setting', label: 'Settings' },
   { id: 'file', label: 'Files' },
 ]
 
@@ -132,6 +135,7 @@ const KIND_ACTION: Record<PaletteKind, string> = {
   workspace: 'Switch workspace',
   command: 'Run command',
   action: 'Run action',
+  setting: 'Open setting',
   file: 'Open file',
   item: 'Open',
 }
@@ -172,6 +176,7 @@ const KIND_ICON = {
   workspace: AppWindow,
   command: SquareChevronRight,
   action: Zap,
+  setting: Settings,
   file: File,
   item: Circle,
 } as const
@@ -373,21 +378,24 @@ export interface CommandPaletteProps {
 /** Shortest query the live search is asked for: one letter matches half
  *  of every transcript. */
 const LIVE_SEARCH_MIN = 2
-const NO_LIVE_ANSWER = { text: '', entries: [] as PaletteEntry[], unread: 0 }
+const NO_LIVE_ANSWER: PaletteLiveAnswer & { text: string } = {
+  text: '',
+  entries: [],
+  unread: 0,
+}
 
 /** How long nobody types before a screen reader hears what is missing: each
  *  letter is a query of its own, with an answer of its own. */
 const QUIET_MS = 1_000
 
-/** Matching chats that could not be loaded: "No results" alone would say that
- *  there are none. */
-function UnreadChats({ count }: { count: number }) {
-  const text =
-    count === 0
-      ? ''
-      : count === 1
-        ? 'Couldn’t load a matching chat.'
-        : `Couldn’t load ${count} matching chats.`
+/** Matching chats that could not be loaded, and what could not be searched:
+ *  "No results" alone would say that there are none. */
+function UnreadChats({ count, missed }: { count: number; missed?: string }) {
+  const unread =
+    count === 1
+      ? 'Couldn’t load a matching chat.'
+      : `Couldn’t load ${count} matching chats.`
+  const text = [count > 0 ? unread : '', missed ?? ''].filter(Boolean).join(' ')
   const [heard, setHeard] = useState('')
   useEffect(() => {
     // Emptied at once, or the same words for the next query are no news.
@@ -435,16 +443,13 @@ export function CommandPalette({
   const [active, setActive] = useState(0)
   // The lit row's id: see `select` and `restart` below.
   const activeIdRef = useRef<string | null>(null)
+  const litIdRef = useRef<string | null>(null)
   const [engineEntries, setEngineEntries] = useState<PaletteEntry[]>([])
   const [engineError, setEngineError] = useState<string | null>(null)
   const [sourceEntries, setSourceEntries] = useState<PaletteEntry[]>([])
   // Live rows remember the query they answered: rows for "alpha" must not
   // stand in the list once the query reads "beta".
-  const [liveAnswer, setLiveAnswer] = useState<{
-    text: string
-    entries: PaletteEntry[]
-    unread: number
-  }>(NO_LIVE_ANSWER)
+  const [liveAnswer, setLiveAnswer] = useState(NO_LIVE_ANSWER)
   const [searching, setSearching] = useState(false)
   const [recents, setRecents] = useState<RecentEntry[]>([])
   const [numbering, setNumbering] = useState(false)
@@ -548,13 +553,32 @@ export function CommandPalette({
         .catch(() => {})
         .finally(settle)
       // A live search that fails leaves the local rows standing.
-      const fromLive = askLive
-        ? liveSearch({ text, signal: controller.signal })
+      let some = false
+      const show = (answer: PaletteLiveAnswer) => {
+        if (controller.signal.aborted) return
+        // Rows come in between: Enter still opens the one that was lit.
+        if (some) activeIdRef.current ??= litIdRef.current
+        some = answer.entries.length > 0
+        setLiveAnswer({ text, ...answer })
+      }
+      const fromLive: ReturnType<PaletteLiveSearch> = askLive
+        ? liveSearch({
+            text,
+            signal: controller.signal,
+            onRows: (entries) => show({ entries, unread: 0 }),
+          })
         : Promise.resolve(NO_LIVE_ANSWER)
       void fromLive
-        .then(({ entries, unread }) => {
-          if (!controller.signal.aborted)
-            setLiveAnswer({ text, entries, unread })
+        .then(async ({ more, ...first }) => {
+          show(first)
+          // Without it the rows above stand as they are.
+          const rest = await more?.catch(() => null)
+          if (!rest) return
+          show({
+            entries: [...first.entries, ...rest.entries],
+            unread: first.unread + rest.unread,
+            missed: rest.missed,
+          })
         })
         .catch(() => {
           if (!controller.signal.aborted) setLiveAnswer(NO_LIVE_ANSWER)
@@ -621,9 +645,19 @@ export function CommandPalette({
     parsed.text.length >= LIVE_SEARCH_MIN && liveAnswer.text === parsed.text
       ? liveAnswer
       : NO_LIVE_ANSWER
-  const live = answered.entries
-  const unreadChats =
-    !parsed.kinds || parsed.kinds.has('chat') ? answered.unread : 0
+  // A chat may get its name while its row is on screen: the console's own row
+  // has it, and the ranges only fit the title they were measured on.
+  const live = useMemo(() => {
+    const titles = new Map(localEntries.map(({ id, title }) => [id, title]))
+    return answered.entries.map((entry) => {
+      const title = titles.get(entry.id) ?? entry.title
+      return title === entry.title
+        ? entry
+        : { ...entry, title, titleRanges: undefined }
+    })
+  }, [answered, localEntries])
+  const chatsAnswered =
+    !parsed.kinds || parsed.kinds.has('chat') ? answered : NO_LIVE_ANSWER
   const liveIds = useMemo(() => new Set(live.map((entry) => entry.id)), [live])
   const searchable = useMemo(
     () =>
@@ -696,6 +730,10 @@ export function CommandPalette({
       at !== -1 ? at : current < flat.length ? current : 0,
     )
   }, [flat])
+
+  useEffect(() => {
+    litIdRef.current = flat[active]?.id ?? null
+  }, [flat, active])
 
   if (!open) return null
 
@@ -959,7 +997,10 @@ export function CommandPalette({
             {registryNotice}
           </div>
         ) : null}
-        <UnreadChats count={unreadChats} />
+        <UnreadChats
+          count={chatsAnswered.unread}
+          missed={chatsAnswered.missed}
+        />
         <div
           ref={listRef}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5"

@@ -64,6 +64,10 @@
 - **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
   where you put it, with its name and the picture itself, small. One tap opens it. Before, all chips
   moved to a row above the words. The same after a reload and in a fork, and in the message box.
+- **The palette's search finds archived chats.** The best ten stand below the other chats and say
+  "Archived". One opens in a panel of its own and stays in the archive.
+- **The palette's search finds chats, not their sub-agents.** They repeat their chat's words, and
+  many of them pushed the chat itself out of the list. They open from their chat, as before.
 - **The agent takes the picture you point at in your sentence.** "Make [shop.png] look like
   [bikes.png]" reaches it as one sentence with both names, and each picture comes with its name, in
   the order of the sentence. The console writes `@attachment(id="…")` where a chip stands, as the
@@ -104,6 +108,9 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **⌘K finds settings.** Type "theme", "clock" or "shared folders" and the row of Settings › General
+  is among the results; Enter opens Settings at that row. Only rows this engine shows are listed.
+  The filter "Settings" shows them alone.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
@@ -230,6 +237,9 @@
   storage link is one too.
 - **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
   applied to it, so it looked like one that can be used.
+- **Chats found by search show at once.** Only a chat that has to be read first comes a moment
+  later; before, one slow read held all of them back for up to two seconds. The palette reads 8 at a
+  time at most, none for a query that was typed past, and each only once while it is open.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only

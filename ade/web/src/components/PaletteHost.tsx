@@ -56,11 +56,17 @@ import {
 } from '@/lib/onboarding/open'
 import { usePageCommands } from '@/lib/page-commands'
 import { chatSearchEntries } from '@/lib/palette/chat-search'
+import { keptReads } from '@/lib/palette/kept-reads'
 import { usePaletteSources } from '@/lib/palette/providers'
+import { settingEntries } from '@/lib/palette/settings'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
 import { type HeldChats, withUnlistedChats } from '@/lib/palette/unlisted-chats'
 import { formatRelative } from '@/lib/relative-age'
-import { getSession, searchSessions } from '@/lib/sessions/api'
+import {
+  getSession,
+  type SessionSearchHit,
+  searchSessions,
+} from '@/lib/sessions/api'
 import { useExtPages } from '@/lib/ui-slots'
 import {
   providerIdForRegistryWorker,
@@ -72,6 +78,7 @@ import {
   tabLabel,
   type WorkspaceTab,
 } from '@/lib/workspace-tabs'
+import { useGeneralSearchFields } from '@/pages/Configuration/lib/use-general-search-fields'
 import { setPendingWorkerSearch } from '@/pages/Workers/pending-selection'
 import type { Conversation } from '@/types/chat'
 
@@ -141,6 +148,8 @@ const PAGE_ACTIONS: Partial<Record<string, KeybindingActionId>> = {
 /** As many as `session::search` gives: side chats are taken out afterwards, and
  *  each repeats what its conversation says. */
 const CHAT_HITS = 100
+/** The best few of the archive, which stand below every other chat. */
+const ARCHIVED_ROWS = 10
 
 /** The chats this client holds, and which of them search may show. */
 function heldChats(conversations: readonly Conversation[]): HeldChats {
@@ -200,11 +209,14 @@ export function PaletteHost({
   const {
     conversations,
     select,
+    openConversationInPanel,
     createNew,
     active,
     backend,
     presentProviders,
+    approvalGateAvailable,
   } = useConversationsCtx()
+  const settingFields = useGeneralSearchFields(approvalGateAvailable)
   const live = backend.id === 'real'
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
@@ -252,21 +264,72 @@ export function PaletteHost({
   // each time would not answer until the chat was done.
   const conversationsRef = useRef(conversations)
   conversationsRef.current = conversations
+  // What was read about a chat holds while the palette is open.
+  const readsRef = useRef(keptReads(getSession))
+  useEffect(() => {
+    if (!open) readsRef.current = keptReads(getSession)
+  }, [open])
   const liveSearch = useCallback<PaletteLiveSearch>(
-    async ({ text, signal }) => {
+    async ({ text, signal, onRows }) => {
       if (!live) return { entries: [], unread: 0 }
-      const hits = await searchSessions(text, { limit: CHAT_HITS })
-      if (signal.aborted) return { entries: [], unread: 0 }
-      const held = heldChats(conversationsRef.current)
-      const { chats, unread } = await withUnlistedChats(
-        hits,
-        held,
-        getSession,
-        signal,
-      )
-      return { entries: chatSearchEntries(hits, chats, openChat), unread }
+      const rows = async (
+        hits: SessionSearchHit[],
+        open: (id: string) => void,
+        archived = false,
+      ) => {
+        if (signal.aborted) return { entries: [], unread: 0 }
+        const held = heldChats(conversationsRef.current)
+        const { chats, unread } = await withUnlistedChats(
+          hits,
+          held,
+          readsRef.current,
+          {
+            signal,
+            onKnown: archived
+              ? undefined
+              : (chats) => onRows?.(chatSearchEntries(hits, chats, open)),
+          },
+        )
+        return {
+          entries: chatSearchEntries(hits, chats, open, archived),
+          unread,
+        }
+      }
+      const hits = await searchSessions(text, { limit: CHAT_HITS, signal })
+      const found = await rows(hits, openChat)
+      if (signal.aborted) return found
+      const inArchive = async () => {
+        const all = await searchSessions(text, {
+          limit: CHAT_HITS,
+          archived: 'only',
+          signal,
+        })
+        // A session-manager from before the archive answers with every chat.
+        const known = new Set(hits.map((hit) => hit.session_id))
+        for (const { id } of conversationsRef.current) known.add(id)
+        const { entries, unread } = await rows(
+          all.filter((hit) => !known.has(hit.session_id)),
+          // As a link to one opens it. The chat in front stays there.
+          openConversationInPanel,
+          true,
+        )
+        return { entries: entries.slice(0, ARCHIVED_ROWS), unread }
+      }
+      return {
+        ...found,
+        more: inArchive().catch((err) => {
+          // Nobody waits for the answer to a query that was typed past.
+          if (!signal.aborted)
+            console.warn('[palette] could not search the archive', err)
+          return {
+            entries: [],
+            unread: 0,
+            missed: 'Couldn’t search the archive.',
+          }
+        }),
+      }
     },
-    [live, openChat],
+    [live, openChat, openConversationInPanel],
   )
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `open` re-asks each command's `enabled` when the palette opens.
@@ -296,9 +359,10 @@ export function PaletteHost({
       }
     })
 
-    // A side chat opens from its conversation's side panel, not from here.
+    // A side chat opens from its conversation's side panel and a sub-agent
+    // from its chat, not from here.
     const chats: PaletteEntry[] = hideSideChats(conversations)
-      .filter((conversation) => !conversation.draft)
+      .filter((chat) => !chat.draft && !chat.spawnedBy)
       .slice(0, 40)
       .map((conversation) => ({
         id: `chat:${conversation.id}`,
@@ -464,7 +528,7 @@ export function PaletteHost({
         kind: 'action',
         title: 'Open settings',
         detail: 'ADE and worker settings',
-        keywords: ['configuration', 'preferences', 'options'],
+        keywords: ['settings', 'configuration', 'preferences', 'options'],
         shortcut: bindingsFor('app.settings', platform)[0],
         icon: Settings,
         run: onOpenSettings,
@@ -545,11 +609,18 @@ export function PaletteHost({
     const actionTitles = new Set(
       actions.map((action) => action.title.toLowerCase()),
     )
-    const commands = pageCommandRows.filter(
-      (row) => !actionTitles.has(row.title.toLowerCase()),
-    )
+    const isNew = (row: PaletteEntry) =>
+      !actionTitles.has(row.title.toLowerCase())
+    const commands = pageCommandRows.filter(isNew)
 
-    return [...actions, ...commands, ...workspaces, ...pages, ...chats]
+    return [
+      ...actions,
+      ...commands,
+      ...workspaces,
+      ...pages,
+      ...chats,
+      ...settingEntries(settingFields).filter(isNew),
+    ]
   }, [
     screenOptions,
     extPageTitles,
@@ -569,6 +640,7 @@ export function PaletteHost({
     chromiumMissing,
     presentProviders,
     registryProviders,
+    settingFields,
   ])
 
   return (
