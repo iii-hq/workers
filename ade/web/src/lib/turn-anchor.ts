@@ -1,18 +1,36 @@
 import { belongsToEntry } from '@/lib/sessions/entry-mapper'
 import type { Message } from '@/types/chat'
 
+/** One text of an entry. Its id counts from the entry's start and can be another
+ *  text's once the chat is read again; its words stay. */
+export interface EntryText {
+  id: string
+  content: string
+}
+
 /**
  * The transcript row one entry lands on: the entry's first row, else the
  * call row its `function_result` was folded into. A result has no row of
  * its own, and what `harness::context-items` lists from a call (a fetched
  * page, a created pull request, a file a function wrote) names the result.
- * Null when no loaded row holds it.
+ * Null when no loaded row holds it. `text` picks one of the entry's rows.
  */
 export function entryAnchorMessageId(
   messages: ReadonlyArray<Message>,
   entryId: string,
+  text?: EntryText,
 ): string | null {
   if (!entryId) return null
+  if (text) {
+    const same = messages.filter(
+      (m) =>
+        m.role === 'assistant' &&
+        belongsToEntry(m.id, entryId) &&
+        m.content === text.content,
+    )
+    const meant = same.find((m) => m.id === text.id) ?? same[0]
+    if (meant) return meant.id
+  }
   const own = messages.find((m) => belongsToEntry(m.id, entryId))
   if (own) return own.id
   const call = messages.find(

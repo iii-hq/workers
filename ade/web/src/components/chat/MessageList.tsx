@@ -1833,6 +1833,7 @@ export function MessageList({
         >
           <Message
             message={summary}
+            sessionId={sessionId}
             copyText={copyText}
             agentName={agentName}
             showHeader={headerIds.has(summary.id)}

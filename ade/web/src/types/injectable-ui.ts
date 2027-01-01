@@ -714,6 +714,50 @@ export interface ComposerActionRegistration {
 }
 
 /**
+ * The finished text a reply action belongs to. A turn that wrote something,
+ * called functions and wrote again has a button under each text; `text` and
+ * `element()` are always that one text, never the whole turn.
+ */
+export interface ReplyActionProps {
+  sessionId: string
+  /** The entry's id in the session's transcript: `entry_id` of
+   *  `session::messages-tail`, the same after a reload. */
+  messageId: string
+  /** Tells an entry's texts apart, when it has more than one. A chat that is
+   *  read again (a reload, a new connection) can number them anew: then look
+   *  for the button with the same `messageId` and `text`. */
+  textId: string
+  /** What the agent wrote, in Markdown. Some agents don't say when a text is
+   *  done and add to it: the button is drawn again with the whole of it. */
+  text: string
+  /**
+   * The element `text` is drawn in; null while the reply isn't on the page. A
+   * long chat draws only the rows near the view, so ask each time. Read it,
+   * change nothing in it; a code block has its header and buttons in there too.
+   * It and `reveal` go on working after the button has left the page.
+   */
+  element(): HTMLElement | null
+  /** Brings the reply into view in its open chat, or once that chat is opened.
+   *  Only the newest request in the console counts. */
+  reveal(): void
+}
+
+/**
+ * A button under each finished text of a reply, after "Copy reply" and before the
+ * time: `Button` with `variant="quiet"` and `size="icon-xs"`, and a tooltip.
+ * One that renders `null` takes no room. The reply leaves the page when it is
+ * scrolled away, and its button with it: keep what is under way outside of the
+ * component. Duplicate `id`: last registration wins.
+ */
+export interface ReplyActionRegistration {
+  /** kebab-case; convention `<worker>-<name>`. */
+  id: string
+  /** Lower comes first; 100 without one, and those in registration order. */
+  order?: number
+  render: React.ComponentType<ReplyActionProps>
+}
+
+/**
  * Props a composer control receives: the active session, its live turn
  * state, and that session's metadata with a writer. The console persists
  * `setMetadata` through its own session-metadata writer (drafts included:
@@ -1002,6 +1046,8 @@ export interface Host {
     ): () => void
     registerComposerAction(action: ComposerActionRegistration): () => void
     registerComposerControl(control: ComposerControlRegistration): () => void
+    /** Feature-detect on older consoles. */
+    registerReplyAction?(action: ReplyActionRegistration): () => void
     /** Jump the sidebar to this session. Feature-detect on older consoles. */
     selectConversation?(sessionId: string): void
     /**

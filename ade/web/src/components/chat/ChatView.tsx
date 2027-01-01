@@ -4077,7 +4077,11 @@ export function ChatView({
       !chatFocus
         ? null
         : chatFocus.entryId
-          ? entryAnchorMessageId(conversation.messages, chatFocus.entryId)
+          ? entryAnchorMessageId(
+              conversation.messages,
+              chatFocus.entryId,
+              chatFocus.text,
+            )
           : turnAnchorMessageId(conversation.messages, chatFocus.turnId),
     [chatFocus, conversation.messages],
   )
