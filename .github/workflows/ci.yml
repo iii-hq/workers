@@ -263,6 +263,8 @@ jobs:
           )
           # Its end-to-end tests run State, whose build embeds its frontends.
           if [[ "$WORKER" == home ]]; then roots+=(../state); fi
+          # The same for the workers that backup loses and recovers.
+          if [[ "$WORKER" == backup ]]; then roots+=(../cron ../state ../storage ../queue); fi
 
           bundles=()
           for root in "${roots[@]}"; do
@@ -587,8 +589,6 @@ jobs:
           RESTIC_SHA256: 680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d
           RCLONE_VERSION: 1.76.1
           RCLONE_SHA256: 76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31
-          # The test opens no page, so the workers are built with placeholders.
-          SKIP_UI_BUILD: '1'
           # Shared, so that their common dependencies are built once.
           CARGO_TARGET_DIR: ${{ runner.temp }}/workers
         run: |
@@ -615,14 +615,6 @@ jobs:
             echo "III_ENGINE_BIN=$(command -v iii)"
           } >> "$GITHUB_ENV"
           for worker in secrets cron state storage queue; do
-            for page in "../$worker/ui" "../$worker/native-ui"; do
-              [[ -d "$page" ]] || continue
-              mkdir -p "$page/dist"
-              echo '// placeholder' > "$page/dist/page.js"
-              echo '// placeholder' > "$page/dist/native.js"
-              echo '[]' > "$page/dist/native.widgets.json"
-              touch "$page/dist/styles.css"
-            done
             cargo build --locked --manifest-path "../$worker/Cargo.toml" --bin "$worker"
             echo "III_${worker^^}_BIN=$CARGO_TARGET_DIR/debug/$worker" >> "$GITHUB_ENV"
           done
