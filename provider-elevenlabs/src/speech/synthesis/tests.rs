@@ -290,15 +290,67 @@ async fn timestamped_replies_are_bounded_before_decoding() {
     }
 }
 
-#[tokio::test]
-async fn an_unsupported_timestamp_endpoint_does_not_trigger_a_second_synthesis() {
-    let (host, log) = server(|_| (404, "{}".to_string())).await;
-    let plan = SpeakPlan::new(request(serde_json::json!({"text":"Hi", "words":true}))).unwrap();
-    let error = run(&host, plan).await.unwrap_err().to_string();
-    assert!(error.contains("HTTP 404"), "{error}");
-    let requests = log.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert!(requests[0].path.contains("/with-timestamps?"));
+#[tokio::test(flavor = "multi_thread")]
+async fn words_choose_one_endpoint_before_synthesis() {
+    use crate::test_bus::Bus;
+    use serde_json::json;
+
+    for (domain, config, timed, status) in [
+        ("elevenlabs.io", json!({}), true, 200),
+        ("api.us.elevenlabs.io", json!({}), true, 200),
+        ("other.example", json!({}), false, 200),
+        ("elevenlabs.io.example", json!({}), false, 200),
+        ("notelevenlabs.io", json!({}), false, 200),
+        ("other.example", json!({"word_times": true}), true, 200),
+        ("api.elevenlabs.io", json!({}), true, 404),
+        ("api.elevenlabs.io", json!({}), true, 405),
+    ] {
+        let (host, log) = server(move |_| -> Reply {
+            if status != 200 {
+                return (status, "{}".to_string()).into();
+            }
+            if !timed {
+                return (200, "audio/mpeg", &b"abc"[..]).into();
+            }
+            let reply = json!({
+                "audio_base64": "YWJj",
+                "alignment": {
+                    "characters": ["H", "i"],
+                    "character_start_times_seconds": [0.0, 0.1],
+                    "character_end_times_seconds": [0.1, 0.2]
+                }
+            });
+            (200, reply.to_string()).into()
+        })
+        .await;
+        let addr: std::net::SocketAddr = host.strip_prefix("http://").unwrap().parse().unwrap();
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .resolve(domain, addr)
+            .build()
+            .unwrap();
+        let url = format!("http://{domain}:{}/v1", addr.port());
+        let (bus, iii) = Bus::start(&url, Vec::new()).await;
+        *bus.config.lock().unwrap() = config;
+        let req = request(json!({"text": "Hi", "words": true}));
+        let result = speak(&iii, &http, &ScaffoldCache::new(), &Voices::default(), req).await;
+        let requests = log.lock().unwrap();
+        assert_eq!(requests.len(), 1, "{domain}");
+        let endpoint = if timed { "/with-timestamps" } else { "" };
+        assert_eq!(
+            requests[0].path,
+            format!("/v1/text-to-speech/{DEFAULT_VOICE_ID}{endpoint}?output_format=mp3_44100_128"),
+            "{domain}"
+        );
+        if status == 200 {
+            let out = result.unwrap();
+            assert_eq!(out.audio_base64, "YWJj");
+            assert_eq!(out.words.is_some(), timed, "{domain}");
+        } else {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains(&format!("HTTP {status}")), "{error}");
+        }
+    }
 }
 
 #[tokio::test]

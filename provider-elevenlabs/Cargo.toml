@@ -16,6 +16,7 @@ path = "src/main.rs"
 path = "src/lib.rs"
 
 [dependencies]
+iii-config-client = { path = "../crates/config-client" }
 llm-router = { path = "../llm-router", default-features = false }
 # Must match llm-router's pin (one iii-sdk per graph).
 iii-sdk = "=0.27.0"

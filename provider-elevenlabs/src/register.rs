@@ -240,6 +240,8 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     // llm-router is down, and every router start's ready event reaches it.
     observe_router_ready(&iii, surface::ON_ROUTER_READY_ID);
 
+    tokio::spawn(crate::configuration::register(iii.clone()));
+
     // Boot declare, off the boot path (a missing router must not block boot).
     tokio::spawn(declare_and_refresh(iii, http));
     Ok(())
