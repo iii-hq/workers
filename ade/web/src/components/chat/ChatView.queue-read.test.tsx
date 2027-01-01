@@ -427,17 +427,20 @@ it.each([
 it.each([
   ['found during the Stop', false],
   ['known before', true],
-])('a Stop leaves a message whose files it does not have in the queue: %s', async (_when, known) => {
-  const withFiles = [{ ...PLUMS, plain: false }]
-  await open()
-  await read(known ? withFiles : 'fail')
-  await stop()
-  if (!known) await read(withFiles)
-  expect(removeQueued).not.toHaveBeenCalled()
-  expect(mocks.draft).toBe('')
-  expect(abortRun).toHaveBeenCalledOnce()
-  expect(spoken()).toEqual([expect.stringContaining('could not pause')])
-})
+])(
+  'a Stop leaves a message whose files it does not have in the queue: %s',
+  async (_when, known) => {
+    const withFiles = [{ ...PLUMS, plain: false }]
+    await open()
+    await read(known ? withFiles : 'fail')
+    await stop()
+    if (!known) await read(withFiles)
+    expect(removeQueued).not.toHaveBeenCalled()
+    expect(mocks.draft).toBe('')
+    expect(abortRun).toHaveBeenCalledOnce()
+    expect(spoken()).toEqual([expect.stringContaining('could not pause')])
+  },
+)
 
 it('an Enter waits for the harness to answer the Stop', async () => {
   let stopped: () => void = () => {}
