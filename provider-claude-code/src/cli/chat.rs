@@ -239,12 +239,16 @@ impl Worker {
     }
 
     pub async fn append(&self, id: &str, entry_id: String, message: Value) {
+        self.append_checked(id, entry_id, message).await;
+    }
+
+    pub(crate) async fn append_checked(&self, id: &str, entry_id: String, message: Value) -> bool {
         let mut payload = json!({ "session_id": id, "entry_id": entry_id, "message": message });
         let origin = self.origin_of(id);
         if !origin.is_null() {
             payload["origin"] = origin;
         }
-        self.write("session::append", payload).await;
+        self.write("session::append", payload).await.is_some()
     }
 
     pub async fn notice(&self, id: &str, message: &str) {

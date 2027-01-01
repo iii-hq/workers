@@ -7,7 +7,7 @@
 //! and what an answer allows, is decided in one place for both.
 
 use super::open::Open;
-use crate::cli::chat::{bounded, stop_reason};
+use crate::cli::chat::{MAX_RESULT_CHARS, stop_reason};
 use crate::cli::config::{NS, PROVIDER};
 use crate::cli::hooks::Abort;
 use crate::cli::util::now_ms;
@@ -65,8 +65,11 @@ impl Worker {
         let event = event(&request, session.as_deref());
         let (me, open, conversation) = (self.clone(), open.clone(), id.to_string());
         tokio::spawn(async move {
-            me.show_plan(&conversation, &request).await;
-            let output = me.on_hook(event, abort.clone()).await;
+            let output = if me.show_plan(&conversation, &request).await {
+                me.on_hook(event, abort.clone()).await
+            } else {
+                None
+            };
             if !abort.aborted() {
                 let answer = answer(output, &request);
                 if answer["interrupt"] == true {
@@ -81,17 +84,41 @@ impl Worker {
 impl Worker {
     /// Writes the plan a card is about into the conversation, before the card:
     /// Claude Code keeps it in a file of its own, and the card has one line.
-    async fn show_plan(&self, id: &str, request: &Value) {
-        let (Some(plan), Some(call)) = (plan(request), request["tool_use_id"].as_str()) else {
-            return;
+    async fn show_plan(&self, id: &str, request: &Value) -> bool {
+        let Some(plan) = plan(request) else {
+            return true;
+        };
+        let Some(call) = request["tool_use_id"].as_str() else {
+            return false;
         };
         let model = self.with(id, |s| s.launch.as_ref().and_then(|l| l.model.clone()));
-        let message = json!({
-            "role": "assistant", "content": [{ "type": "text", "text": bounded(plan) }],
-            "stop_reason": stop_reason(Some("tool_use")), "agent": NS, "provider": PROVIDER,
-            "model": model.flatten().unwrap_or_else(|| "claude".into()), "timestamp": now_ms(),
-        });
-        self.append(id, format!("cc_plan_{call}"), message).await;
+        let model = model.flatten().unwrap_or_else(|| "claude".into());
+        let mut rest = plan.as_str();
+        let mut part = 0;
+        while !rest.is_empty() {
+            let end = rest.floor_char_boundary(MAX_RESULT_CHARS);
+            let end = if end == rest.len() {
+                end
+            } else {
+                rest[..end].rfind('\n').map_or(end, |at| at + 1)
+            };
+            let (text, next) = rest.split_at(end);
+            let message = json!({
+                "role": "assistant", "content": [{ "type": "text", "text": text }],
+                "stop_reason": stop_reason(Some("tool_use")), "agent": NS, "provider": PROVIDER,
+                "model": model, "timestamp": now_ms(),
+            });
+            let entry = match part {
+                0 => format!("cc_plan_{call}"),
+                _ => format!("cc_plan_{call}_{part}"),
+            };
+            if !self.append_checked(id, entry, message).await {
+                return false;
+            }
+            part += 1;
+            rest = next;
+        }
+        true
     }
 }
 
@@ -185,6 +212,33 @@ mod tests {
         for other in [agents, empty, permission()] {
             assert_eq!(plan(&other), None, "{other}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_long_plan_is_shown_in_full() {
+        use crate::cli::worker::tests_support::{calls, record_calls, worker};
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        record_calls(&w);
+        let text = format!("Start\n{}\nDone", "茶".repeat(MAX_RESULT_CHARS / 3 + 1));
+        let asks = json!({
+            "tool_name": "ExitPlanMode", "tool_use_id": "one", "input": { "plan": text }
+        });
+        assert!(w.show_plan("c1", &asks).await);
+        let calls = calls(&w);
+        let mut shown = String::new();
+        let mut ids = std::collections::HashSet::new();
+        for (name, payload) in &calls {
+            assert_eq!(name, "session::append");
+            assert!(ids.insert(payload["entry_id"].as_str().unwrap()));
+            let part = payload["message"]["content"][0]["text"].as_str().unwrap();
+            assert!(part.len() <= MAX_RESULT_CHARS);
+            if shown.is_empty() {
+                assert_eq!(part, "Start\n");
+            }
+            shown.push_str(part);
+        }
+        assert_eq!(shown, text);
     }
 
     #[test]
