@@ -84,7 +84,7 @@ const settle = () =>
 
 async function render(
   extra: Partial<Conversation> = {},
-  { active = true }: { active?: boolean } = {},
+  { active = true, phone = false }: { active?: boolean; phone?: boolean } = {},
 ) {
   if (!root) {
     view = document.body.appendChild(document.createElement('div'))
@@ -113,6 +113,7 @@ async function render(
           shellAvailable={false}
           githubAvailable={false}
           active={active}
+          phone={phone}
         />
       </TooltipProvider>,
     )
@@ -244,6 +245,37 @@ describe('the limits of a chat', () => {
     )
   })
 
+  it('follows nothing while a chip of the phone shows another kind', async () => {
+    engine.usage = { codex: { default: usage(37) } }
+    const messages: Conversation['messages'] = [
+      {
+        id: 'm1',
+        role: 'assistant',
+        content: 'See https://example.com/docs',
+        createdAt: 1,
+      },
+    ]
+    await render({ harness: 'acp-codex', messages }, { phone: true })
+    const follows = () =>
+      engine.observed.some(({ fn }) => fn === 'harness::accounts::on-changed')
+    expect(follows()).toBe(true)
+    const chip = view.querySelector<HTMLElement>('[data-context-chip="links"]')
+    expect(chip).not.toBeNull()
+    await act(async () => chip?.click())
+    await settle()
+    expect(follows()).toBe(false)
+  })
+
+  it('shows no number from before it was hidden when it comes back', async () => {
+    engine.usage = { codex: { default: usage(37) } }
+    await render({ harness: 'acp-codex' })
+    expect(limits()).toContain('63%')
+    await render({ harness: 'acp-codex' }, { active: false })
+    engine.hold = () => new Promise(() => {})
+    await render({ harness: 'acp-codex' })
+    expect(section('Limits')).toBeNull()
+  })
+
   it('reads again when the accounts changed', async () => {
     engine.usage = { codex: { default: usage(37) } }
     await render({ harness: 'acp-codex' })
@@ -298,11 +330,16 @@ describe('the limits of a chat', () => {
   })
 
   it('goes with the wait when there is nothing else to show', async () => {
-    engine.wait = { until_ms: Date.now() + 200, provider_named: true }
-    await render({ status: 'error' })
-    expect(limits()).toContain('Goes on by itself at')
-    await act(() => new Promise((resolve) => setTimeout(resolve, 250)))
-    expect(section('Limits')).toBeNull()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      engine.wait = { until_ms: Date.now() + HOUR, provider_named: true }
+      await render({ status: 'error' })
+      expect(limits()).toContain('Goes on by itself at')
+      await act(() => vi.advanceTimersByTimeAsync(HOUR))
+      expect(section('Limits')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
@@ -363,6 +400,33 @@ describe('the context of a chat', () => {
     expect(section('Context window')).toBeNull()
     await emit('state::on-changed', { new_value: row(200, agent) })
     expect(context()).toContain('200 of 1M')
+  })
+
+  it('has no count from before the last switch, also in a page opened later', async () => {
+    const switched = (createdAt: number): Conversation['messages'] => [
+      {
+        id: 'e_switch',
+        role: 'system',
+        kind: 'harness-switch',
+        tone: 'info',
+        content: '',
+        harnessSwitch: { from: 'claude-code', to: 'acp-codex' },
+        createdAt,
+      },
+    ]
+    engine.context = row(100, agent)
+    await render({ harness: 'acp-codex', messages: switched(150) })
+    expect(section('Context window')).toBeNull()
+    await emit('state::on-changed', { new_value: row(200, agent) })
+    expect(context()).toContain('200 of 1M')
+  })
+
+  it('reads again when a turn ends, for a change it heard nothing of', async () => {
+    engine.context = row(100)
+    await render({ status: 'working' })
+    engine.context = row(700)
+    await render({ status: 'done' })
+    expect(context()).toContain('700 of 1M')
   })
 
   it('takes a count that is there before the chat says who counts', async () => {

@@ -204,7 +204,7 @@ export function ContextSectionsMenu({
             description="Hold a handle to move a section."
             className="mx-auto max-w-115 font-inter"
           >
-            <div className="flex flex-col gap-1 px-2 pb-1">
+            <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain px-2 pb-1">
               <Button
                 variant="muted"
                 size="touch"

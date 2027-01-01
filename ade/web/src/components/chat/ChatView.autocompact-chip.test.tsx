@@ -293,6 +293,27 @@ it('reads the context again when the chat moves to another harness', async () =>
   expect(meter()).not.toContain('916,000')
 })
 
+it("shows the newer of the live row and the turn's own count", async () => {
+  mocks.call.mockImplementation((id: string, { key }: { key: string }) =>
+    id === 'state::get'
+      ? Promise.resolve({
+          session_id: key,
+          total: 300_000,
+          usable: 916_000,
+          timestamp: 10,
+        })
+      : Promise.reject(new Error(id)),
+  )
+  const meter = () =>
+    host.querySelector('[aria-label^="context:"]')?.getAttribute('aria-label')
+  await open(chat, { ...ONE_MILLION, timestamp: 9 })
+  expect(meter()).toContain('300,000 tokens of 916,000')
+  // The row missed a count that the turn has.
+  backend = null
+  await open({ ...chat, id: 'c-missed' }, { ...ONE_MILLION, timestamp: 11 })
+  expect(meter()).toContain('142,000 tokens of 916,000')
+})
+
 // Opened as a chat of its own (not beside its conversation), a side chat
 // has the header: the chip and the meter follow its conversation.
 describe("a side chat whose conversation isn't loaded here", () => {

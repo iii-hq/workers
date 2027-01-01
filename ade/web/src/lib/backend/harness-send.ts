@@ -253,6 +253,7 @@ export interface HarnessStatusReport {
     categories?: { tools?: number; overhead?: number }
     /** Phase 3 (contract C): read it with `parseSnapshotAutocompact`. */
     autocompact?: unknown
+    timestamp?: number
   }
   /** The agent's execution list (`harness::todo`); absent without one. */
   todo?: HarnessTodoList

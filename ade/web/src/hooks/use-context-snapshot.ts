@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   parseSnapshotAutocompact,
   type SnapshotAutocompact,
@@ -40,33 +40,46 @@ function parse(raw: unknown, sessionId: string): ContextSnapshot | null {
   }
 }
 
+/** When the chat last changed its harness, as far as its messages are here. */
+function switchedAt(messages: Conversation['messages']): number {
+  let at = -1
+  for (const message of messages)
+    if (message.role === 'system' && message.kind === 'harness-switch')
+      at = Math.max(at, message.createdAt)
+  return at
+}
+
 /**
  * The live row while `enabled`; null before the first, and after a change of
  * harness until the new one has counted.
  */
 export function useContextSnapshot(
-  conversation: Pick<Conversation, 'id' | 'harness'>,
+  conversation: Pick<Conversation, 'id' | 'harness' | 'status' | 'messages'>,
   enabled: boolean,
 ): ContextSnapshot | null {
-  const { id } = conversation
+  const { id, messages } = conversation
+  const working = conversation.status === 'working'
   const [read, setRead] = useState<{
     id: string
     snapshot: ContextSnapshot
   } | null>(null)
-  useEffect(() => {
-    if (!enabled) return
-    let over = false
-    let off: (() => void) | undefined
-    const take = (raw: unknown) => {
+  const take = useCallback(
+    (raw: unknown) => {
       const snapshot = parse(raw, id)
-      if (over || !snapshot) return
-      // The first read may be slower than a change.
+      if (!snapshot) return
+      // A read may be slower than a change.
       setRead((current) =>
         current?.id === id && current.snapshot.timestamp > snapshot.timestamp
           ? current
           : { id, snapshot },
       )
-    }
+    },
+    [id],
+  )
+  useEffect(() => {
+    if (!enabled) return
+    let over = false
+    let off: (() => void) | undefined
     subscribeObserved<{ event_type?: string; new_value?: unknown }>(
       'state::on-changed',
       {
@@ -76,7 +89,8 @@ export function useContextSnapshot(
         },
       },
       (event) => {
-        if (event?.event_type !== 'state:deleted') take(event?.new_value)
+        if (!over && event?.event_type !== 'state:deleted')
+          take(event?.new_value)
       },
       { handler: 'iii::console::context-row' },
     )
@@ -85,15 +99,27 @@ export function useContextSnapshot(
         else off = dispose
       })
       .catch(() => {})
-    getIiiClient()
-      .then((client) => client.call('state::get', { scope: SCOPE, key: id }))
-      .then(take)
-      .catch(() => {})
     return () => {
       over = true
       off?.()
     }
-  }, [enabled, id])
+  }, [enabled, id, take])
+  // Also when a turn begins or ends: a change just as the observer started
+  // reaches nobody.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `working` asks again
+  useEffect(() => {
+    if (!enabled) return
+    let over = false
+    getIiiClient()
+      .then((client) => client.call('state::get', { scope: SCOPE, key: id }))
+      .then((raw) => {
+        if (!over) take(raw)
+      })
+      .catch(() => {})
+    return () => {
+      over = true
+    }
+  }, [enabled, id, take, working])
   const harness = conversationHarnessId(conversation)
   const agent = harness === DEFAULT_HARNESS_ID ? undefined : harness
   // A harness the chat comes back to begins anew: its count from before says
@@ -106,7 +132,9 @@ export function useContextSnapshot(
     const after = last?.agent === turn.agent ? last?.timestamp : undefined
     setTurn({ id, agent, after: Math.max(turn.after, after ?? -1) })
   }
+  // The row outlives a switch, so a page that opens later goes by the messages.
+  const switched = useMemo(() => switchedAt(messages), [messages])
   const snapshot = read?.id === id ? read.snapshot : null
   if (!snapshot || snapshot.agent !== agent) return null
-  return snapshot.timestamp > turn.after ? snapshot : null
+  return snapshot.timestamp > Math.max(turn.after, switched) ? snapshot : null
 }

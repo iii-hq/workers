@@ -286,6 +286,10 @@ impl Data {
             crate::events::ON_ASK_SETTLED_FN
             | crate::events::ON_TURN_STARTED_FN
             | crate::events::ON_TURN_COMPLETED_FN => Ok(json!({})),
+            "router::route" if p["model"] == "codex/gpt-6.1" => {
+                Ok(json!({"provider":"openai-codex","candidates":["openai-codex"]}))
+            }
+            "router::route" => Err("router/ambiguous_model".into()),
             "tmux::accounts::list" if self.tmux.is_null() => Err("function_not_found".into()),
             "tmux::accounts::list" if self.tmux == "down" => Err("tmux timed out".into()),
             "tmux::accounts::list" => Ok(self.tmux.clone()),
@@ -3452,6 +3456,10 @@ async fn the_account_of_a_codex_chat_is_the_one_its_turn_would_run_on() {
     let mut own = studio.clone();
     own["model"] = json!("openai-codex::codex/gpt-6.1");
     assert_eq!(ask("iii", own).await, on("default"));
+    // No provider named: the one the router sends the model to, if to any.
+    let bare = json!({ "model": "codex/gpt-6.1" });
+    assert_eq!(ask("iii", bare).await, on("default"));
+    assert_eq!(ask("iii", json!({ "model": "shared" })).await, None);
 
     // A person's own `codex` agent: the same id, and a sign-in of its own.
     // The engine's functions are the same, so only its description tells.

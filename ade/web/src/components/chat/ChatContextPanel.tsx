@@ -977,15 +977,17 @@ export function ChatContextPanel({
         : [],
     [items, subagents],
   )
+  // A chip of the phone shows one kind alone, and neither of these.
+  const usageInSight = inSight && filter === 'all'
   const limits = useChatLimits(
     conversation,
-    inSight &&
+    usageInSight &&
       !hiddenSections.has('limits') &&
       order.some(({ id }) => id === 'limits'),
   )
   const contextSnapshot = useContextSnapshot(
     conversation,
-    inSight && !hiddenSections.has('context'),
+    usageInSight && !hiddenSections.has('context'),
   )
   const subagentTotal = subagents.length + engineSubagents.length
   const activeCount = subagents.filter(

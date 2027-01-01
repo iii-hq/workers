@@ -659,7 +659,15 @@ async function realContextUsage(
   )
     return null
   const autocompact = parseSnapshotAutocompact(context.autocompact)
-  return { total, usable, free, ...(autocompact ? { autocompact } : {}) }
+  return {
+    total,
+    usable,
+    free,
+    ...(autocompact ? { autocompact } : {}),
+    ...(typeof context.timestamp === 'number'
+      ? { timestamp: context.timestamp }
+      : {}),
+  }
 }
 
 const CHECKLIST_STATUSES = new Set(['pending', 'in_progress', 'completed'])

@@ -2109,6 +2109,11 @@ export function ChatView({
     conversation,
     realBackend && !hasInjectedContextChip && !conversation.draft,
   )
+  // The row is written beside the turn's own record and may miss a count.
+  const newestContext =
+    (reportedContext?.timestamp ?? -1) > (liveContext?.timestamp ?? -1)
+      ? reportedContext
+      : (liveContext ?? reportedContext)
   /* Auto-compact (chat-projects phase 3, D164): the setting chain as the
    * engine resolves it (conversation, project, global; a side chat follows
    * its conversation, read from the engine when it isn't loaded here),
@@ -4884,7 +4889,7 @@ export function ChatView({
                     <ContextUsage
                       messages={conversation.messages}
                       contextWindow={contextWindow}
-                      reported={liveContext ?? reportedContext}
+                      reported={newestContext}
                       autocompact={autocompact ?? undefined}
                     />
                   )}
