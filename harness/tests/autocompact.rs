@@ -15,6 +15,7 @@ use harness::autocompact::{self, LogRequest, ModelsRequest};
 use harness::config::{AutocompactConfig, AutocompactMode, WorkerConfig};
 use harness::deps::Deps;
 use harness::events::{ON_COMPACTION_FN, ON_TURN_COMPLETED_FN};
+use harness::functions::send;
 use iii_sdk::{InitOptions, register_worker};
 use serde_json::{Value, json};
 use tokio::sync::{RwLock, mpsc, oneshot};
@@ -58,6 +59,8 @@ struct Store {
     /// and its compare-and-swap.
     log_interference: Option<Value>,
     unexpected: Vec<String>,
+    /// What `cron::schedules::list` answers.
+    schedules: Value,
 }
 
 impl Store {
@@ -190,6 +193,7 @@ impl Store {
                 Ok(json!({ "session_id": id, "meta": { "message_count": 2 } }))
             }
             "context::compact" => Ok(self.compact_reply.clone()),
+            "cron::schedules::list" => Ok(self.schedules.clone()),
             "context::count-tokens" => {
                 let tokens = self.count_tokens;
                 Ok(json!({
@@ -677,6 +681,7 @@ async fn the_end_of_a_turn_compacts_past_its_threshold() {
         json!({ "claude-code": { "account": "work" } })
     );
     assert_eq!(compact["options"]["instructions"], INSTRUCTIONS);
+    assert!(compact["options"].get("chat_request").is_none());
 
     let started = store
         .custom(S, "notice", Some("compacting"))
@@ -1881,4 +1886,1133 @@ async fn models_lists_what_ran_this_week_with_the_catalog() {
     assert_eq!(models[1]["name"], "Claude Opus 5.5");
     assert_eq!(models[1]["context_window"], 200_000);
     assert_eq!(models[1]["usable"], 116_000);
+}
+
+// ── before the first message after a pause (options.compact_first) ──
+
+/// S's finished conversation of 216k tokens, and what a step assembles.
+fn returned_world() -> Store {
+    let mut world = ended_world(216_000, 0, 916_000);
+    // No size of its own: only the send asks to compact.
+    world
+        .sessions
+        .insert(S.into(), session(S, "Fix the build", json!({})));
+    world.assemble_reply = json!({
+        "token_count": 30_000, "usable": 916_000, "effective_max_output_tokens": 64_000,
+        "applied": { "initial_token_count": 30_000, "compacted": false },
+        "compaction_budget": null,
+    });
+    let mut turn = turn_record(&world, S);
+    turn["status"] = json!("completed");
+    world.put("harness_turn", S, turn);
+    world
+}
+
+/// S is long, and its last answer and the provider's cache are hours ago.
+fn gone_cold(store: &mut Store) {
+    store.put("harness_context", S, snapshot(S, 216_000, 0, 916_000));
+}
+
+async fn send_back(stack: &Stack, compact_first: Option<bool>) {
+    let mut options = json!({});
+    if let Some(on) = compact_first {
+        options["compact_first"] = json!(on);
+    }
+    send_with(stack, options).await;
+}
+
+async fn send_with(stack: &Stack, options: Value) {
+    harness::functions::send::handle(
+        &stack.deps,
+        serde_json::from_value(
+            json!({ "session_id": S, "message": "And the docs.", "options": options }),
+        )
+        .unwrap(),
+    )
+    .await
+    .expect("the send is accepted");
+}
+
+/// The message runs on the summary, stays word for word itself, and only the
+/// turn whose send asked for it compacts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_can_compact_before_its_message_runs() {
+    let stack = Stack::new(returned_world(), projects(), global(None)).await;
+    send_back(&stack, Some(true)).await;
+    assert!(
+        stack.store().sent("context::compact").is_empty(),
+        "the turn does it"
+    );
+    stack.run(S, 0).await;
+    let done = stack.completions(1).await;
+    let store = stack.copy();
+    let compact = &store.sent("context::compact")[0];
+    assert_eq!(compact["options"]["instructions"], INSTRUCTIONS);
+    let record = store.custom(S, "compaction", None).unwrap()["data"].clone();
+    assert_eq!(record["trigger"], "return");
+    assert_eq!(record["context_before"], 216_000);
+    let started = store.custom(S, "notice", Some("compacting")).unwrap();
+    assert_eq!(started["data"]["message"], "Compacting before sending…");
+    assert_eq!(
+        done[0]["message"],
+        "Compacted before sending · 216k → 34k tokens"
+    );
+    let assemble = &store.sent("context::assemble")[0];
+    assert_eq!(
+        assemble["options"]["previous_summary"],
+        ok_compact()["summary"]
+    );
+    let last = assemble["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last["content"][0]["text"], "And the docs.");
+
+    // The step is delivered again: no second summary.
+    stack.run(S, 0).await;
+    assert_eq!(stack.store().sent("context::compact").len(), 1);
+}
+
+/// A client can be behind: where another device went on with the conversation
+/// or compacted it, the message runs on what is there. What another model has
+/// cached helps this one nothing, and neither does a request nobody answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_another_device_went_on_with_is_not_compacted() {
+    let now = harness::types::message::AgentMessage::now_ms();
+    let minute = 60_000;
+    let cases = [
+        (
+            "answered a moment ago",
+            json!({ "timestamp": now - minute }),
+            false,
+        ),
+        (
+            "still cached after an hour",
+            json!({ "timestamp": now - 90 * minute, "cache_expires_at_ms": now + minute }),
+            false,
+        ),
+        (
+            "compacted since",
+            json!({ "total": 34_000, "usage": null }),
+            false,
+        ),
+        (
+            "cold",
+            json!({ "timestamp": now - 61 * minute, "cache_expires_at_ms": now - minute }),
+            true,
+        ),
+        (
+            "answered by another model a moment ago",
+            json!({ "timestamp": now - minute, "model": "another" }),
+            false,
+        ),
+        (
+            "cached for another model",
+            json!({ "timestamp": now - 90 * minute, "cache_expires_at_ms": now + minute,
+                    "model": "another" }),
+            true,
+        ),
+        (
+            "asked, never answered",
+            json!({ "timestamp": now - minute, "usage": null }),
+            true,
+        ),
+        ("nothing stored", json!({}), false),
+        (
+            "refused, with an empty usage",
+            json!({ "timestamp": now - minute, "usage": {} }),
+            true,
+        ),
+    ];
+    for (case, change, compacts) in cases {
+        let mut world = returned_world();
+        let mut snap = snapshot(S, 216_000, 0, 916_000);
+        for (key, value) in change.as_object().unwrap() {
+            snap[key] = value.clone();
+        }
+        world.put("harness_context", S, snap);
+        if case == "nothing stored" {
+            world.put("harness_context", S, Value::Null);
+        }
+        let stack = Stack::new(world, projects(), global(None)).await;
+        send_back(&stack, Some(true)).await;
+        stack.run(S, 0).await;
+        let store = stack.copy();
+        let asked = store.sent("context::compact").len();
+        assert_eq!(asked, usize::from(compacts), "{case}");
+        assert_eq!(store.sent("context::assemble").len(), 1, "{case}");
+        if !compacts {
+            assert!(store.custom(S, "notice", None).is_none(), "{case}");
+        }
+    }
+}
+
+/// Without the option nothing compacts, and a failed summary keeps no
+/// message back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_runs_on_the_whole_conversation_otherwise() {
+    for option in [None, Some(false)] {
+        let stack = Stack::new(returned_world(), projects(), global(None)).await;
+        send_back(&stack, option).await;
+        stack.run(S, 0).await;
+        let store = stack.copy();
+        assert!(store.sent("context::compact").is_empty(), "{option:?}");
+        assert_eq!(store.sent("context::assemble").len(), 1, "{option:?}");
+    }
+
+    let mut world = returned_world();
+    world.compact_reply = json!({ "status": "overflow", "failure": {
+        "kind": "rate_limited", "message": "Too many requests." } });
+    let stack = Stack::new(world, projects(), global(None)).await;
+    send_back(&stack, Some(true)).await;
+    stack.run(S, 0).await;
+    let done = stack.completions(1).await;
+    assert_eq!(
+        done[0]["message"],
+        "Compacting before sending failed: Too many requests. Your message runs on the whole conversation."
+    );
+    let store = stack.copy();
+    let assemble = &store.sent("context::assemble")[0];
+    assert!(assemble["options"].get("previous_summary").is_none());
+}
+
+// ── the summary written ahead (compaction.background) ──
+
+/// S's stored turn, following acme-web's 160k, with a context of `size`.
+fn turn_at(store: &mut Store, size: u64) -> harness::types::turn::TurnRecord {
+    let snap = snapshot(S, size - 12_000, 12_000, 916_000);
+    let mut turn = turn_record(store, S);
+    turn["autocompact"] = json!({ "setting_tokens": 160_000, "rule": acme_rule() });
+    turn["context_snapshot"] = snap.clone();
+    store.put("harness_context", S, snap);
+    store.put("harness_turn", S, turn.clone());
+    serde_json::from_value(turn).unwrap()
+}
+
+impl Stack {
+    /// As after a reply that left the context at `size`: start the summary.
+    async fn reply_at(&self, size: u64) {
+        let record = turn_at(&mut self.store(), size);
+        let last_entry = self.store().messages[S].last().unwrap()["entry_id"].clone();
+        let last_entry = last_entry.as_str().unwrap().to_string();
+        harness::compaction::ahead::after_reply(
+            &self.deps,
+            &record,
+            true,
+            Some(harness::compaction::ahead::StepRequest::new(
+                json!({ "messages": [], "system_prompt": "the chat's own" }),
+                Some(last_entry),
+            )),
+        )
+        .await;
+    }
+
+    async fn ahead_of(world: Store) -> Self {
+        let background = harness::config::CompactionConfig {
+            background: true,
+            ..Default::default()
+        };
+        Self::with_compaction(world, background).await
+    }
+
+    async fn with_compaction(world: Store, compaction: harness::config::CompactionConfig) -> Self {
+        let stack = Self::new(world, projects(), global(None)).await;
+        let cfg = WorkerConfig {
+            compaction,
+            ..(*stack.deps.cfg().await).clone()
+        };
+        *stack.deps.config.write().await = Arc::new(cfg);
+        stack
+    }
+
+    async fn summary_ready(&self) {
+        wait_until("the summary is ready", || self.deps.ahead.is_ready(S)).await;
+    }
+
+    /// One was started and not dropped: `after_reply` claims its place before
+    /// it returns, so there is nothing to wait for.
+    fn has_one(&self) -> bool {
+        self.deps.ahead.is_taken(S)
+    }
+
+    fn compactions_of(&self) -> usize {
+        self.store().sent("context::compact").len()
+    }
+}
+
+fn plain_assembly() -> Value {
+    json!({ "token_count": 30_000, "usable": 916_000, "effective_max_output_tokens": 64_000,
+            "applied": { "initial_token_count": 30_000, "compacted": false },
+            "compaction_budget": 180_000 })
+}
+
+/// S between two steps: its next one generates.
+fn step_world() -> Store {
+    let mut store = generate_world(plain_assembly());
+    store.compact_reply = ok_compact();
+    store.messages.insert(S.into(), transcript());
+    store
+}
+
+/// Off (the default), below 85 % of the threshold, and for a sub-agent whose
+/// turn ended, nothing is written ahead; from there on one summary is, on the
+/// conversation's account, and nobody is told of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_summary_is_written_ahead_near_the_threshold_when_it_is_on() {
+    let off = Stack::new(step_world(), projects(), global(None)).await;
+    off.reply_at(150_000).await;
+    assert!(!off.has_one(), "off");
+    drop(off);
+
+    let stack = Stack::ahead_of(step_world()).await;
+    stack.reply_at(135_999).await;
+    let mut child = turn_at(&mut stack.store(), 150_000);
+    child.depth = 1;
+    harness::compaction::ahead::after_reply(&stack.deps, &child, false, None).await;
+    assert!(!stack.has_one());
+
+    stack.reply_at(136_000).await;
+    stack.summary_ready().await;
+    // The next replies start no second one.
+    stack.reply_at(150_000).await;
+    assert!(stack.deps.ahead.is_ready(S), "the first one still waits");
+    let store = stack.copy();
+    let sent = store.sent("context::compact");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0]["options"]["provider_options"],
+        json!({ "claude-code": { "account": "work" } })
+    );
+    assert_eq!(sent[0]["options"]["instructions"], INSTRUCTIONS);
+    assert_ne!(sent[0]["options"]["lease_key"], S, "a lease of its own");
+    assert_eq!(
+        sent[0]["options"]["chat_request"]["system_prompt"], "the chat's own",
+        "asked for inside the conversation's request"
+    );
+    assert!(store.customs(S).is_empty(), "{:?}", store.customs(S));
+    assert!(store.events.is_empty());
+    assert!(store.sent("session::set-status").is_empty());
+}
+
+/// The end of a turn past its threshold takes the summary that is there:
+/// the record, the event and the log of an automatic compaction, without a
+/// second call to the summariser.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_a_turn_takes_the_summary_written_ahead() {
+    let stack = Stack::ahead_of(ended_world(150_000, 12_000, 916_000)).await;
+    stack.reply_at(140_000).await;
+    stack.summary_ready().await;
+    stack.store().hold = Some("context::compact");
+    turn_at(&mut stack.store(), 162_000);
+    stack.run(S, 3).await;
+    let done = stack.completions(1).await;
+    let turn_completed = stack.turn_completed().await;
+    let store = stack.copy();
+    assert_eq!(store.sent("context::compact").len(), 1);
+    assert!(store.custom(S, "notice", Some("compacting")).is_none());
+    let record = store.custom(S, "compaction", None).unwrap()["data"].clone();
+    assert_eq!(record["summary"], ok_compact()["summary"]);
+    assert_eq!(record["tail_start_entry_id"], "u2");
+    assert_eq!(record["trigger"], "auto");
+    assert_eq!(record["threshold_tokens"], 160_000);
+    assert_eq!(record["context_before"], 162_000);
+    assert_eq!(record["context_after"], AFTER);
+    assert_eq!(done[0]["status"], "ok");
+    assert_eq!(done[0]["compaction_id"], record["compaction_id"]);
+    assert_eq!(
+        store.events_of(ON_COMPACTION_FN).len(),
+        1,
+        "completed only: nothing started that anyone waits for"
+    );
+    assert_eq!(turn_completed["context"]["total"], AFTER);
+    let log = autocompact::log(&stack.deps, LogRequest::default());
+    assert_eq!(log.await.unwrap().len(), 1);
+}
+
+/// A turn that ends while the summary is still being written ends at once;
+/// the next turn's first step takes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_a_turn_does_not_wait_for_a_summary_being_written() {
+    let mut world = ended_world(150_000, 12_000, 916_000);
+    world.assemble_reply = plain_assembly();
+    world.hold = Some("context::compact");
+    let stack = Stack::ahead_of(world).await;
+    stack.reply_at(140_000).await;
+    stack.held("context::compact").await;
+    turn_at(&mut stack.store(), 162_000);
+    stack.run(S, 3).await;
+    stack.turn_completed().await;
+    assert_eq!(turn_record(&stack.store(), S)["status"], "completed");
+    assert!(stack.store().custom(S, "compaction", None).is_none());
+
+    stack.release();
+    stack.summary_ready().await;
+    {
+        let mut store = stack.store();
+        let mut next = generate_world(plain_assembly()).get("harness_turn", S);
+        next["turn_id"] = json!("t-next");
+        store.put("harness_turn", S, next);
+        let entries = store.messages.get_mut(S).unwrap();
+        entries.push(user("u3", "And the docs."));
+    }
+    stack.run(S, 0).await;
+    let store = stack.copy();
+    assert_eq!(store.sent("context::compact").len(), 1);
+    let assemble = &store.sent("context::assemble")[0];
+    assert_eq!(
+        assemble["options"]["previous_summary"],
+        ok_compact()["summary"]
+    );
+    let kept: Vec<&Value> = assemble["messages"].as_array().unwrap().iter().collect();
+    assert_eq!(kept[0]["content"][0]["text"], "And the flaky test.");
+    assert_eq!(kept.last().unwrap()["content"][0]["text"], "And the docs.");
+}
+
+/// Inside a turn the summary goes in before a step's assembly once the
+/// context passed the threshold, and not before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_takes_the_summary_once_it_is_due() {
+    let stack = Stack::ahead_of(step_world()).await;
+    stack.reply_at(140_000).await;
+    stack.summary_ready().await;
+    stack.run(S, 0).await;
+    assert!(stack.store().custom(S, "compaction", None).is_none());
+    assert!(stack.deps.ahead.is_ready(S), "kept until it is due");
+
+    turn_at(&mut stack.store(), 161_000);
+    stack.run(S, 0).await;
+    let done = stack.completions(1).await;
+    let store = stack.copy();
+    assert_eq!(store.sent("context::compact").len(), 1);
+    let record = store.custom(S, "compaction", None).unwrap()["data"].clone();
+    assert_eq!(record["trigger"], "inline");
+    assert_eq!(record["threshold_tokens"], 160_000);
+    assert_eq!(done[0]["trigger"], "inline");
+    let assembled = store.sent("context::assemble");
+    let summary = |request: &Value| request["options"]["previous_summary"].clone();
+    assert_eq!(summary(&assembled[0]), Value::Null);
+    assert_eq!(
+        summary(assembled.last().unwrap()),
+        ok_compact()["summary"],
+        "the same step already sends the compacted context"
+    );
+}
+
+/// A step whose request may not fit waits for the summary that is being
+/// written, instead of having a second one made; a Stop ends the wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_waits_for_the_summary_only_when_it_may_not_fit() {
+    for stops in [false, true] {
+        let mut world = step_world();
+        world.hold = Some("context::compact");
+        let stack = Arc::new(Stack::ahead_of(world).await);
+        stack.reply_at(140_000).await;
+        stack.held("context::compact").await;
+        // Past the threshold, below the room a turn has above it: it goes on.
+        turn_at(&mut stack.store(), 170_000);
+        stack.run(S, 0).await;
+        let before = stack.store().sent("context::assemble").len();
+        assert!(before > 0);
+
+        turn_at(&mut stack.store(), 185_000);
+        let running = tokio::spawn({
+            let stack = stack.clone();
+            async move { stack.run(S, 0).await }
+        });
+        let store = stack.store.clone();
+        wait_until("the person sees why it waits", || {
+            let status = store.lock().unwrap().sent("session::set-status");
+            status
+                .last()
+                .is_some_and(|s| s["reason"] == "compacting context")
+        })
+        .await;
+        assert_eq!(stack.store().sent("context::assemble").len(), before);
+        if stops {
+            stack.deps.cancels.fire(TURN);
+        } else {
+            stack.release();
+        }
+        running.await.unwrap();
+        let store = stack.copy();
+        assert_eq!(store.sent("context::compact").len(), 1);
+        let compacted = store.custom(S, "compaction", None).is_some();
+        assert_eq!(compacted, !stops, "stops: {stops}");
+        if stops {
+            // Assembling could compact at the model's limit: another wait.
+            assert_eq!(store.sent("context::assemble").len(), before);
+            assert_eq!(turn_record(&store, S)["status"], "cancelled");
+        }
+    }
+}
+
+/// An edit of what the summary covers throws it away: the conversation
+/// compacts as without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edited_conversation_does_not_get_the_old_summary() {
+    let stack = Stack::ahead_of(ended_world(150_000, 12_000, 916_000)).await;
+    stack.reply_at(140_000).await;
+    stack.summary_ready().await;
+    {
+        let mut store = stack.store();
+        turn_at(&mut store, 162_000);
+        store.messages.get_mut(S).unwrap()[0] = user("u1-edited", "Fix the tests.");
+        store.compact_reply["summary"] = json!("## Goal\n- fix the tests");
+    }
+    stack.run(S, 3).await;
+    stack.completions(1).await;
+    let store = stack.copy();
+    assert_eq!(store.sent("context::compact").len(), 2);
+    let record = store.custom(S, "compaction", None).unwrap()["data"].clone();
+    assert_eq!(record["summary"], "## Goal\n- fix the tests");
+    assert!(store.custom(S, "notice", Some("compacting")).is_some());
+}
+
+/// `/compact` takes the summary that is there; with guidance it asks for its
+/// own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plain_compact_command_takes_the_summary_written_ahead() {
+    for (guidance, summaries) in [(None, 1), (Some("keep the ticket ids"), 2)] {
+        let stack = Stack::ahead_of(ended_world(140_000, 1_000, 916_000)).await;
+        stack.reply_at(140_000).await;
+        stack.summary_ready().await;
+        let request = compact_request(MODEL, guidance);
+        harness::functions::compact::handle(&stack.deps, request)
+            .await
+            .unwrap();
+        let store = stack.copy();
+        assert_eq!(store.sent("context::compact").len(), summaries);
+        let record = store.custom(S, "compaction", None).unwrap()["data"].clone();
+        assert_eq!(record["trigger"], "command");
+    }
+}
+
+fn compact_request(
+    model: &str,
+    instructions: Option<&str>,
+) -> harness::functions::compact::CompactRequest {
+    let mut request = json!({ "session_id": S, "model": model, "provider": "claude-code" });
+    if let Some(instructions) = instructions {
+        request["instructions"] = json!(instructions);
+    }
+    serde_json::from_value(request).unwrap()
+}
+
+/// A summary another model wrote is not used for `/compact`: before a switch
+/// to a smaller model, what stays after it may not fit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compacting_for_another_model_writes_its_own_summary() {
+    let stack = Stack::ahead_of(ended_world(140_000, 1_000, 916_000)).await;
+    stack.reply_at(140_000).await;
+    stack.summary_ready().await;
+    let request = compact_request("claude-haiku-5-5", None);
+    harness::functions::compact::handle(&stack.deps, request)
+        .await
+        .unwrap();
+    assert_eq!(stack.compactions_of(), 2);
+    assert!(!stack.deps.ahead.is_ready(S), "it no longer fits");
+}
+
+/// A `/compact` with guidance ends while a step waits for the summary being
+/// written: the step goes on with the guided one, and the other is dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_guided_compact_ends_the_wait_of_a_step() {
+    let mut world = step_world();
+    world.hold = Some("context::compact");
+    let stack = Arc::new(Stack::ahead_of(world).await);
+    stack.reply_at(140_000).await;
+    stack.held("context::compact").await;
+    turn_at(&mut stack.store(), 185_000);
+    let running = tokio::spawn({
+        let stack = stack.clone();
+        async move { stack.run(S, 0).await }
+    });
+    let store = stack.store.clone();
+    wait_until("the step waits", || {
+        let status = store.lock().unwrap().sent("session::set-status");
+        status
+            .last()
+            .is_some_and(|s| s["reason"] == "compacting context")
+    })
+    .await;
+    {
+        // The next one is answered at once; the first one stays held.
+        let mut store = stack.store();
+        store.hold = None;
+        store.compact_reply["summary"] = json!("## Goal\n- the guided one");
+    }
+    let request = compact_request(MODEL, Some("keep the ticket ids"));
+    harness::functions::compact::handle(&stack.deps, request)
+        .await
+        .unwrap();
+    running.await.unwrap();
+    // Its place is gone, so its answer has nowhere to go.
+    assert!(!stack.has_one());
+    stack.release();
+    let store = stack.copy();
+    let mut records = store.customs(S);
+    records.retain(|(_, custom)| custom["custom_type"] == "compaction");
+    assert_eq!(records.len(), 1, "{records:?}");
+    let assemble = &store.sent("context::assemble")[0];
+    assert_eq!(
+        assemble["options"]["previous_summary"],
+        "## Goal\n- the guided one"
+    );
+}
+
+/// One that would not make enough room is not asked for again at every step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_summary_that_makes_too_little_room_is_not_written_again_at_once() {
+    let mut world = step_world();
+    world.compact_reply["tokens_before"] = json!(5_000);
+    let stack = Stack::ahead_of(world).await;
+    stack.reply_at(140_000).await;
+    stack.summary_ready().await;
+    turn_at(&mut stack.store(), 161_000);
+    stack.run(S, 0).await;
+    assert!(stack.store().custom(S, "compaction", None).is_none());
+    stack.reply_at(165_000).await;
+    assert!(!stack.has_one());
+    assert_eq!(stack.compactions_of(), 1);
+    // Tried again once the context grew by a tenth of the threshold.
+    stack.reply_at(178_000).await;
+    stack.summary_ready().await;
+}
+
+/// Turned off, nothing kept is used, `/compact` included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_summary_is_not_used_once_the_setting_is_off() {
+    let turned_off = async || {
+        let stack = Stack::ahead_of(step_world()).await;
+        stack.reply_at(140_000).await;
+        stack.summary_ready().await;
+        let off = WorkerConfig {
+            compaction: Default::default(),
+            ..(*stack.deps.cfg().await).clone()
+        };
+        *stack.deps.config.write().await = Arc::new(off);
+        stack
+    };
+    let stack = turned_off().await;
+    harness::functions::compact::handle(&stack.deps, compact_request(MODEL, None))
+        .await
+        .unwrap();
+    assert_eq!(stack.compactions_of(), 2);
+
+    let stack = turned_off().await;
+    turn_at(&mut stack.store(), 161_000);
+    stack.run(S, 0).await;
+    assert!(!stack.deps.ahead.is_ready(S));
+    assert!(stack.store().custom(S, "compaction", None).is_none());
+}
+
+/// The first message after a pause takes it as well, instead of waiting for
+/// a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_returning_message_takes_the_summary_written_ahead() {
+    let stack = Stack::ahead_of(returned_world()).await;
+    stack.reply_at(140_000).await;
+    stack.summary_ready().await;
+    {
+        let mut store = stack.store();
+        let mut turn = turn_record(&store, S);
+        turn["status"] = json!("completed");
+        store.put("harness_turn", S, turn);
+        gone_cold(&mut store);
+    }
+    send_back(&stack, Some(true)).await;
+    stack.run(S, 0).await;
+    let store = stack.copy();
+    assert_eq!(store.sent("context::compact").len(), 1);
+    let record = store.custom(S, "compaction", None).unwrap()["data"].clone();
+    assert_eq!(record["trigger"], "return");
+    assert_eq!(record["summary"], ok_compact()["summary"]);
+}
+
+/// A deleted conversation keeps nothing in memory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_summary_goes_with_its_conversation() {
+    let stack = Stack::ahead_of(step_world()).await;
+    stack.reply_at(140_000).await;
+    stack.summary_ready().await;
+    let event = serde_json::from_value(json!({ "session_id": S })).unwrap();
+    let _ = harness::functions::on_session_deleted::handle(&stack.deps, event).await;
+    assert!(!stack.deps.ahead.is_ready(S));
+}
+
+/// A `/compact` that is running writes the newer summary: a step leaves the
+/// one written ahead alone, and it is dropped with that record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_does_not_swap_while_a_compact_command_runs() {
+    let stack = Arc::new(Stack::ahead_of(step_world()).await);
+    stack.reply_at(140_000).await;
+    stack.summary_ready().await;
+    {
+        let mut store = stack.store();
+        store.hold = Some("context::compact");
+        store.compact_reply["summary"] = json!("## Goal\n- the guided one");
+        turn_at(&mut store, 161_000);
+    }
+    let command = tokio::spawn({
+        let stack = stack.clone();
+        async move {
+            let request = compact_request(MODEL, Some("keep the ticket ids"));
+            harness::functions::compact::handle(&stack.deps, request).await
+        }
+    });
+    stack.held("context::compact").await;
+    stack.run(S, 0).await;
+    assert!(stack.store().custom(S, "compaction", None).is_none());
+    stack.release();
+    command.await.unwrap().unwrap();
+    assert!(!stack.deps.ahead.is_ready(S));
+    let record = stack.store().custom(S, "compaction", None).unwrap()["data"].clone();
+    assert_eq!(record["summary"], "## Goal\n- the guided one");
+}
+
+/// What a summary keeps was changed after it was written: a new one is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_summary_with_older_guidance_is_not_used() {
+    let stack = Stack::ahead_of(ended_world(150_000, 12_000, 916_000)).await;
+    stack.reply_at(140_000).await;
+    stack.summary_ready().await;
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.autocompact.instructions = Some("keep the prices".into());
+    *stack.deps.config.write().await = Arc::new(cfg);
+    turn_at(&mut stack.store(), 162_000);
+    stack.run(S, 3).await;
+    stack.completions(1).await;
+    let store = stack.copy();
+    let sent = store.sent("context::compact");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["options"]["instructions"], "keep the prices");
+}
+
+/// The kept messages read as the model was sent them: the record has the
+/// names of the files the summary took with it, as any other compaction's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_summary_written_ahead_keeps_the_names_of_its_files() {
+    let mut world = ended_world(150_000, 12_000, 916_000);
+    world.messages.get_mut(S).unwrap()[0] = json!({ "entry_id": "u1", "message": {
+        "role": "user", "timestamp": 1, "content": [
+            { "type": "text", "text": "Read @attachment(id=\"a_1\")." },
+            { "type": "file", "attachment_id": "a_1", "name": "plan.md",
+              "mime": "text/markdown", "size": 1 },
+        ] } });
+    let stack = Stack::ahead_of(world).await;
+    stack.reply_at(140_000).await;
+    stack.summary_ready().await;
+    turn_at(&mut stack.store(), 162_000);
+    stack.run(S, 3).await;
+    stack.completions(1).await;
+    let store = stack.copy();
+    let sent = store.sent("context::compact");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0]["messages"][0]["content"][0]["text"],
+        "Read plan.md."
+    );
+    let record = store.custom(S, "compaction", None).unwrap()["data"].clone();
+    assert_eq!(record["tail_start_entry_id"], "u2");
+    assert_eq!(
+        record["file_names"],
+        json!([{ "attachment_id": "a_1", "name": "plan.md" }])
+    );
+}
+
+fn before_cache_ends(background: bool) -> harness::config::CompactionConfig {
+    harness::config::CompactionConfig {
+        idle: harness::config::IdleCompaction::BeforeCacheExpires,
+        background,
+    }
+}
+
+const QUIET_AT: u64 = 216_000;
+const TWO_MINUTES: i64 = 120_000;
+
+impl Stack {
+    /// S's turn runs, and a reply left the context at `size`, cached for
+    /// another `ends_in`; `goes_on`: the reply has a call.
+    async fn replies(&self, size: u64, ends_in: i64, goes_on: bool) {
+        let record: harness::types::turn::TurnRecord = {
+            let mut store = self.store();
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            let mut snap = snapshot(S, size, 0, 916_000);
+            snap["cache_expires_at_ms"] = json!(now.unwrap().as_millis() as i64 + ends_in);
+            let turn = ended_turn(S, snap.clone());
+            store.put("harness_context", S, snap);
+            store.put("harness_turn", S, turn.clone());
+            serde_json::from_value(turn).unwrap()
+        };
+        let last = self.store().messages[S].last().unwrap()["entry_id"].clone();
+        let request = harness::compaction::ahead::StepRequest::new(
+            json!({ "messages": [], "system_prompt": "the chat's own" }),
+            last.as_str().map(str::to_string),
+        );
+        harness::compaction::ahead::after_reply(&self.deps, &record, goes_on, Some(request)).await;
+    }
+
+    /// That reply ends the turn.
+    async fn goes_quiet(&self, size: u64, ends_in: i64) {
+        self.replies(size, ends_in, false).await;
+        self.run(S, 3).await;
+        assert_eq!(turn_record(&self.store(), S)["status"], "completed");
+    }
+
+    /// Long enough for a summary that is due to be asked for.
+    async fn a_moment(&self) {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+}
+
+/// A long conversation that goes quiet has its summary written two minutes
+/// before its cache ends and stays as it is; who returns takes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_summary_is_written_before_the_cache_ends_and_used_on_return() {
+    let stack = Stack::with_compaction(returned_world(), before_cache_ends(false)).await;
+    stack.goes_quiet(QUIET_AT, TWO_MINUTES + 500).await;
+    assert!(!stack.has_one(), "not before");
+    stack.summary_ready().await;
+    {
+        let store = stack.store();
+        // The end of the test's turn writes a notice of its own.
+        let compacted = store.custom(S, "compaction", None);
+        assert!(compacted.is_none(), "the conversation stays whole");
+        assert!(store.custom(S, "notice", Some("compacting")).is_none());
+        assert!(store.events_of(ON_COMPACTION_FN).is_empty());
+        let sent = store.sent("context::compact");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0]["options"]["chat_request"]["system_prompt"],
+            "the chat's own"
+        );
+    }
+    gone_cold(&mut stack.store());
+    send_back(&stack, Some(true)).await;
+    stack.run(S, 0).await;
+    assert_eq!(stack.compactions_of(), 1);
+    let record = stack.store().custom(S, "compaction", None).unwrap()["data"].clone();
+    assert_eq!(record["trigger"], "return");
+    assert_eq!(record["summary"], ok_compact()["summary"]);
+}
+
+/// The turn's end decides, not the last reply: one with a call (a question,
+/// a description) can end it as well. A second one is written only once a
+/// fifth of the conversation is new.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quiet_summary_follows_the_end_of_the_turn() {
+    let stack = Stack::with_compaction(returned_world(), before_cache_ends(false)).await;
+    stack.replies(QUIET_AT, TWO_MINUTES, true).await;
+    stack.a_moment().await;
+    assert_eq!(stack.compactions_of(), 0, "the turn still runs");
+    stack.run(S, 3).await;
+    stack.summary_ready().await;
+
+    stack.goes_quiet(QUIET_AT + 20_000, TWO_MINUTES).await;
+    stack.a_moment().await;
+    assert_eq!(stack.compactions_of(), 1, "it still does");
+    stack.goes_quiet(QUIET_AT + 80_000, TWO_MINUTES).await;
+    wait_until("a newer one is written", || stack.compactions_of() == 2).await;
+}
+
+/// Not when somebody went on, for a turn that was stopped, with the cache
+/// gone, the setting changed or the conversation deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_written_for_a_conversation_that_is_not_quiet() {
+    for case in ["next", "running", "stopped", "ended", "off", "deleted"] {
+        let stack = Stack::with_compaction(returned_world(), before_cache_ends(false)).await;
+        let ends_in = if case == "ended" {
+            -1
+        } else {
+            TWO_MINUTES + 500
+        };
+        stack.goes_quiet(QUIET_AT, ends_in).await;
+        let turn = |key: &str, value: &str| {
+            let mut store = stack.store();
+            let mut turn = turn_record(&store, S);
+            turn[key] = json!(value);
+            store.put("harness_turn", S, turn);
+        };
+        match case {
+            "next" => turn("turn_id", "t-next"),
+            "running" => turn("status", "running"),
+            "stopped" => turn("status", "cancelled"),
+            "off" => {
+                let mut cfg = (*stack.deps.cfg().await).clone();
+                cfg.compaction = Default::default();
+                *stack.deps.config.write().await = Arc::new(cfg);
+            }
+            "deleted" => {
+                let event = serde_json::from_value(json!({ "session_id": S })).unwrap();
+                let _ = harness::functions::on_session_deleted::handle(&stack.deps, event).await;
+            }
+            _ => {}
+        }
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert_eq!(stack.compactions_of(), 0, "{case}");
+        assert!(!stack.has_one(), "{case}");
+    }
+}
+
+/// A failed one leaves nothing behind that holds the next one back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_quiet_summary_is_tried_again_the_next_time() {
+    let mut world = returned_world();
+    world.compact_reply = json!({ "status": "overflow" });
+    let stack = Stack::with_compaction(world, before_cache_ends(false)).await;
+    stack.goes_quiet(QUIET_AT, TWO_MINUTES).await;
+    wait_until("the first one is asked for", || stack.compactions_of() == 1).await;
+    stack.a_moment().await;
+    stack.store().compact_reply = ok_compact();
+    stack.goes_quiet(QUIET_AT, TWO_MINUTES).await;
+    stack.summary_ready().await;
+}
+
+/// Written long ago, it is not swapped in near the limit, and with the
+/// background setting a newer one takes its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quiet_summary_from_long_ago_is_not_used_near_the_limit() {
+    let mut world = step_world();
+    world.sessions = returned_world().sessions;
+    let stack = Stack::with_compaction(world, before_cache_ends(false)).await;
+    stack.goes_quiet(QUIET_AT, TWO_MINUTES).await;
+    stack.summary_ready().await;
+    {
+        let mut store = stack.store();
+        let step = step_world().get("harness_turn", S);
+        turn_at(&mut store, 300_000);
+        let mut turn = turn_record(&store, S);
+        for key in ["turn_id", "step", "turn_count", "status"] {
+            turn[key] = step[key].clone();
+        }
+        store.put("harness_turn", S, turn);
+    }
+    stack.run(S, 0).await;
+    assert!(stack.store().custom(S, "compaction", None).is_none());
+
+    let both = Stack::with_compaction(returned_world(), before_cache_ends(true)).await;
+    both.goes_quiet(QUIET_AT, TWO_MINUTES).await;
+    both.summary_ready().await;
+    both.replies(800_000, 10 * TWO_MINUTES, true).await;
+    wait_until("a newer one is written", || both.compactions_of() == 2).await;
+}
+
+/// A schedule that sends to a long conversation after its cache ended compacts
+/// it first: nobody is there to be asked. Any other notification, a short
+/// pause, a known cache and `never` leave it whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schedule_compacts_a_conversation_that_went_cold() {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.unwrap().as_millis() as i64;
+    let hour = 60 * 60_000;
+    // (case, by a schedule, last request, end of its cache, setting, compacts)
+    use harness::config::IdleCompaction::{Never, OnReturn};
+    for (case, scheduled, asked, ends, idle, compacts) in [
+        ("cold", true, now - hour, Some(now - 1), OnReturn, true),
+        (
+            "not a schedule",
+            false,
+            now - hour,
+            Some(now - 1),
+            OnReturn,
+            false,
+        ),
+        (
+            "a short pause",
+            true,
+            now - hour / 2,
+            Some(now - 1),
+            OnReturn,
+            false,
+        ),
+        (
+            "still cached",
+            true,
+            now - hour,
+            Some(now + hour),
+            OnReturn,
+            false,
+        ),
+        ("nobody knows", true, now - hour, None, OnReturn, false),
+        ("never", true, now - hour, Some(now - 1), Never, false),
+    ] {
+        let mut world = returned_world();
+        let mut snap = snapshot(S, 216_000, 0, 916_000);
+        snap["timestamp"] = json!(asked);
+        snap["cache_expires_at_ms"] = json!(ends);
+        world.put("harness_context", S, snap);
+        let stack = Stack::new(world, projects(), global(None)).await;
+        let mut cfg = (*stack.deps.cfg().await).clone();
+        cfg.compaction.idle = idle;
+        *stack.deps.config.write().await = Arc::new(cfg);
+        let text = harness::types::message::AgentMessage::user_text("The daily report is due.");
+        let origin = json!({ "notification": true, "binding": "b-1" });
+        let (id, origin) = (Some("fire-1"), Some(&origin));
+        let sent = if scheduled {
+            send::inject_scheduled(&stack.deps, S, text, id, origin).await
+        } else {
+            send::inject(&stack.deps, S, text, id, origin).await
+        };
+        sent.unwrap();
+        stack.run(S, 0).await;
+        let store = stack.copy();
+        assert_eq!(
+            store.sent("context::compact").len(),
+            usize::from(compacts),
+            "{case}"
+        );
+        let assemble = &store.sent("context::assemble")[0];
+        let summary = assemble["options"].get("previous_summary");
+        assert_eq!(summary.is_some(), compacts, "{case}");
+        let last = assemble["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(
+            last["content"][0]["text"], "The daily report is due.",
+            "{case}"
+        );
+    }
+}
+
+/// A send that says nobody is there to be asked, as a saved schedule's does.
+/// Its own answer to `compact_first` wins, and a turn that ended before its
+/// first step passes its mark on to nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unattended_send_compacts_a_cold_conversation_first() {
+    for (options, compacts) in [
+        (json!({ "unattended": true }), true),
+        (json!({ "unattended": true, "compact_first": false }), false),
+        (json!({}), false),
+    ] {
+        let mut world = returned_world();
+        let mut snap = snapshot(S, 216_000, 0, 916_000);
+        snap["cache_expires_at_ms"] = json!(2_000);
+        world.put("harness_context", S, snap);
+        let stack = Stack::new(world, projects(), global(None)).await;
+        send_with(&stack, options.clone()).await;
+        stack.run(S, 0).await;
+        let asked = stack.store().sent("context::compact").len();
+        assert_eq!(asked, usize::from(compacts), "{options}");
+    }
+    // A script's word on it doesn't count: an agent may have written it.
+    let script = iii_sdk::InvocationCtx {
+        function_id: "harness::send".into(),
+        invocation_id: "inv".into(),
+        caller: Some(iii_sdk::protocol::Caller {
+            worker_name: Some("code-runner".into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+    let mut world = returned_world();
+    let mut snap = snapshot(S, 216_000, 0, 916_000);
+    snap["cache_expires_at_ms"] = json!(2_000);
+    world.put("harness_context", S, snap);
+    let stack = Stack::new(world, projects(), global(None)).await;
+    let options = json!({ "unattended": true });
+    iii_sdk::scope(script, send_with(&stack, options)).await;
+    stack.run(S, 0).await;
+    assert!(stack.store().sent("context::compact").is_empty());
+
+    let mut world = returned_world();
+    let mut turn = turn_record(&world, S);
+    turn["options"]["metadata"] = json!({ "compact_first": true });
+    world.put("harness_turn", S, turn);
+    let stack = Stack::new(world, projects(), global(None)).await;
+    harness::functions::send::inject(
+        &stack.deps,
+        S,
+        harness::types::message::AgentMessage::user_text("A report."),
+        Some("report-1"),
+        Some(&json!({ "notification": true, "binding": "b-1" })),
+    )
+    .await
+    .unwrap();
+    stack.run(S, 0).await;
+    assert!(stack.store().sent("context::compact").is_empty());
+}
+
+/// After a schedule's turn the summary is written with the default setting
+/// too, when the next run comes too late for the cache; that run then takes
+/// it. Not after a person's turn, for a run that is still cached, with no run
+/// to come, or with `never`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schedules_turn_leaves_a_summary_for_its_next_run() {
+    use harness::config::IdleCompaction::{Never, OnReturn};
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.unwrap().as_millis() as i64;
+    let hour = 60 * 60_000;
+    for (case, scheduled, next_at, idle, written) in [
+        ("the next day", true, Some(now + 24 * hour), OnReturn, true),
+        ("a person", false, Some(now + 24 * hour), OnReturn, false),
+        (
+            "within the hour",
+            true,
+            Some(now + hour / 2),
+            OnReturn,
+            false,
+        ),
+        ("the last run", true, None, OnReturn, false),
+        ("never", true, Some(now + 24 * hour), Never, false),
+    ] {
+        let compaction = harness::config::CompactionConfig {
+            idle,
+            background: false,
+        };
+        let stack = Stack::with_compaction(returned_world(), compaction).await;
+        stack.store().schedules = json!({ "schedules": [{
+            "enabled": true, "next_at": next_at,
+            "target": { "agent": { "chat": S } }, "owner": { "kind": "person" },
+        }] });
+        if scheduled {
+            stack.deps.before_expiry.note_scheduled(S, TURN);
+        }
+        stack.goes_quiet(QUIET_AT, TWO_MINUTES).await;
+        if !written {
+            stack.a_moment().await;
+            assert!(!stack.has_one(), "{case}");
+            assert_eq!(stack.compactions_of(), 0, "{case}");
+            continue;
+        }
+        stack.summary_ready().await;
+        assert!(stack.store().custom(S, "compaction", None).is_none());
+        let mut cold = snapshot(S, 216_000, 0, 916_000);
+        cold["cache_expires_at_ms"] = json!(2_000);
+        stack.store().put("harness_context", S, cold);
+        harness::functions::send::inject_scheduled(
+            &stack.deps,
+            S,
+            harness::types::message::AgentMessage::user_text("The daily report is due."),
+            Some("fire-2"),
+            Some(&json!({ "notification": true, "binding": "b-1" })),
+        )
+        .await
+        .unwrap();
+        let next = turn_record(&stack.store(), S)["turn_id"].clone();
+        let noted = &stack.deps.before_expiry;
+        assert!(noted.by_a_schedule(S, next.as_str().unwrap()), "its turn");
+        stack.run(S, 0).await;
+        assert_eq!(stack.compactions_of(), 1, "the summary was there");
+        let store = stack.copy();
+        let record = store.custom(S, "compaction", None).unwrap()["data"].clone();
+        assert_eq!(record["trigger"], "return");
+        assert_eq!(record["summary"], ok_compact()["summary"]);
+    }
+}
+
+/// Whoever writes into the turn a schedule started takes part in it: it is no
+/// longer the schedule's alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_into_a_schedules_turn_makes_it_a_persons_too() {
+    for (options, stays) in [(json!({}), false), (json!({ "unattended": true }), true)] {
+        let stack = Stack::new(step_world(), projects(), global(None)).await;
+        let noted = &stack.deps.before_expiry;
+        noted.note_scheduled(S, TURN);
+        send_with(&stack, options.clone()).await;
+        assert_eq!(noted.by_a_schedule(S, TURN), stays, "{options}");
+    }
 }

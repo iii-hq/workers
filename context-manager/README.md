@@ -207,6 +207,18 @@ asks for less:
   2000 characters.
 - **`provider_options`** ride every `router::chat` call the summary makes,
   such as the conversation's account. `context::compact` takes them too.
+- **`chat_request`** (`context::compact` only) is the conversation's last
+  `router::chat` request: `{ system_prompt?, system_sections?, cache_intent?,
+  messages, tools, thinking_level?, session_id? }`, exactly as it was sent. The
+  summary is asked for in one more user message after it, so a provider with a
+  prompt cache reads the history from there instead of billing it again. It has
+  to hold the messages being summarised; one that lacks something said to the
+  model, or the result of a call, is not used. The functions stay in the request,
+  since taking them out would miss the cache; a reply that calls one, is not
+  the whole template, does not fit the window, is cut off or takes more than a
+  third of the time budget is thrown away, and the head is summarised in a
+  prompt of its own. A usage limit fails at once. `used_chat_request` in the
+  response says which way it was.
 
 The response says what happened:
 

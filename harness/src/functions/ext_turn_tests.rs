@@ -56,6 +56,8 @@ pub(crate) struct Data {
     pub(crate) fail_set_harness: bool,
     /// The rows `session::list` answers for a `metadata.parent_session_id` filter.
     pub(crate) children: Vec<Value>,
+    /// The rows `cron::schedules::list` answers.
+    pub(crate) schedules: Value,
     /// What `tmux::accounts::list` answers: unset, it is not registered;
     /// `"down"`, it fails.
     pub(crate) tmux: Value,
@@ -313,6 +315,21 @@ impl Data {
             "acp-fake::harness::turn" => Ok(json!({"accepted":true})),
             "acp-fake::harness::cancel" => Ok(json!({"cancelling":true})),
             "acp-fake::harness::answer" => Ok(json!({"delivered":true})),
+            // As cron answers: the list leaves out a function's input.
+            "cron::schedules::list" => {
+                let mut rows = self.schedules.clone();
+                for row in rows.as_array_mut().into_iter().flatten() {
+                    if let Some(target) = row["target"].as_object_mut() {
+                        target.remove("input");
+                    }
+                }
+                Ok(json!({ "schedules": rows }))
+            }
+            "cron::schedules::get" => {
+                let rows = self.schedules.as_array().into_iter().flatten();
+                let row = rows.into_iter().find(|row| row["id"] == p["id"]);
+                Ok(json!({ "schedule": row.ok_or("no such schedule")? }))
+            }
             "engine::workers::register" => Ok(json!({"success":true})),
             "engine::workers::info" => {
                 let name = p["name"].as_str().unwrap_or_default();
@@ -1220,6 +1237,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         context: Some(ReportedContext {
             used: 300,
             size: 200,
+            cache_expires_at_ms: None,
         }),
         model: None,
         provider: None,
@@ -1320,7 +1338,8 @@ async fn a_completed_report_settles_the_turn_once() {
         record.context,
         Some(ReportedContext {
             used: 10,
-            size: 100
+            size: 100,
+            cache_expires_at_ms: None,
         })
     );
     let statuses = stack.calls("session::set-status");
@@ -1411,6 +1430,39 @@ async fn a_report_for_a_deleted_session_is_stale() {
     assert!(stack.calls("session::set-status").is_empty());
 }
 
+// Prevents: a harness from before the field reading the row without it and
+// failing every compare-and-set on the turn after a rollback.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_the_cache_is_told_but_not_kept_in_the_turn() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    report(
+        &stack.deps,
+        report_req(json!({
+            "session_id": "s1", "turn_id": turn, "kind": "progress",
+            "context": { "used": 1200, "size": 200000, "cache_expires_at_ms": 42 }
+        })),
+    )
+    .await
+    .unwrap();
+    let record = stack.record("s1").await;
+    assert_eq!(
+        serde_json::to_value(&record).unwrap()["context"],
+        json!({ "used": 1200, "size": 200000 })
+    );
+    assert_eq!(record.context.unwrap().cache_expires_at_ms, None);
+    let status = crate::functions::status::handle(
+        &stack.deps,
+        serde_json::from_value(json!({ "session_id": "s1", "verbose": true })).unwrap(),
+    )
+    .await
+    .unwrap();
+    let status = serde_json::to_value(status).unwrap();
+    assert_eq!(status["context"]["total"], 1200);
+    assert_eq!(status["context"]["cache_expires_at_ms"], 42);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn progress_keeps_the_context_and_changes_nothing_else() {
     let stack = Stack::new().await.with_fake_worker().await;
@@ -1434,7 +1486,8 @@ async fn progress_keeps_the_context_and_changes_nothing_else() {
         record.context,
         Some(ReportedContext {
             used: 1200,
-            size: 200000
+            size: 200000,
+            cache_expires_at_ms: None,
         })
     );
     assert!(record.last_report_at.is_some());
@@ -5235,6 +5288,8 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
 
 #[path = "ext_turn_aloud_tests.rs"]
 mod aloud;
+#[path = "ext_turn_before_expiry_tests.rs"]
+mod before_expiry;
 #[path = "ext_turn_limits_tests.rs"]
 mod limits;
 #[path = "ext_turn_steer_tests.rs"]
@@ -5242,3 +5297,183 @@ mod steer;
 
 #[path = "ext_turn_sender_tests.rs"]
 mod sender;
+
+/// Ends the turn `turn_id` hours ago, with 216k tokens in the window.
+async fn long_and_cold(stack: &Stack, turn_id: &str) {
+    report(
+        &stack.deps,
+        report_req(json!({
+            "session_id": "s1", "turn_id": turn_id, "kind": "progress",
+            "context": { "used": 216_000, "size": 1_000_000 }
+        })),
+    )
+    .await
+    .unwrap();
+    complete_turn(stack, turn_id).await;
+    let key = (SCOPE.to_string(), "s1".to_string());
+    let mut data = stack.data.lock().unwrap();
+    let record = data.state.get_mut(&key).unwrap();
+    record["ended_at"] = json!(record["ended_at"].as_i64().unwrap() - 3 * 3_600_000);
+}
+
+// Prevents: a message that asked to compact first running on the whole
+// conversation because the agent's own compaction was not waited for, or an
+// agent that cannot compact losing the message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_waits_behind_the_compaction_it_asked_for() {
+    for takes_compact in [true, false] {
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
+        stack.data.lock().unwrap().describe.insert(
+            "acp-fake".into(),
+            json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",
+                "capabilities":{"compact":takes_compact}}),
+        );
+        let first = send_text(&stack, "hello").await;
+        long_and_cold(&stack, &first.turn_id).await;
+        let ran = || -> Vec<String> {
+            let turns = stack.calls("acp-fake::harness::turn");
+            let text = |turn: &Value| turn["message"]["content"][0]["text"].clone();
+            turns.iter().map(|turn| text(turn).to_string()).collect()
+        };
+
+        let sent = handle(
+            &stack.deps,
+            request(json!({ "session_id": "s1", "message": "And the docs.",
+                "options": { "compact_first": true } })),
+        )
+        .await
+        .unwrap();
+        if !takes_compact {
+            assert_eq!(ran(), ["\"hello\"", "\"And the docs.\""]);
+            continue;
+        }
+        assert_eq!(sent.queued, Some(true));
+        assert_eq!(ran(), ["\"hello\"", "\"/compact\""]);
+        assert_eq!(queued_entries(&stack).await.len(), 1);
+        complete_turn(&stack, &sent.turn_id).await;
+        assert_eq!(
+            ran(),
+            ["\"hello\"", "\"/compact\"", "\"And the docs.\""],
+            "the message runs once the compaction ended"
+        );
+    }
+}
+
+// Prevents: a page that was behind costing a conversation its history that
+// the agent answered in a moment ago, or compacted since; and a long one that
+// went cold, or whose last turn failed, no longer compacting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_conversation_somebody_went_on_with_is_not_compacted() {
+    let hours = 3 * 3_600_000;
+    let cases = [
+        ("answered a moment ago", 216_000, 0, "completed", false),
+        ("compacted since", 34_000, hours, "completed", false),
+        ("cold", 216_000, hours, "completed", true),
+        ("failed a moment ago", 216_000, 0, "failed", true),
+    ];
+    for (case, used, ago, end, compacts) in cases {
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
+        stack.data.lock().unwrap().describe.insert(
+            "acp-fake".into(),
+            json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",
+                "capabilities":{"compact":true}}),
+        );
+        let first = send_text(&stack, "hello").await;
+        report(
+            &stack.deps,
+            report_req(json!({
+                "session_id": "s1", "turn_id": first.turn_id, "kind": "progress",
+                "context": { "used": used, "size": 1_000_000 }
+            })),
+        )
+        .await
+        .unwrap();
+        report(
+            &stack.deps,
+            report_req(json!({
+                "session_id": "s1", "turn_id": first.turn_id, "kind": "completed", "status": end
+            })),
+        )
+        .await
+        .unwrap();
+        {
+            let key = (SCOPE.to_string(), "s1".to_string());
+            let mut data = stack.data.lock().unwrap();
+            let record = data.state.get_mut(&key).unwrap();
+            record["ended_at"] = json!(record["ended_at"].as_i64().unwrap() - ago);
+        }
+        let sent = handle(
+            &stack.deps,
+            request(json!({ "session_id": "s1", "message": "And the docs.",
+                "options": { "compact_first": true } })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent.queued, compacts.then_some(true), "{case}");
+        let turns = stack.calls("acp-fake::harness::turn");
+        assert_eq!(turns.len(), 2, "{case}");
+        let ran = if compacts {
+            "/compact"
+        } else {
+            "And the docs."
+        };
+        assert_eq!(turns[1]["message"]["content"][0]["text"], ran, "{case}");
+    }
+}
+
+// Prevents: a history given up on the word of a page that was behind, for an
+// agent that never told how long the conversation is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_conversation_of_unknown_size_stays_whole() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().describe.insert(
+        "acp-fake".into(),
+        json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",
+            "capabilities":{"compact":true}}),
+    );
+    let first = send_text(&stack, "hello").await;
+    complete_turn(&stack, &first.turn_id).await;
+    let sent = handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "And the docs.",
+            "options": { "compact_first": true } })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sent.queued, None);
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns[1]["message"]["content"][0]["text"], "And the docs.");
+}
+
+// Prevents: the agent compacting twice when the message is `/compact` itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_typed_compact_is_the_compaction_it_asks_for() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().describe.insert(
+        "acp-fake".into(),
+        json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",
+            "capabilities":{"compact":true}}),
+    );
+    let first = send_text(&stack, "hello").await;
+    complete_turn(&stack, &first.turn_id).await;
+    let sent = handle(
+        &stack.deps,
+        request(
+            json!({ "session_id": "s1", "message": "/compact keep the plan",
+            "options": { "compact_first": true } }),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sent.queued, None);
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(
+        turns[1]["message"]["content"][0]["text"],
+        "/compact keep the plan"
+    );
+}

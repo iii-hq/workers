@@ -222,6 +222,11 @@ pub struct WorkerConfig {
     /// entry, as `default_model`.
     #[serde(skip)]
     pub claude_code: ClaudeCodeConfig,
+
+    /// [`ChatEntry::compaction`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub compaction: CompactionConfig,
 }
 
 /// The harness's second configuration entry, `<id>-chat`
@@ -267,6 +272,12 @@ pub struct ChatEntry {
     /// out while it is the default.
     #[serde(default, skip_serializing_if = "ClaudeCodeConfig::is_default")]
     pub claude_code: ClaudeCodeConfig,
+
+    /// When a conversation is compacted besides its size ([`CompactionConfig`]). Read
+    /// and written by devices through `harness::chat-settings::get|set`. Left
+    /// out while it is the default.
+    #[serde(default, skip_serializing_if = "CompactionConfig::is_default")]
+    pub compaction: CompactionConfig,
 }
 
 /// The keys a pre-release build kept in the harness entry, which live in the
@@ -280,6 +291,7 @@ impl Default for ChatEntry {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            compaction: CompactionConfig::default(),
         }
     }
 }
@@ -330,6 +342,18 @@ impl ChatEntry {
                 }
             },
         }
+        match map.get("compaction") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<CompactionConfig>(stored.clone()) {
+                Ok(compaction) => entry.compaction = compaction,
+                // Somebody set something else than the default: nothing compacts
+                // by itself until it can be read.
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable compaction in the harness chat entry; idle is `never` until it is \"on_return\", \"before_cache_expires\" or \"never\"");
+                    entry.compaction.idle = IdleCompaction::Never;
+                }
+            },
+        }
         entry
     }
 
@@ -339,6 +363,7 @@ impl ChatEntry {
             folder_preload: cfg.folder_preload.clone(),
             handoff_budget_bytes: cfg.handoff_budget_bytes,
             claude_code: cfg.claude_code.clone(),
+            compaction: cfg.compaction.clone(),
         }
     }
 
@@ -348,6 +373,7 @@ impl ChatEntry {
         cfg.folder_preload = self.folder_preload;
         cfg.handoff_budget_bytes = self.handoff_budget_bytes;
         cfg.claude_code = self.claude_code;
+        cfg.compaction = self.compaction;
     }
 
     pub fn to_json(&self) -> Value {
@@ -433,6 +459,59 @@ pub enum ClaudeAutoCompact {
 }
 
 impl ClaudeCodeConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// [`ChatEntry::compaction`]: when a conversation is compacted besides its
+/// size ([`AutocompactConfig`]). Read leniently, as [`ClaudeCodeConfig`].
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+pub struct CompactionConfig {
+    /// A conversation over 200,000 tokens that its provider no longer has
+    /// cached.
+    #[serde(default)]
+    pub idle: IdleCompaction,
+    /// Write the summary beside the turn, before it is due, and swap it in
+    /// between two steps or turns ([`crate::compaction::ahead`]). Its tokens
+    /// are spent even when it is not used. Off by default.
+    #[serde(default)]
+    pub background: bool,
+}
+
+/// [`CompactionConfig::idle`].
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IdleCompaction {
+    /// Clients offer to compact before the next message, and do unless the
+    /// person says to keep it whole.
+    #[default]
+    OnReturn,
+    /// As `on_return`, and the summary is written while the provider still
+    /// has the conversation cached ([`crate::compaction::ahead`]). The
+    /// conversation itself stays whole until somebody returns; one of
+    /// another agent's compacts ([`crate::compaction::before_expiry`]).
+    BeforeCacheExpires,
+    /// Nobody offers it, and no schedule does it by itself.
+    Never,
+}
+
+impl CompactionConfig {
+    /// Summaries are written before they are used, whoever started the turn.
+    pub fn writes_ahead(&self) -> bool {
+        self.background || self.idle == IdleCompaction::BeforeCacheExpires
+    }
+
+    /// One may be written before the cache ends: `on_return` after a
+    /// schedule's turn only ([`crate::compaction::before_expiry`]).
+    pub fn before_cache_ends(&self, scheduled: bool) -> bool {
+        match self.idle {
+            IdleCompaction::OnReturn => scheduled,
+            IdleCompaction::BeforeCacheExpires => true,
+            IdleCompaction::Never => false,
+        }
+    }
+
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -764,6 +843,7 @@ impl Default for WorkerConfig {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            compaction: CompactionConfig::default(),
         }
     }
 }
@@ -994,6 +1074,39 @@ mod tests {
                 !ChatEntry::from_stored(&odd).claude_code.skip_permissions,
                 "{odd}"
             );
+        }
+    }
+
+    /// Stored as the Claude Code settings are.
+    #[test]
+    fn the_compaction_settings_live_in_the_chat_entry() {
+        let cfg = WorkerConfig::default();
+        assert_eq!(cfg.compaction.idle, IdleCompaction::OnReturn);
+        assert!(ChatEntry::of(&cfg).to_json().get("compaction").is_none());
+        let never = ChatEntry::from_stored(&serde_json::json!({
+            "compaction": { "idle": "never", "something_new": 1 }
+        }));
+        let mut applied = WorkerConfig::default();
+        never.apply(&mut applied);
+        assert_eq!(applied.compaction.idle, IdleCompaction::Never);
+        assert_eq!(
+            ChatEntry::of(&applied).to_json(),
+            serde_json::json!({ "compaction": { "idle": "never", "background": false } })
+        );
+        let ahead = ChatEntry::from_stored(&serde_json::json!({
+            "compaction": { "background": true }
+        }));
+        assert!(ahead.compaction.background);
+        assert_eq!(ahead.compaction.idle, IdleCompaction::OnReturn);
+        assert!(v1_14::WorkerConfig::from_json(&applied.to_json()).is_ok());
+        for odd in [
+            serde_json::json!({ "compaction": { "idle": "a mode of a later harness" } }),
+            serde_json::json!({ "compaction": { "background": "yes" } }),
+            serde_json::json!({ "compaction": true }),
+        ] {
+            let mut never = ChatEntry::default();
+            never.compaction.idle = IdleCompaction::Never;
+            assert_eq!(ChatEntry::from_stored(&odd), never, "{odd}");
         }
     }
 

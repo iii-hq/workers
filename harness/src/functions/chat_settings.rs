@@ -1,7 +1,7 @@
 //! `harness::chat-settings::get|set|on-changed` (chat-projects §1.2.5): the
 //! Chat settings devices show, kept in the harness's configuration entries:
 //! `descriptions` and `autocompact` in its own (`configuration::get|set {id:
-//! "harness"}`), `default_model` and `claude_code` in its chat entry (`{id:
+//! "harness"}`), `default_model`, `claude_code` and `compaction` in its chat entry (`{id:
 //! "harness-chat"}`, [`crate::config::ChatEntry`]), where a harness older
 //! than 1.15 never reads them. `set` reads the stored entries, merges the
 //! patch and writes what changed on the server, so a device never sends the
@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::config::{
-    AutocompactConfig, ClaudeAutoCompact, ClaudeCodeConfig, DefaultModel, DescriptionsConfig,
-    WorkerConfig,
+    AutocompactConfig, ClaudeAutoCompact, ClaudeCodeConfig, CompactionConfig, DefaultModel,
+    DescriptionsConfig, IdleCompaction, WorkerConfig,
 };
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -24,7 +24,7 @@ pub const GET_ID: &str = "harness::chat-settings::get";
 pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descriptions: { agent_writes }, \
      autocompact: { mode: \"off\" | \"tokens\", tokens?, instructions? }, default_model: { model: \
      \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions, \
-     auto_compact } }. `default_model` is the model new conversations start with on this engine (the harness does not \
+     auto_compact }, compaction: { idle, background } }. `default_model` is the model new conversations start with on this engine (the harness does not \
      apply it to sends); the key is always there, null when unset. `titles` is always \"harness\": the \
      harness names a new conversation after its first turn (`title_by: \"harness\"`) unless the person \
      or the agent named it, and may replace a client's provisional title (`title_by: \"client\"`). \
@@ -33,17 +33,25 @@ pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descrip
      { mode: \"on\" | \"off\" } overrides it), and `claude_code.auto_compact` says where its \
      conversations compact when no autocompact size applies: \"default\" (400,000 tokens on a 1M model, \
      unless the person's Claude Code settings name a size) or \"model_limit\"; `claude_code` is always \
-     there on a harness that has it.";
+     there on a harness that has it. \
+     `compaction.idle` says what happens with a conversation over 200,000 tokens its provider no longer has \
+     cached: \"on_return\" (the default) lets clients compact it before the next message \
+     and a schedule that wakes it do so itself, \
+     \"before_cache_expires\" does too and has the summary written while the conversation is still cached, \
+     its tokens spent even when it is not used, \"never\" does none of it. It is always there on a harness that has it. \
+     `compaction.background` (false by default) writes a conversation's summary beside the turn, before it \
+     is due; its tokens are spent even when the summary is not used.";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: \
      { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
      | null, claude_code: { skip_permissions: true | false | null, auto_compact: \"default\" | \
-     \"model_limit\" | null } } }, merged into the harness \
+     \"model_limit\" | null }, compaction: { idle: \"on_return\" | \"before_cache_expires\" | \"never\" | null, \
+     background: true | false | null } } }, merged into the harness \
      configuration on the server (an autocompact field set to null is removed; default_model is replaced \
-     whole, null clears it; null resets a claude_code field to its default). Refused with `bad_setting` (an \
+     whole, null clears it; null resets a claude_code or compaction field to its default). Refused with `bad_setting` (an \
      unknown mode, `tokens` mode without tokens, a default_model whose model is not \"<provider>::<id>\" \
      of up to 200 characters or whose thinking_level is empty or over 32 characters, or a claude_code \
-     that is not an object, holds another key or a value the field does not take; \
+     or a compaction that is not an object, holds another key or a value the field does not take; \
      `details.field` names it), `bad_tokens` (outside 20,000-2,000,000) or `bad_instructions` (over 1,000 \
      characters). Answers { settings }.";
 pub const ON_CHANGED_FN: &str = "harness::chat-settings::on-changed";
@@ -73,6 +81,12 @@ pub struct ChatSettings {
     /// (D8), which reads here as the default.
     #[serde(default)]
     pub claude_code: ClaudeCodeConfig,
+    /// When conversations are compacted besides their size: `idle`,
+    /// `on_return` by default. Always in the answer: on a harness whose
+    /// answer has no `compaction` clients neither show the setting nor offer
+    /// to compact, since it would not know `options.compact_first`.
+    #[serde(default)]
+    pub compaction: CompactionConfig,
 }
 
 /// [`ChatSettings::titles`].
@@ -101,6 +115,7 @@ impl ChatSettings {
             default_model: cfg.default_model.clone(),
             titles: Titles::Harness,
             claude_code: cfg.claude_code.clone(),
+            compaction: cfg.compaction.clone(),
         }
     }
 
@@ -179,7 +194,7 @@ pub async fn get(
 pub struct StoredSettings {
     /// The harness entry: `descriptions`, `autocompact`.
     pub harness: Value,
-    /// The chat entry: `default_model`, `claude_code`.
+    /// The chat entry: `default_model`, `claude_code`, `compaction`.
     pub chat: Value,
 }
 
@@ -256,6 +271,68 @@ fn merge_claude_code(chat: &mut Map<String, Value>, value: &Value) -> Result<(),
         chat.remove("claude_code");
     } else {
         chat.insert("claude_code".into(), Value::Object(claude_code));
+    }
+    Ok(())
+}
+
+/// Merge a `compaction` patch into the chat entry, as [`merge_claude_code`]
+/// does its own.
+fn merge_compaction(chat: &mut Map<String, Value>, value: &Value) -> Result<(), HarnessError> {
+    let refuse = |field: &str, message: &str, value: &Value| {
+        HarnessError::rejected(
+            "bad_setting",
+            message,
+            json!({ "field": field, "value": value }),
+        )
+    };
+    let Some(changes) = value.as_object() else {
+        let message = "The compaction settings are an object, { idle, background }.";
+        return Err(refuse("compaction", message, value));
+    };
+    let mut compaction = chat
+        .get("compaction")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (field, value) in changes {
+        if field == "background" {
+            match value {
+                Value::Bool(true) => {
+                    compaction.insert(field.clone(), Value::Bool(true));
+                }
+                Value::Bool(false) | Value::Null => {
+                    compaction.remove(field);
+                }
+                _ => {
+                    let message = "Write the summary in the background: true or false.";
+                    return Err(refuse("compaction.background", message, value));
+                }
+            }
+            continue;
+        }
+        if field != "idle" {
+            let message = format!("Unknown compaction setting `{field}`.");
+            return Err(refuse(&format!("compaction.{field}"), &message, value));
+        }
+        let mode = match value {
+            Value::Null => IdleCompaction::default(),
+            mode => serde_json::from_value(mode.clone()).map_err(|_| {
+                let message =
+                    "Compact idle chats: when you return, before the cache expires, or never.";
+                refuse("compaction.idle", message, value)
+            })?,
+        };
+        // The default is not stored.
+        if mode == IdleCompaction::default() {
+            compaction.remove(field);
+        } else {
+            compaction.insert(field.clone(), json!(mode));
+        }
+    }
+    if compaction.is_empty() {
+        chat.remove("compaction");
+    } else {
+        chat.insert("compaction".into(), Value::Object(compaction));
     }
     Ok(())
 }
@@ -351,10 +428,11 @@ pub fn merge_patch(stored: &StoredSettings, patch: &Value) -> Result<StoredSetti
                 chat.insert("default_model".into(), stored);
             }
             "claude_code" => merge_claude_code(&mut chat, value)?,
+            "compaction" => merge_compaction(&mut chat, value)?,
             other => {
                 return Err(HarnessError::InvalidRequest(format!(
                     "unknown chat setting `{other}`; this harness has: descriptions, autocompact, \
-                     default_model, claude_code"
+                     default_model, claude_code, compaction"
                 )));
             }
         }
@@ -407,7 +485,7 @@ pub async fn set(
         Some(Value::Null) | None => None,
         Some(value) => Some(validate_default_model(value)?),
     };
-    let claude_code = crate::config::ChatEntry::from_stored(&merged.chat).claude_code;
+    let chat = crate::config::ChatEntry::from_stored(&merged.chat);
     if merged.harness != stored.harness {
         crate::configuration::write_stored(&deps.iii, merged.harness)
             .await
@@ -426,7 +504,8 @@ pub async fn set(
             autocompact,
             default_model,
             titles: Titles::Harness,
-            claude_code,
+            claude_code: chat.claude_code,
+            compaction: chat.compaction,
         },
     })
 }
@@ -475,7 +554,8 @@ mod tests {
             serde_json::to_value(settings).unwrap(),
             json!({ "descriptions": { "agent_writes": true }, "autocompact": { "mode": "off" },
                     "default_model": null, "titles": "harness",
-                    "claude_code": { "skip_permissions": false, "auto_compact": "default" } })
+                    "claude_code": { "skip_permissions": false, "auto_compact": "default" },
+                    "compaction": { "idle": "on_return", "background": false } })
         );
         let stored: WorkerConfig = serde_json::from_value(json!({})).unwrap();
         assert!(stored.descriptions.agent_writes);
@@ -943,6 +1023,54 @@ mod tests {
         );
         for back in [json!("default"), Value::Null] {
             assert_eq!(merge_chat(&limit, &patch(back)).unwrap(), skip);
+        }
+    }
+
+    #[test]
+    fn idle_compaction_is_stored_when_it_is_not_the_default() {
+        let stored = json!({ "claude_code": { "skip_permissions": true } });
+        let patch = |idle: Value| json!({ "compaction": { "idle": idle } });
+        let never = merge_chat(&stored, &patch(json!("never"))).unwrap();
+        assert_eq!(never["compaction"], json!({ "idle": "never" }));
+        assert_eq!(never["claude_code"], stored["claude_code"]);
+        let settings = ChatSettings::of(&with_chat(&never));
+        assert_eq!(settings.compaction.idle, IdleCompaction::Never);
+        // The two stand beside each other.
+        let ahead = |on: Value| json!({ "compaction": { "background": on } });
+        let two = merge_chat(&never, &ahead(json!(true))).unwrap();
+        assert_eq!(
+            two["compaction"],
+            json!({ "idle": "never", "background": true })
+        );
+        assert!(ChatSettings::of(&with_chat(&two)).compaction.background);
+        for off in [json!(false), Value::Null] {
+            assert_eq!(merge_chat(&two, &ahead(off)).unwrap(), never);
+        }
+        let before = merge_chat(&stored, &patch(json!("before_cache_expires"))).unwrap();
+        assert_eq!(
+            before["compaction"],
+            json!({ "idle": "before_cache_expires" })
+        );
+        let settings = ChatSettings::of(&with_chat(&before)).compaction;
+        assert!(settings.writes_ahead() && !settings.background);
+        for back in [json!("on_return"), Value::Null] {
+            assert_eq!(merge_chat(&never, &patch(back)).unwrap(), stored);
+        }
+        for (patch, field) in [
+            (patch(json!("sometimes")), "compaction.idle"),
+            (
+                json!({ "compaction": { "background": "yes" } }),
+                "compaction.background",
+            ),
+            (
+                json!({ "compaction": { "later": true } }),
+                "compaction.later",
+            ),
+            (json!({ "compaction": true }), "compaction"),
+        ] {
+            let error = merge_chat(&stored, &patch).unwrap_err();
+            assert_eq!(error.rejected_code().as_deref(), Some("bad_setting"));
+            assert_eq!(refused_field(&error).as_deref(), Some(field), "{patch}");
         }
     }
 

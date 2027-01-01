@@ -626,6 +626,7 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
                 steering: PromptSteering {
                     previous_summary: options.previous_summary.as_deref(),
                     instructions: options.compaction_instructions.as_deref(),
+                    chat_request: None,
                 },
                 provider_options: options.provider_options.as_ref(),
             },
@@ -992,7 +993,7 @@ async fn try_compact(
         .await
         {
             Ok(summary) => CompactAttempt::Compacted(CompactionOutcome {
-                summary,
+                summary: summary.text,
                 head_len: selection.head_len,
                 tail_start_view: selection.tail_start_index,
                 tokens_before,

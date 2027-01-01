@@ -279,8 +279,9 @@ fn persons_own(function_id: &str, payload: &Value) -> Option<String> {
     }
     if sends_compact(function_id, payload) {
         return Some(format!(
-            "{function_id} was not called: `/compact` is the person's command, and no approval \
-             lets an agent send it, in any conversation. Ask the person to send it."
+            "{function_id} was not called: `/compact` is the person's command, and so is \
+             `options.compact_first`. No approval lets an agent send it, in any conversation. \
+             Ask the person to send it."
         ));
     }
     let changes = |family| function_of(family, function_id).is_some_and(|f| f != "list");

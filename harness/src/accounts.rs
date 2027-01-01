@@ -996,7 +996,10 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
     // The session's current options, as a send naming nothing would take
     // them; the account resolves anew when the turn starts (a sub-agent's
     // from its parent's current turn).
-    let options = crate::functions::send::next_turn_options(deps, &cfg, &failed).await?;
+    let mut options = crate::functions::send::next_turn_options(deps, &cfg, &failed).await?;
+    if crate::autocompact::asks_to_compact_first(&failed.options) {
+        crate::autocompact::mark_compact_first(&mut options);
+    }
     let lineage = crate::functions::send::TurnLineage::continuing(&failed);
     // A sub-agent's parent heard the failure: it hears the retried end too.
     let readded = match req.report_to_parent {

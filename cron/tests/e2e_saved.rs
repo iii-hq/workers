@@ -806,6 +806,43 @@ async fn a_target_that_is_away_fails_its_run() {
     .await;
 }
 
+/// The harness compacts a long chat that went cold before a prompt that says
+/// nobody is there to be asked.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_chats_prompt_says_that_nobody_is_there() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let harness = live.connect("harness").await;
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let seen = prompts.clone();
+    harness.register_function(
+        "harness::send",
+        RegisterFunction::new_async(move |input: Value| {
+            seen.lock().unwrap().push(input);
+            async { Ok::<_, Error>(json!({ "accepted": true })) }
+        }),
+    );
+    let app = live.connect("acme-app").await;
+    ready(&live, &app).await;
+    let prompt = json!({
+        "name": "Daily look",
+        "expression": "0 0 9 * * *",
+        "target": { "agent": { "prompt": "Look at the failed runs", "session_id": "s-long" } },
+    });
+    let id = create(&app, prompt).await;
+    call(&app, "cron::schedules::run", json!({ "id": id }))
+        .await
+        .expect("run");
+    live.until("the chat got its prompt", || async {
+        !prompts.lock().unwrap().is_empty()
+    })
+    .await;
+    let sent = prompts.lock().unwrap()[0].clone();
+    assert_eq!(sent["message"], "Look at the failed runs");
+    assert_eq!(sent["options"]["unattended"], true);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
 async fn an_agents_schedule_never_runs_without_the_harness() {

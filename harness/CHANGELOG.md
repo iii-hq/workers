@@ -149,6 +149,36 @@
   setting, as iii's own conversations follow it. Where none applies,
   `claude_code.auto_compact` of the Chat settings decides: `"default"`, Claude Code's
   own 400,000 tokens on models with a 1M window, or `"model_limit"`.
+- **Compact before a message** (`harness::send` `options.compact_first`). The
+  turn's first step compacts the conversation, then runs the message; another
+  harness that takes `/compact` gets it first, with the message queued behind
+  it. The context snapshot says until when the provider has the conversation
+  cached (`cache_expires_at_ms`), so a client can offer this to a person who
+  returns to a long one. `compaction.idle` in the Chat settings turns the offer
+  off (`never`). The harness looks once more before it compacts: a client that was
+  behind doesn't cost a conversation its history that another device went on with or
+  compacted meanwhile.
+- **The summary of a quiet chat, written before its cache ends**
+  (`compaction.idle: "before_cache_expires"`). Two minutes before the provider's
+  cache ends the summary is written from it, and the conversation stays whole:
+  who returns later compacts with it at once, or keeps everything.
+- **The summary written in the background** (`compaction.background` in the
+  Chat settings, off by default). When a conversation is nearly full, its
+  summary is written beside the turn and swapped in between two steps or
+  turns, so the turn no longer waits for "compacting context". An edit, a
+  branch switch or another compaction throws it away. Its tokens count toward
+  the account's usage whether or not it is used.
+- **A schedule compacts a long conversation that went cold.** When it sends to one
+  over 200,000 tokens an hour or more after its last request, and the provider
+  no longer has it cached, the turn compacts first. A saved schedule says so with
+  the new `options.unattended` of `harness::send`, which any scheduler can set, so
+  it needs this cron worker too. `compaction.idle: "never"` turns it off.
+- **A rare schedule no longer pays for the whole conversation each time.** After a
+  schedule's turn in one over 200,000 tokens, when the next run comes too late for the
+  provider's cache, the summary is written while it is still cached and the next run
+  starts with it. With `compaction.idle: "before_cache_expires"`, and after such a turn,
+  a conversation in Claude Code, or another agent that takes `/compact` and caches for
+  about an hour, compacts shortly before its cache ends.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

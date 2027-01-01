@@ -181,6 +181,11 @@ pub struct ContextSnapshotV1 {
     /// chat until a compaction replaces the copied history (chat-ux W1.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherited: Option<InheritedV1>,
+    /// Until when the provider has this window cached: past it, the next
+    /// request pays for all of `total` again. Absent when the provider does
+    /// not say how long, and for a window no request sent yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_expires_at_ms: Option<i64>,
     pub timestamp: i64,
 }
 
@@ -458,6 +463,8 @@ pub fn after_compaction(
     next.usage = None;
     // The copied history is summarised now: the window is the side chat's.
     next.inherited = None;
+    // No request sent this window yet.
+    next.cache_expires_at_ms = None;
     next.timestamp = timestamp;
     next
 }
@@ -1195,6 +1202,7 @@ mod tests {
             prefix_divergences: Vec::new(),
             autocompact: None,
             inherited: None,
+            cache_expires_at_ms: None,
             timestamp: 1,
         };
 
@@ -1278,6 +1286,7 @@ mod tests {
             }],
             autocompact: None,
             inherited: None,
+            cache_expires_at_ms: None,
             timestamp: 1_722_700_000_000,
         };
         let mut value = serde_json::to_value(&snapshot).unwrap();

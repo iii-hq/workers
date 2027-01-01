@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
+import { IDLE_COMPACTED_REASON } from '@/lib/idle-compaction'
 import type { Conversation } from '@/types/chat'
+
+/** What the harness calls a chat that compacts. */
+const COMPACTING_REASON = 'compacting context'
 
 /**
  * Chats whose turn finished while the reader was looking elsewhere, until
@@ -39,6 +43,13 @@ type Row = Pick<
   'id' | 'status' | 'statusReason' | 'parentId' | 'depth'
 >
 
+/** What a chat was last seen doing. */
+export type Seen = Conversation['status'] | 'compacting'
+const seenAs = (c: Row): Seen =>
+  c.status === 'working' && c.statusReason === COMPACTING_REASON
+    ? 'compacting'
+    : c.status
+
 /** Unseen ids kept for chats not in the list (still loading, or deleted). */
 const MAX_UNSEEN = 200
 
@@ -46,13 +57,15 @@ const MAX_UNSEEN = 200
  * The next unseen set, from the statuses seen last time and now. A root chat
  * joins it when a turn ends cleanly (`working` → `done`, not a stop) while it
  * is not on screen; it leaves when it is on screen or starts working again.
+ * A chat that only compacts keeps its mark, and gets none for it; a turn that
+ * ended before still counts when the page slept over both.
  * An id missing from the list keeps its mark (the list may still be
  * loading). Pure: no transition is read from a first snapshot, so loading
  * the list never marks anything.
  */
 export function nextFinishedUnseen(
   unseen: ReadonlySet<string>,
-  previous: ReadonlyMap<string, Conversation['status']>,
+  previous: ReadonlyMap<string, Seen>,
   conversations: readonly Row[],
   visible: ReadonlySet<string>,
 ): ReadonlySet<string> {
@@ -60,14 +73,20 @@ export function nextFinishedUnseen(
   const next = new Set<string>()
   for (const id of unseen) {
     const c = listed.get(id)
-    if (!c || (!visible.has(id) && c.status !== 'working')) next.add(id)
+    if (!c) next.add(id)
+    else if (visible.has(id)) continue
+    else if (c.status !== 'working' || c.statusReason === COMPACTING_REASON)
+      next.add(id)
   }
   for (const c of conversations) {
     if (visible.has(c.id) || next.has(c.id)) continue
+    const before = previous.get(c.id)
     const child = !!c.parentId || (c.depth ?? 0) > 0
     if (
       !child &&
-      previous.get(c.id) === 'working' &&
+      (before === 'working' ||
+        (before === 'compacting' &&
+          c.statusReason !== IDLE_COMPACTED_REASON)) &&
       c.status === 'done' &&
       c.statusReason !== 'stopped'
     ) {
@@ -91,9 +110,7 @@ export function useFinishedUnseen(
   visible: ReadonlySet<string>,
 ): ReadonlySet<string> {
   const [unseen, setUnseen] = useState<ReadonlySet<string>>(load)
-  const previous = useRef<ReadonlyMap<string, Conversation['status']>>(
-    new Map(),
-  )
+  const previous = useRef<ReadonlyMap<string, Seen>>(new Map())
 
   useEffect(() => {
     setUnseen((current) => {
@@ -106,7 +123,7 @@ export function useFinishedUnseen(
       if (next !== current) save(next)
       return next
     })
-    previous.current = new Map(conversations.map((c) => [c.id, c.status]))
+    previous.current = new Map(conversations.map((c) => [c.id, seenAs(c)]))
   }, [conversations, visible])
 
   useEffect(() => {

@@ -64,6 +64,14 @@
       "ReportedContext": {
         "description": "The context window as the owning worker last reported it, in tokens.",
         "properties": {
+          "cache_expires_at_ms": {
+            "description": "Until when the agent's provider has this window cached; absent when the worker does not know.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "size": {
             "format": "uint64",
             "minimum": 0.0,

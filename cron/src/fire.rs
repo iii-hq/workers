@@ -137,13 +137,9 @@ impl Firing<'_> {
     }
 
     async fn call(&self, bus: &dyn Bus, target: &FunctionWork) -> Outcome {
-        let call = Outgoing::new(
-            target.function_id.clone(),
-            target.input.clone(),
-            self.timeout(),
-        )
-        .in_namespace(target.namespace.clone())
-        .traced(self.run_id);
+        let call = Outgoing::new(target.function_id.clone(), input_of(target), self.timeout())
+            .in_namespace(target.namespace.clone())
+            .traced(self.run_id);
         match bus.call(call).await {
             Ok(_) => Outcome::Ok,
             Err(error) => failed(&error, self.timeout()),
@@ -198,7 +194,8 @@ impl Firing<'_> {
         };
         // Without an `idempotency_key`: the harness takes a send with one for a
         // person's own message, which answers what the chat is asking. A run
-        // is sent once.
+        // is sent once. `unattended`: nobody is there to say whether a long
+        // chat that went cold compacts first.
         let mut request = json!({
             "session_id": session_id,
             "message": agent.prompt,
@@ -208,7 +205,7 @@ impl Firing<'_> {
         }
         if agent.session_id.is_some() {
             // A chat somebody deleted is not made again.
-            request["options"] = json!({ "require_existing_session": true });
+            request["options"] = json!({ "require_existing_session": true, "unattended": true });
         } else {
             request["session"] = json!({
                 "title": self.definition.name,
@@ -217,7 +214,7 @@ impl Firing<'_> {
             });
             // As a person's own chat: what it may do is the approval gate's
             // to say, and what it must ask for waits for a person.
-            request["options"] = json!({ "functions": { "allow": ["*"] } });
+            request["options"] = json!({ "functions": { "allow": ["*"] }, "unattended": true });
             // A chat takes a profile when it is made, and only then.
             if let Some(profile) = &agent.profile
                 && status(bus, &session_id, within(STATUS_TIMEOUT))
@@ -364,6 +361,24 @@ async fn disconnected(bus: &dyn Bus) {
     }
 }
 
+/// What a function is called with. A message to a chat says that nobody is
+/// there, as an agent's prompt does, unless it answers that itself.
+fn input_of(target: &FunctionWork) -> Value {
+    let mut input = target.input.clone();
+    if target.function_id == HARNESS_SEND_FN
+        && let Some(send) = input.as_object_mut()
+    {
+        let options = send.entry("options").or_insert(Value::Null);
+        if options.is_null() {
+            *options = json!({});
+        }
+        if let Some(options) = options.as_object_mut() {
+            options.entry("unattended").or_insert(json!(true));
+        }
+    }
+    input
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -465,6 +480,26 @@ mod tests {
         .await
     }
 
+    #[test]
+    fn a_message_to_a_chat_says_that_nobody_is_there() {
+        let input = |function_id: &str, input: Value| {
+            input_of(&FunctionWork {
+                function_id: function_id.to_string(),
+                namespace: None,
+                input,
+            })
+        };
+        let send = json!({ "session_id": "chat-7", "message": "Look" });
+        let mut said = send.clone();
+        said["options"] = json!({ "unattended": true });
+        assert_eq!(input(HARNESS_SEND_FN, send.clone()), said);
+        let mut own = send.clone();
+        own["options"] = json!({ "unattended": false, "force": true });
+        assert_eq!(input(HARNESS_SEND_FN, own.clone()), own);
+        assert_eq!(input("shell::exec", send.clone()), send);
+        assert_eq!(input(HARNESS_SEND_FN, Value::Null), Value::Null);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_agent_gets_the_prompt_in_the_schedules_own_chat() {
         let harness = Harness::with(&[
@@ -487,7 +522,7 @@ mod tests {
                     "kind": "automation",
                     "metadata": { "cron_schedule": "s1" },
                 },
-                "options": { "functions": { "allow": ["*"] }, "agent": "ops" },
+                "options": { "functions": { "allow": ["*"] }, "agent": "ops", "unattended": true },
             })
         );
         // The chat exists by the second run, and keeps its profile.
@@ -495,7 +530,7 @@ mod tests {
         run(&harness, &schedule(None, Some("ops"))).await;
         assert_eq!(
             harness.sent()["options"],
-            json!({ "functions": { "allow": ["*"] } })
+            json!({ "functions": { "allow": ["*"] }, "unattended": true })
         );
     }
 
@@ -505,7 +540,10 @@ mod tests {
         run(&harness, &schedule(Some("chat-7"), None)).await;
         let sent = harness.sent();
         assert_eq!(sent["session_id"], "chat-7");
-        assert_eq!(sent["options"], json!({ "require_existing_session": true }));
+        assert_eq!(
+            sent["options"],
+            json!({ "require_existing_session": true, "unattended": true })
+        );
         assert!(sent.get("session").is_none());
         // Nobody's answer to a question open in that chat.
         assert!(sent.get("idempotency_key").is_none());

@@ -13,8 +13,8 @@ use async_trait::async_trait;
 
 use context_manager::core::estimate::{Estimator, HeuristicEstimator};
 use context_manager::ports::{
-    Clock, LeaseRecord, LeaseStore, ModelBudget, ModelResolver, SummarizeError, SummarizeRequest,
-    Summarizer, TurnKnobs,
+    Clock, ContinueChat, LeaseRecord, LeaseStore, ModelBudget, ModelResolver, SummarizeError,
+    SummarizeRequest, Summarizer, TurnKnobs,
 };
 use context_manager::types::{AgentFunction, AgentMessage, Failure, Model, ThinkingLevel};
 
@@ -186,6 +186,11 @@ pub struct FakeSummarizer {
     pub script: Mutex<SummarizerScript>,
     /// Every request the production pipeline sent, in order.
     pub calls: Mutex<Vec<SummarizeRequest>>,
+    /// Every conversation it was asked to go on with, and what it answers.
+    pub chats: Mutex<Vec<ContinueChat>>,
+    pub chat_reply: Mutex<Option<Result<String, SummarizeError>>>,
+    /// Going on with a conversation never answers.
+    pub chat_hangs: AtomicBool,
 }
 
 impl FakeSummarizer {
@@ -197,6 +202,9 @@ impl FakeSummarizer {
                 "## Goal\n- (scripted default summary)".to_string(),
             )),
             calls: Mutex::new(Vec::new()),
+            chats: Mutex::new(Vec::new()),
+            chat_reply: Mutex::new(None),
+            chat_hangs: AtomicBool::new(false),
         }
     }
 
@@ -239,6 +247,21 @@ impl Summarizer for FakeSummarizer {
             )),
             SummarizerScript::Empty => Err(SummarizeError::Empty),
         }
+    }
+
+    async fn continue_chat(&self, req: ContinueChat) -> Result<String, SummarizeError> {
+        self.chats
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(req);
+        if self.chat_hangs.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        let reply = self
+            .chat_reply
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        reply.clone().unwrap_or(Err(SummarizeError::Empty))
     }
 }
 

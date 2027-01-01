@@ -19,7 +19,8 @@ use serde_json::{Value, json};
 
 use crate::configuration::ConfigCell;
 use crate::ports::{
-    ModelBudget, ModelResolver, SummarizeError, SummarizeRequest, Summarizer, TurnKnobs,
+    ContinueChat, ModelBudget, ModelResolver, SummarizeError, SummarizeRequest, Summarizer,
+    TurnKnobs,
 };
 use crate::types::{AgentFunction, AgentMessage, ErrorDetails, Failure, FailureKind, Model};
 
@@ -221,6 +222,65 @@ impl Drop for AbortReaderOnDrop {
 #[async_trait]
 impl Summarizer for RouterSummarizer {
     async fn summarize(&self, req: SummarizeRequest) -> Result<String, SummarizeError> {
+        let frames = self
+            .chat(|writer_ref| chat_payload(&req, writer_ref))
+            .await?;
+        text_or_empty(extract_summary(&frames)?)
+    }
+
+    async fn continue_chat(&self, req: ContinueChat) -> Result<String, SummarizeError> {
+        let frames = self
+            .chat(|writer_ref| continue_payload(req, writer_ref))
+            .await?;
+        whole_reply(&frames)
+    }
+}
+
+/// The text of a conversation's reply, when it is one: neither cut off at the
+/// output limit nor a function call.
+fn whole_reply(frames: &[String]) -> Result<String, SummarizeError> {
+    let text = extract_summary(frames)?;
+    let done = frames
+        .iter()
+        .filter_map(|frame| serde_json::from_str::<Value>(frame).ok())
+        .rfind(|event| event["type"] == "done");
+    let message = done
+        .map(|event| event["message"].clone())
+        .unwrap_or(Value::Null);
+    let usage = &message["usage"];
+    tracing::info!(%usage, "a summary was asked for in the conversation's own request");
+    let other = |why: &str| {
+        Err(SummarizeError::Failed(Failure::new(
+            FailureKind::Other,
+            why,
+        )))
+    };
+    let calls = message["content"].as_array().is_some_and(|blocks| {
+        let is_call = |block: &Value| block["type"] == "function_call";
+        blocks.iter().any(is_call)
+    });
+    if calls {
+        return other("the reply called a function instead of writing the summary");
+    }
+    if message["stop_reason"] == "length" {
+        return other("the reply was cut off");
+    }
+    text_or_empty(text)
+}
+
+fn text_or_empty(text: String) -> Result<String, SummarizeError> {
+    if text.is_empty() {
+        return Err(SummarizeError::Empty);
+    }
+    Ok(text)
+}
+
+impl RouterSummarizer {
+    /// One `router::chat` call: the frames of its stream.
+    async fn chat(
+        &self,
+        payload: impl FnOnce(Value) -> Value,
+    ) -> Result<Vec<String>, SummarizeError> {
         let Pipe { input, output } = self
             .iii
             .pipe()
@@ -248,7 +308,7 @@ impl Summarizer for RouterSummarizer {
         });
         let _reader_guard = AbortReaderOnDrop(read_task.abort_handle());
 
-        let payload = chat_payload(&req, json!(output));
+        let payload = payload(json!(output));
 
         // Read the outer budget from the live snapshot so a
         // summarizer_timeout_ms change takes effect without a restart.
@@ -288,12 +348,7 @@ impl Summarizer for RouterSummarizer {
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
         frames.extend(String::from_utf8_lossy(&binary).lines().map(str::to_string));
-
-        let summary = extract_summary(&frames)?;
-        if summary.is_empty() {
-            return Err(SummarizeError::Empty);
-        }
-        Ok(summary)
+        Ok(frames)
     }
 }
 
@@ -321,6 +376,27 @@ fn chat_payload(req: &SummarizeRequest, writer_ref: Value) -> Value {
         payload["provider"] = json!(p);
     }
     if let Some(options) = &req.provider_options {
+        payload["provider_options"] = json!(options);
+    }
+    payload
+}
+
+/// The `router::chat` request that goes on with a conversation.
+fn continue_payload(req: ContinueChat, writer_ref: Value) -> Value {
+    let mut payload = Value::Object(req.request);
+    payload["writer_ref"] = writer_ref;
+    payload["model"] = json!(req.model);
+    // DeepSeek caches by the text alone and compares each request with the
+    // conversation's last one: this one would read as a rewritten history.
+    if req.provider.as_deref() == Some("deepseek")
+        && let Some(fields) = payload.as_object_mut()
+    {
+        fields.remove("session_id");
+    }
+    if let Some(provider) = req.provider {
+        payload["provider"] = json!(provider);
+    }
+    if let Some(options) = req.provider_options {
         payload["provider_options"] = json!(options);
     }
     payload
@@ -603,6 +679,59 @@ mod tests {
             provider: Some("claude-code".into()),
             provider_options,
         }
+    }
+
+    #[test]
+    fn going_on_with_a_chat_changes_nothing_the_cache_depends_on() {
+        let Value::Object(request) = json!({
+            "system_prompt": "s", "system_sections": [{ "text": "s", "cache_boundary": true }],
+            "messages": [{ "role": "user", "content": [] }], "tools": [{ "name": "t" }],
+            "thinking_level": "high", "session_id": "s-1",
+        }) else {
+            unreachable!()
+        };
+        let payload = continue_payload(
+            ContinueChat {
+                request: request.clone(),
+                model: "m".into(),
+                provider: Some("p".into()),
+                provider_options: None,
+            },
+            json!("ref"),
+        );
+        for (key, value) in &request {
+            assert_eq!(&payload[key], value, "{key}");
+        }
+        assert_eq!(payload["model"], "m");
+        assert_eq!(payload["provider"], "p");
+        assert_eq!(payload["writer_ref"], "ref");
+        assert!(payload.get("provider_options").is_none(), "{payload}");
+        let deepseek = continue_payload(
+            ContinueChat {
+                request,
+                model: "m".into(),
+                provider: Some("deepseek".into()),
+                provider_options: None,
+            },
+            json!("ref"),
+        );
+        assert!(deepseek.get("session_id").is_none());
+    }
+
+    #[test]
+    fn a_reply_that_calls_a_function_or_was_cut_off_is_no_summary() {
+        let done = |stop: &str, block: Value| {
+            frame(
+                json!({ "type": "done", "message": { "stop_reason": stop, "content": [
+                { "type": "text", "text": "## Goal" }, block ] } }),
+            )
+        };
+        let more = json!({ "type": "text", "text": " done" });
+        let call =
+            json!({ "type": "function_call", "id": "c", "function_id": "f", "arguments": {} });
+        assert!(whole_reply(&[done("end", more.clone())]).is_ok());
+        assert!(whole_reply(&[done("function_call", call)]).is_err());
+        assert!(whole_reply(&[done("length", more)]).is_err());
     }
 
     #[test]

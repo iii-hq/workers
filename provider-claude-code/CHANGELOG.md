@@ -57,6 +57,9 @@
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) reaches
   Claude Code through its prompt hook, beside the message, which is typed as the person
   wrote it. The description declares `said`, while the hooks are on.
+- **The cache time is declared** (`defaults.prompt_cache_ttl_ms`), and a Claude
+  Code conversation reports until when Claude has it cached
+  (`context.cache_expires_at_ms`).
 - **What a conversation may do, for its side chat** (chat-harnesses H38).
   `claude-code::permissions::check { session_id, tool, input, allow? }`,
   internal and read-only, says `allow`, `deny` or `ask` of a call nobody made

@@ -19,11 +19,16 @@ import {
   parseChatSettings,
   setChatSettings,
 } from '@/lib/backend/projects'
+import {
+  type BackgroundSummary,
+  parseBackgroundSummary,
+} from '@/lib/background-summary'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import {
   type ClaudeAutoCompact,
   parseClaudeAutoCompact,
 } from '@/lib/claude-auto-compact'
+import { type IdleCompaction, parseIdleCompaction } from '@/lib/idle-compaction'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   type ClaudeCodeSettings,
@@ -46,6 +51,9 @@ function set(settings: ChatSettings | null): void {
   for (const listener of listeners) listener()
 }
 
+/** Counts the changes the harness told of. */
+let heard = 0
+
 async function read(): Promise<void> {
   try {
     set(await getChatSettings())
@@ -66,6 +74,7 @@ function start(): void {
       off.push(
         client.on(localFnId, (payload: unknown) => {
           const settings = (payload as { settings?: unknown } | null)?.settings
+          heard++
           if (settings) set(parseChatSettings(settings))
           else void read()
         }),
@@ -167,6 +176,78 @@ const setSkipPermissions = (on: boolean): Promise<void> =>
 const setClaudeAutoCompact = (value: ClaudeAutoCompact): Promise<void> =>
   setClaudeCode('auto_compact', value, { claude_code: { auto_compact: value } })
 
+/** The settings with `change` in the `compaction` group, the rest as it is. */
+function withCompaction(
+  settings: ChatSettings,
+  change: Record<string, unknown>,
+): ChatSettings {
+  return {
+    ...settings,
+    compaction: { ...compactionGroup(settings), ...change },
+  }
+}
+
+function compactionGroup(
+  settings: ChatSettings | null,
+): Record<string, unknown> {
+  const group = settings?.compaction
+  return group && typeof group === 'object' && !Array.isArray(group)
+    ? (group as Record<string, unknown>)
+    : {}
+}
+
+/** The latest `compaction` change; an earlier one that ends after it is ignored. */
+let compactionRequest = 0
+/** Changes on their way, and the group as the harness last had it. */
+let compactionPending = 0
+let compactionHeld: Record<string, unknown> = {}
+
+/**
+ * Write one key of `compaction`, as [`setSkipPermissions`] writes its own. A
+ * refusal goes back to what the harness has, never to a change that was
+ * itself on its way.
+ */
+async function setCompaction(key: string, value: unknown): Promise<void> {
+  const seq = ++compactionRequest
+  const before = heard
+  if (compactionPending++ === 0) {
+    compactionHeld = compactionGroup(state.settings)
+  }
+  // What cannot be read leaves what is shown.
+  const settle = () =>
+    getChatSettings().then(
+      (settings) => {
+        if (seq === compactionRequest) set(settings)
+      },
+      () => {},
+    )
+  if (state.settings) set(withCompaction(state.settings, { [key]: value }))
+  try {
+    const answer = await setChatSettings({ compaction: { [key]: value } })
+    compactionHeld = compactionGroup(answer)
+    if (seq !== compactionRequest) return
+    // This answer or what was told meanwhile: only the harness knows which is newer.
+    if (heard === before) set(answer)
+    else await settle()
+  } catch (err) {
+    if (seq === compactionRequest) {
+      if (state.settings) {
+        set({ ...state.settings, compaction: compactionHeld })
+      }
+      void settle()
+    }
+    throw err
+  } finally {
+    compactionPending--
+  }
+}
+
+const setIdleCompaction = (idle: IdleCompaction): Promise<void> =>
+  setCompaction('idle', idle)
+
+const setBackgroundSummary = (on: boolean): Promise<void> =>
+  setCompaction('background', on)
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
@@ -215,6 +296,20 @@ export interface ChatSettingsApi {
   claudeAutoCompact: ClaudeAutoCompact | null
   /** A rejection is thrown back with the shown value restored. */
   setClaudeAutoCompact: (value: ClaudeAutoCompact) => Promise<void>
+  /**
+   * What happens with a long chat its provider no longer has cached: null
+   * until the settings are read, and on a harness without it.
+   */
+  idleCompaction: IdleCompaction | null
+  /** A rejection is thrown back with the shown value restored. */
+  setIdleCompaction: (idle: IdleCompaction) => Promise<void>
+  /**
+   * The summary written in the background: null until the settings are read,
+   * and on a harness without it.
+   */
+  backgroundSummary: BackgroundSummary | null
+  /** Turn it on or off. A rejection is thrown back with it restored. */
+  setBackgroundSummary: (on: boolean) => Promise<void>
 }
 
 export function useChatSettings(enabled = true): ChatSettingsApi {
@@ -262,6 +357,10 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       setSkipPermissions,
       claudeAutoCompact: parseClaudeAutoCompact(current.settings),
       setClaudeAutoCompact,
+      idleCompaction: parseIdleCompaction(current.settings),
+      setIdleCompaction,
+      backgroundSummary: parseBackgroundSummary(current.settings),
+      setBackgroundSummary,
     }),
     [available, current],
   )
@@ -279,5 +378,7 @@ export function seedChatSettingsForTests(settings: ChatSettings | null): void {
 export function resetChatSettingsForTests(): void {
   stop()
   claudeCodeRequests.clear()
+  compactionRequest = 0
+  compactionPending = 0
   set(null)
 }

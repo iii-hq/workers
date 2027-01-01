@@ -129,8 +129,12 @@ export type StreamEvent =
     }
 
 export interface ChatStreamOptions {
+  /** The harness took the message; also after `signal` aborted. */
+  onSent?: () => void
   /** The send was refused after `signal` aborted, when the stream is over. */
   onSendFailed?: (error: Error) => void
+  /** Compact the chat first, then run the message. */
+  compactFirst?: boolean
   signal?: AbortSignal
   /**
    * Reasoning effort for the turn. `default` omits the override; exact native
@@ -326,6 +330,15 @@ export interface ContextUsageReport {
   total: number
   usable: number
   free: number
+  /** What the chat holds now: the request and the answer it brought. */
+  tokens?: number
+  /**
+   * Until when the provider has the chat cached (epoch ms), when it says how
+   * long it keeps one.
+   */
+  cacheExpiresAt?: number
+  /** When these numbers were taken (epoch ms). */
+  takenAt?: number
   /**
    * The snapshot's auto-compact (chat-projects phase 3, contract C): the
    * size, the effective threshold and the rule as the last turn resolved

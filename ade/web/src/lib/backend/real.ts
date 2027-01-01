@@ -299,6 +299,7 @@ async function buildSendRequest(
       ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
       ...(providerOptions ? { provider_options: providerOptions } : {}),
       ...(reasoning ? { reasoning } : {}),
+      ...(opts?.compactFirst ? { compact_first: true } : {}),
       metadata: buildTurnMetadata(sessionId, messageId, opts?.workingDir),
     },
   }
@@ -328,6 +329,7 @@ export function buildLockedSendRequest(
     idempotency_key: messageId,
     session: { metadata: { surface: 'console' } },
     options: {
+      ...(opts?.compactFirst ? { compact_first: true } : {}),
       metadata: { session_id: sessionId, message_id: messageId },
     },
   }
@@ -527,7 +529,10 @@ async function* realStream(
       opts,
     )
     void sendTurn(client, sendRequest)
-      .then((response) => push({ kind: 'send-resolved', response }))
+      .then((response) => {
+        opts?.onSent?.()
+        push({ kind: 'send-resolved', response })
+      })
       .catch((err) => {
         kickoffError = toHarnessSendError(err)
         kickoffCode = errorCode(err)
@@ -640,6 +645,18 @@ async function realHasMessage(
 }
 
 /**
+ * What a chat holds: the input the provider billed for its last request (the
+ * harness's `total` can still be an estimate) and the answer it brought.
+ */
+function heldTokens(
+  context: NonNullable<HarnessStatusReport['context']>,
+): number {
+  const { input, cache_read, cache_write, output } = context.usage ?? {}
+  const billed = (input ?? 0) + (cache_read ?? 0) + (cache_write ?? 0)
+  return (billed > 0 ? billed : context.total) + (output ?? 0)
+}
+
+/**
  * `harness::status` → `context`: what the last request actually cost, the
  * input budget it was fit into, and what was left, from the harness's own
  * accounting. `null` before the first generate (or without a turn record).
@@ -659,7 +676,18 @@ async function realContextUsage(
   )
     return null
   const autocompact = parseSnapshotAutocompact(context.autocompact)
-  return { total, usable, free, ...(autocompact ? { autocompact } : {}) }
+  const cacheExpiresAt = context.cache_expires_at_ms
+  return {
+    total,
+    usable,
+    free,
+    tokens: heldTokens(context),
+    ...(typeof context.timestamp === 'number'
+      ? { takenAt: context.timestamp }
+      : {}),
+    ...(typeof cacheExpiresAt === 'number' ? { cacheExpiresAt } : {}),
+    ...(autocompact ? { autocompact } : {}),
+  }
 }
 
 const CHECKLIST_STATUSES = new Set(['pending', 'in_progress', 'completed'])

@@ -215,6 +215,13 @@
               "limit"
             ],
             "type": "string"
+          },
+          {
+            "description": "Before the first message after a pause, whose sender asked for it (`options.compact_first`).",
+            "enum": [
+              "return"
+            ],
+            "type": "string"
           }
         ]
       }

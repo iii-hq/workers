@@ -711,6 +711,156 @@ pub fn backoff_after(
     }
 }
 
+// ── before the first message after a pause ──
+
+/// From how much context a pause is worth compacting for, as Claude Code's
+/// own idle compaction: below it, reading everything again is cheap, and a
+/// summary mostly loses context.
+pub const IDLE_MIN_TOKENS: u64 = 200_000;
+
+/// The turn's `options.metadata` key a send with `options.compact_first` sets.
+const COMPACT_FIRST_KEY: &str = "compact_first";
+
+/// Mark a turn's options to compact before its first step.
+pub fn mark_compact_first(options: &mut crate::types::turn::TurnOptions) {
+    let metadata = options.metadata.get_or_insert_with(|| json!({}));
+    if !metadata.is_object() {
+        *metadata = json!({});
+    }
+    metadata[COMPACT_FIRST_KEY] = json!(true);
+}
+
+/// The mark is still there: the turn ended before its first step compacted.
+pub fn asks_to_compact_first(options: &crate::types::turn::TurnOptions) -> bool {
+    let metadata = options.metadata.as_ref();
+    metadata.is_some_and(|metadata| metadata[COMPACT_FIRST_KEY] == json!(true))
+}
+
+/// Take the mark off, so that neither a redelivered step nor a later turn
+/// with these options compacts again. True when it was there.
+pub(crate) fn take_compact_first(options: &mut crate::types::turn::TurnOptions) -> bool {
+    let marked = options
+        .metadata
+        .as_mut()
+        .and_then(Value::as_object_mut)
+        .and_then(|metadata| metadata.remove(COMPACT_FIRST_KEY));
+    marked == Some(json!(true))
+}
+
+/// How long a conversation is left alone at least before it is compacted for
+/// having gone cold, however soon its cache ended.
+pub(crate) const IDLE_MIN_PAUSE_MS: i64 = 60 * 60_000;
+
+/// What is stored speaks against compacting before a message: the
+/// conversation is short by now, was `answered` within the hour, or is still
+/// cached for the model that answers now (`same_model`). A client decides
+/// from its own copy, which can be behind: another device may have gone on or
+/// compacted meanwhile. Where the last request got no answer, its word counts.
+pub(crate) fn stays_whole(
+    last: &ContextSnapshotV1,
+    answered: bool,
+    same_model: bool,
+    now: i64,
+) -> bool {
+    let quiet_until = last.timestamp.saturating_add(IDLE_MIN_PAUSE_MS);
+    let cached = same_model && last.cache_expires_at_ms.is_some_and(|ends| now < ends);
+    measure(last) < IDLE_MIN_TOKENS || (answered && (now < quiet_until || cached))
+}
+
+/// Compact before a turn's first step when its send asked for it, unless the
+/// conversation [`stays_whole`] or nothing is known of it. The turn's message
+/// stays word for word; without a summary the turn goes on with the whole
+/// conversation.
+pub async fn before_first_step(deps: &Deps, record: &mut TurnRecord) -> Result<(), HarnessError> {
+    if !take_compact_first(&mut record.options) {
+        return Ok(());
+    }
+    let cfg = deps.cfg().await;
+    crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+    let timeout = cfg.session_timeout_ms;
+    let last = crate::context_snapshot::get(&deps.iii, &record.session_id, timeout).await;
+    let last = match last {
+        Ok(Some(last)) => last,
+        unknown => {
+            let error = unknown.err();
+            tracing::warn!(session_id = %record.session_id, ?error, "not compacted before the message: the conversation's size is not known");
+            return Ok(());
+        }
+    };
+    if stays_whole(
+        &last,
+        // Some providers send an empty usage with a refusal.
+        last.usage
+            .as_ref()
+            .is_some_and(|usage| *usage != Default::default()),
+        last.model == record.options.model
+            && (last.provider.is_none() || last.provider == record.options.provider),
+        AgentMessage::now_ms(),
+    ) {
+        tracing::info!(session_id = %record.session_id, "not compacted before the message: short or cached by now");
+        return Ok(());
+    }
+    crate::session_status::write_phase(deps, record, crate::compaction::STATUS_REASON).await;
+    let options = record.options.provider_options.as_ref();
+    let request = crate::compaction::Request {
+        instructions: global_instructions(&cfg.autocompact),
+        trigger: crate::compaction::Trigger::Return,
+        provider_options: options.and_then(|options| serde_json::to_value(options).ok()),
+        account: record.account.as_ref().map(|account| account.id.clone()),
+        stop_turn: Some(record.turn_id.clone()),
+        ..crate::compaction::Request::command(
+            record.session_id.clone(),
+            record.options.model.clone(),
+            record.options.provider.clone(),
+        )
+    };
+    let id = crate::ids::new_compaction_id();
+    Box::pin(crate::compaction::run(deps, request, id)).await;
+    Ok(())
+}
+
+/// The conversation is long, its provider no longer has it cached, and its
+/// last answer is an hour or more ago: the next request reads all of it
+/// again. False with `compaction.idle: "never"`, and where nobody knows how
+/// long the provider keeps it.
+pub async fn went_cold(deps: &Deps, session_id: &str) -> bool {
+    let cfg = deps.cfg().await;
+    if cfg.compaction.idle == crate::config::IdleCompaction::Never {
+        return false;
+    }
+    let last = crate::context_snapshot::get(&deps.iii, session_id, cfg.session_timeout_ms).await;
+    matches!(last, Ok(Some(last)) if is_cold(&last, AgentMessage::now_ms()))
+}
+
+fn is_cold(last: &ContextSnapshotV1, now: i64) -> bool {
+    let quiet_until = last.timestamp.saturating_add(IDLE_MIN_PAUSE_MS);
+    last.cache_expires_at_ms
+        .is_some_and(|ends| now >= ends.max(quiet_until))
+        && measure(last) >= IDLE_MIN_TOKENS
+}
+
+/// Until when the provider has what `snapshot`'s request sent cached, asked
+/// only for a context worth compacting. `None` when the provider declares no
+/// time, or used no cache.
+pub async fn cache_expires_at(
+    deps: &Deps,
+    snapshot: &ContextSnapshotV1,
+    provider: &str,
+) -> Option<i64> {
+    let usage = snapshot.usage.as_ref()?;
+    let cached = usage.cache_read.unwrap_or(0) + usage.cache_write.unwrap_or(0);
+    if cached == 0 || measure(snapshot) < IDLE_MIN_TOKENS {
+        return None;
+    }
+    let router = deps.router().await;
+    let ttl = router
+        .provider_defaults(provider)
+        .await?
+        .prompt_cache_ttl_ms?;
+    // The time runs from the request, which went out right after the snapshot.
+    Some(snapshot.timestamp.saturating_add(i64::try_from(ttl).ok()?))
+}
+
 // ── the end of a turn (D158) ──
 
 /// Compact the conversation at the end of its turn when it passed its
@@ -734,6 +884,19 @@ pub async fn at_turn_end(deps: &Deps, session: &SessionClient, record: &mut Turn
     let before = measure(&snapshot);
     if before < effective || deps.compactions.is_running(&record.session_id) {
         return;
+    }
+    use crate::compaction::ahead::{self, AtTurnEnd};
+    let rule = &resolution.rule;
+    match Box::pin(ahead::at_turn_end(
+        deps, session, record, effective, rule, before,
+    ))
+    .await
+    {
+        AtTurnEnd::Swapped(outcome) => {
+            return settle(deps, session, record, &outcome, before).await;
+        }
+        AtTurnEnd::Written => return,
+        AtTurnEnd::None => {}
     }
     if let Some(backoff) = read_backoff(deps, &record.session_id).await
         && !backoff.allows(before, effective)
@@ -783,10 +946,21 @@ pub async fn at_turn_end(deps: &Deps, session: &SessionClient, record: &mut Turn
         let stopped_at = deps.cancels.first_stopped_at(&record.turn_id);
         record.written_at = record.written_at.max(stopped_at);
     }
+    settle(deps, session, record, &outcome, before).await;
+}
+
+/// What an automatic compaction at a turn's end leaves: the refreshed
+/// snapshot on the record, the back-off and the log.
+async fn settle(
+    deps: &Deps,
+    session: &SessionClient,
+    record: &mut TurnRecord,
+    outcome: &crate::compaction::Outcome,
+    before: u64,
+) {
     if outcome.status == crate::compaction::Status::Ok {
-        match crate::context_snapshot::get(&deps.iii, &record.session_id, cfg.session_timeout_ms)
-            .await
-        {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        match crate::context_snapshot::get(&deps.iii, &record.session_id, timeout).await {
             Ok(stored) => {
                 record.context_snapshot =
                     crate::context_snapshot::newest(record.context_snapshot.take(), stored);
@@ -812,7 +986,7 @@ pub async fn at_turn_end(deps: &Deps, session: &SessionClient, record: &mut Turn
         None => {}
     }
     if outcome.status == crate::compaction::Status::Ok {
-        log_compaction(deps, session, &outcome).await;
+        log_compaction(deps, session, outcome).await;
     }
 }
 

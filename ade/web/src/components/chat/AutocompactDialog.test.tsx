@@ -301,6 +301,73 @@ describe('Settings › Chat › Auto-compact (§3.3.1)', () => {
     ).toEqual(['116000', '916000'])
   })
 
+  it('has the idle-chat setting only where the harness has it', async () => {
+    await render()
+    expect(dialog().textContent).not.toContain('Compact idle chats')
+    act(() =>
+      seedChatSettingsForTests({
+        descriptions: { agent_writes: true },
+        autocompact: GLOBAL,
+        compaction: { idle: 'on_return' },
+      }),
+    )
+    const section = dialog().querySelector('[aria-label="Compact idle chats"]')
+    expect(section?.textContent).toContain('When you return')
+    expect(section?.textContent).toContain('one click keeps the full history')
+    expect(section?.textContent).not.toContain('while the chat is still cached')
+    act(() =>
+      seedChatSettingsForTests({
+        descriptions: { agent_writes: true },
+        autocompact: GLOBAL,
+        compaction: { idle: 'before_cache_expires' },
+      }),
+    )
+    expect(section?.textContent).toContain('Before the cache expires')
+    expect(section?.textContent).toContain('while the chat is still cached')
+  })
+
+  describe('the summary written in the background', () => {
+    const label = 'Write the summary in the background'
+    const backgroundSwitch = () =>
+      dialog().querySelector(`[aria-label="${label}"]`) as HTMLElement | null
+    const seed = (compaction?: unknown) =>
+      seedChatSettingsForTests({
+        descriptions: { agent_writes: true },
+        autocompact: GLOBAL,
+        ...(compaction === undefined ? {} : { compaction }),
+      })
+    const checked = () => backgroundSwitch()?.getAttribute('aria-checked')
+
+    it("isn't there on a harness without it", async () => {
+      seed()
+      await render()
+      expect(backgroundSwitch()).toBeNull()
+      expect(dialog().textContent).not.toContain(label)
+    })
+
+    it('is off, says what it costs, and writes only its own setting', async () => {
+      seed({ background: false })
+      await render()
+      expect(checked()).toBe('false')
+      expect(dialog().textContent).toContain(
+        "It counts toward your usage even when it isn't used.",
+      )
+      await act(async () => backgroundSwitch()?.click())
+      expect(lastPatch()).toEqual({ compaction: { background: true } })
+      expect(checked()).toBe('true')
+      expect(tokensField().value).toBe('400k')
+    })
+
+    it('goes back and says why when it was not saved', async () => {
+      seed({ background: false })
+      mocks.call.mockRejectedValue(new Error('no engine'))
+      await render()
+      await act(async () => backgroundSwitch()?.click())
+      expect(checked()).toBe('false')
+      expect(alerts()).toContain('Not saved: no engine')
+    })
+  })
+
   it('says so when no model ran here lately', async () => {
     await render({ models: async () => [] })
     expect(dialog().textContent).toContain(

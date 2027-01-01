@@ -49,7 +49,7 @@ impl AutoCompact {
             settings["env"][SHARE_VAR] = json!("");
             return;
         }
-        let theirs = own.iter().find_map(|own| own["env"].get(WINDOW_VAR));
+        let theirs = own.iter().find_map(window_var);
         settings["env"][WINDOW_VAR] = theirs.cloned().unwrap_or_else(|| json!(""));
         let named = |model: &str| own.iter().any(|own| names_a_size(own, model));
         let sizes: serde_json::Map<String, Value> = catalog::model_ids()
@@ -60,6 +60,13 @@ impl AutoCompact {
             settings["modelSettings"] = Value::Object(sizes);
         }
     }
+}
+
+/// The window variable a settings file names. Anything but a text or a number
+/// counts as not there.
+fn window_var(file: &Value) -> Option<&Value> {
+    let value = file["env"].get(WINDOW_VAR)?;
+    (value.is_string() || value.is_number()).then_some(value)
 }
 
 /// Whether the person chose where `model` compacts, in a way Claude Code takes.
@@ -81,7 +88,7 @@ fn names_a_size(own: &Value, model: &str) -> bool {
 /// file's. A file that names the variable decides it, also with an empty value.
 /// Near it, that is: Claude Code keeps room for the summary.
 fn window_of(files: &[Value], model: &str) -> u64 {
-    let var = files.iter().find_map(|file| file["env"].get(WINDOW_VAR));
+    let var = files.iter().find_map(window_var);
     let sizes = || {
         files.iter().find_map(|file| {
             catalog::model_setting(file, model).or_else(|| {
@@ -204,6 +211,22 @@ mod tests {
             json!({ "modelSettings": { "opus": { "autoCompactWindow": 600_000 } } }),
         ];
         assert_eq!(applied(default(), &files).1, 200_000);
+
+        // No text and no number: as if it weren't there.
+        for odd in [
+            json!(["600k"]),
+            json!({ "size": 1 }),
+            json!(true),
+            json!(null),
+        ] {
+            let own = json!({ "env": { WINDOW_VAR: odd } });
+            let (settings, window) = applied(default(), std::slice::from_ref(&own));
+            assert_eq!(window, 400_000, "{own}");
+            assert_eq!(settings["env"][WINDOW_VAR], "", "{own}");
+            let (settings, window) = applied(default(), &[own.clone(), var("600k")]);
+            assert_eq!(window, 600_000, "{own}");
+            assert_eq!(settings["env"][WINDOW_VAR], "600k", "{own}");
+        }
 
         let share = json!({ "env": { SHARE_VAR: "80" } });
         let (settings, _) = applied(default(), &[share]);

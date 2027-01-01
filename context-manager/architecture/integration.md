@@ -273,11 +273,13 @@ this directly — `assemble` applies compaction inline.
     lease_key?: string;              // mutual-exclusion key; default: hash of the message set
     instructions?: string;           // one-shot guidance: what to keep, drop, or emphasise
     provider_options?: Record<string, unknown>; // forwarded to every summariser router::chat; 1.3.0
+    chat_request?: ChatRequest;      // the conversation's last router::chat request: ask for the summary inside it
   };
 }
 -> // discriminated on `status`:
   | { status: "ok"; summary: string; tail_start_index: number | null;
-      tokens_before: number; tokens_after: number; used_prior_summary: boolean }
+      tokens_before: number; tokens_after: number; used_prior_summary: boolean;
+      used_chat_request: boolean }
   | { status: "busy" }       // a compaction lease is held; retry later
   | { status: "empty" }      // nothing to compact: no head older than the kept tail
   | { status: "overflow"; failure?: Failure };  // summariser unavailable (no llm-router), failed,

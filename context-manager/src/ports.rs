@@ -67,6 +67,26 @@ pub trait ModelResolver: Send + Sync {
 #[async_trait]
 pub trait Summarizer: Send + Sync {
     async fn summarize(&self, req: SummarizeRequest) -> Result<String, SummarizeError>;
+
+    /// Send a conversation's own request, whose last message asks for the
+    /// summary, and return the text of the reply. A reply that calls a
+    /// function instead is `Failed`.
+    async fn continue_chat(&self, _req: ContinueChat) -> Result<String, SummarizeError> {
+        Err(SummarizeError::Unavailable(
+            "this summariser cannot continue a conversation".into(),
+        ))
+    }
+}
+
+/// A conversation's last `router::chat` request with the summary asked for
+/// in one more message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContinueChat {
+    /// The fields the provider's cache depends on, as they were sent.
+    pub request: serde_json::Map<String, serde_json::Value>,
+    pub model: String,
+    pub provider: Option<String>,
+    pub provider_options: Option<ProviderOptions>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

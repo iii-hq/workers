@@ -202,8 +202,54 @@
           }
         ]
       },
+      "ChatRequest": {
+        "description": "The `router::chat` fields a provider's prompt cache depends on, exactly as the conversation's last request had them.",
+        "properties": {
+          "cache_intent": true,
+          "messages": {
+            "items": true,
+            "type": "array"
+          },
+          "session_id": {
+            "description": "The conversation's id, which some providers route their cache by.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "system_prompt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "system_sections": true,
+          "thinking_level": true,
+          "tools": {
+            "default": [],
+            "items": true,
+            "type": "array"
+          }
+        },
+        "required": [
+          "messages"
+        ],
+        "type": "object"
+      },
       "CompactOptions": {
         "properties": {
+          "chat_request": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ChatRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The conversation's last request to the model, so the summary is asked for inside it and the provider reads the history from its cache. It has to hold every message of the head. When the reply is no whole summary, or the request does not fit, the head is summarised as without it."
+          },
           "instructions": {
             "default": null,
             "description": "One-shot caller guidance for the summariser — what to keep, drop, or emphasise (e.g. the text after a user's `/compact`). Applied within the fixed summary template, never replacing it. Trimmed; blank is ignored; cut past 2000 chars. Not carried forward — pass it again to steer a later compaction.",
@@ -765,6 +811,10 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "used_chat_request": {
+            "description": "The summary was written inside `options.chat_request`.",
+            "type": "boolean"
+          },
           "used_prior_summary": {
             "type": "boolean"
           }
@@ -774,6 +824,7 @@
           "summary",
           "tokens_after",
           "tokens_before",
+          "used_chat_request",
           "used_prior_summary"
         ],
         "type": "object"

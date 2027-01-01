@@ -781,6 +781,24 @@ describe('entrySegments', () => {
     ).not.toHaveProperty('validation')
   })
 
+  it("shows the harness's own /compact as a notice, live and stored", () => {
+    for (const item of [
+      userItem('opaque-id', '/compact', {
+        notification: true,
+        idle_compaction: true,
+      }),
+      userItem('e_idle_compact_t_1', '/compact'),
+    ]) {
+      expect(entrySegments(item)).toMatchObject([
+        { role: 'system', kind: 'notice', tone: 'info' },
+      ])
+    }
+    expect(entrySegments(userItem('e-3', '/compact'))[0]).toMatchObject({
+      role: 'user',
+      content: '/compact',
+    })
+  })
+
   it('renders durable skill catalog updates as skill-index markers', () => {
     const content = [
       'The available skills have changed. This list supersedes the previous',

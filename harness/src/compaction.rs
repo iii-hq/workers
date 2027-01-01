@@ -31,6 +31,9 @@
 //! unanswered call away from its result, and runs under the session's
 //! context-manager lease, so it is safe beside a running turn.
 
+pub mod ahead;
+pub mod before_expiry;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -176,6 +179,9 @@ pub enum Trigger {
     Inline,
     /// A turn's assembly, at the model's own limit (as before autocompact).
     Limit,
+    /// Before the first message after a pause, whose sender asked for it
+    /// (`options.compact_first`).
+    Return,
 }
 
 impl Trigger {
@@ -186,6 +192,7 @@ impl Trigger {
             Trigger::Auto => "auto",
             Trigger::Inline => "auto_inline",
             Trigger::Limit => "limit",
+            Trigger::Return => "return",
         }
     }
 }
@@ -591,23 +598,41 @@ async fn finish(
     outcome
 }
 
-/// Summarise the head of the window the next turn would assemble.
+/// Summarise the head of the window the next turn would assemble, or take the
+/// summary [`ahead`] wrote of it.
 async fn summarise(
     deps: &Deps,
     session: &SessionClient,
     req: &Request,
     live_turn: Option<&str>,
 ) -> Summarised {
+    ahead::settled(deps, req).await;
     let entries = match session.messages(&req.session_id, true).await {
         Ok(entries) => entries,
         Err(error) => {
             return Summarised::Failed(format!("could not read the conversation: {error}"), None);
         }
     };
-    let anchor = crate::turn_loop::compaction_anchor(&req.session_id, &entries);
+    if let Some(summary) = ahead::for_command(deps, req, &entries).await {
+        return Summarised::Done(summary);
+    }
+    summarise_entries(deps, req, live_turn, &entries, req.session_id.clone(), None).await
+}
+
+/// Summarise the head of the window `entries` open, under `lease_key`; with
+/// `chat_request`, the conversation's last request, asked for inside it.
+async fn summarise_entries(
+    deps: &Deps,
+    req: &Request,
+    live_turn: Option<&str>,
+    entries: &[LoadedEntry],
+    lease_key: String,
+    chat_request: Option<Value>,
+) -> Summarised {
+    let anchor = crate::turn_loop::compaction_anchor(&req.session_id, entries);
     let candidate = crate::window::build(
         &req.session_id,
-        &entries,
+        entries,
         anchor.window_start,
         &anchor.files,
         None,
@@ -615,7 +640,7 @@ async fn summarise(
     )
     .candidate;
     let settled = settled_prefix(&candidate, live_turn);
-    let notice_indices = crate::window::notice_indices(&entries, &candidate[..settled]);
+    let notice_indices = crate::window::notice_indices(entries, &candidate[..settled]);
     let one_exchange = || last_exchange_start(&candidate[..settled], &notice_indices).is_none();
     if settled == 0 || (req.force && one_exchange()) {
         return Summarised::Empty;
@@ -624,6 +649,7 @@ async fn summarise(
         .iter()
         .map(|(_, message)| serde_json::to_value(message).unwrap_or(Value::Null))
         .collect();
+    let asked_inside = chat_request.is_some();
     let response = deps
         .context()
         .await
@@ -633,13 +659,14 @@ async fn summarise(
             provider: req.provider.clone(),
             previous_summary: anchor.summary.clone(),
             instructions: req.instructions.clone(),
-            lease_key: req.session_id.clone(),
+            lease_key,
             provider_options: req.provider_options.clone(),
             // Forced: no verbatim budget and one turn, so context-manager
             // keeps the last exchange whole and summarises the rest.
             preserve_recent_tokens: req.force.then_some(0),
             tail_turns: req.force.then_some(1),
             notice_indices,
+            chat_request,
         })
         .await;
     match response {
@@ -648,13 +675,18 @@ async fn summarise(
             tail_start_index,
             tokens_before,
             tokens_after,
+            used_chat_request,
         }) => {
+            if asked_inside {
+                // Never true: the model doesn't keep to it, and each summary costs two requests.
+                tracing::info!(session_id = %req.session_id, used_chat_request, "the summary was asked for in the conversation's request");
+            }
             let tail = tail_entry(&candidate, settled, tail_start_index);
             Summarised::Done(Summary {
                 text: summary,
                 files: crate::window::files_before(
                     tail.as_deref(),
-                    &entries,
+                    entries,
                     &candidate,
                     &anchor.files,
                 ),
@@ -775,7 +807,10 @@ async fn persist(
                 req,
                 compaction_id,
                 Status::Cancelled,
-                AUTO_STOPPED.into(),
+                match req.trigger {
+                    Trigger::Return => "Compacting before sending stopped.".into(),
+                    _ => AUTO_STOPPED.into(),
+                },
             ));
         }
     };
@@ -852,6 +887,8 @@ async fn persist(
     {
         return failure(format!("the summary could not be saved: {error}"));
     }
+    // One written ahead of this record no longer fits; its waiters go on.
+    deps.ahead.forget(&req.session_id);
     if let Some(next) = &snapshot {
         let timeout = deps.cfg().await.session_timeout_ms;
         if let Err(error) = context_snapshot::put(&deps.iii, next, timeout).await {
@@ -1133,6 +1170,7 @@ pub fn inline_outcome(
 fn started_message(req: &Request) -> String {
     match (req.trigger, req.threshold_tokens) {
         (Trigger::Command, _) => STARTED.into(),
+        (Trigger::Return, _) => "Compacting before sending…".into(),
         (_, Some(threshold)) => format!(
             "Auto-compacting at {}…",
             crate::autocompact::short_tokens(threshold)
@@ -1142,7 +1180,10 @@ fn started_message(req: &Request) -> String {
 }
 
 fn busy_message(req: &Request) -> String {
-    if req.is_auto() {
+    if req.trigger == Trigger::Return {
+        "Another compaction of this conversation is in progress. Your message runs beside it."
+            .into()
+    } else if req.is_auto() {
         "Auto-compact skipped: another compaction of this conversation is in progress.".into()
     } else {
         LEASE_BUSY.into()
@@ -1152,6 +1193,11 @@ fn busy_message(req: &Request) -> String {
 fn failed_message(req: &Request, reason: &str, failure: Option<&CompactFailure>) -> String {
     if !req.is_auto() {
         return failed(reason);
+    }
+    if req.trigger == Trigger::Return {
+        return format!(
+            "Compacting before sending failed: {reason}. Your message runs on the whole conversation."
+        );
     }
     let tail = if failure.is_some_and(CompactFailure::is_usage_limit) {
         AUTO_FAILED_LIMIT_TAIL
@@ -1193,6 +1239,7 @@ pub fn marker(
         Trigger::Inline => format!("Auto-compacted during the turn{at}{sizes}{rule}"),
         Trigger::Auto => format!("Auto-compacted{at}{sizes}{rule}"),
         Trigger::Command => format!("Compacted{sizes}"),
+        Trigger::Return => format!("Compacted before sending{sizes}"),
     }
 }
 

@@ -209,3 +209,67 @@ describe('setSkipPermissions (claude-code-skip-permissions §1)', () => {
     expect(engine.gets).toBe(1)
   })
 })
+
+describe('the compaction settings', () => {
+  const idle = (value: string) => ({
+    settings: { ...settings(false), compaction: { idle: value } },
+  })
+  const change = (value: 'on_return' | 'never') =>
+    act(() => {
+      void api.setIdleCompaction(value).catch(() => {})
+    })
+  beforeEach(() =>
+    act(() => seedChatSettingsForTests(idle('on_return').settings)),
+  )
+
+  it('never settle on a value the harness refused', async () => {
+    change('never')
+    change('on_return')
+    change('never')
+    await flush()
+    expect(engine.sets.map((s) => s.patch)).toEqual([
+      { compaction: { idle: 'never' } },
+      { compaction: { idle: 'on_return' } },
+      { compaction: { idle: 'never' } },
+    ])
+    engine.server = idle('on_return')
+    for (const { reject } of engine.sets) {
+      act(() => reject(new Error('no engine')))
+      await flush()
+    }
+    expect(api.idleCompaction).toBe('on_return')
+  })
+
+  it('go back to what the harness had when it cannot be read either', async () => {
+    change('never')
+    change('never')
+    await flush()
+    for (const { reject } of engine.sets) {
+      act(() => reject(new Error('no engine')))
+      await flush()
+    }
+    expect(api.idleCompaction).toBe('on_return')
+  })
+
+  it('keep what another device changed while an answer was on its way', async () => {
+    change('never')
+    await flush()
+    act(() => engine.onChanged[0]?.(idle('on_return')))
+    // The other device's change came after this one was taken.
+    engine.server = idle('on_return')
+    engine.sets[0]?.resolve(idle('never'))
+    await flush()
+    expect(api.idleCompaction).toBe('on_return')
+  })
+
+  it('ignore an earlier answer that comes after a later one', async () => {
+    change('never')
+    change('on_return')
+    await flush()
+    engine.sets[1]?.resolve(idle('on_return'))
+    await flush()
+    engine.sets[0]?.resolve(idle('never'))
+    await flush()
+    expect(api.idleCompaction).toBe('on_return')
+  })
+})

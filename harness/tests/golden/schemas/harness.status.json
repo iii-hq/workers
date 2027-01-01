@@ -462,6 +462,14 @@
             ],
             "description": "The autocompact threshold the meters mark (chat-projects phase 3): the setting this step followed, where the end of a turn compacts and the inline budget context-manager applied. Absent from a harness that predates it."
           },
+          "cache_expires_at_ms": {
+            "description": "Until when the provider has this window cached: past it, the next request pays for all of `total` again. Absent when the provider does not say how long, and for a window no request sent yet.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "categories": {
             "$ref": "#/definitions/SnapshotCategoriesV1"
           },

@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { CompactBeforeSend } from './CompactBeforeSendChip'
 import { Composer } from './Composer'
 
 let root: Root | null = null
@@ -26,7 +27,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-async function render(compact: boolean) {
+async function render(compact: boolean, compactBeforeSend?: CompactBeforeSend) {
   await act(async () =>
     root?.render(
       <Composer
@@ -39,6 +40,7 @@ async function render(compact: boolean) {
         onPermissionModeChange={vi.fn()}
         onSubmit={vi.fn()}
         compact={compact}
+        compactBeforeSend={compactBeforeSend}
       />,
     ),
   )
@@ -77,5 +79,35 @@ describe('the compact composer on a phone', () => {
     await render(false)
     expect(document.querySelector('[data-composer-compact]')).toBeNull()
     expect(button('Attach files')).toBeUndefined()
+  })
+})
+
+/* Somebody coming back to a long chat sees the choice before they type. */
+describe('the choice to compact first, with an empty box', () => {
+  it.each([
+    ['the folded box', true],
+    ['the regular box', false],
+  ])('stands beside Send in %s', async (_, folded) => {
+    const onToggle = vi.fn()
+    await render(folded, { tokens: 216_000, keep: false, onToggle })
+    const chips = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        '[data-compact-before-send]',
+      ),
+    ]
+    expect(chips.length).toBeGreaterThan(0)
+    for (const chip of chips) {
+      expect(chip.disabled).toBe(false)
+      expect(chip.closest('[hidden], [inert], [aria-hidden="true"]')).toBeNull()
+    }
+    await act(async () => chips[0]?.click())
+    expect(onToggle).toHaveBeenCalledOnce()
+    // Send says what it will do.
+    expect(button('compact and send')).toBeDefined()
+  })
+
+  it('is not there without the choice', async () => {
+    await render(false)
+    expect(document.querySelector('[data-compact-before-send]')).toBeNull()
   })
 })

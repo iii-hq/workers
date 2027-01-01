@@ -404,6 +404,32 @@ it('a Stop while the queue is refusing brings the message back once', async () =
   expect(draft.text).toBe('And the plums')
 })
 
+it('a Stop before the queue stored the message takes it back once it has', async () => {
+  let stored = false
+  let answer: () => void = () => {}
+  const removeQueued = vi.fn(async () => stored)
+  draft.text = 'And the plums'
+  await open(working, {
+    queueMessage: () =>
+      new Promise<void>((resolve) => {
+        answer = resolve
+      }),
+    removeQueued,
+    abortRun: vi.fn(async () => {}),
+  })
+  await send()
+  await act(async () =>
+    host.querySelector<HTMLElement>('[aria-label="stop generating"]')?.click(),
+  )
+  await settle()
+  expect(removeQueued).toHaveBeenCalledOnce()
+  stored = true
+  await act(async () => answer())
+  await settle()
+  expect(removeQueued).toHaveBeenCalledTimes(2)
+  expect(draft.text).toBe('And the plums')
+})
+
 it('a Stop that answers after the refusal does not show the message as sent', async () => {
   let refuse: (error: Error) => void = () => {}
   let answer: (removed: boolean) => void = () => {}

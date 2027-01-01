@@ -791,6 +791,11 @@ providers) never reports one. `default_thinking_level` is copied from the
 declaration; absent means the caller should omit the level and let the
 provider apply its own default.
 
+`defaults.prompt_cache_ttl_ms` says how long the provider keeps a conversation
+cached after a request; `router::provider::list` carries it as
+`prompt_cache_ttl_ms`. Only a provider that knows declares it (the Claude
+providers do), so an entry without it means "unknown".
+
 A declaration may also carry `context_overflow_hint`: one or two plain
 sentences a console shows under a context-overflow failure on one of the
 provider's models, for causes compacting cannot fix (a self-hosted server

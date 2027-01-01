@@ -65,7 +65,7 @@ pub const COMPOSE_PROGRESS_FN: &str = "compose::on-operation-progress";
 const COMPOSE_NAMESPACE_ENV: &str = "III_COMPOSE_NAMESPACE";
 
 /// The cron worker's tick: recurring by definition.
-const CRON_ON_TICK_FN: &str = "cron::on-tick";
+pub(super) const CRON_ON_TICK_FN: &str = "cron::on-tick";
 
 /// The engine builtin that reports where a function is hosted.
 const FUNCTIONS_INFO_ID: &str = "engine::functions::info";

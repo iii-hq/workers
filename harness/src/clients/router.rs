@@ -169,6 +169,40 @@ pub struct ChatParams {
     pub cache_intent: Option<Value>,
 }
 
+impl ChatParams {
+    /// What a provider's prompt cache depends on, for `context::compact`'s
+    /// `chat_request`: the fields as [`RouterClient::chat`] sends them.
+    pub(crate) fn cached_part(&self) -> Value {
+        self.cached_fields(self.messages.clone())
+    }
+
+    fn cached_fields(&self, mut messages: Vec<Value>) -> Value {
+        // Last line of defense: the model never receives a raw `file`
+        // attachment reference, only its `<attachment>` block (assembly
+        // already rewrote the transcript; hook appends and future callers
+        // are covered here).
+        strip_file_blocks(&mut messages, Some(&self.session_id));
+        let mut request = json!({
+            "session_id": self.session_id,
+            "messages": messages,
+            "tools": self.tools,
+        });
+        if let Some(prompt) = &self.system_prompt {
+            request["system_prompt"] = json!(prompt);
+        }
+        if let Some(sections) = &self.system_sections {
+            request["system_sections"] = sections.clone();
+        }
+        if let Some(intent) = &self.cache_intent {
+            request["cache_intent"] = intent.clone();
+        }
+        if let Some(level) = &self.thinking_level {
+            request["thinking_level"] = json!(level);
+        }
+        request
+    }
+}
+
 /// Structured failure returned by `router::chat`.
 ///
 /// `message` is safe public copy. `detail` retains provider/transport context
@@ -626,7 +660,7 @@ impl RouterClient {
 
     async fn chat_dispatch(
         &self,
-        params: ChatParams,
+        mut params: ChatParams,
         sink: &dyn StreamSink,
         mut abort_rx: watch::Receiver<bool>,
         mut generation: Option<&mut generation_capture::GenerationEvent>,
@@ -656,40 +690,19 @@ impl RouterClient {
         let channel_id = writer_ref["channel_id"].as_str().map(str::to_string);
 
         let request_id = params.request_id.clone();
-        // Last line of defense: the model never receives a raw `file`
-        // attachment reference, only its `<attachment>` block (assembly
-        // already rewrote the transcript; hook appends and future callers
-        // are covered here).
-        let mut messages = params.messages;
-        strip_file_blocks(&mut messages, Some(&params.session_id));
-        let mut payload = json!({
-            "writer_ref": writer_ref,
-            "request_id": params.request_id,
-            "session_id": params.session_id,
-            "model": params.model,
-            "messages": messages,
-            "tools": params.tools,
-        });
+        let messages = std::mem::take(&mut params.messages);
+        let mut payload = params.cached_fields(messages);
+        payload["writer_ref"] = writer_ref;
+        payload["request_id"] = json!(params.request_id);
+        payload["model"] = json!(params.model);
         if let Some(p) = &params.provider {
             payload["provider"] = json!(p);
-        }
-        if let Some(sp) = &params.system_prompt {
-            payload["system_prompt"] = json!(sp);
-        }
-        if let Some(sections) = &params.system_sections {
-            payload["system_sections"] = sections.clone();
-        }
-        if let Some(intent) = &params.cache_intent {
-            payload["cache_intent"] = intent.clone();
         }
         if let Some(rf) = &params.response_format {
             payload["response_format"] = rf.clone();
         }
         if let Some(max_output_tokens) = params.max_output_tokens {
             payload["max_output_tokens"] = json!(max_output_tokens);
-        }
-        if let Some(tl) = &params.thinking_level {
-            payload["thinking_level"] = serde_json::to_value(tl).unwrap_or(Value::Null);
         }
         if let Some(options) = &params.provider_options {
             payload["provider_options"] = options.clone();

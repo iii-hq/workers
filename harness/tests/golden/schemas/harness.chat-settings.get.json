@@ -97,6 +97,26 @@
         },
         "type": "object"
       },
+      "CompactionConfig": {
+        "description": "[`ChatEntry::compaction`]: when a conversation is compacted besides its size ([`AutocompactConfig`]). Read leniently, as [`ClaudeCodeConfig`].",
+        "properties": {
+          "background": {
+            "default": false,
+            "description": "Write the summary beside the turn, before it is due, and swap it in between two steps or turns ([`crate::compaction::ahead`]). Its tokens are spent even when it is not used. Off by default.",
+            "type": "boolean"
+          },
+          "idle": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/IdleCompaction"
+              }
+            ],
+            "default": "on_return",
+            "description": "A conversation over 200,000 tokens that its provider no longer has cached."
+          }
+        },
+        "type": "object"
+      },
       "DefaultModel": {
         "additionalProperties": false,
         "description": "The model new conversations start with, and its thinking level ([`ChatEntry::default_model`]).",
@@ -130,6 +150,32 @@
           "agent_writes"
         ],
         "type": "object"
+      },
+      "IdleCompaction": {
+        "description": "[`CompactionConfig::idle`].",
+        "oneOf": [
+          {
+            "description": "Clients offer to compact before the next message, and do unless the person says to keep it whole.",
+            "enum": [
+              "on_return"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "As `on_return`, and the summary is written while the provider still has the conversation cached ([`crate::compaction::ahead`]). The conversation itself stays whole until somebody returns; one of another agent's compacts ([`crate::compaction::before_expiry`]).",
+            "enum": [
+              "before_cache_expires"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Nobody offers it, and no schedule does it by itself.",
+            "enum": [
+              "never"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "Titles": {
         "description": "[`ChatSettings::titles`].",
@@ -167,6 +213,18 @@
           "skip_permissions": false
         },
         "description": "The claude-code harness's settings (claude-code-skip-permissions §1): `skip_permissions`, false by default. Always in the answer: clients hide its controls on a harness whose answer has no `claude_code` (D8), which reads here as the default."
+      },
+      "compaction": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/CompactionConfig"
+          }
+        ],
+        "default": {
+          "background": false,
+          "idle": "on_return"
+        },
+        "description": "When conversations are compacted besides their size: `idle`, `on_return` by default. Always in the answer: on a harness whose answer has no `compaction` clients neither show the setting nor offer to compact, since it would not know `options.compact_first`."
       },
       "default_model": {
         "anyOf": [

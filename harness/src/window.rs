@@ -101,7 +101,7 @@ impl MessageOrder {
         json!({ "after": self.after, "moved": self.moved })
     }
 
-    fn from_data(data: &Value) -> Option<Self> {
+    pub(crate) fn from_data(data: &Value) -> Option<Self> {
         let after = data.get("after")?.as_str()?.to_string();
         let moved = data
             .get("moved")?

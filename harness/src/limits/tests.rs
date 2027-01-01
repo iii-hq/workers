@@ -876,6 +876,11 @@ fn chat_changes() -> Vec<(&'static str, Value)> {
         ("laptop::harness::send", said.clone()),
         (
             "harness::send",
+            json!({ "session_id": "s_other", "message": "Go on.",
+                "options": { "compact_first": true } }),
+        ),
+        (
+            "harness::send",
             json!({ "session_id": MAIN, "message": message }),
         ),
         ("harness::send", json!(["s_other", "/compact"])),

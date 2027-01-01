@@ -160,6 +160,28 @@ pub struct SendOptions {
     /// prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub force: Option<bool>,
+    /// Compact the conversation before this message runs (a person came back
+    /// to a long one the provider no longer has cached). In iii the turn's
+    /// first step compacts, then answers; when that fails the message runs on
+    /// the whole conversation. Another harness that takes `/compact` gets it
+    /// as a turn of its own with the message queued behind it (`queued`),
+    /// where it waits like any other. Ignored on a new session, on a message
+    /// a running turn takes in, on `/compact`, and when the conversation is
+    /// under 200,000 tokens, was answered within the hour, is still cached
+    /// (another device went on with it), or its size is not known.
+    /// Refused from an agent, a script or a queue, as `/compact` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_first: Option<bool>,
+    /// Nobody is there to be asked: a schedule sends it, not a person. A
+    /// conversation of iii's own that is over 200,000 tokens, whose provider
+    /// no longer has it cached and whose last request is an hour or more ago,
+    /// then compacts before the message runs, unless `compaction.idle` is
+    /// `never` or `compact_first` says otherwise. What the turn may do stays
+    /// the same. After its turn the harness may prepare for the next run: the
+    /// conversation's summary, or another agent's own `/compact`, shortly
+    /// before the cache ends. Ignored from an agent, a script or a queue.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
 }
 
 /// Session create/ensure options applied when this send creates the session.
@@ -617,10 +639,16 @@ async fn handle_with_delivery_lock(
     if compacts(&req) && may_be_an_agents(channel) {
         return Err(HarnessError::rejected(
             "compact_not_yours",
-            "`/compact` is the person's command: an agent, a script or a queued message does \
-             not send it. Ask the person to send it.",
+            "`/compact` is the person's command, and so is `options.compact_first`: an agent, \
+             a script or a queued message does not send it. Ask the person to send it.",
             Value::Null,
         ));
+    }
+    // Only a schedule or a person's program says that nobody is there.
+    if may_be_an_agents(channel)
+        && let Some(options) = &mut req.options
+    {
+        options.unattended = false;
     }
     let (route, stored) =
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
@@ -822,7 +850,8 @@ fn command_of(req: &SendRequest) -> Option<crate::compaction::Command> {
 /// Whether the send compacts its chat, whichever harness runs it. Another one
 /// than iii may read the command beside a file, too.
 fn compacts(req: &SendRequest) -> bool {
-    crate::compaction::compacts_somewhere(&message_text(&req.message))
+    let first = req.options.as_ref().and_then(|o| o.compact_first);
+    first == Some(true) || crate::compaction::compacts_somewhere(&message_text(&req.message))
 }
 
 /// [`compacts`], of the payload of a call that is not made yet.
@@ -1269,6 +1298,20 @@ async fn start_with_delivery_lock(
     if req.options.as_ref().and_then(|o| o.parallel) == Some(true) {
         turn_loop::mark_parallel_request(&mut options);
     }
+    let compact_first = req.options.as_ref().and_then(|o| o.compact_first);
+    let unattended = req.options.as_ref().is_some_and(|o| o.unattended);
+    if let Some(prev) = &prev
+        && match compact_first {
+            Some(asked) => asked,
+            None => {
+                unattended
+                    && prev.status.is_terminal()
+                    && crate::autocompact::went_cold(deps, &prev.session_id).await
+            }
+        }
+    {
+        crate::autocompact::mark_compact_first(&mut options);
+    }
     if let Some(voice) = &voice {
         let entry_id = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
         crate::side_chat::voice::mark(&mut options, voice, entry_id.as_deref());
@@ -1576,6 +1619,14 @@ async fn start_with_delivery_lock(
         .await,
     )?;
 
+    if unattended {
+        if prev.is_some() {
+            note_scheduled(deps, &outcome);
+        }
+    } else if outcome.merged {
+        deps.before_expiry.joined(&session_id);
+    }
+
     // Record the idempotency mapping (TTL-bound by contract). It also stamps
     // a person's message: the transcript row itself cannot say (any origin
     // marks a row as no person's for memory, search and handoff).
@@ -1667,6 +1718,33 @@ pub(crate) async fn inject_from(
     entry_id: Option<&str>,
     marks: super::ext_turn::Marks<'_>,
 ) -> Result<StartOutcome, HarnessError> {
+    inject_as(deps, session_id, message, entry_id, marks, false).await
+}
+
+/// [`inject`] for a schedule: nobody is there to be asked, so a long
+/// conversation that went cold since compacts first.
+pub async fn inject_scheduled(
+    deps: &Deps,
+    session_id: &str,
+    message: AgentMessage,
+    entry_id: Option<&str>,
+    origin: Option<&Value>,
+) -> Result<StartOutcome, HarnessError> {
+    let marks = super::ext_turn::Marks {
+        origin,
+        ..Default::default()
+    };
+    inject_as(deps, session_id, message, entry_id, marks, true).await
+}
+
+async fn inject_as(
+    deps: &Deps,
+    session_id: &str,
+    message: AgentMessage,
+    entry_id: Option<&str>,
+    marks: super::ext_turn::Marks<'_>,
+    scheduled: bool,
+) -> Result<StartOutcome, HarnessError> {
     // Before it waits in a queue: a notification says what a worker said.
     let message = crate::private_form::clean_message(deps, session_id, &message)
         .await
@@ -1677,21 +1755,35 @@ pub(crate) async fn inject_from(
             != super::harnesses::III
         {
             // Boxed like the delivery below: an observer's fire wraps this.
-            return boxed(|| super::ext_turn::inject(deps, session_id, message, entry_id, marks))
-                .await;
+            let outcome =
+                boxed(|| super::ext_turn::inject(deps, session_id, message, entry_id, marks))
+                    .await?;
+            if scheduled {
+                note_scheduled(deps, &outcome);
+            }
+            return Ok(outcome);
         }
     }
     let cfg = deps.cfg().await;
 
-    let options = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
+    let last = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
         .await?
-        .map(|rec| rec.options)
         .ok_or_else(|| {
             HarnessError::InvalidRequest(format!(
                 "cannot deliver notification to session `{session_id}`: it has no prior turn to \
                  inherit model/options from"
             ))
         })?;
+    let mut options = last.options;
+    // A turn that ended before its first step still has its own.
+    crate::autocompact::take_compact_first(&mut options);
+
+    if scheduled
+        && last.status.is_terminal()
+        && crate::autocompact::went_cold(deps, session_id).await
+    {
+        crate::autocompact::mark_compact_first(&mut options);
+    }
 
     let lineage = TurnLineage::default();
     boxed(|| {
@@ -1719,7 +1811,21 @@ pub(crate) async fn inject_from(
         )
     })
     .await
-    .map(|(outcome, _)| outcome)
+    .map(|(outcome, _)| {
+        if scheduled {
+            note_scheduled(deps, &outcome);
+        }
+        outcome
+    })
+}
+
+/// A schedule started a turn of its own in a conversation there was: not when
+/// its message joined one, or waits behind it.
+fn note_scheduled(deps: &Deps, outcome: &StartOutcome) {
+    if !outcome.merged && !outcome.queued && !outcome.deduplicated {
+        deps.before_expiry
+            .note_scheduled(&outcome.session_id, &outcome.turn_id);
+    }
 }
 
 pub(crate) fn is_read_only(metadata: &serde_json::Map<String, Value>) -> bool {
@@ -5816,6 +5922,17 @@ mod tests {
                 assert_eq!(code(&error).as_deref(), Some("compact_not_yours"));
             }
         }
+        // Nor before a message of theirs.
+        let mut first = request("Go on.");
+        first.options = Some(SendOptions {
+            compact_first: Some(true),
+            ..Default::default()
+        });
+        let script = ctx(None, false, Some("code-runner"));
+        let error = iii_sdk::scope(Some(script), handle(&fake.deps, first)).await;
+        let error = error.expect_err("refused");
+        assert_eq!(code(&error).as_deref(), Some("compact_not_yours"));
+
         let sent = handle_from_invoke(&fake.deps, request("/compact"), MAIN, true, None).await;
         let error = sent.expect_err("refused");
         assert_eq!(code(&error).as_deref(), Some("compact_not_yours"));

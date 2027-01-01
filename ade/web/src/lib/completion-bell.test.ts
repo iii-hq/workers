@@ -272,6 +272,15 @@ describe('shouldRingCompletionBell', () => {
     ).toBe(false)
   })
 
+  it('does not ring for a chat that was compacted by itself', () => {
+    expect(
+      shouldRingCompletionBell(
+        statusEvent('done', { status_reason: 'compacted' }),
+        { status: 'working', hierarchyResolved: true },
+      ),
+    ).toBe(false)
+  })
+
   it('does not ring after the local conversation is already terminal', () => {
     expect(
       shouldRingCompletionBell(statusEvent('done'), { status: 'done' }),

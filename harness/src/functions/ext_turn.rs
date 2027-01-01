@@ -25,6 +25,7 @@ use super::stop::{StopRequest, StopResponse};
 use crate::accounts_facade::conversations;
 use crate::calling_chat::Sender;
 use crate::clients::session::StoredSession;
+use crate::compaction::before_expiry;
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -162,6 +163,21 @@ impl TurnOpts {
 pub struct ReportedContext {
     pub used: u64,
     pub size: u64,
+    /// Until when the agent's provider has this window cached; absent when
+    /// the worker does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_expires_at_ms: Option<i64>,
+}
+
+fn sizes_only<S: serde::Serializer>(
+    context: &Option<ReportedContext>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let sizes = context.map(|context| ReportedContext {
+        cache_expires_at_ms: None,
+        ..context
+    });
+    sizes.serialize(serializer)
 }
 
 /// A session's foreign turn. `name` and `worker` are the described ones, for
@@ -185,7 +201,10 @@ pub struct ExtTurnRecord {
     pub started_at: i64,
     #[serde(default)]
     pub last_report_at: Option<i64>,
-    #[serde(default)]
+    /// Stored without `cache_expires_at_ms`, which `harness_context` keeps: a
+    /// harness from before it would rewrite the row without it, compare that
+    /// with what is stored, and never end or stop the turn again.
+    #[serde(default, serialize_with = "sizes_only")]
     pub context: Option<ReportedContext>,
     #[serde(default)]
     pub model: Option<String>,
@@ -284,7 +303,7 @@ impl ExtTurnRecord {
         })
     }
 
-    fn opts(&self) -> TurnOpts {
+    pub(crate) fn opts(&self) -> TurnOpts {
         TurnOpts {
             model: self.model.clone(),
             provider: self.provider.clone(),
@@ -649,9 +668,9 @@ pub(crate) async fn swap_record(
 
 /// `harness::send` for a harness another worker runs (6.3 steps 1 to 5).
 /// Of the send's options only `thinking_level`, `require_existing_session`,
-/// `metadata.fs_scope.root`, `system_prompt` where the harness declares
-/// `instructions`, and a `functions` that asks the person apply; the rest
-/// belong to iii's loop. `person`: a person wrote it.
+/// `compact_first`, `unattended`, `metadata.fs_scope.root`, `system_prompt`
+/// where the harness declares `instructions`, and a `functions` that asks the
+/// person apply; the rest belong to iii's loop. `person`: a person wrote it.
 pub async fn send(
     deps: &Deps,
     req: SendRequest,
@@ -868,6 +887,53 @@ pub async fn send(
         keep_now(deps, record, &mut opts).await?;
         limits_begin = !had && record.limits.is_some();
     }
+    // Compact first: the agent's own `/compact` is the turn, and the message
+    // waits behind it.
+    let compacts = options.compact_first == Some(true)
+        && target.compact
+        && behind.is_none()
+        && match &last {
+            Some(last) => {
+                let answered = last.status == TurnStatus::Completed;
+                let context = Box::pin(reported_context(deps, last)).await;
+                let now = AgentMessage::now_ms();
+                // One whose size the agent never told stays whole too.
+                context.is_some_and(|context| {
+                    !crate::autocompact::stays_whole(&context, answered, true, now)
+                })
+            }
+            None => false,
+        }
+        && crate::compaction::parse_message(&message).is_none();
+    let behind = if compacts {
+        let command =
+            super::send::normalize_message(crate::compaction::COMMAND.to_string().into())?;
+        let entry_id = format!("e_{}", uuid::Uuid::new_v4().simple());
+        Box::pin(start_turn_locked(
+            deps,
+            &target,
+            &session_id,
+            command,
+            entry_id,
+            opts.clone(),
+            // The harness sends it, no chat.
+            Marks::default(),
+        ))
+        .await?;
+        // A turn the worker did not take is over: the message starts its own,
+        // unless its end started one that waited already.
+        last = get_record(deps, &session_id).await?;
+        match last.as_mut().filter(|r| r.status == TurnStatus::Running) {
+            Some(record) => {
+                // That turn has what the send brings for the conversation.
+                keep_now(deps, record, &mut opts).await?;
+                Some(record.turn_id.clone())
+            }
+            None => None,
+        }
+    } else {
+        behind
+    };
     let steered = match last
         .as_ref()
         .filter(|r| was_running && !limits_begin && behind.as_ref() == Some(&r.turn_id))
@@ -949,6 +1015,12 @@ pub async fn send(
             (accepted(session_id.clone(), turn_id), entry_id)
         }
     };
+    if response.merged == Some(true) {
+        deps.before_expiry.joined(&session_id);
+    } else if response.queued.is_none() && last.is_some() && options.unattended {
+        deps.before_expiry
+            .note_scheduled(&session_id, &response.turn_id);
+    }
     if let Some(key) = &req.idempotency_key {
         let first = IdemRecord {
             session_id,
@@ -1336,7 +1408,12 @@ async fn steer_locked(
     person: bool,
     marks: Marks<'_>,
 ) -> Result<bool, HarnessError> {
-    if !record.steer || record.stopping || from_own_worker(target) {
+    if !record.steer
+        || record.stopping
+        || from_own_worker(target)
+        // Its end is no news, and this message's answer is.
+        || before_expiry::is_ours(record.user_entry_id.as_deref())
+    {
         return Ok(false);
     }
     let timeout = deps.cfg().await.session_timeout_ms;
@@ -1592,7 +1669,11 @@ async fn launch(
         let why = crate::accounts::being_removed(removal);
         refused = Some(accounts_unavailable(why.into(), account.family()));
     }
-    let waiting = format!("waiting for {}", target.name);
+    let waiting = match message.and_then(|(message, ..)| crate::compaction::parse_message(message))
+    {
+        Some(_) => crate::compaction::STATUS_REASON.to_string(),
+        None => format!("waiting for {}", target.name),
+    };
     if let Err(error) = deps
         .session()
         .await
@@ -2130,8 +2211,7 @@ async fn settle(
         .stop_timers
         .cancel(&stop_timer_id(session_id));
     let session = deps.session().await;
-    if let Some((status, reason)) =
-        crate::session_status::projection_for(end.status, end.reason.as_deref(), false)
+    if let Some((status, reason)) = crate::session_status::foreign_projection(&done)
         && let Err(error) = session.set_status(session_id, status, reason).await
     {
         tracing::warn!(session_id, %error, "could not write the foreign session's status");
@@ -2211,6 +2291,12 @@ async fn settle(
             done.stopped_by.as_ref(),
         )
         .await;
+    if terminal && done.status == TurnStatus::Completed && done.parent_session_id.is_none() {
+        let last = Box::pin(reported_context(deps, &done)).await;
+        if let Some(last) = last.filter(|_| open_asks == 0) {
+            before_expiry::foreign_turn_ended(deps, &last);
+        }
+    }
     // A sub-agent's end for good notifies its parent (chat-harnesses H32); a
     // failure held for its retry notifies it when the retry ends.
     crate::child_report::on_foreign_completed(deps, &done, terminal);
@@ -2234,6 +2320,8 @@ pub(crate) fn holds_queue(record: &ExtTurnRecord) -> bool {
         && record.failure.is_some()
         && record.retry
         && record.undelivered_entry_id.is_some()
+        // A `/compact` nobody asked for holds nobody back.
+        && !before_expiry::is_ours(record.undelivered_entry_id.as_deref())
 }
 
 /// The turn new work queues behind, under the session lock: the running
@@ -2449,12 +2537,28 @@ pub(crate) fn foreign_snapshot(rec: &ExtTurnRecord) -> Option<ContextSnapshotV1>
         prefix_divergences: Vec::new(),
         autocompact: None,
         inherited: None,
+        cache_expires_at_ms: context.cache_expires_at_ms,
         // The end's numbers are the newest: a reader keeps the later of two.
         timestamp: rec
             .ended_at
             .or(rec.last_report_at)
             .unwrap_or(rec.started_at),
     })
+}
+
+/// [`foreign_snapshot`] of a stored record, with the cache's end from the row
+/// [`store_context`] wrote for the same numbers.
+async fn reported_context(deps: &Deps, rec: &ExtTurnRecord) -> Option<ContextSnapshotV1> {
+    let mut snapshot = foreign_snapshot(rec)?;
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let stored = crate::context_snapshot::get(&deps.iii, &rec.session_id, timeout).await;
+    if let Ok(Some(stored)) = stored
+        && stored.provider == snapshot.provider
+        && (stored.total, stored.usable) == (snapshot.total, snapshot.usable)
+    {
+        snapshot.cache_expires_at_ms = stored.cache_expires_at_ms;
+    }
+    Some(snapshot)
 }
 
 /// Stores a foreign turn's context where the ADE's meter reads it live, the
@@ -2798,7 +2902,10 @@ pub async fn status(
             .failure
             .clone()
             .filter(|_| record.status == TurnStatus::Failed),
-        context: req.verbose.then(|| foreign_snapshot(&record)).flatten(),
+        context: match req.verbose {
+            true => reported_context(deps, &record).await,
+            false => None,
+        },
         todo: None,
     }))
 }
