@@ -219,7 +219,7 @@ export function useComposerQuestions(
   useInsertsIntoMessage({
     composerId,
     asking: questionId !== null,
-    waiting,
+    waiting: waiting || cardTakesMessages,
     addToMessage,
     sendMessage,
     notify,

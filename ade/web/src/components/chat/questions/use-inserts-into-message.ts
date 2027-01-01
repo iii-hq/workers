@@ -23,7 +23,7 @@ export function useInsertsIntoMessage({
   composerId: string
   /** A question has the composer. */
   asking: boolean
-  /** One waits until the person pauses. */
+  /** One waits until the person pauses, or a card takes messages. */
   waiting: boolean
   addToMessage: (addition: MessageAddition) => void
   sendMessage: (text: string) => void
