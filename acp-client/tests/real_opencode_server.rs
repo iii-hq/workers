@@ -33,6 +33,24 @@ async fn completed(s: &Started, turn: &str) -> String {
         .to_string()
 }
 
+/// Once a sub-agent in the background is done, OpenCode tells the model so in
+/// a message of its own. The made-up model goes by the last message alone, so
+/// the next one of the person waits until nothing more comes.
+async fn quiet(s: &Started) {
+    let calm = tokio::time::timeout(Duration::from_secs(60), async {
+        let mut before = json!(s.host.transcript("s"));
+        loop {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let now = json!(s.host.transcript("s"));
+            if now == before {
+                return;
+            }
+            before = now;
+        }
+    });
+    calm.await.expect("the sub-agent comes to an end");
+}
+
 /// A new process alone doesn't prove the switch. Check which transport
 /// answered and that the model received the previous message by history.
 async fn switch(
@@ -335,6 +353,7 @@ async fn a_real_sub_agents_commands_never_have_the_servers_password() {
             );
             has_no_password(&s, &cli, &turn);
             println!("{turn}: environment checked");
+            quiet(&s).await;
         }
         eventually("idle stop", || async {
             s.manager.list().await.agents[0].live_sessions == 0
