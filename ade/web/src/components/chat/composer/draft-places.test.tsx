@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import type { Editor } from '@tiptap/core'
+import { Selection } from '@tiptap/pm/state'
 import {
   $getRoot,
   $getSelection,
@@ -286,7 +287,7 @@ describe('the rich composer', () => {
   ])('measures in the text it saves: %j', async (draft, offset) => {
     await render(RichComposerFromProps, draft, [file('a', offset)])
     const before = saved()
-    const end = () => rich().state.doc.content.size - 1
+    const end = () => Selection.atEnd(rich().state.doc).from
     await act(async () =>
       rich().view.dispatch(rich().state.tr.insertText('x', end())),
     )

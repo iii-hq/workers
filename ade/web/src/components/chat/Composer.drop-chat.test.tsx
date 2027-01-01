@@ -134,14 +134,17 @@ it('makes the chip of a dropped chat and leaves the draft alone', async () => {
   expect(words).toContain('drop to mention this chat')
   expect(chip()?.getAttribute('data-mention-id')).toBe(OTHER)
   expect(chip()?.textContent).toContain('investigate flaky login test')
-  expect(onTextChange).toHaveBeenLastCalledWith(`compare this with ${CHIP} `)
+  expect(onTextChange).toHaveBeenLastCalledWith(
+    `compare this with ${CHIP} `,
+    undefined,
+  )
   expect(document.body.textContent).not.toContain('drop to mention')
 })
 
 it('puts the chip into an empty box', async () => {
   await render()
   await dropChat(OTHER)
-  expect(onTextChange).toHaveBeenLastCalledWith(`${CHIP} `)
+  expect(onTextChange).toHaveBeenLastCalledWith(`${CHIP} `, undefined)
 })
 
 it('goes in at the caret, which ends up behind it, in the focused box', async () => {
@@ -149,20 +152,29 @@ it('goes in at the caret, which ends up behind it, in the focused box', async ()
   await select('compare '.length)
   const focus = vi.spyOn(editable().__lexicalEditor, 'focus')
   await dropChat(OTHER)
-  expect(onTextChange).toHaveBeenLastCalledWith(`compare ${CHIP} with that`)
+  expect(onTextChange).toHaveBeenLastCalledWith(
+    `compare ${CHIP} with that`,
+    undefined,
+  )
   expect(focus).toHaveBeenCalledOnce()
   await update(() => {
     const selection = $getSelection()
     if ($isRangeSelection(selection)) selection.insertText('and ')
   })
-  expect(onTextChange).toHaveBeenLastCalledWith(`compare ${CHIP} and with that`)
+  expect(onTextChange).toHaveBeenLastCalledWith(
+    `compare ${CHIP} and with that`,
+    undefined,
+  )
 })
 
 it('keeps selected words', async () => {
   await render({ initialText: 'compare that' })
   await select(0, 'compare'.length)
   await dropChat(OTHER)
-  expect(onTextChange).toHaveBeenLastCalledWith(`compare ${CHIP}  that`)
+  expect(onTextChange).toHaveBeenLastCalledWith(
+    `compare ${CHIP}  that`,
+    undefined,
+  )
 })
 
 it('is one step to undo', async () => {
@@ -174,14 +186,14 @@ it('is one step to undo', async () => {
     editable().__lexicalEditor.dispatchCommand(UNDO_COMMAND, undefined)
   })
   expect(chip()).toBeNull()
-  expect(onTextChange).toHaveBeenLastCalledWith('compare with')
+  expect(onTextChange).toHaveBeenLastCalledWith('compare with', undefined)
 })
 
 it('mentions a chat again, as the @ menu does', async () => {
   await render()
   await dropChat(OTHER)
   await dropChat(OTHER)
-  expect(onTextChange).toHaveBeenLastCalledWith(`${CHIP} ${CHIP} `)
+  expect(onTextChange).toHaveBeenLastCalledWith(`${CHIP} ${CHIP} `, undefined)
 })
 
 it.each([
