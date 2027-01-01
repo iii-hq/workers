@@ -57,6 +57,7 @@ pub mod remote;
 pub mod route;
 pub mod schedule;
 pub mod session_links;
+pub mod session_project;
 pub mod share;
 pub mod shared;
 pub mod stages;

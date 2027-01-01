@@ -198,13 +198,14 @@ describe('openExamplePrompt', () => {
     expect(claimDraftSend(chat.id)).toBe(TODO.prompt)
   })
 
-  it('voids the send when "New chat" hands the unsent example back as a blank chat', async () => {
+  it('voids the send of an unsent example when "New chat" leaves it', async () => {
     const { chat } = await open(TODO)
-    let reused = ''
+    let next = ''
     await act(async () => {
-      reused = api.createNew()
+      next = api.createNew()
     })
-    expect(reused).toBe(chat.id)
+    expect(next).not.toBe(chat.id)
+    expect(api.getDraftText(chat.id)).toBe(TODO.prompt)
     expect(claimDraftSend(chat.id)).toBeUndefined()
   })
 })

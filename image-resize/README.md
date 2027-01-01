@@ -122,7 +122,7 @@ page shows an error that tells you to update the ade worker.
   their results go out. Calls still running at 8 s are cut off, and the exit
   does not wait for a resize they started. A second signal does not shorten
   the wait. iii compose waits 10 s by default before its SIGKILL.
-- WebP output is at most 16383 px per side, JPEG 65535.
+- WebP output is at most 16383 px per side, JPEG 65500.
 - EXIF orientation is applied; other metadata is dropped.
 - An embedded RGB colour profile, such as Display P3 or Adobe RGB, is
   converted to sRGB with the relative colorimetric intent, and the output
@@ -190,6 +190,19 @@ page shows an error that tells you to update the ade worker.
   only. Span and field-value filters such as `[request{id=7}]=debug` no
   longer apply: a value that does not parse falls back to `info`. Empty
   directives, as in `info,`, are skipped.
+- JPEG output is encoded by libjpeg-turbo instead of the `image` crate, on the
+  same `quality` scale: the pixels differ slightly and the file is a few
+  percent larger. A baseline JPEG that `scale-to-fit` shrinks is decoded by
+  libjpeg-turbo too, so its pixels can differ slightly. JPEG output is at
+  most 65500 px per side, down from 65535.
+
+## Building from source
+
+The worker compiles libjpeg-turbo, so a build needs cmake, a C compiler and,
+on x86-64, NASM: without NASM the build fails instead of leaving the codec
+without SIMD. `scripts/provision-build-tools.sh` installs them on a CI runner.
+To link an installed libjpeg-turbo 3 instead, set
+`TURBOJPEG_SOURCE=pkg-config`.
 
 ## License
 
@@ -197,4 +210,7 @@ Apache 2.0 — see [LICENSE](https://github.com/iii-hq/workers/blob/main/LICENSE
 Release binaries statically link libwebp 1.6.0
 ([BSD-3-Clause](https://chromium.googlesource.com/webm/libwebp/+/refs/tags/v1.6.0/COPYING),
 with Google's
-[additional patent grant](https://chromium.googlesource.com/webm/libwebp/+/refs/tags/v1.6.0/PATENTS)).
+[additional patent grant](https://chromium.googlesource.com/webm/libwebp/+/refs/tags/v1.6.0/PATENTS))
+and libjpeg-turbo 3.1.0
+([IJG, Modified BSD and zlib licences](https://github.com/libjpeg-turbo/libjpeg-turbo/blob/3.1.0/LICENSE.md)):
+this software is based in part on the work of the Independent JPEG Group.

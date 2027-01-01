@@ -1,0 +1,164 @@
+/* faces */
+
+/* How large they are, the place they stand in says: `--tc-face`. */
+[data-iii-ui="chat-client"] {
+  --tc-face: 36px;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] {
+  --tc-face: 32px;
+}
+[data-iii-ui="chat-client"] :is(.tc-beside, .tc-nav) {
+  --tc-face: 28px;
+}
+[data-iii-ui="chat-client"] .tc-avatar {
+  flex: none;
+  width: var(--tc-face);
+  height: var(--tc-face);
+  background: transparent;
+}
+[data-iii-ui="chat-client"] .tc-avatar::after {
+  display: none;
+}
+[data-iii-ui="chat-client"] .tc-avatar__letters {
+  background: var(--tc-hue);
+  color: var(--color-tc-on-hue);
+  font-size: 12px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 1;
+}
+[data-iii-ui="chat-client"] :is(.tc-beside, .tc-nav) .tc-avatar__letters {
+  font-size: 11px;
+}
+/* One of the twelve, for whatever stands in it: a face, a choice, a card. */
+[data-iii-ui="chat-client"] [data-hue="blue"] {
+  --tc-hue: var(--color-tc-hue-blue);
+}
+[data-iii-ui="chat-client"] [data-hue="cyan"] {
+  --tc-hue: var(--color-tc-hue-cyan);
+}
+[data-iii-ui="chat-client"] [data-hue="teal"] {
+  --tc-hue: var(--color-tc-hue-teal);
+}
+[data-iii-ui="chat-client"] [data-hue="green"] {
+  --tc-hue: var(--color-tc-hue-green);
+}
+[data-iii-ui="chat-client"] [data-hue="lime"] {
+  --tc-hue: var(--color-tc-hue-lime);
+}
+[data-iii-ui="chat-client"] [data-hue="yellow"] {
+  --tc-hue: var(--color-tc-hue-yellow);
+}
+[data-iii-ui="chat-client"] [data-hue="orange"] {
+  --tc-hue: var(--color-tc-hue-orange);
+}
+[data-iii-ui="chat-client"] [data-hue="red"] {
+  --tc-hue: var(--color-tc-hue-red);
+}
+[data-iii-ui="chat-client"] [data-hue="pink"] {
+  --tc-hue: var(--color-tc-hue-pink);
+}
+[data-iii-ui="chat-client"] [data-hue="fuchsia"] {
+  --tc-hue: var(--color-tc-hue-fuchsia);
+}
+[data-iii-ui="chat-client"] [data-hue="purple"] {
+  --tc-hue: var(--color-tc-hue-purple);
+}
+[data-iii-ui="chat-client"] [data-hue="indigo"] {
+  --tc-hue: var(--color-tc-hue-indigo);
+}
+[data-iii-ui="chat-client"] :is(.tc-avatar, .tc-agent)[data-face="sm"] {
+  --tc-face: 24px;
+}
+[data-iii-ui="chat-client"] :is(.tc-avatar, .tc-agent)[data-face="xs"] {
+  --tc-face: 20px;
+}
+[data-iii-ui="chat-client"] .tc-avatar[data-face="lg"] {
+  --tc-face: 56px;
+}
+[data-iii-ui="chat-client"] .tc-avatar:is([data-face="sm"], [data-face="xs"]) .tc-avatar__letters > span {
+  display: none;
+}
+[data-iii-ui="chat-client"] .tc-avatar[data-face="lg"] .tc-avatar__letters {
+  font-size: 18px;
+}
+/* A square with two eyes: nobody of the team, a program or an agent. */
+[data-iii-ui="chat-client"] .tc-agent {
+  position: relative;
+  display: block;
+  flex: none;
+  width: calc(var(--tc-face) * 0.89);
+  height: calc(var(--tc-face) * 0.89);
+  margin: calc(var(--tc-face) * 0.055);
+  background: var(--color-ink);
+}
+/* On a phone it is as large as on a screen. */
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-message__left .tc-agent {
+  width: 32px;
+  height: 32px;
+  margin: 2px -2px 2px 2px;
+}
+[data-iii-ui="chat-client"] .tc-agent::before,
+[data-iii-ui="chat-client"] .tc-agent::after {
+  position: absolute;
+  top: 34%;
+  left: 27%;
+  width: 13%;
+  height: 30%;
+  background: var(--color-bg);
+  content: "";
+}
+[data-iii-ui="chat-client"] .tc-agent::after {
+  left: 60%;
+}
+[data-iii-ui="chat-client"] .tc-tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--tc-face);
+  height: var(--tc-face);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-selected);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="chat-client"] .tc-tile[data-own] {
+  background: var(--color-tc-teal-wash);
+  color: var(--color-tc-teal);
+}
+[data-iii-ui="chat-client"] .tc-tile[data-size="sm"] {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-tc-tile);
+}
+[data-iii-ui="chat-client"] .tc-tile[data-size="lg"] {
+  width: 56px;
+  height: 56px;
+  border-radius: var(--radius-xl);
+}
+[data-iii-ui="chat-client"] .tc-head :is(.tc-tile:not([data-size]), .tc-avatar) {
+  --tc-face: 36px;
+}
+[data-iii-ui="chat-client"] .tc-head .tc-avatar__letters {
+  font-size: 12px;
+}
+[data-iii-ui="chat-client"] .tc-face {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+[data-iii-ui="chat-client"] .tc-face:has([data-face="lg"]) .tc-presence {
+  --tc-at: 1px;
+}
+[data-iii-ui="chat-client"] .tc-presence {
+  position: absolute;
+  right: var(--tc-at, -3px);
+  bottom: var(--tc-at, -3px);
+  width: 11px;
+  height: 11px;
+  border: 2.5px solid var(--tc-ground, var(--color-bg));
+  border-radius: var(--radius-full);
+  background: var(--color-ok);
+}
+/* Who is away has a ring. */
+[data-iii-ui="chat-client"] .tc-presence[data-is="away"] {
+  background: radial-gradient(circle, var(--tc-ground, var(--color-bg)) 1.4px, var(--color-ink-faint) 1.6px);
+}

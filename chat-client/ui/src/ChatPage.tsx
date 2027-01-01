@@ -11,27 +11,38 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
-import { CircleAlert, Laptop, MessagesSquare, Users, WifiOff, X } from '@iii-workers/icons'
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { CircleAlert, Laptop, MessageSquare, WifiOff, X } from '@iii-workers/icons'
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type Conversation as ConversationInfo, inside, lockedWords, onlyLooks } from './api'
-import { Conversation, Thread } from './conversation'
+import { canWriteIn } from './away'
+import { Tile } from './bits'
+import { Conversation } from './conversation'
+import { forgetPictures } from './custom'
 import { NewChannel, NewDirect } from './dialogs'
 import { forgetDrafts } from './drafts'
+import { PaneContext } from './head'
+import { askLink } from './link-chip'
+import { type LinkTo, linkTo, pageAlone } from './links'
+import { listOptions } from './list-options'
+import { listed, rowsOf } from './lists'
 import { type ChatModel, useChat } from './model'
-import { listed } from './order'
-import { Details, Machines, PersonPanel, Team } from './panels'
+import { beside } from './panels'
 import { say } from './say'
-import { type Screen, ScreenContext, type Side } from './screen'
+import { type Screen, ScreenContext, type Side, WIDE } from './screen'
+import { forgetSearches, useFind } from './search'
 import { JoinByLink, Setup } from './setup'
 import { Sidebar } from './sidebar'
+import { TakenOut, TakenOutOfOpen } from './taken-out'
 import { askedToJoin, hostOf } from './team'
-import { Threads } from './threads'
+import { VIEWS } from './views'
+import { usePlace } from './when'
 
 /** Under this the page shows one thing at a time; under the next, a side takes the conversation's place. */
 const ONE_COLUMN = 640
 const TWO_COLUMNS = 1000
 
 const NONE: readonly ConversationInfo[] = []
+const MACHINES: Side = { is: 'machines' }
 
 /** Where the hands are, a caret is welcome; on a phone it would open the keyboard. */
 const typing = () => matchMedia('(pointer: fine)').matches
@@ -74,15 +85,27 @@ export function ChatPage({
   /** On a narrow screen, whether the list is in front. */
   const [listing, setListing] = useState(true)
   const [searching, setSearching] = useState(0)
+  const find = useFind()
+  const { change: look } = find
   const [dialog, setDialog] = useState<'channel' | 'direct' | null>(null)
+  const [question, setQuestion] = useState<ReactNode>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
   /** What had the focus before a panel or a dialog took it. */
   const before = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
-    model.onForget = forgetDrafts
+    model.onForget = () => {
+      forgetDrafts()
+      forgetSearches()
+      forgetPictures()
+    }
   }, [model])
+
+  const clock = usePlace()
+  useEffect(() => {
+    model.clock = clock
+  }, [model, clock.zone, clock.hour12])
 
   const remember = useCallback(() => {
     const focused = document.activeElement
@@ -134,16 +157,17 @@ export function ChatPage({
     }
   }, [])
 
+  const both = !narrow && !medium
   const openConversation = useCallback(
-    (id: string, message?: string) => {
+    (id: string, message?: string, stay?: boolean) => {
       setFailure(null)
       setSelected(id)
       setListing(false)
-      setSideState(null)
+      if (!stay || !both) setSideState(null)
       before.current = null
       void model.open(id, message)
     },
-    [model, setSelected],
+    [model, setSelected, both],
   )
   const openDirect = useCallback(
     async (name: string) => {
@@ -152,7 +176,24 @@ export function ChatPage({
     },
     [model, openConversation],
   )
-  const openThread = useCallback((id: string) => setSide({ is: 'thread', id }), [setSide])
+  const ask = useCallback(
+    (next: ReactNode | null) => {
+      if (next) remember()
+      else comeBack()
+      setQuestion(next)
+    },
+    [remember, comeBack],
+  )
+  const openThread = useCallback((id: string, message?: string) => setSide({ is: 'thread', id, message }), [setSide])
+  const openLink = useCallback(
+    (to: LinkTo) =>
+      act(async () => {
+        const { conversation, message, thread } = await askLink(model, to)
+        openConversation(conversation, thread ?? message ?? undefined)
+        if (thread) openThread(thread, message ?? undefined)
+      }),
+    [act, model, openConversation, openThread],
+  )
   const openPerson = useCallback((name: string) => setSide({ is: 'person', name }), [setSide])
 
   // The team's link asks for a yes, once this machine's teams are known and nothing else waits for one.
@@ -173,7 +214,21 @@ export function ChatPage({
     setSideState(null)
   }, [place])
   const ready = inside(status) && !(outside && lettingIn) && !recovery && !joining && known !== null
-  const current = conversations.find((c) => c.id === selected) ?? conversations.find((c) => c.main) ?? conversations[0]
+  // Somebody took the person out of what is on screen. They are not taken elsewhere: here is where they are told.
+  const out = useChat(model, (s) => s.out.find((c) => c.id === selected))
+  // An open channel can still be read.
+  const lost = out && !conversations.some((c) => c.id === out.id) ? out : undefined
+  useEffect(() => {
+    if (lost) setSideState((now) => (now?.is === 'thread' ? null : now))
+  }, [lost])
+  const shown = useRef(selected)
+  useEffect(() => {
+    if (shown.current && shown.current !== selected) model.toldOut(shown.current)
+    shown.current = selected
+  }, [selected, model])
+  const current = lost
+    ? undefined
+    : (conversations.find((c) => c.id === selected) ?? conversations.find((c) => c.main) ?? conversations[0])
   const currentId = current?.id
   useEffect(() => {
     if (ready && currentId && !model.state.talks[currentId]) void model.open(currentId)
@@ -184,42 +239,70 @@ export function ChatPage({
   useEffect(() => {
     if (!ready || !panelContext || panelContext.id === applied.current) return
     applied.current = panelContext.id
-    const wanted = panelContext.context as {
-      conversation?: string
-      message?: string
-      thread?: string | null
-      machines?: boolean
-    } | null
-    if (wanted?.machines && !outside) setSide({ is: 'machines' })
-    if (typeof wanted?.conversation !== 'string') return
-    openConversation(wanted.conversation, wanted.thread ?? wanted.message)
-    if (wanted.thread) openThread(wanted.thread)
-  }, [ready, outside, panelContext, openConversation, openThread, setSide])
+    const wanted = panelContext.context as { machines?: boolean; view?: string } | null
+    // It was asked for once: a page that is loaded again stays where the person went since.
+    const opened = () => {
+      const alone = pageAlone(location.hash)
+      if (alone) history.replaceState(history.state, '', alone)
+    }
+    const view = VIEWS.find((v) => v.id === wanted?.view)?.side ?? (wanted?.machines && !outside ? MACHINES : null)
+    if (view) {
+      setSide(view)
+      opened()
+    }
+    // Somebody may have written the link: only its ids are used, and here is where they lead, or that they do not.
+    const to = linkTo(wanted)
+    if (!to) return
+    const { conversation } = to
+    const known = conversations.some((c) => c.id === conversation)
+    if (conversation && known && !to.message) {
+      openConversation(conversation)
+      if (to.thread) openThread(to.thread)
+      opened()
+      return
+    }
+    void openLink(to).then((found) => {
+      if (found) opened()
+      // What a notice was about can be deleted by now; the conversation is still the one that was asked for.
+      if (found || !conversation || !known) return
+      setSelected(conversation)
+      setListing(false)
+      void model.open(conversation)
+      opened()
+    })
+  }, [ready, outside, panelContext, conversations, model, openConversation, openThread, openLink, setSelected, setSide])
 
-  const search = useCallback(() => {
-    setListing(true)
-    setSearching((n) => n + 1)
-    setSideState((now) => (narrow ? null : now))
-    // A list that was put away takes the focus only once it is open again.
-    const enter = (left: number) =>
-      requestAnimationFrame(() => {
-        const field = root.current?.querySelector<HTMLInputElement>('[data-chat-search]')
-        field?.focus()
-        // The next search begins with its own words, not after the last one's.
-        field?.select()
-        if (left > 0 && (!field || document.activeElement !== field)) enter(left - 1)
-      })
-    enter(20)
-  }, [narrow])
+  const search = useCallback(
+    (filter?: string) => {
+      look(filter ? { open: true, set: filter, typed: '' } : { open: true })
+      setListing(true)
+      setSearching((n) => n + 1)
+      setSideState((now) => (narrow ? null : now))
+      // A list that was put away takes the focus only once it is open again.
+      const enter = (left: number) =>
+        requestAnimationFrame(() => {
+          const field = root.current?.querySelector<HTMLInputElement>('[data-chat-search]')
+          field?.focus()
+          // The next search begins with its own words, not after the last one's.
+          field?.select()
+          if (left > 0 && (!field || document.activeElement !== field)) enter(left - 1)
+        })
+      enter(20)
+    },
+    [narrow, look],
+  )
   const step = useCallback(
     (by: 1 | -1) => {
-      const { channels, directs } = listed(conversations, currentId ?? null)
-      const all = [...channels, ...directs]
+      // As the list shows them now, in its order.
+      const options = listOptions()
+      const here = currentId ?? null
+      const parts = listed(conversations, model.state.sections, options, here)
+      const all = parts.flatMap((part) => rowsOf(part, options.folded, here))
       const at = all.findIndex((c) => c.id === currentId)
       const next = all[(at + by + all.length) % all.length]
       if (next && next.id !== currentId) openConversation(next.id)
     },
-    [conversations, currentId, openConversation],
+    [conversations, currentId, model, openConversation],
   )
 
   useEffect(
@@ -228,10 +311,15 @@ export function ChatPage({
         {
           id: 'search',
           title: 'Search messages',
-          run: search,
+          run: () => search(),
           enabled: () => ready,
         },
-        { id: 'threads', title: 'Your threads', run: () => setSide({ is: 'threads' }), enabled: () => ready },
+        ...VIEWS.map(({ id, command, side }) => ({
+          id,
+          title: command,
+          run: () => setSide(side),
+          enabled: () => ready,
+        })),
         { id: 'new-message', title: 'New message', run: () => openDialog('direct'), enabled: () => ready && !outside },
         { id: 'new-channel', title: 'New channel', run: () => openDialog('channel'), enabled: () => ready && !outside },
       ]),
@@ -267,9 +355,13 @@ export function ChatPage({
         letIn,
         openConversation,
         openThread,
+        openLink,
         openPerson,
         openDirect,
         show: setSide,
+        search,
+        create: openDialog,
+        ask,
         act,
       },
     [
@@ -284,9 +376,13 @@ export function ChatPage({
       letIn,
       openConversation,
       openThread,
+      openLink,
       openPerson,
       openDirect,
       setSide,
+      search,
+      openDialog,
+      ask,
       act,
     ],
   )
@@ -295,50 +391,31 @@ export function ChatPage({
     setDialog(null)
     openConversation(c.id)
   }
-  const sidePanel = !side ? null : side.is === 'thread' ? (
-    <Thread id={side.id} key={side.id} onClose={closeSide} visible={visible} />
-  ) : side.is === 'threads' ? (
-    <Threads onClose={closeSide} />
-  ) : side.is === 'details' ? (
-    current ? (
-      <Details conversation={current} onClose={closeSide} />
-    ) : null
-  ) : side.is === 'team' ? (
-    <Team onClose={closeSide} />
-  ) : side.is === 'machines' ? (
-    <Machines onClose={closeSide} />
-  ) : (
-    <PersonPanel key={side.name} name={side.name} onClose={closeSide} />
-  )
+  const sidePanel = side ? beside(side, { conversation: current, visible, onClose: closeSide }) : null
 
+  const pane = useMemo(() => ({ onClose: onRequestClose }), [onRequestClose])
   const showSide = sidePanel !== null
   const showList = !narrow || (listing && !showSide)
-  const showTalk = narrow ? !listing && !showSide : !(medium && showSide)
+  const wide = side !== null && WIDE.has(side.is) ? side.is : null
+  const alone = medium || wide !== null
+  const showTalk = narrow ? !listing && !showSide : !(alone && showSide)
+  // Its field says it, where what is written waits.
+  const saysAway = !!current && !outside && canWriteIn(current) && (showTalk || side?.is === 'thread')
 
   return (
     // A recording of the console never holds the chat.
     <PageShell className="tc-page ph-no-capture" onKeyDown={onKeyDown} ref={root}>
-      <PageHeader
-        actions={
-          ready ? (
-            <>
-              <IconButton label="Team" onClick={() => setSide({ is: 'team' })} size="sm">
-                <Users size={16} />
-              </IconButton>
-              {outside ? null : (
-                <IconButton label="Your machines" onClick={() => setSide({ is: 'machines' })} size="sm">
-                  <Laptop size={16} />
-                </IconButton>
-              )}
-            </>
-          ) : null
-        }
-        description={status?.team?.host ? `${status.team.host}'s team` : undefined}
-        icon={<MessagesSquare size={16} />}
-        onClose={onRequestClose}
-        title="Team chat"
-      />
-      {status && !connected ? (
+      {ready ? null : (
+        <PageHeader className="tc-head tc-head--alone" onClose={onRequestClose}>
+          <div className="tc-head__in">
+            <Tile own>
+              <MessageSquare size={18} />
+            </Tile>
+            <h1 className="tc-head__title">Team chat</h1>
+          </div>
+        </PageHeader>
+      )}
+      {saysAway ? null : status && !connected ? (
         <StatusPanel
           className="tc-offline"
           detail={ready && !outside ? 'What you write waits here and goes out by itself.' : undefined}
@@ -380,6 +457,9 @@ export function ChatPage({
           role="status"
           variant="warn"
         />
+      ) : null}
+      {ready && out && !lost ? (
+        <TakenOutOfOpen conversation={out} model={model} onSeen={() => model.toldOut(out.id)} show={setSide} />
       ) : null}
       <div className="tc-body" data-narrow={narrow ? '' : undefined} ref={body}>
         {failure ? (
@@ -427,23 +507,35 @@ export function ChatPage({
           <ScreenContext.Provider value={screen}>
             <PageBody side={panelSide}>
               {showList ? (
-                <Sidebar
-                  onNewChannel={() => openDialog('channel')}
-                  onNewDirect={() => openDialog('direct')}
-                  onSearch={search}
-                  searching={searching}
-                  selected={narrow ? null : (currentId ?? null)}
-                  side={panelSide}
-                />
+                <PaneContext.Provider value={narrow ? pane : null}>
+                  <Sidebar
+                    find={find}
+                    onSearch={() => search()}
+                    open={side?.is ?? null}
+                    searching={searching}
+                    selected={showTalk ? (currentId ?? null) : null}
+                    side={panelSide}
+                  />
+                </PaneContext.Provider>
+              ) : null}
+              {showTalk && lost ? (
+                <PageMain>
+                  <PaneContext.Provider value={pane}>
+                    <TakenOut conversation={lost} onBack={() => setListing(true)} />
+                  </PaneContext.Provider>
+                </PageMain>
               ) : null}
               {showTalk && current ? (
                 <PageMain>
-                  <Conversation
-                    conversation={current}
-                    key={current.id}
-                    onBack={narrow ? () => setListing(true) : undefined}
-                    visible={visible}
-                  />
+                  <PaneContext.Provider value={pane}>
+                    <Conversation
+                      beside={side?.is ?? null}
+                      conversation={current}
+                      key={current.id}
+                      onBack={narrow ? () => setListing(true) : undefined}
+                      visible={visible}
+                    />
+                  </PaneContext.Provider>
                 </PageMain>
               ) : null}
               {!showSide ? null : showTalk ? (
@@ -451,9 +543,12 @@ export function ChatPage({
                   {sidePanel}
                 </PageSidebar>
               ) : (
-                <PageMain>{sidePanel}</PageMain>
+                <PageMain>
+                  <PaneContext.Provider value={pane}>{sidePanel}</PaneContext.Provider>
+                </PageMain>
               )}
             </PageBody>
+            {question}
             {dialog === 'channel' ? <NewChannel onClose={closeDialog} onMade={made} /> : null}
             {dialog === 'direct' ? <NewDirect onClose={closeDialog} onMade={made} /> : null}
           </ScreenContext.Provider>
