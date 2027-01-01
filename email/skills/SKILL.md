@@ -81,9 +81,8 @@ every IMAP login and every `email::send` calls `auth::get_token` against
   lacks `MOVE`.
 - `email::attachment::get` — stream attachment bytes by `part_id` onto a
   `StreamChannelRef` chunk-by-chunk; no in-memory buffering.
-- `email::on-new-mail` — private, observable: called once per message an
-  IMAP `IDLE` push delivers; observers filter on `input.account` and
-  `input.folder` (see "Reacting to new mail").
+- `email::on-new-mail` — private, observable: called for each new
+  message in a watched folder (see "Reacting to new mail").
 
 SMTP send timeout is `limits.send_timeout_ms` (default 30 s). IMAP
 connect timeout is `limits.imap_connect_timeout_ms` (default 15 s).
@@ -147,6 +146,7 @@ Event payload per inbound message:
   "account":    "support",
   "folder":     "INBOX",
   "uid":        12345,
+  "uid_validity": 7,
   "message_id": "<abc@mx.example.com>",
   "from":       "alice@example.com",
   "subject":    "Ticket #42",
@@ -156,25 +156,25 @@ Event payload per inbound message:
 ```
 
 The call is event-driven off the IMAP server's `EXISTS` push —
-within milliseconds of a new message landing in the watched folder.
+within milliseconds of a new message landing in the watched folder. Mail
+that landed while the listener was away is announced when it reconnects only
+if `limits.max_catch_up_messages` is above `0`, its default.
 
 ### Delivery semantics
 
-Best-effort, at-most-once. The dispatcher calls `email::on-new-mail` once
-per message and iii delivers the call to every matching observer without
-waiting for their targets. There is no upstream durable queue: IMAP `IDLE`
-is a wakeup mechanism, not a delivery guarantee.
+The function's own description says what is announced and the key to dedupe
+on. For a target that means:
 
-- A target that panics, times out, or returns an error is logged by the
-  engine — the event is NOT redelivered.
-- If the worker is down when a message lands, no `email::on-new-mail` call
-  is made for it. On reconnect the supervisor sets the high-water mark to
-  the current `UIDNEXT - 1`; UIDs that arrived during downtime are
-  reachable via `email::list` but do NOT replay as events.
-- For at-least-once / replay, write each new-mail event to a durable store
-  from your target (`database::execute`, `storage::putObject`, …) before
-  doing meaningful work, and use `email::list` with a persisted
-  `since_uid` cursor to catch up on downtime gaps.
+- With `limits.max_catch_up_messages` above `0` the same message can come
+  twice: check the key before doing anything that must not happen twice, such
+  as sending a reply.
+- An event is NOT redelivered when the target panics, times out or returns
+  an error (the engine logs it). If you cannot lose it, write it to a
+  durable store before doing meaningful work.
+- Some mail is never announced, for example what arrives while nothing
+  observes, or what goes past `limits.max_catch_up_messages` after an outage
+  (all of it by default). To fill such gaps, page `email::list` from a
+  persisted `since_uid` cursor.
 
 ## Errors
 

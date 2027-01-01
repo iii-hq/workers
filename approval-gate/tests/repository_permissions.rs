@@ -70,6 +70,26 @@ fn a_tailscale_whois_that_names_a_capability_waits_for_a_person() {
 }
 
 #[test]
+fn emails_new_mail_marks_are_denied_to_agents() {
+    let permissions = repository_permissions();
+    for id in [
+        "email::state::get",
+        "email::state::list",
+        "email::state::compare-and-set",
+    ] {
+        for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+            assert!(
+                matches!(
+                    permissions.check(id, &json!({}), mode),
+                    Decision::Deny { .. }
+                ),
+                "{id} should be denied"
+            );
+        }
+    }
+}
+
+#[test]
 fn secret_values_and_writes_are_denied_in_root_and_worker_permissions() {
     for permissions in [
         repository_permissions(),

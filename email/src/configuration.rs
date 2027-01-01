@@ -10,6 +10,7 @@ use tokio::task::JoinHandle;
 use crate::config::{Provider, WorkerConfig};
 use crate::events::dispatcher::EventDispatcher;
 use crate::provider::imap::ImapPool;
+use crate::provider::imap::resume::{MarkStore, Resume};
 
 pub type ConfigCell = Arc<RwLock<Arc<WorkerConfig>>>;
 
@@ -40,18 +41,27 @@ pub struct AppState {
     pub cell: ConfigCell,
     pub pool: Arc<ImapPool>,
     pub dispatcher: Arc<dyn EventDispatcher>,
+    /// Where each IDLE listener records the last UID it announced, and how
+    /// much it catches up.
+    pub resume: Resume,
     pub idle: Arc<Mutex<Vec<JoinHandle<()>>>>,
     pub reload_lock: Arc<Mutex<()>>,
     pub reload_status: Arc<RwLock<ReloadStatus>>,
 }
 
 impl AppState {
-    pub fn new(cfg: WorkerConfig, dispatcher: Arc<dyn EventDispatcher>) -> Self {
+    pub fn new(
+        cfg: WorkerConfig,
+        dispatcher: Arc<dyn EventDispatcher>,
+        marks: Arc<dyn MarkStore>,
+    ) -> Self {
+        let resume = Resume::new(marks, cfg.limits.max_catch_up_messages);
         let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
         Self {
             pool: Arc::new(ImapPool::new(cell.clone())),
             cell,
             dispatcher,
+            resume,
             idle: Arc::new(Mutex::new(Vec::new())),
             reload_lock: Arc::new(Mutex::new(())),
             reload_status: Arc::new(RwLock::new(ReloadStatus::default())),
@@ -63,7 +73,7 @@ impl AppState {
     }
 
     pub async fn start_idle(&self) -> usize {
-        let handles = spawn_idle(&self.snapshot().await, &self.dispatcher);
+        let handles = spawn_idle(&self.snapshot().await, &self.dispatcher, &self.resume);
         let count = handles.len();
         *self.idle.lock().await = handles;
         count
@@ -79,6 +89,7 @@ impl AppState {
 pub fn spawn_idle(
     cfg: &Arc<WorkerConfig>,
     dispatcher: &Arc<dyn EventDispatcher>,
+    resume: &Resume,
 ) -> Vec<JoinHandle<()>> {
     let mut handles = Vec::new();
     for (name, account) in cfg.accounts.iter() {
@@ -93,9 +104,12 @@ pub fn spawn_idle(
             let name = name.clone();
             let cfg = cfg.clone();
             let dispatcher = dispatcher.clone();
+            let resume = resume.clone();
             handles.push(tokio::spawn(async move {
-                crate::provider::imap::connection::run_until_shutdown(name, folder, cfg, dispatcher)
-                    .await
+                crate::provider::imap::connection::run_until_shutdown(
+                    name, folder, cfg, dispatcher, resume,
+                )
+                .await
             }));
         }
     }
@@ -226,13 +240,16 @@ async fn try_get_config_value(iii: &IIIClient) -> Result<Option<Value>, String> 
 pub async fn apply_config(state: &AppState, cfg: WorkerConfig) -> Result<(), String> {
     cfg.validate()?;
     let structural = state.snapshot().await.boot_signature() != cfg.boot_signature();
+    state
+        .resume
+        .set_max_catch_up(cfg.limits.max_catch_up_messages);
     let next = Arc::new(cfg);
     if !structural {
         *state.cell.write().await = next;
         tracing::info!("email limits reloaded (accounts unchanged)");
         return Ok(());
     }
-    let handles = spawn_idle(&next, &state.dispatcher);
+    let handles = spawn_idle(&next, &state.dispatcher, &state.resume);
     let supervised = handles.len();
     *state.cell.write().await = next;
     state.pool.reset();
@@ -439,18 +456,32 @@ mod tests {
 
     use super::*;
     use crate::events::Event;
+    use crate::events::dispatcher::Delivery;
+    use crate::provider::imap::resume::{Mark, Place, Stored};
     use async_trait::async_trait;
 
     struct NoopDispatcher;
 
     #[async_trait]
     impl EventDispatcher for NoopDispatcher {
-        async fn dispatch(&self, _event: Event) {}
+        async fn dispatch(&self, _event: Event) -> Delivery {
+            Delivery::Sent
+        }
+    }
+
+    struct NoMarks;
+
+    #[async_trait]
+    impl MarkStore for NoMarks {
+        async fn load(&self, _place: &Place, _uid_validity: u32) -> Stored {
+            Stored::Nothing
+        }
+        async fn save(&self, _place: &Place, _mark: Mark) {}
     }
 
     fn state_with(yaml: &str) -> AppState {
         let cfg = WorkerConfig::from_yaml(yaml).unwrap();
-        AppState::new(cfg, Arc::new(NoopDispatcher))
+        AppState::new(cfg, Arc::new(NoopDispatcher), Arc::new(NoMarks))
     }
 
     const ONE_ACCOUNT: &str = r#"
@@ -468,8 +499,17 @@ accounts:
         let state = state_with(ONE_ACCOUNT);
         let mut next = (*state.snapshot().await).clone();
         next.limits.max_recipients = 3;
+        next.limits.max_catch_up_messages = 7;
         apply_config(&state, next).await.unwrap();
         assert_eq!(state.snapshot().await.limits.max_recipients, 3);
+        assert_eq!(
+            state
+                .resume
+                .max_catch_up
+                .load(std::sync::atomic::Ordering::Relaxed),
+            7,
+            "running listeners see the new catch-up limit"
+        );
         assert!(state.idle.lock().await.is_empty());
     }
 
