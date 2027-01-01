@@ -1659,7 +1659,8 @@ async fn resolve_target(
         // deployment's approval gate — a delivered call runs outside any turn
         // and can never raise a prompt.
         Some(requested) => {
-            if requested.function_id == crate::functions::settle::ID {
+            let settles = requested.function_id == crate::functions::settle::ID;
+            if settles {
                 only_a_main_conversation(deps, session_id).await?;
                 may_settle_by_rule(req, policy)
             } else {
@@ -1682,9 +1683,12 @@ async fn resolve_target(
             )
             .await
             .map_err(HarnessError::InvalidRequest)?;
-            // Said now, not by an observer that is there and never calls.
-            crate::limits::runs_unattended(policy, &target.function_id, &arguments)
-                .map_err(|reason| told(&reason, OBSERVER_ADVICE))?;
+            // Said now, not by an observer that is there and never calls. One
+            // that settles was asked above, as a call of the agent's own.
+            if !settles {
+                crate::limits::runs_unattended(policy, &target.function_id, &arguments)
+                    .map_err(|reason| told(&reason, OBSERVER_ADVICE))?;
+            }
             let limited = policy.asks();
             approval_allows_unattended(deps, &target.function_id, session_id, &arguments, limited)
                 .await
@@ -4054,6 +4058,27 @@ pub(crate) mod tests {
         }
         // No other way in: a condition or a validator stays refused.
         assert!(validate_call_target("harness::settle", &policy_allowing(&["*"])).is_err());
+    }
+
+    // Prevents: no rule that settles in a conversation whose policy only asks.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_rule_that_settles_is_made_where_others_are_asked_about() {
+        use crate::side_chat::tests::{Fake, MAIN};
+        let fake = Fake::with_conversation().await;
+        let rule = req(json!({
+            "function_id": "github::pr::on-merged",
+            "target": { "function_id": "harness::settle" }
+        }));
+        for (list, made) in [
+            (json!({ "ask": ["*"] }), true),
+            (json!({ "ask": ["*"], "deny": ["harness::settle"] }), false),
+        ] {
+            let policy: crate::types::turn::FunctionPolicy =
+                serde_json::from_value(list.clone()).unwrap();
+            let policy = CompiledPolicy::from(Some(&policy));
+            let target = resolve_target(&fake.deps, &rule, MAIN, &policy).await;
+            assert_eq!(target.is_ok(), made, "{list}: {target:?}");
+        }
     }
 
     #[test]

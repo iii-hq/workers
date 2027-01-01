@@ -826,7 +826,9 @@ async fn call_target(
     if let Some(reason) = crate::limits::inner_calls_refused(&set_up_with, target, &payload) {
         return (payload, Err(reason));
     }
-    if let Err(reason) = crate::limits::runs_unattended(&set_up_with, target, &payload) {
+    // A rule that settles is asked below, as a call of the agent's own.
+    if !settles && let Err(reason) = crate::limits::runs_unattended(&set_up_with, target, &payload)
+    {
         let why = reason.trim_end_matches('.');
         let reason = format!("{why}, under the policy this binding was created with");
         return (payload, Err(reason));
