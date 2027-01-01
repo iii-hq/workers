@@ -36,7 +36,11 @@ function subscribe(listener: () => void) {
 }
 
 export function usePrivateFields(sessionId: string) {
-  return useSyncExternalStore(subscribe, () => choices.get(sessionId) ?? empty, () => empty)
+  return useSyncExternalStore(
+    subscribe,
+    () => choices.get(sessionId) ?? empty,
+    () => empty,
+  )
 }
 
 function refresh(sessionId: string, open: Set<OpenForm>) {

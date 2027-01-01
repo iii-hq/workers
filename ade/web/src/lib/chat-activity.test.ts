@@ -152,7 +152,9 @@ describe('question cards in the transcript', () => {
       )
     const shown = form('s1', 'f1')
     expect(endsOnQuestion([shown])).toBe(true)
-    expect(questionCardsIn([shown, form('copy', 'f1'), form('s1', 'f2')])).toEqual([
+    expect(
+      questionCardsIn([shown, form('copy', 'f1'), form('s1', 'f2')]),
+    ).toEqual([
       {
         messageId: 'fc_form',
         index: 0,

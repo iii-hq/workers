@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import type { FunctionCallMessage } from '@/types/chat'
-import { KeptKeys } from '../pasted-keys/KeptKeys'
-import { keepSecret, usePastedKeys } from '@/lib/pasted-keys/store'
-import * as forms from '@/lib/pasted-keys/private-form'
+
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as forms from '@/lib/pasted-keys/private-form'
+import { keepSecret, usePastedKeys } from '@/lib/pasted-keys/store'
+import type { FunctionCallMessage } from '@/types/chat'
+import { KeptKeys } from '../pasted-keys/KeptKeys'
 import { privateFormRenderer as renderer } from '.'
 import { ASK, CHANGED, DEFER, FILL, GET } from './model'
 
@@ -53,29 +54,46 @@ let view: unknown
 let change: (event: unknown) => void
 let connection: (state: string) => void
 let answer: () => Promise<unknown>
-const call = vi.fn(async (fn: string, _payload: unknown) => (fn === GET ? view : answer()))
+const call = vi.fn(async (fn: string, _payload: unknown) =>
+  fn === GET ? view : answer(),
+)
 const observe = vi.fn(() => off)
 const client = {
-    browserId: 'tab',
-    call,
-    observe,
-    on: (_id: string, handler: typeof change) => {
-      change = handler
-      return off
-    },
-    addConnectionStateListener: (handler: typeof connection) => {
-      connection = handler
-      return off
-    },
+  browserId: 'tab',
+  call,
+  observe,
+  on: (_id: string, handler: typeof change) => {
+    change = handler
+    return off
+  },
+  addConnectionStateListener: (handler: typeof connection) => {
+    connection = handler
+    return off
+  },
 }
-const input = () => pane.querySelector<HTMLInputElement>('input[type=password]')!
-const button = (text: string) => [...pane.querySelectorAll('button')].find((node) => node.textContent === text)!
+const password = () =>
+  pane.querySelector<HTMLInputElement>('input[type=password]')
+function input() {
+  const node = password()
+  if (!node) throw new Error('Missing password field')
+  return node
+}
+function button(text: string) {
+  const node = [...pane.querySelectorAll('button')].find(
+    (item) => item.textContent === text,
+  )
+  if (!node) throw new Error(`Missing button: ${text}`)
+  return node
+}
 const mount = async () => {
   await act(async () => root.render(renderer.tryRender(row)))
 }
 async function type(value: string, node = input()) {
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(node, value)
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set?.call(node, value)
     node.dispatchEvent(new Event('input', { bubbles: true }))
   })
 }
@@ -90,12 +108,28 @@ async function press(text: string) {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal('matchMedia', () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  }))
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   view = waiting
   answer = async () => {
-    view = { ...waiting, state: 'filled', kept: true, told: 'The key is there.' }
+    view = {
+      ...waiting,
+      state: 'filled',
+      kept: true,
+      told: 'The key is there.',
+    }
     return { state: 'filled' }
   }
   pane = document.createElement('div')
@@ -115,13 +149,17 @@ describe('private form', () => {
     expect(renderer.isMatch(ASK)).toBe(true)
     expect(renderer.tryRender({ ...row, output: undefined })).toBeNull()
     expect(renderer.tryRender({ ...row, running: true })).toBeNull()
-    expect(renderer.tryRender({ ...row, output: { ...row.output, error: {} } })).toBeNull()
+    expect(
+      renderer.tryRender({ ...row, output: { ...row.output, error: {} } }),
+    ).toBeNull()
     const copy = { ...row, sessionId: 'copy' }
     expect(renderer.tryRender(copy)).toBeNull()
     await mount()
     expect(call).toHaveBeenCalledWith(GET, { form_id: 'f1' }, expect.anything())
     expect(pane.textContent).toContain('Connect Quay')
-    expect(pane.textContent).toContain('For payments via Secrets, outside the chat · The agent asks for it “to take payments”')
+    expect(pane.textContent).toContain(
+      'For payments via Secrets, outside the chat · The agent asks for it “to take payments”',
+    )
     expect(pane.textContent).not.toContain('Do not show')
     expect(pane.querySelector('select')).toBeNull()
     expect(button('Save').disabled).toBe(true)
@@ -143,7 +181,7 @@ describe('private form', () => {
     expect(button('Save').disabled).toBe(true)
     view = { ...waiting, state: 'withdrawn' }
     await act(async () => connection('connected'))
-    expect(input()).toBeNull()
+    expect(password()).toBeNull()
     expect(pane.textContent).toContain('Withdrawn')
     act(() => root.render(null))
     expect(off).toHaveBeenCalledTimes(3)
@@ -156,39 +194,54 @@ describe('private form', () => {
     expect(button('Save').disabled).toBe(false)
     act(() => {
       button('Save').click()
-      input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      input().dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      )
       input().form?.requestSubmit()
     })
     expect(call).toHaveBeenCalledTimes(1)
     await press('Save')
     expect(call.mock.calls.map(([fn]) => fn)).toEqual([GET, GET, FILL, GET])
-    expect(call.mock.calls[2][1]).toEqual({ form_id: 'f1', keep: 'once', values: { key: secret } })
-    expect(input()).toBeNull()
+    expect(call.mock.calls[2][1]).toEqual({
+      form_id: 'f1',
+      keep: 'once',
+      values: { key: secret },
+    })
+    expect(password()).toBeNull()
     expect(pane.innerHTML).not.toContain(secret)
     expect(pane.textContent).toContain('The key is there.')
   })
 
-  it.each([true, false])('locks the form in flight and shows the refusal by its field (checks %s)', async (checks) => {
-    view = { ...waiting, checks }
-    let resolve!: (value: unknown) => void
-    const pending = new Promise<unknown>((done) => {
-      resolve = done
-    })
-    answer = () => pending
-    await mount()
-    await type(secret)
-    await press('Save')
-    expect(input().disabled).toBe(true)
-    expect(pane.textContent).toContain(checks ? 'Checking…' : 'Sending…')
-    const refused = { field: 'key', message: 'Quay refused it.', by_reader: checks }
-    await act(async () => resolve({ state: 'waiting', refused }))
-    const alert = input().parentElement?.querySelector('[role=alert]')
-    expect(alert?.textContent).toBe(checks ? 'payments says “Quay refused it.”' : 'Quay refused it.')
-    expect(input().value).toBe(secret)
-    answer = async () => ({ state: 'waiting', refused: { message: secret } })
-    await press('Save')
-    expect(pane.innerHTML).not.toContain(secret)
-  })
+  it.each([true, false])(
+    'locks the form in flight and shows the refusal by its field (checks %s)',
+    async (checks) => {
+      view = { ...waiting, checks }
+      let resolve!: (value: unknown) => void
+      const pending = new Promise<unknown>((done) => {
+        resolve = done
+      })
+      answer = () => pending
+      await mount()
+      await type(secret)
+      await press('Save')
+      expect(input().disabled).toBe(true)
+      expect(pane.textContent).toContain(checks ? 'Checking…' : 'Sending…')
+      const refused = {
+        field: 'key',
+        message: 'Quay refused it.',
+        by_reader: checks,
+      }
+      await act(async () => resolve({ state: 'waiting', refused }))
+      const alert = input().parentElement?.querySelector('[role=alert]')
+      expect(alert?.textContent).toBe(
+        checks ? 'payments says “Quay refused it.”' : 'Quay refused it.',
+      )
+      expect(input().value).toBe(secret)
+      answer = async () => ({ state: 'waiting', refused: { message: secret } })
+      await press('Save')
+      expect(pane.innerHTML).not.toContain(secret)
+    },
+  )
 
   it('reads again after a lost reply without retrying or showing the error text', async () => {
     answer = async () => {
@@ -200,33 +253,74 @@ describe('private form', () => {
     expect(pane.textContent).toContain('No clear answer')
     expect(pane.innerHTML).not.toContain(secret)
     await act(async () => connection('connected'))
-    expect(call.mock.calls.map(([fn]) => fn)).toEqual([GET, GET, FILL, GET, GET])
+    expect(call.mock.calls.map(([fn]) => fn)).toEqual([
+      GET,
+      GET,
+      FILL,
+      GET,
+      GET,
+    ])
     expect(button('Save').disabled).toBe(false)
   })
 
   it.each([
     ['worker', { for: 'mail' }],
     ['name', { name: 'dock', ref: 'secret://dock' }],
-    ['destination', { fields: [key, { id: 'host', label: 'Host', kind: 'text', destination: true, suggested: 'db.example' }] }],
-    ['replacement', { replaces: { elsewhere: true, filled_at: '2026-01-01T10:00:00Z' } }],
+    [
+      'destination',
+      {
+        fields: [
+          key,
+          {
+            id: 'host',
+            label: 'Host',
+            kind: 'text',
+            destination: true,
+            suggested: 'db.example',
+          },
+        ],
+      },
+    ],
+    [
+      'replacement',
+      { replaces: { elsewhere: true, filled_at: '2026-01-01T10:00:00Z' } },
+    ],
     ['label', { fields: [{ ...key, label: 'Another key' }] }],
     ['check', { checks: true }],
     ['duration', { keep_options: ['once', 'conversation'] }],
     ['commands', { commands: true }],
-    ['worker connection', { newcomer: { known: true, connected_at: '2026-01-01T10:00:00Z' } }],
+    [
+      'worker connection',
+      { newcomer: { known: true, connected_at: '2026-01-01T10:00:00Z' } },
+    ],
     ['state', { state: 'not_now' }],
-  ] as const)('keeps the key and waits for another press after a change to %s', async (_, edit) => {
-    await mount()
-    await type(secret)
-    view = { ...waiting, ...edit }
-    await press('Save')
-    expect(call.mock.calls.map(([fn]) => fn)).toEqual([GET, GET])
-    expect(pane.textContent).toContain('This form has changed. Look at it again before you save.')
-    expect(input().value).toBe(secret)
-    expect(pane.innerHTML).not.toContain(secret)
-    await press('Save')
-    expect(call.mock.calls.map(([fn]) => fn)).toEqual([GET, GET, GET, FILL, GET])
-  })
+  ] as const)(
+    'keeps the key and waits for another press after a change to %s',
+    async (_, edit) => {
+      await mount()
+      await type(secret)
+      view = { ...waiting, ...edit }
+      await press('Save')
+      expect(call.mock.calls.map(([fn]) => fn)).toEqual([GET, GET])
+      expect(pane.textContent).toContain(
+        'This form has changed. Look at it again before you save.',
+      )
+      expect(input().value).toBe(secret)
+      expect(pane.innerHTML).not.toContain(secret)
+      await type(`${secret}x`)
+      await press('Save')
+      expect(call.mock.calls.map(([fn]) => fn)).toEqual([
+        GET,
+        GET,
+        GET,
+        FILL,
+        GET,
+      ])
+      expect(call.mock.calls[3][1]).toMatchObject({
+        values: { key: `${secret}x` },
+      })
+    },
+  )
 
   it('never moves a key into a text field that reused the id', async () => {
     await mount()
@@ -272,7 +366,7 @@ describe('private form', () => {
   ] as const)('does not offer a field for %s', async (result, expected) => {
     view = result
     await mount()
-    expect(input()).toBeNull()
+    expect(password()).toBeNull()
     expect(pane.textContent).toContain(expected)
     expect(pane.innerHTML).not.toContain(secret)
   })
@@ -287,7 +381,14 @@ describe('private form', () => {
     view = {
       ...waiting,
       fields: [
-        { id: 'server', label: 'Server', kind: 'text', destination: true, suggested: 'db.example', fixed_by: 'shop' },
+        {
+          id: 'server',
+          label: 'Server',
+          kind: 'text',
+          destination: true,
+          suggested: 'db.example',
+          fixed_by: 'shop',
+        },
         key,
       ],
       keep: 'conversation',
@@ -314,15 +415,21 @@ describe('private form', () => {
   })
 })
 
-
-function Chips(){
+function Chips() {
   const { kept } = usePastedKeys('s1')
   return <KeptKeys sessionId="s1" items={kept} enabled />
 }
 
 it('moves the chosen key to the focused field without saving', async () => {
   keepSecret('s1', 'EXAMPLE', secret)
-  await act(async () => root.render(<>{renderer.tryRender(row)}<Chips /></>))
+  await act(async () =>
+    root.render(
+      <>
+        {renderer.tryRender(row)}
+        <Chips />
+      </>,
+    ),
+  )
   act(() => button('Use in the form').click())
   expect(input().value).toBe('')
   await press('Use in the form')

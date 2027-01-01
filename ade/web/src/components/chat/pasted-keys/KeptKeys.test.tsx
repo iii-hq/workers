@@ -30,7 +30,9 @@ beforeEach(() => {
 })
 const closes: (() => void)[] = []
 afterEach(() => {
-  act(() => { for (const close of closes.splice(0)) close() })
+  act(() => {
+    for (const close of closes.splice(0)) close()
+  })
   vi.restoreAllMocks()
 })
 

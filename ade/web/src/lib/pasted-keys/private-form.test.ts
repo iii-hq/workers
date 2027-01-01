@@ -18,7 +18,11 @@ it('retires a choice after typing, closing or leaving the chat', () => {
   let choices: readonly FieldChoice[] = []
   function List() {
     const fields = usePrivateFields('chat')
-    return createElement('div', { ref: () => { choices = fields } })
+    return createElement('div', {
+      ref: () => {
+        choices = fields
+      },
+    })
   }
   vi.mocked(fillKeptKey).mockImplementation((_chat, _id, use) => use('value'))
   let close = offerForm('chat', form)
@@ -28,7 +32,10 @@ it('retires a choice after typing, closing or leaving the chat', () => {
     expect(first.direct).toBe(true)
     act(() => {
       close()
-      close = offerForm('chat', { ...form, fields: [{ ...field, filled: true }] })
+      close = offerForm('chat', {
+        ...form,
+        fields: [{ ...field, filled: true }],
+      })
     })
     const second = choices[0]
     expect(second.direct).toBe(false)

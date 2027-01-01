@@ -1,24 +1,34 @@
 /*! @license Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE. */
+
+import { formatDateTime } from '@iii-dev/console-ui/format'
+import { Lock } from '@iii-workers/icons'
+import { useId, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Select } from '@/components/ui/Select'
 import { trustedPress } from '@/lib/pasted-keys/private-form'
 import type { FunctionCallMessage } from '@/types/chat'
 import type { FunctionCallRenderer } from '@/types/injectable-ui'
-import { formatDateTime } from '@iii-dev/console-ui/format'
-import { Lock } from '@iii-workers/icons'
-import { useId, useState } from 'react'
 import { PrivateField } from './Field'
-import { ASK, duration, identify, type Keep, type Values, type View } from './model'
+import {
+  ASK,
+  duration,
+  identify,
+  type Keep,
+  type Values,
+  type View,
+} from './model'
 import { Notices } from './Notices'
-import { useKeptKeys } from './use-kept-keys'
 import { useForm } from './use-form'
+import { useKeptKeys } from './use-kept-keys'
 
-const unavailable = 'Private forms aren’t available here. Use Settings → Private in the iii app.'
+const unavailable =
+  'Private forms aren’t available here. Use Settings → Private in the iii app.'
 const states = {
   not_now: 'Put off',
   refused: 'Not accepted',
   withdrawn: 'Withdrawn',
-  lapsed: 'The worker reconnected. Nothing was sent. Ask the agent for a new form.',
+  lapsed:
+    'The worker reconnected. Nothing was sent. Ask the agent for a new form.',
   filled: 'Saved',
 }
 const gone = {
@@ -39,23 +49,36 @@ function Summary({ view }: { view: View }) {
       <p>
         {state} · <bdi>{view.ref}</bdi>
         {view.kept && ` · ${duration[view.keep]}`}
-        {view.last_used_at && ` · Last used ${formatDateTime(view.last_used_at)}`}
+        {view.last_used_at &&
+          ` · Last used ${formatDateTime(view.last_used_at)}`}
       </p>
       {view.told && <p>Agent told: {view.told}</p>}
     </div>
   )
 }
 
-function Editor({ view, form, cancel }: { view: View; form: ReturnType<typeof useForm>; cancel: () => void }) {
+function Editor({
+  view,
+  form,
+  cancel,
+}: {
+  view: View
+  form: ReturnType<typeof useForm>
+  cancel: () => void
+}) {
   const prefix = useId()
   const [edits, setEdits] = useState<Values>({})
   const [choice, setChoice] = useState<Keep>()
   const keep = choice && view.keep_options.includes(choice) ? choice : view.keep
   // Only carry edits into the same kind of field. Fixed values always come from get.
-  const values: Values = Object.fromEntries(view.fields.map((field) => {
-    const typed = field.fixed_by ? undefined : edits[`${field.kind}/${field.id}`]
-    return [field.id, typed ?? field.suggested ?? '']
-  }))
+  const values: Values = Object.fromEntries(
+    view.fields.map((field) => {
+      const typed = field.fixed_by
+        ? undefined
+        : edits[`${field.kind}/${field.id}`]
+      return [field.id, typed ?? field.suggested ?? '']
+    }),
+  )
   const locked = Boolean(form.pending || form.offline)
   const ready = view.fields.every(({ id, kind }) => {
     const text = values[id].trim()
@@ -73,7 +96,7 @@ function Editor({ view, form, cancel }: { view: View; form: ReturnType<typeof us
   return (
     <form
       ref={root}
-      className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-background p-2.5 ph-no-capture"
+      className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-background p-2.5"
       onSubmit={(event) => event.preventDefault()}
       autoComplete="off"
       aria-label={view.title}
@@ -86,19 +109,28 @@ function Editor({ view, form, cancel }: { view: View; form: ReturnType<typeof us
           field={field}
           value={values[field.id]}
           disabled={locked}
-          error={form.problem?.field === field.id ? form.problem.message : undefined}
+          error={
+            form.problem?.field === field.id ? form.problem.message : undefined
+          }
           change={(value) => change(`${field.kind}/${field.id}`, value)}
           save={save}
         />
       ))}
       <Notices view={view} values={values} keep={keep} />
-      {form.problem && !form.problem.field && <p role="alert" className="text-destructive-ink">{form.problem.message}</p>}
+      {form.problem && !form.problem.field && (
+        <p role="alert" className="text-destructive-ink">
+          {form.problem.message}
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         {view.keep_options.length > 1 && (
           <Select<Keep>
             aria-label="Keep for"
             value={keep}
-            options={view.keep_options.map((key) => ({ value: key, label: duration[key] }))}
+            options={view.keep_options.map((key) => ({
+              value: key,
+              label: duration[key],
+            }))}
             onChange={setChoice}
             disabled={locked}
           />
@@ -117,7 +149,13 @@ function Editor({ view, form, cancel }: { view: View; form: ReturnType<typeof us
               Not now
             </Button>
           ) : (
-            <Button type="button" variant="secondary" size="sm" disabled={locked} onClick={cancel}>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={locked}
+              onClick={cancel}
+            >
               Cancel
             </Button>
           )}
@@ -142,24 +180,29 @@ function Editor({ view, form, cancel }: { view: View; form: ReturnType<typeof us
 function Card({ id, session }: { id: string; session: string }) {
   const form = useForm(id, session)
   const { view } = form
-  const [resume, setResume] = useState(false)
   if (view === 'loading') return <p role="status">Reading the form…</p>
-  if (view === 'other') return <p>Open the original chat to fill in this form.</p>
+  if (view === 'other')
+    return <p>Open the original chat to fill in this form.</p>
   if (view === 'gone') return <p>This form is gone.</p>
   if (view === 'unavailable') {
     return (
       <p>
         {unavailable}{' '}
-        <Button type="button" size="sm" variant="secondary" onClick={form.retry}>
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          onClick={form.retry}
+        >
           Try again
         </Button>
       </p>
     )
   }
   const later = view.state === 'not_now' || view.state === 'refused'
-  const edit = view.state === 'waiting' || (later && (resume || form.changed))
+  const edit = view.state === 'waiting' || (later && form.resume)
   return (
-    <div className="@container flex min-w-0 flex-col rounded-xl bg-panel-raised p-1 font-inter text-sm wrap-anywhere text-ink ph-no-capture">
+    <div className="flex min-w-0 flex-col rounded-xl bg-panel-raised p-1 font-inter text-sm wrap-anywhere text-ink">
       <div className="flex min-h-9 items-center gap-2 px-2.5 py-1.5">
         <Lock className="size-4 shrink-0 text-ink-faint" aria-hidden="true" />
         <strong>{view.title}</strong>
@@ -171,12 +214,18 @@ function Card({ id, session }: { id: string; session: string }) {
       </div>
       <div className="grid justify-items-start gap-1.5 px-2.5 pb-2 text-body text-ink-faint">
         <p>
-          For <bdi>{view.for}</bdi> via Secrets, outside the chat · The agent asks for it “{view.why}”
+          For <bdi>{view.for}</bdi> via Secrets, outside the chat · The agent
+          asks for it “{view.why}”
         </p>
         <Summary view={view} />
-        {form.changed && !edit && <p role="alert">{form.problem?.message}</p>}
+        {form.problem && !edit && <p role="alert">{form.problem.message}</p>}
         {later && !edit && (
-          <Button type="button" size="sm" variant="secondary" onClick={() => setResume(true)}>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            onClick={() => form.setResume(true)}
+          >
             Fill in
           </Button>
         )}
@@ -187,14 +236,13 @@ function Card({ id, session }: { id: string; session: string }) {
           form={form}
           cancel={() => {
             form.clear()
-            setResume(false)
+            form.setResume(false)
           }}
         />
       )}
     </div>
   )
 }
-
 
 function render(message: FunctionCallMessage) {
   const form = identify(message)

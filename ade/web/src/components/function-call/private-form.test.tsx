@@ -52,7 +52,9 @@ it('uses the console card for private forms in chats and traces', async () => {
   }
   try {
     await act(async () => root.render(<Surface />))
-    expect(pane.textContent).toBe('first-party/private-formexample/page.js#card')
+    expect(pane.textContent).toBe(
+      'first-party/private-formexample/page.js#card',
+    )
     expect(render).not.toHaveBeenCalled()
   } finally {
     act(() => root.unmount())

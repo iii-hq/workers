@@ -117,7 +117,9 @@ function UseKey({
             <span className="text-body text-ink-faint">{field.title}</span>
             <span>{field.label}</span>
             {field.filled ? (
-              <span className="text-body text-warn">Replace what you typed</span>
+              <span className="text-body text-warn">
+                Replace what you typed
+              </span>
             ) : null}
           </Pressable>
         ))}

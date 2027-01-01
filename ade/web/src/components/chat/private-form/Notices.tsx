@@ -1,7 +1,15 @@
 import { formatDateTime } from '@iii-dev/console-ui/format'
 import type { Keep, Values, View } from './model'
 
-export function Notices({ view, values, keep }: { view: View; values: Values; keep: Keep }) {
+export function Notices({
+  view,
+  values,
+  keep,
+}: {
+  view: View
+  values: Values
+  keep: Keep
+}) {
   const destination = view.fields.find((field) => field.destination)
   const server = destination && values[destination.id].trim()
   const short = view.fields.some((field) => {
@@ -12,13 +20,17 @@ export function Notices({ view, values, keep }: { view: View; values: Values; ke
   const owner = destination?.fixed_by
   const target = server ? (
     <span>
-      {owner ? `This is the password of “${owner}”, so it goes to ` : 'The password goes to '}
+      {owner
+        ? `This is the password of “${owner}”, so it goes to `
+        : 'The password goes to '}
       <bdi>{server}</bdi>.
     </span>
   ) : null
   if (view.replaces) {
     const where = view.replaces.elsewhere ? ' elsewhere' : ' in this chat'
-    notes.push(`Replaces the value saved${where} on ${formatDateTime(view.replaces.filled_at)}.`)
+    notes.push(
+      `Replaces the value saved${where} on ${formatDateTime(view.replaces.filled_at)}.`,
+    )
   }
   if (view.newcomer) {
     const when = formatDateTime(view.newcomer.connected_at)
@@ -28,8 +40,12 @@ export function Notices({ view, values, keep }: { view: View; values: Values; ke
         : `No one has filled a form for ${view.for} before. It connected at ${when}.`,
     )
   }
-  if (short) notes.push('An agent could guess a short key. Use a long, random one.')
-  if (view.commands) notes.push('This agent can run commands as you and could look for the vault and its key.')
+  if (short)
+    notes.push('An agent could guess a short key. Use a long, random one.')
+  if (view.commands)
+    notes.push(
+      'This agent can run commands as you and could look for the vault and its key.',
+    )
   if (view.checks) {
     notes.push(
       keep === 'once'
@@ -47,7 +63,9 @@ export function Notices({ view, values, keep }: { view: View; values: Values; ke
             {lead} <span>More ({notes.length})</span>
           </summary>
           {notes.map((note) => (
-            <p key={note} className="mt-1">{note}</p>
+            <p key={note} className="mt-1">
+              {note}
+            </p>
           ))}
         </details>
       ) : (
