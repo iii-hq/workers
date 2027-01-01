@@ -346,6 +346,9 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                         db.events.push(data.clone());
                         data.clone()
                     }
+                    "secrets::form::scrub" => {
+                        json!({"value": data["value"], "cut": 0, "any": false})
+                    }
                     crate::events::ON_ASK_FN => {
                         db.ask_events.push(data.clone());
                         data.clone()
@@ -2757,6 +2760,15 @@ async fn held_calls_need_you_until_the_gate_resolves_them() {
     // Resolved before created: the late created event sets nothing.
     on_event(&deps, RESOLVED_FN, &resolved("fc2")).await;
     on_event(&deps, CREATED_FN, &record("fc2")).await;
+    assert!(ids(&deps).is_empty());
+    // Another call with its id, held after the gate resolved the first, is shown.
+    let mut again = record("fc2");
+    again["pending_at"] = json!(30);
+    on_event(&deps, CREATED_FN, &again).await;
+    assert_eq!(ids(&deps), ["ny_a_1_s.fc2"]);
+    let mut resolved_again = resolved("fc2");
+    resolved_again["resolved_at"] = json!(40);
+    on_event(&deps, RESOLVED_FN, &resolved_again).await;
     assert!(ids(&deps).is_empty());
 
     // The gate's list: a call the events missed appears, one allowed and

@@ -1,0 +1,45 @@
+# Agent permissions for the chat-client worker.
+version: 1
+
+rules:
+  # Plumbing between the page, the settings and the team, never an agent's.
+  - '!chat-client::ui-content'
+  - '!chat-client::native-ui'
+  - '!chat-client::file::part'
+  - '!chat-client::on-config-change'
+  - '!chat-client::on-team-change'
+  - '!chat-client::on-functions-change'
+  - '!chat-client::on-voice-words'
+  - '!chat-client::typing'
+  - '!chat-client::when::*'
+  - '!chat-client::presence::set'
+  - '!chat-client::preview::*'
+  # The person's own voice, from their microphone.
+  - '!chat-client::voice::*'
+  # What the person types after a `/`. An agent has a function for each of these.
+  - '!chat-client::command::*'
+  # Who may read a person's private messages is that person's decision, taken
+  # on their screen: which machines are in, whose key is trusted, which team.
+  - '!chat-client::setup::*'
+  - '!chat-client::machine::*'
+  - '!chat-client::recovery::*'
+  - '!chat-client::person::verify'
+  - '!chat-client::person::trust'
+  - '!chat-client::team::*'
+  # What an agent wrote is read and sent by the person, and which words an agent gets is theirs to say.
+  - '!chat-client::held::send'
+  - '!chat-client::held::drop'
+  - '!chat-client::agent::give'
+  # Names and state, and what people say of themselves to the whole team, such
+  # as a status; never what somebody wrote in a conversation.
+  - chat-client::status
+  - chat-client::emoji::all
+  - chat-client::person::list
+  - chat-client::person::get
+  - chat-client::agent::list
+  - chat-client::thing::kinds
+  # Puts words before the person and sends nothing.
+  - chat-client::held::offer
+  # Everything else waits for the person. Reading a conversation gives private
+  # messages to the agent's model, and what an agent sends goes out in the
+  # person's name.

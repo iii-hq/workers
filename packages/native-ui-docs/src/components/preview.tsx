@@ -116,7 +116,7 @@ export function Preview({ id, title, bundle, height, wide, widget }: PreviewProp
           <RotateCcw size={14} aria-hidden />
         </button>
       </div>
-      <div className="preview-stage" ref={box} style={{ height }}>
+      <div className="preview-stage ph-no-capture" ref={box} style={{ height }}>
         <div className="preview-frame">
           {near ? (
             <NativeUiPreview
@@ -126,6 +126,7 @@ export function Preview({ id, title, bundle, height, wide, widget }: PreviewProp
               widget={widget ? { id: widget.id, size, w: cellWidth, h: cell.h } : undefined}
               calls={calls}
               observers={observers}
+              hostOptions={{ ownPages: true }}
               onHost={(h) => {
                 host.current = h
               }}

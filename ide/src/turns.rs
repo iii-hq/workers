@@ -38,6 +38,7 @@ use tokio::sync::Mutex;
 
 use crate::code::functions::create_file::content_revision;
 use crate::config::TurnsConfig;
+use crate::filesystem_access::{OwnFiles, own_files_refusal};
 use crate::turn_snapshot::{Body, Side, SnapshotRepo, ref_name, rel_under};
 
 mod maintenance;
@@ -2134,6 +2135,7 @@ pub fn register(
                         &input.turn_id,
                         input.paths.as_deref(),
                         &allow,
+                        resolver.own_files(input.fs_scope.as_ref()).as_ref(),
                     )
                     .await
                 }
@@ -2169,6 +2171,10 @@ pub struct RevertInput {
     /// the turn changed.
     #[serde(default)]
     pub paths: Option<Vec<String>>,
+    /// Internal harness filesystem scope; omitted from published schema.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub fs_scope: Option<crate::fs::FsScope>,
 }
 
 #[derive(Debug, Serialize, JsonSchema, PartialEq, Eq)]
@@ -2263,12 +2269,14 @@ impl TurnLog {
     /// Undo the recorded changes of one turn. `allow` is the deny gate
     /// every touched path must pass (operator denylist, non-accessible
     /// globs); the paths themselves come from this worker's own records.
+    /// `own`: what an agent's revert leaves as it is.
     pub async fn revert(
         &self,
         session_id: &str,
         turn_id: &str,
         only: Option<&[String]>,
         allow: &(dyn Fn(&str) -> Result<(), String> + Sync),
+        own: Option<&OwnFiles>,
     ) -> Result<RevertOutput, Error> {
         let record = self.load(session_id).await?;
         let turn = record
@@ -2293,7 +2301,7 @@ impl TurnLog {
                 continue;
             }
             let step = revert_step(&file);
-            let outcome = self.apply_revert(&file, &step, allow).await;
+            let outcome = self.apply_revert(&file, &step, allow, own).await;
             let action = match &step {
                 RevertStep::Remove => "removed",
                 RevertStep::Restore { .. } => "restored",
@@ -2325,8 +2333,12 @@ impl TurnLog {
         file: &FileRecord,
         step: &RevertStep,
         allow: &(dyn Fn(&str) -> Result<(), String> + Sync),
+        own: Option<&OwnFiles>,
     ) -> Result<(), String> {
         allow(&file.path)?;
+        if let Some(own) = own {
+            self.check_own(own, file, step).await?;
+        }
         match step {
             RevertStep::Skip => Ok(()),
             RevertStep::Unavailable(reason) => Err((*reason).to_string()),
@@ -2363,6 +2375,39 @@ impl TurnLog {
                 }
             }
         }
+    }
+
+    /// An agent's revert leaves [`OwnFiles`] alone: by the paths it changes and
+    /// by what would lie there afterwards. Asked before the step's first change.
+    async fn check_own(
+        &self,
+        own: &OwnFiles,
+        file: &FileRecord,
+        step: &RevertStep,
+    ) -> Result<(), String> {
+        let path = Path::new(&file.path);
+        if own.holds(path, true) {
+            return Err(own_files_refusal(&file.path));
+        }
+        let body = match step {
+            RevertStep::Restore { revision } => Some(revision),
+            RevertStep::MoveBack { from, overwritten } => {
+                let to = Path::new(from);
+                if own.holds(to, true) || own.holds_entry(to, || std::fs::read(path)) {
+                    return Err(own_files_refusal(from));
+                }
+                overwritten.as_ref()
+            }
+            _ => None,
+        };
+        let body = match body {
+            Some(revision) => self.store.get_blob(revision).await,
+            None => None,
+        };
+        if body.is_some_and(|body| own.holds_entry(path, || Ok(body))) {
+            return Err(own_files_refusal(&file.path));
+        }
+        Ok(())
     }
 
     /// Before a revert: the before tree knows every file's body, hooked or
@@ -2901,7 +2946,10 @@ mod tests {
         log.on_post_turn(turn_hook("s1", "t1", &root_s)).await;
         log.on_turn_completed("s1", "t1").await.unwrap();
 
-        let out = log.revert("s1", "t1", None, &|_| Ok(())).await.unwrap();
+        let out = log
+            .revert("s1", "t1", None, &|_| Ok(()), None)
+            .await
+            .unwrap();
         assert!(big.exists(), "the revert removed a file that existed");
         let result = out
             .results
@@ -2965,7 +3013,10 @@ mod tests {
             "a left-out file is not a file that did not exist"
         );
 
-        let out = log.revert("s1", "t1", None, &|_| Ok(())).await.unwrap();
+        let out = log
+            .revert("s1", "t1", None, &|_| Ok(()), None)
+            .await
+            .unwrap();
         assert!(
             big.exists(),
             "the revert deleted a file the turn only modified"
@@ -3076,7 +3127,10 @@ mod tests {
         );
 
         // The revert reads the same tree: the hand-made patch is undone too.
-        let out = log.revert("s1", "t1", None, &|_| Ok(())).await.unwrap();
+        let out = log
+            .revert("s1", "t1", None, &|_| Ok(()), None)
+            .await
+            .unwrap();
         assert_eq!(out.failed, 0, "{:?}", out.results);
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "v1\n");
         assert!(!born.exists());
@@ -3462,7 +3516,7 @@ mod tests {
             .unwrap();
 
         let allow = |_: &str| Ok(());
-        let out = log.revert("s", "t1", None, &allow).await.unwrap();
+        let out = log.revert("s", "t1", None, &allow, None).await.unwrap();
         assert_eq!(out.results.len(), 5);
         assert_eq!(out.reverted, 4);
         assert_eq!(out.failed, 1);
@@ -3493,7 +3547,7 @@ mod tests {
             }
         };
         let out = log
-            .revert("s", "t1", Some(&[p("a.txt")]), &deny)
+            .revert("s", "t1", Some(&[p("a.txt")]), &deny, None)
             .await
             .unwrap();
         assert_eq!(out.results.len(), 1);
@@ -3503,11 +3557,121 @@ mod tests {
             "new again"
         );
         let out = log
-            .revert("s", "t1", Some(&[p("a.txt")]), &allow)
+            .revert("s", "t1", Some(&[p("a.txt")]), &allow, None)
             .await
             .unwrap();
         assert_eq!(out.reverted, 1);
         assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "old a");
+    }
+
+    /// An agent's revert (the call carries the harness's scope) puts nothing
+    /// back that only a person changes, neither by its path nor by what the
+    /// file holds by now. The same click in the IDE page restores it.
+    #[tokio::test]
+    async fn an_agents_revert_leaves_own_files_alone() {
+        use crate::filesystem_access::fixture;
+        let project = fixture::project();
+        let root = std::fs::canonicalize(project.path()).unwrap();
+        let history = tempfile::tempdir().unwrap();
+        let log = log_in(history.path());
+        let p = |name: &str| root.join(name).display().to_string();
+        let old = b"{\"before\": true}".to_vec();
+        let entry = fixture::entry("default-harness").into_bytes();
+        let (r_old, r_entry) = (content_revision(&old), content_revision(&entry));
+        assert!(log.store.put_blob(&r_old, &old).await);
+        assert!(log.store.put_blob(&r_entry, &entry).await);
+        let missing = || {
+            Some(PreImage {
+                revision: None,
+                content: None,
+                truncated: false,
+                stored: false,
+                missing: true,
+                binary: false,
+            })
+        };
+        // One settings file was moved out and given a permission entry's id
+        // there; two others get such a body back from the history.
+        std::fs::write(root.join("notes/a.yaml"), &entry).unwrap();
+        std::fs::write(root.join("notes/b.yaml"), "id: default-queue\n").unwrap();
+        std::fs::write(root.join("notes/c.md"), "new").unwrap();
+        let moved_out = p("config/default-state.yaml");
+        let files = vec![
+            record(
+                &p("data/harness-projects.json"),
+                "modified",
+                Some(stored(&r_old)),
+                None,
+                2,
+            ),
+            record(
+                &p("config/default-harness.yaml"),
+                "created",
+                missing(),
+                None,
+                3,
+            ),
+            record(&p("notes/a.yaml"), "moved", missing(), Some(&moved_out), 4),
+            record(
+                &p("config/default-queue.yaml"),
+                "modified",
+                Some(stored(&r_entry)),
+                None,
+                5,
+            ),
+            record(
+                &p("config/default-cron.yaml"),
+                "moved",
+                Some(stored(&r_entry)),
+                Some(&p("notes/cron.yaml")),
+                6,
+            ),
+            record(&p("notes/c.md"), "modified", Some(stored(&r_old)), None, 7),
+        ];
+        std::fs::write(root.join("config/default-cron.yaml"), "id: default-cron\n").unwrap();
+        log.store
+            .store(&SessionRecord {
+                session_id: "s".into(),
+                turns: vec![TurnRecord {
+                    turn_id: "t1".into(),
+                    started_at: 1,
+                    ended_at: Some(9),
+                    title: None,
+                    snapshot: None,
+                    files,
+                }],
+            })
+            .await
+            .unwrap();
+
+        let resolver = crate::code::path::PathResolver::new(&Default::default())
+            .unwrap()
+            .in_project(&root);
+        let agent = fixture::agent(&root, &[], crate::fs::FsBoundary::Workspace);
+        let before = fixture::everything(&root);
+        let allow = |_: &str| Ok(());
+        let own = resolver.own_files(agent.as_ref());
+        let out = log.revert("s", "t1", None, &allow, own.as_ref()).await;
+        let out = out.unwrap();
+        let refused: Vec<_> = out.results.iter().filter(|r| !r.success).collect();
+        assert_eq!(refused.len(), 5, "{:?}", out.results);
+        for result in refused {
+            let error = result.error.as_deref().unwrap();
+            assert!(error.contains("only a person changes"), "{error}");
+        }
+        let mut after = fixture::everything(&root);
+        assert_eq!(std::fs::read(root.join("notes/c.md")).unwrap(), old);
+        after.insert(
+            root.join("notes/c.md"),
+            before[&root.join("notes/c.md")].clone(),
+        );
+        assert_eq!(after, before);
+
+        let own = resolver.own_files(None);
+        let out = log.revert("s", "t1", None, &allow, own.as_ref()).await;
+        assert_eq!(out.unwrap().failed, 0);
+        let projects = std::fs::read(root.join("data/harness-projects.json"));
+        assert_eq!(projects.unwrap(), old);
     }
 
     #[tokio::test]
@@ -3515,7 +3679,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let log = log_in(dir.path());
         let allow = |_: &str| Ok(());
-        assert!(log.revert("s", "nope", None, &allow).await.is_err());
+        assert!(log.revert("s", "nope", None, &allow, None).await.is_err());
     }
 
     #[tokio::test]

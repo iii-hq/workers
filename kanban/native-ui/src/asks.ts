@@ -9,6 +9,9 @@ import { openAsk } from './api'
 
 export type Asks = ReadonlyMap<string, OpenAsk>
 
+/** Whether it waits for the person. An agent of somebody else on the team hears an answer only from their machine. */
+export const forMe = (ask: { owner?: string | null }): boolean => !ask.owner || ask.owner === 'user'
+
 /** The most characters of each answer that fit side by side on a card, by how many there are. */
 const SHORT = [0, 36, 18, 10]
 

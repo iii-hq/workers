@@ -1089,6 +1089,15 @@ async fn console_terminal_is_a_live_tmux_client() {
         })
         .await
         .unwrap();
+    // What it can't read is not repeated, not one character.
+    let garbled = WriteRequest {
+        terminal: reference.clone(),
+        data: "-typed".into(),
+    };
+    assert_eq!(
+        manager.write(garbled).await.unwrap_err(),
+        "terminal input is not base64"
+    );
     let output = || async {
         let replay = manager
             .replay(ReplayRequest {

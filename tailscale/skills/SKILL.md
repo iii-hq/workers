@@ -79,13 +79,15 @@ unless `serve::reset` is called with `confirm=true`.
 - A `policy::set` or `policy::rollback` that answers has saved, also with
   `recorded: false`: do not repeat it. When an error says the policy may have
   been saved, or the call timed out, read `policy::get` before anything else.
+- An answer starting with `refused:` comes from the operator's `node_guard`
+  setting and holds for every caller: report it, do not look for another way.
 
 ## Functions
 
 Node and session:
 
 - `tailscale::status` — connectivity, node identity, health, Funnel allowed, peer counts, exit node in use, active routes.
-- `tailscale::configuration` — non-secret worker settings plus the raw Serve configuration.
+- `tailscale::configuration` — non-secret worker settings, the node guard in force, and the raw Serve configuration.
 - `tailscale::connect` / `tailscale::disconnect` — `tailscale up` / `tailscale down`; connect returns a sign-in URL when the node needs a login.
 - `tailscale::login` / `tailscale::logout` — start a sign-in (returns the browser URL) or expire the node key.
 - `tailscale::version` — installed client version, optionally the latest upstream release.
@@ -105,7 +107,7 @@ Publishing:
 
 - `tailscale::share` / `tailscale::share::stop` — publish or stop the iii Console on a port and path.
 - `tailscale::serve::list` / `tailscale::serve::add` / `tailscale::serve::remove` — list every route; publish any local port, loopback URL, or directory; remove one route.
-- `tailscale::serve::reset` — remove every Serve and Funnel route on this node; needs `confirm=true`.
+- `tailscale::serve::reset` — remove every Serve and Funnel route on this node (with a node guard, those on the ports it names); needs `confirm=true`.
 
 Files and certificates:
 

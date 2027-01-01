@@ -45,6 +45,8 @@ struct MockRegistry {
     updates: Mutex<Vec<UpdateAnswer>>,
     /// `blob` requests, kept apart from `log` (which tests count).
     blob_calls: Mutex<usize>,
+    /// What every worker has a build for; empty: the registry doesn't say.
+    targets: Vec<String>,
 }
 
 fn frontmatter_field(content: &str, key: &str) -> Option<String> {
@@ -163,7 +165,7 @@ impl MockRegistry {
                     range: r.clone(),
                     resolved: Some(res.clone()),
                     kind: Some("binary".into()),
-                    description: None,
+                    ..Default::default()
                 })
                 .collect(),
             agents,
@@ -208,6 +210,9 @@ impl KitRegistry for MockRegistry {
             version.to_string()
         };
         Ok(self.build_detail(&version))
+    }
+    async fn worker_targets(&self, _worker: &str, _version: &str) -> Result<Vec<String>, String> {
+        Ok(self.targets.clone())
     }
     async fn versions(&self, _kit: &str) -> Result<Option<KitVersions>, String> {
         Ok(Some(KitVersions {
@@ -1098,6 +1103,103 @@ async fn install_plan_blocks_without_compose_and_when_deprecated() {
     assert_eq!(plan.blocking.len(), 1);
     assert_eq!(plan.blocking[0].code, "kit_deprecated");
     assert!(plan.blocking[0].message.contains("acme/team2"));
+}
+
+#[tokio::test]
+async fn a_kit_installs_without_a_worker_this_computer_has_no_build_of() {
+    let mut p = project();
+    p.registry.targets = vec!["wasm32-unknown-unknown".into()];
+    publish_v1(&p);
+    let plan = plan_download(&p, KIT).await.plan.unwrap();
+    assert_eq!(plan.workers[0].action, WorkerAction::None);
+    assert!(plan.blocking.is_empty());
+    let said = plan.warnings.iter().find(|w| w.code == "worker_no_build");
+    let said = &said.expect("the person is told").message;
+    assert!(
+        said.contains("kanban") && said.contains(env!("TARGET")) && !said.contains("  "),
+        "{said}"
+    );
+
+    let out = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied);
+    assert!(out.report.unwrap().workers_added.is_empty());
+    let log = p.log.lock().unwrap().clone();
+    assert!(
+        !log.iter().any(|l| l.starts_with("compose::add")),
+        "{log:?}"
+    );
+    assert_eq!(read(&p.env.agents_folder.join("planner.md")), PLANNER_V1);
+    // A later version of the worker that has one is offered as any other is.
+    let lock = KitsLock::read(&p.env.lock_path).unwrap();
+    assert_eq!(lock.kits[KIT].workers["kanban"], "^1.4");
+
+    // An update speaks of the worker that is new in it, and not again of the one the person was told of.
+    publish_v2(&p);
+    let plan = plan_download(&p, KIT).await.plan.unwrap();
+    assert_eq!(plan.kind, PlanKind::Update);
+    let said: Vec<_> = plan.warnings.iter().map(|w| w.message.as_str()).collect();
+    assert!(
+        said.len() == 1 && said[0].starts_with("github "),
+        "{said:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_worker_the_project_has_is_missing_nothing_for_want_of_a_build() {
+    let mut p = project();
+    p.registry.targets = vec!["wasm32-unknown-unknown".into()];
+    publish_v1(&p);
+    let mut detail = p.registry.build_detail("1.0.0").unwrap();
+    detail.workers[0].no_build_for = Some("this-computer".into());
+    compose_declares(&p, "1.5.2", "1.5.2");
+    let lock = KitsLock::default();
+    for (installed, path, left) in [
+        (Some("1.5.2"), false, None),
+        (None, false, None),
+        (Some("0.9.0"), true, None),
+        (Some("0.9.0"), false, Some("it stays on 0.9.0")),
+    ] {
+        let mut view = super::plan::LocalView::load(&p.env, &lock, true);
+        let kanban = view.declared.get_mut("kanban").unwrap();
+        kanban.resolved = installed.map(String::from);
+        kanban.path = path;
+        let now = chrono::Utc::now();
+        let (plan, _) = super::plan::build_install_plan(&view, &p.registry, &detail, "latest", now)
+            .await
+            .unwrap();
+        assert_eq!(plan.workers[0].action, WorkerAction::None);
+        let said = plan.warnings.iter().find(|w| w.code == "worker_no_build");
+        assert_eq!(said.is_some(), left.is_some(), "{installed:?} {path}");
+        if let (Some(said), Some(left)) = (said, left) {
+            assert!(said.message.contains(left), "{}", said.message);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_worker_with_a_build_for_this_computer_is_added() {
+    let mut p = project();
+    p.registry.targets = vec!["wasm32-unknown-unknown".into(), env!("TARGET").into()];
+    publish_v1(&p);
+    let plan = plan_download(&p, KIT).await.plan.unwrap();
+    assert_eq!(plan.workers[0].action, WorkerAction::Add);
+    assert!(plan.warnings.iter().all(|w| w.code != "worker_no_build"));
+}
+
+#[test]
+fn a_build_for_the_same_system_runs_whatever_its_c_library() {
+    use super::registry::runs_on;
+    let of = |targets: &[&str]| targets.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+    let host = "x86_64-unknown-linux-gnu";
+    assert!(runs_on(host, &of(&["x86_64-unknown-linux-musl"])));
+    assert!(!runs_on(
+        host,
+        &of(&["aarch64-unknown-linux-gnu", "x86_64-apple-darwin"])
+    ));
+    assert!(!runs_on(
+        "x86_64-pc-windows-msvc",
+        &of(&[host, "aarch64-apple-darwin"])
+    ));
 }
 
 #[tokio::test]

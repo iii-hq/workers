@@ -313,7 +313,7 @@ fn commit_write(
                 record.description = description;
             }
             record.hint = mask(value.expose());
-            record.fingerprint = fingerprint.clone();
+            record.fingerprint = fingerprint;
             record.updated_at = at.clone();
             ChangeAction::Rotated
         }
@@ -328,7 +328,7 @@ fn commit_write(
                 last_resolved_by: None,
                 created_by: created_by.map(str::to_owned),
                 hint: mask(value.expose()),
-                fingerprint: fingerprint.clone(),
+                fingerprint,
                 nonce: String::new(),
                 ciphertext: String::new(),
                 backend: None,
@@ -351,10 +351,7 @@ fn commit_write(
             remote,
             committed_in: Some(state.paths.data_dir.clone()),
         });
-    Ok((
-        meta,
-        ChangedEvent::new(name, action, Some(fingerprint), &at),
-    ))
+    Ok((meta, ChangedEvent::new(name, action, &at)))
 }
 
 /// Whether a record in `vault` points at `remote`.
@@ -677,6 +674,27 @@ impl Store {
         let count = state.vault()?.secrets.len();
         self.scan_env(state);
         Ok(count)
+    }
+
+    /// The folder the vault lives in.
+    pub async fn data_dir(&self) -> PathBuf {
+        self.state.lock().await.paths.data_dir.clone()
+    }
+
+    /// The master key, for what a person typed in a private form
+    /// ([`crate::form`]), which is sealed beside the vault. `create` is for
+    /// a write: it may make the first key, and pins it in the vault's
+    /// header, so that a key lost later is reported and never replaced,
+    /// even while the vault itself holds nothing.
+    pub async fn private_key(&self, create: bool) -> Result<MasterKey, SecretsError> {
+        let mut state = self.state.lock().await;
+        let key = state.key(&self.env_key, create)?.clone();
+        if create && state.vault()?.key_check.is_none() {
+            let mut next = state.vault()?.clone();
+            next.key_check = Some(key.key_check());
+            state.commit(next)?;
+        }
+        Ok(key)
     }
 
     pub async fn vault_path(&self) -> PathBuf {
@@ -1009,12 +1027,7 @@ impl Store {
         record.updated_at = at.clone();
         let meta = record.meta();
         state.commit(next)?;
-        let event = ChangedEvent::new(
-            name,
-            ChangeAction::AccessChanged,
-            meta.fingerprint.clone(),
-            &at,
-        );
+        let event = ChangedEvent::new(name, ChangeAction::AccessChanged, &at);
         Ok((meta, event))
     }
 
@@ -1042,7 +1055,7 @@ impl Store {
             return Ok(None);
         };
         state.commit(next)?;
-        let deleted = ChangedEvent::new(name, ChangeAction::Deleted, None, &now());
+        let deleted = ChangedEvent::new(name, ChangeAction::Deleted, &now());
         let configured = state.backend.clone();
         let orphan = record.backend.map(|remote| Orphan {
             name: name.to_owned(),
@@ -1878,14 +1891,13 @@ mod tests {
         assert_eq!(meta.hint, "sk-ant…9f2c");
         assert_eq!(meta.consumers, vec!["llm-router"]);
         assert_eq!(event.action, ChangeAction::Created);
-        assert!(meta.fingerprint.is_some());
-        assert_eq!(event.fingerprint, meta.fingerprint);
 
         let listed = serde_json::to_string(&store.list().await.unwrap()).unwrap();
         assert!(
             !listed.contains(VALUE) && !listed.contains("abcdefghijklmnop"),
             "{listed}"
         );
+        assert!(!listed.contains("fingerprint"), "{listed}");
         let on_disk = std::fs::read_to_string(fx.paths.vault_path()).unwrap();
         assert!(!on_disk.contains("abcdefghijklmnop"), "{on_disk}");
 
@@ -1949,17 +1961,20 @@ mod tests {
             .set("K", &"value-one-123456".into(), None, Some("first".into()))
             .await
             .unwrap();
+        let stored = || vault_json(&fx)["secrets"]["K"]["fingerprint"].clone();
+        let fingerprint = stored();
+        assert!(fingerprint.is_string());
         let (same, _) = store
             .set("K", &"value-one-123456".into(), None, None)
             .await
             .unwrap();
-        assert_eq!(first.fingerprint, same.fingerprint);
+        assert_eq!(stored(), fingerprint);
         assert_eq!(same.description.as_deref(), Some("first"));
         let (rotated, _) = store
             .set("K", &"value-two-123456".into(), None, Some(" ".into()))
             .await
             .unwrap();
-        assert_ne!(first.fingerprint, rotated.fingerprint);
+        assert_ne!(stored(), fingerprint);
         assert_eq!(rotated.description, None);
         assert_eq!(rotated.created_at, first.created_at);
     }
@@ -2776,7 +2791,6 @@ mod tests {
         assert_eq!(meta.store, StoreKind::Env);
         assert_eq!(meta.hint, "sk-ant…9f2c");
         assert_eq!(meta.location.as_deref(), Some(path.to_str().unwrap()));
-        assert!(meta.fingerprint.is_none());
         assert_eq!(event.reference, "env://ANTHROPIC_API_KEY");
         assert_eq!(event.action, ChangeAction::Created);
 

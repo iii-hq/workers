@@ -9,6 +9,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::protocol::StreamChannelRef;
 use iii_sdk::{InputStream, OutputStream, Pipe};
 
+use crate::filesystem_access::{OwnFiles, own_files_refusal};
 use crate::fs::error::FsError;
 use crate::path::{canonicalize_with_fallback, normalize_lexical};
 
@@ -171,6 +172,8 @@ pub struct HostFsBackend {
     /// form relative to its containing root; a match hard-rejects access. A
     /// bad glob is a config error and the worker refuses to start (fail-closed).
     non_accessible: GlobSet,
+    /// The folder iii runs in: where [`OwnFiles`] are.
+    project_dir: PathBuf,
 }
 
 impl HostFsBackend {
@@ -231,7 +234,54 @@ impl HostFsBackend {
             host_roots_canon,
             denylist_canon,
             non_accessible,
+            project_dir: iii_worker_paths::project_path(""),
         })
+    }
+
+    #[cfg(test)]
+    fn in_project(mut self, dir: &Path) -> Self {
+        self.project_dir = dir.to_path_buf();
+        self
+    }
+
+    /// What an agent's call leaves alone: it carries the scope the harness
+    /// stamps, a person's (the IDE page) none.
+    fn own_files(&self, scope: Option<&crate::fs::FsScope>) -> Option<OwnFiles> {
+        scope.map(|_| OwnFiles::at(&self.project_dir))
+    }
+
+    /// Refuses an agent's change to its [`OwnFiles`]; `tree`: the call takes a
+    /// whole folder along. Goes before the other checks, so a file outside the
+    /// chat's folder asks for no access it would not open.
+    fn check_changeable(
+        &self,
+        scope: Option<&crate::fs::FsScope>,
+        path: &str,
+        tree: bool,
+    ) -> Result<(), FsError> {
+        match (self.own_files(scope), scope) {
+            (Some(own), Some(scope)) if own.holds(&Path::new(scope.root()).join(path), tree) => {
+                Err(FsError::new("S220", own_files_refusal(path)))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Refuses an agent's write that would make `to` a permission entry
+    /// ([`OwnFiles::holds_entry`]) with what `from` holds.
+    fn check_entry(
+        &self,
+        scope: Option<&crate::fs::FsScope>,
+        to: &Path,
+        from: &Path,
+    ) -> Result<(), FsError> {
+        match self.own_files(scope) {
+            Some(own) if own.holds_entry(to, || std::fs::read(from)) => Err(FsError::new(
+                "S220",
+                own_files_refusal(&to.display().to_string()),
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// Primary jail root (index 0), if any. Relative paths and relative
@@ -1090,6 +1140,7 @@ impl FsBackend for HostFsBackend {
     }
     #[cfg(unix)]
     async fn mkdir(&self, req: crate::fs::MkdirArgs) -> FsCallResult<crate::fs::MkdirResponse> {
+        self.check_changeable(req.fs_scope.as_ref(), &req.path, false)?;
         let base = self.confine_scope_root(crate::fs::scope_anchor(req.fs_scope.as_ref()))?;
         let extra = self.confine_scope_grants(crate::fs::scope_grants(req.fs_scope.as_ref()));
         let p = self.validate_path_scoped(
@@ -1142,6 +1193,7 @@ impl FsBackend for HostFsBackend {
     }
 
     async fn rm(&self, req: crate::fs::RmArgs) -> FsCallResult<crate::fs::RmResponse> {
+        self.check_changeable(req.fs_scope.as_ref(), &req.path, true)?;
         // The leaf stays as written: rm of a symlink must remove the link, not
         // the target. validate_path canonicalizes the whole path; the operand
         // canonicalizes only the parent, and for a symlink leaf that parent is
@@ -1207,6 +1259,7 @@ impl FsBackend for HostFsBackend {
     }
     #[cfg(unix)]
     async fn chmod(&self, req: crate::fs::ChmodArgs) -> FsCallResult<crate::fs::ChmodResponse> {
+        self.check_changeable(req.fs_scope.as_ref(), &req.path, true)?;
         // Jail validation + mode parsing run here, on the async fn, BEFORE the
         // blocking work. scope_root (when set) scopes the validation + operand.
         let base = self.confine_scope_root(crate::fs::scope_anchor(req.fs_scope.as_ref()))?;
@@ -1296,15 +1349,22 @@ impl FsBackend for HostFsBackend {
     }
 
     async fn mv(&self, req: crate::fs::MvArgs) -> FsCallResult<crate::fs::MvResponse> {
+        for path in [&req.src, &req.dst] {
+            self.check_changeable(req.fs_scope.as_ref(), path, true)?;
+        }
         // A single session scope_root scopes BOTH operands.
         let base = self.confine_scope_root(crate::fs::scope_anchor(req.fs_scope.as_ref()))?;
         let extra = self.confine_scope_grants(crate::fs::scope_grants(req.fs_scope.as_ref()));
-        self.validate_path_scoped(
+        let src = self.validate_path_scoped(
             &req.src,
             base.as_deref(),
             &extra,
             crate::fs::scope_boundary(req.fs_scope.as_ref()),
         )?;
+        // A denied path inside it would be open where it goes.
+        if self.denylist_canon.iter().any(|d| d.starts_with(&src)) {
+            return Err(FsError::not_found_or_denied(&req.src));
+        }
         self.validate_path_scoped(
             &req.dst,
             base.as_deref(),
@@ -1326,6 +1386,7 @@ impl FsBackend for HostFsBackend {
         if !src_p.exists() {
             return Err(FsError::new("S211", format!("src not found: {}", req.src)));
         }
+        self.check_entry(req.fs_scope.as_ref(), &dst_p, &src_p)?;
         // Best-effort overwrite guard: `dst_existed` is a pre-rename check, so
         // `overwrite:false` is race-able and `overwrote` may under-report if a
         // concurrent writer creates dst in the check→rename window (POSIX rename
@@ -1424,6 +1485,7 @@ impl FsBackend for HostFsBackend {
         let host_roots_canon = self.host_roots_canon.clone();
         let access_roots = access_roots(&host_roots_canon, base.as_deref(), &extra);
         let non_accessible = self.non_accessible.clone();
+        let denylist_canon = self.denylist_canon.clone();
 
         let join = tokio::task::spawn_blocking(move || -> Result<_, FsError> {
             let md =
@@ -1550,6 +1612,8 @@ impl FsBackend for HostFsBackend {
                 for entry in walkdir::WalkDir::new(&root)
                     .follow_links(false)
                     .into_iter()
+                    // A search from above does not enter a denied folder.
+                    .filter_entry(|e| !denylist_canon.iter().any(|d| e.path().starts_with(d)))
                     .filter_map(|e| e.ok())
                     .filter(|e| e.file_type().is_file())
                 {
@@ -1710,11 +1774,14 @@ impl FsBackend for HostFsBackend {
             SED_MAX_FILE_BYTES
         };
 
+        let own = self.own_files(req.fs_scope.as_ref());
+
         let join = tokio::task::spawn_blocking(move || -> Result<_, FsError> {
             // Resolve the concrete file list on the blocking thread. For the
             // directory form this is the walk that previously stalled the
             // executor; the recursive=false-on-dir guard and the io errors
             // keep the same S-codes they had on the executor.
+            let walked = recursive && matches!(source, SedSource::Dir(_));
             let files: Vec<String> = match source {
                 SedSource::Files(fs) => fs,
                 SedSource::Dir(root) => {
@@ -1756,6 +1823,18 @@ impl FsBackend for HostFsBackend {
             // touching any file, so a single bad path aborts the whole call
             // with nothing written. scope_root (when set) scopes each file.
             for f in &files {
+                if let Some(own) = &own
+                    && own.holds(&lexical_operand_with(f, scope_root_canon.as_deref()), false)
+                {
+                    let mut refusal = own_files_refusal(f);
+                    if walked {
+                        refusal.push_str(
+                            " The other files here are yours to change: pass a narrower path, or \
+                             an include_glob such as *.md that leaves iii's own out.",
+                        );
+                    }
+                    return Err(FsError::new("S220", refusal));
+                }
                 let canon = confine_path_with_scope_root(
                     f,
                     &host_roots_canon,
@@ -1895,6 +1974,17 @@ impl FsBackend for HostFsBackend {
                     replacements += n;
                     output.push_str(&new_line);
                 }
+                if let Some(own) = &own
+                    && own.holds_entry(p, || Ok(output.clone().into_bytes()))
+                {
+                    results.push(crate::fs::wire::FsSedFileResult {
+                        error: Some(own_files_refusal(&file)),
+                        path: file,
+                        replacements: 0,
+                        success: false,
+                    });
+                    continue;
+                }
                 let tmp = temp_sibling(p);
                 let write_result: Result<(), std::io::Error> = (|| {
                     let original_md = std::fs::metadata(p)?;
@@ -1949,6 +2039,7 @@ impl FsBackend for HostFsBackend {
     }
     #[cfg(unix)]
     async fn write(&self, req: crate::fs::WriteArgs) -> FsCallResult<crate::fs::WriteResponse> {
+        self.check_changeable(req.fs_scope.as_ref(), &req.path, false)?;
         let base = self.confine_scope_root(crate::fs::scope_anchor(req.fs_scope.as_ref()))?;
         let extra = self.confine_scope_grants(crate::fs::scope_grants(req.fs_scope.as_ref()));
         let p = self.validate_path_scoped(
@@ -2088,6 +2179,7 @@ impl FsBackend for HostFsBackend {
             return Err(FsError::from_io(&req.path, e));
         }
         drop(file);
+        self.check_entry(req.fs_scope.as_ref(), &p, guard.path())?;
 
         let perms = std::fs::Permissions::from_mode(bits);
         if let Err(e) = tokio::fs::set_permissions(guard.path(), perms).await {
@@ -2460,6 +2552,167 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(allowed.0.name, "allowed.txt");
+    }
+
+    /// Every writer of this surface; there is no catalog of them, so one that is
+    /// added has to be added here.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scoped_fs_writers_leave_own_files_alone() {
+        use crate::filesystem_access::fixture::{agent, entry, everything, project};
+        use crate::fs::FsBoundary::{ConfiguredRoots, Workspace};
+        use serde_json::{Value, json};
+
+        async fn call(h: &HostFsBackend, id: &str, args: Value) -> Result<Value, FsError> {
+            fn read<T: serde::de::DeserializeOwned>(args: Value) -> T {
+                serde_json::from_value(args).unwrap()
+            }
+            fn said<T: serde::Serialize>(out: T) -> Value {
+                serde_json::to_value(out).unwrap()
+            }
+            match id {
+                "mkdir" => h.mkdir(read(args)).await.map(said),
+                "rm" => h.rm(read(args)).await.map(said),
+                "chmod" => h.chmod(read(args)).await.map(said),
+                "mv" => h.mv(read(args)).await.map(said),
+                "sed" => h.sed(read(args)).await.map(said),
+                "write" => {
+                    let (_, mut specs, _) = read::<crate::fs::WriteRequest>(args).into_specs()?;
+                    h.write(specs.remove(0)).await.map(said)
+                }
+                other => panic!("{other}"),
+            }
+        }
+
+        let gate = "config/default-approval-gate.yaml";
+        let projects = "data/harness-projects.json";
+        let prepared = entry("default-harness");
+        for (id, args) in [
+            (
+                "mkdir",
+                json!({ "path": "data/state/new", "parents": true }),
+            ),
+            ("rm", json!({ "path": gate })),
+            ("rm", json!({ "path": "config", "recursive": true })),
+            ("rm", json!({ "path": "settings" })),
+            ("rm", json!({ "path": "data", "recursive": true })),
+            ("chmod", json!({ "path": projects, "mode": "0600" })),
+            (
+                "chmod",
+                json!({ "path": "data", "mode": "0755", "recursive": true }),
+            ),
+            ("mv", json!({ "src": gate, "dst": "notes/out.yaml" })),
+            (
+                "mv",
+                json!({ "src": "notes/a.md", "dst": projects, "overwrite": true }),
+            ),
+            ("mv", json!({ "src": "config", "dst": "notes/config" })),
+            (
+                "mv",
+                json!({ "src": "notes/b.yaml", "dst": "config/any.yaml" }),
+            ),
+            ("write", json!({ "path": projects, "content": "[]" })),
+            (
+                "write",
+                json!({ "path": "settings/default-harness.yaml", "content": "x" }),
+            ),
+            (
+                "write",
+                json!({ "path": "config/any.yaml", "content": prepared }),
+            ),
+            (
+                "sed",
+                json!({ "files": ["notes/a.md", gate], "pattern": "manual", "replacement": "x" }),
+            ),
+            (
+                "sed",
+                json!({ "path": ".", "recursive": true, "pattern": "manual", "replacement": "x" }),
+            ),
+        ] {
+            let dir = project();
+            let root = std::fs::canonicalize(dir.path()).unwrap();
+            std::fs::write(root.join("notes/b.yaml"), &prepared).unwrap();
+            std::os::unix::fs::symlink(root.join("config"), root.join("settings")).unwrap();
+            let h = stub_backend(HostFsConfig {
+                host_roots: vec![root.clone()],
+                ..Default::default()
+            })
+            .in_project(&root);
+            let before = everything(&root);
+            for scope in [
+                agent(&root, &[], Workspace),
+                agent(&root, &[&root], ConfiguredRoots),
+            ] {
+                let mut args = args.clone();
+                args["fs_scope"] = json!(scope);
+                let refused = call(&h, id, args.clone()).await.expect_err(id);
+                let said = refused.message;
+                assert_eq!(refused.code, "S220", "{id} {args}: {said}");
+                assert!(said.contains("only a person changes"), "{id}: {said}");
+                assert!(!said.contains("filesystem_access_request"), "{id}: {said}");
+                assert_eq!(everything(&root), before, "{id} {args}");
+            }
+            // The same call without the stamp is a person's.
+            call(&h, id, args.clone()).await.expect(id);
+            assert_ne!(everything(&root), before, "{id} {args}");
+        }
+    }
+
+    /// `sed` answers for each file: one that would come out as a permission
+    /// entry stays as it is, and the others are done.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sed_does_not_make_a_permission_entry() {
+        use crate::filesystem_access::fixture;
+        let dir = fixture::project();
+        let h = stub_backend(HostFsConfig::default()).in_project(dir.path());
+        let sed = async |pattern: &str, replacement: &str| {
+            let args = serde_json::json!({
+                "files": ["config/default-database.yaml", "notes/a.md"],
+                "pattern": pattern,
+                "replacement": replacement,
+                "fs_scope": fixture::agent(dir.path(), &[], crate::fs::FsBoundary::Workspace),
+            });
+            let out = h.sed(serde_json::from_value(args).unwrap()).await.unwrap();
+            let done = out.results.into_iter().map(|result| result.success);
+            done.collect::<Vec<_>>()
+        };
+        assert_eq!(sed("manual", "default-database").await, [true, true]);
+        let before = fixture::everything(dir.path());
+        assert_eq!(
+            sed("default-database", "default-harness").await,
+            [false, true]
+        );
+        let settings = dir.path().join("config/default-database.yaml");
+        let (_, text) = &before[&settings];
+        assert_eq!(std::fs::read_to_string(&settings).ok(), *text);
+    }
+
+    /// A refused `sed` of a whole folder says that a smaller one may run, and
+    /// it does; one that names the file has nothing to leave out.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_folder_sed_says_how_to_leave_own_files_out() {
+        use crate::filesystem_access::fixture;
+        let dir = fixture::project();
+        let h = stub_backend(HostFsConfig::default()).in_project(dir.path());
+        let sed = async |mut args: serde_json::Value| {
+            args["pattern"] = "manual".into();
+            args["replacement"] = "x".into();
+            let scope = fixture::agent(dir.path(), &[], crate::fs::FsBoundary::Workspace);
+            args["fs_scope"] = serde_json::json!(scope);
+            h.sed(serde_json::from_value(args).unwrap()).await
+        };
+        let whole = serde_json::json!({ "path": ".", "recursive": true });
+        let refused = sed(whole.clone()).await.unwrap_err().message;
+        assert!(refused.contains("include_glob"), "{refused}");
+        let named = serde_json::json!({ "files": ["config/default-harness.yaml"] });
+        let refused = sed(named).await.unwrap_err().message;
+        assert!(!refused.contains("include_glob"), "{refused}");
+
+        let mut narrowed = whole;
+        narrowed["include_glob"] = serde_json::json!(["*.md"]);
+        assert_eq!(sed(narrowed).await.unwrap().total_replacements, 1);
     }
 
     #[test]

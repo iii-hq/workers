@@ -211,6 +211,17 @@
           "maximum": 500.0,
           "minimum": 1.0,
           "type": "integer"
+        },
+        "reset_on_return": {
+          "description": "Postgres: reset a connection's session (settings, role, locks, temporary tables) right after a write or a transaction, while nobody waits. `false`, the default, resets it when the next call draws it, and that call waits. Either way no call sees what another one left.",
+          "type": "boolean"
+        },
+        "statement_cache": {
+          "description": "Postgres: how many statements each connection keeps prepared, so that the server does not parse and plan them for every call (at most 1000). `0`, the default, keeps none. Leave it at `0` behind a pooler in transaction mode (PgBouncer, Supavisor): it may run a statement of another client instead.",
+          "format": "uint32",
+          "maximum": 1000.0,
+          "minimum": 0.0,
+          "type": "integer"
         }
       },
       "type": "object"
@@ -269,7 +280,7 @@
       "type": "object"
     },
     "TlsConfig": {
-      "description": "TLS settings for a single database. Applies to postgres and mysql. Sqlite is local-file and ignores this block.\n\nDefault is `mode: require` — TLS handshake required, certificate chain validated against the system trust store, hostname verification skipped (matching libpq's `sslmode=require` semantics). Use `mode: verify-full` to additionally verify the certificate hostname matches the server host, and `mode: disable` to opt out of TLS entirely (local-dev only).",
+      "description": "TLS settings for a single database. Applies to postgres and mysql. Sqlite is local-file and ignores this block.\n\nDefault is `mode: require` — TLS handshake required, certificate chain validated against the system trust store, hostname verification skipped (matching libpq's `sslmode=require` semantics). Use `mode: verify-full` to additionally verify the certificate hostname matches the server host, and `mode: disable` to opt out of TLS entirely (local-dev only). On mysql every mode with TLS verifies the hostname.",
       "properties": {
         "ca_cert": {
           "default": null,
@@ -327,14 +338,14 @@
           "type": "string"
         },
         {
-          "description": "TLS handshake required; certificate chain validated; hostname NOT verified. Matches libpq's `sslmode=require`. The default.",
+          "description": "TLS handshake required; certificate chain validated; hostname NOT verified, except on mysql. Matches libpq's `sslmode=require`. The default.",
           "enum": [
             "require"
           ],
           "type": "string"
         },
         {
-          "description": "Same checks as `require` (chain validated against the trust roots, hostname not checked), named after libpq's `sslmode=verify-ca`.",
+          "description": "Same checks as `require` (chain validated against the trust roots, hostname checked on mysql only), named after libpq's `sslmode=verify-ca`.",
           "enum": [
             "verify-ca"
           ],

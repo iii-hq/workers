@@ -229,6 +229,22 @@ describe('a renderer that declares redactRaw', () => {
     expect(out).toContain(MASKED)
   })
 
+  it('keeps the raw view of a waiting call out of the page until it is opened', () => {
+    injected.length = 0
+    register({
+      redactRaw: maskDeep,
+      tryRenderPreview: () => <span>worker preview</span>,
+    })
+    const out = html({
+      pendingApproval: true,
+      output: undefined,
+      durationMs: undefined,
+    })
+    expect(out).toContain('worker preview')
+    expect(out).toContain('Show raw')
+    expect(out).not.toContain(SECRET)
+  })
+
   it('redacts what the copy buttons copy', () => {
     const copied = copyTexts()
     expect(copied).toHaveLength(2)

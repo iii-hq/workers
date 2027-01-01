@@ -378,7 +378,7 @@ export function registerAgents(
     }
     if (!row.cwd) throw new Error('this session has no recorded working directory');
     const args = [...prepared.args, '--resume', claudeId];
-    // By conversation, not by row: `options.resume` can give two runs the same one.
+    // By conversation, not by row: runs of earlier releases can share one.
     const alive =
       isOpening(claudeId) ||
       agents.some((agent) => agent.alive && agent.claude_session_id === claudeId);
