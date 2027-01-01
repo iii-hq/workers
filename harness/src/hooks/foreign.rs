@@ -25,8 +25,10 @@ use serde_json::{Value, json};
 
 use super::runner::{ChainDecision, HookChainOutcome, globs_match};
 use super::{APPROVAL_GATE_ID, HookAnswer, HookBinding, HookPoint, HookRegistry};
+use crate::deps::Deps;
 use crate::functions::ext_turn::ExtTurnRecord;
 use crate::functions::harnesses::III;
+use crate::private_form::Reader;
 
 /// The longest a harness's worker waits for the hooks of one call. Its agent
 /// stands still meanwhile, and its own hook has a deadline to meet.
@@ -186,9 +188,11 @@ impl HookRegistry {
 
     /// Ask the pre_call observers about `call`, of the turn `record`, and say
     /// why it is refused, if it is. A hook still thinking at `deadline` has
-    /// failed, and its `on_error` decides.
+    /// failed, and its `on_error` decides. The agent reads the answer, so it
+    /// has no private value in it.
     pub async fn refuse_foreign_call(
         &self,
+        deps: &Deps,
         record: &ExtTurnRecord,
         call: ForeignCall<'_>,
         deadline: Instant,
@@ -202,7 +206,8 @@ impl HookRegistry {
                 observers,
                 None,
                 Some(deadline),
-                None,
+                deps,
+                Reader::agent(&record.session_id),
             )
             .await;
         refusal(outcome.unwrap_or_default(), call.arguments)
@@ -212,6 +217,7 @@ impl HookRegistry {
     /// with `content`. Nothing waits for them, and nothing they answer counts.
     pub fn tell_foreign_call_ended(
         &self,
+        deps: &Deps,
         record: &ExtTurnRecord,
         call: ForeignCall<'_>,
         content: &[Value],
@@ -225,8 +231,12 @@ impl HookRegistry {
             "is_error": is_error,
             "details": Value::Null,
         });
-        let hooks = self.clone();
-        let told = async move { hooks.call_point(HookPoint::PostCall, input).await };
+        let (hooks, deps) = (self.clone(), deps.clone());
+        let session_id = record.session_id.clone();
+        let told = async move {
+            let agent = Reader::agent(&session_id);
+            (hooks.call_point(HookPoint::PostCall, input, &deps, agent)).await
+        };
         // In the trace of the call that told it.
         tokio::spawn(told.with_context(Context::current()));
     }

@@ -735,6 +735,17 @@ fn forbidden_unprefixed_step(
     {
         return Some("bus-internal functions are not supported in a pipe");
     }
+    // The secrets worker's own calls: they try what a person typed in a private
+    // form and say where a connection's password goes.
+    if matches!(
+        function_id,
+        "database::checkPrivateConnection" | "database::findPrivateConnection"
+    ) {
+        return Some(
+            "only the secrets worker makes a private form's calls — the policy denies them to \
+             agents, and a step would run them with worker authority",
+        );
+    }
     // With an approval gate, only the read-only `database::query` may ride a
     // pipe. Every other `database::*` can WRITE with THIS worker's authority,
     // bypassing the gate's per-agent decision.
@@ -2390,6 +2401,8 @@ pub(crate) mod tests {
             ("approval::let-through", "approval functions"),
             ("voice::models::download", "a speech model"),
             ("voice::models::remove", "a speech model"),
+            ("database::checkPrivateConnection", "private form"),
+            ("database::findPrivateConnection", "private form"),
         ] {
             for prefix in ["", "laptop::", "a::b::", "laptop:::"] {
                 let id = format!("{prefix}{function}");

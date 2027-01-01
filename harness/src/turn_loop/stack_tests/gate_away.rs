@@ -284,7 +284,9 @@ async fn a_gate_that_leaves_while_it_is_looked_up_is_waited_for_again() {
         let (args, id, namespace) = (json!({}), "test::one", "zz-a");
         let hooks = &deps.hooks;
         hooks
-            .run_pre_call(&record, 1, "call_1", id, namespace, &args, None, None)
+            .run_pre_call(
+                &deps, &record, 1, "call_1", id, namespace, &args, None, None,
+            )
             .await
     };
     let (outcome, calls, _) = run_on_fake_engine(json!({}), json!([]), None, hooks, drive).await;
@@ -307,7 +309,9 @@ async fn hooks_read_without_the_gate_do_not_judge_a_call_that_needs_it() {
         let args = json!({});
         let chain = |holder| {
             let (id, hooks) = ("test::one", &deps.hooks);
-            hooks.pre_call_chain(&record, 1, "call_1", id, "", &args, None, holder, true)
+            hooks.pre_call_chain(
+                &deps, &record, 1, "call_1", id, "", &args, None, holder, true,
+            )
         };
         let released = chain(Some(OTHER)).await;
         engine_moves(&deps, "test::leave", GATE, false).await;
@@ -337,8 +341,8 @@ async fn a_gate_for_another_harness_does_not_judge_a_call_that_needs_one() {
             let record = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000);
             let record = record.await.unwrap().unwrap();
             let (id, args) = ("test::one", json!({}));
-            let chain =
-                (deps.hooks).pre_call_chain(&record, 1, "call_1", id, "", &args, None, None, true);
+            let chain = (deps.hooks)
+                .pre_call_chain(&deps, &record, 1, "call_1", id, "", &args, None, None, true);
             chain.await
         };
         let (outcome, calls, _) =

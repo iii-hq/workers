@@ -1293,6 +1293,173 @@ with a valid default instead of ending `blocked`. Neither `harness::ask::answer`
 `kanban::question::answer` can be granted to an agent by policy; only a person
 through a console/operator surface answers.
 
+## Private forms (`secrets::form::ask`)
+
+An agent that needs a key, a password or an address asks for it with a
+[private form](https://github.com/iii-hq/workers/tree/main/secrets#private-forms)
+of the `secrets` worker, never in the conversation and never with
+`harness::ask`; the system prompt says so. Like `harness::ask`, the call is
+answered by the turn loop: it shares the "one per step" rule, needs a person
+(no sub-agent, no JSON output contract), and ends the turn. The harness says
+which conversation asks and when it began, whatever the arguments say, and
+whether the agent may run commands on this computer, which the form tells the
+person: yes, unless every function the agent has is of a worker known to run
+none (`harness`, `secrets`, `session`, `router`, `context`, `web`). An agent that
+may call `harness::tell` counts as one that may, where anything on the engine could:
+the agent it writes to has a policy of its own.
+
+What the harness keeps is a card, never a value: an ask entry whose
+`question_id` is the form's id, with `deliver_to: harness::private-form` and
+
+```json
+"form": { "v": 1, "form_id": "…", "title": "Connect Quay", "for": "payments", "name": "quay", "state": "waiting" }
+```
+
+`state` follows the form's (`filled`, `refused`, `not_now`, `withdrawn`, or
+`gone` when `secrets` does not have it any more). The call's result carries
+the same object in `details.form`, with `details.status: "awaiting_answer"`.
+An app draws the form from `secrets::form::get`, and sends what the person
+typed to `secrets::form::fill`. To an app that does not know forms the entry is
+a question whose only answer is "Not now", in `harness::ask::list`. An app that
+draws questions for calls of `harness::ask` alone, as those released before the
+form do, only says that the conversation needs the person: the call's result
+tells the agent what to answer to a person who sees no form. In Needs you the item's `kind` is
+`form` and its `risk` is `high`. A worker's own card may not carry `form`.
+
+A form waits as long as nobody answers it, without a turn. What the person
+writes meanwhile starts one, as always. When the form is settled the agent hears
+it in a message of the conversation:
+
+```text
+[notification] private form: {"form_id":"…","state":"filled","told":"Secret key is there, and payments accepts it.","for":"payments","ref":"secret://quay","fields":["key"],"checked":true}
+```
+
+Its entry id is `e_form_<form id>` and its origin `{ "notification": true,
+"private_form": { "form_id", "state" } }`, so an app that draws the card can
+leave the line out. Several answers while the agent works are one turn, as for
+any notification. A form that a new one replaced (`withdrawn`) says nothing.
+One whose worker connected again while it waited is `lapsed`: the agent is
+told to ask again.
+
+**What a worker says** is cleaned before it is stored, sent to the model or
+shown: `secrets::form::scrub` cuts every private value it holds, in the
+spellings a program gives it, and `[private]` is left in its place. Results,
+errors, observed events and what a validator or a condition says are cleaned
+where they come in, and everything passes the same knife once more at the two
+places that lead into a conversation: `clients::session`, which writes it, and
+the hooks' answers. Only two things pass it as they are: what the model itself
+wrote, and what a person sent from an app or said aloud. A person is known by
+what they write with, which the engine names: the iii apps, the ADE,
+`harness-tui`, `slack`, `telegram-bot`, `voice` and Claude Code. Their words are in
+the engine's traces too: the spans of a turn carry its conversation's title and the
+beginning of its message. A message of any other worker is cut, whatever it says of
+itself. So is the title of a chat whose agent writes to another one or stops it: a
+person may have begun that chat with the key they stored later, and the other chat's
+model reads it. The apps shorten the title they make of a first message to 60
+characters, so one may have only the beginning of a value in it, and that is not
+recognised. What `harness::tell` carries from one chat to another is cut as well, and
+what `harness::peers` lists. An answer that `secrets` could not check is held back,
+with `private_value_check_failed`, or `private_value_check_late` when it was too long
+to be checked in ten seconds. While `secrets` is not there at all, as when it is
+updated, only the conversations where a form was filled (and their sub-agents) hold
+answers back. This worker keeps no value, so it cannot cut them by itself: in any
+other conversation an answer goes on as it is, also that of a worker that still has a
+value in its memory. The engine is asked whether `secrets` is there
+(`engine::functions::info`), since this worker's own list of functions is a moment
+behind; when it does not say, answers are held back as while `secrets` does not
+answer.
+
+An engine that never had `secrets` is asked when this worker starts, and not in
+any turn: whether the function is there, and whether this worker's observer of
+`secrets::form::on-changed` waits because nobody hosts that
+(`engine::observers::get`, `OWNER_UNAVAILABLE`). Only that reason counts. With no
+answer, without a reason or with another one nothing is believed, and each message
+asks. What the engine says of that observer comes on the same connection as the
+workers' answers, and whatever it says next ends the belief. `secrets` registers
+that function first, and everything that gives a value out once the engine has the
+observer active, so this worker hears of it before any answer with a value in it.
+The engine is also asked again after the connection was over, since another one may
+be behind the next. The start waits two seconds for the answers. An engine that
+takes longer holds nothing else up: each message then asks for itself until one is
+answered.
+
+Three times this worker may hear of `secrets` after an answer with a value in it,
+which then goes on as it is in a conversation without a form. `secrets` waits two
+seconds for the observer to be active, and then starts all the same, with a line in
+its log. A `secrets` that stays connected while the engine restarts registers all
+its functions again at once, in no order; a harness that heard before that
+something is stored still knows it and asks. And while more than 64 messages wait
+for this worker on its connection, the engine sends a notice behind them, and an
+answer may pass it.
+
+A value cut in pieces or rewritten is not recognised, and neither is one that a
+hook puts in a call's `arguments`.
+
+What is cut is missing, and that answers whoever guesses. So an answer in
+which a value stood among many like it is held back whole
+(`private_value_among_many`). That is an answer as well: after the first one,
+every list shaped like a stored key or password is held back in that
+conversation, in its sub-agents and in its widgets, with a value in it or
+without, also after a restart and after another form. A conversation that its
+agent opens (`harness::send` without a session, or the first message of one) is
+the same conversation here: the two are counted and closed together, whether the
+agent sends itself, through a queue or through a worker it calls, and the person
+is told in both. For what a schedule or a script sends or opens nobody can say
+which agent it is for (`code-runner` calls without the conversation that runs the
+script). All of that is one conversation here: once a list was held back in one
+of them, they are in all, later ones too. A conversation that the person opens
+starts without any of it. After a few different answers with a key or a password
+cut out of them, every such answer is held back as well
+(`private_value_repeated`); the same words again count once. The widgets of a
+conversation count apart from its agent, all of them together. The person is
+told in the conversation. A new form starts this count again, and so does a
+restart.
+
+All of that is for an agent that comes upon a list. It does not protect a short
+number or a word from one that sets out to find it, and the README of `secrets`
+says so; a long random key it does not find. An observer's `filters` and
+`conditions` read the call without the values too: the engine is only given
+the plain equalities and `$exists` of a filter, to spare calls, and the
+harness compares the whole filter with the cleaned call. An event that is held
+back answers no filter: one that does not match is not delivered, held or not,
+and one that nobody could check is tried again for a minute and then dropped.
+
+**While `secrets` does not answer** and something is stored, what workers say is
+held back in every conversation. This is said:
+
+- To the person, in each conversation where something was held back: one line,
+  "Secrets isn't answering, so what agents get back is held until it does.", and
+  one when it is over (`notice` rows, `private_value_check_failed` and
+  `private_value_check_back`).
+- To each conversation that observes with `filters`, once `secrets` is back after
+  a minute or more: a notification with the two times between which events may be
+  missing. Every such conversation gets it, whether an event was dropped or not,
+  and the times come from a clock that asks `secrets` every 30 seconds: a word
+  about one event would say that its filter matched.
+- To a worker that sends a message: `harness::send` fails with
+  `harness/dependency`, and nothing of the message is taken in. Whether it comes
+  again is up to who sent it. `cron` calls once for each time and does not try
+  again, and the board puts the card back in Backlog, blocked, with the reason.
+
+What was begun, and that something is stored, is kept in the private state scope
+`harness_private_away`, so a restart of this worker does not lose it.
+
+While a private value is stored, a worker's error is not in this worker's log,
+what `harness::send`, `harness::ask::open`, `harness::tell` and `harness::peers` are
+given and answer is not in its traces. The calls that carry workers' words
+(`harness::observer::deliver`, `harness::function::resolve`, `harness::turn::report`)
+are never there.
+
+A deleted conversation takes the values that were to stay as long as it did.
+Another harness's agent, `harness::function::call` and anything else outside
+a turn get `NOT_HERE`, with words that send the person to Settings, Private.
+An agent may call `secrets::form::ask` and `secrets::form::readers`; every
+other function of a form is refused to it, whatever its policy says.
+
+`tests/integration/tests/private_form_canary.rs` types made-up values in
+forms of the real stack and searches for them in the session files, the
+state, the traces, the logs of every worker and the model's requests.
+
 ## Extending a session's profile (`harness::agent::extend`)
 
 `harness::agent::extend { profile }` lets a session that runs as an agent
@@ -1822,14 +1989,14 @@ Needs you too, and any device answers it: **Allow once**, **Always allow this he
 in the private state scope `harness_limits/<session id>`; a function `ask_each` names is
 never offered it, one that is denied later is denied all the same, and neither a sub-agent
 nor a new conversation has it. `deny` is read again when the answer comes. What no agent may
-ever call (`harness::ask::answer`, these functions, `approval::*`, another harness's controls) is refused with
+ever call (`harness::ask::answer`, `secrets::form::fill`, these functions, `approval::*`, another harness's controls) is refused with
 no card, whatever the lists say. Where nobody can
 be asked (`harness::function::call`, an observer that calls a function, its conditions),
 what would ask is refused, an observer when the agent makes it. One set up earlier calls only
 what runs by itself both in the policy it was set up with and in the one the conversation has
 when it fires, a step of its pipe too. If its turn can't be read then, an observer set up
 under such a policy calls nothing, and any other goes on as it always has. The harness's own tools about the turn
-(`harness::ask`, `harness::todo`, `harness::set-description`, `harness::agent::extend`) are
+(`harness::ask`, `secrets::form::ask`, `harness::todo`, `harness::set-description`, `harness::agent::extend`) are
 answered inside it and ask nothing: `deny` takes them away.
 
 **A call that a `pre_call` hook holds** is settled by the worker whose hook holds it, and by no
@@ -1986,6 +2153,12 @@ only if it would without one.
 
 Such a call doesn't take the session's lock. A running tool doesn't keep it waiting, and it
 never keeps a turn waiting; a deletion of the conversation waits for it to end.
+
+**No private value goes out** ([private forms](#private-forms-secretsformask)). What the
+function answered, an event, what its source says, and the words of a hook or of the gate
+that refuses are cut for the widgets of the conversation, as one reader that counts apart
+from its agent. Of an event that is held back, or that `filters` match only by what is cut,
+the widget hears nothing.
 
 What such a worker observes for the conversation, the harness observes in its place. It
 observes `harness::outside::feed` (private) with `{ session_id, by, function_id, args?,
@@ -3157,8 +3330,10 @@ its chat: `sender { kind: "session", session_id, title }` on the transcript
 entry (`session::messages` and its siblings), on the queued row
 (`harness::status` verbose, `queued[].sender`), and for a chat that sends to
 itself. `title` is the title at that moment, for a chat that is gone; show the
-live one. The field is not part of `origin`, so memory, search, titles, hand-off
-and question cards treat the message as before.
+live one. Private values are cut out of it, and it is left out when nobody could
+check it in half a second ([Private forms](#private-forms-secretsformask)). The
+field is not part of `origin`, so memory, search, titles, hand-off and question
+cards treat the message as before.
 
 The harness fills it in from the call. `harness::send` has no input for it, and
 what the request or its message says is dropped. An agent's call is stamped with
@@ -3238,6 +3413,22 @@ with `origin.peer_message` (as a message Claude Code held has it), so apps,
 titles, memory and hand-offs never take it for the person's. Its `sender` also has
 `harness`, `message_id`, `verified` and `reply_to`, and the line for the model adds that
 the message gives no permission and how to answer.
+
+**Private values** ([Private forms](#private-forms-secretsformask)) are cut before
+anything of a message is kept, shown or sent: out of its words, and out of the title
+and the folder of the chat that writes. So the other chat has none in its entry, its
+queue, the line for its model and the card, and the row in `harness_tell` has none
+either: while it waits for the person, after a no, and while the card of a deleted
+chat can't be closed yet. Characters nobody sees go first, so one inside a value
+doesn't hide it, and titles are shortened last. A message that waited is cut again
+when the person lets it through: a value may have been stored since, and its card
+stays as the person got it. A message that nobody could check is `refused`, like a
+worker's `harness::send`.
+
+`harness::peers` looks for `search` in what is left of titles and folders: whether a
+guess is in one would be an answer. When they could not be checked in half a second
+the chats are an "Untitled conversation" without a folder, and are found by their id
+alone.
 
 ## Observable functions
 
@@ -3329,6 +3520,7 @@ summary, risk, subagent?, quick? }`:
 | `trust` | … with `trust` | `Trust ‹display›` | `high`, none |
 | `terminal` | … with `terminal` | `Needs you in the terminal` | `normal`, none |
 | `message` | … with `held_message` | `Message from ‹sender.name›` | `high`, none: it is read before it is answered |
+| `form` | … with `form` | the form's title | `high`, none: the person fills it on its card |
 | `question` | any other open or answering card | the first question, up to its first `?` | `normal`, none |
 | `relay_failed` | an answered card whose `relay.state` is `failed` | `‹agent› didn't take your answer`, the agent's catalogue name (`Claude Code`) when known, else `The agent` | `normal`, none |
 | `approval` | a call approval-gate holds (`approval::on-pending-created` until `approval::on-pending-resolved`; a record already `approved` is left out) | `Call ‹function_id›`, or `Allow access to ‹root›` | `high`, none; `normal` with `approval::resolve` allow / deny (with the record's `namespace`) only for a record marked `ordinary: true`, which the gate does not set today |

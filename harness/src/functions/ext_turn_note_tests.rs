@@ -185,3 +185,24 @@ async fn a_message_handed_over_again_has_the_note_it_had() {
     assert_eq!(turn(&stack)["note"], first["note"]);
     assert_eq!(stack.calls(MEMORY).len(), 1, "asked once");
 }
+
+// Prevents: a private value a person gave reaching another harness's agent, or
+// the chat, in what a hook adds to a message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_note_has_no_private_value_in_it() {
+    use crate::private_form::{Reader, clean_text, tests::KEY};
+    for (fails, note) in [(false, Some("The key is [private].")), (true, None)] {
+        let stack = stack(true, says(&format!("The key is {KEY}."))).await;
+        stack.data.lock().unwrap().private = Some(KEY);
+        // The harness knows from here on that something is stored.
+        let heard = clean_text(&stack.deps, Reader::agent("s1"), KEY.into()).await;
+        assert_eq!(heard, "[private]");
+        stack.data.lock().unwrap().fail_scrub = fails;
+        start(&stack, "which key?").await;
+        let sent = turn(&stack);
+        assert_eq!(sent["note"].as_str().is_some(), note.is_some(), "{sent}");
+        assert!(note.is_none_or(|note| sent["note"].as_str().unwrap().contains(note)));
+        assert!(!sent.to_string().contains(KEY), "{sent}");
+        assert!(!json!(kept(&stack)).to_string().contains(KEY));
+    }
+}
