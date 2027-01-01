@@ -726,6 +726,18 @@ pub async fn send(
         .or(init_root)
         .or_else(stored_root)
         .or_else(|| cfg.resolved_default_filesystem_root());
+    // Before anything of this message is stored.
+    let metadata = match &stored {
+        Some(stored) => Some(&stored.metadata),
+        None => init.metadata.as_ref().and_then(Value::as_object),
+    };
+    let member_of = crate::projects::clones::member_of(metadata);
+    Box::pin(crate::projects::clones::refuse_turn(
+        deps,
+        member_of,
+        cwd.as_deref(),
+    ))
+    .await?;
     let mut opts = TurnOpts {
         model: req.model,
         provider: req.provider,
@@ -1057,6 +1069,33 @@ pub(crate) async fn inject(
             "session `{session_id}` is no longer run by another harness"
         )));
     };
+    let opts = previous
+        .as_ref()
+        .map(|record| record.opts())
+        .unwrap_or_else(|| {
+            let root = stored
+                .as_ref()
+                .and_then(|s| s.metadata.get(crate::types::turn::FS_SCOPE_KEY))
+                .and_then(|scope| scope.get(crate::types::turn::FS_SCOPE_ROOT_KEY))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            TurnOpts {
+                cwd: root.or_else(|| cfg.resolved_default_filesystem_root()),
+                ..Default::default()
+            }
+        });
+    // It goes on where it worked before, whatever project it is in by now. Nobody
+    // can send this again: where no turn may start, it stays behind the next one.
+    let member_of = crate::projects::clones::member_of(stored.as_ref().map(|s| &s.metadata))
+        .filter(|_| previous.is_none());
+    if let Err(why) =
+        crate::projects::clones::refuse_turn(deps, member_of, opts.cwd.as_deref()).await
+    {
+        tracing::info!(session_id, %why, "a notice waits behind the next turn");
+        queue_notification(deps, session_id, message, entry_id, origin).await?;
+        let last = previous.map(|record| record.turn_id).unwrap_or_default();
+        return Ok(outcome(last, true, false));
+    }
     // A row a failed drain left behind would run this message a second time,
     // here or in the drain a held turn's restart below can run.
     if let Some(id) = entry_id {
@@ -1071,18 +1110,6 @@ pub(crate) async fn inject(
     let entry_id = entry_id
         .map(str::to_string)
         .unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
-    let opts = previous.map(|record| record.opts()).unwrap_or_else(|| {
-        let root = stored
-            .as_ref()
-            .and_then(|s| s.metadata.get(crate::types::turn::FS_SCOPE_KEY))
-            .and_then(|scope| scope.get(crate::types::turn::FS_SCOPE_ROOT_KEY))
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        TurnOpts {
-            cwd: root.or_else(|| cfg.resolved_default_filesystem_root()),
-            ..Default::default()
-        }
-    });
     let turn_id = start_turn_locked(
         deps,
         &target,
@@ -2782,6 +2809,8 @@ pub async fn retry(deps: &Deps, session_id: &str) -> Result<Option<String>, Harn
         Some(record) if record.status == TurnStatus::Failed => record,
         _ => return Err(crate::accounts::nothing_to_retry(session_id)),
     };
+    let member_of = crate::projects::clones::member_of(stored.as_ref().map(|s| &s.metadata));
+    crate::projects::clones::refuse_turn(deps, member_of, failed.opts().cwd.as_deref()).await?;
     refuse_unheld(deps, &target, failed.limits.as_ref()).await?;
     // A turn refused before its worker ran never handed over the person's
     // message: the retry hands it over now. Gone from the transcript, the

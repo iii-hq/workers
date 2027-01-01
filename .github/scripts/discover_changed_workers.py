@@ -144,6 +144,8 @@ SHARED_TEST_SUPPORT = {
     "judge-typesafe/tests/support/": ("judge", "judge-openai"),
     "memory/tests/fixtures/automatic-model-cases.json": ("memory-consolidate",),
     "memory/tests/fixtures/ticket-key-cases.json": ("memory-consolidate",),
+    # Both read a repository's address, and have to mean the same one.
+    "ide/tests/fixtures/repository-addresses.json": ("harness",),
     # The rules ide brings for its texts, as the router's weekly run has them.
     "llm-router/tests/writing_prompts/kinds/ide.json": ("ide",),
     # approval-gate, fp, opengantry (a Node test) and workflow each have a test that

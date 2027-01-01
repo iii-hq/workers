@@ -165,7 +165,10 @@ Console and app control-plane (internal, list them with
 `harness::projects::*`), `harness::projects::create` / `update` / `delete` /
 `assign` (refusals are one JSON object in the error: `{code, message}` with
 `name_taken`, `folder_taken`, `bad_name`, `bad_color`, `no_folders`,
-`too_many_folders`, `folder_not_absolute`, `not_found`), `harness::context-items`
+`too_many_folders`, `folder_not_absolute`, `not_found`), `harness::projects::clone`
+/ `create-new` / `stop-clone` / `retry-clone` (a project from a repository's address
+or from nothing; until its clone is done, a turn in it fails `clone_unfinished`),
+`harness::context-items`
 (the context pane: subagents, pull requests, links, attachments, images and side
 chats of a conversation, newest first), `harness::context-widgets` (what the
 workers know of a conversation, each in a widget of its own beside it; nothing

@@ -610,6 +610,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::ask_store::DISMISS_ID
         || function_id == crate::functions::ask_settle::SETTLE_ID
         || function_id == "kanban::question::answer"
+        // What is cloned to this computer, and where to, is the person's to say.
+        || crate::functions::project_clones::PERSONS.contains(&function_id)
         || function_id == crate::state::CLAIM_NAMESPACE_ID
         || function_id == crate::bindings::OBSERVERS_DISPOSE_ID
         // A forged child-report event would use up a sibling's report.
@@ -3630,6 +3632,7 @@ pub(crate) mod tests {
             "harness::on-session-tree-deletion",
             "harness::hook::on-post-turn",
             "harness::projects::on-changed",
+            crate::projects::clones::ON_CLONE_CHANGED_ID,
             "harness::on-engine-change",
             "harness::on-compose-operation",
             "harness::on-config-change",
@@ -3843,7 +3846,10 @@ pub(crate) mod tests {
             "voice::talk::push",
             "approval::let-through",
             "approval::set-mode",
-        ] {
+        ]
+        .iter()
+        .chain(crate::functions::project_clones::PERSONS)
+        {
             assert!(agent_call_forbidden(id), "{id} must be forbidden");
         }
         assert!(is_foreign_harness_control("claude::harness::release"));

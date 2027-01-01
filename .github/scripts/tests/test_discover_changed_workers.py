@@ -129,6 +129,19 @@ def test_a_shared_case_table_runs_the_worker_that_reads_it(
     assert reader not in payload["source_changed"]
 
 
+def test_the_list_of_addresses_runs_both_of_its_readers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    path = "ide/tests/fixtures/repository-addresses.json"
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"ide", "harness"} <= set(payload["changed_workers"])
+    assert "harness" not in payload["source_changed"]
+
+
 @pytest.mark.parametrize(
     "path", ["iii-permissions.yaml", "approval-gate/Cargo.toml", "approval-gate/src/decision.rs"]
 )

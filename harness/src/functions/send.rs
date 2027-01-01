@@ -1128,6 +1128,16 @@ async fn start_with_delivery_lock(
     {
         check_folder(&hold, &options)?;
     }
+    let root = working_root(&cfg, &options, prev.as_ref(), existing_metadata.as_ref());
+    let metadata = send_metadata(existing_metadata.as_ref(), req.session.as_ref());
+    let member_of = crate::projects::clones::member_of(metadata);
+    // Boxed: a send's future is deep.
+    Box::pin(crate::projects::clones::refuse_turn(
+        deps,
+        member_of,
+        root.as_deref(),
+    ))
+    .await?;
     // A policy that asks holds from the message that brings it on, also for
     // the turn it joins and the turns the queue starts after that one.
     if options.functions.as_ref().is_some_and(FunctionPolicy::asks)
@@ -1373,38 +1383,11 @@ async fn start_with_delivery_lock(
     // Membership on send (D8): a conversation without `project_id` whose
     // working folder belongs to a project joins it before its turn, through
     // session::patch-meta. `"none"` (kept out on purpose) is never stamped.
-    let stamp_root = options
-        .filesystem_root()
-        .map(str::to_string)
-        .or_else(|| {
-            prev.as_ref()
-                .and_then(|record| record.options.filesystem_root())
-                .map(str::to_string)
-        })
-        .or_else(|| {
-            existing_metadata
-                .as_ref()
-                .and_then(|m| m.get(crate::types::turn::FS_SCOPE_KEY))
-                .and_then(|scope| scope.get("root"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .or_else(|| {
-            prev.is_none()
-                .then(|| cfg.resolved_default_filesystem_root())
-                .flatten()
-        });
     let known_metadata = existing_metadata
         .as_ref()
         .or(metadata.as_ref().and_then(Value::as_object));
-    super::projects::stamp_on_send(
-        deps,
-        &session,
-        &session_id,
-        known_metadata,
-        stamp_root.as_deref(),
-    )
-    .await;
+    super::projects::stamp_on_send(deps, &session, &session_id, known_metadata, root.as_deref())
+        .await;
     // Entry id: idempotent when a dedupe key is set.
     let entry_id = req
         .idempotency_key
@@ -1472,6 +1455,32 @@ async fn start_with_delivery_lock(
     })
 }
 
+/// The folder a send's turn works in: its own, the last turn's, the session's,
+/// or for a first turn the default one.
+fn working_root(
+    cfg: &WorkerConfig,
+    options: &TurnOptions,
+    prev: Option<&TurnRecord>,
+    metadata: Option<&serde_json::Map<String, Value>>,
+) -> Option<String> {
+    let of_session = || {
+        metadata?
+            .get(crate::types::turn::FS_SCOPE_KEY)?
+            .get("root")?
+            .as_str()
+    };
+    options
+        .filesystem_root()
+        .or_else(|| prev?.options.filesystem_root())
+        .or_else(of_session)
+        .map(str::to_string)
+        .or_else(|| {
+            prev.is_none()
+                .then(|| cfg.resolved_default_filesystem_root())
+                .flatten()
+        })
+}
+
 /// Label the send's own root span with the message preview. The turn step
 /// stamps the same `iii.tag.message` through baggage, but only once the queue
 /// delivers it — well after `execute harness::send` has closed and been
@@ -1529,9 +1538,10 @@ pub async fn inject(
     entry_id: Option<&str>,
     origin: Option<&Value>,
 ) -> Result<StartOutcome, HarnessError> {
-    if let Some(stored) = deps.session().await.stored(session_id).await? {
+    let stored = deps.session().await.stored(session_id).await?;
+    if let Some(stored) = &stored {
         ensure_writable(&stored.metadata, session_id)?;
-        if super::harnesses::wanted_harness(None, Some(session_id), Some(&stored))?
+        if super::harnesses::wanted_harness(None, Some(session_id), Some(stored))?
             != super::harnesses::III
         {
             // Boxed like the delivery below: an observer's fire wraps this.
@@ -1541,15 +1551,33 @@ pub async fn inject(
     }
     let cfg = deps.cfg().await;
 
-    let options = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
+    let last = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
         .await?
-        .map(|rec| rec.options)
         .ok_or_else(|| {
             HarnessError::InvalidRequest(format!(
                 "cannot deliver notification to session `{session_id}`: it has no prior turn to \
                  inherit model/options from"
             ))
         })?;
+    let options = last.options;
+    // It goes on where it worked before, whatever project it is in by now. Nobody
+    // can send this again: where no turn may start, it stays for the next one.
+    let waits = crate::projects::clones::refuse_turn(deps, None, options.filesystem_root()).await;
+    if let Err(why) = waits {
+        tracing::info!(session_id, %why, "a notice waits for the next turn");
+        let session = deps.session().await;
+        session
+            .append(session_id, &message, entry_id, None, origin)
+            .await?;
+        return Ok(StartOutcome {
+            session_id: session_id.to_string(),
+            turn_id: last.turn_id,
+            merged: false,
+            queued: true,
+            deduplicated: false,
+            reasoning: None,
+        });
+    }
 
     let lineage = TurnLineage::default();
     boxed(|| {

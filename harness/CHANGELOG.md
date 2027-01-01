@@ -41,6 +41,24 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **A project remembers the account its repository was cloned with**, as the
+  `ide` worker names it, in the store alone; answers and events name only the
+  worker and the repository's number, while it is cloned. A clone with an account that the
+  `ide` worker has lost doesn't start again with this computer's login:
+  `retry-clone` says `account_needed`, a screen of iii starts it for the person,
+  and `retry-clone` takes that one with its `clone_id`.
+- **A project from a repository's address, or from nothing.**
+  `harness::projects::clone` has the `ide` worker clone a repository in the
+  background. The project is there at once; `clone` in every answer says how far
+  it is, and `harness::projects::on-changed` tells when it moves on.
+  `stop-clone` and `retry-clone` end it and start it again, and deleting the
+  project stops it. `harness::projects::create-new` makes a folder with a new
+  repository and a first commit. Both go to the new Chat setting
+  `projects_folder` (default: the home folder) unless told otherwise. No turn
+  starts in a project before its repository is there: `clone_unfinished`, for
+  every client, harness and sub-agent. They need an `ide` worker with
+  `shell::repository::*`; without one they say so, and everything else works as
+  before.
 - **`harness::harnesses::list` says which agents read a file's name in the
   sentence** (`capabilities.attachment_mentions`): an app writes
   `@attachment(id="…")` into a message only for those. iii's own does.
