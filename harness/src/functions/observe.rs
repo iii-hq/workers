@@ -2146,7 +2146,7 @@ pub(crate) const VALIDATOR_ADVICE: &str = "The harness calls a validator at the 
 /// The same, of the function an observer listens to. When the agent observes, no call
 /// is there yet: the gate is asked with no arguments, which says whether the function
 /// runs without asking at all. Whether the agent may hear a call that comes is asked
-/// then, with that call's arguments (`hears_source` in `observer_deliver.rs`).
+/// then, with that call's arguments (`may_hear` in `observer_deliver.rs`).
 pub(crate) const SOURCE_ADVICE: &str = "An observer hears the calls others make of a function, the \
      console's for the person too, so it has to be one that runs without asking. Observe an event \
      of its worker (`<worker>::on-<event>`), call the function yourself on a turn, or have an \

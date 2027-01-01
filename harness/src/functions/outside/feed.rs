@@ -13,7 +13,9 @@
 //! It is judged as the agent's own `harness::observe` is in a turn, and again while
 //! it goes on: rules made tighter, or a conversation deleted, end it. What was said is
 //! good for [`JUDGED_FOR`], and for no event once the harness heard of a change
-//! ([`Changes`]).
+//! ([`Changes`]). A call of a source that is not an event is asked about by itself too,
+//! with its own arguments ([`may_hear`], the rule of what agents observe): a no keeps
+//! that one back, and ends nothing.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,7 +37,8 @@ use super::{No, check, hooked, observation, observing, record_of};
 use crate::bindings::SourceSpec;
 use crate::deps::Deps;
 use crate::functions::observe::OBSERVE_ID;
-use crate::functions::observer_deliver::{DeliverInput, Origin, delivered, heard_by};
+use crate::functions::observer_deliver::{DeliverInput, Origin, delivered, heard_by, may_hear};
+use crate::stack::boxed;
 use crate::types::turn::TurnRecord;
 
 pub const FEED_ID: &str = "harness::outside::feed";
@@ -225,9 +228,13 @@ fn coded(error: Error) -> ObserveRejection {
 /// An event as the code of a widget reads it, or `None` when it hears nothing of it.
 /// Each one passes here, once, and leaves no other way: what a widget may not read of
 /// it is cut here.
-async fn heard_here(deps: &Deps, args: &FeedArgs, heard: Heard) -> Option<Value> {
-    let Heard { event, origin } = heard;
-    if let Some(origin) = &origin
+async fn heard_here(
+    deps: &Deps,
+    args: &FeedArgs,
+    event: Value,
+    origin: Option<&Origin>,
+) -> Option<Value> {
+    if let Some(origin) = origin
         && heard_by(deps, origin, &args.session_id).await.is_err()
     {
         return None;
@@ -283,6 +290,7 @@ impl Feeds {
             tokio::spawn(self.clone().passes_on(
                 observer.clone(),
                 args.clone(),
+                source,
                 changes,
                 judged,
                 waiting,
@@ -373,32 +381,47 @@ impl Feeds {
         self,
         observer: Observer,
         args: FeedArgs,
+        source: SourceSpec,
         changes: Changes,
         mut judged: Judged,
         mut heard: mpsc::Receiver<Heard>,
     ) {
         let deps = &self.deps;
-        'events: while let Some(heard) = heard.recv().await {
-            let Some(event) = heard_here(deps, &args, heard).await else {
+        'events: while let Some(Heard { event, origin }) = heard.recv().await {
+            let origin = origin.as_ref();
+            let Some(event) = heard_here(deps, &args, event, origin).await else {
                 continue;
             };
             let mut old = judged.asked.elapsed() >= self.judged_for;
-            while old || judged.seen != changes.now() {
-                let asks = Judged {
-                    asked: Instant::now(),
-                    seen: changes.now(),
-                };
-                match allowed(deps, &args).await {
-                    Ok(_) => (judged, old) = (asks, false),
-                    // Nobody says yes now. Whoever does may be back for the next one.
-                    Err(No("gate_away", why)) => {
-                        tracing::warn!(by = %args.by, function_id = %args.function_id, "an event was not passed on: {why}");
-                        continue 'events;
+            loop {
+                while old || judged.seen != changes.now() {
+                    let asks = Judged {
+                        asked: Instant::now(),
+                        seen: changes.now(),
+                    };
+                    match allowed(deps, &args).await {
+                        Ok(_) => (judged, old) = (asks, false),
+                        // Nobody says yes now. Whoever does may be back for the next one.
+                        Err(No("gate_away", why)) => {
+                            tracing::warn!(by = %args.by, function_id = %args.function_id, "an event was not passed on: {why}");
+                            continue 'events;
+                        }
+                        Err(No(code, why)) => {
+                            observer.reject(code, why);
+                            return;
+                        }
                     }
-                    Err(No(code, why)) => {
-                        observer.reject(code, why);
-                        return;
-                    }
+                }
+                // After the rules, whose no ends the observer: this one keeps back the
+                // call alone.
+                let hears = boxed(|| may_hear(deps, &source, &args.session_id, origin));
+                if let Err(why) = hears.await {
+                    tracing::warn!(by = %args.by, function_id = %args.function_id, "a call was not passed on: {why}");
+                    continue 'events;
+                }
+                // A yes is good for no longer than the rules it went by.
+                if judged.seen == changes.now() {
+                    break;
                 }
             }
             let feeding = Feeding {

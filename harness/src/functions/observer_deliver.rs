@@ -140,6 +140,10 @@ pub fn delivered(
                     .caller
                     .as_ref()
                     .and_then(|caller| caller.worker_name.clone()),
+                handler: envelope
+                    .caller
+                    .as_ref()
+                    .and_then(|caller| caller.function_id.clone()),
                 session: envelope
                     .metadata
                     .as_ref()
@@ -162,7 +166,7 @@ pub fn delivered(
     }
 }
 
-/// Who made an observed call, and with what: what [`admits`] and [`hears_source`]
+/// Who made an observed call, and with what: what [`admits`] and [`may_hear`]
 /// decide delivery on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origin {
@@ -170,6 +174,9 @@ pub struct Origin {
     pub function_id: String,
     /// The calling worker's name, as the engine stamped it.
     pub worker_name: Option<String>,
+    /// The handler the call was made from, as the calling worker says it. None for
+    /// a call made from no handler.
+    pub handler: Option<String>,
     /// The harness session the call was made for, from its call metadata. None
     /// for one that only decides something ([`CHECK_STAMP`]), which is nobody's
     /// to hear of.
@@ -181,6 +188,9 @@ pub struct Origin {
 
 /// pub/sub's function: a topic crosses sessions by design.
 pub(crate) const PUBLISH_FN: &str = "publish";
+
+/// In front of every function of the approval gate.
+const GATE_FUNCTIONS: &str = "approval::";
 
 /// How many parents [`admits`] walks up from a calling session.
 const MAX_LINEAGE: usize = 64;
@@ -235,12 +245,24 @@ where
 
 /// [`admits`], of a call this harness may have made. The one place that says whose
 /// calls a conversation hears: its bindings ask here, and so does what is observed
-/// for it outside a turn ([`super::outside::feed`]).
+/// for it outside a turn ([`super::outside::feed`]). Nobody hears what the approval
+/// gate asks of a function: it reads the session's settings to answer [`may_hear`],
+/// which, told of that read, would ask again. The gate is known by its worker's name,
+/// and by the handler it calls from: a compose file may name its container otherwise.
 pub(crate) async fn heard_by(
     deps: &Deps,
     origin: &Origin,
     owner: &str,
 ) -> Result<(), DeliverResult> {
+    let from_gate = |handler: &str| handler.starts_with(GATE_FUNCTIONS);
+    let gates = origin.worker_name.as_deref() == Some(GATE_WORKER)
+        || origin.handler.as_deref().is_some_and(from_gate);
+    if gates && hears_others_calls(&origin.function_id) {
+        return Err(DeliverResult::stopped(
+            "caller",
+            "the approval gate's own calls are not delivered",
+        ));
+    }
     let own = crate::engine_worker_name();
     admits(origin, owner, &own, |session| parent_session(deps, session)).await
 }
@@ -304,61 +326,19 @@ async fn is_its_own_echo(
 /// The gate of the record [`hears_source`] leaves.
 const SOURCE_GATE: &str = "source";
 
-/// Whether the owner may hear this call of the function it observes: one the approval
-/// gate allows with the same arguments. Asked before each delivery, for a rule of the
-/// gate can allow only some arguments, what the agent may do can have changed, and
-/// nobody asked about a binding an earlier harness stored. Where there is a gate, a
-/// call whose arguments are not known is not heard, as that of a source that delivers
-/// itself. The binding stays: the next call may be allowed, and a state worker that is
-/// away for a moment takes nothing from the agent.
+/// Whether the owner may hear this call of the function it observes ([`may_hear`]).
+/// The binding stays: the next call may be allowed, and a state worker that is away
+/// for a moment takes nothing from the agent.
 async fn hears_source(
     deps: &Deps,
     binding: &Binding,
     origin: Option<&Origin>,
 ) -> Result<(), DeliverResult> {
-    use crate::functions::observe::{SOURCE_ADVICE, Verdict, approval_verdict, authorize_source};
-    let hears = |source: &&SourceSpec| hears_others_calls(&source.function_id);
-    let Some(source) = binding.source.as_ref().filter(hears) else {
+    let Some(source) = &binding.source else {
         return Ok(());
     };
-    // The gate reads the session's settings to answer. Told of that read, this
-    // would ask again.
-    if origin.and_then(|origin| origin.worker_name.as_deref()) == Some(GATE_WORKER) {
-        return Err(DeliverResult::stopped(
-            "caller",
-            "the approval gate's own calls are not delivered",
-        ));
-    }
-    let (function_id, namespace) = (&source.function_id, source.namespace.as_deref());
-    let session_id = &binding.owner.session_id;
-    let allowed = async {
-        let now = crate::limits::read_now(deps, session_id).await?;
-        let limits = now.filter(FunctionPolicy::asks);
-        if let Some(limits) = &limits {
-            authorize_source(&CompiledPolicy::from(Some(limits)), namespace, function_id)
-                .map_err(|e| e.to_string())?;
-        }
-        let limited = limits.is_some();
-        // The gate's rules read arguments by name, and `null` as none given.
-        let input = origin.and_then(|origin| origin.input.as_ref());
-        let arguments = input.filter(|input| input.is_object() || input.is_null());
-        let verdict =
-            approval_verdict(deps, function_id, namespace, session_id, arguments, limited);
-        match verdict.await {
-            Ok(Verdict::Allow) => Ok(()),
-            // Without the gate's reason: a policy words it, and may quote the call.
-            Ok(Verdict::Withheld { verdict, .. }) => Err(format!(
-                "a call of `{function_id}` is `{verdict}` for this session. {SOURCE_ADVICE}"
-            )),
-            // What to do goes with it: the entry is all the agent and the person see.
-            Err(problem) => Err(format!(
-                "could not check whether a call of `{function_id}` needs approval ({problem}). \
-                 The next call is asked about again. To hear this worker without that, observe \
-                 its event (`<worker>::on-<event>`)."
-            )),
-        }
-    };
-    let Err(reason) = allowed.await else {
+    let hears = may_hear(deps, source, &binding.owner.session_id, origin);
+    let Err(reason) = hears.await else {
         return Ok(());
     };
     let skip = Skip {
@@ -368,6 +348,51 @@ async fn hears_source(
     };
     // Nothing of the call goes on the record.
     Err(record_stop(deps, binding, &Value::Null, skip, None).await)
+}
+
+/// Whether the conversation `session_id`, which observes `source`, may hear this call
+/// of it: one the approval gate allows with the same arguments. Asked before each
+/// delivery, for a rule of the gate can allow only some arguments, what the agent may
+/// do can have changed, and nobody asked about a binding an earlier harness stored.
+/// Where there is a gate, a call whose arguments are not known is not heard, as that
+/// of a source that delivers itself. An event is there to be heard. The one place that
+/// says so: the bindings ask here, and so does what is observed for a conversation
+/// outside a turn ([`super::outside::feed`]). The reason holds nothing of the call.
+pub(crate) async fn may_hear(
+    deps: &Deps,
+    source: &SourceSpec,
+    session_id: &str,
+    origin: Option<&Origin>,
+) -> Result<(), String> {
+    use crate::functions::observe::{SOURCE_ADVICE, Verdict, approval_verdict, authorize_source};
+    if !hears_others_calls(&source.function_id) {
+        return Ok(());
+    }
+    let (function_id, namespace) = (&source.function_id, source.namespace.as_deref());
+    let now = crate::limits::read_now(deps, session_id).await?;
+    let limits = now.filter(FunctionPolicy::asks);
+    if let Some(limits) = &limits {
+        authorize_source(&CompiledPolicy::from(Some(limits)), namespace, function_id)
+            .map_err(|e| e.to_string())?;
+    }
+    let limited = limits.is_some();
+    // The gate's rules read arguments by name, and `null` as none given.
+    let input = origin.and_then(|origin| origin.input.as_ref());
+    let arguments = input.filter(|input| input.is_object() || input.is_null());
+    let verdict = approval_verdict(deps, function_id, namespace, session_id, arguments, limited);
+    match verdict.await {
+        Ok(Verdict::Allow) => Ok(()),
+        // Without the gate's reason: a policy words it, and may quote the call.
+        Ok(Verdict::Withheld { verdict, .. }) => Err(format!(
+            "a call of `{function_id}` is `{verdict}` for this session. {SOURCE_ADVICE}"
+        )),
+        // What to do goes with it: the entry is all the agent and the person see.
+        Err(problem) => Err(format!(
+            "could not check whether a call of `{function_id}` needs approval ({problem}). \
+             The next call is asked about again. To hear this worker without that, observe \
+             its event (`<worker>::on-<event>`)."
+        )),
+    }
 }
 
 /// The parent session of `session_id`, from its turn record; an error when
@@ -1606,6 +1631,7 @@ mod tests {
         let call = |session: Option<&str>| Origin {
             function_id: "shop::restock".into(),
             worker_name: Some("shop".into()),
+            handler: None,
             session: session.map(str::to_string),
             input: None,
         };
@@ -2451,7 +2477,8 @@ mod tests {
     fn an_envelope_names_its_origin() {
         let mut envelope = envelope_of("sub_6", json!({ "n": 6 }));
         envelope["function_id"] = json!("coder::read-file");
-        envelope["caller"] = json!({ "worker_id": "w-1", "worker_name": "harness" });
+        envelope["caller"] = json!({ "worker_id": "w-1", "worker_name": "harness",
+            "function_id": "harness::send" });
         envelope["metadata"] = json!({ SESSION_STAMP: "s_a" });
         let (_, _, origin) = delivered(envelope.clone(), Some(&json!({ "__binding": "sub_6" })));
         assert_eq!(
@@ -2459,6 +2486,7 @@ mod tests {
             Some(Origin {
                 function_id: "coder::read-file".into(),
                 worker_name: Some("harness".into()),
+                handler: Some("harness::send".into()),
                 session: Some("s_a".into()),
                 input: Some(json!({ "scope": "run", "key": "go" })),
             })
@@ -2479,6 +2507,7 @@ mod tests {
             Some(Origin {
                 function_id: "coder::read-file".into(),
                 worker_name: None,
+                handler: None,
                 session: None,
                 input: Some(Value::Null),
             })
@@ -2504,6 +2533,7 @@ mod tests {
         Origin {
             function_id: function_id.into(),
             worker_name: worker_name.map(str::to_string),
+            handler: None,
             session: session.map(str::to_string),
             input: None,
         }

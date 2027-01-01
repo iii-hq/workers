@@ -3,6 +3,8 @@
 use super::outside::{GATE, on, runs};
 use super::*;
 use crate::functions::outside::feed::{FEED_ID, ON_EVENT_ID, register_judging_every};
+use crate::functions::outside::{Decision, JudgeRequest, judge};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const EVALUATE: &str = "approval::evaluate";
@@ -370,4 +372,324 @@ async fn a_gate_that_is_away_for_a_moment_ends_nothing() {
     // Once as it was observed, and for each event. A test beside this one writes the
     // record of an `s` of its own, which counts as a change of this one.
     assert!(runs(&calls, EVALUATE) >= 4);
+}
+
+/// A source that is not an event: an observer hears what others ask of it.
+const READ: &str = "photos::read";
+
+/// A call of [`READ`] that `worker` made with `input`. What it answered is `input` too.
+fn read_by(worker: &str, input: Value) -> Value {
+    let mut call = call_of(worker, None, input.clone());
+    call["data"]["function_id"] = json!(READ);
+    call["data"]["input"] = input;
+    call
+}
+
+async fn observes_reads(deps: &Deps, judged_for: Duration) {
+    observes_judging_every(deps, json!({ "function_id": READ }), judged_for).await;
+}
+
+/// The events go by, one after the other.
+async fn come(deps: &Deps, events: &[Value]) {
+    engine_sends(deps, json!(events)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+}
+
+/// A project with a gate that allows what `asks_about` doesn't name.
+fn gated(asks_about: Value) -> Value {
+    let mut engine = engine();
+    engine[PRE_CALL] = json!({ "decision": "continue", "targets": [GATE] });
+    engine[EVALUATE] = json!({ "verdict": "allow" });
+    engine["asks_about"] = asks_about;
+    engine
+}
+
+/// What the gate was asked about [`READ`]: the arguments.
+fn asked_of_reads(calls: &[(String, Value)]) -> Vec<&Value> {
+    let asked = told(calls, EVALUATE).into_iter();
+    asked
+        .filter(|asked| asked["function_id"] == READ)
+        .map(|asked| &asked["arguments"])
+        .collect()
+}
+
+/// Longer than a test: what the rules said as it was observed holds on.
+const FOREVER: Duration = Duration::from_secs(600);
+
+/// The gate allows the agent's own `harness::observe`, and asks the person about the
+/// function that it would hear.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_function_the_gate_asks_about_is_not_observed() {
+    let engine = gated(json!([{ "function_id": READ }]));
+    let (judged, calls) = on(engine, |deps| async move {
+        observes_reads(&deps, FOREVER).await;
+        assert!(!deps.iii.is_observed(FEED_ID));
+        let observe = JudgeRequest {
+            session_id: "s".into(),
+            function_id: READ.into(),
+            observe: true,
+            ..JudgeRequest::default()
+        };
+        judge(&deps, observe).await.unwrap()
+    })
+    .await;
+    assert_eq!(answered(&calls), [json!("not_allowed")]);
+    let sources = told(&calls, "observe");
+    assert!(sources.iter().all(|one| one["id"] != OURS), "{sources:?}");
+    assert_eq!(judged.decision, Decision::Deny, "{judged:?}");
+    let reason = judged.reason.unwrap();
+    for part in [
+        "needs_approval",
+        "no rule allows it",
+        "<worker>::on-<event>",
+    ] {
+        assert!(reason.contains(part), "{reason}");
+    }
+}
+
+/// A rule can allow a function for some arguments alone, so the gate judges the very
+/// call. One that it would ask about is not passed on, and takes nothing of the next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_is_passed_on_when_the_gate_allows_it_with_its_own_arguments() {
+    let given = ["Lisbon", "Private", "Porto"].map(|album| json!({ "album": album }));
+    let [lisbon, private, porto] = &given;
+    let engine = gated(json!([{ "function_id": READ, "arguments": private }]));
+    let events = given.clone().map(|input| read_by("ade", input));
+    let (_, calls) = on(engine, |deps| async move {
+        observes_reads(&deps, FOREVER).await;
+        come(&deps, &events).await;
+        assert!(deps.iii.is_observed(FEED_ID));
+    })
+    .await;
+    assert_eq!(passed_on(&calls), [lisbon.clone(), porto.clone()]);
+    let asked = asked_of_reads(&calls);
+    assert_eq!(asked[0], &json!({}), "as it is observed there is no call");
+    for input in &given {
+        assert!(asked.contains(&input), "{asked:?}");
+    }
+    assert_eq!(answered(&calls), [Value::Null]);
+}
+
+/// The gate reads the conversation's settings to answer. Told of that, this would ask
+/// it again, so its call asks nobody, also when it is time to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_of_the_gates_own_is_not_passed_on() {
+    let input = json!({ "album": "Lisbon" });
+    for (worker, hears) in [("approval-gate", false), ("ade", true)] {
+        let event = read_by(worker, input.clone());
+        let (_, calls) = on(gated(json!([])), |deps| async move {
+            observes_reads(&deps, JUDGED_FOR).await;
+            tokio::time::sleep(JUDGED_FOR).await;
+            come(&deps, &[event]).await;
+            assert!(deps.iii.is_observed(FEED_ID));
+        })
+        .await;
+        assert_eq!(passed_on(&calls).contains(&input), hears, "{worker}");
+        let asked = asked_of_reads(&calls);
+        assert_eq!(asked.len() > 1, hears, "{worker}: {asked:?}");
+    }
+}
+
+/// The record of the conversation is another now, and the harness isn't told.
+async fn record_becomes(deps: &Deps, change: impl FnOnce(&mut Value)) {
+    let turn = crate::state::get_turn(&deps.iii, "s", 2_000).await;
+    let mut turn = json!(turn.unwrap().unwrap());
+    change(&mut turn);
+    let set = json!({ "scope": "harness_turn", "key": "s", "value": turn });
+    let set = CallRequest::new("state::set", set);
+    deps.iii.call(set).await.unwrap();
+}
+
+/// A no to one call keeps that one back. When the rules say no to the function, or the
+/// conversation is gone, the observer ends, and the widget reads why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_function_no_longer_allowed_ends_what_is_observed() {
+    let limits = |deny: &str| json!({ "allow": ["*"], "ask": ["mail::*"], "deny": [deny] });
+    // The gate says it whatever the arguments, by whether the conversation has limits.
+    let asks_when = |limited: bool| json!([{ "function_id": READ, "limited": limited }]);
+    for (functions, asks_about, then, code) in [
+        (
+            json!({ "allow": ["*"] }),
+            json!([]),
+            Some(limits("photos::*")),
+            "not_allowed",
+        ),
+        (
+            json!({ "allow": ["*"] }),
+            asks_when(true),
+            Some(limits("mail::burn")),
+            "not_allowed",
+        ),
+        (limits("mail::burn"), asks_when(false), None, "no_turn"),
+    ] {
+        let case = format!("{functions} {asks_about} {then:?}");
+        let mut engine = gated(asks_about);
+        engine["turn_functions"] = functions;
+        let [before, after] = ["before", "after"].map(|n| read_by("ade", json!({ "n": n })));
+        let (_, calls) = on(engine, |deps| async move {
+            observes_reads(&deps, JUDGED_FOR).await;
+            come(&deps, &[before]).await;
+            record_becomes(&deps, |turn| match then {
+                Some(functions) => turn["options"]["functions"] = functions,
+                None => *turn = Value::Null,
+            })
+            .await;
+            tokio::time::sleep(JUDGED_FOR).await;
+            come(&deps, &[after]).await;
+            assert!(!deps.iii.is_observed(FEED_ID));
+        })
+        .await;
+        assert_eq!(passed_on(&calls), [json!({ "n": "before" })], "{case}");
+        assert_eq!(answered(&calls), [Value::Null, json!(code)], "{case}");
+        let ended = told(&calls, "unobserve");
+        assert!(ended.iter().any(|one| one["id"] == OURS), "{case}");
+    }
+}
+
+/// What was said as it was observed still holds, and each call is held to the limits
+/// that the conversation has by then: by its lists, and by the gate, which is told that
+/// it has them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_is_held_to_the_limits_the_conversation_has_by_then() {
+    let [before, after] = ["before", "after"].map(|n| json!({ "n": n }));
+    let this_one = json!([{ "function_id": READ, "arguments": after, "limited": true }]);
+    for (limits, asks_about) in [
+        (
+            json!({ "allow": ["harness::*"], "ask": ["photos::*"] }),
+            json!([]),
+        ),
+        (json!({ "allow": ["*"], "ask": ["mail::*"] }), this_one),
+    ] {
+        let case = format!("{limits} {asks_about}");
+        let events = [&before, &after].map(|input| read_by("ade", input.clone()));
+        let (_, calls) = on(gated(asks_about), |deps| async move {
+            observes_reads(&deps, FOREVER).await;
+            come(&deps, &events).await;
+            record_becomes(&deps, |turn| turn["options"]["functions"] = limits).await;
+            come(&deps, &events[1..]).await;
+        })
+        .await;
+        let heard = [before.clone(), after.clone()];
+        assert_eq!(passed_on(&calls), heard, "the second came again: {case}");
+    }
+}
+
+/// Nobody can say that the gate allows a call when it isn't known what it was made
+/// with: a list and a plain value name no argument, and a source that delivers by
+/// itself doesn't say. In a project without a gate there is nobody to ask.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_whose_arguments_are_unknown_is_passed_on_only_without_a_gate() {
+    let unknown = [json!("all"), json!([{ "album": "Lisbon" }])];
+    let bare = json!({ "album": "Porto" });
+    // Called with nothing, which is known.
+    let known = [Value::Null, json!({ "album": "Faro" })];
+    for (engine, has_gate) in [(gated(json!([])), true), (engine(), false)] {
+        let mut events: Vec<_> = unknown.clone().map(|input| read_by("ade", input)).into();
+        events.push(delivery(bare.clone()));
+        events.extend(known.clone().map(|input| read_by("ade", input)));
+        let (_, calls) = on(engine, |deps| async move {
+            observes_reads(&deps, FOREVER).await;
+            come(&deps, &events).await;
+            assert!(deps.iii.is_observed(FEED_ID));
+        })
+        .await;
+        let mut expected = known.to_vec();
+        if !has_gate {
+            expected.splice(0..0, [&unknown[0], &unknown[1], &bare].map(Value::clone));
+        }
+        assert_eq!(passed_on(&calls), expected, "has a gate: {has_gate}");
+    }
+}
+
+/// Whether it is about the very call or about the function, as the rules are asked
+/// again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gate_that_cannot_be_asked_about_a_call_drops_that_one_alone() {
+    static AWAY_FOR: Mutex<Value> = Mutex::new(Value::Null);
+    let call = json!({ "n": 1 });
+    let asked = [Value::Null, call.clone(), json!({}), Value::Null];
+    let given = call.clone();
+    let (_, calls, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        gated(json!([])),
+        |function, data| {
+            function == EVALUATE
+                && data["function_id"] == READ
+                && data["arguments"] == *AWAY_FOR.lock().unwrap()
+        },
+        |deps| async move {
+            observes_reads(&deps, JUDGED_FOR).await;
+            for (at, away_for) in asked.into_iter().enumerate() {
+                *AWAY_FOR.lock().unwrap() = away_for;
+                tokio::time::sleep(JUDGED_FOR).await;
+                let mut event = read_by("ade", given.clone());
+                event["data"]["output"] = json!(at);
+                come(&deps, &[event]).await;
+            }
+            assert!(deps.iii.is_observed(FEED_ID));
+        },
+    )
+    .await;
+    assert_eq!(passed_on(&calls), [json!(0), json!(3)]);
+    assert_eq!(answered(&calls), [Value::Null]);
+}
+
+/// The gate's yes to a call is good for no longer than the rules it went by.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_is_asked_about_again_when_the_rules_change_meanwhile() {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    let call = read_by("ade", json!({ "n": 1 }));
+    let (_, calls, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        gated(json!([])),
+        |function, data| {
+            let about_the_call = function == EVALUATE && data["arguments"] == json!({ "n": 1 });
+            if !about_the_call {
+                return false;
+            }
+            // Its first answer is a yes, and the rules change before it is heard.
+            crate::state::turn_changes("s").fetch_add(1, Ordering::SeqCst);
+            ASKED.swap(true, Ordering::SeqCst)
+        },
+        |deps| async move {
+            observes_reads(&deps, FOREVER).await;
+            come(&deps, &[call]).await;
+            assert!(deps.iii.is_observed(FEED_ID));
+        },
+    )
+    .await;
+    assert_eq!(passed_on(&calls), [] as [Value; 0]);
+    let (function, call) = (json!({}), json!({ "n": 1 }));
+    let mut asked = asked_of_reads(&calls);
+    // A test beside this one may change the rules of an `s` of its own before the call.
+    asked.dedup();
+    assert_eq!(asked, [&function, &call, &function, &call]);
+}
+
+/// An event is there to be observed: nobody asks whether the agent may call it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_gate_is_asked_about_a_function_and_not_about_an_event() {
+    for (source, about) in [
+        (SOURCE, vec!["harness::observe"]),
+        (READ, vec!["harness::observe", READ]),
+    ] {
+        let mut event = read_by("ade", json!({ "n": 1 }));
+        event["data"]["function_id"] = json!(source);
+        let (_, calls) = on(gated(json!([])), |deps| async move {
+            observes(&deps, json!({ "function_id": source })).await;
+            tokio::time::sleep(JUDGED_FOR).await;
+            come(&deps, &[event]).await;
+        })
+        .await;
+        assert_eq!(passed_on(&calls), [json!({ "n": 1 })], "{source}");
+        let asked = told(&calls, EVALUATE).into_iter();
+        let asked: BTreeSet<_> = asked
+            .map(|asked| asked["function_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(asked, about.into_iter().collect(), "{source}");
+    }
 }

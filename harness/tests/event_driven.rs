@@ -470,6 +470,7 @@ fn called(source: &str, input: Option<Value>) -> Origin {
     Origin {
         function_id: source.into(),
         worker_name: Some("ade".into()),
+        handler: None,
         session: None,
         input,
     }
@@ -693,24 +694,31 @@ async fn an_observer_waits_for_limits_that_cannot_be_read() {
 
 /// To say whether an observer may hear a function, the approval gate reads the
 /// session's settings. Told of that read, an observer of `state::get` would bring
-/// about the next one.
+/// about the next one. The gate is known by its worker's name, and where a compose
+/// file names its container otherwise, by the handler it reads from.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_observer_does_not_hear_the_gates_own_calls() {
-    for (source, worker, delivers) in [
-        ("state::get", "approval-gate", false),
-        ("state::get", "ade", true),
-        ("state::on-changed", "approval-gate", true),
+    let evaluate = Some("approval::evaluate");
+    for (source, worker, handler, delivers) in [
+        ("state::get", "approval-gate", None, false),
+        ("state::get", "gate", evaluate, false),
+        ("state::get", "gate", None, true),
+        ("state::get", "ade", Some("ade::open"), true),
+        ("state::on-changed", "approval-gate", evaluate, true),
     ] {
+        let case = format!("{source} {worker} {handler:?}");
         let stack = Stack::new().await;
         stack.insert_binding(&observer_of(source));
         let mut origin = called(source, Some(json!({})));
         origin.worker_name = Some(worker.into());
+        origin.handler = handler.map(str::to_string);
         let result = hears(&stack, Some(&origin)).await;
-        assert_eq!(result.delivered, delivers, "{source} {worker}: {result:?}");
+        assert_eq!(result.delivered, delivers, "{case}: {result:?}");
         let store = stack.store.lock().unwrap();
-        assert!(!store.appended("e_obsskip_sub_source_source"), "{source}");
+        assert!(!store.appended("e_obsskip_sub_source_source"), "{case}");
         let asked = store.asked_about(source).len();
-        assert_eq!(asked, usize::from(worker == "ade"), "{source} {worker}");
+        let asks = delivers && source == "state::get";
+        assert_eq!(asked, usize::from(asks), "{case}");
     }
 }
 

@@ -38,6 +38,8 @@ use crate::error::HarnessError;
 use crate::hooks::runner::{PostCallOutcome, PreCallOutcome};
 use crate::limits::{self, OutsideTurn};
 use crate::policy::CompiledPolicy;
+use crate::stack::boxed;
+use crate::subscriptions::hears_others_calls;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::turn::{FunctionPolicy, TurnRecord};
@@ -382,11 +384,15 @@ async fn ruled(
         Ok(Verdict::Allow) => Ok(runs),
         Ok(Verdict::Withheld { verdict, .. }) if verdict == "needs_approval" => Ok(false),
         Ok(Verdict::Withheld { reason, .. }) => Err(No::new("not_allowed", reason)),
-        Err(problem) => {
-            tracing::warn!(function_id, error = %problem, "the approval gate could not be asked; the call is refused");
-            Err(No::new("gate_away", problem))
-        }
+        Err(problem) => Err(gate_away(function_id, problem)),
     }
+}
+
+/// Nobody could say. What is observed goes on through this one ([`feed`]), and ends on
+/// any other.
+fn gate_away(function_id: &str, problem: String) -> No {
+    tracing::warn!(function_id, error = %problem, "the approval gate could not be asked; the call is refused");
+    No::new("gate_away", problem)
 }
 
 /// An observation, as the agent's own `harness::observe` would say it.
@@ -403,7 +409,8 @@ fn observation(function_id: &str, args: &Value, filters: &Value) -> Value {
 /// Whether the conversation observes what `said` says by itself (`true`) or the
 /// person has to allow it: judged as its agent's own `harness::observe` is in a
 /// turn, by the rules of that call and by what an observer may read. With it, the
-/// source to observe.
+/// source to observe. A source that is not an event is also asked about at the gate, as
+/// there: it has to run without asking when it is given no arguments.
 async fn observing(
     deps: &Deps,
     record: &TurnRecord,
@@ -416,6 +423,31 @@ async fn observing(
     let source = source.map_err(|e| refused(e.to_string()))?;
     let namespace = crate::clients::engine::resolve_namespace(observe::OBSERVE_ID, None);
     let runs = ruled(deps, record, observe::OBSERVE_ID, &namespace, said, false).await?;
+    if hears_others_calls(&source.function_id) {
+        let (function_id, session_id) = (&source.function_id, &record.session_id);
+        let (namespace, nothing) = (source.namespace.as_deref(), json!({}));
+        let asks = policy.asks();
+        let verdict = boxed(|| {
+            observe::approval_verdict(
+                deps,
+                function_id,
+                namespace,
+                session_id,
+                Some(&nothing),
+                asks,
+            )
+        });
+        match verdict.await {
+            Ok(Verdict::Allow) => {}
+            Ok(Verdict::Withheld { verdict, reason }) => {
+                return Err(refused(format!(
+                    "{function_id} is `{verdict}` for this conversation: {reason}. {}",
+                    observe::SOURCE_ADVICE
+                )));
+            }
+            Err(problem) => return Err(gate_away(function_id, problem)),
+        }
+    }
     Ok((runs, source))
 }
 
