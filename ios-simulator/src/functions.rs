@@ -894,7 +894,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
             let steps = vec![(cmd("down"), held), (cmd("up"), 0)];
             bridge.play(steps, &act).await?;
         } else {
-            bridge.call(cmd(phase)).await?;
+            bridge.call(cmd(phase), &act).await?;
         }
         Ok(Ack { ok: true })
     });
@@ -946,7 +946,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
         // The live view awaits each call before sending the next, so plain
         // ordered writes are enough; waiting for the HID ack would halve
         // the drag rate.
-        bridge.send(cmd).await?;
+        bridge.send(cmd, &act).await?;
         Ok(Ack { ok: true })
     });
     register(iii, sim, CONTROL, |sim, req: ControlInput| async move {

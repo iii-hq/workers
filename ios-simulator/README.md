@@ -87,7 +87,9 @@ watching.
 
 - **What is under way ends first,** within 5 seconds: a swipe, a long press or a
   long text stops at its next step, and every finger, button and key that is
-  down is lifted.
+  down is lifted. It doesn't go on when control is given back either.
+- **Too late to take it:** a simulator that is being shut down, erased or deleted
+  is nobody's any more. Taking control is refused until that is done.
 - **Control ends by itself:** it lasts at most 60 seconds. The page renews it
   while its tab is visible after **Take control**, and with each touch otherwise.
 - **Who it is** they say with `holder`, a word of the console's own making, in

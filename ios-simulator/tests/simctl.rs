@@ -32,7 +32,8 @@ const PATIENCE: Duration = Duration::from_secs(60);
 
 /// `set/<udid>` holds a simulator's state. `refuse` makes the next boot fail
 /// with its text; `xcode-first` lets Xcode boot it a moment before; `keep` makes
-/// deleting fail.
+/// deleting fail. A recording that is to end goes on while there is `uncut`, and
+/// one that starts waits while there is `slow`.
 const XCRUN: &str = r#"#!/bin/sh
 cd "$DEVELOPER_DIR" && shift || exit 1
 case "$1" in
@@ -57,13 +58,37 @@ shutdown) echo Shutdown > "set/$2" ;;
 delete)
   if [ -e keep ]; then echo 'can not delete it' >&2; exit 1; fi
   rm "set/$2" ;;
+erase) : > erased ;;
+pbcopy) cat > pasteboard ;;
+io)
+  for film; do :; done
+  echo film > "$film"
+  : > filming
+  while [ -e slow ]; do sleep 0.1; done
+  trap 'while [ -e uncut ]; do sleep 0.1; done; exit' INT
+  echo 'Recording started' >&2
+  while :; do sleep 0.1; done ;;
+-O) cp ../bridge "$5"; chmod +x "$5" ;;
 esac
+"#;
+
+/// Stands in for the compiled `simbridge`: `sent` holds what reached it.
+const BRIDGE: &str = r#"#!/bin/sh
+echo '{"type":"ready","width":100,"height":200}'
+while read -r line; do
+  printf '%s\n' "$line" >> "$4/sent"
+  id=${line#*\"id\":}
+  [ "$id" = "$line" ] && continue
+  id=${id%%,*}; id=${id%%\}*}
+  printf '{"type":"done","id":%s}\n' "$id"
+done
 "#;
 
 static FOLDER: LazyLock<PathBuf> = LazyLock::new(|| {
     let dir = std::env::temp_dir().join(format!("ios-simulator-simctl-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("xcrun"), XCRUN).unwrap();
+    fs::write(dir.join("bridge"), BRIDGE).unwrap();
     fs::set_permissions(dir.join("xcrun"), fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
     // SAFETY: every test comes here before it does anything else, and only
@@ -71,6 +96,26 @@ static FOLDER: LazyLock<PathBuf> = LazyLock::new(|| {
     unsafe { std::env::set_var("PATH", path) };
     dir
 });
+
+/// A person without control, or a script.
+const SOMEBODY: Caller<'static> = Caller {
+    chat: None,
+    holder: None,
+};
+
+/// The udid of one of a Mac's own simulators.
+fn xcodes_own(n: u32) -> String {
+    format!("BBBBBBBB-0000-4000-8000-{n:012}")
+}
+
+/// Come back once `done`.
+async fn until(done: impl AsyncFn() -> bool) {
+    let since = std::time::Instant::now();
+    while !done().await {
+        assert!(since.elapsed() < PATIENCE, "it doesn't happen");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
 
 struct Mac {
     sim: Arc<Sim>,
@@ -88,8 +133,7 @@ impl Mac {
         let dir = FOLDER.join(format!("mac-{}", MACS.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir_all(dir.join("set")).unwrap();
         for n in 0..xcodes {
-            let udid = format!("BBBBBBBB-0000-4000-8000-{n:012}");
-            fs::write(dir.join("set").join(udid), "Shutdown").unwrap();
+            fs::write(dir.join("set").join(xcodes_own(n)), "Shutdown").unwrap();
         }
         let (address, wire, captured) = engine().await;
         let iii = Arc::new(register_worker(&address, InitOptions::default()));
@@ -133,14 +177,15 @@ impl Mac {
 
     async fn boot(&self, udid: &str, preview: bool) -> Result<String, String> {
         let tenant = self.sim.tenant(None)?;
-        let person = Caller {
-            chat: None,
-            holder: None,
-        };
         let key = tenant.key(udid);
-        let act = self.sim.controls.begin(&key, person, Doing::Using)?;
+        let act = self.sim.controls.begin(&key, SOMEBODY, Doing::Using)?;
         let device = self.sim.boot(&tenant, udid, preview, true, &act).await?;
         Ok(device.state)
+    }
+
+    fn state(&self, udid: &str) -> String {
+        let state = fs::read_to_string(self.dir.join("set").join(udid)).unwrap();
+        state.trim().to_string()
     }
 
     fn simulators(&self) -> usize {
@@ -277,6 +322,151 @@ async fn a_boot_that_was_not_the_pages_hides_no_later_one() {
     assert_eq!(mac.outside(&udid, "Booted").await["preview"], true);
 
     watching.abort();
+    mac.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_began_before_a_takeover_does_nothing_after_it() {
+    LazyLock::force(&FOLDER);
+    let mac = Mac::new(2).await;
+    let sim = &mac.sim;
+    let tenant = sim.tenant(None).unwrap();
+    let (on, off) = (xcodes_own(0), xcodes_own(1));
+    mac.boot(&on, true).await.unwrap();
+    // A person took control after it began, and left again.
+    let begun = |udid: &str| {
+        let key = tenant.key(udid);
+        let act = sim.controls.begin(&key, SOMEBODY, Doing::Using).unwrap();
+        assert!(sim.controls.ask(&key, "window", 60, false).changed);
+        assert!(sim.controls.ask(&key, "window", 0, false).changed);
+        act
+    };
+    let (act, off_act) = (begun(&on), begun(&off));
+    let ended = [
+        ("boot", sim.boot(&tenant, &on, true, true, &act).await.err()),
+        ("type", sim.type_text(&tenant, &on, "é", &act).await.err()),
+        (
+            "record",
+            sim.recording_start(&tenant, &on, &act).await.err(),
+        ),
+        ("shutdown", sim.shutdown(&tenant, &on, &act).await.err()),
+        ("delete", sim.delete(&tenant, &on, &act).await.err()),
+        ("erase", sim.erase(&tenant, &off, &off_act).await.err()),
+    ];
+    for (what, error) in ended {
+        let error = error.unwrap_or_else(|| panic!("{what} went on"));
+        assert!(error.starts_with("stopped: "), "{what}: {error}");
+    }
+    assert_eq!(mac.state(&on), "Booted");
+    for trace in ["pasteboard", "filming", "erased"] {
+        assert!(!mac.dir.join(trace).exists(), "{trace}");
+    }
+    mac.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_gets_control_of_a_simulator_that_is_about_to_go() {
+    LazyLock::force(&FOLDER);
+    let mac = Mac::new(2).await;
+    let tenant = mac.sim.tenant(None).unwrap();
+    for (n, deletes) in [(0, false), (1, true)] {
+        let udid = xcodes_own(n);
+        let key = tenant.key(&udid);
+        mac.boot(&udid, true).await.unwrap();
+        let act = mac.sim.controls.begin(&key, SOMEBODY, Doing::Using);
+        mac.sim
+            .recording_start(&tenant, &udid, &act.unwrap())
+            .await
+            .unwrap();
+        // Its movie takes a while to be finished.
+        fs::write(mac.dir.join("uncut"), "").unwrap();
+        let going = tokio::spawn({
+            let (sim, tenant, udid) = (mac.sim.clone(), tenant.clone(), udid.clone());
+            async move {
+                let key = tenant.key(&udid);
+                let act = sim.controls.begin(&key, SOMEBODY, Doing::Using)?;
+                if deletes {
+                    sim.delete(&tenant, &udid, &act).await
+                } else {
+                    sim.shutdown(&tenant, &udid, &act).await.map(drop)
+                }
+            }
+        });
+        until(async || !mac.sim.is_recording(&tenant.name, &udid).await).await;
+        let asked = mac.sim.control(&tenant, &udid, "window", 60, false).await;
+        assert!(asked.unwrap_err().contains("being shut down"));
+        assert!(mac.sim.controls.told(&key, None).is_none());
+        assert_eq!(mac.state(&udid), "Booted");
+
+        fs::remove_file(mac.dir.join("uncut")).unwrap();
+        going.await.unwrap().unwrap();
+        if !deletes {
+            assert_eq!(mac.state(&udid), "Shutdown");
+            let asked = mac.sim.control(&tenant, &udid, "window", 60, false).await;
+            assert!(asked.unwrap().changed);
+        }
+    }
+    assert_eq!(mac.simulators(), 1);
+    mac.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recording_stopped_while_it_starts_leaves_no_movie() {
+    LazyLock::force(&FOLDER);
+    let mac = Mac::new(1).await;
+    let tenant = mac.sim.tenant(None).unwrap();
+    let udid = xcodes_own(0);
+    let key = tenant.key(&udid);
+    mac.boot(&udid, true).await.unwrap();
+    fs::write(mac.dir.join("slow"), "").unwrap();
+    let act = mac.sim.controls.begin(&key, SOMEBODY, Doing::Using);
+    let starting = tokio::spawn({
+        let (sim, tenant, udid) = (mac.sim.clone(), tenant.clone(), udid.clone());
+        async move { sim.recording_start(&tenant, &udid, &act.unwrap()).await }
+    });
+    until(async || mac.dir.join("filming").exists()).await;
+    assert!(mac.sim.controls.ask(&key, "window", 60, false).changed);
+    fs::remove_file(mac.dir.join("slow")).unwrap();
+    let stopped = starting.await.unwrap().unwrap_err();
+    assert!(stopped.starts_with("stopped: "), "{stopped}");
+    assert!(!mac.sim.is_recording(&tenant.name, &udid).await);
+    let left = mac.sim.media_list(&tenant, None).await.unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    mac.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn control_that_ran_out_lifts_nothing_of_whoever_comes_next() {
+    LazyLock::force(&FOLDER);
+    let mac = Mac::new(1).await;
+    let tenant = mac.sim.tenant(None).unwrap();
+    let udid = xcodes_own(0);
+    let key = tenant.key(&udid);
+    mac.boot(&udid, true).await.unwrap();
+    let bridge = mac.sim.bridge(&tenant, &udid).await.unwrap();
+    let down = async |who: Caller<'_>, cmd: Value| {
+        let act = mac.sim.controls.begin(&key, who, Doing::Using).unwrap();
+        bridge.send(cmd, &act).await.unwrap();
+    };
+    assert!(mac.sim.controls.ask(&key, "window", 1, false).changed);
+    let window = Caller {
+        holder: Some("window"),
+        ..SOMEBODY
+    };
+    let button = json!({ "op": "button", "button": "home", "phase": "down" });
+    down(window, button).await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    let finger = json!({ "op": "touch", "phase": "down", "x": 1, "y": 1 });
+    down(SOMEBODY, finger).await;
+
+    let sweeping = tokio::spawn(mac.sim.clone().sweep_loop());
+    let sent = || fs::read_to_string(mac.dir.join("sent")).unwrap_or_default();
+    until(async || sent().contains(r#""phase":"up""#)).await;
+    let sent = sent();
+    let lifted: Vec<&str> = sent.lines().filter(|l| l.contains("up")).collect();
+    assert_eq!(lifted.len(), 1, "{sent}");
+    assert!(lifted[0].contains("button"), "{sent}");
+    sweeping.abort();
     mac.end().await;
 }
 

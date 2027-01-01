@@ -189,6 +189,9 @@ impl Sim {
             self.device(tenant, udid).await?;
         }
         let asked = self.controls.ask(&key, holder, seconds, if_free);
+        if let Some(why) = asked.refused {
+            return Err(why.into());
+        }
         if asked.changed {
             let sim = self.clone();
             let told = key.clone();
@@ -197,16 +200,17 @@ impl Sim {
                 self.controls.acts_end(&key).await;
                 self.end_a_chats_recording(tenant, udid).await;
             }
-            self.let_go(&key).await;
+            self.let_go(&key, asked.over).await;
         }
         Ok(asked)
     }
 
-    /// Whoever pressed something can't lift it any more.
-    async fn let_go(&self, key: &str) {
+    /// Whoever pressed something until the end of turn `over` can't lift it any
+    /// more.
+    async fn let_go(&self, key: &str, over: u64) {
         let (tenant, udid) = key.split_once('/').unwrap_or_default();
         if let Some(bridge) = self.bridges.find(tenant, udid) {
-            bridge.let_go().await;
+            bridge.let_go(over).await;
         }
     }
 
@@ -406,6 +410,7 @@ impl Sim {
         let lock = self.device_lock(udid);
         let _guard = lock.lock().await;
         let device = self.device(tenant, udid).await?;
+        act.check()?;
         if device.state == "Booted" || device.state == "Booting" {
             return Ok(device);
         }
@@ -493,7 +498,7 @@ impl Sim {
         if device.state != "Shutdown" {
             return Err("shut the simulator down before erasing it".into());
         }
-        act.check()?;
+        act.ends_it()?;
         tenant.set.run(&["erase", udid]).await?;
         self.poke.notify_one();
         self.device(tenant, udid).await
@@ -567,6 +572,7 @@ impl Sim {
                     .await
             }
             None => {
+                act.check()?;
                 self.pbcopy(tenant, udid, text).await?;
                 bridge
                     .play(
@@ -706,6 +712,7 @@ impl Sim {
             .await
             .map_err(|e| format!("create media folder: {e}"))?;
         let path_str = path.to_string_lossy().into_owned();
+        act.check()?;
         let mut child = tenant.set.spawn(&[
             "io",
             udid,
@@ -744,11 +751,18 @@ impl Sim {
         // Keep draining stderr so simctl never blocks on a full pipe.
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
         let mut recordings = self.recordings.lock().await;
-        if recordings.contains_key(&key) {
-            // A concurrent start won; drop ours.
+        let may_stay = if recordings.contains_key(&key) {
+            // A concurrent start won.
+            Err("this simulator is already recording".to_string())
+        } else {
+            // Whoever takes control from here on finds it and ends it.
+            act.check()
+        };
+        if let Err(refused) = may_stay {
+            // Nobody learns its name, so nothing of it is kept.
             let _ = child.kill().await;
             let _ = tokio::fs::remove_file(&path).await;
-            return Err("this simulator is already recording".into());
+            return Err(refused);
         }
         recordings.insert(
             key,
@@ -760,15 +774,6 @@ impl Sim {
                 by_a_chat: act.chat().is_some(),
             },
         );
-        // Whoever took control while it started looked for it in vain.
-        if let Err(stopped) = act.check() {
-            let ours = recordings.remove(&format!("{}/{udid}", tenant.name));
-            drop(recordings);
-            if let Some(recording) = ours {
-                let _ = self.finish_recording(&tenant.name, udid, recording).await;
-            }
-            return Err(stopped);
-        }
         Ok(name)
     }
 
@@ -1053,9 +1058,9 @@ impl Sim {
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
             self.bridges.sweep().await;
-            for (key, change) in self.controls.lapse() {
-                if change == "control" {
-                    self.let_go(&key).await;
+            for (key, change, over) in self.controls.lapse() {
+                if let Some(over) = over {
+                    self.let_go(&key, over).await;
                 }
                 self.tell(&key, change).await;
             }

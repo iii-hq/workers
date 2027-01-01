@@ -68,6 +68,8 @@ export function StorageDialog({
     const next = await readStorage(api)
     if (mine === question.current) setFound(next)
   }, [api])
+  const latest = useRef(read)
+  latest.current = read
 
   useEffect(() => {
     if (!open) return
@@ -88,7 +90,8 @@ export function StorageDialog({
     } catch (err) {
       setProblem(errorMessage(err))
     }
-    await read()
+    // The dialog may show another tenant by now.
+    await latest.current()
     setBusy(false)
   }
 

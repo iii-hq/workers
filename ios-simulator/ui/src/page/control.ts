@@ -2,7 +2,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { type Device, ON_ACTIVITY, type SimApi, type TouchPoint } from '../lib/api'
-import type { InputQueue } from './live'
+import type { InputQueue, May } from './live'
 
 /** The longest the worker lets control last without a word. */
 const HOLD_SECONDS = 60
@@ -25,20 +25,28 @@ export function useControl(api: SimApi, device: Device, input: InputQueue | null
   const { udid } = device
   const state: ControlState = !device.control ? 'free' : device.control.yours ? 'mine' : 'theirs'
   const [kept, setKept] = useState(false)
-  /** When this window was last given control; 0 when it has none. */
+  /** When this window last asked for control and got it; 0 when it has none. */
   const given = useRef(0)
+  /** How often it gave control back. An input from before that is dropped. */
+  const returned = useRef(0)
   /** One question at a time: giving back must not overtake taking. */
   const asking = useRef<Promise<unknown>>(Promise.resolve())
-  const live = useRef({ state, onError })
-  live.current = { state, onError }
+  const live = useRef({ onError })
+  live.current = { onError }
 
   /** Whether this window has control afterwards. */
   const ask = useCallback(
     (seconds: number, ifFree = false) => {
-      const answer = asking.current.then(async () => {
+      if (seconds === 0) {
+        returned.current++
         given.current = 0
+      }
+      const before = returned.current
+      const answer = asking.current.then(async () => {
+        const asked = Date.now()
         const control = await api.control(udid, seconds, ifFree)
-        if (control?.yours) given.current = Date.now()
+        // Given back meanwhile, this answer is an older one.
+        if (before === returned.current) given.current = control?.yours ? asked : 0
         return control?.yours === true
       })
       asking.current = answer.catch(() => {})
@@ -88,34 +96,46 @@ export function useControl(api: SimApi, device: Device, input: InputQueue | null
   /** The person's input, which takes control first and stops at somebody else's. */
   const driven = useMemo<InputQueue | null>(() => {
     if (!input) return null
-    let last = 0
-    const mayDrive = () => {
-      if (live.current.state === 'theirs') {
-        live.current.onError(THEIRS)
-        return false
-      }
-      const now = Date.now()
-      const has = now - given.current < HOLD_SECONDS * 1000
-      // Asked for already, and the answer is on its way.
-      if (has ? now - given.current < RENEW_MS : now - last < 1000) return true
-      last = now
-      touched.current = true
-      const renew = async () => {
-        if (!(await ask(HOLD_SECONDS, true))) live.current.onError(THEIRS)
-      }
-      // The first touch waits for control. Renewing it holds no touch up.
-      if (has) renew().catch((err) => live.current.onError(errorMessage(err)))
-      else input.run(renew)
-      return true
+    let renewing = false
+    const acquire = async () => {
+      const has = await ask(HOLD_SECONDS, true)
+      if (!has) live.current.onError(THEIRS)
+      return has
     }
-    let refused = false
+    /** For an input made now: without control it would go out in the middle of what an agent does. */
+    const mayDrive = (): May => {
+      touched.current = true
+      const before = returned.current
+      return async () => {
+        if (before !== returned.current) return false
+        const since = Date.now() - given.current
+        // The first touch waits for control. Renewing it holds no touch up.
+        if (since >= HOLD_SECONDS * 1000) return (await acquire()) && before === returned.current
+        if (since >= RENEW_MS && !renewing) {
+          renewing = true
+          acquire()
+            .catch((err) => live.current.onError(errorMessage(err)))
+            .finally(() => {
+              renewing = false
+            })
+        }
+        return true
+      }
+    }
+    let went = false
     return {
       touch(point: TouchPoint) {
-        if (point.phase === 'down') refused = !mayDrive()
-        if (!refused) input.touch(point)
+        const may = mayDrive()
+        input.touch(point, async () => {
+          // The rest of a touch is nothing without its start.
+          const goesOn = point.phase === 'down' || went
+          went = false
+          if (goesOn) went = await may()
+          return went
+        })
       },
       run(job) {
-        if (mayDrive()) input.run(job)
+        input.run(job, mayDrive())
       },
     }
   }, [input, ask])
