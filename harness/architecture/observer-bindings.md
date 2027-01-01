@@ -235,7 +235,7 @@ the still-active observer only when it reads the result itself.
    are not known where there is a gate: an envelope without `input`, one that is
    neither an object nor `null` (none given), a deliver hook's payload. The binding
    stays, and one `observer_fired` entry (`e_obsskip_<id>_source`, without the call
-   or the gate's reason, which may quote it) says why, however many calls are held
+   or the gate's reason or error, which may quote it) says why, however many calls are held
    back. A binding with `filters` gets no entry: the source sent the call because
    they matched it, so the entry would say what the call had in it. The event is
    read, and counted as read, only after this step. The gate's own calls (`caller.worker_name` is `approval-gate`) are dropped

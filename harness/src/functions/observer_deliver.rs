@@ -20,7 +20,7 @@
 //! Order is load-bearing:
 //!
 //! ```text
-//! resolve → caller check → stale-target check → spent check → filters → source check → private values → declared conditions → claim → project → dispatch → record
+//! resolve → caller check → stale-target check → spent check → source check → private values, filters → declared conditions → claim → project → dispatch → record
 //! ```
 //!
 //! The claim (the persisted fire count) lands BEFORE dispatch: a redelivered
@@ -47,7 +47,7 @@ use crate::conditions::{self, Skip};
 use crate::deps::Deps;
 use crate::hooks::gate::GATE_WORKER;
 use crate::policy::CompiledPolicy;
-use crate::private_form::{Held, Reader, clean_call, clean_text, clean_value};
+use crate::private_form::{Held, Reader, clean_call, clean_text, clean_value, for_the_log};
 use crate::subscriptions::{fired, hears_others_calls};
 use crate::types::message::AgentMessage;
 use crate::types::turn::{FunctionPolicy, TurnOptions};
@@ -356,12 +356,13 @@ async fn hears_source(
         return Ok(());
     };
     if filtered {
+        tracing::info!(binding = %binding.id, "a call was held back, and an observer with filters is not told");
         return Err(DeliverResult::stopped(SOURCE_GATE, "not a call it hears"));
     }
+    // The reason has none of a worker's words: nothing to cut.
     let skip = Skip {
         gate: SOURCE_GATE,
-        // The gate's error quotes what it likes of the call it was asked about.
-        reason: clean_text(deps, agent, reason).await,
+        reason,
         retire: false,
     };
     // Nothing of the call goes on the record.
@@ -377,8 +378,8 @@ async fn hears_source(
 /// says so: the bindings ask here, and so does what is observed for a conversation
 /// outside a turn ([`super::outside::feed`]). The gate gets the arguments as `reader`
 /// would read them: it is a worker, and a private value goes to none but the one that
-/// needs it. Of the reason only what the gate says when it fails may quote them, and
-/// whoever passes that on cuts it.
+/// needs it. What the gate says when it fails may quote them, so it goes to the log
+/// and not into the reason.
 pub(crate) async fn may_hear(
     deps: &Deps,
     source: &SourceSpec,
@@ -403,9 +404,9 @@ pub(crate) async fn may_hear(
     let input = origin.and_then(|origin| origin.call.get("input"));
     let arguments = input.filter(|input| input.is_object() || input.is_null());
     // Not counted as read: the gate may say no. Where nobody can cut them, they are
-    // not known.
+    // not known, and the entry about the call says so.
     let arguments = match arguments {
-        Some(arguments) => clean_value(deps, reader.counting(false), arguments.clone())
+        Some(arguments) => clean_call(deps, reader.counting(false), arguments.clone())
             .await
             .ok(),
         None => None,
@@ -419,11 +420,23 @@ pub(crate) async fn may_hear(
             "a call of `{function_id}` is `{verdict}` for this session. {SOURCE_ADVICE}"
         )),
         // What to do goes with it: the entry is all the agent and the person see.
-        Err(problem) => Err(format!(
-            "could not check whether a call of `{function_id}` needs approval ({problem}). \
-             The next call is asked about again. To hear this worker without that, observe \
-             its event (`<worker>::on-<event>`)."
-        )),
+        Err(problem) => {
+            // Asked about a call, the gate may quote it in its error. Asked about none,
+            // it has nothing of one, and what is wrong is that it is not known.
+            let why = match arguments {
+                None => format!(" ({problem})"),
+                Some(_) => {
+                    let problem = for_the_log(&problem);
+                    tracing::warn!(%function_id, session = %session_id, "the approval gate did not answer about an observed call: {problem}");
+                    String::new()
+                }
+            };
+            Err(format!(
+                "could not check whether a call of `{function_id}` needs approval{why}. The \
+                 next call is asked about again. To hear this worker without that, observe \
+                 its event (`<worker>::on-<event>`)."
+            ))
+        }
     }
 }
 
@@ -639,7 +652,10 @@ async fn fire(
     let unmatched = || DeliverResult::stopped("filter", "not a call it observes");
     // The gate before the event is read: what the agent does not hear uses up
     // nothing of what it may still read. Boxed: its future is deep.
-    let hears = hears_source(deps, &binding, agent, filters.is_some(), origin);
+    let filtered = filters
+        .and_then(Value::as_object)
+        .is_some_and(|paths| !paths.is_empty());
+    let hears = hears_source(deps, &binding, agent, filtered, origin);
     if let Err(stopped) = Box::pin(hears).await {
         return Ok(stopped);
     }
@@ -2701,10 +2717,10 @@ mod tests {
     }
 
     /// The gate is a worker too: it is asked with the value cut out, and of no call
-    /// where nobody could cut it. An observer with filters is not told of a call that
-    /// is held back, which would say what the call had in it, and no other reads a
-    /// value in the gate's own words. What the agent does not hear uses up nothing of
-    /// what it may still read.
+    /// where nobody could cut it. The entry about a call that is held back has nothing
+    /// of the call in it, not in the gate's own words either. An observer with filters
+    /// gets none: the source sent the call because they matched it. What the agent does
+    /// not hear uses up nothing of what it may still read.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_call_the_gate_holds_back_tells_no_value() {
         use crate::side_chat::tests::{Fake, MAIN};
@@ -2712,16 +2728,19 @@ mod tests {
             json!({ "input.key": { "$eq": KEY } }),
             json!({ "input.total": { "$gte": 500 } }),
         );
-        // The filters, a gate that fails, a `secrets` that fails, and whether it is told.
-        for (filters, fails, uncut, told) in [
-            (guess, false, false, false),
-            (total.clone(), false, false, false),
-            (total, true, false, false),
-            (Value::Null, false, false, true),
-            (Value::Null, true, false, true),
-            (Value::Null, false, true, true),
+        // The filters, a gate that fails, and a `secrets` that fails.
+        for (filters, fails, uncut) in [
+            (guess, false, false),
+            (total.clone(), false, false),
+            (total.clone(), true, false),
+            (total, false, true),
+            (json!({}), false, false),
+            (Value::Null, false, false),
+            (Value::Null, true, false),
+            (Value::Null, false, true),
         ] {
             let case = format!("{filters}, fails: {fails}, uncut: {uncut}");
+            let told = filters.as_object().is_none_or(|paths| paths.is_empty());
             let fake = Fake::with_conversation().await;
             {
                 let mut data = fake.data.lock().unwrap();
@@ -2748,7 +2767,7 @@ mod tests {
             let sidecar = Some(json!({ "__binding": binding.id }));
             // Each call another: the same words read twice count once.
             for n in 0..10_usize {
-                observed["input"] = json!({ "key": KEY, "total": 700 + n });
+                observed["input"] = json!({ "key": KEY, "total": 700 + n, "to": "Quay Road" });
                 observed["output"] = json!({ "sold": n, "key": KEY });
                 let result = deliver(&fake.deps, DeliverInput(observed.clone()), sidecar.clone())
                     .await
@@ -2757,18 +2776,19 @@ mod tests {
                 let kept = kept(&fake);
                 assert_eq!(kept.contains("observer_fired"), told, "{case}: {kept}");
                 let said = format!("{result:?} {kept}");
-                assert!(!said.contains(KEY), "{case}: {said}");
-                assert_eq!(
-                    said.contains("cannot judge"),
-                    fails && told,
-                    "{case}: {said}"
-                );
+                for of_the_call in [KEY, "Quay Road", "cannot judge"] {
+                    assert!(!said.contains(of_the_call), "{case}: {said}");
+                }
+                // Why, for who is told: the gate failed, or the arguments are not known.
+                let why = |words: &str| said.contains(words);
+                assert_eq!(why("could not check"), told && (fails || uncut), "{case}");
+                assert_eq!(why("not known by name"), told && uncut, "{case}: {said}");
                 let asked = fake.calls_to("approval::evaluate");
                 assert_eq!(asked.len(), n + 1, "{case}");
                 // Asked of no call where nobody cut it: that says only that a gate is there.
                 let cut = match uncut {
                     true => json!({}),
-                    false => json!({ "key": "[private]", "total": 700 + n }),
+                    false => json!({ "key": "[private]", "total": 700 + n, "to": "Quay Road" }),
                 };
                 assert_eq!(asked[n]["arguments"], cut, "{case}");
             }
@@ -2776,6 +2796,41 @@ mod tests {
             if !uncut {
                 assert_eq!(own().await, Ok(json!({ "own": "[private]" })), "{case}");
             }
+        }
+    }
+
+    /// The filters are compared after the gate's yes, on what the owner may read: it
+    /// hears the calls they match, and of the others nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_filters_of_a_function_are_compared_after_the_gate() {
+        use crate::side_chat::tests::{Fake, MAIN};
+        for (least, heard) in [(500, true), (5000, false)] {
+            let fake = Fake::with_conversation().await;
+            fake.data.lock().unwrap().open = ["shop::sell".to_string()].into();
+            let binding: Binding = serde_json::from_value(json!({
+                "id": "b_1", "created_at": 0, "owner": { "session_id": MAIN },
+                "source": { "function_id": "shop::sell",
+                    "filters": { "input.total": { "$gte": least } } },
+                "target": { "function_id": crate::functions::SEND_ID },
+            }))
+            .unwrap();
+            fake.deps.bindings().await.reserve(&binding).await.unwrap();
+            fake.data.lock().unwrap().calls.clear();
+            let mut observed = envelope_of(&binding.id, json!({ "sold": true }));
+            observed["function_id"] = json!("shop::sell");
+            observed["input"] = json!({ "total": 700 });
+            let sidecar = Some(json!({ "__binding": binding.id }));
+            let result = deliver(&fake.deps, DeliverInput(observed), sidecar)
+                .await
+                .unwrap();
+            assert_eq!(result.delivered, heard, "{least}: {result:?}");
+            assert_eq!(
+                result.gate.as_deref(),
+                (!heard).then_some("filter"),
+                "{least}"
+            );
+            assert_eq!(kept(&fake).contains("observer_fired"), heard, "{least}");
+            assert_eq!(fake.calls_to("approval::evaluate").len(), 1, "{least}");
         }
     }
 

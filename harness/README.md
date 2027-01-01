@@ -3829,9 +3829,10 @@ unless the project has no gate; a worker gives such a source an `on-<event>` nam
 to be heard. The gate is given the arguments as the observer would read them, with
 every [private value](#private-forms-secretsformask) cut out: it is a worker too, and
 such a value goes to none but the one that needs it. Arguments that nobody could cut
-count as not known. The entry has nothing of the call in it. An observer with
-`filters` gets no entry: the source sent the call because they matched it, so the
-entry would say what the call had in it. `workflow::start`
+count as not known. The entry has nothing of the call in it, and what the gate says
+when it fails goes to the log. An observer with `filters` gets no entry: the source
+sent the call because they matched it, so the entry would say what the call had in
+it. `workflow::start`
 is refused as a target, and a stored binding that names it does not fire: a
 delivered call skips the pre-call hook that stamps the caller's folder. Allowing a
 private event source (`state::on-changed`, `shell::on-job-finished`,
