@@ -28,4 +28,6 @@ ln -sf "$engine" "$bin/iii"
 
 cd "$here"
 [ -d node_modules ] || npm ci --no-audit --no-fund
+# npm 12 skips install scripts; this one puts Claude Code's program in place.
+node node_modules/@anthropic-ai/claude-code/install.cjs
 E2E_BIN="$bin" npm test
