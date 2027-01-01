@@ -299,6 +299,11 @@ rowSummary(message) {
 - For calls on files, `namedFiles(paths)` gives the name with its link, or "3
   files". `failedEntries(results)` finds what failed in a batch that itself
   succeeded.
+- For calls that run a command or code, `intentTitle(message, forms, 'a command')`
+  gives what the agent said it is for, else "Ran a command", and
+  `commandFailure(output)` why one did not succeed. Keep the command and
+  what it printed for the opened row. While the call waits for approval the title
+  is "Run a command", and the card shows what will run.
 - The input can be half written while the call streams, and the output missing.
   Everything is plain text; the console cuts it to one line.
 
@@ -332,8 +337,8 @@ These subpaths **bundle** (React-free code the console itself uses):
   `useWorkerLive({ iii, sources, fetch, pollMs?, handlerId })`.
 - `@iii-dev/console-ui/format` — `formatRelative`, `formatDuration`,
   `formatBytes`, `errorMessage`, `errorCode`, `copyText`.
-- `@iii-dev/console-ui/row-words` — `callState`, `actionTitle`, `namedFiles`,
-  `failedEntries` (*Say what happened* above).
+- `@iii-dev/console-ui/row-words` — `callState`, `actionTitle`, `intentTitle`,
+  `namedFiles`, `failedEntries`, `commandFailure` (*Say what happened* above).
 - `@iii-dev/console-ui/chat` — `sendInChat(host.chat, { sessionId, text })`:
   shows that chat, waits for it to open and hands the text over to be sent;
   `false` when it did not open.

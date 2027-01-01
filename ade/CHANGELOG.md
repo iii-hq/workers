@@ -44,6 +44,10 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **The console's own calls read as sentences.** `coder::*`, `web::fetch`, `engine::*`, `state::*`,
+  `router::models::list`, `harness::spawn` and `submit_result` say "Read a.ts", "Fetched
+  example.com/docs" or "Declined to edit 2 files", and the file, address or sub-agent opens with a
+  click. A batch that failed inside a call that succeeded shows as failed.
 - **An ACP agent's requests follow the permission mode in the composer.** With an acp-client
   that follows it, Manual, Auto and Full count for the requests Codex and the other ACP agents send. Codex in its
   default mode, Auto review, sends none. Where

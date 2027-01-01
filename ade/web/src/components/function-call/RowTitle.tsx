@@ -76,6 +76,7 @@ export function RowTitle({
       <Pressable
         className="chat-tool-row__link"
         data-message-action="open-target"
+        title={'file' in link.to ? link.to.file : undefined}
         onClick={async () => {
           const failed = onOpening()
           try {

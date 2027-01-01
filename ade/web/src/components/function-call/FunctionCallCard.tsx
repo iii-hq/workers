@@ -33,6 +33,7 @@ import {
   useFunctionCallRenderers,
 } from '@/components/function-call/renderer-registry'
 import {
+  clip,
   errorSubtitle,
   formatRowDuration,
   resultSummary,
@@ -796,7 +797,7 @@ export function FunctionCallCard({
     pending &&
     Array.isArray((message.input as { content?: unknown } | null)?.content)
   // The collapsed row's words from the claiming renderer, read from the same
-  // redacted values as the args digest. A placeholder with no input yet keeps
+  // redacted values as the opened row. A placeholder with no input yet keeps
   // the host's row; one that only lacks its result has its words already.
   const summary = useMemo(
     () =>
@@ -988,15 +989,15 @@ export function FunctionCallCard({
           : 'done'
   // What follows the title: what the row needs from the reader, or why
   // it failed. A gate denial reads as a denial, not as a failed execution.
-  // A renderer's summary line replaces the error digest, never a denial. One
-  // without a line keeps the digest: a failed row always says why.
+  // A renderer's summary line replaces the error's, never a denial. One without
+  // a line keeps it: a failed row always says that it did.
   const denied = errored && isDeniedOutput(message.output)
   const subtitle = pending
     ? filesystemAccess
       ? 'Needs filesystem access to run'
       : 'Waiting for your approval'
     : errored && (denied || !summary?.subtitle)
-      ? shown(errorSubtitle(rawOutput) ?? '') || null
+      ? shown(errorSubtitle(rawOutput, message.functionId) ?? '') || null
       : // A sub-agent's call held here has its result in the sub-agent's own
         // chat, and a placeholder has not been read.
         status === 'unanswered' &&
@@ -1054,8 +1055,9 @@ export function FunctionCallCard({
   const intent =
     message.functionId !== OBSERVE_FUNCTION_ID &&
     summaryTitle &&
-    description !== summaryTitle
-      ? (description ?? null)
+    description &&
+    clip(description) !== summaryTitle
+      ? description
       : null
   // An observe row's title already says what it watches; the args digest
   // under it would only repeat the function id.

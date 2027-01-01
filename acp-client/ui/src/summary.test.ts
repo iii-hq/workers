@@ -23,38 +23,26 @@ describe('rowSummary', () => {
   it('a claude command with its description', () => {
     const summary = rowSummary(CLAUDE_FAILED)
     expect(summary?.title).toBe('Poll the add operation until it finishes')
-    expect(summary?.subtitle?.startsWith('exit 1 · for i in ')).toBe(true)
-    expect(summary?.subtitle?.length).toBeLessThanOrEqual(160)
+    expect(summary?.subtitle).toBe('exit 1')
   })
 
   it('the whole row line is cut at 160 by the worker, an emoji kept whole', () => {
-    // The emoji's high half falls on the 159th unit of `exit 1 · <command>`.
-    const command = `${'a'.repeat(149)}😀${'b'.repeat(100)}`
-    const execute = rowSummary(
-      call(
-        'agent::execute',
-        { input: { command, description: 'Long' }, kind: 'execute', title: command },
-        errOutput('Exit code 1\nboom'),
-      ),
-    )
-    const path = `/work/${'p'.repeat(200)}`
+    // The emoji's high half falls on the 159th unit of `failed · <path>`.
+    const path = `/work/${'p'.repeat(143)}😀${'p'.repeat(100)}`
     const read = rowSummary(
       call('agent::read', { input: { file_path: path }, kind: 'read', title: 'Read' }, errOutput('no such file')),
     )
-    for (const subtitle of [execute?.subtitle, read?.subtitle]) {
-      expect(subtitle?.length).toBeLessThanOrEqual(160)
-      expect(subtitle?.endsWith('…')).toBe(true)
-      expect(subtitle).not.toMatch(LONE_SURROGATE)
-    }
-    expect(execute?.subtitle?.startsWith('exit 1 · aaa')).toBe(true)
+    expect(read?.subtitle?.length).toBeLessThanOrEqual(160)
+    expect(read?.subtitle?.endsWith('…')).toBe(true)
+    expect(read?.subtitle).not.toMatch(LONE_SURROGATE)
     expect(read?.subtitle?.startsWith('failed · /work/ppp')).toBe(true)
   })
 
-  it('a command with no description is the title', () => {
+  it('a command with no description is just that', () => {
     const summary = rowSummary(
       call('agent::execute', { input: { command: 'ls' }, kind: 'execute', title: 'ls' }, okOutput('a')),
     )
-    expect(summary).toEqual({ title: 'ls' })
+    expect(summary).toEqual({ title: 'Ran a command' })
     expect(summary).not.toHaveProperty('subtitle')
   })
 
@@ -66,17 +54,17 @@ describe('rowSummary', () => {
         okOutput('a'),
       ),
     )
-    expect(summary).toEqual({ title: 'List files', subtitle: 'ls' })
+    expect(summary).toEqual({ title: 'List files' })
   })
 
   it("opencode's shell code is a command", () => {
-    expect(rowSummary(OPENCODE_SHELL)).toEqual({ title: 'cat hello.txt && ls -l hello.txt' })
+    expect(rowSummary(OPENCODE_SHELL)).toEqual({ title: 'Ran a command' })
   })
 
   it("antigravity's summary and code", () => {
     expect(rowSummary(ANTIGRAVITY_OK)).toEqual({
       title: 'List connected iii workers',
-      subtitle: 'exit 0 · iii call engine::workers::list',
+      subtitle: 'exit 0',
     })
   })
 
@@ -88,7 +76,7 @@ describe('rowSummary', () => {
     })
     expect(failed).toEqual({
       title: 'List connected iii workers',
-      subtitle: 'exit 1 · iii call engine::workers::list',
+      subtitle: 'exit 1',
       failed: true,
     })
     expect(rowSummary(CLAUDE_FAILED)?.failed).toBe(true)
@@ -97,17 +85,15 @@ describe('rowSummary', () => {
   })
 
   it('a failed call with no code says failed', () => {
-    expect(rowSummary(CLAUDE_REFUSED)?.subtitle?.startsWith('failed · ')).toBe(true)
+    expect(rowSummary(CLAUDE_REFUSED)?.subtitle).toBe('failed')
   })
 
   it('a running command has no outcome', () => {
     // An earlier output still on the message is not read while it runs.
-    expect(rowSummary({ ...CLAUDE_FAILED, running: true })?.subtitle).toBe(
-      'for i in $(seq 1 60); do iii call compose::operation operation_id=x; sleep 3; done',
-    )
-    expect(rowSummary({ ...CLAUDE_OK, running: true, output: undefined })?.subtitle).toBe(
-      'iii call engine::workers::list',
-    )
+    expect(rowSummary({ ...CLAUDE_FAILED, running: true })).not.toHaveProperty('subtitle')
+    expect(rowSummary({ ...CLAUDE_OK, running: true, output: undefined })).not.toHaveProperty('subtitle')
+    const bare = call('agent::execute', { input: { command: 'ls' }, kind: 'execute', title: 'ls' }, undefined)
+    expect(rowSummary({ ...bare, running: true })).toEqual({ title: 'Running a command' })
   })
 
   it("the plan's count", () => {
@@ -122,8 +108,8 @@ describe('rowSummary', () => {
 
   it('other tools name their title and target', () => {
     expect(rowSummary(OPENCODE_EDIT)).toEqual({ title: 'write', subtitle: '/work/o/hello.txt' })
-    expect(rowSummary(OPENCODE_CODE)?.subtitle).toBe('const r = await search({ query: "todo" });')
-    expect(rowSummary(OPENCODE_BATCH)?.subtitle).toBe('iii call engine::workers::list')
+    expect(JSON.stringify(rowSummary(OPENCODE_CODE))).not.toContain('todo')
+    expect(JSON.stringify(rowSummary(OPENCODE_BATCH))).not.toContain('iii call')
     expect(rowSummary({ ...OPENCODE_EDIT, output: errOutput('no') })?.subtitle).toBe('failed · /work/o/hello.txt')
     expect(
       rowSummary(call('agent::read', { kind: 'read', title: '', locations: [{ path: '/a' }] }, okOutput('x'))),
@@ -134,6 +120,16 @@ describe('rowSummary', () => {
         call('agent::fetch', { kind: 'fetch', title: 'https://x', input: { url: 'https://x' } }, okOutput('')),
       ),
     ).toEqual({ title: 'https://x' })
+  })
+
+  it('leaves what was looked for or run to the opened row', () => {
+    const calls = [
+      call('agent::search', { kind: 'search', title: 'grep pears', input: { pattern: 'pears' } }, okOutput('pears')),
+      call('agent::fetch', { kind: 'fetch', title: 'https://x.dev/a?key=pears', input: { url: 'https://x.dev/a?key=pears' } }, okOutput('')),
+      call('agent::execute', { kind: 'execute', title: 'sort pears', input: { command: 'sort pears' } }, errOutput('Exit code 1\npears')),
+    ]
+    for (const message of calls) expect(JSON.stringify(rowSummary(message))).not.toContain('pears')
+    expect(rowSummary(calls[1])).toEqual({ title: 'fetch', subtitle: 'https://x.dev/a' })
   })
 
   it('odd data gives null or a summary, never a throw', () => {

@@ -110,11 +110,36 @@ export function resultSummary(output: unknown): string | null {
 
 const SUBTITLE_MAX = 160
 
-function clip(text: string): string {
+/** One line of at most 160 characters, cut at its end. */
+export function clip(text: string): string {
   const line = text.replace(/\s+/g, ' ').trim()
   return line.length > SUBTITLE_MAX
     ? `${line.slice(0, SUBTITLE_MAX - 1)}…`
     : line
+}
+
+type Fields = Record<string, unknown>
+
+/** `details.error` of a call that was refused before it ran. */
+const REFUSALS = new Map<unknown, string>([
+  ['denied_by_person', 'Denied by user'],
+  ['hook_denied', 'Denied by a hook'],
+  ['policy_denied', 'Denied by policy'],
+])
+
+/**
+ * Calls that run something or search for something: a closed row says how they
+ * ended, the opened one has the error.
+ */
+const RUNS_OR_SEARCHES =
+  /^(?:claude-code::(?:Bash|BashOutput|TaskOutput|Grep|Glob)|codex::shell|agent::(?:execute|search)|shell::(?:exec|exec_bg|status|fs::grep|fs::sed)|sandbox::(?:exec|run|fs::grep|fs::sed)|(?:sandbox-)?code-runner::run|coder::(?:search|update-file))$/
+
+/** `exit 1` where the error begins with the code, as Claude Code's does, also
+ *  in a code block. */
+const exitOf = (said: unknown): string => {
+  const code =
+    typeof said === 'string' ? /^[\s`]*Exit code (\d+)\b/.exec(said)?.[1] : null
+  return code ? `exit ${code}` : 'Failed'
 }
 
 /**
@@ -122,12 +147,16 @@ function clip(text: string): string {
  * gate denial names who denied it; anything else surfaces the message, then
  * the kind, then the code. Null when the output carries no error.
  */
-export function errorSubtitle(output: unknown): string | null {
+export function errorSubtitle(output: unknown, functionId = ''): string | null {
   if (!output || typeof output !== 'object' || Array.isArray(output))
     return null
   const error = (output as { error?: unknown }).error
   if (error === undefined) return null
-  if (typeof error === 'string') return clip(error) || 'Failed'
+  if (typeof error === 'string') {
+    return RUNS_OR_SEARCHES.test(functionId)
+      ? exitOf(error)
+      : clip(error) || 'Failed'
+  }
   if (!error || typeof error !== 'object') return 'Failed'
   const e = error as Record<string, unknown>
   const details = e.details
@@ -140,9 +169,15 @@ export function errorSubtitle(output: unknown): string | null {
     const by = (details as Record<string, unknown>).denied_by
     const reason = (details as Record<string, unknown>).reason
     const who = typeof by === 'string' && by ? ` by ${by}` : ''
-    const why = typeof reason === 'string' && reason ? ` · ${clip(reason)}` : ''
+    const why =
+      typeof reason === 'string' && reason && !RUNS_OR_SEARCHES.test(functionId)
+        ? ` · ${clip(reason)}`
+        : ''
     return `Denied${who}${why}`
   }
+  const refusal = REFUSALS.get((details as Fields | undefined)?.error)
+  if (refusal) return refusal
+  if (RUNS_OR_SEARCHES.test(functionId)) return exitOf(e.message)
   for (const key of ['message', 'kind', 'code']) {
     const v = e[key]
     if (typeof v === 'string' && v.trim()) return clip(v)

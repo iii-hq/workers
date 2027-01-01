@@ -38,6 +38,10 @@
   file, and a copy that was touched while the validator had it carries no
   notice. A file over `max_read_bytes` is not checked, and on Windows no
   file is.
+- **A shell call's row says what happened.** "Read a.ts" with the file to click, and for a command
+  what the agent said it is for, else "Ran a command"; the details are one click away. One that
+  exited nonzero, was killed or timed out shows as failed with its exit code, where it had a green
+  tick.
 - **Generate names branches and stashes.** Where you stash changes, rename a
   branch or start one from your changes, a commit or a stash, Generate writes
   the text from them, with Shorter, Try again and Undo. The kinds `branch` and
