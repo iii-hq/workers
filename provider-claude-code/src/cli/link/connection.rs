@@ -12,6 +12,8 @@ use tokio::sync::{mpsc, oneshot};
 /// What Claude Code may ask that reaches the conversation. It waits for an
 /// answer to everything it asks, so the rest is refused at once.
 const SHOWN: &[&str] = &["can_use_tool"];
+/// How long a Claude Code that reads no more is still listened to.
+const LAST_WORDS: Duration = Duration::from_secs(1);
 
 /// What Claude Code said, in its order.
 #[derive(Debug, Clone, PartialEq)]
@@ -94,10 +96,13 @@ pub fn connect(
     tokio::spawn(async move {
         // Closing the input on purpose still lets Claude Code finish its reply.
         // A broken pipe ends both halves. Only this task sends events.
+        let read = read_lines(reader, &reading, &events);
+        tokio::pin!(read);
         tokio::select! {
             biased;
-            Ok(()) = failure => {}
-            () = read_lines(reader, &reading, &events) => {}
+            () = &mut read => {}
+            // It may have said why it ended just before.
+            Ok(()) = failure => drop(tokio::time::timeout(LAST_WORDS, read).await),
         }
         // Dropping the senders answers every request under way with Gone.
         reading.requests.lock().take();
@@ -418,6 +423,13 @@ mod tests {
         );
         drop(input);
         link.write(json!({"type":"user"})).unwrap();
+        // What it says after the write failed still counts.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        output.write_all(b"{\"type\":\"system\"}\n").await.unwrap();
+        assert_eq!(
+            next(&mut events).await,
+            Event::Message(json!({"type":"system"}))
+        );
         assert_eq!(pending.await, Err(Failed::Gone));
         assert!(link.ended());
         assert_eq!(next(&mut events).await, Event::Ended);
