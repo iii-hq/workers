@@ -2282,6 +2282,62 @@ esac
         assert_eq!(hook("And now?").await, None);
     }
 
+    // Prevents: a hook's note told with another message than its own, piling up
+    // with every try, or lost because a card came first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hooks_note_goes_with_its_own_message() {
+        let live = Live::new();
+        let noted = |turn: &str, text: &str, note: &str| {
+            let mut turn = live.turn("c1", turn, text);
+            turn["user_entry_id"] = json!(format!("e_{text}"));
+            turn["note"] = json!(note);
+            turn
+        };
+        let taken = json!({ "accepted": true, "note": true });
+        let first = noted("t1", "Bake bread", "[Note] rye");
+        assert_eq!(live.w.on_turn(first).await, taken);
+        eventually("the message is typed", || {
+            live.typed() == pasted("Bake bread")
+        })
+        .await;
+        let due = || {
+            live.w
+                .with("c1", |s| s.note.as_ref().map(|n| n.due))
+                .flatten()
+        };
+        eventually("the note is due", || due() == Some(true)).await;
+        // Its own hook did not reach the worker, or comes later.
+        assert_eq!(live.w.take_note("c1", "Typed in the terminal"), None);
+        let told = live.w.take_note("c1", "Bake bread\n");
+        assert_eq!(told.as_deref(), Some("[Note] rye"));
+        assert_eq!(live.w.take_note("c1", "And now?"), None, "once");
+    }
+
+    // Prevents: the note of a message that still waits going out with a prompt
+    // typed in the terminal, or being dropped by the turns that come between.
+    #[tokio::test]
+    async fn a_note_waits_for_its_message() {
+        use crate::cli::turns::keep_note;
+        let mut session = crate::cli::sess::Sess::new("c1", "/");
+        let turn = |entry: &str, note: &str| json!({ "user_entry_id": entry, "note": note });
+        assert!(keep_note(&mut session, &turn("e1", "[Note] rye"), true));
+        let kept = session.note.clone().unwrap();
+        assert_eq!((kept.entry.as_str(), kept.due), ("e1", false));
+        // One that answers a card, and a retry of the first.
+        assert!(!keep_note(&mut session, &turn("e2", "[Note] plums"), false));
+        assert!(!keep_note(&mut session, &json!({ "retry": true }), true));
+        assert_eq!(session.note, Some(kept));
+        // Another message is typed instead: with a note, and without.
+        assert!(keep_note(&mut session, &turn("e3", "[Note] figs"), true));
+        assert_eq!(session.note.as_ref().unwrap().entry, "e3");
+        assert!(!keep_note(
+            &mut session,
+            &json!({ "user_entry_id": "e4" }),
+            true
+        ));
+        assert_eq!(session.note, None);
+    }
+
     // Prevents: a command behind a character nobody sees typed as one, but
     // followed as a message, whose turn then never ends; and a message with
     // nothing to type waiting for an answer.

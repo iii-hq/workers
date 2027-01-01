@@ -15,7 +15,7 @@ use crate::cli::config::{Config, NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
 use crate::cli::pane::{self, Pane};
 use crate::cli::put_back::Typed;
-use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Sess, Turn, Want};
+use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Note, Sess, Turn, Want};
 use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
 
@@ -1171,13 +1171,17 @@ impl Worker {
                     .or(launch.as_ref().and_then(|l| l.auto_compact))
             })
             .flatten();
-        if own_settings
-            && let Err(error) =
-                self.write_conversation_settings(id, waits_ms, &defaults, auto_compact)
-        {
-            return Err(EnsureError::Failed(format!(
-                "the harness could not write the conversation's Claude Code settings ({error:#})"
-            )));
+        let mut hooks_off = false;
+        if own_settings {
+            let written = self.write_conversation_settings(id, waits_ms, &defaults, auto_compact);
+            hooks_off = match written {
+                Ok(off) => off,
+                Err(error) => {
+                    return Err(EnsureError::Failed(format!(
+                        "the harness could not write the conversation's Claude Code settings ({error:#})"
+                    )));
+                }
+            };
         }
         // Open in a terminal of the person's: Claude Code starts a copy.
         let in_terminal = claude.as_deref().is_some_and(|claude| {
@@ -1317,6 +1321,13 @@ impl Worker {
             config_dir = %target.config_dir.display(),
             "{}", if claude.is_none() { "started claude in the background" } else if copy { "restarted claude as a copy" } else { "continued claude" }
         );
+        if own_settings {
+            let told = self.with(id, |s| std::mem::replace(&mut s.hooks_off_told, hooks_off));
+            if hooks_off && told == Some(false) {
+                self.save_state();
+                self.notice(id, crate::cli::hooks::TURNED_OFF).await;
+            }
+        }
         let attach = attach_command(target.config_dir_env.as_deref(), &new_bg);
         // What a "Switch now" stopped first, else what this restart ended.
         let ended = self
@@ -1427,6 +1438,29 @@ impl Worker {
         Some(said)
     }
 
+    /// What a hook of iii's tells Claude Code with the message that was just
+    /// typed ([`keep_note`]): once.
+    pub(crate) fn take_note(self: &Arc<Self>, id: &str, prompt: &str) -> Option<String> {
+        if !crate::cli::background::notifications(prompt).is_empty() {
+            return None;
+        }
+        // Its own message's hook may not have reached the worker: then the next
+        // prompt is another one, typed in the terminal.
+        let its = |s: &Sess| {
+            let typed = s.typed.iter().flat_map(|typed| &typed.texts);
+            let mut typed = typed.map(|text| crate::cli::pane::typed_text(text));
+            typed.any(|text| crate::cli::steer::says(prompt, &text))
+        };
+        let note = self
+            .with(id, |s| {
+                let its = its(s);
+                s.note.take_if(|note| note.due && its)
+            })
+            .flatten()?;
+        self.save_state();
+        Some(note.text)
+    }
+
     /// `<ns>::harness::turn`.
     pub async fn on_turn(self: &Arc<Self>, payload: Value) -> Value {
         let session_id = payload["session_id"]
@@ -1509,7 +1543,8 @@ impl Worker {
             };
         let limits = self.take_limits(&session_id, &payload);
         let said = self.with(&session_id, |s| keep_said(s, &payload)) == Some(true);
-        if created || moved || delegated || limits || said {
+        let hears = self.take_reports(&session_id, &payload);
+        if created || moved || delegated || limits || said || hears {
             self.save_state();
         }
         let entry_id = payload["user_entry_id"].as_str().unwrap_or_default();
@@ -1530,6 +1565,7 @@ impl Worker {
             skip_permissions: crate::cli::skip::from_turn(&payload),
             auto_compact: crate::cli::window::AutoCompact::from_turn(&payload),
         };
+        let mut noted = false;
         let plan = self.with(&session_id, |s| {
             // A card opened since the check above: the message would answer
             // it, and only the person answers a sub-agent's cards.
@@ -1611,6 +1647,7 @@ impl Worker {
             // What a Run types is the person's message unless it is a retry's
             // "continue", or the message Claude Code already got.
             turn.untyped = delivers;
+            noted = keep_note(s, &payload, matches!(plan, Plan::Run) && delivers);
             // The entry of that message, recorded once it is typed.
             let entry = Some(entry_id)
                 .filter(|e| delivers && !e.is_empty())
@@ -1716,6 +1753,10 @@ impl Worker {
                 );
             }
             None => return json!({ "accepted": false }),
+        }
+        if noted {
+            self.save_state();
+            return json!({ "accepted": true, "note": true });
         }
         json!({ "accepted": true })
     }
@@ -1889,7 +1930,18 @@ impl Worker {
                     // Known before the Enter: a short command is over at once.
                     let message = Typed::new(&prompt);
                     let paste = message.id.clone();
-                    self.with(id, |s| s.typed = Some(message));
+                    // Its note goes with this prompt, and with none typed in the
+                    // terminal before it. Claude Code asks no hook about a
+                    // command.
+                    let slash = prompt.trim_start().starts_with('/');
+                    self.with(id, |s| {
+                        s.typed = Some(message);
+                        s.note = s.note.take().and_then(|mut note| {
+                            let its = entry.as_ref() == Some(&note.entry);
+                            note.due = its;
+                            (!its || !slash).then_some(note)
+                        });
+                    });
                     self.save_state();
                     let entered = pane.paste_command_and_enter(&prompt, stopped).await;
                     self.with(id, |s| {
@@ -1904,6 +1956,9 @@ impl Worker {
             }
             None => Err("no terminal attached".to_string()),
         };
+        if !matches!(typed, Ok(true)) {
+            self.with(id, |s| s.note.iter_mut().for_each(|note| note.due = false));
+        }
         match typed {
             Ok(true) => {
                 // Handed over: a retry of this turn continues the conversation,
@@ -4099,6 +4154,26 @@ pub(crate) fn keep_said(s: &mut Sess, payload: &Value) -> bool {
     }
     kept.push_str(said);
     true
+}
+
+/// Keeps a turn's `note` for the hook of the prompt that is its message, when
+/// the turn types one (`types`): whether it did. It takes the place of an
+/// earlier message's. A turn that types nothing leaves that one, whose message
+/// may still wait for a card, and a retry types it without a note of its own.
+/// A message sent beside a card has none: it may be typed into other work.
+pub(crate) fn keep_note(s: &mut Sess, payload: &Value, types: bool) -> bool {
+    if !types || payload["retry"] == true {
+        return false;
+    }
+    let text = |key: &str| payload[key].as_str().filter(|text| !text.is_empty());
+    s.note = text("note")
+        .zip(text("user_entry_id"))
+        .map(|(note, entry)| Note {
+            entry: entry.to_string(),
+            text: note.to_string(),
+            due: false,
+        });
+    s.note.is_some()
 }
 
 /// What a turn types (or answers a card with), and whether that is the

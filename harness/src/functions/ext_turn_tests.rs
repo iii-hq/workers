@@ -84,12 +84,28 @@ pub(crate) struct Data {
     /// A stop that comes during a call: answering the function named here
     /// fires the cancel of the turn named here first.
     pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
+    /// What a hook's target answers, by function id; `NO_REPLY` as a string,
+    /// no answer at all.
+    pub(crate) hooks: BTreeMap<String, Value>,
+    /// What `engine::workers::info` answers; unset, an error.
+    pub(crate) worker_info: Value,
     /// The connected workers `engine::workers::info` knows, by name: the
     /// connection's id and the functions it registered.
     pub(crate) workers: BTreeMap<String, (String, Vec<String>)>,
     /// What `secrets` keeps, and whether it fails to cut it.
     pub(crate) private: Option<&'static str>,
     pub(crate) fail_scrub: bool,
+    /// It never answers.
+    pub(crate) silent_scrub: bool,
+}
+
+/// An entry as session-manager reads it back: a custom one is flat.
+fn stored(entry: &Value) -> Value {
+    if entry["custom"].is_null() {
+        return entry.clone();
+    }
+    json!({ "kind": "custom", "id": entry["entry_id"], "origin": entry["origin"],
+        "custom_type": entry["custom"]["custom_type"], "data": entry["custom"]["data"] })
 }
 
 /// What the mock engine's `rpc` answers to leave a call without a reply.
@@ -118,6 +134,11 @@ impl Data {
         let key = p["key"].as_str().unwrap_or_default();
         let session = p["session_id"].as_str().unwrap_or_default();
         match function {
+            f if self.hooks.contains_key(f) => match &self.hooks[f] {
+                Value::String(answer) => Err(answer.clone()),
+                answer => Ok(answer.clone()),
+            },
+            "engine::workers::info" if !self.worker_info.is_null() => Ok(self.worker_info.clone()),
             f if f
                 .strip_suffix("::harness::describe")
                 .is_some_and(|ns| self.describe.contains_key(ns)) =>
@@ -289,8 +310,12 @@ impl Data {
                 .messages
                 .get(session)
                 .and_then(|entries| entries.iter().find(|e| e["entry_id"] == p["entry_id"]))
-                .map_or(json!({"entry": null}), |entry| json!({ "entry": entry }))),
+                .map_or(
+                    json!({"entry": null}),
+                    |entry| json!({ "entry": stored(entry) }),
+                )),
             "session::append" if self.fail_append => Err("store unavailable".into()),
+            "secrets::form::scrub" if self.silent_scrub => Err(NO_REPLY.into()),
             "secrets::form::scrub" if self.fail_scrub => Err("the vault is locked".into()),
             "secrets::form::scrub" => Ok(crate::private_form::tests::scrubbed(p, self.private)),
             "session::append" => {
@@ -400,12 +425,13 @@ pub(crate) const SWITCH_REGISTRY: [&str; 9] = [
 ];
 impl Stack {
     pub(crate) async fn new() -> Self {
-        Self::observed(false).await
+        Self::observed(crate::hooks::ON_PRE_CALL_FN, json!([])).await
     }
     /// A stack whose engine runs approval-gate: `approval::gate` observes
     /// the pre-call hook (nothing invokes it here).
     pub(crate) async fn with_approval_gate() -> Self {
-        let stack = Self::observed(true).await;
+        let gate = json!([{ "id": "gate", "target": crate::hooks::APPROVAL_GATE_ID }]);
+        let stack = Self::observed(crate::hooks::ON_PRE_CALL_FN, gate).await;
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while !stack.deps.hooks.approval_gate_bound() {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -415,7 +441,23 @@ impl Stack {
         .expect("the approval gate observes the pre-call hook");
         stack
     }
-    async fn observed(approval_gate: bool) -> Self {
+    /// A stack whose hook function `hook` has these observers, in the engine's
+    /// shape.
+    pub(crate) async fn with_hooks(hook: &'static str, observers: Value) -> Self {
+        let point = crate::hooks::HookPoint::all().find(|point| point.function_id() == hook);
+        let expected = observers.as_array().unwrap().len();
+        let stack = Self::observed(hook, observers).await;
+        let bound = || stack.deps.hooks.bindings(point.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while bound().len() < expected {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the hook has its observers");
+        stack
+    }
+    async fn observed(hook: &'static str, hooks: Value) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data::default()));
@@ -439,12 +481,11 @@ impl Stack {
                     let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN
                         || request["id"] == crate::events::ON_TURN_STARTED_FN
                         || request["id"] == crate::events::ON_TURN_COMPLETED_FN;
-                    let gate = approval_gate
-                        && request["id"] == crate::hooks::HookPoint::PreCall.function_id();
+                    let gate = request["id"] == hook;
                     let observers = if settled {
                         json!([{"id":"settled","target":"test::settled"}])
                     } else if gate {
-                        json!([{"id":"gate","target":crate::hooks::APPROVAL_GATE_ID}])
+                        hooks.clone()
                     } else {
                         json!([])
                     };
@@ -1019,6 +1060,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         compact: false,
         steer: false,
         said: false,
+        notes: false,
         effort: false,
         permissions: false,
         delegation: false,
@@ -1093,6 +1135,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         retry: false,
         steer: false,
         said: false,
+        notes: false,
         account: None,
         skip_permissions: None,
         failure: None,
@@ -1232,6 +1275,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         retry: false,
         steer: false,
         said: false,
+        notes: false,
         account: None,
         skip_permissions: None,
         failure: None,
@@ -2062,6 +2106,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         retry: false,
         steer: false,
         said: false,
+        notes: false,
         account: None,
         skip_permissions: None,
         failure: None,
@@ -5237,6 +5282,8 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
 mod aloud;
 #[path = "ext_turn_limits_tests.rs"]
 mod limits;
+#[path = "ext_turn_note_tests.rs"]
+mod note;
 #[path = "ext_turn_steer_tests.rs"]
 mod steer;
 

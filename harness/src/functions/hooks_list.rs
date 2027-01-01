@@ -11,12 +11,14 @@ use crate::hooks::{HookAnswer, HookBinding, HookPoint};
 pub const ID: &str = "harness::hooks::list";
 pub const DESC: &str = "Internal control-plane: iii's hook points in the order a turn reaches them, \
      { hooks: [{ point, function_id, answers: [\"deny\" | \"hold\" | \"mutate\"], on_error, observers: \
-     [{ target, priority, on_error, static_prompt?, functions?, sessions? }] }] }. `answers` is what an observer may \
+     [{ target, priority, on_error, static_prompt?, functions?, sessions?, harnesses? }] }] }. `answers` is what an observer may \
      answer besides `continue`; a point without any is watched only. `on_error` is what a failing \
      observer means unless its args say otherwise. `observers` are the ones active now, in the order \
      they run; one with `static_prompt` only adds its `inject_prompt` to the prompt, and its target is \
      never called. What a point's target is called with is its function's request_format \
-     (engine::functions::info).";
+     (engine::functions::info). An observer is asked for iii's own chats unless its `harnesses` names \
+     others, one of on-pre-prompt for every other harness's; what a hook can do in \
+     each is under `hooks` in harness::harnesses::list.";
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct HooksListRequest {}
@@ -77,6 +79,9 @@ pub struct HookObserver {
     /// The sessions it is limited to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions: Option<Vec<String>>,
+    /// The harnesses whose chats it is asked for; absent for iii's own alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harnesses: Option<Vec<String>>,
 }
 
 pub async fn handle(
@@ -106,6 +111,7 @@ fn row(point: HookPoint, bindings: Vec<HookBinding>) -> HookRow {
                 static_prompt: point == HookPoint::PreGenerate && binding.inject_prompt.is_some(),
                 functions: binding.functions,
                 sessions: binding.sessions,
+                harnesses: binding.harnesses,
             })
             .collect(),
     }

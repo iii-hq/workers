@@ -87,6 +87,8 @@ pub struct Worker {
     /// What `claude --version` last said, where the binary's name doesn't
     /// (`needs.rs`).
     pub(crate) version_said: Mutex<Option<String>>,
+    /// What the harness said of the chats' iii hooks (`iii_hooks.rs`).
+    pub(crate) known: crate::cli::iii_hooks::Known,
     /// The last self-check of Claude Code: (its resolved binary, what is missing).
     check: Mutex<Option<(String, Option<String>)>>,
     checking: AtomicBool,
@@ -204,8 +206,11 @@ impl Worker {
             s.left = saved.left;
             s.delegated = saved.delegated;
             s.limited = saved.limited;
+            s.hooks_off_told = saved.hooks_off_told;
             s.instructions = saved.instructions;
             s.said = saved.said;
+            s.note = saved.note;
+            s.hears_ended = saved.hears_ended;
             s.steers = saved
                 .steers
                 .into_iter()
@@ -429,8 +434,11 @@ impl Worker {
                 left: s.left.clone(),
                 delegated: s.delegated,
                 limited: s.limited,
+                hooks_off_told: s.hooks_off_told,
                 instructions: s.instructions.clone(),
                 said: s.said.clone(),
+                note: s.note.clone(),
+                hears_ended: s.hears_ended,
                 steers: s.steers.clone(),
                 background: s.background.stored(),
                 in_use: s.in_use.clone(),
@@ -491,6 +499,7 @@ impl Worker {
             description: "The interactive Claude Code, in Claude Code's own background sessions. What you type in the terminal (claude attach) shows here, and the other way around.".into(),
             // The apps draw the Claude Code mark they carry (harness catalogue `mark`).
             mark: "claude-code".into(),
+            hooks: crate::cli::iii_hooks::reach(self.hooks_on.load(Ordering::SeqCst)),
             capabilities: Capabilities {
                 model: true,
                 effort: true,
@@ -513,6 +522,7 @@ impl Worker {
                 steer: true,
                 // Its prompt hook gives it to Claude Code beside the message.
                 said: self.hooks_on.load(Ordering::SeqCst),
+                notes: self.hooks_on.load(Ordering::SeqCst),
                 // The background shells and monitors, from the transcript
                 // and the task files (`claude-code::background::*`, H26).
                 background: true,
@@ -721,6 +731,7 @@ impl Worker {
         accounts: Arc<dyn AccountSource>,
     ) -> Arc<Self> {
         let (resumed, _) = tokio::sync::watch::channel(false);
+        let known = crate::cli::iii_hooks::Known::load(&config.hook_socket());
         Arc::new(Worker {
             iii,
             accounts,
@@ -737,6 +748,7 @@ impl Worker {
             saving: Mutex::new(()),
             grants: Default::default(),
             version_said: Mutex::new(None),
+            known,
             check: Mutex::new(None),
             checking: AtomicBool::new(false),
             terminals: Mutex::default(),
@@ -768,6 +780,12 @@ impl Worker {
             let me = self.clone();
             tokio::spawn(async move { me.end_children_of_a_gone_process(&id).await });
         }
+
+        // A deleted chat's stays while a session may still start on its file.
+        self.known.retain(|chat| {
+            self.with(chat, |_| ()).is_some()
+                || self.config.conversation_settings_file(chat).exists()
+        });
 
         // Hooks: the dialogs as Chat cards.
         let on_hook: hooks::OnHook = {

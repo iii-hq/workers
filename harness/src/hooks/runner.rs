@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::gate::GATE_AWAY;
-use super::{APPROVAL_GATE_ID, HookBinding, HookPoint, HookRegistry, ordered};
+use super::{HookBinding, HookPoint, HookRegistry, ordered};
 use crate::clients::router::generation_capture::{AppendSource, CaptureMode, capture_mode};
 use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
@@ -278,7 +278,7 @@ impl HookRegistry {
     /// caller. Calling its own function through the engine sent the whole
     /// input (on pre_generate: the prompt, every message and every tool
     /// schema) out and back once more per point per step.
-    async fn call_point(
+    pub(super) async fn call_point(
         &self,
         point: HookPoint,
         input: Value,
@@ -286,24 +286,28 @@ impl HookRegistry {
         reader: Reader<'_>,
     ) -> Option<HookChainOutcome> {
         let observers = self.iii.observers(point.function_id());
-        self.call_point_with(point, input, observers, None, deps, reader)
+        self.call_point_with(point, input, observers, None, None, deps, reader)
             .await
     }
 
     /// [`Self::call_point`] over the `observers` the caller read, and for the
     /// turn loop's pre_generate call, which hands the Memory hook the
     /// transcript the step already loaded and the Memory ownership its turn
-    /// already proved, and for its post_turn call, whose `deps` say what an
-    /// agent's validator may do.
+    /// already proved, for its post_turn call, whose `deps` say what an
+    /// agent's validator may do, or for a caller that waits only until
+    /// `deadline`: a hook still thinking then has failed, and what is not
+    /// checked for private values then is held back.
     ///
     /// Everything a hook says passes here on its way to `reader`, and no
     /// private value passes with it.
-    async fn call_point_with(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn call_point_with(
         &self,
         point: HookPoint,
         input: Value,
         observers: Vec<Observer>,
         trusted_entries: Option<&[LoadedEntry]>,
+        deadline: Option<Instant>,
         deps: &Deps,
         reader: Reader<'_>,
     ) -> Option<HookChainOutcome> {
@@ -324,10 +328,18 @@ impl HookRegistry {
         let trusted = trusted_entries.map(|entries| (entries, &self.memory_owner));
         let chain = iii_helpers::observability::run_in_span(function_id, None, || {
             let judges = (point == HookPoint::PostTurn).then_some(deps);
-            deliver_outcome(self.iii.clone(), point, call, observers, trusted, judges)
+            deliver_outcome(
+                self.iii.clone(),
+                point,
+                call,
+                observers,
+                trusted,
+                deadline,
+                judges,
+            )
         });
         match tokio::time::timeout(Duration::from_millis(CHAIN_TIMEOUT_MS), chain).await {
-            Ok(outcome) => Some(clean_outcome(deps, reader, outcome).await),
+            Ok(outcome) => Some(clean_outcome(deps, reader, outcome, deadline).await),
             Err(_) => chain_timed_out(point),
         }
     }
@@ -393,6 +405,7 @@ impl HookRegistry {
                 input,
                 observers,
                 Some(entries),
+                None,
                 deps,
                 Reader::agent(&record.session_id),
             )
@@ -457,7 +470,11 @@ impl HookRegistry {
         gated: bool,
     ) -> PreCallOutcome {
         let observers = self.iii.observers(HookPoint::PreCall.function_id());
-        if gated && !observers.iter().any(|o| o.target() == APPROVAL_GATE_ID) {
+        let is_gate = |observer: &Observer| {
+            HookBinding::from_observer(HookPoint::PreCall, observer)
+                .is_ok_and(|binding| binding.is_own_gate())
+        };
+        if gated && !observers.iter().any(is_gate) {
             return PreCallOutcome::Deny(GATE_AWAY.to_string());
         }
         let mut input = self.call_hook_input(
@@ -477,7 +494,15 @@ impl HookRegistry {
             input[RESUME_AFTER] = Value::String(holder.to_string());
         }
         let agent = Reader::agent(&record.session_id);
-        let chain = self.call_point_with(HookPoint::PreCall, input, observers, None, deps, agent);
+        let chain = self.call_point_with(
+            HookPoint::PreCall,
+            input,
+            observers,
+            None,
+            None,
+            deps,
+            agent,
+        );
         pre_call_outcome(chain.await, arguments)
     }
 
@@ -509,7 +534,7 @@ impl HookRegistry {
             input["limited"] = Value::Bool(true);
         }
         let observers = self.beside_gate(point);
-        let chain = self.call_point_with(point, input, observers, None, deps, reader);
+        let chain = self.call_point_with(point, input, observers, None, None, deps, reader);
         pre_call_outcome(chain.await, arguments)
     }
 
@@ -611,7 +636,15 @@ impl HookRegistry {
             "is_error": result.is_error,
             "details": result.details,
         });
-        let chain = self.call_point_with(HookPoint::PostCall, input, observers, None, deps, reader);
+        let chain = self.call_point_with(
+            HookPoint::PostCall,
+            input,
+            observers,
+            None,
+            None,
+            deps,
+            reader,
+        );
         let Some(outcome) = chain.await else {
             return PostCallOutcome::Result {
                 result,
@@ -665,8 +698,15 @@ impl HookRegistry {
         input["result"] = result.clone();
         let observers = self.iii.observers(HookPoint::PostTurn.function_id());
         let agent = Reader::agent(&record.session_id);
-        let outcome =
-            self.call_point_with(HookPoint::PostTurn, input, observers, None, deps, agent);
+        let outcome = self.call_point_with(
+            HookPoint::PostTurn,
+            input,
+            observers,
+            None,
+            None,
+            deps,
+            agent,
+        );
         match outcome.await {
             Some(outcome) if outcome.decision == ChainDecision::Deny => Err(PostTurnDeny {
                 reason: outcome
@@ -735,6 +775,8 @@ struct ThroughObservers<'a> {
     /// [`HookRegistry::run_pre_generate`], never by the public deliver hook:
     /// externally delivered hook calls can never project or record proof.
     trusted: Option<(&'a [LoadedEntry], &'a MemoryOwnership)>,
+    /// When the chain's caller stops waiting, if it does.
+    deadline: Option<Instant>,
     /// The validators made through `harness::observe`, by observer id, with the
     /// session that made each: it is judged as that session's call.
     agents: HashMap<String, (&'a Deps, String)>,
@@ -747,12 +789,14 @@ impl<'a> ThroughObservers<'a> {
         iii: Arc<IIIClient>,
         observers: HashMap<String, Observer>,
         trusted: Option<(&'a [LoadedEntry], &'a MemoryOwnership)>,
+        deadline: Option<Instant>,
         agents: HashMap<String, (&'a Deps, String)>,
     ) -> Self {
         Self {
             iii,
             observers,
             trusted,
+            deadline,
             agents,
             memory_owned: tokio::sync::OnceCell::new(),
         }
@@ -947,12 +991,18 @@ impl HookInvoker for ThroughObservers<'_> {
         let source_input =
             memory_entries.map(|entries| (super::recall::acknowledgement_input(&payload), entries));
         let baggage = [("iii.tag.kind", "harness.hook"), ("iii.hook.point", point)];
-        let request =
-            CallRequest::observer(observer, payload).timeout(Duration::from_millis(timeout_ms));
+        let own = Duration::from_millis(timeout_ms);
+        let left = self
+            .deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        // The caller's deadline has no grace: it stops waiting then.
+        let (timeout, limit) = match left.filter(|left| *left < own) {
+            Some(left) => (left, left),
+            None => (own, own.saturating_add(Duration::from_secs(1))),
+        };
+        let request = CallRequest::observer(observer, payload).timeout(timeout);
         let fut = iii_helpers::observability::run_with_baggage(&baggage, self.iii.call(request));
-        let bounded =
-            tokio::time::timeout(Duration::from_millis(timeout_ms.saturating_add(1_000)), fut)
-                .await;
+        let bounded = tokio::time::timeout(limit, fut).await;
         match bounded {
             Ok(Ok(value)) => {
                 if let Some((input, entries)) = source_input {
@@ -1025,6 +1075,7 @@ pub(crate) async fn test_memory_invocation(
                 .collect()
         },
         Some((&[], &proven)),
+        None,
         HashMap::new(),
     );
     let _ = invoker
@@ -1071,7 +1122,7 @@ pub(crate) async fn deliver(
     call: Call,
     observers: Vec<Observer>,
 ) -> Value {
-    serde_json::to_value(deliver_outcome(iii, point, call, observers, None, None).await)
+    serde_json::to_value(deliver_outcome(iii, point, call, observers, None, None, None).await)
         .unwrap_or(Value::Null)
 }
 
@@ -1081,6 +1132,7 @@ async fn deliver_outcome(
     call: Call,
     observers: Vec<Observer>,
     trusted: Option<(&[LoadedEntry], &MemoryOwnership)>,
+    deadline: Option<Instant>,
     deps: Option<&Deps>,
 ) -> HookChainOutcome {
     let mut agents = HashMap::new();
@@ -1121,6 +1173,7 @@ async fn deliver_outcome(
             .map(|obs| (obs.id().to_string(), obs))
             .collect(),
         trusted,
+        deadline,
         agents,
     );
     run_chain(point, &invoker, bindings, call.input).await
@@ -1138,9 +1191,15 @@ pub(crate) async fn run_chain(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    // iii's own turns name no harness.
+    let harness = input
+        .get("harness")
+        .and_then(Value::as_str)
+        .unwrap_or(crate::functions::harnesses::III)
+        .to_string();
     let bindings: Vec<HookBinding> = bindings
         .into_iter()
-        .filter(|binding| sessions_match(binding, &session_id))
+        .filter(|binding| binding.covers(&harness) && sessions_match(binding, &session_id))
         .collect();
     let resume_after = input
         .as_object_mut()
@@ -1148,6 +1207,7 @@ pub(crate) async fn run_chain(
         .and_then(|holder| holder.as_str().map(str::to_string));
     match point {
         HookPoint::PreTurn => chain_pre_turn(invoker, &bindings, input).await,
+        HookPoint::PrePrompt => chain_pre_prompt(invoker, &bindings, input).await,
         HookPoint::PreGenerate => chain_pre_generate(invoker, &bindings, input).await,
         HookPoint::PostGenerate => {
             for binding in &bindings {
@@ -1157,6 +1217,17 @@ pub(crate) async fn run_chain(
         }
         HookPoint::PreCall => {
             chain_pre_call(invoker, bindings, input, resume_after.as_deref()).await
+        }
+        // The agent of another harness has read the result: each observer is
+        // told, whatever one before it answered.
+        HookPoint::PostCall if harness != crate::functions::harnesses::III => {
+            let (namespace, function_id) = called(&input);
+            for binding in &bindings {
+                if functions_match(binding, &namespace, &function_id) {
+                    let _ = invoke(invoker, binding, input.clone()).await;
+                }
+            }
+            HookChainOutcome::default()
         }
         HookPoint::PostCall => chain_post_call(invoker, &bindings, input).await,
         HookPoint::PostTurn => chain_post_turn(invoker, &bindings, input).await,
@@ -1174,6 +1245,21 @@ async fn chain_pre_turn(
         }
     }
     HookChainOutcome::default()
+}
+
+async fn chain_pre_prompt(
+    invoker: &dyn HookInvoker,
+    bindings: &[HookBinding],
+    input: Value,
+) -> HookChainOutcome {
+    let mut outcome = HookChainOutcome::default();
+    for binding in bindings {
+        // It only adds: nothing to deny or hold.
+        if let HookOutcome::Continue(m) = invoke(invoker, binding, input.clone()).await {
+            outcome.append_messages.extend(m.append_messages);
+        }
+    }
+    outcome
 }
 
 async fn chain_pre_generate(
@@ -1485,10 +1571,11 @@ async fn invoke(invoker: &dyn HookInvoker, binding: &HookBinding, input: Value) 
 }
 
 /// Hook-input fields every target gets, whatever its `input` paths say.
-const ENVELOPE: [&str; 8] = [
+const ENVELOPE: [&str; 9] = [
     "point",
     "session_id",
     "turn_id",
+    "harness",
     "step",
     "depth",
     "metadata",
@@ -1757,7 +1844,7 @@ pub(super) fn sessions_match(binding: &HookBinding, session_id: &str) -> bool {
     globs_match(binding.sessions.as_deref(), session_id)
 }
 
-fn globs_match(globs: Option<&[String]>, candidate: &str) -> bool {
+pub(super) fn globs_match(globs: Option<&[String]>, candidate: &str) -> bool {
     match globs {
         // No filter, and an empty filter, both mean "every session".
         None | Some([]) => true,
@@ -1909,6 +1996,7 @@ mod tests {
             inject_prompt: None,
             functions: Some(vec!["shell::*".into()]),
             sessions: None,
+            harnesses: None,
             payload: None,
             result_into: None,
             retry_prompt: None,

@@ -1509,6 +1509,7 @@ impl Turn {
             Err(event) => return self.stopped_before_prompt(slot, event).await,
         };
         prompt.extend(said_block(self.req.said.as_deref()));
+        prompt.extend(said_block(self.req.note.as_deref()));
         let live = slot.as_mut().expect("the turn's process is up");
         if let Some(r) = &earlier {
             prompt.insert(0, json!({"type": "text", "text": r.text}));
@@ -2674,7 +2675,7 @@ pub(crate) fn starts_with_slash(prompt: &[Value]) -> bool {
     first_text(prompt).is_some_and(|text| text.starts_with('/'))
 }
 
-/// What was said aloud, as the end of a prompt: first, it would be what the
+/// What was said aloud, or a hook's note, as the end of a prompt: first, it would be what the
 /// agent names its session after, and in the message, words of the person's.
 pub(crate) fn said_block(said: Option<&str>) -> Option<Value> {
     said.map(|text| json!({"type": "text", "text": text}))

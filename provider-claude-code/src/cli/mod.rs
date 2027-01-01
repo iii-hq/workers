@@ -25,6 +25,7 @@ pub mod folder;
 pub mod held;
 pub mod history;
 pub mod hooks;
+pub mod iii_hooks;
 pub mod in_use;
 pub mod inbox;
 mod js;

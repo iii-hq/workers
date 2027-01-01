@@ -490,6 +490,18 @@ async fn loopback_with_capture(
     })
     .await
     .unwrap();
+    if mode.starts_with("origin_") {
+        // The SDK takes an observer the acknowledgement brings in a task of its
+        // own, which the barrier does not wait for.
+        let taken = async {
+            while iii.observers(crate::hooks::ON_PRE_GENERATE_FN).is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), taken)
+            .await
+            .expect("the pre-generate observer never came");
+    }
     for fact in ["Known full fact", "Unrelated summary", "Known full fact"] {
         if mode.starts_with("origin_guard_") {
             let input = json!({"point":"pre_generate", "session_id":session_id,

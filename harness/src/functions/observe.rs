@@ -688,6 +688,7 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || crate::limits::function_of("mcp-server::", function_id) == Some("handler")
         // It writes in a conversation as the person.
         || function_id == crate::side_chat::consult::talk::SAID_ID
+        || function_id == crate::functions::hook_report::ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         || function_id == crate::functions::agent_named::ID
         // The person's app draws and reports a widget with these, and asks what
@@ -2731,6 +2732,7 @@ pub(crate) mod tests {
             crate::events::ON_TURN_STARTED_FN,
             crate::events::ON_TURN_COMPLETED_FN,
             crate::hooks::ON_PRE_GENERATE_FN,
+            crate::hooks::ON_PRE_PROMPT_FN,
             "harness::notify_agent",
             "harness::child-report",
         ] {
@@ -3620,6 +3622,7 @@ pub(crate) mod tests {
         crate::functions::stop::KILL_SESSION_JOBS,
         "laptop::shell::kill-session-jobs",
         crate::functions::ext_turn::REPORT_ID,
+        crate::functions::hook_report::ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
         crate::functions::agent_named::ID,
         // Only the worker an answer went to reports its relay; the Needs-you

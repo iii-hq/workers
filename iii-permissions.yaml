@@ -349,6 +349,9 @@ rules:
   # it to its own agents whatever a policy says.
   - '!harness::chat-key::*'
   - '!harness::stop'
+  # The worker of another harness asks iii's hooks here about its agent's
+  # calls; the harness takes it from that worker's connection alone.
+  - '!harness::hook::report'
   # Moving a chat to another harness is the person's call from the harness
   # selector; the hand-off text is read by the worker that opens the new
   # agent session. The old agent's <namespace>::harness::release is denied

@@ -853,17 +853,20 @@ async fn what_was_said_aloud_is_a_block_after_the_persons_message() {
     let path = path_folder(true);
     let s = boot_iii(&path, json!({}), Some(ENGINE)).await;
     let record = "[Said aloud here since the last message you got.]\nSaid aloud: Hi there";
-    let told = json!({ "said": record });
+    let note = "[Note from a hook in iii, not from the person.]\nAna likes rye.";
+    let told = json!({ "said": record, "note": note });
     s.turn("s1", "t1", told).await.unwrap();
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     s.turn("s1", "t2", json!({})).await.unwrap();
     s.completed("s1", "t2").await;
-    let said = json!({"type": "text", "text": record});
+    let block = |text: &str| json!({"type": "text", "text": text});
     let prompts = prompts(&s);
-    assert_eq!(prompts[0].as_array().unwrap()[1..], [hi(), said]);
+    let beside = [hi(), block(record), block(note)];
+    assert_eq!(prompts[0].as_array().unwrap()[1..], beside);
     assert_eq!(prompts[1], json!([hi()]));
     let transcript = serde_json::to_string(&s.host.transcript("s1")).unwrap();
     assert!(!transcript.contains("Said aloud"), "{transcript}");
+    assert!(!transcript.contains("rye"), "{transcript}");
 }
 
 /// The file rule is for every reply, so it follows the sentence that limits

@@ -11,11 +11,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    PostCallInput, PostGenerateInput, PostTurnInput, PreCallInput, PreGenerateInput, PreTurnInput,
+    PostCallInput, PostGenerateInput, PostTurnInput, PreCallInput, PreGenerateInput,
+    PrePromptInput, PreTurnInput,
 };
 use crate::surface::schema_value;
 
 pub const ON_PRE_TURN_FN: &str = "harness::hook::on-pre-turn";
+pub const ON_PRE_PROMPT_FN: &str = "harness::hook::on-pre-prompt";
 pub const ON_PRE_GENERATE_FN: &str = "harness::hook::on-pre-generate";
 pub const ON_POST_GENERATE_FN: &str = "harness::hook::on-post-generate";
 pub const ON_PRE_CALL_FN: &str = "harness::hook::on-pre-call";
@@ -76,6 +78,14 @@ hook_points! {
         fail_closed: true,
         description: "Synchronous hook: first step of a turn, before any model spend. May veto. Observe it with args { sessions?, priority?, timeout_ms?, on_error? }. Each matching observer's target is called with the hook input { point, session_id, turn_id, step, depth, own_namespace, metadata?, agent_id? } and answers { decision, reason?, mutations?, annotations? }; the harness gets back the merged outcome { decision, reason? }.",
         input_format: schema_value::<PreTurnInput>,
+    },
+    PrePrompt => HookSpec {
+        function_id: ON_PRE_PROMPT_FN,
+        name: "pre_prompt",
+        answers: &[HookAnswer::Mutate],
+        fail_closed: false,
+        description: "Synchronous hook, only in a chat another harness runs (Claude Code, Codex); in iii's own, on-pre-generate does this. Before a turn's message goes to the agent, once per turn. May tell the agent something with mutations.append_messages: its text goes beside the message, marked as a hook's, and stays in the chat as a notice once the agent gets it. All hooks together have 5 seconds and about 9,000 characters, less what was said aloud. A deny is ignored, and a hook that fails is skipped. Not called for a command (`/compact`), a retry of a message the agent already has, a message into a running turn, or a harness that does not declare `notes`. Each matching observer's target is called with { point, harness, session_id, turn_id, own_namespace, metadata?, parent_session_id? } plus `prompt` [{ entry_id, text, attachments?: [{ id?, name?, mime }], origin? }], `origin` absent on a person's message; the harness gets back the merged outcome { decision, append_messages? }.",
+        input_format: schema_value::<PrePromptInput>,
     },
     PreGenerate => HookSpec {
         function_id: ON_PRE_GENERATE_FN,

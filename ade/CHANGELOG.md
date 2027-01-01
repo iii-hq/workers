@@ -107,6 +107,10 @@
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
+- **Settings say what your hooks do in each harness.** A harness that is ready has a line on
+  whether a hook set in iii can refuse its calls (one whose `harnesses` name it), all of them or
+  only those its agent asks permission for, hears of the ones that ended, can add to what it reads,
+  or doesn't reach it. An engine that doesn't tell shows no line.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,

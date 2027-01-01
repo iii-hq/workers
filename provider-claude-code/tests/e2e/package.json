@@ -1,0 +1,15 @@
+{
+  "name": "provider-claude-code-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "iii's hooks in a Claude Code conversation: real engine, workers and Claude Code, a made-up model API.",
+  "scripts": {
+    "test": "node --test --test-force-exit --test-reporter=spec src/hooks.test.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.358",
+    "iii-sdk": "0.27.0"
+  },
+  "license": "Apache-2.0"
+}

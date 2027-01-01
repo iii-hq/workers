@@ -200,6 +200,26 @@ async fn the_gate_allows_it_where_nothing_else_has_a_word() {
     assert_eq!(said(&w, "Bash", tell).await, "ask");
 }
 
+// Prevents: a message to another conversation going past a hook of iii's that
+// refuses it, or one that had to agree and is gone.
+#[tokio::test]
+async fn iiis_hooks_come_before_the_allow() {
+    let root = tempfile::tempdir().unwrap();
+    let w = held(root.path(), ENGINE, ENGINE);
+    let tell = json!({ "command": TELL_IT });
+    for (agrees, answer, decision) in [
+        (true, json!({ "decision": "deny" }), "deny"),
+        (true, json!({}), "allow"),
+        (false, json!({}), "ask"),
+    ] {
+        let mut answer = answer;
+        answer["observed"] = json!(agrees);
+        answer["must_answer"] = json!(agrees);
+        reply(&w, "harness::hook::report", move |_| answer.clone());
+        assert_eq!(said(&w, "Bash", tell.clone()).await, decision);
+    }
+}
+
 // Prevents: a message let through to whatever engine a folder's file names, or
 // to the one the worker had before: the shell has the address Claude Code
 // started with.

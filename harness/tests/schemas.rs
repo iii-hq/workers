@@ -184,6 +184,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::harnesses::commands",
             "harness::hooks::list",
             "harness::turn::report",
+            "harness::hook::report",
             "harness::ask::open",
             "harness::agent-named",
             "harness::handoff::render",

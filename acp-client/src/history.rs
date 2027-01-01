@@ -49,6 +49,10 @@ const LEFT_OUT: &str = "Items left out for size:";
 /// How the block of what was said aloud begins (harness/src/said.rs, `HEAD`).
 pub const SAID_ALOUD: &str = "[Said aloud here since ";
 
+/// How the harness begins what a hook told the agent with a message
+/// (`harness/src/hooks/prompt_note.rs`).
+pub const HOOK_NOTE: &str = "[Note from a hook in iii, ";
+
 /// The replayed updates kept so far, newest last, with their sizes.
 #[derive(Debug, Default)]
 pub struct Replay {
@@ -156,11 +160,37 @@ fn content_item(text: String) -> Value {
     json!([{"type": "content", "content": {"type": "text", "text": text}}])
 }
 
+/// A block iii put beside the person's message.
+pub fn beside(piece: &str) -> bool {
+    [SAID_ALOUD, HOOK_NOTE]
+        .iter()
+        .any(|head| piece.starts_with(head))
+}
+
+/// `piece` without the blocks iii put after the person's words, for an agent
+/// that keeps the texts of one prompt as one, a line each. A block is known by
+/// its whole first line: one that is quoted within a line stays.
+fn without_beside(piece: &str) -> &str {
+    let mut words = piece;
+    for head in [HOOK_NOTE, SAID_ALOUD] {
+        let mut starts = words.match_indices('\n').map(|(at, _)| at);
+        let block = |at: &usize| {
+            let line = words[at + 1..].lines().next().unwrap_or_default();
+            line.starts_with(head) && line.trim_end().ends_with(']')
+        };
+        if let Some(at) = starts.rfind(block) {
+            words = &words[..at];
+        }
+    }
+    words
+}
+
 /// A piece of the person's message without the note and the earlier
-/// conversation iii put before it, or what was said aloud after it; `""` when
+/// conversation iii put before it, or what was said aloud and what a hook
+/// added after it; `""` when
 /// nothing of the person's is left.
 pub fn strip_iii(piece: &str) -> String {
-    if piece.starts_with(SAID_ALOUD) {
+    if beside(piece) {
         return String::new();
     }
     let mut rest = piece;
@@ -238,6 +268,12 @@ pub fn from_replay(replay: Replay, harness: &str, now_ms: i64) -> History {
             Some("user_message_chunk") => {
                 let id = update.get("messageId").and_then(Value::as_str);
                 let text = update.pointer("/content/text").and_then(Value::as_str);
+                // The agent gives the blocks of one prompt one id: iii's own,
+                // after the person's words, would be glued to them.
+                if person.is_some() && text.is_some_and(beside) {
+                    continue;
+                }
+                let text = text.map(without_beside);
                 match (&mut person, text) {
                     // A picture: it continues the open message, or opens one with no piece.
                     (Some(_), None) => {}

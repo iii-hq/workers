@@ -17,6 +17,7 @@ import {
   DEFAULT_HARNESS_ID,
   type HarnessEntry,
   harnessEntry,
+  harnessHooksLine,
   harnessStateLabel,
   refreshHarnessCatalog,
   useHarnessCatalog,
@@ -138,6 +139,7 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
             entry.detail && entry.state !== 'ready' && !agent?.canSignIn
               ? entry.detail
               : entry.description
+          const hooks = entry.state === 'ready' && harnessHooksLine(entry)
           return (
             <SettingsRow
               key={entry.id}
@@ -152,16 +154,15 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
                 </span>
               }
               description={
-                failure ? (
-                  <>
-                    {text}
+                <>
+                  {text}
+                  {hooks ? <span className="block">{hooks}</span> : null}
+                  {failure ? (
                     <span role="alert" className="block text-alert">
                       {failure}
                     </span>
-                  </>
-                ) : (
-                  text
-                )
+                  ) : null}
+                </>
               }
               control={
                 <span

@@ -453,6 +453,10 @@ pub struct Description {
     pub detail: Option<String>,
     /// The mark the apps draw for it.
     pub mark: String,
+    /// What iii's hooks can do in its conversations, by hook point
+    /// (`iii_hooks.rs`); empty while Claude Code's own hooks don't reach the
+    /// worker.
+    pub hooks: Value,
     pub capabilities: Capabilities,
 }
 
@@ -479,6 +483,9 @@ pub struct Capabilities {
     /// What was said aloud in the conversation reaches Claude Code beside the
     /// next message, as a turn's `said`.
     pub said: bool,
+    /// What a hook of iii's tells Claude Code with a message reaches it beside
+    /// the message, as a turn's `note`.
+    pub notes: bool,
     /// The conversation's background shells and monitors
     /// (`claude-code::background::*`, H26).
     pub background: bool,
@@ -556,6 +563,13 @@ pub struct TurnRequest {
     /// Code to know: never typed.
     #[serde(default)]
     pub said: Option<String>,
+    /// What a hook of iii's tells Claude Code with `message`: never typed.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// What iii's hooks want to hear of the turn: `call_ended`, each call
+    /// once it ended (`harness::hook::report`).
+    #[serde(default)]
+    pub reports: Vec<String>,
 }
 
 /// Whether the worker took the turn.
@@ -565,6 +579,10 @@ pub struct TurnResponse {
     /// Why it was not taken, as the person reads it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The turn's `note` goes with its message. Not when the message answers a
+    /// card or waits behind one, or Claude Code has it already.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note: bool,
 }
 
 /// A message sent while the turn `turn_id` runs.

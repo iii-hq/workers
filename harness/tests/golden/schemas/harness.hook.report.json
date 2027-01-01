@@ -1,0 +1,176 @@
+{
+  "function_id": "harness::hook::report",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Moment": {
+        "description": "What an agent is about to do or has done, in its worker's words.",
+        "oneOf": [
+          {
+            "description": "A call is about to run, and waits for the answer.",
+            "enum": [
+              "call_starting"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A call ended, well or not, and the agent goes on.",
+            "enum": [
+              "call_ended"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "ReportedCall": {
+        "description": "The call, named as the chat's transcript names it.",
+        "properties": {
+          "arguments": {
+            "default": null
+          },
+          "function_id": {
+            "description": "`claude-code::Bash`, `github::create_issue`.",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "function_id",
+          "id"
+        ],
+        "type": "object"
+      },
+      "ReportedResult": {
+        "description": "What a call that ended came to, as the chat's transcript has it.",
+        "properties": {
+          "content": {
+            "default": [],
+            "items": true,
+            "type": "array"
+          },
+          "is_error": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "ReportedSubagent": {
+        "description": "The agent's own sub-agent that makes the call.",
+        "properties": {
+          "id": {
+            "description": "The agent's id for it.",
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "call": {
+        "$ref": "#/definitions/ReportedCall"
+      },
+      "moment": {
+        "$ref": "#/definitions/Moment"
+      },
+      "result": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ReportedResult"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Of a call that ended."
+      },
+      "session_id": {
+        "description": "The chat; a sub-agent's call names the chat it works for.",
+        "type": "string"
+      },
+      "subagent": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ReportedSubagent"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "wait_ms": {
+        "default": null,
+        "description": "How long the worker can wait for the answer; at most, and by default, 50 seconds. A hook that takes longer counts as one that failed.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "call",
+      "moment",
+      "session_id"
+    ],
+    "title": "HookReportRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ReportDecision": {
+        "description": "What a hook decided. Nothing here approves a call.",
+        "enum": [
+          "deny"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "decision": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ReportDecision"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "must_answer": {
+        "description": "Whether one of them refuses when it fails. The worker keeps it: when it cannot ask the next time, it refuses.",
+        "type": "boolean"
+      },
+      "observed": {
+        "description": "Whether a hook covers this chat.",
+        "type": "boolean"
+      },
+      "reason": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "must_answer",
+      "observed"
+    ],
+    "title": "HookReportResponse",
+    "type": "object"
+  }
+}
