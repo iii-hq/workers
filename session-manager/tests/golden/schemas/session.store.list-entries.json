@@ -410,6 +410,34 @@
         ],
         "type": "string"
       },
+      "MessageSender": {
+        "additionalProperties": true,
+        "description": "What sent a message. Kept as written: this worker reads none of it, so a kind it does not know is stored and handed out like any other.",
+        "properties": {
+          "kind": {
+            "description": "`session`: the agent of a chat. A reader ignores a kind it does not know.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "`session`: the chat that sent it, this one included.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "`session`: that chat's title when it sent the message. Only for a chat that is gone; a reader shows the live title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
       "SessionEntry": {
         "description": "The entry envelope giving each stored item identity, ordering and a parent link (used for forking), discriminated by `kind`.",
         "oneOf": [
@@ -448,6 +476,17 @@
                 "format": "uint64",
                 "minimum": 0.0,
                 "type": "integer"
+              },
+              "sender": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/MessageSender"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who sent it, when that is known not to be a person here (the harness: another chat). Absent proves nothing about who wrote it."
               },
               "timestamp": {
                 "description": "Milliseconds since epoch (entry creation time).",
