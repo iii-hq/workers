@@ -236,7 +236,12 @@ export async function gitDiscard(
           : [],
     ),
     async (paths) => {
-      await run(host, root, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...literal(paths)], 'git restore')
+      await run(
+        host,
+        root,
+        ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...literal(paths)],
+        'git restore',
+      )
       return []
     },
     failed,
@@ -256,7 +261,11 @@ export async function gitDiscard(
       .filter((step) => step.kind !== 'restore' && !(options.keepAdded && step.kind === 'unstage-delete'))
       .map((step) => ({ change: step.path, path: step.path })),
     async (paths) => {
-      const results = await coderDelete(host, paths.map((path) => joinPath(root, path)), false)
+      const results = await coderDelete(
+        host,
+        paths.map((path) => joinPath(root, path)),
+        false,
+      )
       return paths.map((_, index) => {
         const result = results[index]
         return result && !result.success ? (result.error?.message ?? 'delete failed') : null
@@ -402,11 +411,12 @@ async function stashTip(host: Host, root: string): Promise<string> {
   return out.exit_code === 0 ? out.stdout.trim() : ''
 }
 
-export async function gitStashPush(host: Host, root: string, request: StashRequest): Promise<void> {
+/** Sets the changes aside; false when there were none. */
+export async function gitStashPush(host: Host, root: string, request: StashRequest): Promise<boolean> {
   // A lock failure is retried only while no new stash entry exists: one that
   // got as far as storing it must not be stashed a second time.
   const before = await stashTip(host, root)
-  await run(
+  const out = await run(
     host,
     root,
     stashPushArgs(request),
@@ -414,22 +424,74 @@ export async function gitStashPush(host: Host, root: string, request: StashReque
     undefined,
     async () => (await stashTip(host, root)) === before,
   )
+  // The whole answer: git repeats the message of one it made.
+  return out.stdout.trim() !== 'No local changes to save'
+}
+
+/** The ids of every stash, newest first. */
+async function stashIds(host: Host, root: string): Promise<string[]> {
+  const out = await run(host, root, ['stash', 'list', '--format=%H'], 'git stash list')
+  return out.stdout.split('\n').filter(Boolean)
+}
+
+/** What git calls the stash `sha` right now. `stash@{n}` counts from the
+    newest, and every worktree of a repository adds to the same list, so the
+    name of a moment ago can be another stash by now. */
+async function stashRef(host: Host, root: string, sha: string): Promise<string> {
+  const at = (await stashIds(host, root)).indexOf(sha)
+  if (at < 0) throw new Error('this stash is no longer there')
+  return `stash@{${at}}`
 }
 
 /** `git stash apply` or, with `pop`, apply and drop on success; `index`
     stages again what was staged when the stash was made. */
-export async function gitStashApply(host: Host, root: string, ref: string, pop: boolean, index = false): Promise<void> {
-  const verb = pop ? 'pop' : 'apply'
-  await run(host, root, ['stash', verb, ...(index ? ['--index'] : []), ref], `git stash ${verb}`)
+export async function gitStashApply(host: Host, root: string, sha: string, pop: boolean, index = false): Promise<void> {
+  // git would apply one that was dropped long ago too.
+  await stashRef(host, root, sha)
+  await run(host, root, ['stash', 'apply', ...(index ? ['--index'] : []), sha], 'git stash apply')
+  if (pop) await dropApplied(host, root, sha)
 }
 
-export async function gitStashDrop(host: Host, root: string, ref: string): Promise<void> {
-  await run(host, root, ['stash', 'drop', ref], 'git stash drop')
+/** Its changes are on disk already: a failure from here on is only the list's. */
+async function dropApplied(host: Host, root: string, sha: string): Promise<void> {
+  try {
+    await gitStashDrop(host, root, sha)
+  } catch (error: unknown) {
+    throw new Error(`its changes are here, but it was not dropped: ${errorMessage(error)}`)
+  }
 }
 
-/** Drops every stash. */
-export async function gitStashClear(host: Host, root: string): Promise<void> {
-  await run(host, root, ['stash', 'clear'], 'git stash clear')
+/** git drops by name alone, and says which one that was. Another one, because a
+    stash was made since the name was read, goes back. */
+export async function gitStashDrop(host: Host, root: string, sha: string): Promise<void> {
+  for (let tries = 0; tries < 3; tries += 1) {
+    const out = await run(host, root, ['stash', 'drop', await stashRef(host, root, sha)], 'git stash drop')
+    const dropped = /\(([0-9a-f]{40,})\)/.exec(out.stdout)?.[1]
+    if (dropped === undefined) throw new Error('git did not say which stash it dropped: look at the list')
+    if (dropped === sha) return
+    try {
+      const subject = (await run(host, root, ['log', '-1', '--format=%s', dropped], 'git log')).stdout.trim()
+      await run(host, root, ['stash', 'store', '-m', subject, dropped], 'git stash store')
+    } catch (error: unknown) {
+      throw new Error(
+        `a stash made in this moment was dropped instead: bring it back with “git stash store ${dropped}” (${errorMessage(error)})`,
+      )
+    }
+  }
+  throw new Error('other stashes keep coming in: try again')
+}
+
+/** Drops every stash, if they still are the `shown` ones: the person agreed to
+    those. What `git stash clear` does, as long as the newest stays the newest. */
+export async function gitStashClear(host: Host, root: string, shown: readonly string[]): Promise<void> {
+  const changed = 'the stashes changed meanwhile: look at the list and clear it again'
+  if ((await stashIds(host, root)).join() !== shown.join()) throw new Error(changed)
+  if (shown.length === 0) return
+  try {
+    await run(host, root, ['update-ref', '-d', 'refs/stash', shown[0]], 'git stash clear')
+  } catch (error: unknown) {
+    throw /but expected/.test(errorMessage(error)) ? new Error(changed) : error
+  }
 }
 
 const PATCH_FLAGS = ['--binary', '--no-color', '--no-ext-diff', '--no-textconv']
@@ -526,8 +588,10 @@ export async function gitIgnore(host: Host, root: string, paths: readonly string
 }
 
 /** Check out a new branch at the stash's base and apply it there; drops the stash on success. */
-export async function gitStashBranch(host: Host, root: string, name: string, ref: string): Promise<void> {
-  await run(host, root, ['stash', 'branch', name.trim(), ref], 'git stash branch')
+export async function gitStashBranch(host: Host, root: string, name: string, sha: string): Promise<void> {
+  await stashRef(host, root, sha)
+  await run(host, root, ['stash', 'branch', name.trim(), sha], 'git stash branch')
+  await dropApplied(host, root, sha)
 }
 
 /** The repository's top level: `git apply` below it skips the paths

@@ -189,7 +189,7 @@ export function revisionParent(commit: Pick<GitLogCommit, 'parents'>): string {
 // ── stashes ──────────────────────────────────────────────────────────────
 
 export interface GitStash {
-  /** `stash@{n}` — shifts when an older stash is dropped; re-read after every change. */
+  /** `stash@{n}`, to show: it shifts with every stash made or dropped. The verbs take the `sha`. */
   ref: string
   sha: string
   time: number
@@ -343,10 +343,7 @@ export async function gitDescribeChanges(
     // Literal: a name read as a pattern (`[id].tsx`) brings in files that were not selected.
     // A changed file can also be a folder by now, so what is left out is named too.
     const names = tracked.flatMap((entry) => (entry.renameFrom ? [entry.renameFrom, entry.path] : [entry.path]))
-    const paths = [
-      ...literal(names),
-      ...without.map((path) => `:(exclude,literal)${path}`),
-    ]
+    const paths = [...literal(names), ...without.map((path) => `:(exclude,literal)${path}`)]
     const [stat, patch] = await Promise.all([
       run(
         host,

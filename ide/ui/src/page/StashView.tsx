@@ -78,7 +78,8 @@ export function StashView({
   const [unstashPop, setUnstashPop] = useState(false)
   const [unstashIndex, setUnstashIndex] = useState(false)
   const [dropFor, setDropFor] = useState<GitStash | null>(null)
-  const [clearOpen, setClearOpen] = useState(false)
+  /** The stashes Clear asks about: those on screen when it was picked. */
+  const [clearFor, setClearFor] = useState<GitStash[] | null>(null)
   const menu = useContextMenu()
   // The stash the open menu acts on, marked in the list while it is open.
   const [menuStash, setMenuStash] = useState<string | null>(null)
@@ -146,7 +147,7 @@ export function StashView({
 
   const apply = (stash: GitStash, pop: boolean) =>
     void perform(pop ? 'pop' : 'apply', async () => {
-      await gitStashApply(host, root ?? '', stash.ref, pop)
+      await gitStashApply(host, root ?? '', stash.sha, pop)
       return `${pop ? 'popped' : 'applied'} ${stash.ref}`
     })
 
@@ -251,7 +252,7 @@ export function StashView({
                           apply,
                           unstash,
                           drop: setDropFor,
-                          clear: () => setClearOpen(true),
+                          clear: () => setClearFor(stashes),
                           showDiff: (target, pin) => void showDiff(target, pin),
                         }),
                       )
@@ -351,9 +352,7 @@ export function StashView({
         placeholder="feat/login-form"
         allowEmpty
         write={
-          unstashFor === null
-            ? undefined
-            : (revision) => writeBranchForStash(host, root ?? '', unstashFor, revision)
+          unstashFor === null ? undefined : (revision) => writeBranchForStash(host, root ?? '', unstashFor, revision)
         }
         confirmLabel="Unstash"
         onCancel={() => setUnstashFor(null)}
@@ -364,13 +363,13 @@ export function StashView({
           if (name !== '') {
             void perform('branch', async () => {
               await refuseUnderAgents(host, root ?? '')
-              await gitStashBranch(host, root ?? '', name, stash.ref)
+              await gitStashBranch(host, root ?? '', name, stash.sha)
               return `switched to ${name} with ${stash.ref} applied`
             })
             return
           }
           void perform(unstashPop ? 'pop' : 'apply', async () => {
-            await gitStashApply(host, root ?? '', stash.ref, unstashPop, unstashIndex)
+            await gitStashApply(host, root ?? '', stash.sha, unstashPop, unstashIndex)
             return `${unstashPop ? 'popped' : 'applied'} ${stash.ref}${unstashIndex ? ' with its index' : ''}`
           })
         }}
@@ -387,17 +386,19 @@ export function StashView({
         />
       </TextDialog>
       <ConfirmDialog
-        open={clearOpen}
-        onOpenChange={(open) => (open ? undefined : setClearOpen(false))}
+        open={clearFor !== null}
+        onOpenChange={(open) => (open ? undefined : setClearFor(null))}
         title="Clear all stashes?"
-        description={`All ${stashes.length} stashes are deleted. This can't be undone.`}
+        description={`All ${clearFor?.length ?? 0} stashes are deleted. This can't be undone.`}
         confirmLabel="Clear stashes"
         tone="danger"
-        onCancel={() => setClearOpen(false)}
+        onCancel={() => setClearFor(null)}
         onConfirm={() => {
-          setClearOpen(false)
+          const shown = clearFor?.map((stash) => stash.sha)
+          setClearFor(null)
+          if (!shown) return
           void perform('clear', async () => {
-            await gitStashClear(host, root ?? '')
+            await gitStashClear(host, root ?? '', shown)
             return 'cleared every stash'
           })
         }}
@@ -416,7 +417,7 @@ export function StashView({
           setDropFor(null)
           if (!stash) return
           void perform('drop', async () => {
-            await gitStashDrop(host, root ?? '', stash.ref)
+            await gitStashDrop(host, root ?? '', stash.sha)
             return `dropped ${stash.ref}`
           })
         }}

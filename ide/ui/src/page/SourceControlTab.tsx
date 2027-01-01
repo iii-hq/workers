@@ -143,7 +143,9 @@ export function SourceControlTab({
         />
       </TabsContent>
       <TabsContent value="stash" className="shui-scm-panel">
+        {/* Keyed: another folder's list, and a question about it, end with that folder. */}
         <StashView
+          key={root}
           host={host}
           root={root}
           refreshEpoch={refreshEpoch}
@@ -155,6 +157,7 @@ export function SourceControlTab({
       </TabsContent>
       <TabsContent value="history" className="shui-scm-panel">
         <HistoryView
+          key={root}
           host={host}
           root={root}
           refreshEpoch={refreshEpoch}

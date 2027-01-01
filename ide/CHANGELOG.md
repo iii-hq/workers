@@ -493,6 +493,16 @@
   { session_ids }` kills the running jobs those sessions own; `harness::stop`
   calls it for the whole stopped tree. Jobs of other sessions, and jobs
   started outside a harness session, are untouched. Models cannot call it.
+- **Drop, Pop and Apply act on the stash you see.** They went by its number,
+  `stash@{0}`, which counts from the newest, and every worktree of a repository
+  shares one list: when an agent stashed something while you decided, or the IDE
+  went to another folder, another stash was dropped. They go by the stash itself
+  now, and refuse one that is gone. Clear refuses when the stashes are no longer
+  those you were asked about, and Smart Checkout brings back your changes, not the newest
+  stash.
+- **Refresh in Source Control stops spinning when its read failed**, also when a
+  newer one followed. Stash and History no longer show the list of the folder
+  before until the new one is read.
 - **No branch switch under a chat that is working.** Checkout, rebase, merge,
   pull, update and removing a worktree only looked at the chat beside the
   IDE, and Revert commit and Unstash to a new branch at none. Another chat at

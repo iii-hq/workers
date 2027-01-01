@@ -393,7 +393,7 @@ describe('retrying a held index lock', () => {
     const ok = hostWith(tip('s1'), locked(), tip('s1'), reply({ stdout: 'Saved working directory' }))
     const first = gitStashPush(ok.host, '/r', { message: 'm', includeUntracked: false, paths: ['a.ts'] })
     await vi.runAllTimersAsync()
-    await expect(first).resolves.toBeUndefined()
+    await expect(first).resolves.toBe(true)
     expect(ok.calls).toHaveLength(4)
     // tip before, locked push, tip moved → the stash got stored: no second push.
     const moved = hostWith(tip('s1'), locked(), tip('s2'))
@@ -433,19 +433,23 @@ describe('gitRestoreFrom', () => {
 
 describe('unstash', () => {
   it('reinstates the index only when asked', async () => {
-    const { host, calls } = hostWith(reply(), reply())
-    await gitStashApply(host, '/r', 'stash@{0}', false)
-    await gitStashApply(host, '/r', 'stash@{1}', true, true)
-    expect(calls.map((call) => (call as { args: string[] }).args)).toEqual([
-      ['stash', 'apply', 'stash@{0}'],
-      ['stash', 'pop', '--index', 'stash@{1}'],
+    const [newest, older] = ['a'.repeat(40), 'b'.repeat(40)]
+    const list = reply({ stdout: `${newest}\n${older}\n` })
+    const dropped = reply({ stdout: `Dropped stash@{1} (${older})\n` })
+    const { host, calls } = hostWith(list, reply(), list, reply(), list, dropped)
+    await gitStashApply(host, '/r', newest, false)
+    await gitStashApply(host, '/r', older, true, true)
+    expect([calls[1], calls[3], calls[5]].map((call) => (call as { args: string[] }).args)).toEqual([
+      ['stash', 'apply', newest],
+      ['stash', 'apply', '--index', older],
+      ['stash', 'drop', 'stash@{1}'],
     ])
   })
 
   it('drops every stash at once', async () => {
-    const { host, calls } = hostWith(reply())
-    await gitStashClear(host, '/r')
-    expect(calls).toEqual([expect.objectContaining({ args: ['stash', 'clear'], cwd: '/r' })])
+    const { host, calls } = hostWith(reply({ stdout: 's0\ns1\n' }), reply())
+    await gitStashClear(host, '/r', ['s0', 's1'])
+    expect(calls[1]).toEqual(expect.objectContaining({ args: ['update-ref', '-d', 'refs/stash', 's0'], cwd: '/r' }))
   })
 })
 
