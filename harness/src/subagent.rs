@@ -2887,6 +2887,7 @@ mod tests {
 
     fn resolved_agent(name: &str, icon: Option<SubagentIcon>) -> crate::agents::ResolvedAgent {
         crate::agents::ResolvedAgent {
+            iiis_words: false,
             identity: crate::types::turn::AgentIdentity {
                 id: name.to_lowercase(),
                 name: Some(name.to_string()),

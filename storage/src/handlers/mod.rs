@@ -26,6 +26,7 @@ pub mod move_object;
 pub mod presign_post;
 pub mod presign_url;
 pub mod put_object;
+pub mod read_for_message;
 pub mod test_bucket;
 pub mod thumbnail;
 pub mod upload;

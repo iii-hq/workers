@@ -12,7 +12,8 @@ use storage::events::latest_changed;
 use storage::handlers::{
     AppState, buckets, copy_object, delete_object, delete_objects, get_object, head_object,
     latest_objects, list_buckets, list_objects, move_object, multipart, parse_request,
-    presign_post, presign_url, put_object, schema_of, test_bucket, thumbnail, upload,
+    presign_post, presign_url, put_object, read_for_message, schema_of, test_bucket, thumbnail,
+    upload,
 };
 use tokio::sync::RwLock;
 
@@ -346,6 +347,22 @@ async fn run() -> Result<()> {
     {
         let st = state.clone();
         iii.register_function(
+            "storage::readForMessage",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: read_for_message::ReadReq = parse_request(req)?;
+                    read_for_message::handle(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<read_for_message::ReadReq>())
+            .description("A part of a file, or of a picture's light copy, for what the iii app draws in the Chat.")
+            .metadata(serde_json::json!({ "internal": true })),
+        );
+    }
+    {
+        let st = state.clone();
+        iii.register_function(
             "storage::thumbnail",
             RegisterFunction::new_async(move |req: serde_json::Value| {
                 let st = st.clone();
@@ -598,6 +615,7 @@ async fn run() -> Result<()> {
     let _upload_sweeper = state.uploads.clone().spawn_sweeper();
 
     storage::ui::register(&iii);
+    let _native_ui = storage::native_ui::register(&iii);
 
     tracing::info!(
         "storage registered its functions, storage::on-object-created, storage::on-object-deleted and storage::on-latest-changed, waiting for invocations"

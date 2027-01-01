@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use iii_chat_protocol::api::{ReadMark, Stored, ThreadRead};
 use iii_chat_protocol::conversation::{Conversation, Op};
 use iii_chat_protocol::entry::{App, Bookmark, Content, FileRef, Forward, Preview};
+use iii_chat_protocol::parts::{self, Ask, Thing, Voice};
 use iii_chat_protocol::{ChatError, Res, check_id};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
@@ -106,6 +107,19 @@ CREATE TABLE copies (original TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (orig
 CREATE TABLE taken_here (conversation TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;
 INSERT INTO meta (key, value) SELECT 'activity_from', unixepoch() * 1000 FROM meta WHERE key = 'ready';
 ",
+    // What agents wrote for the person to send, and which message each of them was given.
+    "
+CREATE TABLE offers (
+  id TEXT PRIMARY KEY, conversation TEXT NOT NULL, thread TEXT, message TEXT, text TEXT NOT NULL,
+  by TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE given (
+  session TEXT PRIMARY KEY, conversation TEXT NOT NULL, message TEXT NOT NULL, agent TEXT NOT NULL,
+  at INTEGER NOT NULL) WITHOUT ROWID;
+",
+    // Who may hear the person, outside this machine.
+    "
+CREATE TABLE agreed (service TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
+",
 ];
 
 /// Everything here but whose keys are known: what goes when this machine goes ([`Store::wipe`]).
@@ -132,6 +146,9 @@ const PRIVATE: &[&str] = &[
     "outbox",
     "uploads",
     "reminded",
+    "offers",
+    "given",
+    "agreed",
 ];
 
 /// The data is of a version of the chat after this one.
@@ -251,6 +268,20 @@ pub struct More {
     pub forward: Option<Forward>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<App>,
+    // Kept as they were sent. Whoever shows them goes by [`crate::core::Core::parts_of`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Ask>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub things: Vec<Thing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice: Option<Voice>,
+}
+
+impl More {
+    /// What stands at the end of the text for the question, the cards and the voice.
+    pub fn ending(&self) -> String {
+        parts::ending(self.ask.as_ref(), &self.things, self.voice.as_ref())
+    }
 }
 
 /// A change of a message by who wrote it.
@@ -275,6 +306,8 @@ pub struct Pinned {
 /// What waits to be sent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(tag = "is", rename_all = "snake_case")]
+// Nearly all that waits is a message: a box would save nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum Item {
     Content {
         content: Content,
@@ -872,14 +905,19 @@ impl Store {
         .map(drop)
     }
 
+    /// Each reaction with who gave it, in the order they came.
+    pub fn given(&self, target: &str) -> Res<Vec<(String, String)>> {
+        self.rows(
+            "SELECT emoji, person FROM reactions WHERE target = ?1 ORDER BY seq",
+            [target],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    }
+
     /// Each emoji with who gave it, in the order it first came.
     pub fn reactions(&self, target: &str) -> Res<Vec<(String, Vec<String>)>> {
         let mut found: Vec<(String, Vec<String>)> = Vec::new();
-        for (emoji, person) in self.rows(
-            "SELECT emoji, person FROM reactions WHERE target = ?1 ORDER BY seq",
-            [target],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        )? {
+        for (emoji, person) in self.given(target)? {
             match found.iter_mut().find(|(e, _)| *e == emoji) {
                 Some((_, people)) => people.push(person),
                 None => found.push((emoji, vec![person])),
@@ -1238,6 +1276,31 @@ impl Store {
             [id, conversation],
             |r| json(r, 0),
         )
+    }
+
+    /// The conversation a file was put into that is not sent yet.
+    pub fn upload_to(&self, id: &str) -> Res<Option<String>> {
+        self.row(
+            "SELECT conversation FROM uploads WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+    }
+
+    pub fn uploads_before(&self, at: i64) -> Res<Vec<String>> {
+        self.rows("SELECT id FROM uploads WHERE at < ?1", [at], |r| r.get(0))
+    }
+
+    /// Whether a message has this file, also one that waits to go out.
+    pub fn is_sent(&self, file: &str) -> Res<bool> {
+        self.db
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM messages WHERE files <> '[]' AND instr(files, ?1))
+                     OR EXISTS (SELECT 1 FROM outbox WHERE instr(item, ?1))",
+                [file],
+                |r| r.get(0),
+            )
+            .map_err(broken)
     }
 
     pub fn drop_upload(&self, id: &str) -> Res<()> {

@@ -74,6 +74,15 @@ pub struct FunctionsSnapshot {
 }
 
 impl FunctionsSnapshot {
+    /// Whether the engine has `function_id` where a call that names no
+    /// namespace finds it.
+    pub fn lists(&self, function_id: &str) -> bool {
+        let namespace = crate::clients::engine::resolve_namespace(function_id, None);
+        self.functions
+            .iter()
+            .any(|f| f.function_id == function_id && f.namespace == namespace)
+    }
+
     /// One digest per function `policy` permits, sorted: what a session can
     /// call, each contract on its own. Comparing two of these tells a
     /// function that changed or left (a contract the session may hold went

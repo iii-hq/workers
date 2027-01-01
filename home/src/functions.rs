@@ -18,6 +18,7 @@ use crate::caller::{Caller, Callers};
 use crate::catalog::{Catalog, Widget};
 use crate::change::{Answer, Changed};
 use crate::chat::{self, Chat, Chats};
+use crate::context::{self, Contexts};
 use crate::keeper::{Asked, Keeper, Stored, now_ms, print};
 use crate::look;
 use crate::model::{Board, By, DeviceName, View, Who};
@@ -267,6 +268,7 @@ pub struct Home {
     pub presence: Presence,
     pub callers: Callers,
     pub chats: Chats,
+    pub contexts: Contexts,
 }
 
 impl Home {
@@ -277,6 +279,7 @@ impl Home {
             presence: Presence::default(),
             callers: Callers::new(bus.clone()),
             chats: Chats::new(bus.clone()),
+            contexts: Contexts::new(bus.clone()),
             bus,
         })
     }
@@ -798,6 +801,7 @@ pub fn register(iii: &IIIClient, home: &Arc<Home>) -> Vec<FunctionRef> {
         };
     }
     let mut functions = chat::register(iii, home);
+    functions.extend(context::register(iii, home));
     functions.extend([
         serve!(GET_FN, GET_DESCRIPTION, |home, _request: GetRequest| home
             .get()),

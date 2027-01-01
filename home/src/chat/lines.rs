@@ -6,6 +6,7 @@
 //! one that is not here asks. The fourth is patterns, as what it holds back is
 //! better asked about once too often.
 
+use iii_read_functions::{READ, READ_AND_MORE};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -47,198 +48,6 @@ impl Default for Lines {
 }
 
 const ARRANGE: [&str; 3] = ["home::apply", "home::undo", "home::show"];
-
-/// Says what there is and changes nothing. Not here, and so asked about: what
-/// is written in other chats and what the person has not sent there yet
-/// (`session::list` and `session::get` give the draft), what a queue's messages
-/// carry, logs, traces and what Sentinel keeps of one error (they hold what every
-/// call was given; its list has each problem's title with the values taken out,
-/// how often it came and its state, as its widgets do), any file or address of
-/// its choosing.
-const READ: &[&str] = &[
-    "home::get",
-    "home::look",
-    "home::widgets",
-    // The engine, its workers and what they can do.
-    "engine::functions::list",
-    "engine::functions::info",
-    "engine::workers::list",
-    "engine::workers::info",
-    "engine::observers::list",
-    "engine::observers::get",
-    "directory::search_functions",
-    "directory::skills::list",
-    "directory::skills::get",
-    "directory::registry::workers::list",
-    "directory::registry::workers::info",
-    "configuration::list",
-    "configuration::schema",
-    "http::status",
-    "ade::status",
-    "tunnel::status",
-    "compose::list",
-    "compose::status",
-    "compose::operation",
-    "mesh::status",
-    "mesh::nodes::list",
-    "mesh::nodes::get",
-    // What the chats are doing, not what they say.
-    "session::mention::search",
-    "session::mention::get",
-    "session::sizes",
-    "harness::status",
-    "harness::projects::list",
-    "harness::observers::list",
-    "harness::accounts::list",
-    "harness::accounts::usage::read",
-    "harness::accounts::pins",
-    "router::provider::list",
-    "router::models::list",
-    "router::models::get",
-    "router::models::budget",
-    "router::models::supports",
-    "router::kinds",
-    "tmux::status",
-    "tmux::sessions::list",
-    "tmux::ports::list",
-    "worktree::list",
-    "worktree::get",
-    "worktree::status",
-    "vscode::instances::list",
-    // Data.
-    "state::get",
-    "state::list",
-    "state::list_keys",
-    "state::entries",
-    "state::scopes",
-    "state::watchers",
-    "queue::overview",
-    "queue::topics",
-    "queue::stats",
-    "engine::queue::list_topics",
-    "engine::queue::topic_stats",
-    "engine::queue::dlq_topics",
-    "storage::listBuckets",
-    "storage::listObjects",
-    "storage::latestObjects",
-    "storage::headObject",
-    "database::listDatabases",
-    "database::listTables",
-    "database::describeTable",
-    "database::describeSchema",
-    "database::health",
-    // Problems.
-    "sentinel::status",
-    "sentinel::groups::list",
-    // Time.
-    "cron::schedules::list",
-    "cron::schedules::get",
-    "cron::schedules::fires",
-    "cron::schedules::preview",
-    "cron::runs::list",
-    "workflow::list",
-    "workflow::status",
-    "eval::status",
-    "eval::result",
-    // Work.
-    "github::info",
-    "github::pending",
-    "github::item",
-    "github::pr::list",
-    "github::pr::view",
-    "github::pr::diff",
-    "github::pr::files",
-    "github::pr::checks",
-    "github::pr::attention",
-    "github::pr::watch-status",
-    "github::pr::artifacts",
-    "github::pr::artifact",
-    "github::issue::list",
-    "github::issue::view",
-    "github::repo::list",
-    "github::repo::view",
-    "github::repo::recent",
-    "github::repo::overview",
-    "github::repo::choices",
-    "github::run::list",
-    "github::run::view",
-    "github::run::failed-log",
-    "github::workflow::list",
-    "github::release::list",
-    "github::release::view",
-    "github::search::repos",
-    "github::search::issues",
-    "github::search::prs",
-    "github::search::code",
-    "github::setup::webhooks-status",
-    "kanban::config::info",
-    "kanban::board::get",
-    "kanban::overview::get",
-    "kanban::ticket::list",
-    "kanban::ticket::get",
-    "kanban::ticket::links",
-    "kanban::project::list",
-    "kanban::milestone::list",
-    "kanban::milestone::get",
-    "kanban::release::list",
-    "kanban::comment::list",
-    "kanban::activity::list",
-    "kanban::agent::list",
-    "canvas::list",
-    "canvas::get",
-    "canvas::find",
-    "canvas::rounds::list",
-    "canvas::rounds::get",
-    "canvas::notes::list",
-    "canvas::notes::read",
-    "iii-cloud::status",
-    "iii-cloud::alerts",
-    "iii-cloud::handoffs",
-    "iii-cloud::check::get",
-    "iii-cloud::environments::options",
-    "iii-cloud::version::changes",
-    // Machines.
-    "system::snapshot",
-    "system::history",
-    "system::volumes",
-    "system::disks",
-    "system::gpus",
-    "system::interfaces",
-    "system::sensors",
-    "tailscale::status",
-    "tailscale::version",
-    "tailscale::ip",
-    "tailscale::peers::list",
-    "tailscale::dns::status",
-    "tailscale::serve::list",
-    "tailscale::exit-node::list",
-    "tailscale::accounts::list",
-    // Values in, values out.
-    "fp::get",
-    "fp::pick",
-    "fp::omit",
-    "fp::take",
-    "fp::drop",
-    "fp::map",
-    "fp::filter",
-    "fp::split",
-    "fp::join",
-    "fp::uniq",
-    "fp::uniqBy",
-    "fp::size",
-    "fp::compact",
-    "fp::nth",
-    "fp::getOr",
-    "fp::flatten",
-    "fp::sortBy",
-    "fp::reverse",
-    "fp::sum",
-    "fp::mean",
-    "fp::min",
-    "fp::max",
-    "fp::groupBy",
-    "fp::countBy",
-];
 
 /// Changes something on this engine that a person would not mind finding done
 /// while they made coffee: it stops or puts off what goes on, or keeps what is
@@ -545,6 +354,7 @@ const EACH_TIME: &[&str] = &[
 /// refuses to every agent, so that a yes would do nothing.
 const DENIED: &[&str] = &[
     "home::chat::*",
+    "home::context::*",
     "home::state::*",
     "home::import",
     "home::here",
@@ -629,6 +439,7 @@ pub fn policy(may: &Lines, rev: u64) -> Value {
     let exact = [
         (may.arrange, &ARRANGE[..]),
         (may.read, READ),
+        (may.read, READ_AND_MORE),
         (may.act, ACT),
     ];
     for (may, functions) in exact {
@@ -713,7 +524,8 @@ mod tests {
 
     #[test]
     fn a_function_is_in_one_line() {
-        let exact: Vec<_> = ARRANGE.iter().chain(READ).chain(ACT).collect();
+        let reads = READ.iter().chain(READ_AND_MORE);
+        let exact: Vec<_> = ARRANGE.iter().chain(reads).chain(ACT).collect();
         for (at, id) in exact.iter().enumerate() {
             assert!(!id.contains('*') && id.contains("::"), "{id}");
             assert!(!exact[..at].contains(id), "{id} twice");
@@ -878,7 +690,7 @@ mod tests {
             () if one(DENIED) => "never",
             () if one(EACH_TIME) => "each time",
             () if one(&ARRANGE) => "arrange",
-            () if one(READ) => "read",
+            () if one(READ) || one(READ_AND_MORE) => "read",
             () if one(ACT) => "act",
             () => "asks",
         }
@@ -945,7 +757,8 @@ mod tests {
             .unwrap();
         let rules = rules.lines().filter_map(|line| line.strip_prefix("  - "));
         let rules: Vec<_> = rules.map(|rule| rule.trim().trim_matches('\'')).collect();
-        for id in ARRANGE.iter().chain(READ).chain(ACT) {
+        let reads = READ.iter().chain(READ_AND_MORE);
+        for id in ARRANGE.iter().chain(reads).chain(ACT) {
             let about = |rule: &&&str| covers(rule.trim_start_matches('!'), id);
             let first = rules.iter().find(about);
             assert!(first.is_none_or(|rule| !rule.starts_with('!')), "{id}");

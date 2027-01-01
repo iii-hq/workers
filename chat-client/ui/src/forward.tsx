@@ -2,90 +2,72 @@
 
 import { Checkbox, Input, SearchField, StatusPanel } from '@iii-dev/console-ui'
 import { Check, Clock, Globe, Hash, Lock, Users } from '@iii-workers/icons'
-import { type KeyboardEvent, type ReactNode, useMemo, useRef, useState } from 'react'
-import type { Forwarded, Message, PersonRef } from './api'
+import { type KeyboardEvent, useMemo, useRef, useState } from 'react'
+import type { Forwarded, Message } from './api'
 import { Avatar, useWhen } from './bits'
-import { Files } from './files'
 import { Field, Foot, FormDialog, useSubmit } from './form'
 import { forwarded, MOST, matches, nameAll, type Place, places, type Went, wentTo } from './places'
 import { Text } from './rich'
 import { useScreen } from './screen'
+import { wordsOf } from './telling'
 
-/** The words of a card fold after this many lines, however wide it is. */
-const LONG = 8
+/** Where it was: "#launch", or that it was somewhere only a few can read. */
+const inWhere = (title: string | null) => (title === null ? 'in a private conversation' : `in ${title}`)
 
-function Card({
-  who,
-  from,
-  at,
-  text,
-  gone,
-  children,
-}: {
-  who: PersonRef
-  from: ReactNode
-  at: number
-  text: string
-  gone?: boolean
-  children?: ReactNode
-}) {
+/** In the message that passes it on: who wrote what, on one line. A press on the words shows all of them. */
+export function ForwardQuote({ message: m }: { message: Message }) {
+  const { openLink, people } = useScreen()
   const when = useWhen()
   const [all, setAll] = useState(false)
-  const long = text.split('\n').length > LONG || text.length > LONG * 90
-  if (gone) {
+  const { forward: f } = m
+  if (!f) return null
+  if (f.deleted) {
     return (
-      <div className="tc-forward">
-        <p className="tc-message__gone">The message was deleted</p>
+      <div className="tc-quote">
+        <span className="tc-quote__words">The message was deleted</span>
       </div>
     )
   }
+  const from = `${f.person.display_name}, ${inWhere(f.title)}`
+  const words = wordsOf({ text: f.text, files: [] }, people)
   return (
-    <div className="tc-forward">
-      <div className="tc-forward__head">
-        <Avatar person={who} size="sm" />
-        <strong>{who.display_name}</strong>
-        <span>{from}</span>
-        <time dateTime={new Date(at).toISOString()} title={when.full(at)}>
-          {when.short(at)}
-        </time>
-      </div>
-      {text ? (
-        <div className="tc-forward__text" data-folded={long && !all ? '' : undefined}>
-          <Text text={text} whole />
-        </div>
-      ) : null}
-      {long ? (
-        <button aria-expanded={all} className="tc-link" onClick={() => setAll(!all)} type="button">
-          {all ? 'Show less' : 'Show all'}
+    <div className="tc-quote" data-all={all ? '' : undefined}>
+      {f.can_open ? (
+        <button
+          className="tc-quote__from"
+          onClick={() => openLink({ message: f.message })}
+          title={when.full(f.at)}
+          type="button"
+        >
+          {from}
         </button>
+      ) : (
+        <strong className="tc-quote__from" title={when.full(f.at)}>
+          {from}
+        </strong>
+      )}
+      {all ? <time dateTime={new Date(f.at).toISOString()}>{when.short(f.at)}</time> : null}
+      {words ? (
+        all ? (
+          <>
+            <Text text={f.text} whole />
+            <button aria-expanded className="tc-link" onClick={() => setAll(false)} type="button">
+              Show less
+            </button>
+          </>
+        ) : (
+          <button
+            aria-expanded={false}
+            className="tc-quote__words"
+            onClick={() => setAll(true)}
+            title="Show all of it"
+            type="button"
+          >
+            {words}
+          </button>
+        )
       ) : null}
-      {children}
     </div>
-  )
-}
-
-/** In the message that passes it on. */
-export function ForwardCard({ message: m }: { message: Message }) {
-  const { openLink } = useScreen()
-  const { forward: f } = m
-  if (!f) return null
-  const from =
-    f.title === null ? (
-      'from a private conversation'
-    ) : f.can_open ? (
-      <>
-        from{' '}
-        <button className="tc-forward__from" onClick={() => openLink({ message: f.message })} type="button">
-          {f.title}
-        </button>
-      </>
-    ) : (
-      `from ${f.title}`
-    )
-  return (
-    <Card at={f.at} from={from} gone={f.deleted} text={f.text} who={f.person}>
-      <Files message={m} />
-    </Card>
   )
 }
 
@@ -280,19 +262,20 @@ export function ForwardDialog({ message: m, onClose }: { message: Message; onClo
   )
 }
 
-/** As it will stand there. Who passes on what was passed on names the first author. */
+/** As it will stand there, with all of its words. Who passes on what was passed on names the first author. */
 function Shown({ message: m, title }: { message: Message; title: string | null }) {
-  const from = m.forward ? m.forward.title : title
+  const { person, at, text } = m.forward ?? m
+  const when = useWhen()
   return (
-    <Card
-      at={m.forward?.at ?? m.at}
-      from={from ? `from ${from}` : 'from a private conversation'}
-      text={m.forward?.text ?? m.text}
-      who={m.forward?.person ?? m.person}
-    >
-      {m.files.length > 0 ? (
-        <span className="tc-panel__faint tc-small">{m.files.map((f) => f.name).join(', ')}</span>
-      ) : null}
-    </Card>
+    <div className="tc-quote" data-all="">
+      <strong className="tc-quote__from">
+        {person.display_name}, {inWhere(m.forward ? m.forward.title : title)}
+      </strong>
+      <time dateTime={new Date(at).toISOString()} title={when.full(at)}>
+        {when.short(at)}
+      </time>
+      {text ? <Text text={text} whole /> : null}
+      {m.files.length > 0 ? <span>{m.files.map((f) => f.name).join(', ')}</span> : null}
+    </div>
   )
 }

@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-Update if you use PostgreSQL.
+Update if you use PostgreSQL, or to see the rows an agent was asked for in the
+iii app's Chat.
 
 ### Changed
 
@@ -16,6 +17,12 @@ Update if you use PostgreSQL.
 
 ### Added
 
+- **`show` in `database::query`**, `{ title }`: the rows are the answer that the person asked for,
+  and the iii app's Chat shows them under that title instead of the call: bars for a name and a
+  number, else a small table, or one row's columns. A column that looks like a credential is never
+  shown; one that looks personal (an e-mail address, a phone number, an address) is hidden until
+  somebody asks. This keeps things from being shown by accident and protects nothing: the rows are
+  in the conversation, as before. It needs an iii app that draws catalogue 10.
 - `pool.statement_cache` (Postgres, off by default): how many statements each
   connection keeps prepared, so that the server does not parse and plan them for
   every call. Not for a pooler in transaction mode. The README says what to look
