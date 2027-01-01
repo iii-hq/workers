@@ -2,7 +2,7 @@
 
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 type Reply = { workers: Array<{ name: string }> }
 type ComposeList = {
@@ -22,6 +22,8 @@ const client = vi.hoisted(() => {
     up: { status: 'ok' } as { status: 'ok' | 'failed' },
     // Answer the install preflight immediately, then defer its failure re-check.
     beforeAdd: false,
+    // The connection broke: no answer comes, only the call's own limit.
+    silent: false,
   }
   return {
     handlers,
@@ -33,23 +35,35 @@ const client = vi.hoisted(() => {
       return () => handlers.delete(id)
     },
     observe: vi.fn(() => vi.fn()),
-    call: vi.fn((fn: string) => {
-      if (fn === 'engine::functions::list') {
-        return Promise.resolve({ functions: [{ function_id: 'compose::add' }] })
-      }
-      if (fn === 'compose::add') {
-        state.beforeAdd = false
-        return Promise.reject(new Error('timed out'))
-      }
-      if (fn === 'compose::list') return Promise.resolve(state.compose)
-      if (fn === 'compose::up') return Promise.resolve(state.up)
-      if (fn !== 'engine::workers::list') {
-        return Promise.reject(new Error(`function_not_found: ${fn}`))
-      }
-      if (state.beforeAdd) return Promise.resolve({ workers: [] })
-      // Pending presence reads can be delivered in any order.
-      return new Promise<Reply>((resolve) => reads.push(resolve))
-    }),
+    call: vi.fn(
+      (fn: string, _input?: unknown, limit?: { timeoutMs?: number }) => {
+        if (fn === 'engine::functions::list') {
+          return Promise.resolve({
+            functions: [{ function_id: 'compose::add' }],
+          })
+        }
+        if (fn === 'compose::add') {
+          state.beforeAdd = false
+          return Promise.reject(new Error('timed out'))
+        }
+        if (fn === 'compose::list') return Promise.resolve(state.compose)
+        if (fn === 'compose::up') return Promise.resolve(state.up)
+        if (fn !== 'engine::workers::list') {
+          return Promise.reject(new Error(`function_not_found: ${fn}`))
+        }
+        if (state.beforeAdd) return Promise.resolve({ workers: [] })
+        if (state.silent) {
+          return new Promise<Reply>((_, fail) =>
+            setTimeout(
+              () => fail(new Error('TIMEOUT')),
+              limit?.timeoutMs ?? 300_000,
+            ),
+          )
+        }
+        // Pending presence reads can be delivered in any order.
+        return new Promise<Reply>((resolve) => reads.push(resolve))
+      },
+    ),
   }
 })
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: async () => client }))
@@ -79,6 +93,7 @@ const reset = () => {
   client.reads.length = 0
   client.call.mockClear()
   client.state.beforeAdd = false
+  client.state.silent = false
   client.state.compose = { projects: [] }
   client.state.up = { status: 'ok' }
 }
@@ -191,6 +206,32 @@ describe('presence re-reads', () => {
     expect(status().present).toBe(true)
     expect(status().error).toBeNull()
     expect(isChatBlockedByHarness(status())).toBe(false)
+    act(() => root.unmount())
+  })
+
+  it('reads again soon after a read that never got its answer', async () => {
+    reset()
+    vi.useFakeTimers()
+    onTestFinished(() => void vi.useRealTimers())
+    client.state.silent = true
+    let present = false
+    function Probe() {
+      present = useWorkerPresence({
+        workerName: 'shell',
+        watchFnId: 'ade::test-watch',
+        enabled: true,
+      }).present
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    await act(async () => root.render(<Probe />))
+    await flush()
+    client.state.silent = false
+    workersHandler()?.({ event: 'worker_metadata_updated', worker_id: 'w-1' })
+    await act(async () => void (await vi.advanceTimersByTimeAsync(11_000)))
+    expect(client.reads).toHaveLength(1)
+    await act(async () => client.reads.shift()?.(listed('shell')))
+    expect(present).toBe(true)
     act(() => root.unmount())
   })
 

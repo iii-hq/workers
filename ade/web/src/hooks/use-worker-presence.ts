@@ -36,9 +36,16 @@ export function workerListed(response: unknown, name: string): boolean {
   )
 }
 
-/** The engine's workers, read once for all hooks that follow them. */
+/**
+ * The engine's workers, read once for all hooks that follow them. An answer
+ * that got lost with the connection must not hold up the next read for long.
+ */
 export const readWorkers = oneRead(async () =>
-  (await getIiiClient()).call('engine::workers::list', {}),
+  (await getIiiClient()).call(
+    'engine::workers::list',
+    {},
+    { timeoutMs: 10_000 },
+  ),
 )
 
 export interface UseWorkerPresenceOptions {
