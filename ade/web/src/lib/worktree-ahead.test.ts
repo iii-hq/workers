@@ -215,6 +215,15 @@ it('is the chat’s when it is sent again before the worktree is there', async (
   expect(asked(CREATE)).toHaveLength(1)
 })
 
+it('goes when the chat is deleted after a Stop, before the worktree is there', async () => {
+  const { one, ready } = await stopped()
+  notSent(one.id)
+  ready()
+  await pass(0)
+  expect(asked(REMOVE)).toEqual([{ path: '/w/kept' }])
+  expect(noted()).toBeNull()
+})
+
 it('goes when nothing is written after a send was stopped, and the next send makes another', async () => {
   const { one, ready } = await stopped()
   ready()
