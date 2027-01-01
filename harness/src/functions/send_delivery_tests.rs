@@ -1792,18 +1792,19 @@ async fn a_notification_never_brings_an_older_time_zone_back() {
     for status in [TurnStatus::Running, TurnStatus::Completed] {
         let stack = Stack::new().await;
         stack.reset("s", status).await;
-        let turn = || crate::state::get_turn(&stack.deps.iii, "s", 1000);
+        let deps = &stack.deps;
+        let turn = || crate::state::get_turn(&deps.iii, "s", 1000);
         let set = |zone: &'static str| async move {
             let mut record = turn().await.unwrap().unwrap();
             record.options.time_zone = Some(zone.into());
-            crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            crate::state::put_turn(&deps.iii, &record, 1000)
                 .await
                 .unwrap();
         };
         set("Europe/Paris").await;
-        let busy = stack.deps.locks.guard("s").await;
+        let busy = deps.locks.guard("s").await;
         let notice = AgentMessage::user_text("[notification] done");
-        let fired = Box::pin(inject(&stack.deps, "s", notice, Some("e_n"), None));
+        let fired = Box::pin(inject(deps, "s", notice, Some("e_n"), None));
         let (fired, ()) = tokio::join!(fired, async {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             set("Asia/Tokyo").await;
