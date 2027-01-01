@@ -2,7 +2,7 @@
   "schema": "iii.fx/1",
   "worker": "cron",
   "source": {
-    "iii.worker.yaml": "sha256:013a837965fd7ec67bc357ce6586875a18e0f3e824f72de6e06a4b6f0f844e1f",
+    "iii.worker.yaml": "sha256:87a2e500a93ba3550b8412e49c596b4a768fb18cd877039942798843df5955bd",
     "src/agents.iii": "sha256:a49c0804817cca57513027f2331129450338880cecc493727c733dcda8c7398a",
     "src/calendar.iii": "sha256:7912ba6e8a37231e99a4f58522d77631ce825b76b2b8c6a42a60714f3aba2d28",
     "src/definition.iii": "sha256:cfd695d3985c70c2d11b1ad4e168b58c37d4fed3f0a4eb7f2ee8076a653d60eb",

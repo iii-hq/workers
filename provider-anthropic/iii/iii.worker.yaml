@@ -1,6 +1,7 @@
 iii: v1
 name: provider-anthropic
 language: iii
+edition: 1
 functions: provider::anthropic
 license: Apache-2.0
 tags: [llm, anthropic, claude, messages, provider]

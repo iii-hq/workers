@@ -2,7 +2,7 @@
   "schema": "iii.fx/1",
   "worker": "provider-anthropic",
   "source": {
-    "iii.worker.yaml": "sha256:2409d69f225a7a67b3299d052522b51e3034222fdc8ce0a87bd87c6bca42d2d3",
+    "iii.worker.yaml": "sha256:1b0b0acab4cd116b8eccec017d5b9ab3ce101f4269a00f1dac62dff719ac10ab",
     "src/chat.iii": "sha256:2b8bd5c78b88d16537c4436be76f2049b0b211d2e018fbaf3494656426cd6dcf",
     "src/count.iii": "sha256:7d9ba5434d189cb769299d8b7aa192b27332435460f2d4b0d4bfc2dfc572fbfd",
     "src/frames.iii": "sha256:2d71263fdf9fca85976b565b908eda35b023ead7b1ba1775c61bde4794501584",

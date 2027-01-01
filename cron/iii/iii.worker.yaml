@@ -1,6 +1,7 @@
 iii: v1
 name: cron
 language: iii
+edition: 1
 license: Apache-2.0
 tags: [cron, schedule, timer, job]
 description: Run functions on cron schedules — keeps the ones saved with `cron::schedules::create`, with their runs, and hosts `cron::on-tick`, whose observers receive the ticks of the `{ expression }` they pass as args.
