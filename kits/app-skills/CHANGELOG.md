@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0
+
+- **`iii-canvas`**, a new skill: the screens of a design, a prototype or a new UI are agreed on before the code, on a
+  canvas of the engine's `canvas` worker, which the user sees, plays and writes notes on in the iii app. It works in an
+  iii conversation, where the notes come back as a message, and in a plain terminal, where the agent waits for them
+  with `canvas::notes::wait`. It uses the conversation's own engine and id when there is one, offers to add the worker
+  when it is missing (it brings `browser` and `ui-runtime`; the browser that makes the pictures is the user's to
+  download), reads the worker's own guide instead of repeating it, pulls what a canvas has in one block that changes
+  nothing (folder, screens, what was decided, the last rounds and their notes), saves by functions or by the files of
+  the canvas's folder, and takes the agreed canvas into the code. The `iii base` profile lists it.
+
 ## 0.4.1
 
 - **`native-ui`** and **`iii-native-ui`** settle where the person opens the screen before writing it. The ADE doesn't draw a

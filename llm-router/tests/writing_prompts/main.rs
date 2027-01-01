@@ -10,6 +10,7 @@
 //! `WRITING_WITHOUT_RULES=1` leaves the editorial rules out of the prompts.
 //! That run has to fail: if it passes, the cases don't notice the rules.
 mod cases;
+mod everyday;
 
 use cases::{Case, Write};
 use iii_sdk::errors::Error;
@@ -168,6 +169,7 @@ fn leaving_the_rules_out_keeps_the_rest() {
         kind_template: None,
         rules: &rules,
         once: None,
+        is_answer: true,
         has_previous: true,
         change: Some(Change::Shorter),
     };
