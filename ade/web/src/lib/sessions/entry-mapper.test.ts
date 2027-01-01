@@ -86,6 +86,20 @@ describe('entrySegments', () => {
     })
   })
 
+  it('keeps the turn and private card flag across a split reply', () => {
+    const item = assistantItem('cc_1', [
+      { type: 'text', text: 'First' },
+      { type: 'thinking', text: 'Thinking' },
+      { type: 'text', text: 'Last' },
+    ])
+    item.origin = { turn_id: 't_1', person_only: true }
+    expect(entrySegments(item)).toMatchObject([
+      { role: 'assistant', turnId: 't_1', personOnly: true },
+      { role: 'thought', turnId: 't_1' },
+      { role: 'assistant', turnId: 't_1', personOnly: true },
+    ])
+  })
+
   it('preserves the assistant stop reason for progress grouping', () => {
     const [msg] = entrySegments(
       assistantItem(

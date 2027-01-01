@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setMentionSessionOpener } from '@/lib/mentions/open-session'
 import { iiiMentionRuntime, setMentionRuntime } from '@/lib/mentions/runtime'
+import { entrySegments } from '@/lib/sessions/entry-mapper'
 import { getChatMessageFocus } from '@/lib/trace-links'
 import type { Conversation, Message } from '@/types/chat'
 import { ForkReplyButton } from './ForkReplyButton'
@@ -80,6 +81,19 @@ async function render(node: ReactNode) {
 
 const said = (id: string, role: 'user' | 'assistant', createdAt: number) =>
   ({ id, role, content: id, createdAt }) as Message
+const reply = (id: string, timestamp: number, origin: Record<string, unknown>) =>
+  entrySegments({
+    entry_id: id,
+    origin,
+    message: {
+      role: 'assistant',
+      content: [{ type: 'text', text: id }],
+      stop_reason: 'end',
+      model: 'm',
+      provider: 'p',
+      timestamp,
+    },
+  })
 const chat = (over: Partial<Conversation> = {}) =>
   ({
     id: 'main',
@@ -151,6 +165,10 @@ function Chat({
 }
 const FORK = '[data-footer="e2:0"] [data-message-action="fork"]'
 const button = () => container.querySelector<HTMLButtonElement>(FORK)
+const forkable = () =>
+  [...container.querySelectorAll('[data-message-action="fork"]')].map((b) =>
+    b.closest('[data-footer]')?.getAttribute('data-footer'),
+  )
 const row = (id: string) =>
   container.querySelector(`[data-row="${id}"]`)?.textContent
 async function click(selector: string) {
@@ -278,10 +296,6 @@ describe('the Fork button', () => {
       said('e5', 'user', 5),
       said('e_t_9f_1_assistant', 'assistant', 6),
     ]
-    const forkable = () =>
-      [...container.querySelectorAll('[data-message-action="fork"]')].map((b) =>
-        b.closest('[data-footer]')?.getAttribute('data-footer'),
-      )
     // Also while the turn has written nothing since the message.
     for (const length of [4, 5, 6]) {
       const soFar = chat({ messages: messages.slice(0, length) })
@@ -293,6 +307,45 @@ describe('the Fork button', () => {
     await click('[data-command]')
     expect(row('e2:0')).toBe('Forking…')
     expect(row('e_t_9f_1_assistant')).toBe('')
+  })
+
+  it('uses the named turn on both sides of a message that joined it', async () => {
+    const messages = [
+      ...reply('e_t_live_0_assistant', 1, { turn_id: 't_done' }),
+      ...reply('cc_1', 2, { turn_id: 't_live' }),
+      said('joined', 'user', 3),
+      ...reply('e_t_other_1_assistant', 4, { turn_id: 't_live' }),
+    ]
+    await render(<Chat working conversation={chat({ messages })} />)
+    expect(forkable()).toEqual(['e_t_live_0_assistant:0'])
+    call.mockReturnValue(new Promise(() => {}))
+    await click('[data-command]')
+    expect(row('e_t_live_0_assistant:0')).toBe('Forking…')
+  })
+
+  it('matches unnamed entries by id to a turn with opaque entry ids', async () => {
+    const messages = [
+      ...reply('e_t_live_0_assistant', 1, { turn_id: '' }),
+      ...reply('e_t_live_1_assistant', 2, { turn_id: 7 }),
+      said('joined', 'user', 3),
+      ...reply('cc_2', 4, { turn_id: 't_live' }),
+    ]
+    await render(<Chat working conversation={chat({ messages })} />)
+    expect(forkable()).toEqual([])
+  })
+
+  it('skips a private card for the button, the command and the copy link', async () => {
+    const messages = [
+      said('e2:0', 'assistant', 2),
+      ...reply('card', 3, { person_only: true }),
+    ]
+    const conversation = chat({ messages })
+    await render(<Chat conversation={conversation} />)
+    expect(forkable()).toEqual(['e2:0'])
+    call.mockReturnValue(new Promise(() => {}))
+    await click('[data-command]')
+    expect(row('e2:0')).toBe('Forking…')
+    expect(copiesOf(conversation, [copy('a', 4)])).toEqual([['e2:0', ['a']]])
   })
 
   it('is not there where a copy could not go on', async () => {

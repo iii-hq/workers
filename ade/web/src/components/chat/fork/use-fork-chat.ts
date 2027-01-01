@@ -6,7 +6,7 @@ import type { Conversation } from '@/types/chat'
 import {
   copiesOf,
   type ForkLinks,
-  isUnfinished,
+  isForkReply,
   originalOf,
   rowOf,
   unfinishedOf,
@@ -82,9 +82,7 @@ export function useForkChat({
       const { messages, unfinished } = heard.current
       let last = ''
       for (const message of messages) {
-        const { role, id } = message
-        if (role !== 'assistant' || isUnfinished(message, unfinished)) continue
-        last = entryIdOfMessage(id)
+        if (isForkReply(message, unfinished)) last = entryIdOfMessage(message.id)
       }
       const reply = entryId ?? askedAt ?? last
       const fork = startFork(id, { entryId, words, reply })

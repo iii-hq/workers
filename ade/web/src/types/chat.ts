@@ -153,6 +153,7 @@ export interface Attachment {
 interface BaseMessage {
   id: string
   createdAt: number
+  turnId?: string
 }
 
 export interface UserMessage extends BaseMessage {
@@ -206,6 +207,7 @@ export interface UploadProgress {
 
 export interface AssistantMessage extends BaseMessage {
   role: 'assistant'
+  personOnly?: boolean
   content: string
   /**
    * The pictures that follow this segment's prose in the reply (an `image`

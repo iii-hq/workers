@@ -1027,6 +1027,12 @@ export function entrySegments(
         sessionId,
         item.elided === true,
       )
+      const turnId = item.origin?.turn_id
+      for (const segment of segments) {
+        if (typeof turnId === 'string' && turnId) segment.turnId = turnId
+        if (segment.role === 'assistant' && item.origin?.person_only === true)
+          segment.personOnly = true
+      }
       // Hook annotations from the entry origin: which memory bank and
       // memories fed this generate. Tag the first assistant segment so
       // the chat renders one memory chip per reply.

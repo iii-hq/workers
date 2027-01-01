@@ -6,7 +6,7 @@ import { ChatMenuItem } from '@/components/ui/ChatMenu'
 import { IconButton } from '@/components/ui/IconButton'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import type { AssistantMessage } from '@/types/chat'
-import { ForkContext, isUnfinished } from './fork-links'
+import { ForkContext, isForkReply } from './fork-links'
 
 // viewport: phone chrome — the button is in the menu on phones, as "Side chat"
 // beside it is (Message.tsx).
@@ -16,7 +16,7 @@ function useForkHere(reply: AssistantMessage) {
   const links = useContext(ForkContext)
   const fork = links?.fork
   if (!fork) return null
-  if (isUnfinished(reply, links.unfinished)) return null
+  if (!isForkReply(reply, links.unfinished)) return null
   const entryId = entryIdOfMessage(reply.id)
   return {
     busy: links.forking.has(entryId),

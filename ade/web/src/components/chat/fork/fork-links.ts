@@ -47,8 +47,9 @@ function isFork(chat: Fork): boolean {
 /** The last reply or message up to `at`: only there a line can stand. */
 function saidUpTo(messages: readonly Message[], at: number): string | null {
   for (let index = at; index >= 0; index--) {
-    const { id, role } = messages[index]
-    if (role === 'user' || role === 'assistant') return id
+    const row = messages[index]
+    if (row.role === 'user' || (row.role === 'assistant' && !row.personOnly))
+      return row.id
   }
   return null
 }
@@ -111,12 +112,11 @@ export function copiesOf(
 export interface Unfinished {
   /** The time of the last message to it. */
   since: number
-  /** Its entries' ids begin with this, once it wrote any. A message can be
-   *  sent into the turn, with replies of it on both sides. */
+  /** A message can join a running turn, with replies on both sides. */
   turn: string | null
 }
 
-const TURN = /^e_t_[^_]+_/
+const TURN = /^e_(t_[^_]+)_/
 
 export function unfinishedOf(
   messages: readonly Message[],
@@ -125,18 +125,22 @@ export function unfinishedOf(
   if (!working) return null
   let turn: string | null = null
   for (let at = messages.length - 1; at >= 0; at--) {
-    const { id, role, createdAt } = messages[at]
+    const { id, role, createdAt, turnId } = messages[at]
     if (role === 'user') return { since: createdAt, turn }
-    turn ??= TURN.exec(id)?.[0] ?? null
+    turn ??= turnId ?? TURN.exec(id)?.[1] ?? null
   }
   return { since: 0, turn }
 }
 
-export function isUnfinished(
-  { id, createdAt }: Pick<Message, 'id' | 'createdAt'>,
+export function isForkReply(
+  message: Message,
   unfinished: Unfinished | null,
 ): boolean {
-  if (!unfinished) return false
+  if (message.role !== 'assistant' || message.personOnly) return false
+  if (!unfinished) return true
   const { since, turn } = unfinished
-  return createdAt >= since || (turn !== null && id.startsWith(turn))
+  if (turn && message.turnId) return message.turnId !== turn
+  return (
+    message.createdAt < since && (!turn || !message.id.startsWith(`e_${turn}_`))
+  )
 }
