@@ -35,6 +35,7 @@ import { Pressable } from '@/components/ui/Pressable'
 import type { SingleConversations } from '@/hooks/use-single-conversations'
 import { useUnsentRows, useUnsentTexts } from '@/hooks/use-unsent-rows'
 import type { ChatProject } from '@/lib/backend/projects'
+import { browserListState } from '@/lib/browser-list-state'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { moveBeside, useChatListArrangement } from '@/lib/chat-list-arrangement'
@@ -205,6 +206,12 @@ function saveGroupingChosen(): void {
   }
 }
 
+const groupingChoice = browserListState(
+  GROUPING_CHOSEN_KEY,
+  loadGroupingChosen,
+  saveGroupingChosen,
+)
+
 /**
  * A navigation row at the top of the sidebar (New chat, Search): an icon
  * and a label on a rounded-sm wash that only paints on hover or focus.
@@ -271,6 +278,25 @@ function loadListView(): ConversationListView {
   }
 }
 
+function saveListView(view: ConversationListView): void {
+  try {
+    window.localStorage.setItem(LIST_VIEW_KEY, JSON.stringify(view))
+  } catch {
+    // best-effort persistence
+  }
+}
+
+const savedSet = (key: string) =>
+  browserListState<Set<string>>(
+    key,
+    () => loadStringSet(key),
+    (set) => persistStringSet(key, set),
+  )
+const foldedNodes = savedSet(TREE_COLLAPSED_KEY)
+const unfoldedInactive = savedSet(INACTIVE_SHOWN_KEY)
+const foldedGroups = savedSet(GROUPS_COLLAPSED_KEY)
+const listView = browserListState(LIST_VIEW_KEY, loadListView, saveListView)
+
 export function ConversationSidebar({
   conversations,
   activeId,
@@ -299,23 +325,13 @@ export function ConversationSidebar({
 }: ConversationSidebarProps) {
   /* Per-node tree collapse state, persisted so a folded sub-agent subtree
  stays folded across reloads. Default expanded. */
-  const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(() =>
-    loadStringSet(TREE_COLLAPSED_KEY),
-  )
-  useEffect(() => {
-    persistStringSet(TREE_COLLAPSED_KEY, collapsedNodes)
-  }, [collapsedNodes])
+  const collapsedNodes = foldedNodes.use()
 
   /* A parent lists only its live sub-agents; the inactive ones fold behind
      "Show N inactive", remembered per parent once opened. */
-  const [inactiveShown, setInactiveShown] = useState<Set<string>>(() =>
-    loadStringSet(INACTIVE_SHOWN_KEY),
-  )
-  useEffect(() => {
-    persistStringSet(INACTIVE_SHOWN_KEY, inactiveShown)
-  }, [inactiveShown])
+  const inactiveShown = unfoldedInactive.use()
   const toggleInactive = useCallback((parentId: string) => {
-    setInactiveShown((prev) => {
+    unfoldedInactive.update((prev) => {
       const next = new Set(prev)
       if (next.has(parentId)) next.delete(parentId)
       else next.add(parentId)
@@ -325,18 +341,13 @@ export function ConversationSidebar({
 
   /* Section collapse state. Group keys carry their mode, so one set covers
  both groupings without either overwriting the other. */
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() =>
-    loadStringSet(GROUPS_COLLAPSED_KEY),
-  )
-  useEffect(() => {
-    persistStringSet(GROUPS_COLLAPSED_KEY, collapsedGroups)
-  }, [collapsedGroups])
+  const collapsedGroups = foldedGroups.use()
 
   /* Kinds shown, grouping and order — one record, one Clear filters. */
-  const [view, setView] = useState<ConversationListView>(loadListView)
+  const view = listView.use()
   /* Project is the default grouping while the engine has projects and the
      reader has not picked one on this device. */
-  const [groupingChosen, setGroupingChosen] = useState(loadGroupingChosen)
+  const groupingChosen = groupingChoice.use()
   const projectsMode = chatProjects !== undefined
   const defaultGrouping: ConversationGrouping =
     projectsMode && (chatProjects?.length ?? 0) > 0
@@ -360,11 +371,8 @@ export function ConversationSidebar({
   )
   const changeView = useCallback(
     (next: ConversationListView) => {
-      if (next.grouping !== grouping) {
-        saveGroupingChosen()
-        setGroupingChosen(true)
-      }
-      setView(next)
+      if (next.grouping !== grouping) groupingChoice.update(() => true)
+      listView.update(() => next)
     },
     [grouping],
   )
@@ -557,17 +565,8 @@ export function ConversationSidebar({
     },
     [drag, glide],
   )
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    try {
-      window.localStorage.setItem(LIST_VIEW_KEY, JSON.stringify(view))
-    } catch {
-      // best-effort persistence
-    }
-  }, [view])
-
   const toggleNode = useCallback((id: string) => {
-    setCollapsedNodes((prev) => {
+    foldedNodes.update((prev) => {
       const next = new Set(prev)
       if (next.has(id)) next.delete(id)
       else next.add(id)
@@ -578,7 +577,7 @@ export function ConversationSidebar({
   /* Archived sections start folded, so their entry in the set means open. */
   const toggleGroup = useCallback((key: string, archived = false) => {
     const entry = archived ? OPEN_PREFIX + key : key
-    setCollapsedGroups((prev) => {
+    foldedGroups.update((prev) => {
       const next = new Set(prev)
       if (next.has(entry)) next.delete(entry)
       else next.add(entry)

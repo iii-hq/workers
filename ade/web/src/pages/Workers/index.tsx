@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/PageChrome'
 import { PageSidebar } from '@/components/ui/PageSidebar'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { UNMOUNT_WHEN_LEFT } from '@/components/workspace/kept-workspaces'
 import type { LiveAnnouncement } from '@/hooks/use-live-announcer'
 import { getDefaultBackend } from '@/lib/backend'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
@@ -440,7 +441,11 @@ function WorkersPage({
 
   // The palette opens this screen on the worker it picked: select it when it
   // is here, otherwise filter the list by what was asked for.
-  const [pending, setPending] = useState(takePendingWorkerSearch)
+  const [pending, setPending] = useState<string | null>(null)
+  useEffect(() => {
+    const asked = takePendingWorkerSearch()
+    if (asked) setPending(asked)
+  }, [])
   useEffect(() => {
     if (!pending || !data) return
     setPending(null)
@@ -571,7 +576,12 @@ function WorkersPage({
   )
 
   return (
-    <PageShell className={cn('wk-shell', SURFACE)} aria-label="workers">
+    <PageShell
+      className={cn('wk-shell', SURFACE)}
+      aria-label="workers"
+      // Leaving ends the wait for a running operation, not the operation.
+      {...(busy ? UNMOUNT_WHEN_LEFT : null)}
+    >
       <PageHeader
         className="wk-header"
         icon={<Layers />}

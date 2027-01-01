@@ -32,6 +32,7 @@ export default function setup(host: Host) {
   host.pages.register({
     id: 'functions',
     title: 'functions',
+    resumable: true,
     render: ({ panelSide, onRequestClose, commands }: PageRenderProps) => (
       <FunctionsPage
         host={host}
@@ -45,6 +46,7 @@ export default function setup(host: Host) {
   host.pages.register({
     id: 'observers',
     title: 'observers',
+    resumable: true,
     render: ({ panelSide, onRequestClose, commands }: PageRenderProps) => (
       <ObserversPage
         host={host}

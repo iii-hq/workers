@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { LexicalEditor } from 'lexical'
-import { act, type ComponentProps } from 'react'
+import { Activity, act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { insertIntoComposer } from '@/lib/composer-insert'
@@ -27,6 +27,7 @@ async function render(
   {
     submitBlocked = false,
     holdSubmit = false,
+    hidden = false,
     ...queue
   }: Pick<
     ComponentProps<typeof Composer>,
@@ -38,24 +39,27 @@ async function render(
     | 'queuedForEdit'
     | 'onEditQueued'
     | 'onReserveQueued'
-  > = {},
+    | 'editQueuedRequest'
+  > & { hidden?: boolean } = {},
 ) {
   await act(async () =>
     root?.render(
-      <Composer
-        model="anthropic::claude-sonnet-5-5"
-        modelOptions={[]}
-        permissionMode="manual"
-        thinkingLevel="default"
-        onModelChange={vi.fn()}
-        onThinkingLevelChange={vi.fn()}
-        onPermissionModeChange={vi.fn()}
-        onSubmit={onSubmit}
-        initialText={PROMPT}
-        submitBlocked={submitBlocked}
-        holdSubmit={holdSubmit}
-        {...queue}
-      />,
+      <Activity mode={hidden ? 'hidden' : 'visible'}>
+        <Composer
+          model="anthropic::claude-sonnet-5-5"
+          modelOptions={[]}
+          permissionMode="manual"
+          thinkingLevel="default"
+          onModelChange={vi.fn()}
+          onThinkingLevelChange={vi.fn()}
+          onPermissionModeChange={vi.fn()}
+          onSubmit={onSubmit}
+          initialText={PROMPT}
+          submitBlocked={submitBlocked}
+          holdSubmit={holdSubmit}
+          {...queue}
+        />
+      </Activity>,
     ),
   )
 }
@@ -127,6 +131,32 @@ describe('an Enter while the chat cannot send yet', () => {
   })
 
   const loading = { submitBlocked: true, holdSubmit: true }
+
+  it('is forgotten when the person goes to another workspace', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, loading)
+    await pressEnter()
+    await render(onSubmit, { ...loading, hidden: true })
+    await render(onSubmit)
+    expect(onSubmit).not.toHaveBeenCalled()
+    // The text is still there for them to send.
+    expect(document.body.textContent).toContain(PROMPT)
+  })
+
+  it('cannot wait with a queued message in the editor', async () => {
+    const onSubmit = vi.fn()
+    const queuedForEdit = [{ id: 'q1', text: 'Queued', attachments: [] }]
+    const cantWait = () => document.querySelector('[data-unmount-when-left]')
+    await render(onSubmit, { queuedForEdit })
+    await edit('')
+    expect(cantWait()).toBeNull()
+    await render(onSubmit, {
+      queuedForEdit,
+      editQueuedRequest: { id: 'q1', nonce: 1 },
+    })
+    expect(document.body.textContent).toContain('Queued')
+    expect(cantWait()).not.toBeNull()
+  })
 
   it('an edit of a queued message goes back to the queue', async () => {
     const onSubmit = vi.fn()

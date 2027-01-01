@@ -28,6 +28,7 @@ export function setPaneDirty(
   reason: string | false,
 ): void {
   const k = key(tabId, paneId)
+  withdrawn.delete(k)
   if (reason === false) {
     if (!entries.delete(k)) return
   } else {
@@ -36,6 +37,40 @@ export function setPaneDirty(
     entries.set(k, { tabId, paneId, reason })
   }
   emit()
+}
+
+const outOfSight = new Set<string>()
+/** Taken back by a page out of sight, which still has the work in it. */
+const withdrawn = new Set<string>()
+
+/** The tabs mounted behind the one on screen. */
+export function setTabsOutOfSight(tabIds: readonly string[]): void {
+  outOfSight.clear()
+  for (const id of tabIds) outOfSight.add(id)
+}
+
+/**
+ * What a page says about its own work. Not heard while its tab is out of
+ * sight: a page takes its reason back when its effects are cleaned up, and
+ * there that means hidden, with the unsaved work still in it.
+ */
+export function reportPaneDirty(
+  tabId: string,
+  paneId: string,
+  reason: string | false,
+): void {
+  if (!outOfSight.has(tabId)) setPaneDirty(tabId, paneId, reason)
+  else if (reason === false && entries.has(key(tabId, paneId)))
+    withdrawn.add(key(tabId, paneId))
+}
+
+/** What a tab's pages took back out of sight is gone: they came back without it, or were unmounted. */
+export function dropWithdrawnDirty(tabId: string): void {
+  for (const k of [...withdrawn]) {
+    const entry = entries.get(k)
+    if (!entry) withdrawn.delete(k)
+    else if (entry.tabId === tabId) setPaneDirty(tabId, entry.paneId, false)
+  }
 }
 
 /** Drop every reason a tab's panes registered (the tab is gone). */
@@ -110,5 +145,7 @@ export function usePaneDirty(
 /** Test seam. */
 export function resetDirtyRegistry(): void {
   entries.clear()
+  outOfSight.clear()
+  withdrawn.clear()
   emit()
 }

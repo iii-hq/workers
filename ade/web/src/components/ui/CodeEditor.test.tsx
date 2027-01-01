@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, useLayoutEffect, useState } from 'react'
+import { Activity, act, useLayoutEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CodeEditor } from './CodeEditor'
@@ -194,6 +194,36 @@ describe('CodeEditor value sync', () => {
 })
 
 describe('CodeEditor validation accessibility', () => {
+  it('is set up again when its workspace comes back to the screen', async () => {
+    const show = (shown: boolean) =>
+      act(async () =>
+        root.render(
+          <Activity mode={shown ? 'visible' : 'hidden'}>
+            <CodeEditor
+              value="broken: ["
+              onChange={() => {}}
+              language="yaml"
+              aria-invalid
+              aria-describedby="configuration-error"
+            />
+          </Activity>,
+        ),
+      )
+    const input = () => container.querySelector('.monaco-editor textarea')
+    await show(true)
+    await vi.waitFor(() =>
+      expect(input()?.getAttribute('aria-invalid')).toBe('true'),
+    )
+    await show(false)
+    await show(true)
+    await vi.waitFor(() =>
+      expect(input()?.getAttribute('aria-invalid')).toBe('true'),
+    )
+    expect(input()?.getAttribute('aria-describedby')).toBe(
+      'configuration-error',
+    )
+  })
+
   it('connects fallback validation to the input and clears resolved errors', () => {
     act(() =>
       root.render(

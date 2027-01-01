@@ -11,7 +11,7 @@
 import { Button, CodeEditor, type Host, Input, JsonHighlight, Select, StatusPanel } from '@iii-dev/console-ui'
 import { resolveConfigurationId } from '@iii-dev/console-ui/configuration'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { useResource } from './engine'
 import type { HttpBinding } from './observer-kinds'
 import { pretty } from './schema'
@@ -67,12 +67,15 @@ interface Outcome {
   location?: string
 }
 
+const blankParams = (binding: HttpBinding): Record<string, string> =>
+  Object.fromEntries(binding.params.map((name) => [name, '']))
+
 export function HttpTester({ host, binding }: { host: Host; binding: HttpBinding }) {
   const load = useCallback(() => readEndpoint(host), [host])
   const endpoint = useResource(load)
 
   const [method, setMethod] = useState(binding.method)
-  const [params, setParams] = useState<Record<string, string>>({})
+  const [params, setParams] = useState(() => blankParams(binding))
   // Rows carry their own id: the key is empty until typed, so nothing else
   // about a row is stable enough to key React on.
   const [query, setQuery] = useState<QueryRow[]>([])
@@ -85,17 +88,19 @@ export function HttpTester({ host, binding }: { host: Host; binding: HttpBinding
   // a different endpoint is worse than an empty one. Keyed on the endpoint's
   // VALUES, not the binding's identity — live catalog refreshes rebuild the
   // object every tick, and resetting on identity would wipe the form
-  // mid-typing.
-  const paramKey = binding.params.join(',')
-  useEffect(() => {
+  // mid-typing. Compared while rendering, not in an effect: effects also run
+  // when the page comes back to the screen.
+  const endpointKey = JSON.stringify([binding.method, binding.path, binding.params])
+  const [shown, setShown] = useState(endpointKey)
+  if (shown !== endpointKey) {
+    setShown(endpointKey)
     setMethod(binding.method)
-    setParams(Object.fromEntries(binding.params.map((p) => [p, ''])))
+    setParams(blankParams(binding))
     setQuery([])
     setBody('{}')
     setOutcome(null)
     setInvalid(null)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [binding.method, binding.path, paramKey])
+  }
 
   const filledPath = binding.params.reduce(
     (path, name) => path.replace(`:${name}`, encodeURIComponent(params[name] ?? `:${name}`)),

@@ -2516,3 +2516,9 @@
   box-sizing: content-box;
   padding-top: env(safe-area-inset-top, 0px);
 }
+
+/* A popup of a workspace that is mounted but not on screen: its DOM is in the
+   body, outside the hidden pane (components/workspace/kept-workspaces.tsx). */
+[data-out-of-sight] {
+  display: none !important;
+}

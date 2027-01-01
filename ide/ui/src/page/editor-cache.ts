@@ -18,8 +18,8 @@ export function refreshCleanEditorCacheEntry(
 }
 
 /* ── surviving a remount ──
-   The console mounts only the workspace tab on screen: switching away and
-   back mounts this page afresh. Two things must not be lost on the way:
+   The console starts this page over when its workspace comes back to the
+   screen. Two things must not be lost on the way:
    the edits not saved yet, and where the reader was in each file.
 
    Kept edits are keyed by pane AND folder: their paths are relative to the

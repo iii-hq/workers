@@ -9,6 +9,7 @@ import { ScanButton } from '@/components/onboarding/ScanButton'
 import { useClaudeInstall } from '@/components/onboarding/use-claude-install'
 import { Button } from '@/components/shadcn/button'
 import { Chip } from '@/components/ui/Chip'
+import { UNMOUNT_WHEN_LEFT } from '@/components/workspace/kept-workspaces'
 import { INSTALL_BY_HAND, TRY_AGAIN } from '@/lib/claude-sign-in-words'
 import { scanMachine } from '@/lib/onboarding/api'
 import {
@@ -115,6 +116,8 @@ function CliSignIn({ providerId }: { providerId: string }) {
   return (
     <section
       aria-label="Sign-in"
+      // Coming back would start the install again, also one that failed.
+      {...(asked ? UNMOUNT_WHEN_LEFT : null)}
       className="flex flex-col gap-3 rounded-xl bg-surface p-5 font-inter text-sm text-ink ring-1 ring-inset ring-edge"
     >
       <header className="flex items-center justify-between gap-3">
