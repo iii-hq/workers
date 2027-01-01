@@ -2189,7 +2189,8 @@ filters? }`, and gets `{ event }` for each event of `function_id`:
   holds for what agents observe. A call it doesn't allow isn't passed on. Neither is one
   whose arguments aren't known where the project has a gate, as those of a source that
   delivers itself. The harness's log says so, with nothing of the call, and the observer
-  stays. The gate's own calls of the source, which it makes to answer this, aren't passed
+  stays. When the gate fails, what it said is in the log as it came, and that can quote
+  the call, unless a private value is stored. The gate's own calls of the source, which it makes to answer this, aren't passed
   on either. About an event none of this is asked.
 - Every call the harness makes, for any conversation, is one of the source's too. What
   another conversation was answered isn't passed on, by the rule that holds for what
