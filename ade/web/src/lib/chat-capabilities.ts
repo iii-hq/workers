@@ -9,6 +9,13 @@
  * | `patchMeta`      | `session::patch-meta`       | read-modify-write through `session::set-meta` |
  * | `folders`        | `harness::folders::list`    | the old `harness::projects::*` folder catalogue |
  * | `projects`       | `harness::projects::create` | no projects UI; the list groups by folder     |
+ * | `cloneProjects` | `harness::projects::clone`    | "Git URL" and the services say the harness needs an update |
+ * | `createNewProjects` | `harness::projects::create-new` | "New project" says the same             |
+ * | `cloneRepositories` | `shell::repository::clone` | "Git URL" says the IDE worker needs an update |
+ * | `cloneWithAccount` | `shell::repository::clone-with-account` | GitHub clones with this computer's Git sign-in |
+ * | `createRepositories` | `shell::repository::create` | "New project" says the same               |
+ * | `repositorySources` | `<worker>::repo::view`   | GitHub and GitLab clone by address; no row for another service |
+ * | `createWorktrees` | `shell::worktree::create`  | a new chat offers no worktree of its own                           |
  * | `setDescription` | `harness::set-description`  | no Session descriptions setting               |
  * | `contextItems`   | `harness::context-items`    | the pane parses the loaded transcript         |
  * | `links`          | `harness::link`             | no "Link" button; links are shown, not written |
@@ -48,6 +55,10 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { BACKGROUND_FUNCTION_SUFFIXES } from '@/components/chat/background/background-items'
 import { AGENT_OPTIONS_SUFFIXES } from '@/lib/backend/acp-options'
+import {
+  type RepositorySource,
+  repositorySourcesIn,
+} from '@/lib/backend/repositories'
 import { getIiiClient } from '@/lib/iii-client'
 
 export interface ChatCapabilities {
@@ -56,6 +67,18 @@ export interface ChatCapabilities {
   patchMeta: boolean
   folders: boolean
   projects: boolean
+  /** `harness::projects::clone`: a project from a repository's address. */
+  cloneProjects: boolean
+  /** `harness::projects::create-new`: a project from nothing but a name. */
+  createNewProjects: boolean
+  /** `shell::repository::clone`: an IDE worker that can do the harness's part of it. */
+  cloneRepositories: boolean
+  /** `shell::repository::clone-with-account`: with a service's signed-in account. */
+  cloneWithAccount: boolean
+  /** `shell::repository::create`: the same for a new project. */
+  createRepositories: boolean
+  /** `shell::worktree::create`: an IDE worker that makes a chat its own checkout. */
+  createWorktrees: boolean
   setDescription: boolean
   contextItems: boolean
   /** `harness::link`: pull requests and issues linked to a chat by hand. */
@@ -104,6 +127,8 @@ export interface ChatCapabilities {
    * the composer calls the first three and observes the last.
    */
   optionHarnesses: string[]
+  /** `<worker>::repo::view`: the services a repository can be looked up at. */
+  repositorySources: RepositorySource[]
 }
 
 /** The flags named by one function; `claudeAccounts` is three of them. */
@@ -115,12 +140,19 @@ type FunctionCapability = Exclude<
   | 'sessionHarnesses'
   | 'backgroundHarnesses'
   | 'optionHarnesses'
+  | 'repositorySources'
 >
 
 export const CAPABILITY_FUNCTIONS = {
   patchMeta: 'session::patch-meta',
   folders: 'harness::folders::list',
   projects: 'harness::projects::create',
+  cloneProjects: 'harness::projects::clone',
+  createNewProjects: 'harness::projects::create-new',
+  cloneRepositories: 'shell::repository::clone',
+  cloneWithAccount: 'shell::repository::clone-with-account',
+  createRepositories: 'shell::repository::create',
+  createWorktrees: 'shell::worktree::create',
   setDescription: 'harness::set-description',
   contextItems: 'harness::context-items',
   links: 'harness::link',
@@ -142,6 +174,12 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   patchMeta: false,
   folders: false,
   projects: false,
+  cloneProjects: false,
+  createNewProjects: false,
+  cloneRepositories: false,
+  cloneWithAccount: false,
+  createRepositories: false,
+  createWorktrees: false,
   setDescription: false,
   contextItems: false,
   links: false,
@@ -161,6 +199,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   sessionHarnesses: [],
   backgroundHarnesses: [],
   optionHarnesses: [],
+  repositorySources: [],
 }
 
 const ADOPT_SUFFIX = '::harness::adopt'
@@ -208,7 +247,8 @@ function same(a: ChatCapabilities, b: ChatCapabilities): boolean {
   return (Object.keys(a) as (keyof ChatCapabilities)[]).every((key) => {
     const [x, y] = [a[key], b[key]]
     // A fresh catalogue read builds a new list: compare its ids, not the array.
-    if (Array.isArray(x) && Array.isArray(y)) return x.join() === y.join()
+    if (Array.isArray(x) && Array.isArray(y))
+      return JSON.stringify(x) === JSON.stringify(y)
     return x === y
   })
 }
@@ -234,6 +274,12 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     patchMeta: ids.has(CAPABILITY_FUNCTIONS.patchMeta),
     folders: ids.has(CAPABILITY_FUNCTIONS.folders),
     projects: ids.has(CAPABILITY_FUNCTIONS.projects),
+    cloneProjects: ids.has(CAPABILITY_FUNCTIONS.cloneProjects),
+    createNewProjects: ids.has(CAPABILITY_FUNCTIONS.createNewProjects),
+    cloneRepositories: ids.has(CAPABILITY_FUNCTIONS.cloneRepositories),
+    cloneWithAccount: ids.has(CAPABILITY_FUNCTIONS.cloneWithAccount),
+    createRepositories: ids.has(CAPABILITY_FUNCTIONS.createRepositories),
+    createWorktrees: ids.has(CAPABILITY_FUNCTIONS.createWorktrees),
     setDescription: ids.has(CAPABILITY_FUNCTIONS.setDescription),
     contextItems: ids.has(CAPABILITY_FUNCTIONS.contextItems),
     links: ids.has(CAPABILITY_FUNCTIONS.links),
@@ -256,6 +302,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),
     backgroundHarnesses: harnessesWithAll(ids, BACKGROUND_FUNCTION_SUFFIXES),
     optionHarnesses: harnessesWithAll(ids, AGENT_OPTIONS_SUFFIXES),
+    repositorySources: repositorySourcesIn(ids),
   }
 }
 

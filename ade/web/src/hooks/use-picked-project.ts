@@ -61,6 +61,11 @@ export function usePickedProject({
     }
   }, [])
 
+  // Whether its folder had been made, as last seen: a deleted project can't say.
+  const cloning = useRef(false)
+  const project = projects.find(({ id }) => id === picked?.place.projectId)
+  if (project) cloning.current = project.clone !== undefined
+
   const chat = picked ? unsentChat(chats, picked.chatId) : undefined
   const left = picked !== null && chat?.workingDir !== picked.dir
   const projectId = picked?.place.projectId
@@ -87,7 +92,9 @@ export function usePickedProject({
       chatId: picked.chatId,
       dir: picked.dir,
       headline: `The project “${picked.place.name}” was deleted.`,
-      detail: `This chat keeps the folder ${tildePath(picked.dir)} and what you wrote.`,
+      detail: cloning.current
+        ? 'What you wrote is still here. Its folder may not be there, so choose another project or folder.'
+        : `This chat keeps the folder ${tildePath(picked.dir)} and what you wrote.`,
     })
   }, [picked, left, deleted, chat, projectId, projects, onMoveToProject])
 
@@ -102,6 +109,9 @@ export function usePickedProject({
   // After the answer, so picking never waits for the disk.
   const check = async (chatId: string, place: NewChatPlace) => {
     const [first] = place.folders
+    // Still being cloned: the folder comes with the last step.
+    if (now.current.projects.some((p) => p.id === place.projectId && p.clone))
+      return
     for (const dir of place.folders) {
       const result = await validateWorkspaceDir(dir)
       // This pane is closed, so it no longer knows where the chat is.

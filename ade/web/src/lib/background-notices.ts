@@ -13,6 +13,8 @@ export interface BackgroundNotice {
   reason?: string
   /** It may have gone out after all. */
   unsure?: boolean
+  /** It still starts, and goes on once somebody decides something in it. */
+  waits?: boolean
 }
 
 let notices: readonly BackgroundNotice[] = []

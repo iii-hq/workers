@@ -47,7 +47,7 @@ import {
   registrationFromRow,
 } from '@/components/observer-activity/model'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
-import { FirstProjectOffer } from '@/components/projects/FirstProjectOffer'
+import { OrNoProjects } from '@/components/projects/NoProjectsHero'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -151,6 +151,8 @@ interface MessageListProps {
  zai::glm-5.2" or the session's status_reason). Falls back to "thinking…"
  when absent. */
   thinkingDetail?: string
+  /** Stands where the waiting indicator does, while the chat is set up. */
+  setupCard?: ReactNode
   /** The chat waits on the person (an open question card), not a model:
    the indicator holds still and shows no elapsed clock. */
   waitingOnPerson?: boolean
@@ -208,6 +210,12 @@ interface MessageListProps {
   workingDirError?: string | null
   defaultWorkingDir?: string | null
   worktreePicker?: WorktreePickerOptions
+  workingDirNoProject?: EmptyStateProps['workingDirNoProject']
+  /** Another number opens the headline's picker. */
+  workingDirOpenRequest?: number
+  workingDirPending?: boolean
+  /** The chat has nothing in it yet and is the person's to start. */
+  welcome?: boolean
   /**
    * Render every function-call card (and group) already expanded. Off in the
    * product, where a turn's calls collapse to one line each; on for showcase
@@ -556,6 +564,7 @@ export function MessageList({
   transcriptHydrated = true,
   isThinking,
   thinkingDetail,
+  setupCard,
   waitingOnPerson = false,
   turnVisualPhase = 'idle',
   turnKey,
@@ -576,6 +585,10 @@ export function MessageList({
   workingDirError,
   defaultWorkingDir,
   worktreePicker,
+  workingDirNoProject,
+  workingDirOpenRequest,
+  workingDirPending,
+  welcome,
   defaultOpenCalls,
   observersById,
   focusMessageId,
@@ -1190,7 +1203,10 @@ export function MessageList({
   )
 
   const hasScrollableContent =
-    messages.length > 0 || Boolean(header) || waitingMounted
+    messages.length > 0 ||
+    Boolean(header) ||
+    Boolean(setupCard) ||
+    waitingMounted
 
   /* Opening a session lands on the latest exchange before paint. ChatView is
  keyed by conversation id, so every open gets a fresh initializing state;
@@ -1698,10 +1714,16 @@ export function MessageList({
             workingDirError,
             defaultWorkingDir,
             worktreePicker,
+            workingDirNoProject,
+            workingDirOpenRequest,
+            workingDirPending,
+            welcome,
           },
           ownModelList,
         )}
-        offer={<FirstProjectOffer chatId={sessionId} />}
+        wrapHero={(hero) => (
+          <OrNoProjects chatId={sessionId}>{hero}</OrNoProjects>
+        )}
       />
     )
   }
@@ -1942,6 +1964,7 @@ export function MessageList({
                 (key, slot) => <TranscriptSpacer key={key} slot={slot} />,
               )
             : flatRows.map(renderFlatRow)}
+          {setupCard}
           {waitingMounted ? (
             <div
               className="chat-waiting-slot"
@@ -2668,6 +2691,10 @@ export function resolveEmptyState(
     | 'workingDirError'
     | 'defaultWorkingDir'
     | 'worktreePicker'
+    | 'workingDirNoProject'
+    | 'workingDirOpenRequest'
+    | 'workingDirPending'
+    | 'welcome'
   >,
   ownModelList = false,
 ): EmptyStateProps {

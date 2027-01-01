@@ -62,6 +62,7 @@ import {
 } from '@/hooks/use-hash-route'
 import { useKeybindings } from '@/hooks/use-keybindings'
 import { REDUCED_MOTION_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import { usePaletteWindow } from '@/hooks/use-palette-window'
 import { useTabLimit } from '@/hooks/use-tab-limit'
 import {
   type ThemePreference,
@@ -81,8 +82,9 @@ import {
   type InjectableUiRuntime,
   useConversationsCtx,
 } from '@/lib/conversations-context'
+import { newChatKeys } from '@/lib/new-chat-keys'
 import { registerPageCommands } from '@/lib/page-commands'
-import { onPaletteOpenRequest } from '@/lib/palette/open-request'
+import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { PaneActionsProvider } from '@/lib/pane-actions'
 import {
   focusPane,
@@ -97,6 +99,7 @@ import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
 import { trackScreens } from '@/lib/telemetry'
+import { shortcutUndo } from '@/lib/undo-offers'
 import { cn } from '@/lib/utils'
 import {
   clearTabDirty,
@@ -246,16 +249,7 @@ export function App({
   useEffect(() => onShortcutsDialogRequest(() => setShortcutsOpen(true)), [])
   // Held here, not in `PaletteHost`: ⌘K is one way in and the phone header's
   // search affordance is the other, so the state has to sit above both.
-  const [paletteOpen, setPaletteOpen] = useState(false)
-  const [paletteQuery, setPaletteQuery] = useState('')
-  useEffect(
-    () =>
-      onPaletteOpenRequest((request) => {
-        setPaletteQuery(request.query ?? '')
-        setPaletteOpen(true)
-      }),
-    [],
-  )
+  const palette = usePaletteWindow()
   const tabLimit = useTabLimit()
   const workspace = useWorkspaceTabs({ tabLimit })
   const { activeTabId, layoutSource } = workspace
@@ -596,21 +590,24 @@ export function App({
  Which keys reach here while the caret is in a field, and which stand
  down, is the registry's call — not this component's. */
   useKeybindings({
-    'palette.toggle': () => {
-      setPaletteQuery('')
-      setPaletteOpen((current) => !current)
-    },
+    'palette.toggle': palette.toggle,
     'app.settings': toggleSettings,
     'app.shortcuts': () => setShortcutsOpen((current) => !current),
-    // Both open the chat pane first: the dialogs live in it.
+    // It opens the chat pane first: the dialog lives in it.
     'chat.new': () => {
       openWorkspaceScreen(CHAT_SCREEN)
       requestChatDialog('new-chat')
     },
-    'project.add': () => {
-      openWorkspaceScreen(CHAT_SCREEN)
-      requestChatDialog('add-project')
+    // Read at the keystroke: without an offer the key stays the browser's.
+    get 'chat.undo'() {
+      return shortcutUndo(document.activeElement)
     },
+    ...newChatKeys({
+      closePalette: palette.close,
+      openChat: () => openWorkspaceScreen(CHAT_SCREEN),
+      covered: view === 'configuration',
+    }),
+    'project.add': () => requestPaletteOpen({ page: 'add-project' }),
     'page.chat': () => openWorkspaceScreen(CHAT_SCREEN),
     'page.workers': () => openWorkspaceScreen('workers'),
     'page.traces': () => openWorkspaceScreen('traces'),
@@ -649,10 +646,7 @@ export function App({
           onCloseTab={requestCloseTab}
           settingsOpen={view === 'configuration'}
           onToggleSettings={toggleSettings}
-          onOpenPalette={() => {
-            setPaletteQuery('')
-            setPaletteOpen(true)
-          }}
+          onOpenPalette={() => requestPaletteOpen()}
           theme={themePreference}
           onThemeChange={setThemePreference}
         />
@@ -697,15 +691,17 @@ export function App({
         <EmailPrompt />
         <OnboardingWizardHost />
         <PaletteHost
-          open={paletteOpen}
-          onOpenChange={setPaletteOpen}
+          open={palette.open}
+          onOpenChange={palette.setOpen}
           openScreen={openWorkspaceScreen}
           workspace={paletteWorkspace}
           onOpenSettings={openSettings}
           onOpenShortcuts={() => setShortcutsOpen(true)}
           theme={theme}
           onThemeChange={setThemePreference}
-          initialQuery={paletteQuery}
+          initialQuery={palette.query}
+          page={palette.page}
+          onPageChange={palette.setPage}
         />
       </Sheet>
     </ConversationsProvider>

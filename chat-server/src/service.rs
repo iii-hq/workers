@@ -10,21 +10,23 @@ use std::sync::Mutex;
 
 use iii_chat_protocol::api::{
     self, ASK_DOMAIN, ASK_TTL_MS, Append, Appended, Ask, CLOCK_SLACK_MS, Done, EntriesAnswer,
-    EntriesGet, Event, FileChunk, FileGet, FilePut, FullState, KeysAdd, LEAVE_DOMAIN, Leave,
-    MachineAsk, MachineDismiss, MachineLeave, Member, MuteSet, PersonCreate, PersonExtend,
+    EntriesGet, Event, FileChunk, FileDrop, FileGet, FilePut, FullState, KeysAdd, LEAVE_DOMAIN,
+    Leave, MachineAsk, MachineDismiss, MachineLeave, Member, MuteSet, PersonCreate, PersonExtend,
     PersonGet, PersonGetAnswer, PersonRecord, ReadMark, StateAnswer, StateGet, Stored, Typing,
 };
 use iii_chat_protocol::chain::{Chain, PersonBox};
 use iii_chat_protocol::conversation::{
     CHANGED_MEANWHILE, Conversation, KEY_DOMAIN, KeyBatch, Kind, Op,
 };
-use iii_chat_protocol::entry::{Body, Entry, FILE_CHUNK, MAX_ENTRY};
+use iii_chat_protocol::entry::{Body, Content, Entry, FILE_CHUNK, MAX_EMOJI, MAX_ENTRY};
 use iii_chat_protocol::keys::MachineKind;
+use iii_chat_protocol::people::{About, PeopleGet, PresenceSet, ProfileSet, StatusSet};
 use iii_chat_protocol::{ChatError, PROTOCOL, Res, Signed, b64, check_id, unb64};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::people::{At, People};
 use crate::store::{Store, broken};
 
 /// Entries in one answer, and how much they may weigh together.
@@ -61,6 +63,7 @@ struct Inner {
     team: Vec<Member>,
     chains: BTreeMap<String, Vec<Chain>>,
     talks: BTreeMap<String, Talk>,
+    people: People,
 }
 
 pub struct Service {
@@ -77,6 +80,13 @@ fn not_found() -> ChatError {
 
 fn args<T: DeserializeOwned>(payload: Value) -> Res<T> {
     serde_json::from_value(payload).map_err(|e| ChatError::invalid(e.to_string()))
+}
+
+fn older_than_this() -> ChatError {
+    ChatError::new(
+        "OTHER_VERSION",
+        "The team's chat server is older than this. Update chat-server.",
+    )
 }
 
 fn answer<T: Serialize>(value: T) -> Res<Value> {
@@ -99,6 +109,7 @@ impl Service {
         Ok(Self {
             inner: Mutex::new(Inner {
                 version: store.version()?,
+                people: People::new(store.abouts()?),
                 store,
                 team: Vec::new(),
                 chains,
@@ -147,6 +158,39 @@ impl Service {
         let inner = self.lock();
         let (messages, files) = inner.store.counts()?;
         Ok((inner.chains.len(), inner.talks.len(), messages, files))
+    }
+
+    /// Who came and went, and what people say of themselves, since the last time, for everybody on the team. `here`: the
+    /// machines that are connected.
+    pub fn people_news(&self, here: &BTreeSet<At>, now: i64) -> Res<Vec<Push>> {
+        let mut inner = self.lock();
+        let Inner {
+            store,
+            team,
+            chains,
+            people,
+            ..
+        } = &mut *inner;
+        let on_team = |person: &str| team.iter().any(|m| m.name == person && m.active);
+        people.keep(now, |person, machine| {
+            let chain = chains.get(person).and_then(|c| c.last());
+            chain.is_some_and(|c| c.active(machine).is_some())
+                && here.contains(&(person.to_owned(), machine.to_owned()))
+        });
+        for (person, about) in people.over(now) {
+            store.set_about(&person, &about)?;
+        }
+        let events = people.news(now, on_team);
+        if events.is_empty() {
+            return Ok(Vec::new());
+        }
+        let to = inner.everyone();
+        let push = |event| Push {
+            to: to.clone(),
+            open: false,
+            event,
+        };
+        Ok(events.into_iter().map(push).collect())
     }
 
     pub fn call(
@@ -207,6 +251,31 @@ impl Service {
             api::TYPING => inner.typing(me, args(payload)?),
             api::FILE_PUT => inner.file_put(me, args(payload)?, now, self.max_file_bytes),
             api::FILE_GET => inner.file_get(me, args(payload)?),
+            api::FILE_DROP => inner.file_drop(me, args(payload)?),
+            api::PRESENCE_SET => {
+                let set: PresenceSet = args(payload)?;
+                inner.people.at_machine(me, machine, set.active, now);
+                Ok((answer(Done { ok: true })?, Vec::new()))
+            }
+            api::PRESENCE_GET => {
+                args::<PeopleGet>(payload)?;
+                let people = inner.people.now(now, |person| inner.on_team(person));
+                Ok((answer(people)?, Vec::new()))
+            }
+            api::PERSON_SET_STATUS => {
+                let set: StatusSet = args(payload)?;
+                set.status.as_ref().map(|s| s.check()).transpose()?;
+                inner.say(me, now, |about| about.status = set.status)
+            }
+            api::PERSON_SET_PROFILE => {
+                let set: ProfileSet = args(payload)?;
+                set.check()?;
+                inner.say(me, now, |about| {
+                    about.title = set.title.unwrap_or(std::mem::take(&mut about.title));
+                    about.zone = set.zone.unwrap_or(std::mem::take(&mut about.zone));
+                    about.paused_until = set.paused_until.or(about.paused_until);
+                })
+            }
             _ => Err(ChatError::new(
                 "NOT_ALLOWED",
                 format!("{function_id} is not a function for members."),
@@ -302,6 +371,16 @@ impl Inner {
             }
         }
         Ok(true)
+    }
+
+    /// Kept and shown to the team, without what is over. Others are told by [`Service::people_news`].
+    fn say(&mut self, me: &str, now: i64, change: impl FnOnce(&mut About)) -> Outcome {
+        let mut about = self.people.about(me);
+        change(&mut about);
+        let about = about.at(now);
+        self.store.set_about(me, &about)?;
+        self.people.say(me, about);
+        Ok((answer(Done { ok: true })?, Vec::new()))
     }
 
     fn open_talk(&self, id: &str) -> Res<()> {
@@ -725,6 +804,8 @@ impl Inner {
         }
 
         let mut erased = None;
+        // The emoji it changes, and the picture that nobody needs then.
+        let mut emoji = None;
         let mut told = BTreeSet::new();
         let conversation = match &entry.body {
             Body::Op { change, .. } => {
@@ -750,7 +831,20 @@ impl Inner {
                     return Err(ChatError::new("NOT_ALLOWED", "This channel is archived."));
                 }
                 match body {
-                    Body::Open { content } if conversation.kind == Kind::Open => content.check()?,
+                    // A kind this server does not know is kept as it was signed, for who knows it.
+                    Body::Open { content } if conversation.kind == Kind::Open => {
+                        // A part that is not well made, or that a later version wrote, is for its readers to leave
+                        // out: the entry is kept as it was signed, and its words are not lost.
+                        let mut content = content.clone();
+                        content.tidy();
+                        content.check()?;
+                        content.fits(conversation)?;
+                        if let Content::Emoji { name, file } = &content {
+                            let file = file.as_ref().map(|f| f.id.clone());
+                            let had = self.check_emoji(me, name, file.is_some())?;
+                            emoji = Some((name.clone(), file, had));
+                        }
+                    }
                     Body::Open { .. } => {
                         return Err(ChatError::invalid(
                             "this conversation takes only encrypted text",
@@ -794,6 +888,7 @@ impl Inner {
                         }
                         erased = Some((gone, files.clone()));
                     }
+                    Body::Unknown => return Err(older_than_this()),
                     Body::Op { .. } => unreachable!("handled above"),
                 }
                 None
@@ -822,6 +917,9 @@ impl Inner {
             for seq in erased.iter().flat_map(|(gone, _)| gone) {
                 store.erase(&talk.id, *seq)?;
             }
+            if let Some((name, file, _)) = &emoji {
+                store.set_emoji(name, me, file.as_deref())?;
+            }
             Ok(())
         })?;
         if erased.is_some() {
@@ -835,6 +933,16 @@ impl Inner {
             if of_this {
                 self.store.drop_file(id)?;
             }
+        }
+
+        if let Some((_, file, Some((person, old)))) = emoji
+            && file.as_ref() != Some(&old)
+            && self
+                .store
+                .file(&old)?
+                .is_some_and(|(of, by, _)| of == talk.id && by == person)
+        {
+            self.store.drop_file(&old)?;
         }
 
         let readers = self.readers(&talk);
@@ -859,8 +967,40 @@ impl Inner {
         Ok((answer(appended)?, pushes))
     }
 
+    /// An emoji of the team is of who added it: they or an admin replace it or take it away. Answers who has it now, and
+    /// its picture.
+    fn check_emoji(&self, me: &str, name: &str, adds: bool) -> Res<Option<(String, String)>> {
+        let Some(had) = self.store.emoji(name)? else {
+            if adds && self.store.emoji_count()? >= MAX_EMOJI {
+                return Err(ChatError::new(
+                    "TOO_MANY",
+                    format!("The team has {MAX_EMOJI} emoji already. Take one away first."),
+                ));
+            }
+            return Ok(None);
+        };
+        let admin = self.team.iter().any(|m| m.name == me && m.admin);
+        if had.0 == me || admin {
+            Ok(Some(had))
+        } else if adds {
+            Err(ChatError::new(
+                "NAME_TAKEN",
+                format!("There is an emoji :{name}: already."),
+            ))
+        } else {
+            Err(ChatError::new(
+                "NOT_ALLOWED",
+                "Only who added an emoji, or an admin, takes it away.",
+            ))
+        }
+    }
+
     /// The conversation once `change` is done, or why it is not.
     fn after(&self, me: &str, entry: &Entry, change: &Op, signed: &Signed) -> Res<Conversation> {
+        // Who may read and write follows from the changes, so one it can not check is not taken.
+        if *change == Op::Unknown {
+            return Err(older_than_this());
+        }
         let taken = |name: &str| {
             self.talks.values().any(|t| {
                 t.conversation.id != entry.conversation
@@ -1114,6 +1254,24 @@ impl Inner {
                 .add_file(&put.id, &put.conversation, me, put.total, now)?,
         }
         self.store.write_chunk(&put.id, put.index, &data)?;
+        Ok((answer(Done { ok: true })?, Vec::new()))
+    }
+
+    /// One that is not there any more is as good as dropped.
+    fn file_drop(&self, me: &str, drop: FileDrop) -> Outcome {
+        check_id(&drop.id)?;
+        if let Some((conversation, person, _)) = self.store.file(&drop.id)? {
+            if conversation != drop.conversation || person != me {
+                return Err(ChatError::new(
+                    "NOT_ALLOWED",
+                    "Only who put a file here takes it away.",
+                ));
+            }
+            if self.store.names(&conversation, &drop.id)? {
+                return Err(ChatError::new("FILE_IN_USE", "A message has this file."));
+            }
+            self.store.drop_file(&drop.id)?;
+        }
         Ok((answer(Done { ok: true })?, Vec::new()))
     }
 

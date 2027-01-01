@@ -34,9 +34,11 @@
  */
 import type { ReactNode } from 'react'
 import type { NextPrompt } from '@/hooks/use-next-prompt'
+import type { WorktreeChoice } from '@/hooks/use-worktree-choice'
 import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
+import type { PermissionNote } from '@/lib/chat-permissions'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
@@ -53,6 +55,7 @@ import type {
 } from '@/types/chat'
 import type { AgentOptionsHandle } from '../agent-options/use-agent-options'
 import type { WorktreePickerOptions } from '../DirectoryPicker'
+import type { FolderRequest } from '../folder-request'
 
 /** Why a held send did not go out: what it waited for failed, the chat came
  *  into a block that does not end by itself, or another composer took this
@@ -92,6 +95,12 @@ export interface ComposerChatHost {
   compact?: boolean
   /** Offer starter prompts under an empty composer. */
   showSuggestions: boolean
+  /** What stands under the box instead of the starter prompts. */
+  renderSuggestions?: (box: {
+    /** Something is typed or attached. */
+    dormant: boolean
+    fill: (prompt: string) => void
+  }) => ReactNode
   /** Shown at the top of the card: a side chat's quote. */
   header?: ReactNode
 }
@@ -171,6 +180,21 @@ export interface ComposerFilesHost {
     noProject?: { selected: boolean; onSelect: () => void }
     worktrees?: WorktreePickerOptions
     onChange: (next: string) => void
+    /** What is wrong with the folder (gone, can't be reached): the row says it. */
+    error?: string | null
+    /**
+     * Off once the chat has started (`shouldShowFolderRow`): the folder and
+     * its controls are in the Context pane then.
+     */
+    row?: boolean
+    /** Whether a new chat gets a worktree of its own; without it no choice. */
+    worktree?: WorktreeChoice
+    /** An ask from the palette to change the folder or the branch here. */
+    request?: FolderRequest
+    /** A new chat's row has the folder: its headline has none (no project). */
+    inRow?: boolean
+    /** Open the picker in a new chat's headline, where its folder stands. */
+    openInHeadline?: () => void
   }
 }
 
@@ -228,6 +252,14 @@ export interface ComposerSendHost {
    * asking uses the claim up, and send only if the draft still is that text.
    */
   claimDraftSend: () => string | undefined
+  /** The person sent this themselves, with Enter or the button; told before
+   *  `submit` or `submitInBackground`, which get every message. */
+  onSentByHand?: (sent: {
+    text: string
+    /** They wrote in the box: the page did not put all of it there. */
+    typed: boolean
+    withFiles: boolean
+  }) => void
 }
 
 /** Messages waiting for the running turn, as the composer edits them. */
@@ -252,10 +284,15 @@ export interface ComposerOptionsHost {
   permissions: {
     /** False: this chat doesn't offer the choice. */
     shown: boolean
-    /** Absent while it isn't known: then none is shown. */
-    mode: PermissionMode | undefined
+    /** `null` while it isn't known: then none is shown. */
+    mode: PermissionMode | null
     loading: boolean
     onChange: (next: PermissionMode) => void
+    /**
+     * What holds in a chat the mode above does not decide, shown in its place:
+     * Claude Code's own mode, or that nothing asks.
+     */
+    note?: PermissionNote | null
   }
   memory: {
     /** False: this chat doesn't offer the choice. */

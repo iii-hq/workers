@@ -170,11 +170,17 @@ export function fetchDefaultWorkingDir(): Promise<string | null> {
  * shell-validated; when the catalog is empty, unreachable, or its top entry
  * no longer validates, the stack default from `fetchDefaultWorkingDir`.
  * Not cached: the last-used folder moves with every selection.
+ *
+ * `isBeingCloned`: whether a project waits for this folder. It is on no disk
+ * yet, and the chat waits for it too.
  */
-export async function fetchNewChatWorkingDir(): Promise<string | null> {
+export async function fetchNewChatWorkingDir(
+  isBeingCloned: (dir: string) => boolean = () => false,
+): Promise<string | null> {
   try {
     const [latest] = await listSavedFolders()
     if (latest) {
+      if (isBeingCloned(latest.path)) return latest.path
       const validated = await validateWorkspaceDir(latest.path)
       if (validated.ok) return validated.path
     }

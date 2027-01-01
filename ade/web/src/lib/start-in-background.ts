@@ -42,7 +42,13 @@ import {
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import { predictedUserEntryId } from '@/lib/backend/harness-send'
 import type { ChatBackend, ChatStreamOptions } from '@/lib/backend/types'
-import { noticeInterrupted } from '@/lib/background-notices'
+import {
+  backgroundNotices,
+  dismissBackgroundNotice,
+  noticeBackgroundStart,
+  noticeInterrupted,
+} from '@/lib/background-notices'
+import { folderSetup, onFolderSetups } from '@/lib/chat-folder-setup'
 import {
   beginChatStart,
   type ChatStart,
@@ -53,6 +59,8 @@ import {
 } from '@/lib/chat-start'
 import { refillComposers } from '@/lib/composer-refills'
 import { errText } from '@/lib/errors'
+import { expandFileMentions, parseFileMentions } from '@/lib/file-mentions'
+import { isGoingElsewhere } from '@/lib/going-chats'
 import {
   type HasMessage,
   heldArrived,
@@ -68,8 +76,11 @@ import {
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId } from '@/lib/session-id'
 import { expandSlashInvocations } from '@/lib/slash-commands'
+import { takeBack } from '@/lib/unused-worktrees'
 import { activateWorkingDir } from '@/lib/working-dir'
+import { messageGoesOut, notSent, waitsAgain } from '@/lib/worktree-ahead'
 import {
+  type Attachment,
   type Conversation,
   DEFAULT_THINKING_LEVEL,
   type ModelOption,
@@ -102,6 +113,8 @@ export interface BackgroundDeps {
     | 'setDraftText'
     | 'getDraftAttachments'
     | 'setDraftAttachments'
+    | 'beginFirstSend'
+    | 'endFirstSend'
   >
   /** `harness::send` without following the answer. */
   send: NonNullable<ChatBackend['queueMessage']>
@@ -174,8 +187,17 @@ export async function startInBackground(
   drafts: readonly Conversation[],
   deps: BackgroundDeps,
 ): Promise<BackgroundStart[]> {
-  const places =
-    drafts.length > 1 ? await startChatsTogether(drafts[0], drafts.length) : []
+  // Before anything waits: the composer empties itself next, which is not the
+  // person throwing the unsent chat and its files away.
+  for (const { id } of drafts) deps.chats.beginFirstSend?.(id)
+  let places: ChatStart[] = []
+  if (drafts.length > 1)
+    try {
+      places = await startChatsTogether(drafts[0], drafts.length)
+    } catch (err) {
+      for (const { id } of drafts) deps.chats.endFirstSend?.(id)
+      throw err
+    }
   return Promise.all(
     drafts.map((draft, at) => startOne(message, draft, places[at], deps)),
   )
@@ -189,16 +211,20 @@ async function startOne(
 ): Promise<BackgroundStart> {
   const { id } = draft
   const notices: string[] = []
-  const begun = beginChatStart(id)
+  const elsewhere = isGoingElsewhere(id)
+  const begun = elsewhere ? null : beginChatStart(id)
   // Its first message is on the way already; this one must not replace it.
   if (!begun) {
+    if (place?.worktree) void takeBack(place.worktree.path)
     // The composer empties the draft right after its send.
     await Promise.resolve()
     giveBack(message, id, deps)
     return {
       chatId: id,
       state: 'draft',
-      reason: 'this chat is starting already',
+      reason: elsewhere
+        ? 'another tab is sending the first message of this chat right now'
+        : 'this chat is starting already',
       notices,
     }
   }
@@ -229,7 +255,10 @@ async function startOne(
     const model = await orStop(offeredModel(draft, deps))
     await orStop(Promise.resolve(optionChanges(id, harness)))
 
-    const start = place ?? (await orStop(startNewChat(draft)))
+    // What was made while it was written is taken; with a place it has its own.
+    if (place) notSent(id)
+    else messageGoesOut(id)
+    const start = place ?? (await startWatched(draft, message.text, orStop))
     const folder = start?.folder ?? draft.workingDir ?? null
     if (folder && !start?.worktree) await orStop(checkFolder(folder))
     await orStop(
@@ -257,9 +286,13 @@ async function startOne(
       })
     holdOn(id)
 
+    const { mentioned, ...carried } = await orStop(
+      readMessage(message, id, folder, model, notices),
+    )
+    const attachments = [...message.attachments, ...mentioned]
     const options: ChatStreamOptions = {
       ...choicesForSend(draft, model),
-      ...(await orStop(readMessage(message, id, model, notices))),
+      ...carried,
       ...(harness ? { harness } : {}),
       sessionId: id,
       messageId,
@@ -278,9 +311,7 @@ async function startOne(
       id: row,
       role: 'user',
       content: message.text,
-      ...(message.attachments.length > 0
-        ? { attachments: message.attachments }
-        : {}),
+      ...(attachments.length > 0 ? { attachments } : {}),
       createdAt: sentAt,
     })
     // From here on Stop is the harness's, as in any chat. A reload finds the
@@ -305,6 +336,9 @@ async function startOne(
     goesOn = false
     if (!deps.chats.hasConversation(id)) {
       releaseMessage(id)
+      // What was made for it goes too, now that this start has let go of it.
+      begun.end()
+      notSent(id)
       return { chatId: id, state: 'deleted', notices }
     }
     // Made for this chat, and nothing has run in it: its next try gets it.
@@ -312,6 +346,7 @@ async function startOne(
     begun.end()
     returnMessage(id)
     giveBack(message, id, deps)
+    waitsAgain(draft)
     return {
       chatId: id,
       state: 'draft',
@@ -338,6 +373,35 @@ export async function noticeInterruptedSends(
     // Opened meanwhile, it says so itself.
     if (arrived || !isMessageHeld(held.chatId) || isOurs(held.chatId)) continue
     noticeInterrupted(held.chatId, held.text, arrived === undefined)
+  }
+}
+
+/** A worktree that can't be made asks in its chat what to do, and nobody looks
+    at that one: a line says so until it is decided. */
+async function startWatched(
+  draft: Conversation,
+  title: string,
+  orStop: <T>(work: Promise<T>) => Promise<T>,
+): Promise<ChatStart | null> {
+  const chatId = draft.id
+  let asks = false
+  const look = (failed: boolean) => {
+    if (failed === asks) return
+    asks = failed
+    const reason = 'its worktree could not be made'
+    if (failed) noticeBackgroundStart({ chatId, title, reason, waits: true })
+    // Only its own line, not one that came after it.
+    else if (backgroundNotices().some((n) => n.chatId === chatId && n.waits))
+      dismissBackgroundNotice(chatId)
+  }
+  const off = onFolderSetups(() =>
+    look(folderSetup(chatId)?.phase === 'failed'),
+  )
+  try {
+    return await orStop(startNewChat(draft))
+  } finally {
+    off()
+    look(false)
   }
 }
 
@@ -402,17 +466,36 @@ function choicesForSend(
 }
 
 /** What the message carries beside its words. A part that can't be read is a
-    notice, never a stopped send, as in an open chat. A file named in the words
-    stays there, for the agent to read. */
+    notice, never a stopped send, as in an open chat. Of a file named in the
+    words the lines go along; a whole one is the agent's to read. */
 async function readMessage(
   message: ComposerSubmitPayload,
   sessionId: string,
+  folder: string | null,
   model: ModelOption,
   notices: string[],
 ): Promise<
-  Pick<ChatStreamOptions, 'attachedBlocks' | 'attachedImages' | 'attachedFiles'>
+  Pick<
+    ChatStreamOptions,
+    'attachedBlocks' | 'attachedImages' | 'attachedFiles'
+  > & { mentioned: Attachment[] }
 > {
   const blocks: string[] = []
+  const mentioned: Attachment[] = []
+  const mentions = folder ? parseFileMentions(message.text) : []
+  if (folder && mentions.length > 0) {
+    const read = await expandFileMentions(folder, mentions)
+    blocks.push(...read.blocks)
+    for (const { path, size } of read.attachments)
+      mentioned.push({
+        id: `mention-${path}`,
+        name: path,
+        size,
+        type: 'text/x-file-mention',
+      })
+    for (const { path, reason } of read.failures)
+      notices.push(`could not attach ${path}: ${reason}`)
+  }
   const files: Pick<ChatStreamOptions, 'attachedImages' | 'attachedFiles'> = {}
   if (hasStorableAttachments(message.attachments)) {
     // Each chat stores its own copy: a file belongs to one session.
@@ -434,7 +517,11 @@ async function readMessage(
     if (skill.status === 'attached') blocks.push(skill.block)
     else notices.push(`could not attach ${skill.command}`)
   }
-  return { ...files, ...(blocks.length > 0 ? { attachedBlocks: blocks } : {}) }
+  return {
+    ...files,
+    ...(blocks.length > 0 ? { attachedBlocks: blocks } : {}),
+    mentioned,
+  }
 }
 
 /** An answer can get lost although the message arrived. The repeat has the
@@ -481,6 +568,7 @@ function giveBack(
   id: string,
   { chats }: BackgroundDeps,
 ): void {
+  chats.endFirstSend?.(id)
   const back = [{ id: 'not-sent', ...message }]
   const files = filesWithPulledBack(chats.getDraftAttachments(id), back)
   const text = draftWithPulledBack(chats.getDraftText(id), back)

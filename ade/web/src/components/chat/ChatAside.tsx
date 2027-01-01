@@ -100,7 +100,7 @@ import { belongsToEntry } from '@/lib/sessions/entry-mapper'
 import type { SessionMeta, TranscriptItem } from '@/lib/sessions/types'
 import { PortalScope } from '@/lib/ui-scope'
 import type { Conversation, SystemMessage } from '@/types/chat'
-import { ChatContextPanel } from './ChatContextPanel'
+import { ChatContextPanel, type ChatFolderChoice } from './ChatContextPanel'
 import { ChatView } from './ChatView'
 import { ContextSectionsMenu } from './ContextSectionsMenu'
 import type { FinishedChecklist } from './checklist/checklist'
@@ -125,6 +125,8 @@ export interface AsideRequest {
   quote?: SideChatQuote
   /** A Context section to unfold and scroll to (`observers`). */
   section?: string
+  /** Of the Project section: go to its branch. */
+  branch?: boolean
   /** Engine side chats: open a new one forked at this entry ("Side chat"). */
   fork?: { entryId?: string }
   /** Engine side chats: open this one (its mark in the transcript). */
@@ -214,6 +216,8 @@ interface ChatAsideProps {
   onJumpToMessage: (messageId: string) => void
   /** Hand the main chat's agent an instruction (see ChatContextPanel). */
   onAskAgent?: (text: string, send: boolean) => void
+  /** The chat's folder choice (see ChatContextPanel). */
+  folder?: ChatFolderChoice
   /** Open a new chat in this chat's folder (see ChatContextPanel). */
   onNewChatHere?: () => void
   /** The engine's context items (`harness::context-items`), when it has them. */
@@ -262,6 +266,7 @@ export function ChatAside({
   onPendingQuoteChange,
   onJumpToMessage,
   onAskAgent,
+  folder,
   onNewChatHere,
   contextItems = null,
   finishedChecklists,
@@ -748,6 +753,8 @@ export function ChatAside({
 
   // An outside request (a message's "Ask in side chat", the palette).
   const handledRequest = useRef(0)
+  // What the Project section is asked to open; it takes it once in sight.
+  const [branchAsked, setBranchAsked] = useState(false)
   useEffect(() => {
     if (!request || request.seq === handledRequest.current) return
     handledRequest.current = request.seq
@@ -768,6 +775,7 @@ export function ChatAside({
     }
     if (engine && openIdRef.current) leaveRef.current()
     show(request.tab)
+    if (request.branch) setBranchAsked(true)
     const section = request.section
     if (section) {
       revealGroup(section)
@@ -958,6 +966,9 @@ export function ChatAside({
     </IconButton>
   ) : null
 
+  // The Context pane itself, not a side chat in its place.
+  const contextShown =
+    visible && (engine ? phone || !sideOpen : tab === 'context')
   const contextPanel = (
     <ChatContextPanel
       sideChats={
@@ -990,6 +1001,9 @@ export function ChatAside({
       githubAvailable={ctx.githubAvailable}
       kanbanAvailable={ctx.kanbanAvailable}
       onAskAgent={onAskAgent}
+      folder={folder}
+      branchAsked={branchAsked}
+      onBranchAsked={setBranchAsked}
       onNewChatHere={onNewChatHere}
       onAutoFixChange={(key, seen) => {
         const { [key]: _old, ...rest } = autoFixState(conversation)
@@ -1003,7 +1017,7 @@ export function ChatAside({
         })
       }
       landBlocked={landBlocked}
-      active={visible}
+      active={contextShown}
       items={contextItems}
       finishedChecklists={finishedChecklists}
       phone={phone}
@@ -1028,10 +1042,8 @@ export function ChatAside({
       }
     />
   )
-  const content =
-    tab === 'context' ? (
-      contextPanel
-    ) : (
+  const ownSideChat =
+    tab === 'context' ? null : (
       <div className="flex min-h-0 flex-1 flex-col">
         {actionError ? (
           <StatusPanel
@@ -1150,6 +1162,12 @@ export function ChatAside({
         />
       </div>
     )
+  const content = (
+    <>
+      <KeptPanel shown={ownSideChat === null}>{contextPanel}</KeptPanel>
+      {ownSideChat}
+    </>
+  )
 
   // ── the engine side chats' views (chat-projects §2.3.2) ──
   // The pane widens to 460 while a side chat is open, when the chat keeps
@@ -1353,6 +1371,7 @@ export function ChatAside({
       <>
         <PhonePanel
           open={sheetOpen}
+          keeps={Boolean(folder?.controls)}
           onOpenChange={onSheetOpenChange}
           onClosed={landPendingShow}
           title={conversation.title}
@@ -1474,7 +1493,14 @@ export function ChatAside({
         }
       >
         <div ref={contentRef} className="flex min-h-0 flex-1 flex-col">
-          {engine ? (sideView ?? listView) : content}
+          {engine ? (
+            <>
+              <KeptPanel shown={sideView === null}>{listView}</KeptPanel>
+              {sideView}
+            </>
+          ) : (
+            content
+          )}
         </div>
       </PageSidebar>
       {sideExtras}
@@ -1874,6 +1900,7 @@ export function SelectionToolbar({
  */
 function PhonePanel({
   open,
+  keeps,
   onOpenChange,
   onClosed,
   title,
@@ -1882,6 +1909,9 @@ function PhonePanel({
   children,
 }: {
   open: boolean
+  /** Holds a worker's control: once it was open it stays mounted, so one that
+   *  is making a worktree still moves the chat there after this closes. */
+  keeps: boolean
   onOpenChange: (open: boolean) => void
   /** The close has finished: its slide out is over, the drawer is gone. */
   onClosed?: () => void
@@ -1890,6 +1920,8 @@ function PhonePanel({
   options: ReactNode
   children: ReactNode
 }) {
+  const wasOpen = useRef(false)
+  if (open) wasOpen.current = true
   return (
     <Sheet
       open={open}
@@ -1898,7 +1930,7 @@ function PhonePanel({
         if (!next) onClosed?.()
       }}
     >
-      <SheetPortal>
+      <SheetPortal keepMounted={keeps && wasOpen.current}>
         <PortalScope>
           <SheetScrim />
           <PhonePanelContent
@@ -1914,6 +1946,29 @@ function PhonePanel({
     </Sheet>
   )
 }
+
+/**
+ * The Context panel under a side chat: out of sight, but mounted, because a
+ * worker's control in it that is making a worktree still moves the chat there.
+ */
+function KeptPanel({
+  shown,
+  children,
+}: {
+  shown: boolean
+  children: ReactNode
+}) {
+  return (
+    <div className={shown ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+      {children}
+    </div>
+  )
+}
+
+/** Not from a menu of something in the drawer: React hands those on too. The
+ *  drawer can stay mounted, and a menu would stay open without it. */
+const isOwn = ({ currentTarget, target }: React.SyntheticEvent) =>
+  currentTarget.contains(target as Node)
 
 /** How far a finger travels right before the drawer follows it shut. */
 const SWIPE_CLOSE_PX = 64
@@ -1931,7 +1986,7 @@ function PhonePanelContent({
   onClose: () => void
   children: ReactNode
 }) {
-  // Mounted only while open, so the fit starts with the panel on screen.
+  // Not mounted before it was open, so the fit starts with the panel on screen.
   const ref = useRef<HTMLDivElement>(null)
   useVisualViewportFit(ref)
   const swipe = useRef<{ x: number; y: number; id: number } | null>(null)
@@ -1947,13 +2002,14 @@ function PhonePanelContent({
       onKeyDown={(event) => {
         // The drawer is portaled out of the chat's workspace pane, where
         // the pane's own commands listen: its shortcut closes it here.
+        if (!isOwn(event)) return
         if (bindingMatchesEvent(CONTEXT_PANE_SHORTCUT, event)) {
           event.preventDefault()
           onClose()
         }
       }}
       onPointerDown={(event) => {
-        if (event.pointerType === 'mouse') return
+        if (event.pointerType === 'mouse' || !isOwn(event)) return
         swipe.current = {
           x: event.clientX,
           y: event.clientY,

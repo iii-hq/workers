@@ -8,7 +8,7 @@ type LexicalComposerProps = ComponentProps<typeof Composer>
  * Props the chat has never passed: they are for stories, tests and embedded
  * uses. Named here so that every other prop has to be mapped below.
  */
-type NotFromTheChat = 'initialContent' | 'workingDirError'
+type NotFromTheChat = 'initialContent'
 
 /** Every prop as a required key, so one that is forgotten fails to compile. */
 type MappedProps = {
@@ -36,6 +36,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     autoFocus: chat.autoFocus,
     compact: chat.compact,
     showSuggestions: chat.showSuggestions,
+    renderSuggestions: chat.renderSuggestions,
     header: chat.header,
 
     initialText: draft.initialText,
@@ -73,6 +74,12 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     worktreePicker: files.folder.worktrees,
     onWorkingDirChange: files.folder.onChange,
     workingDirLocked: false,
+    workingDirError: files.folder.error,
+    folderRow: files.folder.row,
+    worktreeChoice: files.folder.worktree,
+    folderRequest: files.folder.request,
+    folderInRow: files.folder.inRow,
+    openInHeadline: files.folder.openInHeadline,
 
     onSubmit: send.submit,
     onSubmitInBackground: send.submitInBackground,
@@ -88,6 +95,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     onHeldDropped: send.onHeldDropped,
     heldSends: send.heldSends,
     claimDraftSend: send.claimDraftSend,
+    onSentByHand: send.onSentByHand,
 
     queuedForEdit: queue?.messages,
     onEditQueued: queue?.onEdit,
@@ -101,6 +109,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     permissionModeLoading: permissions.loading,
     showPermissionMode: permissions.shown,
     onPermissionModeChange: permissions.onChange,
+    permissionNote: permissions.note,
     showMemoryBank: memory.shown,
     memoryBank: memory.bank,
     onMemoryBankChange: memory.onChange,

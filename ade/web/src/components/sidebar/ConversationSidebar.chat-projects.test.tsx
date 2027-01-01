@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -71,7 +73,7 @@ function render(
         onRename={vi.fn()}
         onRemove={vi.fn()}
         chatProjects={[acme, mobile]}
-        onNewProject={vi.fn()}
+        onAddProject={vi.fn()}
         {...props}
       />
     </TooltipProvider>,
@@ -100,38 +102,74 @@ describe('the list grouped by project (§1.3.1)', () => {
     expect(html).not.toContain('~/work/acme/web')
   })
 
-  it('shows the 3 newest roots, then "1 more"', () => {
-    const html = render()
+  it('shows the 3 newest roots, then "2 more", but no "1 more" for a single one', () => {
+    const html = render({
+      conversations: [
+        ...list,
+        conversation('Fifth', 15, { projectId: 'prj_acme' }),
+      ],
+    })
     expect(html).toContain('aria-label="open Checkout copy pass"')
     expect(html).not.toContain('aria-label="open Fourth"')
-    expect(html).toContain('1 more')
+    expect(html).toContain('2 more')
+    expect(render()).toContain('aria-label="open Fourth"')
+    expect(render()).not.toContain('1 more')
+  })
+
+  it('offers "Show less" only where folding hides something', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const five = [...list, conversation('Fifth', 15, { projectId: 'prj_acme' })]
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const open = (activeId: string) =>
+      act(() =>
+        root.render(
+          <TooltipProvider>
+            <ConversationSidebar
+              conversations={five}
+              activeId={activeId}
+              onSelect={vi.fn()}
+              onRename={vi.fn()}
+              onRemove={vi.fn()}
+              chatProjects={[acme]}
+            />
+          </TooltipProvider>,
+        ),
+      )
+    const line = (text: string) =>
+      [...host.querySelectorAll('button')].find((button) =>
+        button.textContent?.includes(text),
+      )
+    open('Webhook retries')
+    act(() => line('2 more')?.click())
+    expect(host.innerHTML).toContain('aria-label="open Fifth"')
+    expect(line('Show less')).toBeDefined()
+    // The open chat always shows, so only one would be left to hide.
+    open('Fifth')
+    expect(line('Show less')).toBeUndefined()
+    act(() => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
   })
 
   it('keeps an empty project with "No conversations yet"', () => {
     expect(render()).toContain('No conversations yet')
   })
 
-  it('keeps every chat row to one line: no status', () => {
+  it('shows a project chat by name without a kind tag', () => {
     const html = render()
     expect(html).toContain('Webhook retries')
     expect(html).not.toContain('data-kind=')
   })
 
-  it('shows folders on hover, never as a line in the list', () => {
+  it('names the folder of a chat without a project, but not the launch folder', () => {
     const html = render({ defaultFolder: '/home/u/stack' })
     expect(html).not.toContain('data-project-folders')
-    // Under No project, only a chat with a folder of its own gets a card.
-    expect(html.match(/data-chat-folder=""/g)).toHaveLength(1)
+    expect(html).toContain('in scratch"')
+    // The whole path is for the hover card.
     expect(html).not.toContain('~/scratch')
-    // The launch folder is no folder of its own.
-    const atLaunch = render({ defaultFolder: '/home/u/scratch' })
-    expect(atLaunch).not.toContain('data-chat-folder')
-  })
-
-  it('puts New project next to New chat', () => {
-    const html = render({ onCreate: vi.fn() })
-    expect(html.indexOf('New project')).toBeGreaterThan(
-      html.indexOf('New chat'),
+    expect(render({ defaultFolder: '/home/u/scratch' })).not.toContain(
+      'in scratch"',
     )
   })
 
@@ -146,7 +184,6 @@ describe('the list grouped by project (§1.3.1)', () => {
       }),
     )
     const html = render({ chatProjects: undefined })
-    expect(html).not.toContain('New project')
     expect(html).not.toContain('No conversations yet')
     expect(html).toContain('No project')
     expect(html).not.toContain('data-kind="folder"')

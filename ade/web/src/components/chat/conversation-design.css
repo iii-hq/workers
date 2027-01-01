@@ -802,6 +802,89 @@
   container-type: inline-size;
 }
 
+/* In the page the strip comes after the box, where a new chat has its row:
+   both are one element, so that a worker's control in it is never built anew.
+   Before or after a new chat it is drawn on top of the box. */
+.composer-shell > .composer-tray {
+  order: -1;
+}
+
+/* A new chat's quiet row under the box: where it runs, the branch and, at the
+   end, the permissions. T3 Code's `ComposerSurface.ContextStrip`. */
+.composer-shell .composer-context-row {
+  display: flex;
+  min-width: 0;
+  min-height: 2.25rem;
+  padding: 0.5rem 0.5rem 0;
+  color: var(--color-ink-faint);
+  container-type: inline-size;
+}
+
+/* One machine, no folder and no permissions: nothing to say. */
+.composer-shell
+.composer-context-row:not(
+  :has(
+    [data-new-chat-machine],
+    [data-new-chat-folder],
+    [data-new-chat-worktree],
+    [data-new-chat-permissions],
+    [data-project-controls] > *,
+    [role="status"]
+  )
+) {
+  display: none;
+}
+
+/* With something on its left, the branch goes to the end too. */
+.composer-context-row:has(
+  [data-new-chat-machine],
+  [data-new-chat-folder],
+  [data-new-chat-worktree]
+)
+[data-project-controls]:not(.hidden),
+.composer-context-row:not(
+    :has(
+      :is(
+          [data-new-chat-machine],
+          [data-new-chat-folder],
+          [data-new-chat-worktree]
+        )
+        ~ [data-project-controls]:not(.hidden)
+    )
+  )
+  [data-new-chat-permissions] {
+  margin-inline-start: auto;
+}
+
+.composer-shell .composer-context-row button {
+  font-size: 0.875rem;
+  font-weight: var(--font-weight-normal);
+  color: inherit;
+}
+
+.composer-shell .composer-context-row button:is(:hover, [data-popup-open]) {
+  color: var(--color-ink);
+}
+
+@media (pointer: fine) {
+  .composer-shell .composer-context-row button {
+    height: 1.75rem;
+    font-size: 0.8125rem;
+  }
+}
+
+/* A finger's row is as high as a finger. */
+@media (pointer: coarse) {
+  .composer-shell .composer-context-row button {
+    height: 2.75rem;
+  }
+}
+
+/* The words say it is a choice, as in T3 Code: no arrow behind each. */
+.composer-context-row :is([data-slot="select-chevron"], .shui-bp-caret) {
+  display: none;
+}
+
 /* The queued messages: one more layer on top of the stack, inset further
    than the folder tray and tucked under it the same way (under the card
    when there is no tray, as on a phone). */
@@ -872,19 +955,40 @@
   container-type: inline-size;
 }
 
+/* The harness in the composer's own line is its mark, at any width: its
+   name took the room of the model's. In the tray above it keeps both. */
+:is(.composer-desktop-toolbar, .composer-mobile-toolbar)
+  [data-harness-trigger]
+  :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
+  display: none;
+}
+
 /* Every picker stays in the row and folds to its icon as the row narrows,
    least important first, so the model's name is the last to give way. The
-   choice stays in each trigger's accessible name. Order: memory and the ACP
-   agent's mode first, then the judge (the judge worker folds its own picker
-   at the same width, judge/ui/styles.css), then the agent and the harness.
-   The permission mode drops its chevron, then its shield and Auto's gear (the
-   allowlist stays in Settings), never its word:
-   Manual, Auto or Full decides whether the agent asks, so it reads at a
-   glance at any width. */
-@container (max-width: 40rem) {
+   choice stays in each trigger's accessible name. The widths are the row's
+   own, 20px less than the composer's 760 at most. Order: the judge and memory
+   (from the start: unfolded they leave the name nothing at 760), the ACP
+   agent's mode, the agent, then the effort. The judge worker's own rule folds
+   its picker at 36rem, too late for a row that holds the harness as well.
+   The permission mode drops its chevron and its shield, then Auto's gear (the
+   allowlist stays in Settings), never its word: Manual, Auto or Full decides
+   whether the agent asks, so it reads at a glance at any width. */
+@container (max-width: 48rem) {
+  .composer-fold[data-fold="controls"]
+    :is(
+      .composer-fold-label,
+      .judge-ui-session-trigger-label,
+      .judge-ui-session-trigger > svg:last-child
+    ),
   .composer-fold[data-fold="memory"]
-    :is([data-slot="select-label"], [data-slot="select-chevron"]),
-  .composer-fold[data-fold="permissions"] [data-slot="select-chevron"] {
+    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+    display: none;
+  }
+}
+
+@container (max-width: 44rem) {
+  .composer-fold[data-fold="permissions"]
+    :is([data-slot="select-leading"], [data-slot="select-chevron"]) {
     display: none;
   }
 
@@ -894,27 +998,7 @@
   }
 }
 
-@container (max-width: 36rem) {
-  .composer-fold[data-fold="controls"] .composer-fold-label {
-    display: none;
-  }
-}
-
-@container (max-width: 30rem) {
-  /* The effort gives way before the model's name: a squeezed row read
-     "S.. H", and picking an agent with its own effort shifted the row. */
-  .composer-desktop-toolbar .composer-model-effort {
-    display: none;
-  }
-
-  .composer-fold[data-fold="permissions"]
-    :is([data-slot="select-leading"], .composer-fold-extra),
-  .composer-desktop-toolbar
-    [data-model-trigger]
-    > [data-iii-icon="chevron-down"] {
-    display: none;
-  }
-
+@container (max-width: 40rem) {
   .composer-fold[data-fold="agent"]
     :is(
       .composer-agent-label,
@@ -927,10 +1011,27 @@
     justify-content: center;
     min-width: 32px;
   }
+}
 
-  /* The harness keeps its mark: its name took the room of the model's. */
-  .composer-desktop-toolbar [data-harness-trigger]
-    :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
+@container (max-width: 36rem) {
+  /* The effort gives way before the model's name: a squeezed row read
+     "S.. H", and picking an agent with its own effort shifted the row. */
+  .composer-desktop-toolbar .composer-model-effort,
+  .composer-fold[data-fold="permissions"] .composer-fold-extra {
+    display: none;
+  }
+}
+
+/* Two chats side by side: only icons are left, so they close up, and the
+   model gives its chevron for its name. */
+@container (max-width: 30rem) {
+  .composer-shell .composer-desktop-toolbar > * {
+    gap: 0;
+  }
+
+  .composer-desktop-toolbar
+    [data-model-trigger]
+    > [data-iii-icon="chevron-down"] {
     display: none;
   }
 }
@@ -939,6 +1040,14 @@
    dictate; the toolbar is its containing block, inset by its padding. */
 .composer-shell .composer-mobile-toolbar {
   position: relative;
+}
+
+/* What holds for permissions, where iii's mode does not decide, keeps its word
+   longer than the pickers; its icon tells "asks nothing" from the rest. */
+@container (max-width: 30rem) {
+  .composer-fold[data-fold="permission-note"] .composer-fold-label {
+    display: none;
+  }
 }
 
 .composer-shell
@@ -1017,7 +1126,7 @@
 }
 
 /* Starter prompts fade out under a draft rather than unmount (see Composer):
-   their row keeps its height so the centred composer never shifts. */
+   their row keeps its height so nothing under the pointer shifts. */
 .composer-suggestions {
   transition: opacity 150ms ease-out;
 }
@@ -1031,16 +1140,37 @@
   grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr));
 }
 
-/* The same mounted composer moves into the reading flow after the first turn. */
+/* The new chat: the headline fills the space above the composer and stands at
+   its foot, so the composer starts a little over the middle and stays there
+   whatever appears under it. The same mounted composer moves into the
+   reading flow after the first turn. */
 .chat-conversation-body[data-welcome] {
-  justify-content: safe center;
   overflow-y: auto;
-  padding-block: 24px 64px;
+  padding-block-end: 24px;
 }
 
 .chat-conversation-body[data-welcome] .chat-welcome-heading {
   flex: 0 0 auto;
+  min-height: calc(50% - 5rem);
   overflow: visible;
+}
+
+/* In a low window, a phone's with its keyboard up included, the composer goes
+   to the foot, and what is under it takes from the space above. */
+@media (max-height: 34rem) {
+  .chat-conversation-body[data-welcome] .chat-welcome-heading {
+    flex: 0 1 calc(100% - 12rem);
+    min-height: auto;
+  }
+}
+
+/* With a phone's keyboard up there is room for the composer alone. */
+@media (max-height: 34rem) and (pointer: coarse) {
+  .conversation-surface
+    .composer-shell[data-composer-welcome]
+    :is(.composer-suggestions, .new-chat-rows) {
+    display: none;
+  }
 }
 
 .chat-conversation-body > footer {
@@ -1053,11 +1183,6 @@
 }
 
 @container (max-width: 480px) {
-  .chat-conversation-body[data-welcome] {
-    justify-content: flex-start;
-    padding-block: 16px;
-  }
-
   /* One toolbar row at any width (Cursor's side chat, Grok's narrow
      window): the agent picker drops to its icon, the model name truncates,
      and attach/send never wrap below. */
@@ -1102,8 +1227,7 @@
    rather than wrapping, the editor rests at one line and grows as you
    type, and the starter prompts are kept for a wide pane. The text stays
    16px (smaller text zooms the page on iOS, and reads cramped beside the
-   toolbar); on a pointer the welcome sits centred, on touch it keeps to
-   the top (the keyboard takes the bottom half). */
+   toolbar). */
 @container (max-width: 480px) {
   .composer-shell .composer-card {
     border-radius: var(--radius-2xl);
@@ -1136,43 +1260,14 @@
       :is(.composer-editor, .composer-placeholder) {
       padding: 10px 14px 6px;
     }
-
-    .chat-conversation-body[data-welcome] {
-      justify-content: safe center;
-      padding-block: 16px 48px;
-    }
   }
 }
 
-/* A phone's new chat reads like a launcher held in the hand: the heading
-   sits in the middle of the free space, the composer docks at the bottom
-   where the thumb is (and where it stays once the chat starts), and the
-   starter prompts are a row you swipe, just above the folder tray. Typing
-   puts the row away. */
+/* On a phone the starter prompts are a row you swipe, under the composer. */
 @container (max-width: 480px) {
   @media (pointer: coarse) {
-    .chat-conversation-body[data-welcome] {
-      justify-content: flex-end;
-      padding-block: 0;
-    }
-
-    .chat-conversation-body[data-welcome] .chat-welcome-heading {
-      flex: 1 1 auto;
-    }
-
-    .composer-shell[data-composer-welcome] {
-      display: flex;
-      flex-direction: column;
-    }
-
     .composer-shell[data-composer-welcome] .composer-suggestions {
       display: flex;
-      order: -1;
-      margin: 0 0 1rem;
-    }
-
-    .composer-shell[data-composer-welcome] .composer-suggestions[data-dormant] {
-      display: none;
     }
 
     /* The row runs to the screen's edges (out through the footer's

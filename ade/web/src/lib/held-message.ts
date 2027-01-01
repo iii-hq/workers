@@ -1,13 +1,14 @@
 /**
  * The first message of a new chat until the harness has it, so that a
  * reload in between brings it back, files and choices included. One entry for
- * each chat, for this tab only (`sessionStorage`): another tab must not offer
- * a message that this one is about to send. Files go to IndexedDB under the
- * chat's id.
+ * each chat, for this tab only (`sessionStorage`); that other tabs don't offer
+ * the same message meanwhile is `going-chats`' part. Files go to IndexedDB
+ * under the chat's id.
  *
  * Everything here is best effort: without storage only a reload in the middle
  * of a start loses the message.
  */
+import { shiftOffsets } from '@/lib/attachments/placement'
 import { isChatStarting } from '@/lib/chat-start'
 import type { Attachment, Conversation, UserMessage } from '@/types/chat'
 
@@ -26,6 +27,7 @@ const CHOICES = [
   'memoryBank',
   'workingDir',
   'keepFolder',
+  'pickedWorktree',
   'noProject',
   'projectId',
   'sessionMetadata',
@@ -83,7 +85,15 @@ export function onHeldMessages(listener: () => void): () => void {
   return () => listeners.delete(listener)
 }
 
+// A stable view for useSyncExternalStore. The working map changes in place.
+let snapshot: ReadonlyMap<string, string> | undefined
+export function heldTextByChat(): ReadonlyMap<string, string> {
+  snapshot ??= new Map(heldChats())
+  return snapshot
+}
+
 function changed(): void {
+  snapshot = undefined
   for (const listener of listeners) listener()
 }
 
@@ -112,12 +122,77 @@ export function holdMessage(
   try {
     sessionStorage.setItem(
       KEY + chat.id,
-      JSON.stringify({ text, choices, at: Date.now() }),
+      JSON.stringify({
+        text,
+        choices,
+        at: Date.now(),
+        whole: {
+          text,
+          files: attachments.map(({ id, offset }) => ({ id, offset })),
+        },
+      }),
     )
   } catch {
     return
   }
   if (attachments.length > 0) holdFiles(chat.id, attachments)
+}
+
+/**
+ * The message that was on its way, out of what stands in the composer after a
+ * reload, and what the person has written behind it. Null once they changed
+ * the message itself: then it is theirs to send.
+ */
+export function takeWhole(
+  chatId: string,
+  text: string,
+  attachments: readonly Attachment[],
+): Record<
+  'message' | 'rest',
+  { text: string; attachments: Attachment[] }
+> | null {
+  let whole:
+    | { text: string; files: Pick<Attachment, 'id' | 'offset'>[] }
+    | undefined
+  try {
+    whole = JSON.parse(sessionStorage.getItem(KEY + chatId) ?? '{}').whole
+  } catch {
+    return null
+  }
+  if (!whole || (!whole.text && whole.files.length === 0)) return null
+  const lead = whole.text ? `${whole.text}\n\n` : ''
+  if (text !== whole.text && !text.startsWith(lead)) return null
+  // The composer they came back to doesn't know where in the text they stood.
+  const mine = whole.files.flatMap(({ id, offset }) =>
+    attachments.filter((a) => a.id === id).map((a) => ({ ...a, offset })),
+  )
+  if (mine.length !== whole.files.length) return null
+  const others = attachments.filter((a) => mine.every(({ id }) => id !== a.id))
+  const alone = text === whole.text
+  return {
+    message: { text: whole.text, attachments: mine },
+    rest: {
+      text: alone ? '' : text.slice(lead.length),
+      attachments: shiftOffsets(others, alone ? 0 : -lead.length),
+    },
+  }
+}
+
+/**
+ * The files of a chat whose message a reload stopped: the message's own, then
+ * those attached for the next one, which stand behind its words now.
+ */
+export function filesWithNext(
+  message: { text: string; files: readonly Attachment[] },
+  /** What stands in the composer after the reload. */
+  now: { text: string; files: readonly Attachment[] },
+): Attachment[] {
+  const next = now.files.filter((a) =>
+    message.files.every((b) => b.id !== a.id),
+  )
+  const lead =
+    message.text && now.text !== message.text ? message.text.length + 2 : 0
+  return [...message.files, ...shiftOffsets(next, lead)]
 }
 
 function holdFiles(chatId: string, attachments: readonly Attachment[]): void {
@@ -185,6 +260,7 @@ export function forgetPageForTests(): void {
   ours.clear()
   going.clear()
   held = null
+  snapshot = undefined
 }
 
 /** It is on its way now, as `entryId`, until `releaseMessage`. */

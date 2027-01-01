@@ -94,3 +94,27 @@ it('offers no queued edit when the backend cannot take a message back', () => {
   expect(editable.onReleaseQueued).toBe(queue.onRelease)
   expect(editable.onAbandonQueued).toBe(queue.onAbandon)
 })
+
+it("gives the classic box all of a new chat's row", () => {
+  const folder: ComposerHost['files']['folder'] = {
+    shown: true,
+    pending: false,
+    value: '/a',
+    onChange: vi.fn(),
+    error: "This folder can't be reached.",
+    row: true,
+    worktree: { on: true, set: vi.fn(), fromRemote: true },
+    request: { seq: 1, part: 'branch' },
+    inRow: true,
+    openInHeadline: vi.fn(),
+  }
+  const props = lexicalComposerProps(host({ files: { folder } }))
+  expect(props).toMatchObject({
+    workingDirError: folder.error,
+    folderRow: true,
+    worktreeChoice: folder.worktree,
+    folderRequest: folder.request,
+    folderInRow: true,
+    openInHeadline: folder.openInHeadline,
+  })
+})

@@ -23,9 +23,9 @@ import {
 
 interface UseApprovalSettingsResult {
   settings: ApprovalSettings
-  /** The mode the gate has, or the one just picked; absent while nobody
+  /** The mode the gate has, or the one just picked; `null` while nobody
       knows it. */
-  mode: PermissionMode | undefined
+  mode: PermissionMode | null
   /** It is being read right now. */
   loading: boolean
   /** What a message waits for (`approvalModeSettled`); null when nothing. */
@@ -139,7 +139,7 @@ export function useApprovalSettings(
   const known = enabled && status === 'known'
   return {
     settings,
-    mode: known ? settings.mode : undefined,
+    mode: known ? settings.mode : null,
     loading: enabled && status === 'reading',
     settled,
     ...changes,

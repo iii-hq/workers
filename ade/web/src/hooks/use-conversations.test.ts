@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_SYSTEM_PROMPT_STATE,
   skillSelectionForSend,
@@ -24,6 +24,7 @@ import {
   applyConversationMetadataPatch,
   applyConversationStatusEvent,
   archiveReadBegins,
+  blankDraft,
   bumpSessionWatchEpoch,
   CONSOLE_METADATA_KEYS,
   cancelHydrationRunsForSessions,
@@ -62,7 +63,6 @@ import {
   shouldQueueCompletionBell,
   shouldReplayQueuedCompletion,
   startingModel,
-  unsentDraft,
   visibleConversations,
   withoutUnsentMessage,
   withServerUpdatedAt,
@@ -381,6 +381,22 @@ describe('draftSaveIsRedundant', () => {
 })
 
 describe('mergeConversationMeta', () => {
+  it('keeps when a status changed only while nothing was written since', () => {
+    const known = conversation({
+      status: 'error',
+      statusChangedAt: 40,
+      serverMetaUpdatedAt: 50,
+    })
+    const read = (more: object) =>
+      mergeConversationMeta(known, sessionMeta({ status: 'error', ...more }))
+        .statusChangedAt
+    // A session-manager that doesn't say: what this tab heard stands.
+    expect(read({ updated_at: 50 })).toBe(40)
+    // It was written again, perhaps by another turn that failed as well.
+    expect(read({ updated_at: 60 })).toBeUndefined()
+    expect(read({ updated_at: 60, status_since: 55 })).toBe(55)
+  })
+
   it('marks a session whose harness comes only from the legacy agent field', () => {
     expect(
       mergeConversationMeta(
@@ -400,6 +416,36 @@ describe('mergeConversationMeta', () => {
     expect(
       mergeConversationMeta(undefined, sessionMeta({})).legacyHarness,
     ).toBeUndefined()
+  })
+
+  it('reads the harnesses that ran a session before', () => {
+    const next = mergeConversationMeta(
+      undefined,
+      sessionMeta({
+        harness: 'claude-code',
+        earlier_harnesses: [{ harness: 'codex', message_count: 2 }],
+      }),
+    )
+    expect(next.earlierHarnesses).toEqual(['codex'])
+    // A session-manager without the field.
+    expect(
+      mergeConversationMeta(undefined, sessionMeta({ harness: 'codex' }))
+        .earlierHarnesses,
+    ).toBeUndefined()
+  })
+
+  it('keeps the earlier harnesses of a newer event over an older list row', () => {
+    const existing = conversation({
+      harness: 'claude-code',
+      earlierHarnesses: ['codex'],
+      serverMetadataUpdatedAt: 5_000,
+    })
+    expect(
+      mergeConversationMeta(
+        existing,
+        sessionMeta({ harness: 'codex', updated_at: 3_000 }),
+      ),
+    ).toMatchObject({ harness: 'claude-code', earlierHarnesses: ['codex'] })
   })
 
   it('restores the parked composer draft from SessionMeta.draft', () => {
@@ -693,6 +739,51 @@ describe('unordered directory events', () => {
     expect(stale.statusReason).toBe('stopped')
   })
 
+  it('knows when the status changed: the session says it, else what was heard', () => {
+    const chat = conversation({ status: 'working', serverStatusUpdatedAt: 1 })
+    const heard = applyConversationStatusEvent(chat, {
+      ...statusEvent(4_000, 'done'),
+      previous_status: 'working',
+    })
+    expect(heard.statusChangedAt).toBe(4_000)
+    const phase = applyConversationStatusEvent(heard, {
+      ...statusEvent(5_000, 'done'),
+      previous_status: 'done',
+    })
+    expect(phase.statusChangedAt).toBe(4_000)
+    const said = applyConversationStatusEvent(heard, {
+      ...statusEvent(6_000, 'done'),
+      previous_status: 'done',
+      status_since: 3_900,
+    })
+    expect(said.statusChangedAt).toBe(3_900)
+  })
+
+  it('keeps when the work began, on this clock, across phases and list reads, not across turns', () => {
+    // The engine's clock (the events' times) is far from the browser's.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(90_000)
+    const started = applyConversationStatusEvent(
+      conversation({ status: 'idle' }),
+      statusEvent(3_000, 'working'),
+    )
+    expect(started.statusSince?.since).toBe(90_000)
+    clock.mockReturnValue(95_000)
+    const phase = applyConversationStatusEvent(started, {
+      ...statusEvent(4_000, 'working'),
+      previous_status: 'working',
+      status_reason: 'running tools',
+    })
+    expect(phase.statusSince?.since).toBe(90_000)
+    const read = mergeConversationMeta(
+      phase,
+      sessionMeta({ status: 'working', updated_at: 5_000 }),
+    )
+    expect(read.statusSince?.since).toBe(90_000)
+    const done = applyConversationStatusEvent(read, statusEvent(6_000, 'done'))
+    expect(done.statusSince).toMatchObject({ status: 'done', since: 95_000 })
+    clock.mockRestore()
+  })
+
   it('does not roll back a newer sub-agent name, icon, or color', () => {
     const newest = applyConversationMetadataEvent(
       conversation({ serverMetadataUpdatedAt: 2_000 }),
@@ -767,6 +858,38 @@ describe('unordered directory events', () => {
     // The status change touched updated_at; the metadata event says nothing
     // about it (touch: false keeps it).
     expect(completed.updatedAt).toBe(4_000)
+  })
+
+  it('takes the failure of a turn at its limit, and drops it with the next status', () => {
+    const limited = applyConversationStatusEvent(conversation({}), {
+      ...statusEvent(4_000, 'error'),
+      status_reason: 'limit reached',
+      status_failure: { code: 'llm.usage_limit', resets_at_ms: 9 },
+    })
+    expect(limited.statusFailure).toEqual({
+      code: 'llm.usage_limit',
+      resetsAtMs: 9,
+    })
+    expect(
+      applyConversationStatusEvent(limited, statusEvent(5_000, 'working'))
+        .statusFailure,
+    ).toBeUndefined()
+    // A list row older than the event does not bring back "Failed".
+    expect(
+      mergeConversationMeta(
+        limited,
+        sessionMeta({ status: 'error', updated_at: 3_000 }),
+      ).statusFailure,
+    ).toEqual(limited.statusFailure)
+    expect(
+      mergeConversationMeta(
+        undefined,
+        sessionMeta({
+          status: 'error',
+          status_failure: { code: 'llm.usage_limit' },
+        }),
+      ).statusFailure,
+    ).toEqual({ code: 'llm.usage_limit' })
   })
 
   it("keeps the conversation's time on a metadata event (D50)", () => {
@@ -887,6 +1010,22 @@ describe('a harness switch made in another tab', () => {
     expect(
       applyConversationMetadataEvent(iii, metaEvent(3_000, 'iii')).model,
     ).toBe('provider::m')
+  })
+
+  it('takes the earlier harnesses with it, and keeps them when an event has none', () => {
+    const before = conversation({
+      harness: 'codex',
+      serverMetadataUpdatedAt: 2_000,
+    })
+    const switched = applyConversationMetadataEvent(before, {
+      ...metaEvent(3_000, 'claude-code'),
+      earlier_harnesses: [{ harness: 'codex', message_count: 2 }],
+    })
+    expect(switched.earlierHarnesses).toEqual(['codex'])
+    expect(
+      applyConversationMetadataEvent(switched, metaEvent(4_000, 'claude-code'))
+        .earlierHarnesses,
+    ).toEqual(['codex'])
   })
 
   it('ignores an older switch', () => {
@@ -1714,6 +1853,20 @@ describe('withoutUnsentMessage', () => {
     expect(next).toMatchObject({
       status: 'done',
       statusReason: 'waiting for your answer',
+    })
+  })
+
+  it('gives back a used-up limit, which is no other failure', () => {
+    const limited = {
+      ...idle,
+      status: 'error',
+      statusFailure: { code: 'llm.usage_limit', resetsAtMs: 9 },
+    } as Conversation
+    const sent = appendMessageToConversation(limited, ask('a'))
+    expect(sent.statusFailure).toBeUndefined()
+    expect(withoutUnsentMessage(sent, 'a', drop)).toMatchObject({
+      status: 'error',
+      statusFailure: { code: 'llm.usage_limit', resetsAtMs: 9 },
     })
   })
 
@@ -2641,7 +2794,7 @@ describe('resolveActiveConversationId', () => {
   })
 })
 
-describe('unsentDraft', () => {
+describe('blankDraft', () => {
   const sent = conversation({
     id: 'sent',
     draft: true,
@@ -2658,27 +2811,43 @@ describe('unsentDraft', () => {
     draftText: 'half a thought',
   })
 
-  it('reuses a hidden draft, typed text and all, over making another', () => {
-    expect(unsentDraft([real, typed, older], 'real')?.id).toBe('typed')
+  const isWritten = (c: Conversation) => Boolean(c.draftText)
+
+  it('reuses an empty draft and leaves a written one alone', () => {
+    expect(blankDraft([real, typed, older], 'typed', isWritten)?.id).toBe(
+      'older',
+    )
+    expect(blankDraft([real, typed], 'typed', isWritten)).toBeUndefined()
+  })
+
+  it("never takes a page's own column for the new chat", () => {
+    const placed = conversation({
+      id: 'placed',
+      draft: true,
+      messages: [],
+      placedDraft: true,
+    })
+    expect(blankDraft([placed], 'placed', () => false)).toBeUndefined()
   })
 
   it('prefers the draft in front of you', () => {
-    expect(unsentDraft([typed, older], 'older')?.id).toBe('older')
+    const other = conversation({ id: 'other', draft: true, messages: [] })
+    expect(blankDraft([other, older], 'older', isWritten)?.id).toBe('older')
   })
 
   it('hands back one that only says its message was not sent', () => {
     const told = conversation({
-      ...typed,
       id: 'told',
+      draft: true,
       messages: [
         { id: 'n1', role: 'system', content: 'not sent', createdAt: 1 },
       ] as Conversation['messages'],
     })
-    expect(unsentDraft([real, told, older], 'real')?.id).toBe('told')
+    expect(blankDraft([real, told, older], 'real', isWritten)?.id).toBe('told')
   })
 
   it('never hands back a real session or a draft mid-send', () => {
-    expect(unsentDraft([sent, real], 'real')).toBeUndefined()
+    expect(blankDraft([sent, real], 'real', isWritten)).toBeUndefined()
   })
 })
 
