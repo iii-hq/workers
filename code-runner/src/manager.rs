@@ -7,6 +7,7 @@
 //! capability-secret, and routing must not depend on reading it.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -827,14 +828,18 @@ fn declares_worker(compose: &str, file: &Path, name: &str) -> Result<bool, Strin
 }
 
 /// The name of the folder a path leads to, also when it ends in `.` or `..`.
-/// By the path alone: no link in it is followed.
+/// By the path alone: no link in it is followed. None where a `..` stands after a
+/// variable: where that leads is not known, so neither is the folder above it.
 fn folder_name(path: &Path) -> Option<String> {
     let mut parts = Vec::new();
     for part in path.components() {
         match part {
             Component::Normal(name) => parts.push(name),
             Component::ParentDir => {
-                parts.pop();
+                let written_with_variable = |part: &OsStr| part.to_string_lossy().contains('$');
+                if parts.pop().is_some_and(written_with_variable) {
+                    return None;
+                }
             }
             _ => {}
         }
@@ -850,6 +855,24 @@ fn normalize_namespace(ns: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The folder above a variable is not read off the compose file's own path.
+    #[test]
+    fn a_folder_above_a_variable_names_no_worker() {
+        let file = Path::new("/project/shop/orders/worker-compose.yaml");
+        let compose = "containers:\n  bills:\n    worker: path://${WORKER_DIR}/..\n  \
+                       mail:\n    worker: path://${ROOT}/services/mailer\n";
+        for (name, declared) in [
+            ("bills", true),
+            ("orders", false),
+            ("shop", false),
+            ("mail", true),
+            ("mailer", true),
+        ] {
+            let found = declares_worker(compose, file, name);
+            assert_eq!(found, Ok(declared), "{name}");
+        }
+    }
 
     #[test]
     fn a_namespace_echoes_back_canonical() {

@@ -326,7 +326,7 @@ project's compose file: its container, or the package or folder it runs. It does
 so whether that worker is running or not, and for free names in the namespace
 too. A worker of the compose file is known by those names only, not by another
 prefix it answers under, nor by a package or folder name that the file writes
-with a variable (`path://${DIR}`). A worker that is neither iii's nor in the
+with a variable (`path://${DIR}`) or that stands above one (`path://${DIR}/..`). A worker that is neither iii's nor in the
 compose file is not known at all. In both cases a name is refused only while its
 worker is connected and holds it. While the project's compose file can't be
 read, or is not YAML, nothing is registered and the answer names the file
