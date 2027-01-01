@@ -5,6 +5,7 @@
 //! It answers with names and places, never with contents, and reads only.
 //! Settings are the ones on [`SETTINGS`] and no others.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
@@ -16,13 +17,24 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::{mine_look, mine_take};
 use crate::config::{SharedConfig, SkillsConfig};
 use crate::fs_source;
 
 pub const LIST_FN: &str = "directory::mine::list";
+/// What these take and give is the person's own, and the password of their
+/// file: these five leave none of it in the engine's traces. What they ask
+/// another worker, `memory` for one, that worker records as it always does.
+pub const UNTRACED: [&str; 5] = [
+    LIST_FN,
+    mine_look::SAVE_FN,
+    mine_look::LOOK_FN,
+    mine_take::TAKE_FN,
+    mine_take::BACK_FN,
+];
 const TIMEOUT_MS: u64 = 5_000;
 /// The rule `memory` writes by itself from what was said in chats.
-const LEARNED: &str = "learned";
+pub(super) const LEARNED: &str = "learned";
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct MineListInput {}
@@ -45,6 +57,8 @@ pub enum Kind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct MineItem {
+    /// What `directory::mine::save` takes.
+    pub id: String,
     pub kind: Kind,
     pub name: String,
     /// The worker that keeps it.
@@ -75,12 +89,15 @@ pub struct Unread {
 pub struct MineListOutput {
     pub items: Vec<MineItem>,
     pub unread: Vec<Unread>,
+    /// The last setup file taken over here, while it can be taken back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub way_back: Option<mine_take::WayBack>,
 }
 
 /// What a listed setting may hold. Nothing that names a place, a program or
 /// an address has a kind here.
 #[derive(Debug, Clone, Copy)]
-enum Holds {
+pub(super) enum Holds {
     YesOrNo,
     Number(u64, u64),
     /// The name of a model, `provider::model`.
@@ -88,13 +105,13 @@ enum Holds {
 }
 
 /// A setting that is the person's taste and means the same on every machine.
-struct Setting {
+pub(super) struct Setting {
     /// Its worker's own name. The worker's `configuration` entry can have
     /// another one, and there is one for each instance.
-    entry: &'static str,
+    pub entry: &'static str,
     /// JSON pointer.
-    at: &'static str,
-    holds: Holds,
+    pub at: &'static str,
+    pub holds: Holds,
     description: &'static str,
 }
 
@@ -114,7 +131,7 @@ const fn setting(
 
 /// All of them. A worker's new setting is not on the list until it is added
 /// here. Those of one entry stand together.
-const SETTINGS: &[Setting] = &[
+pub(super) const SETTINGS: &[Setting] = &[
     setting(
         "harness",
         "/co_author",
@@ -202,7 +219,7 @@ const SETTINGS: &[Setting] = &[
 ];
 
 impl Holds {
-    fn fits(self, value: &Value) -> bool {
+    pub fn fits(self, value: &Value) -> bool {
         match self {
             Holds::YesOrNo => value.is_boolean(),
             Holds::Number(least, most) => {
@@ -227,11 +244,11 @@ fn is_model_name(name: &str) -> bool {
 
 /// Asks another worker. A trait so that tests can answer.
 #[async_trait]
-trait Ask: Send + Sync {
+pub(super) trait Ask: Send + Sync {
     async fn ask(&self, function_id: &str, payload: Value) -> Result<Value, &'static str>;
 }
 
-struct Engine(Arc<IIIClient>);
+pub(super) struct Engine(pub Arc<IIIClient>);
 
 #[async_trait]
 impl Ask for Engine {
@@ -257,12 +274,20 @@ impl Ask for Engine {
 }
 
 pub fn register(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
+    mine_look::register(iii, cfg);
+    mine_take::register(iii, cfg);
     let (engine, cfg) = (Arc::new(Engine(iii.clone())), cfg.clone());
     iii.register_function(
         LIST_FN,
         RegisterFunction::new_async(move |_: MineListInput| {
             let (engine, cfg) = (engine.clone(), cfg.clone());
-            async move { Ok::<_, Error>(list(engine.as_ref(), &cfg.load()).await) }
+            async move {
+                let listed = list(engine.as_ref(), &cfg.load()).await;
+                Ok::<_, Error>(MineListOutput {
+                    way_back: mine_take::way_back(),
+                    ..listed
+                })
+            }
         })
         .description(
             "For the person's own page: what in this iii is theirs and not a project's or this \
@@ -275,7 +300,7 @@ pub fn register(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
     );
 }
 
-async fn list(ask: &dyn Ask, cfg: &SkillsConfig) -> MineListOutput {
+pub(super) async fn list(ask: &dyn Ask, cfg: &SkillsConfig) -> MineListOutput {
     let (memory, settings, secrets, files) = tokio::join!(
         from_memory(ask),
         from_settings(ask),
@@ -288,13 +313,28 @@ async fn list(ask: &dyn Ask, cfg: &SkillsConfig) -> MineListOutput {
         items.extend(found);
         unread.extend(missed);
     }
-    MineListOutput { items, unread }
+    MineListOutput {
+        items,
+        unread,
+        way_back: None,
+    }
 }
 
 type Found = (Vec<MineItem>, Vec<Unread>);
 
 fn item(kind: Kind, name: &str, worker: &str) -> MineItem {
+    // As `mine_file::Item::id` has them, but all memories are one.
+    let id = match kind {
+        Kind::Instruction => format!("instruction:{name}"),
+        Kind::LearnedInstructions => "learned_instructions".into(),
+        Kind::Memories => "memories".into(),
+        Kind::Skill => format!("skill:{name}"),
+        Kind::Agent => format!("agent:{name}"),
+        Kind::Setting => format!("setting:{worker}:{name}"),
+        Kind::Secret => format!("secret:{name}"),
+    };
     MineItem {
+        id,
         kind,
         name: name.to_string(),
         worker: worker.to_string(),
@@ -358,48 +398,103 @@ async fn from_memory(ask: &dyn Ask) -> Found {
     (items, Vec::new())
 }
 
-/// Those that are not as the worker has them by itself. A worker that never
-/// ran here has no entry, and no settings.
 async fn from_settings(ask: &dyn Ask) -> Found {
-    let all = match ask.ask("configuration::list", json!({})).await {
-        Ok(all) => all,
-        Err(reason) => return (Vec::new(), unread("configuration", reason)),
+    let (settings, missed) = settings_here(ask).await;
+    let as_item = |found: SettingHere| MineItem {
+        description: Some(found.description.to_string()),
+        entry: Some(found.entry),
+        ..item(Kind::Setting, &found.name, found.worker)
     };
-    let Some(all) = all["configurations"].as_array() else {
-        return (Vec::new(), unread("configuration", "failed"));
-    };
-    let (mut items, mut missed) = (Vec::new(), Vec::new());
+    (settings.into_iter().map(as_item).collect(), missed)
+}
+
+/// A listed setting that somebody changed.
+pub(super) struct SettingHere {
+    pub worker: &'static str,
+    /// The `configuration` entry it stands in.
+    pub entry: String,
+    pub name: String,
+    pub value: Value,
+    description: &'static str,
+}
+
+/// The configuration entries of the workers with a listed setting, as the
+/// console finds a worker's settings page.
+async fn entries(ask: &dyn Ask) -> Result<Vec<(&'static [Setting], Value)>, &'static str> {
+    let all = ask.ask("configuration::list", json!({})).await?;
+    let all = all["configurations"].as_array().ok_or("failed")?;
+    let mut found = Vec::new();
     for listed in SETTINGS.chunk_by(|a, b| a.entry == b.entry) {
         let worker = listed[0].entry;
-        // As the console finds a worker's settings page.
         let of_worker = |entry: &&Value| {
             entry["id"] == worker || entry["metadata"]["ui_form"].as_str() == Some(worker)
         };
-        for entry in all.iter().filter(of_worker) {
-            let Some(id) = entry["id"].as_str() else {
+        found.extend(
+            all.iter()
+                .filter(of_worker)
+                .map(|entry| (listed, entry.clone())),
+        );
+    }
+    Ok(found)
+}
+
+/// Where a listed setting of `worker` stands: the id of its entry, the first
+/// one as in [`settings_here`], and its default there.
+pub(super) async fn entry_of(
+    ask: &dyn Ask,
+    worker: &str,
+    name: &str,
+) -> Result<(String, Option<Value>), &'static str> {
+    let entries = entries(ask).await?;
+    let of_worker = |(listed, _): &&(&[Setting], Value)| listed[0].entry == worker;
+    let (_, entry) = entries.iter().find(of_worker).ok_or("not_installed")?;
+    let id = entry["id"].as_str().ok_or("failed")?.to_string();
+    let at = format!("/{}", name.replace('.', "/"));
+    Ok((id, default_at(&entry["schema"], &at).cloned()))
+}
+
+pub(super) async fn workers_with_settings(ask: &dyn Ask) -> HashSet<String> {
+    let entries = entries(ask).await.unwrap_or_default();
+    entries
+        .iter()
+        .map(|(listed, _)| listed[0].entry.to_string())
+        .collect()
+}
+
+/// Those that are not as the worker has them by itself. A worker that never
+/// ran here has no entry, and no settings.
+pub(super) async fn settings_here(ask: &dyn Ask) -> (Vec<SettingHere>, Vec<Unread>) {
+    let entries = match entries(ask).await {
+        Ok(entries) => entries,
+        Err(reason) => return (Vec::new(), unread("configuration", reason)),
+    };
+    let (mut settings, mut missed) = (Vec::new(), Vec::new());
+    for (listed, entry) in entries {
+        let worker = listed[0].entry;
+        let Some(id) = entry["id"].as_str() else {
+            continue;
+        };
+        let value = match ask.ask("configuration::get", json!({ "id": id })).await {
+            Ok(answer) => answer["value"].clone(),
+            Err(reason) => {
+                missed.extend(unread(worker, reason));
                 continue;
-            };
-            let value = match ask.ask("configuration::get", json!({ "id": id })).await {
-                Ok(answer) => answer["value"].clone(),
-                Err(reason) => {
-                    missed.extend(unread(worker, reason));
-                    continue;
-                }
-            };
-            for s in listed {
-                let set = value.pointer(s.at).filter(|v| s.holds.fits(v));
-                if set.is_some() && set != default_at(&entry["schema"], s.at) {
-                    let name = s.at.trim_start_matches('/').replace('/', ".");
-                    items.push(MineItem {
-                        description: Some(s.description.to_string()),
-                        entry: Some(id.to_string()),
-                        ..item(Kind::Setting, &name, worker)
-                    });
-                }
+            }
+        };
+        for s in listed {
+            let set = value.pointer(s.at).filter(|v| s.holds.fits(v));
+            if let Some(set) = set.filter(|v| Some(*v) != default_at(&entry["schema"], s.at)) {
+                settings.push(SettingHere {
+                    worker,
+                    entry: id.to_string(),
+                    name: s.at.trim_start_matches('/').replace('/', "."),
+                    value: set.clone(),
+                    description: s.description,
+                });
             }
         }
     }
-    (items, missed)
+    (settings, missed)
 }
 
 /// What a JSON schema gives as the default of the value at `at`, a JSON
@@ -431,10 +526,17 @@ fn default_at<'a>(schema: &'a Value, at: &str) -> Option<&'a Value> {
 /// Names of what the person put into the vault: not what a worker keeps there
 /// for itself, and not the environment of this machine.
 async fn from_secrets(ask: &dyn Ask) -> Found {
-    let answer = match ask.ask("secrets::list", json!({})).await {
-        Ok(answer) => answer,
-        Err(reason) => return (Vec::new(), unread("secrets", reason)),
-    };
+    match secret_names(ask).await {
+        Ok(names) => {
+            let items = names.iter().map(|name| item(Kind::Secret, name, "secrets"));
+            (items.collect(), Vec::new())
+        }
+        Err(reason) => (Vec::new(), unread("secrets", reason)),
+    }
+}
+
+pub(super) async fn secret_names(ask: &dyn Ask) -> Result<Vec<String>, &'static str> {
+    let answer = ask.ask("secrets::list", json!({})).await?;
     let secrets = answer["secrets"].as_array().into_iter().flatten();
     let theirs = secrets.filter(|secret| {
         let in_vault = secret["ref"]
@@ -443,8 +545,7 @@ async fn from_secrets(ask: &dyn Ask) -> Found {
         in_vault && secret.get("created_by").is_none_or(Value::is_null)
     });
     let names = theirs.filter_map(|secret| secret["name"].as_str());
-    let items = names.map(|name| item(Kind::Secret, name, "secrets"));
-    (items.collect(), Vec::new())
+    Ok(names.map(str::to_string).collect())
 }
 
 /// The folders in the person's home, which every project on this machine sees.

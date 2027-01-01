@@ -475,6 +475,43 @@
   margin-block: 0 4px;
 }
 
+[data-iii-ui="iii-directory"] .dir-mine-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+[data-iii-ui="iii-directory"] .dir-mine-actions input {
+  min-width: 0;
+  flex: 1 1 16rem;
+  font-family: var(--font-mono);
+}
+[data-iii-ui="iii-directory"] .dir-mine input[type="file"] {
+  max-width: 100%;
+  min-width: 0;
+}
+[data-iii-ui="iii-directory"] .dir-mine-choice {
+  display: flex;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+}
+[data-iii-ui="iii-directory"] .dir-mine-compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 12px;
+}
+[data-iii-ui="iii-directory"] .dir-mine-compare > div {
+  min-width: 0;
+}
+[data-iii-ui="iii-directory"] .dir-mine .dir-ui-kit-source {
+  max-height: 18rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: break-spaces;
+  unicode-bidi: plaintext;
+}
+
 /* ── library column ── */
 [data-iii-ui="iii-directory"] .dir-lib {
   display: flex;

@@ -11,7 +11,10 @@
 //!   * `directory::registry::*` — workers registry listing and metadata.
 //!   * `directory::download-kit` / `directory::kits::*` — kit install,
 //!     update and removal through reviewed plans (see [`crate::kits`]).
-//!   * `directory::mine::list` — what in this iii is the person's own.
+//!   * `directory::mine::list` — what in this iii is the person's own;
+//!     `::save` puts it into an encrypted file, `::look` says what such a
+//!     file would change here, `::take` writes what was ticked, and `::back`
+//!     takes that back.
 //!
 //! Engine introspection is native, with one narrow wrapper retained for
 //! restricted callers: `directory::engine::functions::info`.
@@ -25,6 +28,9 @@ pub mod engine_fn;
 pub mod error;
 pub mod kits;
 pub mod mine;
+mod mine_file;
+mod mine_look;
+mod mine_take;
 pub mod prompts;
 pub mod registry;
 pub mod search;
