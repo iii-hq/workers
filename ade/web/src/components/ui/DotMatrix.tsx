@@ -126,6 +126,7 @@ export const PATTERNS: Record<RowActivity, Pattern> = {
   },
   approval: CALL,
   question: CALL,
+  form: CALL,
   action: CALL,
   // The observer's eye: a steady outline, a slow-breathing pupil.
   observer: {

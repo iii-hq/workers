@@ -73,6 +73,31 @@ describe('listNeedsYou', () => {
     })
   })
 
+  it('marks a private form on its chat and root, behind only an approval', async () => {
+    const form = {
+      session_id: 'child',
+      root_session_id: 'root',
+      kind: 'form',
+      since_ms: 12,
+      summary: 'A name the list must never show',
+    }
+    const items = [
+      { session_id: 'root', kind: 'question' },
+      form,
+      { ...form, session_id: 'other', root_session_id: 'other' },
+      { session_id: 'other', kind: 'approval' },
+    ]
+    const call = async () => ({ items })
+    const needs = await listNeedsYou({ call } as unknown as ListClient)
+    expect(Object.fromEntries(needs)).toEqual({
+      child: 'form',
+      root: 'form',
+      other: 'approval',
+    })
+    expect(needs.since?.get('root')).toBe(12)
+    expect(needs.below?.get('root')).toBe(12)
+  })
+
   it('says since when a chat waits, by the newest of what it waits for', async () => {
     const items = [
       { session_id: 'a', kind: 'question', since_ms: 20 },

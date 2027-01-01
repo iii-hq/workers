@@ -730,6 +730,7 @@ export function ChatPanel({
   const archivedChats = useConversationsWithNeeds(
     useConversationsWithWaiting(archivedConversations.chats, observerWaiting),
     needs,
+    archivedConversations.below,
   )
   const belowArchived = useConversationsWithNeeds(
     useConversationsWithWaiting(archivedConversations.below, observerWaiting),

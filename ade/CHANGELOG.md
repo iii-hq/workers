@@ -67,6 +67,9 @@
   that merely waits on an observer or a sub-agent is grey, not amber, and compacting is blue like
   other work. The minutes count from a start the page heard: after a reload a running chat says
   "Working" until its next turn.
+- **An open private form stays marked in the chat list**, even after another turn ends.
+  A sub-agent’s or side chat’s form marks the main chat too. The row says "Private form"
+  without showing what it asks for.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.
 - **An unsent draft keeps its files where they stand.** After a reload, in another chat and back, and

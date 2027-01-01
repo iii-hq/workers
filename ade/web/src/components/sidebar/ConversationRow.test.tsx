@@ -94,6 +94,21 @@ describe('ConversationRow row actions', () => {
     expect(html).toContain('aria-description="input: waiting for your answer"')
   })
 
+  it('names an open form when asked and after a later turn', () => {
+    for (const statusReason of ['awaiting answer', undefined]) {
+      const html = renderRow('Setup', {
+        status: 'done',
+        statusReason,
+        needsYou: 'form',
+      })
+      expect(html).toContain('data-status="form"')
+      expect(html).toContain('>Private form</span>')
+      expect(html).toContain(
+        'aria-description="waiting for you to fill in a private form"',
+      )
+    }
+  })
+
   it('marks a finished chat a live observer will notify as waiting, not idle', () => {
     const html = renderRow('Watch PR checks', {
       status: 'done',
@@ -558,6 +573,29 @@ describe('ConversationRow gestures', () => {
     act(() => {
       target.dispatchEvent(event)
     })
+
+  it('explains the form on the hover card without naming its contents', async () => {
+    vi.useFakeTimers()
+    try {
+      const row = mount({
+        view: CARD,
+        conversation: conversation('Mobile chat', {
+          needsYou: 'form',
+          status: 'done',
+          statusReason: 'Private title',
+        }),
+      })
+      await act(async () => row.focus())
+      await act(async () => void (await vi.runOnlyPendingTimersAsync()))
+      const card = document.querySelector('[data-thread-hover-card]')
+      expect(card?.textContent).toContain(
+        'Waiting for you to fill in a private form',
+      )
+      expect(card?.textContent).not.toContain('Private title')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('opens the details dialog with a double-click and with F2', () => {
     const key = { key: 'F2', bubbles: true, cancelable: true }

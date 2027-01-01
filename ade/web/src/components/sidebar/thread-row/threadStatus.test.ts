@@ -11,6 +11,7 @@ const RECEDES: Record<ThreadListStatus, [boolean, boolean]> = {
   waiting: [true, true],
   ready: [true, false],
   input: [false, false],
+  form: [false, false],
   action: [false, false],
   approval: [false, false],
   failed: [false, false],

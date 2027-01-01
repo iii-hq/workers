@@ -122,6 +122,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
         isSettled &&
           !isActive &&
           status !== 'input' &&
+          status !== 'form' &&
           status !== 'action' &&
           status !== 'approval'
           ? 'text-ink-faint'

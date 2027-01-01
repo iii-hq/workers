@@ -13,7 +13,9 @@ export type ArchiveHold = 'work' | 'asks'
 function holdOf(c: Conversation): ArchiveHold | undefined {
   // As its row says: one that goes on with its question open is at work.
   if (c.status === 'working')
-    return ['approval', 'question'].includes(rowActivity(c)) ? 'asks' : 'work'
+    return ['approval', 'question', 'form'].includes(rowActivity(c))
+      ? 'asks'
+      : 'work'
   return c.needsYou !== undefined || isAwaitingAnswer(c) ? 'asks' : undefined
 }
 
