@@ -44,7 +44,9 @@ const ROOM = 16
 /** About how many a message takes, for the app is not told: with who wrote it, and a file or a card. */
 const linesOf = (m: Message) =>
   m.text.split('\n').reduce((sum, line) => sum + 1 + Math.floor(line.length / 40), 1) +
-  (m.files.length + m.previews.length > 0 || m.forward ? 6 : 0)
+  (m.files.length + m.previews.length > 0 || m.forward ? 6 : 0) +
+  (m.ask ? 8 : 0) +
+  m.things.length * 5
 
 /** So many stand over the one it is opened at, to know what it answers. */
 const OVER = 2

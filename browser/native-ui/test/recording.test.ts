@@ -9,6 +9,8 @@ const NOW = 1_800_000_000_000
 const TALK = { id: 'c1', name: 'Checkout redesign' }
 const LAMP: FakeTab = { session_id: 's1', url: 'https://shop.acme.example/lamp', title: 'Desk lamp, brass' }
 const MAC = { platform: 'macos', windowClass: 'wide' } as const
+/** Of an iii app that takes no file from a screen made for an older catalogue than 7. */
+const OLD = "This iii app can't share a video this large: update the app"
 
 type Options = Omit<NonNullable<Parameters<typeof start>[0]>, 'fake' | 'tabs'> & {
   tab?: Partial<FakeTab>
@@ -1472,13 +1474,57 @@ describe('a recording', () => {
     expect(host.shared).toEqual([])
   })
 
-  it('too large to share says so before anybody tries', async () => {
-    const { host } = await seen({ of: { size_bytes: 6_000_001 } })
+  // One of catalogue 7 on takes it out of the worker by itself, an older one in a message.
+  it.each([
+    [6, 6_000_000],
+    [7, 104_857_600],
+  ])('too large to share says so before anybody tries: an iii app of catalogue %i', async (catalog, most) => {
+    const { host } = await seen({ catalog, of: { size_bytes: most + 1 } })
     expect(props(host, 'recording-share').enabled).toBe(false)
     expect(words(host, 'recording-large')).toBe('Too large to share from here. Save it to Storage.')
-    const small = await seen({ of: { size_bytes: 6_000_000 } })
+    const small = await seen({ catalog, of: { size_bytes: most } })
     expect(props(small.host, 'recording-share').enabled).not.toBe(false)
     expect(exists(small.host, 'recording-large')).toBe(false)
+  })
+
+  describe('of more than a message holds', () => {
+    const LARGE = 6_000_003
+    const sent = {
+      file: { fn: 'browser::recording::read', payload: { recording_id: 'r1' } },
+      mime: 'video/mp4',
+      filename: expect.stringMatching(/^recording-shop\.acme\.example-\d{8}-\d{6}\.mp4$/),
+    }
+
+    it.each([
+      ['shared', 'share', undefined, []],
+      ['downloaded, on a computer', 'saveFile', MAC, [expect.stringMatching(/^Saved to /)]],
+    ])('is %s by the iii app, which reads it where the worker has it', async (_, method, env, says) => {
+      const { host, fake } = await seen({ env, of: { size_bytes: LARGE } })
+      fake.video = 'A'.repeat((LARGE / 3) * 4)
+      await host.press('recording-share')
+      expect(host.requests.filter((r) => r.method === method).map((r) => r.args)).toEqual([sent])
+      expect([...host.shared, ...host.saved]).toEqual([{ ...sent, size: LARGE }])
+      expect(calls(host, 'read')).toEqual([])
+      expect(host.toasts.map((t) => t.text)).toEqual(says)
+      expect(props(host, 'recording-share').loading ?? false).toBe(false)
+    })
+
+    const KEPT = { kept: { bucket: 'studio', key: 'a.mp4', uri: 'iii://storage/studio/a.mp4' } }
+    it.each([
+      ['refused by one that takes none from this screen', 'unsupported', {}, [`${OLD}, or save the video to Storage`]],
+      ['refused, and in Storage already', 'unsupported', KEPT, [OLD]],
+      ['stopped by the person on its way', 'cancelled', {}, []],
+      ['gone from the worker', 'not_found', {}, ['There is no such recording']],
+    ])('and says what there is to do where it doesn’t go out: %s', async (_, code, more, says) => {
+      const { host, fake } = await seen({ of: { size_bytes: LARGE, ...more } })
+      fake.hold('browser::recording::read')
+      await host.press('recording-share')
+      expect(props(host, 'recording-share').loading).toBe(true)
+      const asked = host.requests.find((r) => r.method === 'share')
+      await host.fail(asked?.reqId as number, code, 'There is no such recording')
+      expect(host.toasts.map((t) => t.text)).toEqual(says)
+      expect(props(host, 'recording-share').loading ?? false).toBe(false)
+    })
   })
 
   it.each([
