@@ -1,5 +1,5 @@
 {
-  "description": "Internal: the names of the places that have settings of their own for texts, such as a repository, a channel or an account, for the console's window that writes one. Gives only names and whether you can use In my style.",
+  "description": "Internal: the names of the places that have settings of their own for texts, such as a repository, a channel or an account, for the console's window that writes one. Only the names and whether a style is set, never the style.",
   "function_id": "router::writing-places",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -10,14 +10,14 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "has_style": {
-        "description": "Whether you can use In my style with your usual settings.",
+        "description": "Whether the general settings have a style, an example or a word to avoid, which `change: \"style\"` needs.",
         "type": "boolean"
       },
       "scope_has_style": {
         "additionalProperties": {
           "type": "boolean"
         },
-        "description": "Whether you can use In my style in each place, including your usual settings.",
+        "description": "The same for each place, together with the general settings.",
         "type": "object"
       },
       "scopes": {

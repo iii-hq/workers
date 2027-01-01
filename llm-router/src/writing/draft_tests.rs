@@ -93,6 +93,33 @@ async fn style_rewrites_a_finished_text_or_the_latest_draft_with_no_word_filter(
     }
 }
 
+/// Prevents a long text from coming back without its middle.
+#[tokio::test]
+async fn style_refuses_what_it_cannot_keep_whole() {
+    let call = |text: usize, previous: Option<usize>| {
+        let text = "a".repeat(text);
+        let previous = previous.map(|count| "a".repeat(count));
+        json!({ "kind": "message", "text": text, "previous": previous, "change": "style" })
+    };
+    for (refused, max) in [
+        (call(40_001, None), "40000"),
+        (call(1, Some(20_001)), "20000"),
+    ] {
+        let router = Fake::new([]);
+        let error = draft(&router, json!({ "style": "Short" }), refused)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "router/invalid_request");
+        assert!(format!("{error:?}").contains(max));
+        assert!(router.asked().is_empty());
+    }
+    for taken in [call(40_000, None), call(40_001, Some(20_000))] {
+        let router = Fake::new([says("<draft>a</draft>")]);
+        let answer = draft(&router, json!({ "style": "Short" }), taken).await;
+        assert_eq!(answer.unwrap().0.text, "a");
+    }
+}
+
 #[tokio::test]
 async fn style_needs_something_of_the_person_here() {
     let config = json!({
@@ -105,7 +132,7 @@ async fn style_needs_something_of_the_person_here() {
     let router = Fake::new([]);
     let error = draft(&router, config, call).await.unwrap_err();
     assert_eq!(error.code(), "router/invalid_request");
-    assert!(format!("{error:?}").contains("Add your style"));
+    assert!(format!("{error:?}").contains("no style is set"));
     assert!(router.asked().is_empty());
 }
 

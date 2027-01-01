@@ -71,8 +71,8 @@ pub const DRAFT_ID: &str = "router::draft";
 pub const DRAFT_DESC: &str = "Write a draft of a short text, such as a commit message or an email, \
      from its material with a small model, in the person's style. kind is an id from \
      router::kinds; any other word needs instructions that say what to write. With previous and \
-     change, make a draft shorter or write it again. With change style, rewrite previous or text \
-     in your style and keep the facts. Sends and stores nothing. The error codes \
+     change, make a draft shorter or write it again. Change style puts previous, or text itself, \
+     into the person's style and keeps its facts. Sends and stores nothing. The error codes \
      are those of router::title, and router/unknown_kind when no running worker brings the kind, \
      or its writing_kind is invalid. Can take up to 105 seconds.";
 
@@ -87,7 +87,7 @@ pub const KINDS_DESC: &str = "List the kinds of text router::draft knows: those 
 pub const PLACES_ID: &str = "router::writing-places";
 pub const PLACES_DESC: &str = "Internal: the names of the places that have settings of their own \
      for texts, such as a repository, a channel or an account, for the console's window that \
-     writes one. Gives only names and whether you can use In my style.";
+     writes one. Only the names and whether a style is set, never the style.";
 
 pub const EMBED_ID: &str = "router::embed";
 pub const EMBED_DESC: &str = "Batch text embeddings through a provider's provider::<id>::embed surface. Names a provider \

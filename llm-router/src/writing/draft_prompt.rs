@@ -12,7 +12,7 @@ use crate::writing::prompt::{cut, section, without_middle};
 const OPEN: &str = "<draft>";
 const CLOSE: &str = "</draft>";
 /// The longest previous draft that is passed on.
-const MAX_PREVIOUS_CHARS: usize = 20_000;
+pub const MAX_PREVIOUS_CHARS: usize = 20_000;
 /// The longest text of somebody else. Each is cut by itself, so that a long one
 /// takes nothing from the person's words.
 const MAX_ANSWERING_CHARS: usize = 20_000;
@@ -37,6 +37,9 @@ pub struct DraftPrompt<'a> {
 
 impl DraftPrompt<'_> {
     pub fn system(&self) -> String {
+        // The kind and the templates say how a text comes out of a note. On a
+        // finished one they add a subject or sections, or cut it to three sentences.
+        let is_rewrite = self.change == Some(Change::Style);
         let mut prompt = format!(
             "You write a short text for a person. They read it, change it and send it themselves.
 The kind of text: {}.
@@ -70,27 +73,31 @@ Rules:
                 Some(Change::Again) => {
                     "\n- The person has a previous draft and wants another version: the same facts, with a different wording and structure."
                 }
-                // Comes after the kind, which may ask for a new text from a note.
+                // Has a part of its own below.
                 Some(Change::Style) => "",
                 None => {
                     "\n- The person has a previous draft. Change it to follow the parts below, and keep what is already right."
                 }
             });
         }
-        section(&mut prompt, "What a good text of this kind is:", self.kind);
+        section(
+            &mut prompt,
+            "What a good text of this kind is:",
+            self.kind.filter(|_| !is_rewrite),
+        );
         section(
             &mut prompt,
             "The usual structure of this kind of text. Fill in its sections, keep its Markdown and leave out its HTML comments:",
-            self.kind_template,
+            self.kind_template.filter(|_| !is_rewrite),
         );
-        if self.change == Some(Change::Style) {
+        if is_rewrite {
             let source = if self.has_previous {
                 "The previous draft"
             } else {
                 "The material"
             };
             prompt.push_str(&format!(
-                "\n\n{source} is a finished text that goes out in the person's name. Rewrite only that text. Say the same in the person's own style, as described and shown below: their words, their sentence length, their openings and endings. Keep every fact, name, number, date, link, @mention, quote and piece of code exactly. Keep the quotation marks around every quote. Add nothing, promise nothing and leave nothing out. Add no reason or opinion. A greeting or a thank-you the person wouldn't write may go. When it already sounds like them, return it unchanged. The examples show how the person writes, never what to say."
+                "\n\n{source} is a finished text that goes out in the person's name. Rewrite only that text. Say the same in the person's own style, as described and shown below: their words, their sentence length, their openings and endings. Keep every fact, name, number, date, link, @mention, quote and piece of code exactly. Keep the quotation marks around every quote and the backticks around code. Add nothing, promise nothing and leave nothing out. Add no reason or opinion. Keep its headings. A greeting or a thank-you the person wouldn't write may go. When it already sounds like them, return it unchanged, between {OPEN} and {CLOSE} as well. The examples show how the person writes, never what to say."
             ));
         }
         section(
@@ -122,7 +129,7 @@ Rules:
         section(
             &mut prompt,
             "Follow the structure of this template. Fill in its sections, keep its Markdown and leave out its HTML comments:",
-            self.rules.template.as_deref(),
+            self.rules.template.as_deref().filter(|_| !is_rewrite),
         );
         section(&mut prompt, "Instructions for this one text:", self.once);
         prompt

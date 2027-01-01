@@ -367,8 +367,9 @@ another version. Without `change`, the draft is changed to follow
 With `change: "style"`, the model rewrites `previous` in your words. Leave out
 `previous` to rewrite `text` itself. The model is asked to keep every fact,
 name, number, date, link, @mention, quote (including its quotation marks) and
-piece of code, and to leave a text that already sounds like you alone. Check
-the result before you send it. You need a style, an example or a word you
+piece of code, and to leave a text that already sounds like you alone. The rules
+and templates of its kind don't count here, only the kind's `max_chars` does. A
+text that is too long to rewrite whole is refused, not shortened. Check the result before you send it. You need a style, an example or a word you
 never write in the [settings for texts](#settings-for-texts) that apply here.
 
 ### Everyday kinds
@@ -496,7 +497,7 @@ The error's `code` says what to do:
 |---|---|---|
 | `router/no_model` | Nothing could write now: no model is set up, a provider is down, a limit is used up, it took too long, every model ran out of output tokens, the engine didn't list the kinds, or the router started with invalid settings, which the message then names | Try again later, a limited number of times |
 | `router/bad_answer` | A model answered twice, without a usable text | Keep your own title, or let the person write |
-| `router/invalid_request` | `text` is empty, `kind` is malformed, `shorter` or `again` lacks `previous`, or `style` has no style, examples or words to avoid | Check the call and your settings |
+| `router/invalid_request` | `text` is empty, `kind` is malformed, `shorter` or `again` lacks `previous`, or `style` has no style, examples or words to avoid, or a text that is too long | Check the call and your settings |
 | `router/unknown_kind` | `router::draft` only: no running worker brings this kind and the call has no `instructions`, or the worker's `writing_kind` is invalid | Start the worker that brings it, send `instructions`, or correct the `writing_kind` as the message says |
 
 An older router doesn't have the functions: the engine answers

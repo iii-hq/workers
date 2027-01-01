@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::writing::ask::{self, Ask};
 use crate::writing::config::WritingConfig;
-use crate::writing::draft_prompt::{DraftPrompt, draft_message, read_draft};
+use crate::writing::draft_prompt::{DraftPrompt, MAX_PREVIOUS_CHARS, draft_message, read_draft};
 use crate::writing::error::WritingError;
 use crate::writing::kinds::{Refused, Registry};
 use crate::writing::router::Router;
@@ -37,7 +37,8 @@ pub struct DraftRequest {
     /// The draft to change. Without `change`, it is changed to follow
     /// `instructions`.
     pub previous: Option<String>,
-    /// How to change `previous`. Only `style` can also rewrite `text` on its own.
+    /// What to do with `previous`, which it needs. Only `style` works without:
+    /// it then rewrites `text`, and refuses one that is too long to keep whole.
     pub change: Option<Change>,
 }
 
@@ -48,6 +49,7 @@ pub enum Change {
     Shorter,
     // Another version of the same text.
     Again,
+    // The same text in the person's own style.
     Style,
 }
 
@@ -95,7 +97,8 @@ pub async fn write(
     let mut rules = config.rules(&request.kind, request.scope.as_deref().unwrap_or_default());
     if request.change == Some(Change::Style) && !rules.has_style() {
         return Err(WritingError::InvalidRequest(
-            "Add your style, an example or a word you never write in Titles and short texts first."
+            "no style is set for this text: add one, an example or a word you never write to the \
+             settings for titles and short texts"
                 .into(),
         ));
     }
@@ -147,6 +150,19 @@ pub async fn write(
     }
     let previous = request.previous.as_deref();
     let answering = request.answering.as_deref();
+    if request.change == Some(Change::Style) {
+        // Elsewhere a long text loses its middle. Here it is the text itself
+        // that would go out without it.
+        let (source, max) = match previous {
+            Some(previous) => (previous, MAX_PREVIOUS_CHARS),
+            None => (request.text.as_str(), max_input_chars),
+        };
+        if source.trim().chars().count() > max {
+            return Err(WritingError::InvalidRequest(format!(
+                "the text is too long to rewrite: send at most {max} characters at a time"
+            )));
+        }
+    }
     let ask = Ask {
         system_prompt: DraftPrompt {
             label: kind

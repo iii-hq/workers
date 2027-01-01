@@ -59,7 +59,16 @@ fn examples_are_separate_data_and_words_are_a_rule_before_instructions() {
 #[test]
 fn a_rewrite_keeps_the_facts_and_the_quotation_marks() {
     for previous in [true, false] {
-        let prompt = system(&Rules::default(), Some(Change::Style), previous);
+        let rules = Rules {
+            template: Some("TEMPLATE".into()),
+            ..Rules::default()
+        };
+        let prompt = system(&rules, Some(Change::Style), previous);
+        for left_out in ["KIND", "USUAL", "TEMPLATE"] {
+            assert!(!prompt.contains(left_out), "{left_out}");
+        }
+        assert!(prompt.contains("the backticks around code"));
+        assert!(prompt.contains("between <draft> and </draft> as well"));
         let source = if previous {
             "The previous draft"
         } else {

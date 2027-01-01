@@ -37,7 +37,6 @@ export function WriteWindow({ host, conversationId }: { host: Host; conversation
       onOpenWindow((wanted) => {
         if (wanted) setKind(wanted)
         setFailure(null)
-        setFound(null)
         setIsOpen(true)
         const mine = ++lookup.current
         const last = (show: () => void) => {
@@ -52,7 +51,7 @@ export function WriteWindow({ host, conversationId }: { host: Host; conversation
   )
 
   const isKnown = found?.kinds.some(({ id }) => id === kind) ?? false
-  const hasStyle = scope ? found?.styleByScope?.[scope] : found?.hasStyle
+  const hasStyle = scope ? found?.styleByScope[scope] : found?.hasStyle
   const canWrite = note.trim() !== '' && isKnown && !draft.isWriting
   const text = draft.text ?? ''
   const hasText = text.trim() !== ''
