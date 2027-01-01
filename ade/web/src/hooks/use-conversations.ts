@@ -43,12 +43,17 @@ import {
 } from 'react'
 import { normalizeComposerPlaceholder } from '@/components/chat/agent-defaults'
 import {
+  draftWithPulledBack,
+  filesWithPulledBack,
+} from '@/components/chat/stop-queued'
+import {
   agentIdFromSystemPrompt,
   DEFAULT_SYSTEM_PROMPT_STATE,
   type SystemPromptAddon,
   type SystemPromptState,
 } from '@/components/chat/system-prompt-selection'
 import { getChatProjectsState } from '@/hooks/use-chat-projects'
+import { hasDesktopPointer } from '@/hooks/use-media-query'
 import { useUnsentChats } from '@/hooks/use-unsent-chats'
 import {
   createDraftAttachmentStore,
@@ -90,6 +95,7 @@ import {
   conversationHarnessId,
   DEFAULT_HARNESS_ID,
   getHarnessCatalog,
+  sessionEarlierHarnesses,
   sessionHarnessId,
 } from '@/lib/harnesses'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
@@ -149,6 +155,8 @@ import type {
   StatusChangedEvent,
   TranscriptItem,
 } from '@/lib/sessions/types'
+import { statusFailureOf } from '@/lib/status-failure'
+import { nextStatusSince, withoutStatusSince } from '@/lib/status-since'
 import {
   loadActiveId,
   loadDraftText,
@@ -360,6 +368,8 @@ export function deriveTitle(text: string): string {
 export interface NewDraft {
   text: string
   title?: string
+  /** It starts in no project, whatever the last one was. */
+  noProject?: boolean
   /** A page put it in a column of its own, with words of the page's: it is
       not the person's draft until they write in it. */
   placed?: boolean
@@ -383,6 +393,7 @@ export function emptyConversation(
           ...(draft.placed ? { placedDraft: true as const } : {}),
         }
       : {}),
+    ...(draft?.noProject ? { noProject: true } : {}),
     kind: 'user',
     model: defaultModel,
     thinkingLevel: defaultThinkingLevel,
@@ -392,10 +403,7 @@ export function emptyConversation(
     // folder (harness::filesystem::info) when none was ever picked — both
     // validated against the live shell and always visible in the picker chip,
     // so the folder a chat operates in is never hidden from the user.
-    // Unless the last new chat was set to "No project": then this one
-    // starts unscoped too, and is never pre-filled.
     workingDir: null,
-    ...(loadNewChatNoProject() ? { noProject: true } : {}),
     messages: [],
     started: false,
     status: 'idle',
@@ -1386,6 +1394,7 @@ function conversationFromMeta(
     ...(!meta.harness?.trim() && sessionHarnessId(meta)
       ? { legacyHarness: true as const }
       : {}),
+    earlierHarnesses: sessionEarlierHarnesses(meta.earlier_harnesses),
     skills,
     legacySkillMigration,
     started,
@@ -1407,6 +1416,8 @@ function conversationFromMeta(
     messages: [],
     status: meta.status,
     statusReason: meta.status_reason,
+    statusFailure: statusFailureOf(meta.status_failure),
+    statusChangedAt: meta.status_since,
     hydrated: false,
     createdAt: meta.created_at,
     updatedAt: meta.updated_at,
@@ -1473,6 +1484,9 @@ export function applyConversationMetadataEvent(
       md.title_manual === true || (!titleCleared && conversation.titleManual),
     ...conversationProjectFields(event.description, md),
     harness: moved ? event.harness : conversation.harness,
+    earlierHarnesses:
+      sessionEarlierHarnesses(event.earlier_harnesses) ??
+      conversation.earlierHarnesses,
     model:
       typeof md.model === 'string' && md.model.length > 0
         ? md.model
@@ -1587,6 +1601,13 @@ export function applyConversationStatusEvent(
     status: event.status,
     awaitedTurn: undefined,
     statusReason: event.status_reason,
+    statusFailure: statusFailureOf(event.status_failure),
+    statusChangedAt:
+      event.status_since ??
+      (event.previous_status === event.status
+        ? conversation.statusChangedAt
+        : event.timestamp),
+    statusSince: nextStatusSince(conversation.statusSince, event, Date.now()),
     serverMetaUpdatedAt: Math.max(
       conversation.serverMetaUpdatedAt ?? -Infinity,
       event.timestamp,
@@ -1787,6 +1808,7 @@ export function mergeConversationMeta(
       systemPrompt: existing.systemPrompt,
       agentProfile: existing.agentProfile,
       harness: existing.harness,
+      earlierHarnesses: existing.earlierHarnesses,
       skills: existing.skills,
       legacySkillMigration: existing.legacySkillMigration,
       sessionMetadata: existing.sessionMetadata,
@@ -1802,9 +1824,19 @@ export function mergeConversationMeta(
   if (statusIsStale) {
     merged.status = existing.status
     merged.statusReason = existing.statusReason
+    merged.statusFailure = existing.statusFailure
+    merged.statusChangedAt = existing.statusChangedAt
     merged.awaitedTurn = existing.awaitedTurn
     merged.serverStatusUpdatedAt = existing.serverStatusUpdatedAt
   }
+  // What this tab heard stands in for a session-manager that doesn't say, as
+  // long as nothing was written since: that could be another turn.
+  if (
+    merged.status === existing.status &&
+    meta.updated_at === existing.serverMetaUpdatedAt
+  )
+    merged.statusChangedAt ??= existing.statusChangedAt
+  if (existing.statusSince) merged.statusSince = existing.statusSince
   return reconcileLegacySkillMigration(existing, merged)
 }
 
@@ -1910,8 +1942,14 @@ export function appendMessageToConversation(
   if (startsTurn) {
     next.status = 'working'
     next.statusReason = undefined
-    const { status, statusReason } = c.awaitedTurn ?? c
-    next.awaitedTurn = { messageId: message.id, status, statusReason }
+    next.statusFailure = undefined
+    const { status, statusReason, statusFailure } = c.awaitedTurn ?? c
+    next.awaitedTurn = {
+      messageId: message.id,
+      status,
+      statusReason,
+      statusFailure,
+    }
   }
   if (!c.titleManual && startsTurn && hasNoAsk(c)) {
     next.title = deriveTitle(message.content)
@@ -1936,6 +1974,7 @@ export function withoutUnsentMessage(
       ? {
           status: awaited.status,
           statusReason: awaited.statusReason,
+          statusFailure: awaited.statusFailure,
           awaitedTurn: undefined,
         }
       : {}),
@@ -1967,8 +2006,9 @@ export interface ConversationsApi {
   missingConversationIds: ReadonlySet<string>
   createNew: (draft?: NewDraft) => string
   /**
-   * Drop an unsent chat, text and files. `undo` brings it back, `commit` lets
-   * go of the rest. `null` when `id` is no unsent chat with something in it.
+   * Drop what a chat holds unsent, text and files: an unsent chat goes with
+   * it, a started one keeps an empty composer. `undo` brings it back, `commit`
+   * lets go of the rest. `null` when there is nothing unsent in it.
    */
   discardDraft: (id: string) => {
     undo: () => void
@@ -2046,8 +2086,9 @@ export interface ConversationsApi {
    * while the chat is still a draft with no dir (an explicit pick or a
    * materialised session wins), and deliberately skips the recent-projects
    * list and the re-scope transcript notice — it is a default, not a choice.
+   * `awaits`: the project that is being cloned to `dir`.
    */
-  prefillWorkingDir: (id: string, dir: string) => void
+  prefillWorkingDir: (id: string, dir: string, awaits?: string) => void
   /**
    * Start a draft with no project: clears its folder and keeps the
    * last-used one from being pre-filled. Ignored once the chat has started.
@@ -2594,7 +2635,11 @@ export function useConversations(
       unsentConversation(blank, chat),
     )
     const legacy = loadLegacyUnsentText()
-    if (legacy) return [{ ...blank, draftText: legacy }, ...unsent]
+    if (legacy) {
+      // From before each chat kept its own: it goes by the last pick.
+      const noProject = loadNewChatNoProject() || undefined
+      return [{ ...blank, draftText: legacy, noProject }, ...unsent]
+    }
     const open = loadActiveId()
     return unsent.some((c) => c.id === open) ? unsent : [blank, ...unsent]
   })
@@ -3248,6 +3293,7 @@ export function useConversations(
         if (state !== 'connected') {
           // Invalidate reads from the old socket, even before reconnect.
           directoryRefreshGenerationRef.current += 1
+          setConversations(withoutStatusSince)
           return
         }
         setConversationsLoading(true)
@@ -4281,7 +4327,8 @@ export function useConversations(
       if (!draft && activeId) claimDraftSend(activeId)
       if (pending) {
         setActiveId(pending.id)
-        requestComposerFocus()
+        // Not on a phone: as when a chat opens, its keyboard waits for a tap.
+        if (hasDesktopPointer()) requestComposerFocus()
         return pending.id
       }
       const next = startChatRef.current(draft)
@@ -4440,9 +4487,9 @@ export function useConversations(
   )
 
   /** Sessions with a write queued for this tick: the title it carries, and
-   *  the non-console metadata keys it touched (a patch-meta write names them). */
+   *  the non-console metadata it set (a patch-meta write names those keys). */
   const metaWriteQueueRef = useRef(
-    new Map<string, { title?: string; keys: Set<string> }>(),
+    new Map<string, { title?: string; patch: Record<string, unknown> }>(),
   )
   /** Each session's last metadata write, so the next one waits for it. */
   const metaWriteChainRef = useRef(new Map<string, Promise<void>>())
@@ -4454,21 +4501,24 @@ export function useConversations(
      goes, from the live mirror: set-meta replaces the stored metadata
      wholesale, so an automatic heading that was still in flight can never
      land after (and undo) a rename, and a write that waited carries the
-     latest title and `title_manual`, not the ones of its own tick. */
+     latest title and `title_manual`, not the ones of its own tick. What it set
+     besides comes along: the event of the write before it replaces the mirror's
+     metadata, and there it would be missing. */
   const writeMeta = useCallback(
-    (id: string, title?: string, keys: readonly string[] = []) => {
+    (id: string, title?: string, patch: Record<string, unknown> = {}) => {
       const queue = metaWriteQueueRef.current
       const queued = queue.get(id)
       if (queued) {
         if (title) queued.title = title
-        for (const key of keys) queued.keys.add(key)
+        Object.assign(queued.patch, patch)
         return
       }
-      queue.set(id, { title, keys: new Set(keys) })
+      queue.set(id, { title, patch: { ...patch } })
       queueMicrotask(() => {
         const entry = queue.get(id)
         queue.delete(id)
         const queuedTitle = entry?.title
+        const own = entry?.patch ?? {}
         if (!serverEnabled) return
         const chains = metaWriteChainRef.current
         const write = (chains.get(id) ?? Promise.resolve()).then(async () => {
@@ -4478,14 +4528,17 @@ export function useConversations(
           if (conv.sessionMetadata?.read_only === true && !queuedTitle) return
           // A write that waited carries the latest title, not its tick's.
           const title = queuedTitle ? conv.title || queuedTitle : undefined
-          const full = metadataForWrite(conv)
+          const full = metadataForWrite({
+            ...conv,
+            sessionMetadata: patchSessionMetadata(conv.sessionMetadata, own),
+          })
           const written = getChatCapabilities().patchMeta
             ? patchSessionMeta({
                 session_id: id,
                 ...(title ? { title } : {}),
                 ...(conv.sessionMetadata?.read_only === true
                   ? {}
-                  : consoleMetadataPatch(full, entry?.keys)),
+                  : consoleMetadataPatch(full, Object.keys(own))),
               })
             : setSessionMeta({
                 session_id: id,
@@ -4515,13 +4568,13 @@ export function useConversations(
       id: string,
       edit: (c: Conversation) => Conversation,
       title?: string,
-      keys?: readonly string[],
+      patch?: Record<string, unknown>,
     ) => {
       conversationsRef.current = conversationsRef.current.map((c) =>
         c.id === id ? edit(c) : c,
       )
       patchConversation(id, edit)
-      writeMeta(id, title, keys)
+      writeMeta(id, title, patch)
     },
     [patchConversation, writeMeta],
   )
@@ -4772,7 +4825,7 @@ export function useConversations(
           updatedAt: Date.now(),
         }),
         undefined,
-        Object.keys(patch),
+        patch,
       ),
     [editMeta],
   )
@@ -4867,9 +4920,18 @@ export function useConversations(
       )
         return
       editMeta(id, (c) => {
-        const next = applyConversationMetadataPatch(c, { workingDir: dir })
-        // A folder picked for a "No project" draft ends its no-project state.
-        return dir && next.noProject ? { ...next, noProject: undefined } : next
+        const next = {
+          ...applyConversationMetadataPatch(c, { workingDir: dir }),
+          workingDirPrefilled: undefined,
+          workingDirAwaits: undefined,
+        }
+        if (!dir || !next.noProject) return next
+        // A folder picked for a "No project" draft ends its no-project state:
+        // the chat goes by its folder again.
+        const picked = { ...next, noProject: undefined }
+        if (next.projectId !== NO_PROJECT) return picked
+        const { project_id: _, ...sessionMetadata } = next.sessionMetadata ?? {}
+        return { ...picked, projectId: undefined, sessionMetadata }
       })
       // DirectoryPicker persists before selection; this also covers working
       // directory changes initiated by extensions and other control surfaces.
@@ -4884,10 +4946,15 @@ export function useConversations(
   )
 
   const prefillWorkingDir = useCallback(
-    (id: string, dir: string) => {
+    (id: string, dir: string, awaits?: string) => {
       patchConversation(id, (c) =>
         c.draft && c.workingDir == null && !c.noProject
-          ? { ...c, workingDir: dir }
+          ? {
+              ...c,
+              workingDir: dir,
+              workingDirPrefilled: true,
+              workingDirAwaits: awaits,
+            }
           : c,
       )
     },
@@ -5141,7 +5208,8 @@ export function useConversations(
 
   const ensureSession = useCallback(
     async (id: string, titleHint?: string) => {
-      const conv = conversations.find((c) => c.id === id)
+      // As it is now: its folder may have changed since the send began.
+      const conv = conversationsRef.current.find((c) => c.id === id)
       if (!serverEnabled || !conv) return
       const metaUpdate = preSendMetaUpdate(conv)
       if (metaUpdate) {
@@ -5228,7 +5296,7 @@ export function useConversations(
         throw err
       }
     },
-    [serverEnabled, conversations, patchConversation, letUnsentGo],
+    [serverEnabled, patchConversation, letUnsentGo],
   )
 
   /* Live mirror for the draft callbacks: they fire from debounce timers and
@@ -5498,6 +5566,58 @@ export function useConversations(
     ],
   )
 
+  /** Empty a started chat's composer; what is returned undoes it. */
+  const emptyComposer = useCallback(
+    (id: string) => {
+      const chat = conversationsRef.current.find((c) => c.id === id)
+      if (!chat || chat.draft) return null
+      const held = () => ({
+        text: getDraftText(id) ?? '',
+        files:
+          draftAttachmentsRef.current.get(id) ??
+          conversationsRef.current.find((c) => c.id === id)?.draftAttachments ??
+          [],
+      })
+      const { text, files } = held()
+      if (!text.trim() && files.length === 0) return null
+      const fill = (words: string, chips: Attachment[]) => {
+        setDraftText(id, words)
+        // As an edit: a removal would delete the stored files at once.
+        setDraftAttachments(id, chips, { reason: 'edit' })
+        // It may be open beside this list.
+        replaceLiveDraft(id, words)
+      }
+      const isEmpty = () => {
+        const now = held()
+        return !now.text.trim() && now.files.length === 0
+      }
+      const release = () => {
+        if (serverEnabled)
+          void releaseRemovedDraftAttachments(id, files, held().files, 'remove')
+      }
+      fill('', [])
+      return {
+        replacement: null,
+        undo: () => {
+          if (isEmpty()) return fill(text, files)
+          // Something was written there since: it stays, after what comes back.
+          const now = held()
+          const back = [{ id, text, attachments: files }]
+          fill(
+            draftWithPulledBack(now.text, back),
+            filesWithPulledBack(now.files, back),
+          )
+        },
+        commit: release,
+      }
+    },
+    [serverEnabled, getDraftText, setDraftText, setDraftAttachments],
+  )
+  const discardUnsent = useCallback(
+    (id: string) => discardDraft(id) ?? emptyComposer(id),
+    [discardDraft, emptyComposer],
+  )
+
   const getDraftAttachments = useCallback(
     (id: string): Attachment[] | undefined => {
       // A recorded empty list is a real answer (the chips went out on a
@@ -5554,7 +5674,7 @@ export function useConversations(
     singleConversations,
     missingConversationIds,
     createNew,
-    discardDraft,
+    discardDraft: discardUnsent,
     beginFirstSend,
     endFirstSend,
     restoreDraft,

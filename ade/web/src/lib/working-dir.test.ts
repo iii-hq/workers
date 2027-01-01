@@ -161,6 +161,15 @@ describe('fetchNewChatWorkingDir', () => {
     expect(callMock).toHaveBeenCalledTimes(2)
   })
 
+  it('takes the folder of a project that is still being cloned', async () => {
+    callMock.mockResolvedValueOnce({
+      projects: [{ path: '/work/web', name: 'web', last_used_at: 1 }],
+    })
+    const cloned = (dir: string) => dir === '/work/web'
+    await expect(fetchNewChatWorkingDir(cloned)).resolves.toBe('/work/web')
+    expect(callMock).toHaveBeenCalledTimes(1)
+  })
+
   it('falls back to the stack default when the catalog is empty', async () => {
     callMock
       .mockResolvedValueOnce({ projects: [] })

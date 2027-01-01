@@ -47,6 +47,7 @@ import {
   registrationFromRow,
 } from '@/components/observer-activity/model'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
+import { OrNoProjects } from '@/components/projects/NoProjectsHero'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -207,6 +208,12 @@ interface MessageListProps {
   workingDirError?: string | null
   defaultWorkingDir?: string | null
   worktreePicker?: WorktreePickerOptions
+  workingDirNoProject?: EmptyStateProps['workingDirNoProject']
+  /** Another number opens the headline's picker. */
+  workingDirOpenRequest?: number
+  workingDirPending?: boolean
+  /** The chat has nothing in it yet and is the person's to start. */
+  welcome?: boolean
   /**
    * Render every function-call card (and group) already expanded. Off in the
    * product, where a turn's calls collapse to one line each; on for showcase
@@ -575,6 +582,10 @@ export function MessageList({
   workingDirError,
   defaultWorkingDir,
   worktreePicker,
+  workingDirNoProject,
+  workingDirOpenRequest,
+  workingDirPending,
+  welcome,
   defaultOpenCalls,
   observersById,
   focusMessageId,
@@ -1697,8 +1708,15 @@ export function MessageList({
             workingDirError,
             defaultWorkingDir,
             worktreePicker,
+            workingDirNoProject,
+            workingDirOpenRequest,
+            workingDirPending,
+            welcome,
           },
           ownModelList,
+        )}
+        wrapHero={(hero) => (
+          <OrNoProjects chatId={sessionId}>{hero}</OrNoProjects>
         )}
       />
     )
@@ -2666,6 +2684,10 @@ export function resolveEmptyState(
     | 'workingDirError'
     | 'defaultWorkingDir'
     | 'worktreePicker'
+    | 'workingDirNoProject'
+    | 'workingDirOpenRequest'
+    | 'workingDirPending'
+    | 'welcome'
   >,
   ownModelList = false,
 ): EmptyStateProps {

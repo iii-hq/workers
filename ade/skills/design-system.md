@@ -116,6 +116,7 @@ aliases below.
 | `accent-muted` / `accent-border` | `primary` at 10% / 35% | Accent tint / legacy accent stroke |
 | `alert` / `alert-muted` / `alert-strong` | `destructive` / 10% / mixed 85% into `foreground` | Errors, failed calls |
 | `warn` / `warn-muted` / `warn-strong` | `#a87a00` / 12% / `#7a5700` (dark `#f5a524` / 12% / `#d49b00`) | Warnings, pending approval |
+| `person` | `#4f39f6` (dark `#a3b3ff`) | A chat that asks the person something |
 | `ok` / `ok-muted` | `#356f3d` / 12% (dark `#36c98f` / 12%) | Success, completed calls, diff additions |
 | `workdir` / `workdir-muted` | `#0ea5e9` / 12% | Console-only: the chat activity folder mark |
 | `ring` | `ring` | Tailwind's `ring` colour; `--tw-ring-color` defaults to 5% `foreground` |
@@ -173,8 +174,14 @@ identity, 11–12px metadata, a 760px reading width, 22px user bubbles and a 20p
 Its neutral material ramp is scoped by `.conversation-surface`; other workspace panels
 keep their existing tokens.
 
-An empty conversation groups a small wordmark, heading and composer into one centered
-composition. The composer contains the project chip and a compact agent selector; profile
+A new conversation shows one sentence right over the composer, "What should we build in
+‹project›?", whose name opens the project picker; a narrow pane puts the name under it. The
+composer starts a little over the middle, on a phone too, and keeps its place whatever appears
+under it; in a low window it goes to the foot. One quiet row under the composer
+(`composer/ComposerPlace`) has the machine when there are several, the branch and the permissions.
+It goes with the first message; the permissions are in the composer's own row then, on a phone
+as an icon beside the "+". Where a chat still has to choose
+its folder later, the same element is a strip on top. The composer has a compact agent selector; profile
 configuration and worker-provided settings live inside that selector. Starter prompts below
 it insert editable drafts and never send immediately. The same composer stays mounted when
 the first message moves it to the bottom. Attached files are chips in the draft text itself

@@ -21,6 +21,7 @@ export const GENERAL_ANCHOR = {
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
   skipPermissions: 'settings-general-skip-permissions',
+  projectsFolder: 'settings-general-projects-folder',
   terminalSessions: 'settings-general-terminal-sessions',
   autocompact: 'settings-general-autocompact',
   harnesses: 'settings-general-harnesses',
@@ -30,6 +31,7 @@ export const GENERAL_ANCHOR = {
   allowlist: 'settings-general-allowlist',
   workspace: 'settings-general-workspace',
   newChat: 'settings-general-new-chat',
+  askProject: 'settings-general-ask-project',
   tabLimit: 'settings-general-tab-limit',
   providers: 'settings-general-providers',
   setup: 'settings-general-setup',
@@ -204,6 +206,22 @@ const SKIP_PERMISSION_FIELDS: SettingsSearchField[] = [
   },
 ]
 
+export const PROJECTS_FOLDER_TITLE = 'Folder for projects'
+export const PROJECTS_FOLDER_DESCRIPTION =
+  'Clones and new projects go here. Empty is your home folder.'
+
+/** Chat › the folder for projects, on a harness that has it. */
+const PROJECTS_FOLDER_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'projects-folder',
+    label: PROJECTS_FOLDER_TITLE,
+    trail: ['Chat'],
+    description: PROJECTS_FOLDER_DESCRIPTION,
+    keywords: ['clone', 'repository', 'git', 'path', 'directory', 'default'],
+    anchor: A.projectsFolder,
+  },
+]
+
 /** Chat › New Claude Code sessions, where provider-claude-code finds them. */
 const TERMINAL_SESSION_FIELDS: SettingsSearchField[] = [
   {
@@ -307,6 +325,15 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     anchor: A.newChat,
   },
   {
+    key: 'ask-project',
+    label: 'Ask which project',
+    trail: ['Workspace'],
+    description: 'Whether a new chat asks which project it is for.',
+    keywords: ['new chat', 'project', 'folder', 'last used', 'question'],
+    anchor: A.askProject,
+    fallbackAnchor: A.newChat,
+  },
+  {
     key: 'tab-limit',
     label: 'Tab limit',
     trail: ['Workspace'],
@@ -373,6 +400,7 @@ export function generalSearchFields(
     descriptions?: boolean
     claudeAccounts?: boolean
     skipPermissions?: boolean
+    projectsFolder?: boolean
     autocompact?: boolean
     harnesses?: boolean
     terminalSessions?: boolean
@@ -385,6 +413,7 @@ export function generalSearchFields(
     ...(chat.descriptions ? DESCRIPTION_FIELDS : []),
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),
     ...(chat.skipPermissions ? SKIP_PERMISSION_FIELDS : []),
+    ...(chat.projectsFolder ? PROJECTS_FOLDER_FIELDS : []),
     ...(chat.terminalSessions ? TERMINAL_SESSION_FIELDS : []),
     ...(chat.autocompact ? AUTOCOMPACT_FIELDS : []),
     ...(approvalGateAvailable ? PERMISSION_FIELDS : []),

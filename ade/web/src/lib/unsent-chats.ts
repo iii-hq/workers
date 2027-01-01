@@ -21,6 +21,8 @@ const CHOICES = [
   'thinkingLevel',
   'speed',
   'workingDir',
+  'workingDirPrefilled',
+  'workingDirAwaits',
   'noProject',
   'projectId',
   'harness',
