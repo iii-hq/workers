@@ -1,6 +1,6 @@
-//! What somebody who opens the empty chat could ask of the Home in front of
-//! them. Each promises no more than the board knows: that a queue is there, and
-//! not that it is behind.
+//! What somebody who opens the empty chat could ask of the Dashboard in front
+//! of them. Each promises no more than the board knows: that a queue is there,
+//! and not that it is behind.
 
 use std::cmp::Reverse;
 
@@ -12,7 +12,7 @@ use crate::dashboard::model::{Item, View};
 use crate::dashboard::table::TABLE;
 use crate::dashboard::words::line;
 
-/// Those that ask, before the one that changes Home.
+/// Those that ask, before the one that changes the Dashboard.
 const ASK: usize = 2;
 /// Characters of a setting in a sentence.
 const MAX_VALUE: usize = 40;
@@ -51,7 +51,7 @@ struct Topic {
 }
 
 /// Three, about what `open`, one of `views`, shows: of what takes the most of
-/// it first. The last changes Home.
+/// it first. The last changes the Dashboard.
 pub fn of(views: &[View], open: Option<&View>, kinds: &Kinds) -> Vec<Idea> {
     let topics = topics(open.map_or(&[], |view| &view.items), kinds);
     let (asks, others) = topics.split_at(topics.len().min(ASK));

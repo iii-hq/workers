@@ -310,7 +310,7 @@ fn whatever_is_done_can_be_done_again_and_taken_back() {
         whole(&back.board);
         let last = |skipped: &Refused| skipped.why.code == LAST_VIEW;
         if back.skipped.iter().any(last) {
-            // Home had no view that stays, and keeps the one it got.
+            // The Dashboard had no view that stays, and keeps the one it got.
             assert_eq!(count(&board, false), 0, "{}", said());
             lasts += 1;
         } else {

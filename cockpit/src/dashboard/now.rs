@@ -1,5 +1,6 @@
-//! What the other chats of the person are doing, for the end of `cockpit::dashboard::look`:
-//! which ones wait for the person, and which ones work.
+//! What the other chats of the person are doing, for the end of
+//! `cockpit::dashboard::look`: which ones wait for the person, and which ones
+//! work.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -39,7 +40,7 @@ impl Chat {
 }
 
 /// The part of the text. Empty: nobody could say. `apart` are the chats that
-/// are not told of: Home's own, and the one that asks.
+/// are not told of: the Dashboard's own, and the one that asks.
 pub async fn text(bus: &dyn Bus, apart: &[&str], now: u64) -> String {
     let waiting = Outgoing::new("harness::needs-you::list", json!({}), WITHIN);
     let working = json!({
@@ -126,7 +127,7 @@ mod tests {
             works("s-1", "Fix the login"),
             works("s-2", "Release 2.4"),
             works("s-3", ""),
-            works("home-1", "Home"),
+            works("home-1", "Dashboard"),
         ];
         assert_eq!(
             said(&waiting, &working, &["home-1"], NOW),
@@ -136,7 +137,7 @@ mod tests {
              - \"Release 2.4\" (iii, id s-2) is working, last wrote just now.\n\
              - A chat with no title (iii, id s-3) is working, last wrote just now.\n"
         );
-        let nobody = said(&[], &[works("home-1", "Home")], &["home-1"], NOW);
+        let nobody = said(&[], &[works("home-1", "Dashboard")], &["home-1"], NOW);
         assert_eq!(
             nobody,
             "Now: no other chat works or waits for the person.\n"

@@ -1,5 +1,5 @@
-//! Which device is looking at what. In memory: a device says it when Home
-//! shows and every minute after, and is forgotten when it stops.
+//! Which device is looking at what. In memory: a device says it when the
+//! Dashboard shows and every minute after, and is forgotten when it stops.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
@@ -36,7 +36,7 @@ impl From<Device> for DeviceName {
     }
 }
 
-/// A device that shows Home now.
+/// A device that shows the Dashboard now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Looking {
     pub id: String,
@@ -110,8 +110,8 @@ impl Presence {
         there.seen.insert(device.id, seen);
     }
 
-    /// The devices that show Home, the one that came last first. A view that is
-    /// gone from `board` is not said.
+    /// The devices that show the Dashboard, the one that came last first. A
+    /// view that is gone from `board` is not said.
     pub fn looking(&self, board: &Board, now: Instant) -> Vec<Looking> {
         let there = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let seen = there.seen.values();

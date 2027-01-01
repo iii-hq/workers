@@ -19,7 +19,7 @@ pub const NOTHING_TO_UNDO: &str = "COCKPIT_NOTHING_TO_UNDO";
 /// Only a device, or whoever holds one, does it.
 pub const PERSON_ONLY: &str = "COCKPIT_PERSON_ONLY";
 pub const STATE_UNAVAILABLE: &str = "COCKPIT_STATE_UNAVAILABLE";
-/// Home's chat cannot be that.
+/// The Dashboard's chat cannot be that.
 pub const BAD_CHOICE: &str = "COCKPIT_BAD_CHOICE";
 pub const HARNESS_UNAVAILABLE: &str = "COCKPIT_HARNESS_UNAVAILABLE";
 /// Nobody can talk here: without the voice worker, and with an older one.

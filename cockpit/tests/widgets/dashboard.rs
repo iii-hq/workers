@@ -222,7 +222,8 @@ async fn what_the_dashboard_still_shows_goes_when_it_can() {
     kept.bench.worker.forget(TALK.to_string()).await.unwrap();
     assert!(!kept.there().await);
 
-    // Both have started again since, and it is the last view that Home has.
+    // Both have started again since, and it is the last view that the Dashboard
+    // has.
     kept.bench.fake.say(|said| {
         said.dashboard = dashboard;
         said.last_view = true;

@@ -1,6 +1,6 @@
 //! What the "Who" screen says of each harness: whether it can start, whether
-//! it is told of Home, and how far the four lines hold it. In words of this
-//! worker, so that every app says the same, and no more than is true.
+//! it is told of the Dashboard, and how far the four lines hold it. In words of
+//! this worker, so that every app says the same, and no more than is true.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -13,13 +13,13 @@ use crate::dashboard::words::line;
 const MAX_NAME: usize = 48;
 const MAX_DETAIL: usize = 200;
 
-/// How it learns of Home.
+/// How it learns of the Dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Knows {
     /// This worker tells it when the chat starts.
     Told,
-    /// It knows of iii, and nothing of Home.
+    /// It knows of iii, and nothing of the Dashboard.
     Note,
 }
 
@@ -136,13 +136,15 @@ fn one(entry: &Value, asks: bool) -> Harness {
     };
     let knows_words = match knows {
         Knows::Told => {
-            "The cockpit worker tells it how Home works when the chat starts.".to_string()
+            "The cockpit worker tells it how the Dashboard works when the chat starts.".to_string()
         }
         Knows::Note if asks => {
             let worker = text("worker", 64);
-            format!("It isn't told about Home here. An update of {worker} may change that.")
+            format!(
+                "It isn't told about the Dashboard here. An update of {worker} may change that."
+            )
         }
-        Knows::Note => "It isn't told about Home yet.".to_string(),
+        Knows::Note => "It isn't told about the Dashboard yet.".to_string(),
     };
     Harness {
         id,
@@ -203,7 +205,7 @@ mod tests {
         );
         assert_eq!(
             all[3].knows_words,
-            "It isn't told about Home here. An update of acp-client may change that."
+            "It isn't told about the Dashboard here. An update of acp-client may change that."
         );
     }
 

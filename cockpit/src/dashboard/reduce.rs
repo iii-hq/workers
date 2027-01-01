@@ -41,8 +41,8 @@ const MAX_KIND: usize = 128;
 const MAX_SIZE: usize = 16;
 /// Kinds of screen that a view shows on.
 const MAX_ON: usize = 8;
-/// Functions that a page on Home may call and observe, and the characters of
-/// one: more than `widgets` takes.
+/// Functions that a page on the Dashboard may call and observe, and the
+/// characters of one: more than `widgets` takes.
 const MAX_SAW: usize = 64;
 const MAX_FUNCTION: usize = 200;
 
@@ -217,7 +217,7 @@ impl Doing<'_> {
         if of_a_page && !self.how.undo && self.how.by.kind != Who::Person {
             return Err(Refusal::new(
                 PERSON_ONLY,
-                "only the person keeps a page on Home, with Keep above it in the iii app; they can ask for it there",
+                "only the person keeps a page on the Dashboard, with Keep above it in the iii app; they can ask for it there",
             ));
         }
         if self.how.strict
@@ -564,8 +564,8 @@ impl Doing<'_> {
         }
     }
 
-    /// Whether another view stays when the one `at` does not: Home keeps one,
-    /// the temporary ones apart.
+    /// Whether another view stays when the one `at` does not: the Dashboard
+    /// keeps one, the temporary ones apart.
     fn not_the_last(&self, at: usize) -> Result<(), Refusal> {
         let view = &self.board.views[at];
         let lasting = |view: &&View| view.temp.is_none();
@@ -573,7 +573,7 @@ impl Doing<'_> {
             return Ok(());
         }
         let message = format!(
-            "\"{}\" is the last view, and Home keeps one. Take its widgets off instead, or add another view first",
+            "\"{}\" is the last view, and the Dashboard keeps one. Take its widgets off instead, or add another view first",
             view.name
         );
         Err(Refusal::new(LAST_VIEW, message))
@@ -720,7 +720,7 @@ impl Doing<'_> {
             .and_then(Value::as_str)
             .or(self.how.device);
         let device = device.filter(|device| !device.is_empty()).ok_or_else(|| {
-            bad_op("nobody is looking at Home, so a temporary view has no device to show it: name one, temp: {device}, or make an ordinary view, without temp")
+            bad_op("nobody is looking at the Dashboard, so a temporary view has no device to show it: name one, temp: {device}, or make an ordinary view, without temp")
         })?;
         let device = line(device, MAX_ID)
             .ok_or_else(|| bad_op("a device's id is a text of 1 to 64 characters"))?;
@@ -790,7 +790,7 @@ impl Doing<'_> {
                     taken.insert(item.id.clone());
                     made.push(item);
                 }
-                // As the app reads a saved Home: what is no widget, or is
+                // As the app reads a saved Dashboard: what is no widget, or is
                 // there already, is not in it.
                 Err(_) if !self.how.strict => {}
                 Err(Wrong::Taken(id)) => {
@@ -856,7 +856,7 @@ pub fn find_view(board: &Board, named: &str) -> Result<usize, Refusal> {
 
 fn unknown_view(board: &Board, named: &str) -> Refusal {
     let message = match board.views.as_slice() {
-        [] => "Home has no views yet; add one with add_view".to_string(),
+        [] => "The Dashboard has no views yet; add one with add_view".to_string(),
         views => format!(
             "there is no view \"{named}\"; there is {}",
             quoted(views.iter().map(|view| view.name.as_str()))
@@ -905,7 +905,8 @@ fn views(count: usize) -> Result<(), Refusal> {
     if count <= MAX_VIEWS {
         return Ok(());
     }
-    let message = format!("Home has {MAX_VIEWS} views, the most there can be; remove one first");
+    let message =
+        format!("The Dashboard has {MAX_VIEWS} views, the most there can be; remove one first");
     Err(Refusal::new(LIMIT, message))
 }
 

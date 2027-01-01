@@ -1,5 +1,5 @@
-//! The ops as whoever calls `cockpit::dashboard::apply` reads them: the schema of what
-//! [`crate::dashboard::reduce`] does.
+//! The ops as whoever calls `cockpit::dashboard::apply` reads them: the schema
+//! of what [`crate::dashboard::reduce`] does.
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -7,8 +7,8 @@ use serde_json::{Map, Value};
 
 use crate::dashboard::model::Opens;
 
-/// One change of Home. `view` is a view's id or name, also of one that an
-/// earlier op of the same call added. At most one of `at` (an index from 0),
+/// One change of the Dashboard. `view` is a view's id or name, also of one that
+/// an earlier op of the same call added. At most one of `at` (an index from 0),
 /// `before` and `after` (an id) says where; without them, the end.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -67,8 +67,8 @@ pub enum Op {
         /// The hours at which it is the view that opens by itself.
         opens: Option<Opens>,
         /// `true` for a view that answers a question: one device shows it, and
-        /// it goes after a day. It is the device looking at Home; `{device}`
-        /// names another.
+        /// it goes after a day. It is the device looking at the Dashboard;
+        /// `{device}` names another.
         temp: Option<Value>,
         /// Leave it out: the answer has the one it got.
         id: Option<String>,

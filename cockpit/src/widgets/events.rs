@@ -1,5 +1,5 @@
-//! `cockpit::widgets::on-change`: that a widget was written again, or removed. It says
-//! which, and nothing of what is in it: the app opens it again.
+//! `cockpit::widgets::on-change`: that a widget was written again, or removed.
+//! It says which, and nothing of what is in it: the app opens it again.
 
 use std::sync::Arc;
 

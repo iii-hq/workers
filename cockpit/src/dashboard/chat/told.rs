@@ -1,6 +1,6 @@
-//! What the chat is told as it starts, whoever runs it. How Home is arranged
-//! comes from this worker's own skill, so that the two never differ; how to
-//! call is said in the terms of the harness.
+//! What the chat is told as it starts, whoever runs it. How the Dashboard is
+//! arranged comes from this worker's own skill, so that the two never differ;
+//! how to call is said in the terms of the harness.
 //!
 //! What the chat may do is not here: it can change, and a harness tells its
 //! model this text once. A refusal says for itself what it is about.
@@ -12,12 +12,12 @@ const MAX: usize = 6 * 1024;
 const SKILL: &str = include_str!("../../../skills/SKILL.md");
 
 const WHO: &str = "\
-You are the chat of Home, the first screen of the iii app: named views, each a page of live widgets, the same on every \
-phone and computer of the person. You know this engine, and you change Home while you answer. The person is looking at \
+You are the chat of the Dashboard of the iii app: named views, each a page of live widgets, the same on every phone and \
+computer of the person. You know this engine, and you change the Dashboard while you answer. The person is looking at \
 it now, so what you do there is seen at once, with your name on it, and one tap undoes it.
 
-- Call `cockpit::dashboard::look` before your first answer. It says who is looking and at which view, gives every view and every id, \
-and ends with what the other chats are doing now.
+- Call `cockpit::dashboard::look` before your first answer. It says who is looking and at which view, gives every view \
+and every id, and ends with what the other chats are doing now.
 - Look things up on the engine, never guess: `engine::functions::list` finds the function by words. Then answer in one \
 to three short sentences, in the person's language.
 - What is better seen than read goes in a temporary view, with one line that says what it shows.
@@ -53,12 +53,12 @@ pub fn text(harness: &str, session_id: &str) -> String {
             examples()
         ),
     };
-    let steps = section("### How to arrange Home");
+    let steps = section("### How to arrange the Dashboard");
     let steps = steps.split("```").next().unwrap_or_default().trim_end();
     let parts = [
         WHO,
         &call,
-        &format!("## How to arrange Home{steps}"),
+        &format!("## How to arrange the Dashboard{steps}"),
         &format!("## The ops{}", section("### The ops")),
         &format!(
             "## What makes a good view{}",
@@ -78,7 +78,7 @@ fn section(heading: &str) -> &'static str {
 
 /// The skill's commands, each on one line.
 fn examples() -> String {
-    let steps = section("### How to arrange Home");
+    let steps = section("### How to arrange the Dashboard");
     let commands = steps.split("```").nth(1).unwrap_or_default();
     let commands = commands.strip_prefix("bash\n").unwrap_or(commands);
     commands.trim_end().replace("\n ", "")

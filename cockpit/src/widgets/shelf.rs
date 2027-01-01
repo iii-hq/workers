@@ -421,9 +421,9 @@ impl Shelf {
             _ => Err(refuse(
                 codes::TOO_BIG,
                 format!(
-                    "the widgets of this engine have all the {} MB they may, and somebody looked at each of them \
-                     this week: remove the ones of this conversation that nobody needs, with cockpit::widgets::remove, or tell \
-                     the person",
+                    "the widgets of this engine have all the {} MB they may, and somebody looked at each of them this \
+                     week: remove the ones of this conversation that nobody needs, with cockpit::widgets::remove, or \
+                     tell the person",
                     self.whole >> 20
                 ),
             )),

@@ -19,8 +19,8 @@ use crate::dashboard::bus::{Bus, Outgoing};
 const BOARD: (&str, &str) = ("cockpit_board", "board");
 /// Where a board goes that cannot be read.
 const UNREADABLE: (&str, &str) = ("cockpit_board", "unreadable");
-/// Home's chat: which conversation it is, who runs it and what it may do. Apart
-/// from the board, which it does not wait for.
+/// The Dashboard's chat: which conversation it is, who runs it and what it may
+/// do. Apart from the board, which it does not wait for.
 const CHAT: (&str, &str) = ("cockpit_chat", "chat");
 /// What the person chose for the widgets beside a conversation.
 pub const CONTEXT: (&str, &str) = ("cockpit_context", "choices");
@@ -176,10 +176,12 @@ impl Records {
             request["expected"] = expected.clone();
         }
         let answer = self.ask("cockpit::state::compare-and-set", request).await?;
-        // Home works all the same: that is how somebody set State up.
+        // The Dashboard works all the same: that is how somebody set State up.
         let kept = answer["durable"] == true && answer["volatile"] != true;
         if !kept && !self.forgets.swap(true, Ordering::Relaxed) {
-            tracing::warn!("State keeps everything in memory: Home is lost when both stop");
+            tracing::warn!(
+                "State keeps everything in memory: the Dashboard is lost when both stop"
+            );
         }
         Ok(Swap {
             swapped: answer["swapped"] == true,
@@ -196,7 +198,7 @@ impl Records {
         self.swap(BOARD, expected, value).await
     }
 
-    /// The record of Home's chat, `null` when there is none.
+    /// The record of the Dashboard's chat, `null` when there is none.
     pub async fn chat(&self) -> Result<Value, Unavailable> {
         self.get(CHAT).await
     }

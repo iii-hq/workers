@@ -21,7 +21,8 @@ pub fn write_down(book: &mut impl Book) {
             id: "cockpit::widgets::guide",
             title: "Read how to write a widget",
             says: "How to write a widget for the person: when one beats words, the file, its functions, what it looks \
-like, three examples. Read it before your first cockpit::widgets::write. With `of`, the props of the components you name.",
+like, three examples. Read it before your first cockpit::widgets::write. With `of`, the props of the components you \
+name.",
             agents: true,
         },
         guide,

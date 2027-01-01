@@ -39,8 +39,9 @@ use crate::dashboard::words::{self, ago};
 
 /// Characters in a change's id.
 const MAX_CHANGE_ID: usize = 64;
-/// How an id begins that Home gives where there is no change. Nobody's change
-/// has such a one, as a device takes an event of its change's id for its own.
+/// How an id begins that the Dashboard gives where there is no change. Nobody's
+/// change has such a one, as a device takes an event of its change's id for its
+/// own.
 const NO_CHANGE: &str = "home:";
 /// Characters in a change's note.
 const MAX_NOTE: usize = 200;
@@ -91,8 +92,8 @@ struct Kept {
     undo_of: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     undone: bool,
-    /// Nobody asked for it on Home, so "undo" does not mean it: a device's
-    /// layout that came, a temporary view that went.
+    /// Nobody asked for it on the Dashboard, so "undo" does not mean it: a
+    /// device's layout that came, a temporary view that went.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     quiet: bool,
     /// Who means it by "undo that". `None`: nobody can be told to be who made
@@ -393,9 +394,9 @@ fn unavailable(error: Unavailable) -> Refusal {
     let Unavailable { why, perhaps_done } = error;
     let message = match perhaps_done {
         true => format!(
-            "nobody knows whether Home was changed: {why}. Send the call again with the same change_id, which is not done twice, or look at Home first"
+            "nobody knows whether the Dashboard was changed: {why}. Send the call again with the same change_id, which is not done twice, or look at the Dashboard first"
         ),
-        false => format!("Home cannot be read or changed now: {why}. Nothing was changed"),
+        false => format!("The Dashboard cannot be read or changed now: {why}. Nothing was changed"),
     };
     Refusal::new(STATE_UNAVAILABLE, message)
 }
@@ -416,8 +417,8 @@ fn refused(later: &[Reason], skipped: Vec<Refused>) -> Refusal {
     }
 }
 
-/// What a refusal says of a change beside its sentence: what `cockpit::dashboard::undo` takes,
-/// and the change's own words.
+/// What a refusal says of a change beside its sentence: what
+/// `cockpit::dashboard::undo` takes, and the change's own words.
 fn beside(key: &str, change: &Changed) -> Option<Value> {
     let mut data = json!({ "change_id": change.change_id });
     if let Some(note) = &change.note {
@@ -449,14 +450,14 @@ fn keepable(board: &Board, before: &Board) -> Result<(), Refusal> {
     if Board::deserialize(&raw).ok().as_ref() != Some(board) {
         tracing::error!(%raw, "this board would not be read back as it is");
         return Err(bad_op(
-            "Home cannot keep what these ops make, so nothing was changed. This is a fault of the cockpit worker",
+            "The Dashboard cannot keep what these ops make, so nothing was changed. This is a fault of the cockpit worker",
         ));
     }
     let bytes = |board: &Value| board.to_string().len();
     let bytes = (bytes(&raw), bytes(&json!(before)));
     if bytes.0 > MAX_BOARD && bytes.0 > bytes.1 {
         let message = format!(
-            "Home would take {} bytes; {MAX_BOARD} is the most. Remove a view, or settings that are long",
+            "The Dashboard would take {} bytes; {MAX_BOARD} is the most. Remove a view, or settings that are long",
             bytes.0
         );
         return Err(Refusal::new(LIMIT, message));
@@ -527,8 +528,8 @@ impl Keeper {
     // ---- reading ------------------------------------------------------------
 
     /// What is stored, as far as this worker knows. Without State, the last it
-    /// was; a refusal when it never read it, as an empty Home would be taken
-    /// for one.
+    /// was; a refusal when it never read it, as an empty Dashboard would be
+    /// taken for one.
     pub async fn stored(&self) -> Result<Arc<Stored>, Refusal> {
         if let Some(last) = self.last() {
             return Ok(last);
@@ -610,9 +611,9 @@ impl Keeper {
         let first = held.doc.is_none();
         let ours = held.doc.as_ref().map(|doc| doc.stored.clone());
         let (raw, stored) = match (raw, ours) {
-            // A store that lost everything, or a new one: Home stays as it is,
-            // and goes there with the next write. The changes it names are not
-            // there.
+            // A store that lost everything, or a new one: the Dashboard stays
+            // as it is, and goes there with the next write. The changes it
+            // names are not there.
             (Value::Null, ours) => {
                 let ours = ours.unwrap_or_else(Stored::of_nothing);
                 let changes = Vec::new();
@@ -662,7 +663,7 @@ impl Keeper {
         }
         tracing::error!(
             views = stored.board.views.len(),
-            "Home was made again of its last changes; what was stored is under cockpit_board/unreadable"
+            "The Dashboard was made again of its last changes; what was stored is under cockpit_board/unreadable"
         );
         Ok((raw, stored))
     }
@@ -697,7 +698,7 @@ impl Keeper {
         let lost = held.doc.as_ref();
         let lost = lost.filter(|doc| doc.raw.is_null() && !doc.stored.board.views.is_empty());
         if let Some(stored) = lost.map(|doc| doc.stored.clone()) {
-            tracing::warn!("State came back empty; Home is written to it again");
+            tracing::warn!("State came back empty; the Dashboard is written to it again");
             self.write(&mut held, stored).await?;
         }
         match self.tell_rest(&mut held).await {
@@ -933,7 +934,7 @@ impl Keeper {
             }
             if let Some(rev) = asked.if_rev.filter(|rev| *rev != stored.board.rev) {
                 let message = format!(
-                    "Home is at revision {}, not {rev}: somebody changed it. Look at it again",
+                    "The Dashboard is at revision {}, not {rev}: somebody changed it. Look at it again",
                     stored.board.rev
                 );
                 return Err(Refusal::new(STALE, message));
@@ -1162,7 +1163,7 @@ impl Keeper {
     async fn none_is_own(&self, stored: &Stored, by: &By, titles: &Titles) -> Refusal {
         let Some(last) = stored.last_asked() else {
             return nothing_to_undo(
-                "there is nothing to undo: no change of Home is left that was not undone",
+                "there is nothing to undo: no change of the Dashboard is left that was not undone",
             );
         };
         let why = match Whose::of(by) {
@@ -1189,7 +1190,7 @@ impl Keeper {
         Refusal {
             data: beside("last", &record.changed),
             ..nothing_to_undo(&format!(
-                "{why}. The last change of Home is {what}, by {who}, {ago}"
+                "{why}. The last change of the Dashboard is {what}, by {who}, {ago}"
             ))
         }
     }
@@ -1241,7 +1242,7 @@ impl Keeper {
                 .last()
                 .filter(|_| !reduced.ops.is_empty());
             // A layout without widgets is nothing to bring, unless it is the
-            // first: Home is then as empty as the device had it.
+            // first: the Dashboard is then as empty as the device had it.
             let brings = saved && added.is_none_or(|added| !added.items.is_empty());
             let same = |view: &&View| {
                 let same = |added: &View| alike(&view.items, &added.items);
@@ -1409,8 +1410,8 @@ impl Stored {
             refused.index = done[refused.index].0;
             // The reducer's words are of what an op asked for: here, an id.
             let gone = match refused.why.code {
-                UNKNOWN_VIEW => "its view is not on Home any more",
-                UNKNOWN_WIDGET => "that widget is not on Home any more",
+                UNKNOWN_VIEW => "its view is not on the Dashboard any more",
+                UNKNOWN_WIDGET => "that widget is not on the Dashboard any more",
                 _ => continue,
             };
             refused.why.message = gone.to_string();

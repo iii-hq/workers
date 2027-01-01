@@ -56,7 +56,7 @@ impl Shop {
         self.answer(ops).await.change.did.unwrap()
     }
 
-    /// What `ops` do to a Home as it is in the beginning.
+    /// What `ops` do to a Dashboard as it is in the beginning.
     async fn at_first(ops: Value) -> String {
         Self::open().await.does(ops).await
     }
@@ -174,7 +174,7 @@ async fn a_widget_has_its_workers_name_when_its_title_does_not_tell() {
     ] {
         assert_eq!(Shop::at_first(add(kind)).await, did);
     }
-    // With another of the same title on Home, it does not tell either.
+    // With another of the same title on the Dashboard, it does not tell either.
     let shop = Shop::open().await;
     shop.does(add("acme/run")).await;
     let did = shop.does(add("cron/next")).await;

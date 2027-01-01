@@ -49,8 +49,8 @@ pub struct Worker {
     to_learn: Notify,
 }
 
-/// What `cockpit::widgets::write` was asked for. What is left out of a widget written
-/// again stays as it was.
+/// What `cockpit::widgets::write` was asked for. What is left out of a widget
+/// written again stays as it was.
 #[derive(Debug, Clone, Default)]
 pub struct Writing {
     pub session_id: String,
@@ -517,7 +517,8 @@ they asked for a page, write it again with `places: [\"message\"]`."
             if !left.contains(&widget_id) {
                 continue;
             }
-            // Home keeps its last view: that one goes when there is another.
+            // The Dashboard keeps its last view: that one goes when there is
+            // another.
             if let Err(refusal) = self.others.take_off(&view).await {
                 tracing::info!(widget = %widget_id, "its view stays on the Dashboard for now: {refusal}");
                 left.remove(&widget_id);

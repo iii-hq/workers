@@ -1,5 +1,5 @@
-//! What can go on Home: the iii app's own widgets and those the engine's
-//! workers declare, with the sizes and the settings each takes.
+//! What can go on the Dashboard: the iii app's own widgets and those the
+//! engine's workers declare, with the sizes and the settings each takes.
 
 use std::collections::BTreeMap;
 

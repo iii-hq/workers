@@ -98,10 +98,10 @@ fn capital(text: &str) -> String {
 
 /// What sentences are made of.
 pub struct Telling<'a> {
-    /// Home, as whoever hears it sees it.
+    /// The Dashboard, as whoever hears it sees it.
     pub board: &'a Board,
     /// The change it is about and all after it, the newest last. They know what
-    /// is not on Home any more.
+    /// is not on the Dashboard any more.
     pub changes: &'a [&'a Record],
     pub titles: &'a Titles,
     /// Whom it is said to.
@@ -393,8 +393,9 @@ impl Telling<'_> {
         }
     }
 
-    /// The kind of the widget `id` in the views that are `own`: on Home, else as
-    /// the changes left it, else, of one that came and went in one, as it came.
+    /// The kind of the widget `id` in the views that are `own`: on the
+    /// Dashboard, else as the changes left it, else, of one that came and went
+    /// in one, as it came.
     fn kind(&self, id: &str, own: impl Fn(&str) -> bool) -> Option<&str> {
         let changes = || self.changes.iter().rev();
         let changed = changes().flat_map(|change| &change.changed.views);
@@ -414,7 +415,7 @@ impl Telling<'_> {
     }
 
     /// A kind's title, with its worker's name when it does not say by itself what
-    /// it is, or when another widget on Home has the same.
+    /// it is, or when another widget on the Dashboard has the same.
     fn titled(&self, kind: &str) -> String {
         let title = self.titles.of(kind);
         let items = self.board.views.iter().flat_map(|view| &view.items);

@@ -44,8 +44,8 @@ impl Device {
         self.pending.push(change);
     }
 
-    /// An event, or the answer to a change. Whether to ask `cockpit::dashboard::get`: the
-    /// base missed something.
+    /// An event, or the answer to a change. Whether to ask
+    /// `cockpit::dashboard::get`: the base missed something.
     pub fn hear(&mut self, heard: &Heard) -> bool {
         if let Some(own) = self
             .pending
@@ -71,7 +71,8 @@ impl Device {
         behind
     }
 
-    /// The answer of `cockpit::dashboard::get`, asked when the base was at `asked_at`.
+    /// The answer of `cockpit::dashboard::get`, asked when the base was at
+    /// `asked_at`.
     pub fn board(&mut self, board: Board, asked_at: u64) -> bool {
         if board.rev < asked_at {
             // Another store: what this one was told is gone with the old one.

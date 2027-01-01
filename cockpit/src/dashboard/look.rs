@@ -1,6 +1,6 @@
-//! Home in words, for a model: what is there, and all it takes to change it
-//! without another question. The lines are ours: whatever somebody else wrote
-//! goes into one through [`line`].
+//! The Dashboard in words, for a model: what is there, and all it takes to
+//! change it without another question. The lines are ours: whatever somebody
+//! else wrote goes into one through [`line`].
 
 use serde_json::Value;
 
@@ -22,8 +22,8 @@ const MAX_NAME: usize = 64;
 /// Characters of a widget's kind.
 const MAX_KIND: usize = 128;
 
-/// What `cockpit::dashboard::look` says of `view`, or that Home is empty, and `now` at the
-/// end: a board of any size leaves room for it.
+/// What `cockpit::dashboard::look` says of `view`, or that the Dashboard is
+/// empty, and `now` at the end: a board of any size leaves room for it.
 pub fn text(
     board: &Board,
     view: Option<&View>,
@@ -51,7 +51,7 @@ fn describe(
     looking: &[Looking],
     catalog: &Catalog,
 ) {
-    text.part([format!("Home, revision {}.", board.rev)]);
+    text.part([format!("The Dashboard, revision {}.", board.rev)]);
     text.part(who(board, looking));
     let Some(view) = view else {
         text.part(["It has no views yet: add one with add_view.".to_string()]);
@@ -113,13 +113,13 @@ impl Text {
 
 fn who(board: &Board, looking: &[Looking]) -> Vec<String> {
     if looking.is_empty() {
-        return vec!["No device shows Home now.".to_string()];
+        return vec!["No device shows the Dashboard now.".to_string()];
     }
     let each = looking.iter().enumerate().map(|(at, device)| {
         let form = name(device.form.as_deref().unwrap_or("device"));
         let shows = device.view.as_deref().and_then(|id| board.view(id));
         let shows = shows.map_or_else(
-            || "Home".to_string(),
+            || "the Dashboard".to_string(),
             |view| format!("\"{}\"", name(&view.name)),
         );
         let last = if at == 0 && looking.len() > 1 {

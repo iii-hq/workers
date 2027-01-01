@@ -13,7 +13,7 @@ use crate::dashboard::said::{Telling, text};
 use crate::dashboard::words::line;
 
 pub const NOTHING: &str = "Changed nothing";
-pub const NOBODY_LOOKS: &str = "No device shows Home now";
+pub const NOBODY_LOOKS: &str = "No device shows the Dashboard now";
 /// Characters of a sentence, without that it was taken back.
 const MOST: usize = 160;
 const SIZES: [&str; 4] = ["S", "M", "L", "XL"];
@@ -35,7 +35,7 @@ fn widgets(count: usize) -> String {
 /// That somebody looked at `view`.
 pub fn looked(view: Option<&View>) -> String {
     match view {
-        None => "Looked at Home, which has no view".to_string(),
+        None => "Looked at the Dashboard, which has no view".to_string(),
         Some(view) => format!("Looked at {}", counted(view)),
     }
 }

@@ -5,11 +5,11 @@
 //! what is here; and the harness, which asks the rules of the conversation.
 //! What the compiler says of a source is help for its author and holds nobody.
 //!
-//! **The pass.** The app opens a widget (`cockpit::widgets::open`) and gets one, good for
-//! that widget at that version. It goes with every call and never into the
-//! script. The host has other ways to call for a script (a file to upload, the
-//! microphone), which send what the script wrote: without a pass that is
-//! nothing.
+//! **The pass.** The app opens a widget (`cockpit::widgets::open`) and gets
+//! one, good for that widget at that version. It goes with every call and never
+//! into the script. The host has other ways to call for a script (a file to
+//! upload, the microphone), which send what the script wrote: without a pass
+//! that is nothing.
 //!
 //! **The touch** is the app's word, as the pass is: `tap` names one touch of the
 //! person. It is worth what the app is worth, which already calls whatever the

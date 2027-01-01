@@ -43,39 +43,40 @@ pub const HERE_FN: &str = "cockpit::dashboard::here";
 pub const ON_CHANGED_FN: &str = "cockpit::dashboard::on-changed";
 pub const ON_SHOW_FN: &str = "cockpit::dashboard::on-show";
 
-const GET_DESCRIPTION: &str = "Home as its devices keep it: { v, rev, views: [{ id, name, items: [{ id, kind, size, \
-     params? }], … }] }, the views in the order of the tabs, the widgets of each in reading order. To read it \
+const GET_DESCRIPTION: &str = "The Dashboard as its devices keep it: { v, rev, views: [{ id, name, items: [{ id, kind, \
+     size, params? }], … }] }, the views in the order of the tabs, the widgets of each in reading order. To read it \
      yourself, cockpit::dashboard::look says the same in words.";
-const LOOK_DESCRIPTION: &str = "What the person's Home shows, in words: who is looking and at which view, the views in \
-     order, and the widgets of one view with their ids, sizes and settings; and at the end which other chats work or wait \
-     for the person now. Without `view`, the view the person is looking at. Call it before cockpit::dashboard::apply: it has every id \
-     that takes.";
+const LOOK_DESCRIPTION: &str = "What the person's Dashboard shows, in words: who is looking and at which view, the \
+     views in order, and the widgets of one view with their ids, sizes and settings; and at the end which other chats \
+     work or wait for the person now. Without `view`, the view the person is looking at. Call it before \
+     cockpit::dashboard::apply: it has every id that takes.";
 const WIDGETS_DESCRIPTION: &str = "What can go on Home, from the iii app and from every worker of this engine. `search` \
      finds widgets by what they show (\"queue stuck\") or the question they answer (\"is the shop ok\"); when none does, \
      `nearest` has the ones with the most similar words. `kind` answers one widget with its `params` and the values \
      they take now: ask before setting any. `view` adds `fits`: the kinds that go with what is in that view.";
-const APPLY_DESCRIPTION: &str = "Changes Home on every device at once: { ops: [{ op: \"add\", view: \"Today\", kind: \
-     \"system/machine\", size: \"M\" }] }. One call for one intention, with all its ops: they are done together or \
-     not at all, and cockpit::dashboard::undo takes the call back whole. The ops are add, remove, move, resize, params, add_view, \
-     set_view, remove_view and move_view. An answer that needs a view of its own is an add_view with temp: true. \
-     Remove a view only when the person asks for it.";
-const UNDO_DESCRIPTION: &str = "Takes back a change of Home: the one with `change_id` (the `change.id` that cockpit::dashboard::apply \
-     answered), or the last one that your chat made. What somebody changed after it stays as they left it: `skipped` \
-     says what and who, and with nothing left to take back it is refused. It never guesses at another change: \
-     when the refusal names one, its last line is data, with the `change_id` of `earlier` (yours) or `last` (the last \
-     of anybody). Call again with it only if the person means that change. Undoing an undo does the change again.";
-const SHOW_DESCRIPTION: &str = "Points at Home without changing it: opens `view` on the device that is looking, and \
-     lights `widgets` (ids of that view) for a few seconds while the others dim. Answers which device, null when no \
-     device shows Home.";
-const IMPORT_DESCRIPTION: &str = "For the iii app: brings the Home a device had before there were views, once. Answers \
-     the view it is in and the board.";
+const APPLY_DESCRIPTION: &str = "Changes the Dashboard on every device at once: { ops: [{ op: \"add\", view: \
+     \"Today\", kind: \"system/machine\", size: \"M\" }] }. One call for one intention, with all its ops: they are \
+     done together or not at all, and cockpit::dashboard::undo takes the call back whole. The ops are add, remove, \
+     move, resize, params, add_view, set_view, remove_view and move_view. An answer that needs a view of its own is an \
+     add_view with temp: true. Remove a view only when the person asks for it.";
+const UNDO_DESCRIPTION: &str = "Takes back a change of the Dashboard: the one with `change_id` (the `change.id` that \
+     cockpit::dashboard::apply answered), or the last one that your chat made. What somebody changed after it stays as \
+     they left it: `skipped` says what and who, and with nothing left to take back it is refused. It never guesses at \
+     another change: when the refusal names one, its last line is data, with the `change_id` of `earlier` (yours) or \
+     `last` (the last of anybody). Call again with it only if the person means that change. Undoing an undo does the \
+     change again.";
+const SHOW_DESCRIPTION: &str = "Points at the Dashboard without changing it: opens `view` on the device that is \
+     looking, and lights `widgets` (ids of that view) for a few seconds while the others dim. Answers which device, \
+     null when no device shows the Dashboard.";
+const IMPORT_DESCRIPTION: &str = "For the iii app: brings the Dashboard a device had before there were views, once. \
+     Answers the view it is in and the board.";
 const HERE_DESCRIPTION: &str = "For the iii app: says which device shows Home, and at which view. Said when Home shows, \
      when the view changes, every 60 seconds while it shows, and with visible: false when it goes.";
 const ON_CHANGED_DESCRIPTION: &str = "One call for each change of Home, with what changed: observe it. A board at \
      `prev_rev` takes `views` and keeps the ones in `order`, in that order; one at an older revision asks \
      cockpit::dashboard::get. The same change may be told twice: its `rev` says so. Only the cockpit worker calls it.";
-const ON_SHOW_DESCRIPTION: &str = "Something is pointed at on Home: observe it. Only the device with the id `device` \
-     follows it. Only the cockpit worker calls it.";
+const ON_SHOW_DESCRIPTION: &str = "Something is pointed at on the Dashboard: observe it. Only the device with the id \
+     `device` follows it. Only the cockpit worker calls it.";
 
 /// Widgets in an answer when nobody says how many, and in one to a search.
 const LIMIT: usize = 40;
@@ -93,9 +94,9 @@ const MAX_DEVICE: usize = 64;
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetRequest {}
 
-/// What an app may put on Home beside widgets. An app skips a word that it
-/// doesn't know; without a word, this worker would keep the key and do nothing
-/// with it.
+/// What an app may put on the Dashboard beside widgets. An app skips a word
+/// that it doesn't know; without a word, this worker would keep the key and do
+/// nothing with it.
 const TAKES: [&str; 1] = [PAGE];
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -127,13 +128,14 @@ pub struct LookRequest {
 pub struct LookAnswer {
     /// The board's revision.
     rev: u64,
-    /// The id of the view that `text` describes; null when Home has none.
+    /// The id of the view that `text` describes; null when the Dashboard has
+    /// none.
     view: Option<String>,
     text: String,
     /// What this call did, as a sentence for the person: "Looked at Today, 14
     /// widgets".
     did: String,
-    /// The devices that show Home now, the one looking last first.
+    /// The devices that show the Dashboard now, the one looking last first.
     devices: Vec<Looking>,
 }
 
@@ -215,7 +217,8 @@ pub struct ShowRequest {
     widgets: Option<Vec<String>>,
     /// How long they are lit. 8000 when left out.
     for_ms: Option<u64>,
-    /// A device's id or name, from cockpit::dashboard::look. Left out: the one looking last.
+    /// A device's id or name, from cockpit::dashboard::look. Left out: the one
+    /// looking last.
     device: Option<Which>,
     /// Puts out what is lit.
     clear: Option<bool>,
@@ -225,7 +228,7 @@ pub struct ShowRequest {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ShowAnswer {
-    /// The device that shows it; null when no device shows Home.
+    /// The device that shows it; null when no device shows the Dashboard.
     device: Option<DeviceName>,
     /// What this call did, as a sentence for the person: "Pointed at Engine and
     /// 2 more".
@@ -255,7 +258,7 @@ pub struct HereRequest {
     device: Device,
     /// The id of the view it shows.
     view: Option<String>,
-    /// `false`: Home is no longer on its screen.
+    /// `false`: the Dashboard is no longer on its screen.
     visible: bool,
     /// The person just did something on it, so it is the one looking last.
     touched: Option<bool>,
@@ -329,8 +332,8 @@ impl Home {
         })
     }
 
-    /// What `cockpit::dashboard::look` says to somebody at `device`, else at the one looking
-    /// last.
+    /// What `cockpit::dashboard::look` says to somebody at `device`, else at
+    /// the one looking last.
     pub(crate) async fn brief(&self, device: Option<&str>) -> Result<String, Refusal> {
         let stored = self.keeper.stored().await?;
         let board = &stored.board;
@@ -532,7 +535,7 @@ impl Home {
         let caller = self
             .person(
                 IMPORT_FN,
-                "To put widgets on Home, call cockpit::dashboard::apply",
+                "To put widgets on the Dashboard, call cockpit::dashboard::apply",
             )
             .await?;
         let device = itself(request.device)?;
@@ -549,7 +552,7 @@ impl Home {
     }
 
     async fn here(&self, request: HereRequest) -> Result<HereAnswer, Refusal> {
-        let instead = "To see who is looking at Home call cockpit::dashboard::look, and to open a view there cockpit::dashboard::show";
+        let instead = "To see who is looking at the Dashboard call cockpit::dashboard::look, and to open a view there cockpit::dashboard::show";
         self.person(HERE_FN, instead).await?;
         let said = Said {
             device: itself(request.device)?,
@@ -623,9 +626,9 @@ fn itself(device: Device) -> Result<Device, Refusal> {
     })
 }
 
-/// The names that the ops give views, and find them by, as Home keeps them:
-/// without what cannot be seen. A name on two lines is left for the reducer to
-/// refuse.
+/// The names that the ops give views, and find them by, as the Dashboard keeps
+/// them: without what cannot be seen. A name on two lines is left for the
+/// reducer to refuse.
 fn clean_names(ops: &mut [Value]) {
     for op in ops.iter_mut().filter_map(Value::as_object_mut) {
         for key in ["name", "view", "to_view", "copy"] {
@@ -671,8 +674,11 @@ impl KnownDevices<'_> {
             names.sort_unstable();
             names.dedup();
             let there = match names.as_slice() {
-                [] => "no device has opened Home yet".to_string(),
-                names => format!("the devices of Home are {}", quoted(names.iter().copied())),
+                [] => "no device has opened the Dashboard yet".to_string(),
+                names => format!(
+                    "the devices of the Dashboard are {}",
+                    quoted(names.iter().copied())
+                ),
             };
             bad_op(format!(
                 "no device is called \"{named}\": {there}. Leave it out for the one that is looking"

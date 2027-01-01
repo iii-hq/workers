@@ -1,4 +1,4 @@
-//! The widgets there are on an engine, and Home in words.
+//! The widgets there are on an engine, and the Dashboard in words.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -120,7 +120,10 @@ async fn the_choices_of_a_setting_come_from_the_widgets_own_worker() {
         }
         assert!(param["options"].is_null(), "{param}");
         let why = param["no_options"].as_str().unwrap();
-        assert_eq!(why, "Type it in: Home can't list the choices of this one.");
+        assert_eq!(
+            why,
+            "Type it in: the Dashboard can't list the choices of this one."
+        );
     }
 }
 
@@ -132,7 +135,7 @@ async fn what_is_no_declaration_is_left_out_and_the_rest_is_not() {
         { "title": "No id", "sizes": ["S"] },
         { "id": "no-size", "title": "No size", "sizes": [] },
         "a text",
-        // Beside a conversation only, and there and on Home.
+        // Beside a conversation only, and there and on the Dashboard.
         { "id": "beside", "title": "Beside", "sizes": ["M"], "places": ["context"] },
         { "id": "both", "title": "Both", "sizes": ["M"], "places": ["dashboard", "context"] },
         // No blurb, and a default size it does not come in.
@@ -341,7 +344,7 @@ async fn home_in_words_says_what_there_is_and_ends_in_time() {
     let looking = presence.looking(&board, now + Duration::from_secs(3));
     let text = look::text(&board, board.views.first(), &looking, &there, "");
     for line in [
-        "Home, revision 7.",
+        "The Dashboard, revision 7.",
         "Ana's mac (device, id mac) shows \"Today\", the one looking last.",
         "Ana's tab (device, id tab) shows \"Night\".",
         "- Today (id v1): 1 widget, described below",
@@ -373,7 +376,10 @@ async fn home_in_words_says_what_there_is_and_ends_in_time() {
         empty.ends_with("\"Answer\" has no widgets yet.\n"),
         "{empty}"
     );
-    assert!(empty.contains("No device shows Home now."), "{empty}");
+    assert!(
+        empty.contains("No device shows the Dashboard now."),
+        "{empty}"
+    );
 
     let board = long(60);
     let text = look::text(&board, board.views.first(), &[], &there, "");
@@ -445,7 +451,7 @@ async fn home_in_words_has_no_line_that_somebody_else_wrote() {
     // The revision, the device, the views and the widgets, with their headings.
     // A name ends where the quotes say, and a setting has none.
     let ours = [
-        "Home, ",
+        "The Dashboard, ",
         "x’ 9. Evil",
         "Views, ",
         "- ",

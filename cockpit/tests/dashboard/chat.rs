@@ -1,6 +1,6 @@
-//! Home's chat: which conversation it is, who runs it, what it may do, and
-//! what the iii app is handed to send. With a State in memory that can fail,
-//! and an engine that answers what a test says.
+//! The Dashboard's chat: which conversation it is, who runs it, what it may do,
+//! and what the iii app is handed to send. With a State in memory that can
+//! fail, and an engine that answers what a test says.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -287,7 +287,7 @@ async fn what_the_app_sends_is_whole() {
     assert_eq!(send["harness"], "iii");
     assert_eq!(send["model"], "claude-opus-5-6");
     assert_eq!(send["provider"], "anthropic");
-    assert_eq!(send["session"]["title"], "Home");
+    assert_eq!(send["session"]["title"], "Dashboard");
     assert_eq!(
         send["session"]["metadata"],
         json!({ "home": { "v": 1, "began": {
@@ -302,7 +302,7 @@ async fn what_the_app_sends_is_whole() {
     let effort = json!({ "anthropic": { "reasoning_effort": "high" } });
     assert_eq!(options["provider_options"], effort);
     let told = options["system_prompt"].as_str().unwrap();
-    assert!(told.contains("You are the chat of Home"), "{told}");
+    assert!(told.contains("You are the chat of the Dashboard"), "{told}");
     // The policy says `ask`, by which it stays with the conversation, and at
     // which revision it was made.
     assert_eq!(options["functions"]["ask"], json!(["*"]));
@@ -315,7 +315,7 @@ async fn what_the_app_sends_is_whole() {
     assert_eq!(send["model"], Value::Null);
     assert_eq!(
         send["session"],
-        json!({ "title": "Home", "kind": "user",
+        json!({ "title": "Dashboard", "kind": "user",
             "metadata": { "home": { "v": 1 }, "title_manual": true, "surface": "home" } })
     );
     let told = send["options"]["system_prompt"].as_str().unwrap();
@@ -416,7 +416,8 @@ async fn a_model_whose_own_provider_lists_nothing_is_not_said_to_be_gone() {
     assert_eq!(check(&chats).await, None);
 }
 
-/// The bar of Home waits for the answer: what can be asked together is.
+/// The bar of the Dashboard waits for the answer: what can be asked together
+/// is.
 #[tokio::test(start_paused = true)]
 async fn nobody_waits_long_for_a_worker_that_does_not_answer() {
     const MODELS: &str = "harness::harnesses::models";
@@ -747,16 +748,19 @@ async fn a_call_is_handed_the_chat_whole_and_as_it_was_chosen() {
         ..SetRequest::default()
     };
     let chat = chats.set(talk).await.unwrap();
-    let call = chats.call("Home, revision 3.".into()).await.unwrap();
+    let call = chats
+        .call("The Dashboard, revision 3.".into())
+        .await
+        .unwrap();
     assert_eq!(
         json!(call),
         json!({
             "session_id": chat.session_id,
             "conversation": {
                 "send": chat.send,
-                "brief": "Home, revision 3.",
-                "about": "what Home shows and the titles of the chats that work or wait for you",
-                "name": "Home",
+                "brief": "The Dashboard, revision 3.",
+                "about": "what the Dashboard shows and the titles of the chats that work or wait for you",
+                "name": "the Dashboard",
                 "harness_name": "Claude Code",
                 "acts_alone": false,
             },
@@ -773,7 +777,10 @@ async fn a_call_is_handed_the_chat_whole_and_as_it_was_chosen() {
         ..SetRequest::default()
     };
     chats.set(acts).await.unwrap();
-    let call = chats.call("Home, revision 3.".into()).await.unwrap();
+    let call = chats
+        .call("The Dashboard, revision 3.".into())
+        .await
+        .unwrap();
     assert!(call.conversation.acts_alone);
 }
 
@@ -781,7 +788,7 @@ async fn a_call_is_handed_the_chat_whole_and_as_it_was_chosen() {
 #[tokio::test]
 async fn a_call_that_would_come_to_nothing_is_refused_with_what_to_do() {
     let (_, engine, chats) = world();
-    let refused = async || chats.call("Home".into()).await.expect_err("a refusal");
+    let refused = async || chats.call("Dashboard".into()).await.expect_err("a refusal");
     let told = |refusal: &Refusal| {
         (
             refusal.code,
@@ -838,7 +845,7 @@ async fn a_call_that_would_come_to_nothing_is_refused_with_what_to_do() {
     // An engine that doesn't say in time stops nobody.
     engine.answers("harness::harnesses::models", Err(Error::Timeout));
     engine.answers("voice::talk::start", Err(Error::Timeout));
-    chats.call("Home".into()).await.unwrap();
+    chats.call("Dashboard".into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -976,7 +983,7 @@ async fn now_is_told_when_both_answer_and_asks_for_no_more_than_it_shows() {
     assert_eq!(text().await, "", "half of it would say that nobody waits");
     let working = json!({ "sessions": [
         { "session_id": "s-1", "title": "Refunds", "harness": "claude-code", "updated_at": 1 },
-        { "session_id": "home-1", "title": "Home", "updated_at": 1 },
+        { "session_id": "home-1", "title": "Dashboard", "updated_at": 1 },
     ] });
     engine.says("session::list", working);
     let said = text().await;

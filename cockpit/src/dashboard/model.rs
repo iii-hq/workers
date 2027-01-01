@@ -1,5 +1,5 @@
-//! The board: an engine's Home as its devices keep it. The worker keeps what
-//! it does not know (a kind, a size, a key) as it came.
+//! The board: an engine's Dashboard as its devices keep it. The worker keeps
+//! what it does not know (a kind, a size, a key) as it came.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 /// The format of the board.
 pub const VERSION: u32 = 1;
 
-/// Everything Home shows: its views, in the order of the tabs.
+/// Everything the Dashboard shows: its views, in the order of the tabs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Board {
     /// The format, 1.
@@ -56,7 +56,7 @@ impl Board {
     }
 }
 
-/// One tab of Home.
+/// One tab of the Dashboard.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct View {
     pub id: String,

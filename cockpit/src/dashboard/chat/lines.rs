@@ -1,6 +1,6 @@
-//! What Home's chat may do: four lines that the person sets, and the table
-//! that says which function is in which. The harness judges every call by the
-//! lists made here, and asks this worker nothing while the chat runs.
+//! What the Dashboard's chat may do: four lines that the person sets, and the
+//! table that says which function is in which. The harness judges every call by
+//! the lists made here, and asks this worker nothing while the chat runs.
 //!
 //! A function's name proves nothing, so the first three lines are exact ids:
 //! one that is not here asks. The fourth is patterns, as what it holds back is
@@ -26,7 +26,7 @@ pub enum May {
 /// What the chat may do, line by line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Lines {
-    /// Arrange Home.
+    /// Arrange the Dashboard.
     pub arrange: May,
     /// Read the engine.
     pub read: May,

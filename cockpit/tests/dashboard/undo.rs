@@ -78,8 +78,8 @@ async fn undo_that_is_about_ones_own_changes_and_no_others() {
     assert_eq!(refused.code, refusal::NOTHING_TO_UNDO);
     assert_eq!(
         refused.message,
-        "none of the changes left to undo is yours. The last change of Home is Recent folders added to \"Today\", \
-         by an agent of codex in another chat, just now"
+        "none of the changes left to undo is yours. The last change of the Dashboard is Recent folders added to \
+         \"Today\", by an agent of codex in another chat, just now"
     );
     assert_eq!(refused.data, Some(json!({ "last": { "change_id": "d" } })));
     assert_eq!(worker.shows().await, ["Today: chat tmux folders"]);
@@ -103,7 +103,7 @@ async fn who_says_no_chat_takes_nothing_back_without_naming_it() {
     let nobody = worker.undo_by(agent(None)).await.unwrap_err();
     assert_eq!(
         nobody.message,
-        "there is nothing to undo: no change of Home is left that was not undone"
+        "there is nothing to undo: no change of the Dashboard is left that was not undone"
     );
     worker.apply(today(), "a").await.unwrap();
     // Not even what it did itself: another may have done it the same way.
@@ -893,8 +893,8 @@ async fn the_last_view_is_a_dead_end_too() {
     let (said, which) = told(&worker, None, codex()).await;
     assert_eq!(
         said,
-        "\"Shop\" is the last view, and Home keeps one. Take its widgets off instead, or add another view first. \
-         Your change before that, \"Night\" removed, can still be taken back."
+        "\"Shop\" is the last view, and the Dashboard keeps one. Take its widgets off instead, or add another view \
+         first. Your change before that, \"Night\" removed, can still be taken back."
     );
     assert_eq!(which, earlier(&mine));
 }
@@ -1008,7 +1008,7 @@ async fn what_was_in_a_view_that_finds_no_room_is_said_in_words() {
         .iter()
         .map(|left| (left.index, left.message.as_str()));
     let expected = [
-        (0, "its view is not on Home any more"),
+        (0, "its view is not on the Dashboard any more"),
         (
             1,
             "later temporary views took the place of the one that was there",
@@ -1304,8 +1304,8 @@ fn speaks(said: &str, made: &[Made]) {
     }
 }
 
-/// The first of `ids` whose undo changes what is on Home, tried on a copy of
-/// what is stored.
+/// The first of `ids` whose undo changes what is on the Dashboard, tried on a
+/// copy of what is stored.
 async fn first_undone<'a>(store: &Store, ids: &[&'a str], by: &By) -> Option<&'a str> {
     for id in ids {
         let copy = Arc::new(Store::default());

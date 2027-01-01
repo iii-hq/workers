@@ -1,4 +1,4 @@
-//! Keeps an engine's Home: its views and the widgets in each, the same on
+//! Keeps an engine's Dashboard: its views and the widgets in each, the same on
 //! every device and open to agents. It draws nothing; the iii app does.
 //! `tech-specs/2026-12-home-views` is the contract.
 

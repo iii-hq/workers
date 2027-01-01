@@ -40,7 +40,7 @@ pub struct Said {
     pub told: Vec<(String, String, String)>,
     /// The Dashboard. `None`: `home` is away.
     pub dashboard: Option<Vec<Kept>>,
-    /// Home keeps its last view: it takes none off now.
+    /// The Dashboard keeps its last view: it takes none off now.
     pub last_view: bool,
 }
 

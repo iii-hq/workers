@@ -1,5 +1,5 @@
-//! The widgets that can go on this engine's Home: the iii app's own, and those
-//! its workers declare in their `<ns>::native-ui` functions.
+//! The widgets that can go on this engine's Dashboard: the iii app's own, and
+//! those its workers declare in their `<ns>::native-ui` functions.
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -36,7 +36,7 @@ const MAX_SAY: usize = 1_000;
 /// The function that carries a worker's native app, and its widgets.
 const NATIVE_UI: &str = "::native-ui";
 /// For the person who fills the field in; why goes to the log.
-const NO_OPTIONS: &str = "Type it in: Home can't list the choices of this one.";
+const NO_OPTIONS: &str = "Type it in: the Dashboard can't list the choices of this one.";
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Widget {
@@ -434,7 +434,7 @@ fn said_of(widget: &Widget) -> String {
     format!("{} {} {words}", name_of(widget), widget.blurb)
 }
 
-/// What `functions`, the engine's list, has for Home.
+/// What `functions`, the engine's list, has for the Dashboard.
 fn shown(functions: &Value) -> Shown {
     let rows = || functions.as_array().into_iter().flatten();
     let id = |row: &Value| row["function_id"].as_str().unwrap_or_default().to_string();
@@ -502,7 +502,7 @@ fn texts(value: &Value) -> Option<Vec<String>> {
 /// A widget as its worker declares it. `None` for what is no declaration.
 fn declares(ns: &str, widget: &Value) -> Option<(Widget, Shape)> {
     let kind = format!("{ns}/{}", text(&widget["id"])?);
-    // One only for the Context of a conversation isn't for Home.
+    // One only for the Context of a conversation isn't for the Dashboard.
     if texts(&widget["places"]).is_some_and(|places| !places.iter().any(|at| at == "dashboard")) {
         return None;
     }

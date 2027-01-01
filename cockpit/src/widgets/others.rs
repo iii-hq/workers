@@ -126,8 +126,8 @@ pub struct Function {
 /// The harness of this engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Harness {
-    /// It lets no agent have a queue, or another worker, call `cockpit::widgets::*` for it.
-    /// `harness::outside::judge` came with that.
+    /// It lets no agent have a queue, or another worker, call
+    /// `cockpit::widgets::*` for it. `harness::outside::judge` came with that.
     KeepsAgentsOut,
     Older,
     /// None is connected now.

@@ -230,7 +230,7 @@ impl Live {
         iii
     }
 
-    /// Connects once Home can be read.
+    /// Connects once the Dashboard can be read.
     pub async fn connect_to_home(&self, name: &str) -> Arc<IIIClient> {
         let iii = self.connect(name).await;
         self.home_is_there(&iii).await;
@@ -238,7 +238,7 @@ impl Live {
     }
 
     pub async fn home_is_there(&self, iii: &IIIClient) {
-        self.until("Home can be read", async || {
+        self.until("The Dashboard can be read", async || {
             call(iii, "cockpit::dashboard::get", json!({}))
                 .await
                 .is_ok()

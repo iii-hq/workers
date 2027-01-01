@@ -14,7 +14,8 @@ pub struct Changed {
     /// The board's revision after the change.
     pub rev: u64,
     /// The one before it: a board at this revision becomes the new one by
-    /// putting `views` on and keeping `order`. Any other asks `cockpit::dashboard::get`.
+    /// putting `views` on and keeping `order`. Any other asks
+    /// `cockpit::dashboard::get`.
     pub prev_rev: u64,
     pub change_id: String,
     pub by: By,

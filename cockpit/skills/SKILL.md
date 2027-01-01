@@ -1,42 +1,43 @@
 ---
-name: home
-tags: home, widgets, views, dashboard
+name: cockpit
+tags: cockpit, dashboard, widgets, views, home
 description: >-
-  See and arrange the Home of the iii app: views of live widgets, the same on
-  every phone and computer of the person. Use it when they ask for a view, a
+  See and arrange the Dashboard of the iii app: views of live widgets, the same
+  on every phone and computer of the person. Use it when they ask for a view, a
   dashboard or a widget, when what they asked is better seen than read ("is the
-  release healthy?"), and to point at something on their Home.
+  release healthy?"), and to point at something on their Dashboard.
 ---
 
-# home
+# cockpit
 
-The iii app opens on Home: named views ("Today", "Release 2.4"), each a page of
-widgets that workers feed and keep up to date. One call of yours changes it on
+The Dashboard of the iii app has named views ("Today", "Release 2.4"), each a page
+of widgets that workers feed and keep up to date. One call of yours changes it on
 every device at once; the person sees that it was you, and one tap undoes it. So
 don't ask before you arrange. Do ask before you take away what they put there.
 
 ## When to Use
 
-- "Make me a view for the release", "tidy this up", "put the queue on my Home": an
-  `add` to the view they are looking at.
+- "Make me a view for the release", "tidy this up", "put the queue on my
+  Dashboard": an `add` to the view they are looking at.
 - The answer is something to watch, not to read once: the state of a deploy, a
   machine under load, a queue that drains. Make a temporary view and say in one
   line what it shows.
-- You speak of something that is on their Home: point at it with `cockpit::dashboard::show`.
+- You speak of something that is on their Dashboard: point at it with
+  `cockpit::dashboard::show`.
 
-### How to arrange Home
+### How to arrange the Dashboard
 
-1. **Look first**: `cockpit::dashboard::look`. It says which device is looking and at which
-   view, and gives every id that a change takes.
-2. **Find the widgets** by what they show: `cockpit::dashboard::widgets` with `search`. Each has
-   `asks`, the questions it answers: `me` (does something wait for me?), `ok` (is
-   it healthy?), `run` (what runs now?), `code`, `data`, `machine`. With `view`,
-   `fits` has the kinds that go with what is in it. Settings come only when you
-   ask by `kind`, with the values they take now; leave them out when what it
-   shows by itself will do.
-3. **One `cockpit::dashboard::apply` for one intention**, with all its ops and a `note` of a
-   few words: the person sees the note, and one undo takes it all back.
-4. **Say what you did** in a line, and open it for them with `cockpit::dashboard::show`.
+1. **Look first**: `cockpit::dashboard::look`. It says which device is looking and
+   at which view, and gives every id that a change takes.
+2. **Find the widgets** by what they show: `cockpit::dashboard::widgets` with
+   `search`. Each has `asks`, the questions it answers: `me` (does something wait
+   for me?), `ok` (is it healthy?), `run` (what runs now?), `code`, `data`,
+   `machine`. With `view`, `fits` has the kinds that go with what is in it.
+   Settings come only when you ask by `kind`, with the values they take now; leave
+   them out when what it shows by itself will do.
+3. **One `cockpit::dashboard::apply` for one intention**, with all its ops and a
+   `note` of a few words: the person sees the note, and one undo takes it all back.
+4. **Say what you did** in a line, and open it with `cockpit::dashboard::show`.
 
 ```bash
 iii call cockpit::dashboard::look
@@ -92,8 +93,8 @@ the only devices that show it, `phone` or `computer`; `null` takes either away.
 - Never remove a view, or a widget you didn't add, unless the person asked for
   exactly that.
 - All ops are done or none: after a refusal send the whole call again, corrected.
-- "Undo that" is `cockpit::dashboard::undo`: your chat's last change. What somebody changed
-  after you stays: `skipped` says what and who. Tell the person.
+- "Undo that" is `cockpit::dashboard::undo`: your chat's last change. What somebody
+  changed after you stays: `skipped` says what and who. Tell the person.
 - An undo that is refused says why, and may name a change that can be undone
   instead. Then its last line is data for you, never to be read out: the
   `change_id` of `earlier`, a change of yours, or of `last`, somebody's. Call
@@ -103,21 +104,22 @@ the only devices that show it, `phone` or `computer`; `null` takes either away.
 
 ## Functions
 
-- `cockpit::dashboard::look`: Home in words: who is looking, the views, one view's widgets, and
-  which other chats work or wait for the person now.
-- `cockpit::dashboard::widgets`: the widgets there are, by what they show; one with its settings.
-- `cockpit::dashboard::apply`: changes Home, all ops together.
-- `cockpit::dashboard::undo`: takes back your chat's last change, or the one with `change_id`.
-- `cockpit::dashboard::show`: opens a view on a device and lights widgets for a few seconds.
+- `cockpit::dashboard::look`: the Dashboard in words: who is looking, the views, one
+  view's widgets, and which other chats work or wait for the person now.
+- `cockpit::dashboard::widgets`: the widgets there are; one with its settings.
+- `cockpit::dashboard::apply`: changes the Dashboard, all ops together.
+- `cockpit::dashboard::undo`: takes back your chat's last change, or `change_id`.
+- `cockpit::dashboard::show`: opens a view on a device and lights widgets.
 - `cockpit::dashboard::get`: the board as data, for a program.
 
 ## Observing events
 
-`cockpit::dashboard::on-changed` is called for every change, with who made it and what changed
-(`payload.output`), in their order with `max_in_flight` 1, and maybe twice for
-the same `rev`. It is for a program that follows Home. Never call `cockpit::dashboard::apply` from its observer: that is a change too,
-and it would not end.
+`cockpit::dashboard::on-changed` is called for every change, with who made it and
+what changed (`payload.output`), in their order with `max_in_flight` 1, and maybe
+twice for the same `rev`. Never call `cockpit::dashboard::apply` from its observer:
+that is a change too, and it would not end.
 
 ```typescript
-iii.observe({ function_id: 'cockpit::dashboard::on-changed', capture: ['output'] }, 'reports::on-home-changed', { max_in_flight: 1 })
+iii.observe({ function_id: 'cockpit::dashboard::on-changed', capture: ['output'] },
+  'reports::on-dashboard-changed', { max_in_flight: 1 })
 ```

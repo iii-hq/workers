@@ -215,7 +215,7 @@ const warn = process.argv.includes('--warn')
 for (const { kind, problem } of found) {
   // What GitHub shows beside the pull request has its own escapes.
   const escaped = `${kind}: ${problem}`.replaceAll('%', '%25').replaceAll('\n', '%0A')
-  if (warn) console.log(`::warning file=${TABLE},title=Home does not know this widget well::${escaped}`)
+  if (warn) console.log(`::warning file=${TABLE},title=the Dashboard does not know this widget well::${escaped}`)
   else console.error(`${kind}: ${problem}`)
 }
 if (found.length) console.error(`\nThe table is ${TABLE}; tech-specs/2026-12-home-views says how to write a row.`)

@@ -501,7 +501,7 @@ async fn without_state_home_is_read_from_memory_and_not_changed() {
     let store = Arc::new(Store::default());
     store.goes_away();
     let worker = Worker::on(&store);
-    // Never read: an empty Home would be taken for the real one.
+    // Never read: an empty Dashboard would be taken for the real one.
     assert_eq!(
         code(worker.keeper.stored().await),
         refusal::STATE_UNAVAILABLE
@@ -538,7 +538,7 @@ async fn a_state_that_came_back_empty_gets_home_again() {
         }
     };
     let written = tokio::time::timeout(Duration::from_secs(5), written).await;
-    written.expect("Home is written again");
+    written.expect("The Dashboard is written again");
     tending.abort();
     let restarted = Worker::on(&store);
     assert_eq!(restarted.shows().await, ["Today: chat"]);
@@ -623,7 +623,7 @@ async fn a_board_made_again_without_any_revision_begins_at_the_time() {
     let store = Arc::new(Store::default());
     // The scopes are claimed by whoever wrote it.
     Worker::on(&store).board().await;
-    store.put("cockpit_board/board", json!("Home"));
+    store.put("cockpit_board/board", json!("Dashboard"));
     let before = now_ms();
     let rev = Worker::on(&store).board().await.rev;
     assert!((before..=now_ms() + 1).contains(&rev), "{rev}");
@@ -646,7 +646,8 @@ async fn what_a_newer_worker_wrote_is_left_alone() {
 
 type Breaks = fn(&mut Value);
 
-/// Home with two views, the second changed last, and what is stored of it.
+/// The Dashboard with two views, the second changed last, and what is stored of
+/// it.
 async fn stored_home() -> (Arc<Store>, Worker, Value) {
     let store = Arc::new(Store::default());
     let worker = Worker::on(&store);
@@ -667,7 +668,7 @@ async fn a_board_that_cannot_be_read_is_made_again_of_its_changes_and_kept_aside
         ("a field", |raw| raw["board"]["rev"] = json!("three")),
         ("no views", |raw| raw["board"] = json!(null)),
         ("no changes", |raw| raw["changes"] = json!({})),
-        ("all of it", |raw| *raw = json!("Home")),
+        ("all of it", |raw| *raw = json!("Dashboard")),
     ];
     for (what, breaks) in broken {
         let (store, worker, mut raw) = stored_home().await;
@@ -753,11 +754,11 @@ async fn what_follows_a_board_made_again_is_the_newest_there_is() {
     behind.board().await;
     one.apply(add("folders"), "").await.unwrap();
     one.apply(add("agents"), "").await.unwrap();
-    store.put("cockpit_board/board", json!("Home"));
+    store.put("cockpit_board/board", json!("Dashboard"));
     behind.keeper.refresh().await.unwrap();
     let done = behind.apply(add("engine"), "").await.unwrap();
     let there = behind.shows().await;
-    store.put("cockpit_board/board", json!("Home"));
+    store.put("cockpit_board/board", json!("Dashboard"));
     let after = Worker::on(&store);
     assert_eq!(after.shows().await, there);
     assert!(after.board().await.rev > done.rev);
@@ -776,7 +777,7 @@ async fn what_follows_a_board_made_again_goes_past_changes_it_did_not_name() {
     behind.keeper.refresh().await.unwrap();
     behind.apply(add("engine"), "").await.unwrap();
     let there = behind.shows().await;
-    store.put("cockpit_board/board", json!("Home"));
+    store.put("cockpit_board/board", json!("Dashboard"));
     assert_eq!(Worker::on(&store).shows().await, there);
 }
 
@@ -808,10 +809,10 @@ async fn two_that_are_behind_do_not_make_two_boards_of_one_revision() {
     let three = Worker::on(&store);
     three.board().await;
     one.apply(add("agents"), "").await.unwrap();
-    store.put("cockpit_board/board", json!("Home"));
+    store.put("cockpit_board/board", json!("Dashboard"));
     three.keeper.refresh().await.unwrap();
     tokio::time::sleep(Duration::from_millis(5)).await;
-    store.put("cockpit_board/board", json!("Home"));
+    store.put("cockpit_board/board", json!("Dashboard"));
     two.keeper.refresh().await.unwrap();
     assert!(two.board().await.rev > three.board().await.rev);
 }
@@ -835,7 +836,7 @@ async fn an_old_board_that_is_broken_does_not_bring_its_revision_back() {
 async fn a_worker_that_is_behind_makes_the_board_again_above_what_devices_have() {
     let breaks: [(&str, Breaks); 2] = [
         ("a view", |raw| raw["board"]["views"][0]["items"] = json!(3)),
-        ("all of it", |raw| *raw = json!("Home")),
+        ("all of it", |raw| *raw = json!("Dashboard")),
     ];
     for (what, breaks) in breaks {
         let (store, one, _) = stored_home().await;
@@ -1100,7 +1101,7 @@ mod imports {
         // The same as a view there is.
         let (view, board) = bring(&worker, "Laptop", &["chat", "tmux"], true).await;
         assert_eq!((view, board.rev), (first.clone(), begin));
-        // Another order is another Home.
+        // Another order is another Dashboard.
         let (own, board) = bring(&worker, "Phone", &["tmux", "chat"], true).await;
         assert_eq!(
             shows(&board),

@@ -231,14 +231,14 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
         "Ana's Mac"
     );
 
-    // Nobody shows Home yet.
+    // Nobody shows the Dashboard yet.
     let nobody = call(
         &phone,
         "cockpit::dashboard::show",
         json!({ "view": "Today" }),
     )
     .await;
-    let nowhere = json!({ "device": null, "did": "No device shows Home now" });
+    let nowhere = json!({ "device": null, "did": "No device shows the Dashboard now" });
     assert_eq!(nobody.unwrap(), nowhere);
     let temp = json!({ "ops": [{ "op": "add_view", "name": "Sync", "temp": true }] });
     let refused = call_as_agent(&phone, "cockpit::dashboard::apply", temp.clone()).await;
@@ -300,7 +300,7 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
     assert_eq!(told["views"], done["views"]);
     assert_eq!(told["order"], json!([view]));
 
-    // Its view for an answer is the device's that looks at Home.
+    // Its view for an answer is the device's that looks at the Dashboard.
     let done = call_as_agent(&phone, "cockpit::dashboard::apply", temp)
         .await
         .unwrap();
@@ -396,7 +396,7 @@ async fn a_device_is_known_by_its_name() {
             .unwrap();
         assert_eq!(shown["device"]["id"], id);
     }
-    // Without a name: who came to Home last.
+    // Without a name: who came to the Dashboard last.
     let last = json!({ "clear": true });
     let last = call_as_agent(&iii, "cockpit::dashboard::show", last)
         .await
@@ -666,8 +666,8 @@ async fn the_person_is_only_who_is_known_to_be_one_of_their_apps() {
     assert_eq!(undone["change"]["ops"][0]["id"], "tmux");
 }
 
-/// A page that an agent made, on Home: the person puts it there, and the worker
-/// that has the page takes it off when it is gone.
+/// A page that an agent made, on the Dashboard: the person puts it there, and
+/// the worker that has the page takes it off when it is gone.
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
 async fn a_page_is_kept_by_the_person_and_taken_off_by_a_worker() {
@@ -749,8 +749,8 @@ fn phone(id: &str) -> Value {
     json!({ "id": id, "name": format!("Ana's {id}"), "form": "phone" })
 }
 
-/// Home's chat is the person's to choose, and the same on every device and
-/// after the worker is gone.
+/// The Dashboard's chat is the person's to choose, and the same on every device
+/// and after the worker is gone.
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
 async fn only_the_person_says_who_runs_the_chat_and_what_it_may_do() {
@@ -763,7 +763,7 @@ async fn only_the_person_says_who_runs_the_chat_and_what_it_may_do() {
         .await
         .unwrap();
     assert_eq!(first["may"]["act"], "ask");
-    // With nothing on Home yet.
+    // With nothing on the Dashboard yet.
     let ideas = json!([
         { "text": "What is waiting for me?" },
         { "text": "What has happened since yesterday?" },
@@ -820,7 +820,8 @@ async fn only_the_person_says_who_runs_the_chat_and_what_it_may_do() {
 }
 
 /// What a call needs is known before the person says yes to one: from the
-/// engine, which workers can do it, and from Home, what the phone shows.
+/// engine, which workers can do it, and from the Dashboard, what the phone
+/// shows.
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
 async fn a_call_with_the_chat_knows_what_the_device_shows() {
@@ -1070,7 +1071,7 @@ async fn home_outlives_the_worker_the_engine_and_state() {
     })
     .await;
 
-    // State goes: Home is read, and not changed.
+    // State goes: the Dashboard is read, and not changed.
     live.kill_state();
     live.until("State is gone", async || {
         call(&iii, "state::get", json!({ "scope": "a", "key": "b" }))
@@ -1121,7 +1122,7 @@ async fn a_state_that_keeps_nothing_gets_home_again() {
     live.kill_state();
     live.start_state("in_memory");
     let kept = get(&iii).await;
-    live.until("Home is written again", async || {
+    live.until("The Dashboard is written again", async || {
         let ask = json!({ "scope": "cockpit_board", "key": "board" });
         let stored = call(&iii, "cockpit::state::get", ask).await;
         stored.is_ok_and(|stored| stored["board"] == json!(kept))
@@ -1132,7 +1133,8 @@ async fn a_state_that_keeps_nothing_gets_home_again() {
     live.home_is_there(&iii).await;
     assert_eq!(get(&iii).await, kept);
 
-    // Both begin again: Home is empty, and goes on from a later revision.
+    // Both begin again: the Dashboard is empty, and goes on from a later
+    // revision.
     live.kill_state();
     live.kill_home();
     live.start_state("in_memory");
@@ -1498,7 +1500,7 @@ async fn the_widgets_of_a_worker_are_there_as_soon_as_it_is() {
         "a worker says to an agent what it may know"
     );
 
-    // The worker goes, and its widget stays on Home.
+    // The worker goes, and its widget stays on the Dashboard.
     acme.shutdown_async().await;
     live.until("it is offered no more", async || {
         let all = call(&iii, "cockpit::dashboard::widgets", json!({ "limit": 500 })).await;

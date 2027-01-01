@@ -1,7 +1,7 @@
-//! Home's own chat: one conversation per engine, the same on every device. It
-//! is an ordinary one of the harness. This worker keeps which it is, who runs
-//! it and what it may do, and hands the iii app all that a message of it needs
-//! ([`Chat::send`]).
+//! The Dashboard's own chat: one conversation per engine, the same on every
+//! device. It is an ordinary one of the harness. This worker keeps which it is,
+//! who runs it and what it may do, and hands the iii app all that a message of
+//! it needs ([`Chat::send`]).
 //!
 //! The choice is one record, written as the board is: if it is what it was,
 //! and on disk before anybody hears of it. Only the person's apps change it.
@@ -42,24 +42,23 @@ pub const HARNESSES_FN: &str = "cockpit::dashboard::chat::harnesses";
 pub const TALK_FN: &str = "cockpit::dashboard::chat::talk";
 pub const ON_CHANGED_FN: &str = "cockpit::dashboard::chat::on-changed";
 
-const GET_DESCRIPTION: &str = "For the iii app: Home's own chat, one on every device. Answers which conversation it is, \
-     who runs it, what it may do, and `send`: all that a harness::send of it takes besides the message, its key and \
-     options.metadata. With `check` it also says what stands in the way of the next message.";
-const SET_DESCRIPTION: &str = "For the iii app: the person chooses who runs Home's chat, what it may do by itself, what \
-     it asks about and what it never does, and how a call hangs up. What is left out stays. Another harness begins a new \
-     conversation, and the one before stays in Chats.";
+const GET_DESCRIPTION: &str = "For the iii app: the Dashboard's own chat, one on every device. Answers which \
+     conversation it is, who runs it, what it may do, and `send`: all that a harness::send of it takes besides the \
+     message, its key and options.metadata. With `check` it also says what stands in the way of the next message.";
+const SET_DESCRIPTION: &str = "For the iii app: the person chooses who runs the Dashboard's chat, what it may do by \
+     itself, what it asks about and what it never does, and how a call hangs up. What is left out stays. Another \
+     harness begins a new conversation, and the one before stays in Chats.";
 const FRESH_DESCRIPTION: &str = "For the iii app: begins a new conversation on Home, with the same choices. The one \
      before stays in Chats.";
-const HARNESSES_DESCRIPTION: &str = "For the iii app: who can run Home's chat, with whether each is told how Home works \
-     and how far what the chat may do holds it.";
-const TALK_DESCRIPTION: &str = "For the iii app: what a call with Home's chat needs. The answer goes as it is into \
-     voice::talk::start, and its `session_id` and `conversation` into voice::talk::options, which has the price and \
-     the question to the person. This starts no call.";
-const ON_CHANGED_DESCRIPTION: &str = "Home's chat is another conversation, or who runs it, what it may do or its call \
-     changed: observe it, then ask cockpit::dashboard::chat::get. Only the cockpit worker calls it.";
+const HARNESSES_DESCRIPTION: &str = "For the iii app: who can run the Dashboard's chat, with whether each is told how \
+     the Dashboard works and how far what the chat may do holds it.";
+const TALK_DESCRIPTION: &str = "For the iii app: what a call with the Dashboard's chat needs. The answer goes as it is \
+     into voice::talk::start, and its `session_id` and `conversation` into voice::talk::options, which has the price \
+     and the question to the person. This starts no call.";
+const ON_CHANGED_DESCRIPTION: &str = "The Dashboard's chat is another conversation, or who runs it, what it may do or \
+     its call changed: observe it, then ask cockpit::dashboard::chat::get. Only the cockpit worker calls it.";
 /// What whoever is no app of the person is told to do instead.
-const PERSONS: &str =
-    "Who runs Home's chat and what it may do is the person's to choose, in the chat itself";
+const PERSONS: &str = "Who runs the Dashboard's chat and what it may do is the person's to choose, in the chat itself";
 
 const PERSONS_CALL: &str = "A call is the person's to begin, on their own screen: it costs money and opens \
      their microphone";
@@ -88,7 +87,7 @@ const CALLS: [(&str, &str, &str, &str); 2] = [
 ];
 /// What the voice is told before the first word, as the person is asked about
 /// it: the text of `cockpit::dashboard::look`.
-const TOLD: &str = "what Home shows and the titles of the chats that work or wait for you";
+const TOLD: &str = "what the Dashboard shows and the titles of the chats that work or wait for you";
 
 /// Of the stored record.
 const VERSION: u32 = 1;
@@ -233,15 +232,15 @@ pub struct GetRequest {
     /// Looks also at whether the harness and the model are there, for
     /// `problem`: when the chat opens.
     pub check: Option<bool>,
-    /// The `id` that this device says in `cockpit::dashboard::here`: `ideas` are about the
-    /// view it shows. Left out: the one looking last.
+    /// The `id` that this device says in `cockpit::dashboard::here`: `ideas`
+    /// are about the view it shows. Left out: the one looking last.
     pub device: Option<String>,
 }
 
 /// Lines to change; the others stay.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct SomeLines {
-    /// Arrange Home.
+    /// Arrange the Dashboard.
     pub arrange: Option<May>,
     /// Read the engine.
     pub read: Option<May>,
@@ -276,8 +275,8 @@ pub struct HarnessesRequest {}
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct TalkRequest {
-    /// The `id` that this device says in `cockpit::dashboard::here`: the voice is told what
-    /// it shows. Left out: the one looking last.
+    /// The `id` that this device says in `cockpit::dashboard::here`: the voice
+    /// is told what it shows. Left out: the one looking last.
     pub device: Option<String>,
 }
 
@@ -358,7 +357,7 @@ fn problem(code: &str, message: impl Into<String>, way_out: &str) -> Problem {
     }
 }
 
-/// Home's chat.
+/// The Dashboard's chat.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Chat {
     pub rev: u64,
@@ -377,7 +376,7 @@ pub struct Chat {
     pub problem: Option<Problem>,
     pub began_at: u64,
     /// For the empty chat, of the view in front of the person: three, the last
-    /// of which changes Home.
+    /// of which changes the Dashboard.
     #[serde(default)]
     pub ideas: Vec<Idea>,
 }
@@ -469,11 +468,11 @@ pub struct Chats {
 fn unavailable(error: Unavailable) -> Refusal {
     let message = match error.perhaps_done {
         true => format!(
-            "nobody knows whether Home's chat was changed: {}. Open it again to see",
+            "nobody knows whether the Dashboard's chat was changed: {}. Open it again to see",
             error.why
         ),
         false => format!(
-            "Home's chat cannot be read or changed now: {}. Nothing was changed",
+            "The Dashboard's chat cannot be read or changed now: {}. Nothing was changed",
             error.why
         ),
     };
@@ -725,8 +724,8 @@ impl Chats {
         Ok(self.said(choice, false).await)
     }
 
-    /// A session was deleted: when it was Home's, another begins. A deleted id
-    /// is never used again. Anybody can say so, and it is looked at.
+    /// A session was deleted: when it was the Dashboard's, another begins. A
+    /// deleted id is never used again. Anybody can say so, and it is looked at.
     pub async fn deleted(&self, session_id: &str) -> Result<(), Refusal> {
         if self.choice().await?.session_id != session_id {
             return Ok(());
@@ -782,7 +781,7 @@ impl Chats {
                 send: chat.send,
                 brief,
                 about: TOLD.to_string(),
-                name: "Home".to_string(),
+                name: "the Dashboard".to_string(),
                 harness_name: name.unwrap_or_else(|| harnesses::name_of(&chat.who.harness)),
                 acts_alone,
             },
@@ -811,7 +810,7 @@ impl Chats {
                     TALK_MISSING,
                     worker,
                     format!(
-                        "Talking with Home needs the {worker} worker, and it is not running on this engine"
+                        "Talking with the Dashboard needs the {worker} worker, and it is not running on this engine"
                     ),
                 ));
             }
@@ -823,7 +822,7 @@ impl Chats {
                 TALK_OLD,
                 worker,
                 format!(
-                    "Update the {worker} worker to talk with Home: this one is older than that"
+                    "Update the {worker} worker to talk with the Dashboard: this one is older than that"
                 ),
             )),
         }
@@ -890,7 +889,7 @@ impl Chats {
             }
             Ok(None) => Some(problem(
                 "no_model",
-                "Choose a model for Home's chat: this engine has none for new chats.",
+                "Choose a model for the Dashboard's chat: this engine has none for new chats.",
                 "who",
             )),
             Err(gone) => gone,
@@ -971,7 +970,7 @@ impl Chats {
         };
         let Some(own) = all.iter().find(|harness| harness.id == who.harness) else {
             let message = format!(
-                "{} is not on this engine now. Its worker may be stopped; or choose who runs Home's chat.",
+                "{} is not on this engine now. Its worker may be stopped; or choose who runs the Dashboard's chat.",
                 harnesses::name_of(&who.harness)
             );
             return Some(problem("harness_gone", message, "who"));
@@ -1019,7 +1018,7 @@ fn refused(code: &'static str, worker: &str, message: String) -> Refusal {
 fn no_harness() -> Problem {
     problem(
         "harness_gone",
-        "The harness worker is not running on this engine, and Home's chat needs it.",
+        "The harness worker is not running on this engine, and the Dashboard's chat needs it.",
         "who",
     )
 }
@@ -1033,7 +1032,7 @@ fn stale(if_rev: Option<u64>, own: &Choice) -> Result<(), Refusal> {
         None => Ok(()),
         Some(rev) => {
             let message = format!(
-                "Home's chat is at revision {}, not {rev}: somebody changed it. Read it again",
+                "The Dashboard's chat is at revision {}, not {rev}: somebody changed it. Read it again",
                 own.rev
             );
             Err(Refusal::new(STALE, message))
@@ -1154,8 +1153,9 @@ fn send(choice: &Choice, who: &Who) -> Send {
     options.insert("functions".into(), functions);
     let mut metadata = json!({
         "home": { "v": 1 },
-        // It is "Home" whoever runs it: neither the harness nor an agent (Codex by
-        // the first message, Claude Code by the task) gives it another name.
+        // It is "Dashboard" whoever runs it: neither the harness nor an agent
+        // (Codex by the first message, Claude Code by the task) gives it
+        // another name.
         "title_manual": true,
         "surface": "home",
     });
@@ -1173,7 +1173,7 @@ fn send(choice: &Choice, who: &Who) -> Send {
         harness: who.harness.clone(),
         model: who.model.clone(),
         provider: who.provider.clone(),
-        session: json!({ "title": "Home", "kind": "user", "metadata": metadata }),
+        session: json!({ "title": "Dashboard", "kind": "user", "metadata": metadata }),
         options: Value::Object(options),
     }
 }

@@ -141,7 +141,9 @@ fn register_session_deleted(iii: &IIIClient, home: &Arc<Home>) -> FunctionRef {
                 Ok::<_, Error>(Heard { ok: true })
             }
         })
-        .description("Internal: begins another chat on Home when the one there is was deleted.")
+        .description(
+            "Internal: begins another chat on the Dashboard when the one there is was deleted.",
+        )
         .metadata(json!({ "internal": true })),
     )
 }

@@ -239,7 +239,7 @@ fn done_ops_repeat_and_undo() {
         if !case.undo {
             assert_eq!(same.board, done.board, "{}: again", case.name);
         }
-        // Home keeps one view: the first one ever does not go.
+        // The Dashboard keeps one view: the first one ever does not go.
         if case.board.views.is_empty() {
             continue;
         }
