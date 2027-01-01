@@ -387,6 +387,11 @@ jobs:
         if: matrix.worker == 'voice'
         run: sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
 
+      # image-resize compiles libjpeg-turbo, whose x86-64 SIMD is NASM assembly.
+      - name: Provision libjpeg-turbo build tools (image-resize)
+        if: matrix.worker == 'image-resize'
+        run: sh scripts/provision-build-tools.sh
+
       - name: Run clippy
         if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun'
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
@@ -409,10 +414,13 @@ jobs:
       # iii-cloud: its real-engine tests (delivery, traces: a secret value is
       # not recorded) need III_ENGINE_BIN. harness: so do its *_engine tests
       # (observers, accounts, the ask relay), two of them an iii 0.28 or later
-      # (tests/support/engine.rs). Under CI=true they fail without it.
-      # computer: tests/snapshots_engine.rs does, too.
-      - name: Install pinned iii engine (iii-cloud, harness, computer)
-        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness' || matrix.worker == 'computer'
+      # (tests/support/engine.rs). provider-claude-code: so does its test of
+      # who receives an install's status (src/register.rs). widgets: a widget
+      # from the agent that writes it to the finger that touches it
+      # (tests/whole.rs). computer: so does tests/snapshots_engine.rs. Under
+      # CI=true they fail without it.
+      - name: Install pinned iii engine (iii-cloud, harness, provider-claude-code, widgets, computer)
+        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness' || matrix.worker == 'provider-claude-code' || matrix.worker == 'widgets' || matrix.worker == 'computer'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           III_RELEASE_TAG: ${{ matrix.worker == 'harness' && 'iii/v0.28.0' || env.III_RELEASE_TAG }}
