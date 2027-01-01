@@ -240,11 +240,16 @@ pub(crate) fn wrote(running: Option<&str>, entry_id: &str) -> bool {
     running.is_some_and(|turn_id| entry_id.starts_with(&format!("e_{turn_id}_")))
 }
 
-/// Whether `entry` is of the turn `turn_id`, by its id or, for a worker that
-/// names its entries otherwise, by what it says of itself.
+/// Whether `entry` is of the turn `turn_id`: what it says of itself counts, and
+/// only for an entry that says nothing the turn that its id is named after.
 fn is_of(turn_id: &str, entry: &Value) -> bool {
-    let entry_id = entry["entry_id"].as_str().unwrap_or_default();
-    wrote(Some(turn_id), entry_id) || entry["origin"]["turn_id"] == turn_id
+    match entry["origin"]["turn_id"].as_str() {
+        Some(of) => of == turn_id,
+        None => wrote(
+            Some(turn_id),
+            entry["entry_id"].as_str().unwrap_or_default(),
+        ),
+    }
 }
 
 /// What of the chat isn't finished, so that no copy may hold it.
@@ -546,5 +551,17 @@ mod tests {
         assert!(!wrote(Some("t_1"), "e_t_10_0_assistant"));
         assert!(!wrote(Some("t_1"), "e_u1"));
         assert!(!wrote(None, "e_t_1_0_assistant"));
+    }
+
+    #[test]
+    fn what_an_entry_says_of_its_turn_counts_before_its_id() {
+        let entry = |id: &str, origin: Value| json!({ "entry_id": id, "origin": origin });
+        let by_id = entry("e_t_1_0_assistant", Value::Null);
+        assert!(is_of("t_1", &by_id));
+        assert!(!is_of("t_2", &by_id));
+        let says = entry("e_t_1_0_assistant", json!({ "turn_id": "t_2" }));
+        assert!(!is_of("t_1", &says));
+        assert!(is_of("t_2", &says));
+        assert!(is_of("t_3", &entry("cc_1", json!({ "turn_id": "t_3" }))));
     }
 }
