@@ -172,6 +172,9 @@ pub struct StatusChangedEvent {
     /// Why the turn failed, as a code: `SessionMeta.status_failure`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_failure: Option<StatusFailure>,
+    /// Since when the session has this status: `SessionMeta.status_since`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_since: Option<i64>,
     pub timestamp: i64,
 }
 

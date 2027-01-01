@@ -101,6 +101,8 @@ type SessionMeta = {
   status_failure?: { code: string; resets_at_ms?: number };
                                           // why the last turn failed, on "error" only:
                                           // "llm.usage_limit" with the limit's reset
+  status_since?: number;                  // when the status last changed (ms); not moved by a
+                                          // new reason, a rename or a message
   kind: SessionKind;                      // who the session is for; fixed at creation
                                           // ("user" for records written before it existed)
   harness?: string;                       // the harness that runs it ("iii", "claude-code"); set at
@@ -525,7 +527,7 @@ match.
 | `session::on-created` | create / ensure-created / fork | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, status, forked_from?, created_at, session_metadata? }` |
 | `session::on-message-added` | an entry was appended | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, parent_id, message?, custom?, origin?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | a message's content changed | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
-| `session::on-status-changed` | status (or its reason or failure) actually changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, status, previous_status, status_reason?, status_failure?, timestamp, session_metadata? }` |
+| `session::on-status-changed` | status (or its reason or failure) actually changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, status, previous_status, status_reason?, status_failure?, status_since?, timestamp, session_metadata? }` |
 | `session::on-meta-updated` | title/description/metadata or harness changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
 | `session::on-deleted` | session removed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, timestamp, session_metadata? }` |
 

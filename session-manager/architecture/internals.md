@@ -102,7 +102,8 @@ one is a regression even if all types still line up):
    one `working` stretch). `status_reason` is stored with `error` (failure
    cause), `working` (phase detail), and `done` (terminal detail such as a
    user stop); `idle` clears it. `status_failure` (`{ code, resets_at_ms? }`)
-   is stored with `error` only.
+   is stored with `error` only. `status_since` moves only when the status
+   itself becomes another one.
 8. **`set_meta` replaces `metadata` wholesale** when supplied (it is the
    tenancy hook; merging would leak stale keys). An all-`None` request is a
    silent no-op.

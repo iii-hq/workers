@@ -376,6 +376,7 @@ impl SessionService {
             status: SessionStatus::Idle,
             status_reason: None,
             status_failure: None,
+            status_since: None,
             kind: req.kind.unwrap_or_default(),
             harness,
             metadata: req.metadata,
@@ -435,6 +436,7 @@ impl SessionService {
             status: SessionStatus::Idle,
             status_reason: None,
             status_failure: None,
+            status_since: None,
             kind: req.kind.unwrap_or_default(),
             harness,
             metadata: req.metadata,
@@ -1189,6 +1191,11 @@ impl SessionService {
         if !only_the_failure {
             meta.updated_at = self.clock.now_ms();
         }
+        // Only another status begins a new stretch: a working turn changes
+        // its reason all the time.
+        if previous_status != meta.status {
+            meta.status_since = Some(meta.updated_at);
+        }
         self.store.put_meta(&meta).await?;
 
         let event = EmittableEvent {
@@ -1198,6 +1205,7 @@ impl SessionService {
                 previous_status,
                 status_reason: meta.status_reason.clone(),
                 status_failure: meta.status_failure.clone(),
+                status_since: meta.status_since,
                 timestamp: meta.updated_at,
             }),
             session_metadata: meta.metadata.clone(),
@@ -2375,6 +2383,7 @@ impl SessionService {
             status: SessionStatus::Idle,
             status_reason: None,
             status_failure: None,
+            status_since: None,
             // A fork of an automation/e2e run is still that kind of run.
             kind: source.kind,
             // A fork continues the same transcript, so the same harness runs it.

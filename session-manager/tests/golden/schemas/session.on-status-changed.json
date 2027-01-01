@@ -73,6 +73,14 @@
           "null"
         ]
       },
+      "status_since": {
+        "description": "Since when the session has this status: `SessionMeta.status_since`.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "timestamp": {
         "format": "int64",
         "type": "integer"
@@ -157,6 +165,14 @@
         "description": "Short lifecycle detail retained on `working`, `done`, and `error`.",
         "type": [
           "string",
+          "null"
+        ]
+      },
+      "status_since": {
+        "description": "Since when the session has this status: `SessionMeta.status_since`.",
+        "format": "int64",
+        "type": [
+          "integer",
           "null"
         ]
       },

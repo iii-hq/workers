@@ -828,6 +828,12 @@ pub struct SessionMeta {
     /// written before this field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_failure: Option<StatusFailure>,
+    /// When the status last changed, in milliseconds since epoch. A new reason
+    /// or failure of the same status, a rename or a message leaves it. Absent
+    /// until the first change, on a fork, and on records written before this
+    /// field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_since: Option<i64>,
     /// Who the session is for (`user` by default, `automation`, `e2e`). Fixed
     /// at creation — `session::set-meta` never changes it. Records written
     /// before this field existed read back as `user`.
@@ -1170,6 +1176,7 @@ mod tests {
             status: SessionStatus::Idle,
             status_reason: None,
             status_failure: None,
+            status_since: None,
             kind: SessionKind::User,
             harness: None,
             metadata: None,
