@@ -3,8 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { LimitWaitEntry } from '@/hooks/use-limit-wait-entry'
-import { limitLine } from './limit-line'
-import { ThreadNow } from './ThreadNow'
+import { LimitLine } from './limit-line'
 
 let host: HTMLDivElement
 let root: Root
@@ -36,10 +35,7 @@ const limit: LimitWaitEntry = {
 const show = (patch: Partial<LimitWaitEntry> = {}, readOnly = false) =>
   act(async () =>
     root.render(
-      <ThreadNow
-        attention={null}
-        lines={[limitLine({ ...limit, ...patch }, readOnly)]}
-      />,
+      <LimitLine limit={{ ...limit, ...patch }} readOnly={readOnly} />,
     ),
   )
 const buttons = () => [...host.querySelectorAll('button')]
@@ -102,15 +98,13 @@ it('leaves the keyboard in the chat when the line goes', async () => {
     act(async () =>
       root.render(
         <section tabIndex={-1}>
-          <ThreadNow
-            attention={null}
-            lines={line ? [limitLine({ ...limit, ...patch }, false)] : []}
-          />
+          {line && <LimitLine limit={{ ...limit, ...patch }} />}
         </section>,
       ),
     )
   await chat(true)
   button('Try now')?.focus()
+  await act(async () => button('Try now')?.click())
   await chat(false)
   expect(document.activeElement).toBe(host.querySelector('section'))
   // The line stays, with nothing left to press.

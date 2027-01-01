@@ -12,7 +12,7 @@
  * reset" and "Try again"; a reading's card goes once its reset passed.
  *
  * Where the harness keeps a record of the chat's limit (`harness::usage-limits::*`),
- * the end of the chat says when the limit is back and offers to try again. A
+ * the message box says when the limit is back and offers to try again. A
  * failed card then keeps to what only it can do, the other accounts (`told`),
  * and goes while an answer tries the limit and once the record says that it is
  * back: the failure's own time may have been wrong.

@@ -65,6 +65,7 @@ import { Composer } from './Composer'
 import { $createFileMentionNode } from './lexical/FileMentionNode'
 import { $createFunctionMentionNode } from './lexical/FunctionMentionNode'
 import { $createSlashCommandNode } from './lexical/SlashCommandNode'
+import { LimitLine } from './waiting/limit-line'
 
 /** Stand-in for the shell worker's quick-open search: a fixed tree,
     subsequence-filtered, so the `@` and `#` menus have files to show. */
@@ -250,6 +251,28 @@ type Story = StoryObj
 export const Default: Story = {
   name: 'default (empty)',
   render: () => <ComposerHarness />,
+}
+
+export const UsageLimit: Story = {
+  render: () => (
+    <div className="@container mx-auto max-w-190">
+      <LimitLine
+        limit={{
+          line: 'Usage limit reached. Carries on at 21:30',
+          actions: [
+            { action: 'dont-wait', label: "Don't wait" },
+            { action: 'try-now', label: 'Try now' },
+          ],
+          waits: true,
+          untilMs: Date.now() + 3600000,
+          busy: false,
+          error: null,
+          press: fn(),
+        }}
+      />
+      <ComposerHarness />
+    </div>
+  ),
 }
 
 /** Auto mode carries a gear to the allowlist that decides what it runs. */

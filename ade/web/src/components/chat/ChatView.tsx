@@ -355,8 +355,7 @@ import {
 } from './use-queued-edits'
 import { VoiceSetupMic } from './VoiceSetupMic'
 import { WelcomeHandoff } from './WelcomeHandoff'
-import { limitLine } from './waiting/limit-line'
-import { ThreadNow } from './waiting/ThreadNow'
+import { LimitLine } from './waiting/limit-line'
 
 /**
  * Order the header's injected chips deterministically. The registry appends
@@ -5263,21 +5262,15 @@ export function ChatView({
                       <BackgroundStoreContext.Provider value={backgroundStore}>
                         <MessageList
                           messages={shownMessages}
-                          now={
-                            limitWait ? (
-                              <ThreadNow
-                                key={conversation.id}
-                                attention={null}
-                                lines={[limitLine(limitWait, readOnly)]}
-                              />
-                            ) : undefined
-                          }
                           header={
                             side && shownMessages.length === 0
                               ? side.empty
                               : continuedEmpty
                                 ? continuedLine
-                                : undefined
+                                : // The bar on the message box says why nothing is here.
+                                  limitWait
+                                  ? null
+                                  : undefined
                           }
                           startedBy={startedByLine(
                             conversation.sessionMetadata,
@@ -5365,13 +5358,14 @@ export function ChatView({
                 store={backgroundStore}
                 onShowInTranscript={showBackgroundCall}
               />
+              {limitWait && <LimitLine limit={limitWait} readOnly />}
               <p className="text-sm text-ink-faint">
                 This conversation is read-only.
               </p>
             </div>
           </footer>
         ) : (
-          <footer className={footerPad}>
+          <footer className={footerPad} tabIndex={-1}>
             {fileOpenError ? (
               <p
                 role="alert"
@@ -5545,6 +5539,9 @@ export function ChatView({
                   }
                 />
               ) : null}
+              {limitWait && (
+                <LimitLine key={conversation.id} limit={limitWait} />
+              )}
               <Composer
                 attachmentSessionId={conversation.id}
                 projectColor={composerProjectColor}

@@ -51,10 +51,11 @@ vi.mock('./MessageList', async (importOriginal) => {
   const { LastFailureContext } = await import('@/lib/limit-card')
   return {
     ...(await importOriginal<object>()),
-    MessageList: ({ now }: { now?: React.ReactNode }) => (
-      <div data-last-failure={JSON.stringify(useContext(LastFailureContext))}>
-        {now}
-      </div>
+    MessageList: ({ header }: { header?: React.ReactNode }) => (
+      <div
+        data-last-failure={JSON.stringify(useContext(LastFailureContext))}
+        data-welcomes={header === undefined || undefined}
+      />
     ),
   }
 })
@@ -147,7 +148,7 @@ async function open(limits: boolean, record: LimitWait | null) {
   })
 }
 
-const line = () => host.querySelector('[data-last-failure]')?.textContent ?? ''
+const line = () => host.querySelector('[data-limit-line]')?.textContent ?? ''
 const told = () =>
   JSON.parse(
     host.querySelector<HTMLElement>('[data-last-failure]')?.dataset
@@ -160,6 +161,14 @@ const header = () =>
 
 it('waits at its limit: the line, the header and the failure say so', async () => {
   await open(true, waiting)
+  const bars = host.querySelectorAll('[data-limit-line]')
+  expect(bars).toHaveLength(1)
+  expect(host.querySelector('[data-last-failure]')?.contains(bars[0])).toBe(
+    false,
+  )
+  expect(bars[0].nextElementSibling).toBe(host.querySelector('textarea'))
+  // Nor does an empty chat ask what to build while it waits.
+  expect(host.querySelector('[data-welcomes]')).toBeNull()
   // At a time today or tomorrow, by when this runs.
   expect(line()).toContain('Carries on')
   expect(line()).toContain('Try now')

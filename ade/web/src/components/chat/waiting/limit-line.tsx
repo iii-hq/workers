@@ -1,22 +1,57 @@
 import { Hourglass } from '@iii-workers/icons'
 import { useLayoutEffect, useRef } from 'react'
+import { ComposerBanner } from '@/components/ui/ComposerBanner'
+import { Pressable } from '@/components/ui/Pressable'
 import type { LimitWaitEntry } from '@/hooks/use-limit-wait-entry'
-import { InlineButton, type ThreadNowItem } from './ThreadNow'
 
-/** The line of a chat that stands at its usage limit, with what the person can do. */
-export function limitLine(
-  limit: LimitWaitEntry,
-  readOnly: boolean,
-): ThreadNowItem {
-  return {
-    id: 'limit',
-    icon: <Hourglass />,
-    title: limit.line,
-    wraps: true,
-    live: true,
-    problem: limit.error ?? undefined,
-    actions: readOnly ? undefined : <LimitActions limit={limit} />,
-  }
+export function LimitLine({
+  limit,
+  readOnly = false,
+}: {
+  limit: LimitWaitEntry
+  readOnly?: boolean
+}) {
+  const { line, error } = limit
+  const split = line.indexOf('. ')
+  const status = (
+    <span role="status" className="min-w-0 break-words">
+      {split < 0 ? (
+        line
+      ) : (
+        <>
+          {line.slice(0, split)}
+          <span className="sr-only">.</span>{' '}
+          <span className="text-ink-faint">{line.slice(split + 2)}</span>
+        </>
+      )}
+    </span>
+  )
+  const problem = error && (
+    <p role="alert" className="px-3 break-words text-alert">
+      {error}
+    </p>
+  )
+  if (readOnly)
+    return (
+      <div data-limit-line="" className="text-sm">
+        {status}
+        {problem}
+      </div>
+    )
+  return (
+    <ComposerBanner.Root data-limit-line="">
+      <ComposerBanner.Row className="flex-wrap">
+        <ComposerBanner.Content className="basis-auto">
+          <span className="flex min-w-0 items-center gap-2 py-1.5 pe-2">
+            <Hourglass aria-hidden className="size-4 shrink-0 text-ink-faint" />
+            {status}
+          </span>
+        </ComposerBanner.Content>
+        <LimitActions limit={limit} />
+      </ComposerBanner.Row>
+      {problem}
+    </ComposerBanner.Root>
+  )
 }
 
 function LimitActions({ limit }: { limit: LimitWaitEntry }) {
@@ -51,14 +86,18 @@ function LimitActions({ limit }: { limit: LimitWaitEntry }) {
     }
   }, [])
   return (
-    <span ref={buttonsRef} className="contents">
+    <span
+      ref={buttonsRef}
+      className="ms-auto flex max-w-full flex-wrap justify-end"
+    >
       {limit.actions.map(({ action, label }, place) => (
-        <InlineButton
+        <Pressable
           // By its place: a press replaces the buttons, and the focus stays
           // on the one that stands there next.
           // biome-ignore lint/suspicious/noArrayIndexKey: as above
           key={place}
-          disabled={limit.busy}
+          aria-disabled={limit.busy || undefined}
+          className="min-h-control-touch min-w-control-touch cursor-pointer rounded-md px-2 font-medium hover:underline aria-disabled:cursor-default aria-disabled:opacity-50"
           onFocus={(event) => {
             focusedRef.current = event.currentTarget
           }}
@@ -67,10 +106,10 @@ function LimitActions({ limit }: { limit: LimitWaitEntry }) {
             if (document.activeElement === event.currentTarget) return
             focusedRef.current = null
           }}
-          onClick={() => void limit.press(action)}
+          onClick={limit.busy ? undefined : () => void limit.press(action)}
         >
           {label}
-        </InlineButton>
+        </Pressable>
       ))}
     </span>
   )

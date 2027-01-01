@@ -104,7 +104,7 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
-- **A chat at its usage limit says so at its end, with what you can do.** "Usage limit reached. Carries
+- **A chat at its usage limit says so on the message box, with what you can do.** "Usage limit reached. Carries
   on at 23:00" with "Don't wait" and "Try now", or "Back at 23:00" with "Carry on at 23:00" where it
   doesn't go on by itself. The card of the failure asks for nothing while the chat waits, once the
   limit is back, or after the chat has tried again. For a Claude Code account the card above the

@@ -338,17 +338,6 @@ describe('liveAppendedKeys', () => {
   })
 })
 
-describe('MessageList now', () => {
-  it('says what the chat does where no message is loaded', () => {
-    const empty = renderToStaticMarkup(<MessageList messages={[]} />)
-    const waits = renderToStaticMarkup(
-      <MessageList messages={[]} now={<p>Carries on at 23:00</p>} />,
-    )
-    expect(empty).not.toContain('Carries on')
-    expect(waits).toContain('Carries on at 23:00')
-  })
-})
-
 /* The loaded window's top edge: the row above the first message says where
    the history stands, and placeholders from a paged read still count in
    the group's disclosure and render as skeletons rather than empty panes. */
