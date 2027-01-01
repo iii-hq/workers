@@ -193,6 +193,7 @@ mod tests {
 
     fn extension(id: &str, digests: &[(&str, Option<&str>)]) -> ResolvedAgent {
         ResolvedAgent {
+            iiis_words: false,
             identity: AgentIdentity {
                 id: id.into(),
                 name: None,

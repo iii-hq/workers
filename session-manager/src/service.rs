@@ -66,6 +66,7 @@ use crate::names;
 use crate::pagination::{self, BlockKind};
 use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
 use crate::store::{EntrySummary, SessionStore, StoreError};
+use crate::stored_keys::keep_stored;
 use crate::types::{
     AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, RawJson, Role,
     SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, metadata_matches,
@@ -1066,9 +1067,9 @@ impl SessionService {
             meta.description = description;
         }
         if let Some(mut metadata) = req.metadata {
-            // A supplied metadata object replaces the stored one, all but
-            // `archived_at`: only archive/unarchive write it (chat-archive P1).
-            archive::keep_archived_at(meta.metadata.as_ref(), &mut metadata);
+            // A supplied metadata object replaces the stored one, all but the
+            // keys that others write while a client holds its copy.
+            keep_stored(meta.metadata.as_ref(), &mut metadata);
             meta.metadata = Some(metadata);
         }
         let now = self.clock.now_ms();
@@ -5177,6 +5178,80 @@ mod tests {
             .await
             .expect("set-meta");
         assert_eq!(archive::archived_at(&resp.meta), None);
+    }
+
+    /// A whole-map write from a client that holds an old copy, or that has
+    /// never heard of the key, leaves `context_kept` as it is; `patch-meta`
+    /// changes it and removes it.
+    #[tokio::test]
+    async fn set_meta_keeps_what_is_kept_in_the_context() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = session_with(&service, "c", serde_json::json!({ "model": "a" }), &[]).await;
+        let set = |metadata: serde_json::Value| SetMetaRequest {
+            session_id: id.clone(),
+            title: None,
+            description: None,
+            metadata: metadata.as_object().cloned(),
+        };
+        let patch = |set: serde_json::Value, unset: Option<Vec<String>>| PatchMetaRequest {
+            session_id: id.clone(),
+            title: None,
+            description: None,
+            set: set.as_object().cloned(),
+            unset,
+            touch: None,
+        };
+        let is = |meta: &SessionMeta, metadata: serde_json::Value| {
+            assert_eq!(serde_json::json!(meta.metadata), metadata);
+        };
+        let (one, two) = (
+            serde_json::json!([{ "kind": "note", "id": "n_1" }]),
+            serde_json::json!([{ "kind": "note", "id": "n_1" }, { "kind": "note", "id": "n_2" }]),
+        );
+
+        // None is stored: the map of a client whose copy still has one
+        // doesn't bring it back.
+        let (resp, _) = service
+            .set_meta(set(
+                serde_json::json!({ "model": "b", "context_kept": one }),
+            ))
+            .await
+            .expect("set-meta");
+        is(&resp.meta, serde_json::json!({ "model": "b" }));
+
+        let (resp, _) = service
+            .patch_meta(patch(serde_json::json!({ "context_kept": two }), None))
+            .await
+            .expect("patch-meta");
+        let stored = serde_json::json!({ "model": "b", "context_kept": two });
+        is(&resp.meta, stored);
+
+        // Without the key, and with another value: both as stored.
+        for given in [
+            serde_json::json!({ "model": "c" }),
+            serde_json::json!({ "model": "c", "context_kept": one }),
+            serde_json::json!({ "model": "c", "context_kept": null }),
+        ] {
+            let (resp, _) = service.set_meta(set(given)).await.expect("set-meta");
+            let stored = serde_json::json!({ "model": "c", "context_kept": two });
+            is(&resp.meta, stored);
+        }
+
+        let (resp, _) = service
+            .patch_meta(patch(serde_json::json!({ "context_kept": one }), None))
+            .await
+            .expect("patch-meta");
+        let stored = serde_json::json!({ "model": "c", "context_kept": one });
+        is(&resp.meta, stored);
+        let (resp, _) = service
+            .patch_meta(patch(
+                serde_json::json!({}),
+                Some(vec!["context_kept".to_string()]),
+            ))
+            .await
+            .expect("patch-meta");
+        is(&resp.meta, serde_json::json!({ "model": "c" }));
     }
 
     #[tokio::test]
