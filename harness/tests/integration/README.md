@@ -4,7 +4,8 @@ Deterministic public-path regression tests for the harness. Each scenario
 boots a fresh isolated stack with the latest published `iii@rc` engine and the real queue,
 session-manager, context-manager, iii-directory, state, database, and harness
 workers. Only the `router::*` model boundary is replaced by a strict scripted
-worker.
+worker. A scenario that sets approval rules (INT-060) also runs the real
+approval-gate worker.
 
 No provider key or network access is required.
 
@@ -67,6 +68,7 @@ No provider key or network access is required.
 | INT-057 | `todo-ends-turn` | direct | a `harness::todo` list with no open item, beside reply text, is answered by the turn loop and ends the turn on the reply with one model call; `harness::status` holds the closed list |
 | INT-058 | `todo-after-compaction` | direct | after a `compaction` record with a `null` boundary summarised the todo call away, the next step gets the stored open list once as a user-role notice after the new message (one `model_notice` with `kind: "todo"`); the following turn still holds that notice and is not told again |
 | INT-059 | `todo-deny-removes-tool` | direct | a send that denies `harness::todo` is not offered it, its policy line ends "Deny-listed on top: harness::todo.", and a forged call is refused with `details.error: "policy_denied"` and stores no list |
+| INT-060 | `observer-real-approval-gate` | direct | with the real approval gate and a rule that allows `mail::search` only while a call names no `account`, the agent may observe it: another worker's search without an account notifies it, two with one are held back (no notification, one `observer_fired` record that says why, the observer stays) and the next search without one notifies it again. An observer of `state::get`, which the gate calls for the session's settings, hears the probe's read and none of the gate's |
 | INT-079 | `attachment-names` | direct | a message's file tokens reach the router as the files' names, and each picture right behind its own note, whatever order the blocks came in; a later mention keeps the token beside the name, and every request extends the one before it; after a compaction the kept turn is sent as it was, and the files only the summary has keep their names |
 | INT-080 | `compaction-keeps-question` | direct | a forced compaction keeps the last question although the harness logged a notice right after it: only the turn before is summarised, and the next request has the question, the notice and the answer as they were sent |
 | UI-001 | `console-streamed-text` | playground | a message sent by the Console streams to durable completion |
@@ -86,12 +88,16 @@ visible at the call site. Builders compile directly to the runtime types; there
 is no YAML, macro layer, inferred history, or generic authored-scenario
 compiler.
 
-Two builders reach outside the stack's workers. A stand-in function
+Three builders reach outside the stack's workers. A stand-in function
 (`stand_in_function`) is registered by the probe before the harness starts
 and answers every call with a fixed value, standing in for a worker the stack
 does not run (INT-048's `tmux::accounts::list`). A setup call (`setup_call`)
 runs once the harness is ready and before the send, and its response must
 contain the expected subset (INT-048's `harness::projects::create`).
+Approval rules (`approval_rules`) start the real approval gate once the
+harness is ready, with those rules in its `--config` seed, and the run goes on
+when the harness asks it about calls (INT-060). No other scenario runs the
+gate.
 
 ## Run the direct scenarios
 
