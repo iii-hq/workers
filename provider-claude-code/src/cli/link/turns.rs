@@ -77,7 +77,7 @@ pub struct Turns {
     /// Claude Code names the messages it answers.
     names: bool,
     /// The person pressed Stop.
-    stopping: bool,
+    stopping: Option<Id>,
     /// The answer to a card ends the open turn.
     cut: bool,
     /// The plan's limit is reached, as the provider said last.
@@ -94,9 +94,11 @@ impl Turns {
     /// A message was sent into the running turn, or the one about to begin.
     /// With none, or one that is being stopped, it gets its own.
     pub fn steered(&mut self, uuid: &str) {
+        if self.stopping() {
+            return self.sent(uuid);
+        }
         match &mut self.open {
-            Some(open) if !self.stopping => open.unread.push(uuid.into()),
-            Some(_) => self.sent(uuid),
+            Some(open) => open.unread.push(uuid.into()),
             None if self.waiting.is_empty() => self.sent(uuid),
             None => self.early.push(uuid.into()),
         }
@@ -106,12 +108,16 @@ impl Turns {
     /// request (`interrupt`) has to say `cancel_queued`: Claude Code would else
     /// go on with the messages this gives back as [`Step::Unread`].
     pub fn stop(&mut self) {
-        self.stopping = self.running();
+        self.stopping = self
+            .open
+            .as_ref()
+            .map(|open| open.id.clone())
+            .or_else(|| self.waiting.first().cloned().map(Id::Message));
     }
 
     /// Whether what [`Turns::stop`] was called for still runs.
     pub fn stopping(&self) -> bool {
-        self.stopping
+        self.stopping.is_some()
     }
 
     /// The answer to a card says that the turn that asked ends (`interrupt`).
@@ -189,13 +195,16 @@ impl Turns {
     pub fn gone(&mut self) -> Vec<Step> {
         let mut steps = Vec::new();
         if let Some(open) = &mut self.open {
-            let end = open.held.take().unwrap_or(match self.stopping {
-                true => End::Stopped { by_person: true },
-                false => End::Failed(Failure::gone()),
+            let end = open.held.take().unwrap_or_else(|| {
+                if self.stopping.as_ref() == Some(&open.id) {
+                    End::Stopped { by_person: true }
+                } else {
+                    End::Failed(Failure::gone())
+                }
             });
             self.end(end, &mut steps);
         }
-        self.stopping = false;
+        self.stopping = None;
         let left = self.waiting.drain(..).chain(self.early.drain(..));
         steps.extend(left.map(Step::Unread));
         steps
@@ -267,7 +276,9 @@ impl Turns {
         if take(&mut self.waiting, uuid) || take(&mut self.early, uuid) {
             steps.push(Step::Unread(uuid.into()));
             // Stopped before it began: the next one is not.
-            self.stopping &= self.running();
+            if matches!(&self.stopping, Some(Id::Message(id)) if id == uuid) {
+                self.stopping = None;
+            }
             return;
         }
         let Some(open) = &mut self.open else {
@@ -322,14 +333,15 @@ impl Turns {
         }
         let reason = message["terminal_reason"].as_str().unwrap_or_default();
         let aborted = reason.starts_with("aborted");
-        let stopped = self.stopping || self.cut;
+        let stopping = self.stopping.as_ref() == Some(&open.id);
+        let stopped = stopping || self.cut;
         if aborted && !stopped && open.answers.len() + open.unread.len() > 1 {
             // Cut short for a message sent into it, and it goes on with that.
             return;
         }
-        let end = if aborted || self.stopping {
+        let end = if aborted || stopping {
             End::Stopped {
-                by_person: self.stopping,
+                by_person: stopping,
             }
         } else {
             match failure(message, open.error.as_deref(), self.at_limit) {
@@ -339,7 +351,7 @@ impl Turns {
         };
         // Claude Code has it and reads it next, after a failure too, and after
         // a card: only a Stop gives it back.
-        let given_back = matches!(end, End::Stopped { .. }) && (self.stopping || !self.cut);
+        let given_back = matches!(end, End::Stopped { .. }) && (stopping || !self.cut);
         if !open.unread.is_empty() && !given_back {
             self.cut = false;
             open.held = Some(end);
@@ -352,7 +364,9 @@ impl Turns {
         let Some(open) = self.open.take() else {
             return;
         };
-        self.stopping = false;
+        if self.stopping.as_ref() == Some(&open.id) {
+            self.stopping = None;
+        }
         self.cut = false;
         steps.extend(open.unread.into_iter().map(Step::Unread));
         steps.push(Step::Ended(open.id, end));

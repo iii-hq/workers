@@ -257,6 +257,20 @@ fn after_a_failure_the_message_is_still_claudes() {
 }
 
 #[test]
+fn a_steer_after_stop_gets_its_own_answer() {
+    let mut told = Told::default();
+    told.send("a").life("a", "queued").turns.stop();
+    told.steer("b").life("a", "cancelled");
+    assert!(!told.turns.stopping());
+    told.life("b", "started")
+        .reply()
+        .done(json!(["b"]))
+        .life("b", "completed");
+    assert_eq!(told.all, ["m1 unread", "m2 begins", "m2 says", "m2 done"]);
+    assert!(!told.turns.running());
+}
+
+#[test]
 fn stop_says_who_and_gives_back_the_rest() {
     let aborted = || {
         json!({ "type": "result", "subtype": "error_during_execution", "is_error": true,
