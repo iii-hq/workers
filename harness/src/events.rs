@@ -151,6 +151,10 @@ pub struct TurnCompletedEvent {
     pub parent: Option<ParentLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// The chat whose agent stopped the turn (`cancelled`). Absent when a
+    /// person did, and when nobody knows who.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<crate::calling_chat::Sender>,
     /// The latest generation's context accounting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<crate::context_snapshot::ContextSnapshotV1>,
@@ -457,6 +461,16 @@ impl TurnEvents {
             crate::functions::harnesses::ON_MODELS_CHANGED_DESC,
             schema_value::<crate::functions::harnesses::ModelsChangedEvent>(),
         );
+        // Listed as internal: the apps look for it there, and an agent
+        // neither calls nor observes it.
+        iii.register_function(
+            crate::background::ON_CHANGED_ID,
+            event_registration(
+                crate::background::ON_CHANGED_DESC,
+                schema_value::<crate::background::Notice>(),
+            )
+            .metadata(serde_json::json!({ "internal": true })),
+        );
         tracing::info!(
             "registered harness::on-ready / on-turn-started / on-turn-completed / \
              on-ask / on-ask-settled / on-ask-relay / on-needs-you / on-message-queued / on-message-returned / on-observers-changed / on-session-tree-deletion / on-compaction / \
@@ -587,6 +601,7 @@ impl TurnEvents {
         context: Option<&crate::context_snapshot::ContextSnapshotV1>,
         open_asks: usize,
         account: Option<&crate::accounts::TurnAccount>,
+        stopped_by: Option<&crate::calling_chat::Sender>,
     ) {
         tracing::info!(
             session_id,
@@ -628,6 +643,9 @@ impl TurnEvents {
             payload["context"] = serde_json::to_value(snapshot).unwrap_or(Value::Null);
         }
         put_account(&mut payload, account);
+        if let Some(stopped_by) = stopped_by {
+            payload["stopped_by"] = serde_json::json!(stopped_by);
+        }
         self.emit(ON_TURN_COMPLETED_FN, payload).await;
     }
 

@@ -46,7 +46,7 @@ pub struct DownloadRemoveInput {
     pub guid: String,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct DownloadRemoveOutput {
     pub ok: bool,
 }

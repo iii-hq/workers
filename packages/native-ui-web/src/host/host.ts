@@ -123,6 +123,16 @@ export interface WebHostOptions {
   observers?: Record<string, ObserverHandler>
   /** The storage's initial content (kept in memory). */
   storage?: Record<string, Json>
+  /**
+   * The moment the app lives in as it starts, epoch ms (default: the real one): its `Date` and the times the
+   * host draws go on from there. For an app over data of a fixed day.
+   */
+  now?: number
+  /**
+   * Whoever runs this host wrote the HTML the app shows (an HtmlView's page, a Canvas's `playing`). Without it an
+   * HtmlView is its label, and a Canvas keeps the board's picture.
+   */
+  ownPages?: boolean
   /** Where the bundle runs (default: a Web Worker). */
   vm?: VmFactory
   /** `init.host` (default `web <version>`). */
@@ -251,10 +261,11 @@ const NO_TOUCH: Record<string, string[]> = {
   end: ['Countdown'],
 }
 /** The answers that are one too: a yes, an item of a menu, a toast's button. */
-const PRESSED: Record<string, (answer: JsonObject) => boolean> = {
-  confirm: (answer) => answer.ok === true,
-  actionMenu: (answer) => Number(answer.index) >= 0,
-  toast: (answer) => answer.action === true,
+const PRESSED: Record<string, (answer: JsonObject | null) => boolean> = {
+  confirm: (answer) => answer?.ok === true,
+  actionMenu: (answer) => Number(answer?.index ?? -1) >= 0,
+  // A toast with no button is answered with null, at once.
+  toast: (answer) => answer?.action === true,
 }
 const FILE_MS = 60_000
 
@@ -333,6 +344,8 @@ export class WebHost {
 
   private state: HostState
   private vm: VmTransport | null = null
+  /** From the real clock to the app's, ms. */
+  private readonly shift: number
   private queue: { text: string; key?: string }[] = []
   private flushScheduled = false
   private pending = new Map<number, Pending>()
@@ -362,6 +375,7 @@ export class WebHost {
   constructor(options: WebHostOptions) {
     this.options = options
     this.ns = options.ns
+    this.shift = options.now === undefined ? 0 : options.now - Date.now()
     this.storage = new Map(Object.entries(options.storage ?? {}))
     this.tree = new HostTree((p) => this.log('warn', `protocol: ${p}`))
     this.state = {
@@ -417,6 +431,11 @@ export class WebHost {
     }
   }
 
+  /** What time it is for the app (WebHostOptions.now). */
+  clock(): number {
+    return Date.now() + this.shift
+  }
+
   // ── Lifecycle ────────────────────────────────────────────────────────────
 
   /** Starts the VM, loads the bundle, and (after its `ready`) sends `init` and mounts the first page. */
@@ -426,6 +445,7 @@ export class WebHost {
     try {
       this.vm = factory(this.options.bundle, (m) => this.onVm(m), {
         maxMessageBytes: catalog.limits.maxMessageBytes,
+        clockShift: this.shift,
       })
     } catch (err) {
       this.fail('load', err instanceof Error ? err.message : String(err))
@@ -831,7 +851,7 @@ export class WebHost {
     this.callTimers.delete(reqId)
     const asked = this.pending.get(reqId)
     if (!this.pending.delete(reqId)) return
-    if (ok && asked && PRESSED[asked.method]?.(value as JsonObject) && this.state.deck.length)
+    if (ok && asked && PRESSED[asked.method]?.(value as JsonObject | null) && this.state.deck.length)
       this.pageTouch = Date.now()
     this.enqueue([8, reqId, ok ? 1 : 0, value === undefined ? null : value])
   }

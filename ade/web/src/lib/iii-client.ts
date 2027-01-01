@@ -111,13 +111,15 @@ export interface EngineConnectionInfo {
   /**
    * Set when this page is on an engine saved in the switcher, reached
    * straight from the browser rather than through the ADE worker's proxy.
-   * Its injected UI assets come over the engine (`ade::ui::serve`): this
-   * origin's `/ui` serves the ADE worker's own engine's.
+   * `trusted`: the person lets its worker pages run here, as answered when
+   * this page booted. They then come over the engine (`ade::ui::serve`):
+   * this origin's `/ui` serves the ADE worker's own engine's.
    */
-  saved?: { id: string; name: string }
+  saved?: { id: string; name: string; trusted: boolean }
   /**
-   * Where the injected UI is read instead, when it can't come over the
-   * engine: an iii Cloud computer's console, through this ADE's worker.
+   * Where a trusted engine's injected UI is read instead, when it can't come
+   * over the engine: an iii Cloud computer's console, through this ADE's
+   * worker.
    */
   assetBase?: string
 }
@@ -292,7 +294,11 @@ function bootstrapSaved(deps: Deps, saved: SavedEngine): IiiClient {
     wsUrl: redactEngineUrl(socketUrl),
     ...(saved.namespace ? { namespace: saved.namespace } : {}),
     engineUrl: saved.url,
-    saved: { id: saved.id, name: saved.name },
+    saved: {
+      id: saved.id,
+      name: saved.name,
+      trusted: saved.trusted === true,
+    },
     ...(saved.cloud
       ? { assetBase: cloudConsoleBase(saved.cloud.team, saved.cloud.computer) }
       : {}),
@@ -418,9 +424,16 @@ export function wrapSdk(
       // (traces, sessions, worktree events, ...) — none are meant for other
       // workers (e.g. harness) to discover, so default them out of
       // `engine::functions::list`. Callers can still override via `options`.
+      // Nobody observes one: what arrives here, such as a terminal's output,
+      // goes to the page alone. The ADE's proxy stamps that on this worker's
+      // engine. A page on a saved engine may connect without the proxy, so it
+      // says so itself; the SDK then holds the registration until the engine
+      // has greeted the connection. A build pointed at an engine of its own
+      // (`VITE_ENGINE_WS_URL`), as `pnpm dev` is, leaves them observable.
       const ref = sdk.registerFunction(id, wrapped, {
         metadata: { internal: true },
         ...options,
+        ...(connection.saved ? { observable: false } : {}),
       })
       entry = {
         listeners,

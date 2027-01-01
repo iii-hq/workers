@@ -399,6 +399,7 @@ mod tests {
                 max: 1,
                 idle_timeout_ms: 30_000,
                 acquire_timeout_ms: 50,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -423,6 +424,7 @@ mod tests {
                 max: 1, // force reuse of the poisoned connection
                 idle_timeout_ms: 30_000,
                 acquire_timeout_ms: 500,
+                ..Default::default()
             },
         )
         .unwrap();

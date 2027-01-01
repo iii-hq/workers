@@ -20,6 +20,7 @@ import {
   timeThought,
   transcriptToMessages,
 } from './entry-mapper'
+import { heldCall } from './stored-records'
 import type { AgentMessage, TranscriptItem } from './types'
 
 function userItem(
@@ -245,6 +246,84 @@ describe('entrySegments', () => {
           { id: 'a_2', offset: 18 },
         ],
       })
+    })
+
+    it('reads where each chip sat from its mark in the words', () => {
+      const [msg] = entrySegments({
+        entry_id: 'msg-5b-user-1',
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: 'compare @attachment(id="a_2") with @attachment(id="a_1")',
+            },
+            fileBlock,
+            { ...fileBlock, attachment_id: 'a_2', name: 'other.pdf' },
+          ],
+          timestamp: 1,
+        },
+      })
+      expect(msg).toMatchObject({
+        content: 'compare  with ',
+        attachments: [
+          { id: 'a_2', offset: 8 },
+          { id: 'a_1', offset: 14 },
+        ],
+      })
+    })
+
+    it('tells a place at the end from no place at all', () => {
+      const picture = (id: string) => [
+        {
+          ...fileBlock,
+          attachment_id: id,
+          name: 'image.png',
+          mime: 'image/png',
+        },
+        {
+          type: 'image' as const,
+          mime: 'image/png',
+          data: 'AA',
+          attachment_id: id,
+        },
+      ]
+      const [a, aPicture] = picture('a')
+      const [b, bPicture] = picture('b')
+      const words = { type: 'text' as const, text: 'look' }
+      const trailing = (content: unknown[]) => {
+        const [msg] = entrySegments({
+          entry_id: 'msg-5d-user-0',
+          message: { role: 'user', content, timestamp: 1 },
+        } as Parameters<typeof entrySegments>[0])
+        const { attachments = [] } = msg as { attachments?: Attachment[] }
+        return attachments.map((chip) => chip.trailing ?? false)
+      }
+      expect(trailing([words, a, aPicture, b, bPicture])).toEqual([
+        false,
+        false,
+      ])
+      // As every message was sent before: the pictures after everything.
+      expect(trailing([words, a, b, aPicture, bPicture])).toEqual([true, true])
+    })
+
+    it('keeps the place of a picture that was sent without a reference', () => {
+      const picture = { type: 'image' as const, mime: 'image/png', data: 'AA' }
+      const [msg] = entrySegments({
+        entry_id: 'msg-5c-user-0',
+        message: {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'see ' },
+            picture,
+            { type: 'text', text: ' now' },
+            picture,
+          ],
+          timestamp: 1,
+        },
+      })
+      const { attachments = [] } = msg as { attachments?: Attachment[] }
+      expect(attachments.map(({ offset }) => offset)).toEqual([4, undefined])
     })
 
     it('folds a file block into its attached-file expansion as one chip', () => {
@@ -831,6 +910,37 @@ describe('entrySegments', () => {
     expect(call).toMatchObject({
       functionId: 'shell::run',
       input: { command: 'ls' },
+    })
+  })
+
+  it('an agent_call with its arguments beside function shows them', () => {
+    const calls = [
+      { path: 'a', all: true },
+      { payload: '{"path":"a"}' },
+      { payload: null, path: 'a' },
+    ].map(
+      (args, i) =>
+        ({
+          type: 'function_call',
+          id: `fc-${i}`,
+          function_id: 'agent_call',
+          arguments: {
+            function: 'notes::update',
+            description: 'Update note a',
+            namespace: 'laptop',
+            ...args,
+          },
+        }) as const,
+    )
+    const rows = entrySegments(assistantItem('e-a', calls), 'sess-1')
+    expect(rows.map((row) => (row as FunctionCallMessage).input)).toEqual([
+      { path: 'a', all: true },
+      { path: 'a' },
+      {},
+    ])
+    expect(rows[0]).toMatchObject({
+      functionId: 'notes::update',
+      description: 'Update note a',
     })
   })
 
@@ -2072,7 +2182,7 @@ describe('applyEntryUpsert', () => {
     })
   })
 
-  it('carries filesystemAccess through a snapshot re-derivation while pending', () => {
+  it('carries filesystemAccess and pendingAt through a snapshot re-derivation while pending', () => {
     const local: Message = {
       id: 'local-1',
       role: 'function-call',
@@ -2086,6 +2196,7 @@ describe('applyEntryUpsert', () => {
         requestedRoot: '/abs/existing/dir',
         errorCode: 'S215',
       },
+      pendingAt: 7,
       createdAt: 0,
     }
     const next = applyEntryUpsert(
@@ -2108,6 +2219,7 @@ describe('applyEntryUpsert', () => {
         requestedRoot: '/abs/existing/dir',
         errorCode: 'S215',
       },
+      pendingAt: 7,
     })
   })
 
@@ -2140,6 +2252,166 @@ describe('applyEntryUpsert', () => {
       id: 'e-a:0',
       pendingApproval: true,
       namespace: 'laptop',
+    })
+  })
+
+  describe('a transcript revision of a waiting call', () => {
+    const waiting = (
+      extra: Partial<FunctionCallMessage>,
+    ): FunctionCallMessage => ({
+      id: 'local-1',
+      role: 'function-call',
+      functionId: 'notes::update',
+      input: { path: 'a' },
+      pendingApproval: true,
+      functionCallId: 'fc-1',
+      createdAt: 0,
+      ...extra,
+    })
+    const entry = (functionId: string, args: unknown) =>
+      assistantItem('e-a', [
+        {
+          type: 'function_call',
+          id: 'fc-1',
+          function_id: functionId,
+          arguments: args,
+        },
+      ])
+
+    it("keeps the gate's function and request when they differ", () => {
+      for (const inputExcerpt of [true, undefined]) {
+        const [row] = applyEntryUpsert(
+          [waiting({ inputExcerpt })],
+          entry('notes::add', { path: 'a', lines: 5 }),
+        )
+        expect(row).toMatchObject({
+          id: 'e-a:0',
+          functionId: 'notes::update',
+          input: { path: 'a' },
+          inputExcerpt: true,
+          writtenInput: { path: 'a', lines: 5 },
+          pendingApproval: true,
+        })
+      }
+    })
+
+    it('keeps an empty request over arguments that are not sent', () => {
+      const [row] = applyEntryUpsert(
+        [waiting({ input: {}, inputExcerpt: true })],
+        entry('notes::update', { path: 'a', payload: {} }),
+      )
+      expect(row).toMatchObject({ input: {}, inputExcerpt: true })
+    })
+
+    it("replaces the gate's excerpt with the whole request it came from", () => {
+      const path = 'n'.repeat(300)
+      const [row] = applyEntryUpsert(
+        [
+          waiting({
+            input: { path: `${'n'.repeat(256)}…`, fs_scope: { root: '/w' } },
+            inputExcerpt: true,
+          }),
+        ],
+        entry('agent_call', { function: 'notes::update', payload: { path } }),
+      )
+      expect(row).toMatchObject({
+        functionId: 'notes::update',
+        input: { path, fs_scope: { root: '/w' } },
+        unresolvedTarget: false,
+      })
+      expect((row as FunctionCallMessage).inputExcerpt).toBeUndefined()
+    })
+
+    /* Again on a row that already has the merged request, as a further
+       revision finds it. */
+    it('puts the whole values back into a request the harness changed', () => {
+      const body = 'n'.repeat(300)
+      const written = entry('agent_call', {
+        function: 'notes::update',
+        payload: { body, all: 'true' },
+      })
+      let messages: Message[] = [
+        waiting({
+          input: { body: `${'n'.repeat(256)}…`, all: true },
+          inputExcerpt: true,
+        }),
+      ]
+      for (let i = 0; i < 2; i++) {
+        messages = applyEntryUpsert(messages, written)
+        expect(messages[0]).toMatchObject({
+          functionId: 'notes::update',
+          input: { body, all: true },
+          inputExcerpt: true,
+        })
+      }
+    })
+
+    /* The transcript doesn't say which part of these arguments was sent. The
+       wrapper itself leaves no doubt. */
+    it("shows the gate's copy as it is when the arguments read two ways", () => {
+      const cut = { text: `${'n'.repeat(256)}…` }
+      const whole = { text: 'n'.repeat(300) }
+      const twoWays = [
+        { function: 'notes::update', payload: whole },
+        { n: 1, payload: whole },
+        { ...whole, payload: { n: 1 } },
+        { description: 'Update a note', payload: whole },
+      ]
+      for (const args of twoWays) {
+        let messages: Message[] = [waiting({ input: cut, inputExcerpt: true })]
+        for (let i = 0; i < 2; i++) {
+          messages = applyEntryUpsert(messages, entry('notes::update', args))
+          const row = messages[0] as FunctionCallMessage
+          expect(row.inputExcerpt).toBe(true)
+          expect(row.input).toEqual(cut)
+          expect(row.writtenInput).toEqual(args)
+        }
+      }
+      const [row] = applyEntryUpsert(
+        [waiting({ input: cut, inputExcerpt: true })],
+        entry('agent_call', {
+          function: 'notes::update',
+          n: 1,
+          payload: whole,
+        }),
+      )
+      expect(row).toMatchObject({ input: whole })
+      expect((row as FunctionCallMessage).writtenInput).toBeUndefined()
+    })
+
+    it('puts no text back from a call that is still being written', () => {
+      const input = { body: `${'n'.repeat(256)}…` }
+      const payload = { body: `${'n'.repeat(256)} a sta` }
+      for (const [functionId, args] of [
+        ['agent_call', { function: 'notes::update', payload }],
+        ['notes::update', { lines: 1, payload }],
+      ] as const) {
+        let [row] = entrySegments(
+          entry(functionId, { ...args, _streaming: 'a sta' }),
+        ) as FunctionCallMessage[]
+        // The gate's event can be delivered more than once.
+        for (let i = 0; i < 2; i++) {
+          row = {
+            ...row,
+            ...heldCall({ functionId: 'notes::update', input }, row),
+          }
+          expect(row.input).toEqual(input)
+          // What there is of it stays readable, as the agent's.
+          expect(JSON.stringify(row.writtenInput)).toContain(payload.body)
+        }
+      }
+    })
+
+    it('takes the transcript for a call that is not waiting', () => {
+      const [row] = applyEntryUpsert(
+        [waiting({ pendingApproval: false, inputExcerpt: true })],
+        entry('notes::add', { path: 'b' }),
+      )
+      expect(row).toMatchObject({
+        functionId: 'notes::add',
+        input: { path: 'b' },
+      })
+      expect((row as FunctionCallMessage).inputExcerpt).toBeUndefined()
     })
   })
 
@@ -2745,6 +3017,20 @@ describe('elided placeholders', () => {
       output: { content: [{ type: 'text', text: 'ok' }], details: {} },
     })
     expect((whole[0] as FunctionCallMessage).unloaded).toBeFalsy()
+  })
+
+  /* A held call can be a placeholder: the gate's excerpt then stands in for
+     its arguments, and they are still to be read once it settled. */
+  it("keeps a placeholder unloaded when it only has the gate's excerpt", () => {
+    const [row] = transcriptToMessages([
+      elidedCall('e_a1', [{ id: 'fc_1', functionId: 'shell::run' }]),
+    ])
+    const held = { ...row, input: { command: 'l…' }, inputExcerpt: true }
+    const settled = applyEntryUpsert(
+      [held as Message],
+      resultItem('e_r1', 'fc_1', 'ok'),
+    )
+    expect(settled[0]).toMatchObject({ unloaded: true })
   })
 
   /* A reconnect re-reads the tail, which elides a run the window already

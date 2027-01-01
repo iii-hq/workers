@@ -306,8 +306,8 @@ pub fn told(board: &Board, from: &[String], to: &[String]) -> Change {
     change("after", keys(from), keys(to))
 }
 
-/// What a ticket that comes back may come after: without the ones that were put
-/// after it while it was away, which would close a circle.
+/// What a ticket that comes back, or in from another board, may come after:
+/// without the ones that were put after it meanwhile, which would close a circle.
 pub fn restored(board: &Board, ticket: &Ticket) -> Vec<String> {
     let follows = |before: &String| between(board, before, &ticket.id).is_some();
     let ids = ticket.after_ids.iter();

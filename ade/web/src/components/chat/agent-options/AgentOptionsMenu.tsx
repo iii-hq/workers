@@ -12,17 +12,21 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/DropdownMenu'
-import type {
-  AgentOption,
-  AgentOptionChoice,
-  AgentOptionsView,
+import {
+  type AgentOption,
+  type AgentOptionChoice,
+  type AgentOptionsView,
+  requestsRule,
 } from '@/lib/backend/acp-options'
+import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { AgentOptionsHandle } from './use-agent-options'
 
 export interface AgentOptionsProps {
   options: AgentOptionsHandle
   /** A turn runs: a change reaches the agent with the next message. */
   running: boolean
+  /** The chat's permission mode; null while it has none (no approval gate) or it is not read yet. */
+  permissionMode: PermissionMode | null
   disabled?: boolean
 }
 
@@ -58,18 +62,34 @@ export function agentOptionsLabel(view: AgentOptionsView): string {
   return names.length > 0 ? names.join(' · ') : 'Options'
 }
 
+/** What happens to the chat's permission requests. */
+function requestsNote(
+  view: AgentOptionsView,
+  permissionMode: PermissionMode | null,
+): string {
+  const hasMode = view.options.some((option) => option.permission)
+  switch (requestsRule(view)) {
+    case 'Shows requests':
+      return 'This chat shows you each request.'
+    case 'Allows edits':
+      return `acp-client allows reads and file changes in this chat's folder, and shows you the rest.${hasMode ? ' Pick a mode to be asked for everything.' : ''}`
+    case 'Allows all':
+      return `acp-client allows every request in this chat.${hasMode ? ' Pick a mode to be asked.' : ''}`
+    case null:
+      if (permissionMode === null) return 'This chat shows you each request.'
+      return permissionMode === 'full'
+        ? 'This chat is on Full, so every request is allowed. Switch to Manual to be asked.'
+        : 'This chat shows you each request. On Full, every request is allowed.'
+  }
+}
+
 /** When a change applies, then what happens to the chat's permission requests (the last line). */
 export function agentOptionsNotes(
   view: AgentOptionsView,
   running: boolean,
+  permissionMode: PermissionMode | null,
 ): string[] {
-  const hasMode = view.options.some((option) => option.permission)
-  const requests =
-    view.asks || view.autoAllow === false
-      ? 'This chat shows you each request.'
-      : view.autoAllow === 'edits'
-        ? `acp-client allows reads and file changes in this chat's folder, and shows you the rest.${hasMode ? ' Pick a mode to be asked for everything.' : ''}`
-        : `acp-client allows every request in this chat.${hasMode ? ' Pick a mode to be asked.' : ''}`
+  const requests = requestsNote(view, permissionMode)
   return running
     ? ['Takes effect with your next message.', requests]
     : [requests]
@@ -96,11 +116,13 @@ function ChoiceText({
 export function AgentOptionsMenu({
   options,
   running,
+  permissionMode,
   disabled,
 }: AgentOptionsProps) {
   const { view, error } = options
   const label = agentOptionsLabel(view)
-  const notes = agentOptionsNotes(view, running)
+  const rule = requestsRule(view)
+  const notes = agentOptionsNotes(view, running, permissionMode)
   const ids = useId()
   const [open, setOpen] = useState(false)
   return (
@@ -113,17 +135,19 @@ export function AgentOptionsMenu({
     >
       <DropdownMenuTrigger
         disabled={disabled}
-        aria-label={`Agent mode: ${label}${error ? ' (your change was not made)' : ''}`}
+        aria-label={`Agent mode: ${label}${rule ? `, ${rule}` : ''}${error ? ' (your change was not made)' : ''}`}
         aria-describedby={`${ids}-requests`}
         render={
           <ComposerPill
-            className="max-w-56"
+            className="max-w-72"
             tone={error ? 'alert' : undefined}
           />
         }
       >
         <SlidersHorizontal aria-hidden className="size-4 shrink-0" />
         <span className="composer-fold-label truncate">{label}</span>
+        {/* Never folds: it stands in for the permission mode. */}
+        {rule ? <span className="shrink-0">{rule}</span> : null}
         <ChevronDown aria-hidden className="size-4 shrink-0" strokeWidth={1} />
       </DropdownMenuTrigger>
       <DropdownMenuContent

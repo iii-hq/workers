@@ -97,6 +97,58 @@ async fn get_shows_the_settings_default() {
 }
 
 #[tokio::test]
+async fn the_view_says_what_the_chats_permission_mode_makes_of_the_default() {
+    let top = json!({"auto_allow": null});
+    let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    let settings = |mode: &str| json!({"settings": {"mode": mode}, "source": "stored"});
+    for (mode, allows) in [("manual", false), ("auto", false), ("full", true)] {
+        s.host.answer("approval::get-settings", settings(mode));
+        let view = get(&s, "s1").await;
+        assert_eq!(view["auto_allow"], allows, "{mode}");
+        assert_eq!(view["auto_allow_level"], "chat");
+    }
+    // No chat has no mode.
+    let view = s.host.invoke(GET, json!({})).await.unwrap();
+    assert_eq!(view["auto_allow"], false);
+}
+
+#[tokio::test]
+async fn a_changed_auto_allow_is_told_to_the_chats_that_were_read() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    get(&s, "s1").await;
+    let config = json!({"agents": {"fake": s.agent.entry()}, "auto_allow": true});
+    s.manager.apply_config(RawConfig::from_value(&config)).await;
+    eventually("the chat is told", || async { !on_changed(&s).is_empty() }).await;
+    let told = on_changed(&s);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["session_id"], "s1");
+    assert_eq!(told[0]["auto_allow_level"], true);
+    // The same entry again changes nothing.
+    s.manager.apply_config(RawConfig::from_value(&config)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(on_changed(&s).len(), 1);
+}
+
+#[tokio::test]
+async fn a_view_read_while_auto_allow_changes_has_the_new_level() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    let config = |level: Value| json!({"agents": {"fake": s.agent.entry()}, "auto_allow": level});
+    let chat = config(json!("chat"));
+    s.manager.apply_config(RawConfig::from_value(&chat)).await;
+    // The gate does not answer: the setting changes while it is waited for.
+    s.host
+        .answer_with("approval::get-settings", |_| Err(support::HANG.into()));
+    let all = config(json!(true));
+    let all = RawConfig::from_value(&all);
+    let (view, ()) = tokio::join!(get(&s, "s1"), async {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        s.manager.apply_config(all).await;
+    });
+    assert_eq!(view["auto_allow_level"], true);
+    assert_eq!(view["auto_allow"], true);
+}
+
+#[tokio::test]
 async fn an_agent_never_probed_answers_no_options() {
     let host = FakeHost::new();
     let manager = Manager::new(host.clone(), options(fast_run(), None));

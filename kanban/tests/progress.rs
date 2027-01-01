@@ -382,9 +382,18 @@ async fn a_plan_is_written_apart_from_the_board() {
     let file = read(dir.path(), "board.json");
     assert!(!file.contains("plans"));
 
-    here.update(|board, _| set_plan(board, "KAN-1", Some(&titles(&["One"])), None, "qa", &at(5)))
-        .await
-        .unwrap();
+    here.update(|board, _| {
+        Ok(set_plan(
+            board,
+            "KAN-1",
+            Some(&titles(&["One"])),
+            None,
+            "qa",
+            &at(5),
+        )?)
+    })
+    .await
+    .unwrap();
     assert_eq!(
         read(dir.path(), "board.json"),
         file,
@@ -410,7 +419,8 @@ async fn a_plan_is_written_apart_from_the_board() {
             title: Some("Renamed".into()),
             ..UpdatePatch::default()
         };
-        update_ticket(board, "KAN-1", &patch, "user", &context(), &at(6)).map(|_| ())
+        update_ticket(board, "KAN-1", &patch, "user", &context(), &at(6))?;
+        Ok(())
     })
     .await
     .unwrap();
@@ -456,14 +466,26 @@ async fn a_plans_file_that_cannot_be_read_hides_the_plans_and_nothing_else() {
                     status: Some("todo".into()),
                     ..UpdatePatch::default()
                 };
-                update_ticket(board, "KAN-1", &patch, "user", &context(), &at(6)).map(|_| ())
+                update_ticket(board, "KAN-1", &patch, "user", &context(), &at(6))?;
+                Ok(())
             })
             .await
             .unwrap();
         let error = store
-            .update(|board, _| set_plan(board, "KAN-1", None, Some(Some("x")), "qa", &at(7)))
+            .update(|board, _| {
+                Ok(set_plan(
+                    board,
+                    "KAN-1",
+                    None,
+                    Some(Some("x")),
+                    "qa",
+                    &at(7),
+                )?)
+            })
             .await
-            .unwrap_err();
+            .unwrap_err()
+            .0
+            .to_string();
         assert!(
             error.contains("plans.json cannot be read") && error.contains(reason),
             "{error}"
@@ -474,7 +496,16 @@ async fn a_plans_file_that_cannot_be_read_hides_the_plans_and_nothing_else() {
         // Moved away, plans start again.
         std::fs::remove_file(dir.path().join("plans.json")).unwrap();
         store
-            .update(|board, _| set_plan(board, "KAN-1", None, Some(Some("x")), "qa", &at(7)))
+            .update(|board, _| {
+                Ok(set_plan(
+                    board,
+                    "KAN-1",
+                    None,
+                    Some(Some("x")),
+                    "qa",
+                    &at(7),
+                )?)
+            })
             .await
             .unwrap();
         assert!(plan_of(&store.read().await.unwrap(), "KAN-1").is_some());
@@ -515,7 +546,7 @@ async fn a_plan_write_keeps_what_it_does_not_know_and_two_at_once_both_land() {
             store
                 .update(|board, _| {
                     let at = next_at(board, 0);
-                    set_plan(board, key, Some(&steps), None, "qa", &at)
+                    Ok(set_plan(board, key, Some(&steps), None, "qa", &at)?)
                 })
                 .await
                 .unwrap();
@@ -533,10 +564,21 @@ async fn a_plan_write_keeps_what_it_does_not_know_and_two_at_once_both_land() {
     assert_eq!(raw["plans"][&id]["writers"][0]["from_tomorrow"], 4);
     // Its own next write too.
     let mut plan: Plan = serde_json::from_value(raw["plans"][&id].clone()).unwrap();
-    plan.written(Some("s1".into()), "qa", &at(8));
+    let s1 = iii_kanban::session_links::parse_baggage("iii.session.id=s1");
+    plan.written(s1, "qa", &at(8));
     let written = serde_json::to_value(&plan.writers).unwrap();
-    let expected = json!([{ "session_id": "s1", "by": "qa", "at": at(8), "from_tomorrow": 4 }]);
+    let expected =
+        json!([{ "session_id": "s1", "by": "qa", "at": at(8), "known": true, "from_tomorrow": 4 }]);
     assert_eq!(written, expected);
+    // A call that only says it is that session takes nothing of what is known to be it.
+    let said = iii_kanban::session_links::Caller {
+        session_id: "s1".into(),
+        turn_id: None,
+        known: false,
+    };
+    plan.written(Some(said), "qa", &at(9));
+    let known: Vec<_> = plan.writers.iter().map(|w| (&*w.at, w.known)).collect();
+    assert_eq!(known, [(&*at(8), true), (&*at(9), false)]);
 }
 
 #[tokio::test]
@@ -567,7 +609,16 @@ async fn the_plan_of_a_ticket_that_is_gone_goes_with_the_next_plan_written() {
     store.read().await.unwrap();
     assert!(both(plans()), "a read writes nothing");
     store
-        .update(|board, _| set_plan(board, "KAN-1", None, Some(Some("x")), "qa", &at(7)))
+        .update(|board, _| {
+            Ok(set_plan(
+                board,
+                "KAN-1",
+                None,
+                Some(Some("x")),
+                "qa",
+                &at(7),
+            )?)
+        })
         .await
         .unwrap();
     assert_eq!(plans(), [ids[0].clone()]);
@@ -590,9 +641,19 @@ async fn a_plan_is_not_saved_when_the_board_cannot_be() {
     old["version"] = json!(3);
     std::fs::write(dir.path().join("board.json"), old.to_string()).unwrap();
     std::fs::create_dir(dir.path().join("board.v3.json.tmp")).unwrap();
-    let write =
-        || store.update(|board, _| set_plan(board, "KAN-1", None, Some(Some("x")), "qa", &at(5)));
-    let error = write().await.unwrap_err();
+    let write = || {
+        store.update(|board, _| {
+            Ok(set_plan(
+                board,
+                "KAN-1",
+                None,
+                Some(Some("x")),
+                "qa",
+                &at(5),
+            )?)
+        })
+    };
+    let error = write().await.unwrap_err().0.to_string();
     assert!(error.contains("cannot keep a copy"), "{error}");
     assert!(!dir.path().join("plans.json").exists());
     assert!(plan_of(&store.read().await.unwrap(), "KAN-1").is_none());
@@ -632,7 +693,14 @@ async fn a_plan_written_while_the_folder_changes_keeps_the_others() {
                 store
                     .update(|board, _| {
                         let words = format!("round {round}");
-                        set_plan(board, "KAN-2", None, Some(Some(&words)), "qa", &at(7))
+                        Ok(set_plan(
+                            board,
+                            "KAN-2",
+                            None,
+                            Some(Some(&words)),
+                            "qa",
+                            &at(7),
+                        )?)
                     })
                     .await
             }
