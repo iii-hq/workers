@@ -603,6 +603,14 @@ impl Address {
     }
 }
 
+/// A viewer renews by itself. A navigation can leave a broken site behind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenFor {
+    Viewer,
+    Step,
+    Navigation,
+}
+
 /// The durable tab: what the tab strip shows and what a page is reopened
 /// from. Regular tabs are persisted to `tabs.json`; incognito and attached
 /// tabs live only in memory.
@@ -624,6 +632,9 @@ pub struct Tab {
     /// was used, a viewer left, or `inactive_after_ms` changed. The live
     /// page's idle timer (see `spawn_idle_timer`) re-arms on it.
     activity: tokio::sync::Notify,
+    /// Each crash ends the calls already here, including those in line. Count
+    /// from the last deliberate use, across the pages of this tab.
+    crashes: tokio::sync::watch::Sender<u8>,
     /// The `ttl_ms` timer: sleeps until `created_ms + ttl_ms`, then closes
     /// the tab. Aborted when the tab closes first.
     expiry: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -749,6 +760,7 @@ impl Tab {
             ttl_ms: request.ttl_ms,
             last_used_ms: AtomicU64::new(now_ms() as u64),
             activity: tokio::sync::Notify::new(),
+            crashes: Default::default(),
             expiry: Mutex::new(None),
             start: tokio::sync::Mutex::default(),
             frame_seq: AtomicU64::new(0),
@@ -771,6 +783,45 @@ impl Tab {
             window: None,
             conversation_id: request.conversation_id.clone(),
         }
+    }
+
+    fn crash_error(&self) -> &'static str {
+        if self.attached {
+            "the page crashed. Attach to the browser again."
+        } else if self.incognito {
+            "the page crashed and the private tab closed. Start a new tab."
+        } else {
+            "the page crashed. Use the tab again to reopen it, or navigate to another address."
+        }
+    }
+
+    pub(crate) async fn until_crash<T>(
+        &self,
+        work: impl Future<Output = T>,
+    ) -> Result<T, &'static str> {
+        let mut crashes = self.crashes.subscribe();
+        tokio::select! {
+            biased;
+            _ = crashes.changed() => Err(self.crash_error()),
+            done = work => Ok(done),
+        }
+    }
+
+    fn page_crashed(&self) {
+        self.crashes
+            .send_modify(|count| *count = count.saturating_add(1));
+    }
+
+    fn may_open(&self, purpose: OpenFor) -> bool {
+        if purpose == OpenFor::Viewer {
+            return *self.crashes.borrow() < 2;
+        }
+        // A new step lets the viewer try again. Only a crash notifies calls.
+        self.crashes.send_if_modified(|count| {
+            *count = 0;
+            false
+        });
+        true
     }
 
     pub fn touch(&self) {
@@ -2766,6 +2817,7 @@ impl Sessions {
                 ttl_ms: record.ttl_ms,
                 last_used_ms: AtomicU64::new(now_ms() as u64),
                 activity: tokio::sync::Notify::new(),
+                crashes: Default::default(),
                 expiry: Mutex::new(None),
                 start: tokio::sync::Mutex::default(),
                 frame_seq: AtomicU64::new(0),
@@ -2928,9 +2980,12 @@ impl Sessions {
             let cfg = self.config.load_full();
             let allow_http = cfg.allowed_schemes.iter().any(|s| s == "http");
             let budget = std::time::Duration::from_millis(cfg.default_timeout_ms);
-            let navigation = session
-                .navigate_like_a_browser(url, allow_http, budget)
-                .await;
+            let load = session.navigate_like_a_browser(url, allow_http, budget);
+            let navigation = match tab.until_crash(load).await {
+                Ok(result) => result,
+                Err(error) if tab.persists() => return Ok((session, Some(error.into()), false)),
+                Err(error) => return Err(error.into()),
+            };
             if let Some(policy_error) = session.take_navigation_error() {
                 self.stop(&id, "stopped").await;
                 return Err(policy_error);
@@ -2955,7 +3010,7 @@ impl Sessions {
     /// The live session for a tab, opening its page again if it sleeps.
     /// Any function call on a tab counts as selecting it.
     pub async fn activate(self: &Arc<Self>, id: &str) -> Result<Arc<Session>, String> {
-        let (session, loading) = self.reopen(id).await?;
+        let (session, loading) = self.reopen(id, OpenFor::Step).await?;
         // The caller is about to act on the page: give the load the default
         // navigation budget before handing the tab over.
         if loading {
@@ -2964,7 +3019,10 @@ impl Sessions {
                 drop(session.navigation_turn().await);
                 session.page.wait_for_navigation().await
             };
-            let _ = tokio::time::timeout(wait, load).await;
+            let _ = session
+                .tab
+                .until_crash(tokio::time::timeout(wait, load))
+                .await?;
         }
         Ok(session)
     }
@@ -2972,20 +3030,30 @@ impl Sessions {
     /// `activate` for one who watches: the page is shown, and sized, while it
     /// loads.
     pub async fn activate_to_watch(self: &Arc<Self>, id: &str) -> Result<Arc<Session>, String> {
-        self.reopen(id).await.map(|(session, _)| session)
+        self.reopen(id, OpenFor::Viewer)
+            .await
+            .map(|(session, _)| session)
     }
 
     /// The live session of a tab, and whether its page is loading because the
     /// tab slept.
-    async fn reopen(self: &Arc<Self>, id: &str) -> Result<(Arc<Session>, bool), String> {
+    pub(crate) async fn reopen(
+        self: &Arc<Self>,
+        id: &str,
+        purpose: OpenFor,
+    ) -> Result<(Arc<Session>, bool), String> {
+        let tab = self.tab(id).ok_or_else(|| {
+            format!("unknown session '{id}'; list tabs with browser::sessions::list")
+        })?;
+        let leaving = purpose == OpenFor::Navigation && *tab.crashes.borrow() > 0;
+        if !tab.may_open(purpose) {
+            return Err(tab.crash_error().into());
+        }
         if let Some(session) = self.get(id) {
             session.touch();
             let loading = session.restoring.load(Ordering::Relaxed);
             return Ok((session, loading));
         }
-        let tab = self.tab(id).ok_or_else(|| {
-            format!("unknown session '{id}'; list tabs with browser::sessions::list")
-        })?;
         if tab.attached {
             return Err(format!(
                 "session '{id}' was attached to an external browser and has closed"
@@ -2993,7 +3061,7 @@ impl Sessions {
         }
         // Before `wake`: the blank page it opens reports its own address.
         let url = tab.url();
-        let restores = url != "about:blank" && !url.is_empty();
+        let restores = !leaving && url != "about:blank" && !url.is_empty();
         let (session, turn) = self.wake(&tab, None, restores).await?;
         if !restores {
             return Ok((session, false));
@@ -3028,6 +3096,13 @@ impl Sessions {
         let _guard = self.activate_lock.lock().await;
         if let Some(session) = self.get(&tab.id) {
             return Ok((session, None));
+        }
+        // Another call may have opened a page that already crashed again.
+        if self.tab(&tab.id).is_none() {
+            return Err(format!("tab '{}' closed while opening", tab.id));
+        }
+        if !tab.may_open(OpenFor::Viewer) {
+            return Err(tab.crash_error().into());
         }
         // Refuse a proxy the engine cannot honour before making room puts
         // another tab to sleep (or closes an idle incognito one): the engine
@@ -3088,6 +3163,10 @@ impl Sessions {
         let context = context_id.map(Context::new);
         let opened = self.make_live(tab, &shared, page, context, restores);
         let (session, turn) = opened.await?;
+        if self.tab(&tab.id).is_none() {
+            self.stop_inner(&tab.id, "stopped", false).await;
+            return Err(format!("tab '{}' closed while opening", tab.id));
+        }
         self.emit_updated(tab).await;
         Ok((session, Some(turn)))
     }
@@ -3256,7 +3335,7 @@ impl Sessions {
                 ));
             };
             tracing::info!(session_id = %victim.id, "sleeping tab to make room");
-            self.sleep_inner(&victim.id.clone(), "idle", false).await;
+            self.sleep_inner(victim, "idle", false).await;
         }
     }
 
@@ -3611,38 +3690,69 @@ impl Sessions {
     /// Put a tab to sleep: close its page, keep the tab. Incognito and
     /// attached tabs cannot sleep — they close (`stop`) instead.
     pub async fn sleep(self: &Arc<Self>, id: &str, reason: &str) {
-        self.sleep_inner(id, reason, true).await;
+        if let Some(session) = self.get(id) {
+            self.sleep_inner(&session, reason, true).await;
+        }
     }
 
-    async fn sleep_inner(self: &Arc<Self>, id: &str, reason: &str, close_browser: bool) {
-        // Before the page is looked up: a person's clearing passes over one that
-        // is on its way to sleep.
+    async fn sleep_inner(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        reason: &str,
+        close_browser: bool,
+    ) -> bool {
+        let id = &session.id;
         let cleared = self.previews.cleared();
-        let Some(session) = self.get(id) else {
-            return;
-        };
         // Somebody may have begun to watch it since it was chosen.
-        if reason == "idle" && self.is_needed(&session) {
-            return;
+        if reason == "idle" && self.is_needed(session) {
+            return false;
         }
         if !session.tab.persists() {
-            self.stop_inner(id, reason, close_browser).await;
-            return;
+            return self.stop_inner(id, reason, close_browser).await;
         }
-        self.previews.page_goes(id);
-        self.live
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(id);
+        {
+            let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
+            // A late event of the old page must never close its replacement.
+            if !live.get(id).is_some_and(|now| Arc::ptr_eq(now, session)) {
+                return false;
+            }
+            self.previews.page_goes(id);
+            live.remove(id);
+            if reason == "crashed" {
+                session.tab.page_crashed();
+            }
+        }
         if reason == "idle" {
-            self.previews.keep(self, &session, cleared).await;
+            self.previews.keep(self, session, cleared).await;
+        } else if reason == "crashed" {
+            self.previews.keep_last(self, &session.tab);
+            // The page may have died before its title and visit were saved.
+            self.persist();
         }
         session.shutdown().await;
         self.window_left(&session.tab);
-        self.emit_updated(&session.tab).await;
+        if self.tab(id).is_some() {
+            self.emit_updated(&session.tab).await;
+        }
         if close_browser {
             self.shutdown_browser_soon().await;
         }
+        true
+    }
+
+    // Sleeping ends the listener itself. Only a viewer needs a new page now:
+    // a recording ends with the page, and a thumbnail stays asleep.
+    fn page_crashed(self: &Arc<Self>, session: Arc<Session>) {
+        let sessions = self.clone();
+        tokio::spawn(async move {
+            let watching = session.tab.persists() && session.is_on_a_screen();
+            if sessions.sleep_inner(&session, "crashed", !watching).await
+                && watching
+                && sessions.activate_to_watch(&session.id).await.is_err()
+            {
+                sessions.shutdown_browser_soon().await;
+            }
+        });
     }
 
     /// Attach to an already-running browser over CDP and bind a session to
@@ -3720,6 +3830,7 @@ impl Sessions {
             ttl_ms: None,
             last_used_ms: AtomicU64::new(now as u64),
             activity: tokio::sync::Notify::new(),
+            crashes: Default::default(),
             expiry: Mutex::new(None),
             start: tokio::sync::Mutex::default(),
             frame_seq: AtomicU64::new(0),
@@ -3961,6 +4072,9 @@ impl Sessions {
             (live.remove(id), tab)
         };
         if let Some(session) = &session {
+            if reason == "crashed" {
+                session.tab.page_crashed();
+            }
             self.release_adopted_page(session);
             session.shutdown().await;
         }
@@ -5293,7 +5407,7 @@ impl Sessions {
         let live = self.live_sessions();
         let count = live.len();
         for session in live {
-            self.sleep_inner(&session.id, "stopped", false).await;
+            self.sleep_inner(&session, "stopped", false).await;
         }
         let taken = self.browser.lock().await.take();
         if let Some(shared) = taken {
@@ -5334,7 +5448,7 @@ impl Sessions {
             .map(|session| self.previews.keep(self, session, cleared));
         futures::future::join_all(kept).await;
         for session in live {
-            self.sleep_inner(&session.id, "stopped", false).await;
+            self.sleep_inner(&session, "stopped", false).await;
         }
         let taken = self.browser.lock().await.take();
         if let Some(shared) = taken {
@@ -6186,6 +6300,10 @@ async fn arm_title_watch(page: &Page, loaded: bool) -> bool {
     page.execute(binding).await.is_ok() && page.execute(script).await.is_ok()
 }
 
+fn crashed_page(page: &cdp_target::TargetId, event: &cdp_target::EventTargetCrashed) -> bool {
+    page == &event.target_id
+}
+
 /// Arm the per-session CDP event listeners. Each pump owns one event stream,
 /// pushes into the ring buffer, and (console + pick) calls the matching
 /// `browser::on-*` event function.
@@ -6812,6 +6930,28 @@ async fn spawn_event_pumps(
                 }
             }));
         }
+    }
+
+    // chromiumoxide enables target discovery on the browser connection.
+    // A child frame in its own process has its own target id.
+    let browser = match &session.backing {
+        Backing::Shared(shared) => &shared.browser,
+        Backing::Own(browser) => browser.as_ref(),
+    };
+    let crashed = browser
+        .lock()
+        .await
+        .event_listener::<cdp_target::EventTargetCrashed>()
+        .await;
+    if let Ok(mut events) = crashed {
+        tasks.push(tokio::spawn(async move {
+            while let Some(event) = events.next().await {
+                if crashed_page(session.page.target_id(), &event) {
+                    sessions.page_crashed(session);
+                    break;
+                }
+            }
+        }));
     }
 
     Ok(tasks)
@@ -7569,6 +7709,7 @@ mod tests {
             ttl_ms: None,
             last_used_ms: AtomicU64::new(1),
             activity: tokio::sync::Notify::new(),
+            crashes: Default::default(),
             expiry: Mutex::new(None),
             start: tokio::sync::Mutex::default(),
             frame_seq: AtomicU64::new(0),
@@ -7591,6 +7732,47 @@ mod tests {
             window: None,
             conversation_id: None,
         }
+    }
+
+    #[test]
+    fn page_crash_ignores_an_out_of_process_frame() {
+        let page = cdp_target::TargetId::new("page");
+        let mut event = cdp_target::EventTargetCrashed {
+            target_id: cdp_target::TargetId::new("frame"),
+            status: "crashed".into(),
+            error_code: 1,
+        };
+        assert!(!crashed_page(&page, &event));
+        event.target_id = page.clone();
+        assert!(crashed_page(&page, &event));
+    }
+
+    #[tokio::test]
+    async fn page_crash_ends_the_line_and_allows_one_retry_until_a_step() {
+        let tab = tab("https://one.test/", "one");
+        let line = tokio::sync::Mutex::new(());
+        let running = tab.until_crash(async {
+            let _turn = line.lock().await;
+            std::future::pending::<()>().await
+        });
+        let queued = tab.until_crash::<()>(async {
+            drop(line.lock().await);
+            panic!("ran on the wrong page");
+        });
+        tokio::pin!(running, queued);
+        assert!(futures::poll!(&mut running).is_pending());
+        assert!(futures::poll!(&mut queued).is_pending());
+        tab.page_crashed();
+        assert_eq!(running.await, Err(tab.crash_error()));
+        assert_eq!(queued.await, Err(tab.crash_error()));
+        assert!(tab.may_open(OpenFor::Viewer));
+        tab.page_crashed();
+        for _ in 0..3 {
+            assert!(!tab.may_open(OpenFor::Viewer));
+        }
+        assert!(tab.may_open(OpenFor::Step));
+        tab.page_crashed();
+        assert!(tab.may_open(OpenFor::Viewer));
     }
 
     #[test]

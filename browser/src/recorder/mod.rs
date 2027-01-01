@@ -422,7 +422,7 @@ impl Sessions {
                 session.id, running.info.recording_id
             ));
         }
-        let frames = self.hold_frames(session).await?;
+        let frames = session.tab.until_crash(self.hold_frames(session)).await??;
         let released: BoxFuture<'static, ()> = {
             let (sessions, session) = (self.clone(), session.clone());
             Box::pin(async move { sessions.let_frames_go(&session).await })

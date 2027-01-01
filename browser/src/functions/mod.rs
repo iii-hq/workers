@@ -71,7 +71,7 @@ use crate::events::{EventKind, SessionStartedEvent};
 use crate::field::By;
 use crate::holder::{Deed, How, words};
 use crate::session::steps::Act;
-use crate::session::{OpenRequest, Session, Sessions, Tab, now_ms};
+use crate::session::{OpenFor, OpenRequest, Session, Sessions, Tab, now_ms};
 use crate::steps::{Doing, Element};
 use turn::{ACTS, ALL, GOES, LOOKS, READS, RESIZES, TYPES, Told, on_page};
 
@@ -773,10 +773,13 @@ async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>,
     Ok(session)
 }
 
-/// The same for a viewer, who does not wait for the page to load, and for what
-/// brings another page.
-async fn get_session_to_watch(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>, Error> {
-    let session = sessions.activate_to_watch(id).await.map_err(handler_err)?;
+/// A viewer, a navigation or a person's input need not wait for the load.
+async fn get_session_now(
+    sessions: &Arc<Sessions>,
+    id: &str,
+    purpose: OpenFor,
+) -> Result<Arc<Session>, Error> {
+    let (session, _) = sessions.reopen(id, purpose).await.map_err(handler_err)?;
     turn::may_still_act().await?;
     Ok(session)
 }
@@ -988,7 +991,12 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                 );
                                 let url = url.ok().flatten().unwrap_or_default();
                                 let title = title.ok().and_then(|t| t.ok()).flatten();
-                                if !tab.attached || !url.is_empty() {
+                                // The tab can lose this page while its title is pending.
+                                if sx
+                                    .get(&tab.id)
+                                    .is_some_and(|now| Arc::ptr_eq(&now, session))
+                                    && (!tab.attached || !url.is_empty())
+                                {
                                     tab.set_location(&url, title.as_deref());
                                 }
                                 let entries = session
@@ -1010,7 +1018,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             headless,
                             read_only: tab.read_only,
                             incognito: tab.incognito,
-                            active: live.is_some(),
+                            active: sx.get(&tab.id).is_some(),
                             opener: tab
                                 .window
                                 .as_ref()
@@ -1219,7 +1227,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let cfg = sx.config.load_full();
                 sessions::check_scheme(&cfg, &req.url).map_err(handler_err)?;
                 ensure_origin_permission(&cfg, &req.url, OriginPermission::Access)?;
-                let session = get_session_to_watch(&sx, &req.session_id).await?;
+                let session = get_session_now(&sx, &req.session_id, OpenFor::Navigation).await?;
                 session.touch();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
                 let _navigation = session.navigation_lock.lock().await;
@@ -1384,7 +1392,12 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         on_page(sessions, LOOKS, move |req: screenshot::ScreenshotInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                // The console falls back to still pictures if a cast fails.
+                let session = if turn::is_by_person() {
+                    get_session_now(&sx, &req.session_id, OpenFor::Viewer).await?
+                } else {
+                    get_session(&sx, &req.session_id).await?
+                };
                 session.touch();
                 let cfg = sx.config.load_full();
 
@@ -1882,7 +1895,7 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 turn::person_did(req.deed());
                 // A person acts on what they see, loaded or not.
                 let session = match by_agent {
-                    false => get_session_to_watch(&sx, &req.session_id).await?,
+                    false => get_session_now(&sx, &req.session_id, OpenFor::Step).await?,
                     true => get_session(&sx, &req.session_id).await?,
                 };
                 ensure_writable(&session, "browser::act")?;
@@ -2984,7 +2997,7 @@ fn register_pick_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
         PICK_START_ID,
-        RegisterFunction::new_async(move |req: pick::PickStartInput| {
+        turn::on_view(sessions, move |req: pick::PickStartInput| {
             let sx = sx.clone();
             async move {
                 let session = get_session(&sx, &req.session_id).await?;
@@ -3008,7 +3021,7 @@ fn register_pick_resolve(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
         PICK_RESOLVE_ID,
-        RegisterFunction::new_async(move |req: pick::PickResolveInput| {
+        turn::on_view(sessions, move |req: pick::PickResolveInput| {
             let sx = sx.clone();
             async move {
                 let session = get_session(&sx, &req.session_id).await?;
@@ -3028,7 +3041,7 @@ fn register_pick_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
         PICK_STOP_ID,
-        RegisterFunction::new_async(move |req: pick::PickStopInput| {
+        turn::on_view(sessions, move |req: pick::PickStopInput| {
             let sx = sx.clone();
             async move {
                 if let Some(session) = sx.get(&req.session_id) {
@@ -3122,12 +3135,17 @@ fn register_zoom(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         on_page(sessions, ACTS, move |req: zoom::ZoomInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
                 let action = req.action.as_deref().unwrap_or(if req.level.is_some() {
                     "set"
                 } else {
                     "reset"
                 });
+                // The console also reapplies its zoom after each navigation.
+                let session = if matches!(action, "read" | "set") && turn::is_by_person() {
+                    get_session_now(&sx, &req.session_id, OpenFor::Viewer).await?
+                } else {
+                    get_session(&sx, &req.session_id).await?
+                };
                 if action != "read" {
                     ensure_writable(&session, "browser::zoom")?;
                 }
@@ -3484,7 +3502,7 @@ fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let session = match req.fit {
-                    Some(true) => get_session_to_watch(&sx, &req.session_id).await?,
+                    Some(true) => get_session_now(&sx, &req.session_id, OpenFor::Viewer).await?,
                     _ => get_session(&sx, &req.session_id).await?,
                 };
                 ensure_writable(&session, "browser::resize")?;
@@ -3906,7 +3924,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         on_page(sessions, GOES, move |req: history::HistoryInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session_to_watch(&sx, &req.session_id).await?;
+                let session = get_session_now(&sx, &req.session_id, OpenFor::Step).await?;
                 session.touch();
                 let from = tokio::time::Instant::now();
                 // The page asks whether to leave it, or was told to stay.
@@ -4359,7 +4377,7 @@ fn register_pick_hint(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
         PICK_HINT_ID,
-        RegisterFunction::new_async(move |req: hint::PickHintInput| {
+        turn::on_view(sessions, move |req: hint::PickHintInput| {
             let sx = sx.clone();
             async move {
                 let miss = hint::PickHintOutput {
@@ -4420,7 +4438,7 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
         SCREENCAST_START_ID,
-        RegisterFunction::new_async(move |req: frame::ScreencastStartInput| {
+        turn::on_view(sessions, move |req: frame::ScreencastStartInput| {
             let sx = sx.clone();
             async move {
                 let lease = req.lease().map_err(handler_err)?;
@@ -4447,7 +4465,7 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         .join(&sx.config.load(), &tab, live.is_some(), lease, wish);
                     return Ok::<_, Error>(pick::AckOutput { ok: true });
                 }
-                let session = get_session_to_watch(&sx, &req.session_id).await?;
+                let session = get_session_now(&sx, &req.session_id, OpenFor::Viewer).await?;
                 session.touch();
                 let preview = req.preview.unwrap_or(false);
                 // Register the viewer as a screencast consumer; the CDP
@@ -4519,11 +4537,11 @@ fn register_stream(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
         STREAM_START_ID,
-        RegisterFunction::new_async(move |req: stream::StreamStartInput| {
+        turn::on_view(sessions, move |req: stream::StreamStartInput| {
             let sx = sx.clone();
             async move {
                 let request = req.request().map_err(handler_err)?;
-                let session = get_session_to_watch(&sx, &req.session_id).await?;
+                let session = get_session_now(&sx, &req.session_id, OpenFor::Viewer).await?;
                 sx.stream_start(&session, &request)
                     .await
                     .map_err(handler_err)
@@ -4601,7 +4619,7 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
         FIELD_GET_ID,
-        RegisterFunction::new_async(move |req: field::FieldGetInput| {
+        turn::on_view(sessions, move |req: field::FieldGetInput| {
             let sx = sx.clone();
             async move {
                 let tab = get_tab(&sx, &req.session_id)?;

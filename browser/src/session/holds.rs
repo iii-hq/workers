@@ -591,7 +591,7 @@ impl Drop for Waits {
 impl Session {
     /// Somebody has the page in front of them, large. A recording is nobody, and
     /// a preview is one of many.
-    fn is_on_a_screen(&self) -> bool {
+    pub(super) fn is_on_a_screen(&self) -> bool {
         self.pane_viewers.load(Ordering::Relaxed) > 0
             || self.stream_viewers.load(Ordering::Relaxed) > 0
     }

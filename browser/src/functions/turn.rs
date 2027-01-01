@@ -337,6 +337,34 @@ pub(super) fn person_did(deed: Deed) {
     });
 }
 
+/// End a call even when it is still waiting in line for this page.
+async fn until_crash<T>(
+    sessions: &Sessions,
+    id: &str,
+    work: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    match sessions.tab(id) {
+        Some(tab) => tab.until_crash(work).await.map_err(handler_err)?,
+        None => work.await,
+    }
+}
+
+/// Calls from the viewer have no agent turn, but wait on the same page.
+pub(super) fn on_view<I, O, F, R>(sessions: &Arc<Sessions>, run: F) -> RegisterFunction
+where
+    I: DeserializeOwned + JsonSchema + Send + 'static,
+    O: Serialize + JsonSchema + Send + 'static,
+    F: Fn(I) -> R + Send + Sync + 'static,
+    R: Future<Output = Result<O, Error>> + Send + 'static,
+{
+    let sessions = sessions.clone();
+    RegisterFunction::new_async(move |call: Call<I>| {
+        let sessions = sessions.clone();
+        let work = run(call.input);
+        async move { until_crash(&sessions, &call.tab, work).await }
+    })
+}
+
 /// A function on a page: `run`, for whoever may.
 pub(super) fn on_page<I, O, F, R>(sessions: &Arc<Sessions>, does: Does, run: F) -> RegisterFunction
 where
@@ -360,14 +388,16 @@ where
                 stopped: OnceLock::new(),
                 step: Mutex::default(),
             });
-            let run = |input| TURN.scope(turn.clone(), run(input));
+            // for_agent ends a failed step as it would for any other error.
+            let work = TURN.scope(turn.clone(), run(call.input));
+            let run = until_crash(&turn.sessions, &turn.tab, work);
             if turn.person {
                 if let Does::Acts(deed) = does {
                     turn.sessions.person_did(&turn.tab, deed);
                 }
-                return run(call.input).await.map(Told::plain);
+                return run.await.map(Told::plain);
             }
-            for_agent(&turn, run(call.input)).await
+            for_agent(&turn, run).await
         }
     })
 }
