@@ -62,7 +62,7 @@ calls `configuration::set` on its temporary engine.
 | dismiss | Open a card. Continue after dismissal and reply with `expect`. |
 | ask_stop | Leave a card open until Stop. Close it. |
 | ask_end | Leave the card visible long enough to read. Close it as the turn ends. The runner sends a late `answer` directly to the worker, which should return `delivered:false`. |
-| ask_two | Open two cards together. Receive `answer` and `second` in question id order and reply with `expect`. |
+| ask_two | Ask two questions. Show both cards together or the second after the first answer. Receive `answer` and `second` in question id order for cards shown together and reply with `expect`. |
 | allow, deny | Open a card with `permission` for each case. Give each its own `answer`. Only delivery and successful completion count. |
 
 Use one question per card. Give the option label or free text. The runner

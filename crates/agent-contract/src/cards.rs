@@ -19,22 +19,31 @@ impl Suite<'_> {
         Ok(cards)
     }
 
-    async fn questions(&self, t: &Turn, count: usize) -> Result<Vec<Value>> {
+    async fn question(&self, t: &Turn, two: bool, answered: Option<&str>) -> Result<Value> {
+        let missing = if answered.is_some() {
+            "the second question never reached the person"
+        } else {
+            "the expected question did not open"
+        };
         timeout(Duration::from_secs(10), async {
             loop {
                 let cards = self.open(t).await?;
-                if cards.len() >= count {
-                    ensure!(
-                        cards.len() == count && cards.iter().all(|c| c["turn_id"] == t.id),
-                        "unexpected cards or wrong turn"
-                    );
-                    return Ok(cards);
+                if let Some(card) = next_card(&cards, &t.id, two, answered)? {
+                    return Ok(card.clone());
+                }
+                if self
+                    .stack
+                    .ends(&t.session)
+                    .iter()
+                    .any(|e| e["turn_id"] == t.id)
+                {
+                    anyhow::bail!(missing);
                 }
                 sleep(Duration::from_millis(40)).await;
             }
         })
         .await
-        .context("the expected questions did not open together")?
+        .context(missing)?
     }
 
     pub async fn cards(&self, name: &str, s: &Step) -> Verdict {
@@ -48,14 +57,14 @@ impl Suite<'_> {
             return Ok((Open, "add the reply expected after the card closes"));
         }
         let t = self.send(None, &s.say).await?;
-        let cards = self.questions(&t, if two { 2 } else { 1 }).await?;
+        let mut card = self.question(&t, two, None).await?;
         if name == "ask_stop" {
             self.cancel(&t).await?;
             self.stable(&t, s, 1).await?;
             ensure!(self.open(&t).await?.is_empty(), "Stop left a card open");
             return Ok((Pass, "Stop closed the open card."));
         }
-        for (i, card) in cards.iter().enumerate() {
+        for i in 0..if two { 2 } else { 1 } {
             ensure!(
                 card["permission"].is_object() == permission,
                 "the wrong kind of card opened"
@@ -106,6 +115,12 @@ impl Suite<'_> {
                 result["outcome"] == expected,
                 "the worker did not receive the answer"
             );
+            if two && i == 0 {
+                let first = card["question_id"]
+                    .as_str()
+                    .context("missing question id")?;
+                card = self.question(&t, true, Some(first)).await?;
+            }
         }
         self.end(&t, "completed", 1).await?;
         if !permission {
@@ -125,6 +140,35 @@ impl Suite<'_> {
     }
 }
 
+// The list is sorted by question id. After the first answer the other
+// card may already be there, or the worker may open it only now.
+fn next_card<'a>(
+    cards: &'a [Value],
+    turn: &str,
+    two: bool,
+    answered: Option<&str>,
+) -> Result<Option<&'a Value>> {
+    ensure!(
+        cards.len() <= if two { 2 } else { 1 }
+            && cards.iter().all(|c| c["turn_id"] == turn
+                && c["question_id"].as_str().is_some_and(|id| !id.is_empty())),
+        "unexpected cards or wrong turn"
+    );
+    ensure!(
+        cards.len() != 2 || cards[0]["question_id"] != cards[1]["question_id"],
+        "duplicate question id"
+    );
+    let mut remaining = cards
+        .iter()
+        .filter(|c| c["question_id"].as_str() != answered);
+    let card = remaining.next();
+    ensure!(
+        answered.is_none() || remaining.next().is_none(),
+        "unexpected third question"
+    );
+    Ok(card)
+}
+
 // Some workers save the question itself as an assistant call and a result.
 fn is_card(row: &Value) -> bool {
     let message = &row["message"];
@@ -142,6 +186,20 @@ fn is_card(row: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dropped_second_question_cannot_be_answered_by_reusing_the_first() {
+        let cards = [
+            json!({"question_id":"a","turn_id":"t"}),
+            json!({"question_id":"b","turn_id":"t"}),
+        ];
+        let next = |visible: &[Value]| next_card(visible, "t", true, Some("a")).unwrap().cloned();
+        assert_eq!(next(&cards), Some(cards[1].clone()));
+        assert_eq!(next(&cards[1..]), Some(cards[1].clone()));
+        assert_eq!(next(&cards[..1]), None);
+        assert_eq!(next(&[]), None);
+        assert!(next_card(&cards, "other", true, Some("a")).is_err());
+    }
 
     #[test]
     fn only_a_finished_question_call_is_left_out_of_the_replies() {
