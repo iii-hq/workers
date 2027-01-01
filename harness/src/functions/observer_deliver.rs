@@ -226,6 +226,18 @@ where
     Ok(())
 }
 
+/// [`admits`], of a call this harness may have made. The one place that says whose
+/// calls a conversation hears: its bindings ask here, and so does what is observed
+/// for it outside a turn ([`super::outside::feed`]).
+pub(crate) async fn heard_by(
+    deps: &Deps,
+    origin: &Origin,
+    owner: &str,
+) -> Result<(), DeliverResult> {
+    let own = crate::engine_worker_name();
+    admits(origin, owner, &own, |session| parent_session(deps, session)).await
+}
+
 /// Whether `session` is `owner` or one that `owner` started, at any depth.
 async fn is_of<F, Fut>(session: &str, owner: &str, parent_of: F) -> bool
 where
@@ -432,13 +444,7 @@ async fn fire(
 
     // Before conditions and the claim: another session's call leaves no trace.
     if let Some(origin) = origin
-        && let Err(stopped) = admits(
-            origin,
-            &binding.owner.session_id,
-            &crate::engine_worker_name(),
-            |session| parent_session(deps, session),
-        )
-        .await
+        && let Err(stopped) = heard_by(deps, origin, &binding.owner.session_id).await
     {
         return Ok(stopped);
     }

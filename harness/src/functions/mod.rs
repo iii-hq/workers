@@ -23,6 +23,7 @@ pub mod observe;
 pub mod observer_deliver;
 pub mod observers_list;
 pub mod on_session_deleted;
+pub mod outside;
 pub mod projects;
 pub mod send;
 pub mod session_tree;
@@ -481,7 +482,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { function_resolve::handle(&d, r).await },
     );
     register_internal(iii, deps, STOP_ID, STOP_DESC, |d, r| async move {
-        stop::handle(&d, r).await
+        stop::handle_call(&d, r).await
     });
     register(iii, deps, STATUS_ID, STATUS_DESC, |d, r| async move {
         status::handle(&d, r).await
@@ -726,6 +727,44 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::side_chat::SUMMARIZE_DESC,
         |d, r| async move { crate::side_chat::summarize(&d, r).await },
     );
+
+    // Calls made for a conversation outside its turns. Who calls is read in the
+    // handler, from the invocation the engine stamped.
+    register_internal(
+        iii,
+        deps,
+        outside::CALL_ID,
+        outside::CALL_DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            outside::call(&d, r, caller).await
+        },
+    );
+    register_internal(
+        iii,
+        deps,
+        outside::JUDGE_ID,
+        outside::JUDGE_DESC,
+        |d, r| async move { outside::judge(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        outside::ASKED_ID,
+        outside::ASKED_DESC,
+        |d, r| async move { outside::asked(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        outside::ANSWER_ID,
+        outside::ANSWER_DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            outside::answer(&d, r, caller).await
+        },
+    );
+    outside::feed::register(deps);
 
     // A conversation's limits (chat-harnesses Part 9).
     {

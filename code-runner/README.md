@@ -239,7 +239,9 @@ allow in it), `harness::projects::*`, `harness::chat-settings::set`,
 computer), `voice::talk::*` (a call that is charged by the minute), `home::chat::*` (who
 runs Home's chat, and what it may do) and the rest of home that is not an
 agent's: `home::state::*` and
-`home::{import,here,on-engine-change,on-session-deleted}`. Nor does it end a
+`home::{import,here,on-engine-change,on-session-deleted}`. Refused too are
+`widgets::*` and `widget::*`, for a guest's call doesn't say whose conversation
+it is. Nor does it end a
 milestone or say how many agents of a project work at once:
 `kanban::milestone::{complete,reopen,delete}` and `kanban::project::agents` are
 refused, as is `kanban::working::*`, by which kanban hears who works. Nor does it

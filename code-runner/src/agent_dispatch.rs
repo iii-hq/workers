@@ -354,6 +354,14 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             // allow in it, who runs Home's chat and what it may do: a guest
             // must not say yes in their place.
             "harness::limits::",
+            // Calls made for a conversation outside its turns, and the
+            // person's yes to them.
+            "harness::outside::",
+            // What the widgets that agents write reach, by their own name, and
+            // the widgets themselves: a guest's call doesn't say whose it is,
+            // so another conversation's would be open to it.
+            "widget::",
+            "widgets::",
             "home::chat::",
             "home::state::",
             // A call that is charged by the minute, and the person's yes to it.
