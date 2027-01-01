@@ -1442,7 +1442,7 @@ async fn start_with_delivery_lock(
             .await?;
         }
     }
-    let agent =
+    let mut agent =
         boxed(|| resolve_send_agent(deps, &cfg, &req, prev.as_ref(), &mut functions)).await?;
 
     // A profile-associated model is authoritative for that profile. Console
@@ -1473,10 +1473,21 @@ async fn start_with_delivery_lock(
     let inherits_prompt = prev.is_some() && prompt_fields_omitted(req.options.as_ref());
     // A profile IS the identity, so the stored/embedded default is only
     // fetched (a directory round trip) when no profile is set.
-    let identity = if agent.is_some() {
-        String::new()
-    } else {
-        crate::prompt::effective_default(deps).await.identity
+    let identity = match agent.as_mut() {
+        Some(agent) => {
+            if agent.iiis_words {
+                agent.prompt = with_lines(deps, functions.as_ref(), None, &agent.prompt).await;
+            }
+            String::new()
+        }
+        None => {
+            let default = crate::prompt::effective_default(deps).await;
+            let prev = prev.as_ref().map(|turn| &turn.options);
+            match default.stored {
+                true => default.identity,
+                false => with_lines(deps, functions.as_ref(), prev, &default.identity).await,
+            }
+        }
     };
     let mut options = build_options(&cfg, &req, model, provider, agent.as_ref(), &identity);
     // A new session that names neither reasoning field starts on the
@@ -3077,11 +3088,13 @@ fn append_and_seed<'a>(
                     let append =
                         || session.append(session_id, d.message, d.entry_id, None, d.origin);
                     let appended = if d.skills_explicit {
-                        append_explicit_after_terminal_rebase(
-                            &mut options,
-                            previous.as_ref(),
-                            append,
-                        )
+                        boxed(|| {
+                            append_explicit_after_terminal_rebase(
+                                &mut options,
+                                previous.as_ref(),
+                                append,
+                            )
+                        })
                         .await?
                     } else {
                         append().await?
@@ -3090,7 +3103,7 @@ fn append_and_seed<'a>(
                     // append, not the seed's enqueue retries.
                     drop(topology);
                     let outcome =
-                        Box::pin(seed_or_merge(deps, cfg, session_id, options, d, false)).await?;
+                        boxed(|| seed_or_merge(deps, cfg, session_id, options, d, false)).await?;
                     Ok((outcome, appended))
                 },
             )
@@ -3111,7 +3124,7 @@ fn append_and_seed<'a>(
             with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
                 // Boxed, as the others: a turn's records are large, and every send
                 // carries this future.
-                Box::pin(seed_or_merge(deps, cfg, session_id, options, d, false))
+                boxed(|| seed_or_merge(deps, cfg, session_id, options, d, false))
             })
             .await?;
         Ok((outcome, appended))
@@ -3837,6 +3850,23 @@ fn names_reasoning_level(
 fn inherit_prior_reasoning(options: &mut TurnOptions, prev: &TurnOptions) {
     options.thinking_level = prev.thinking_level;
     options.provider_options = prev.provider_options.clone();
+}
+
+/// iii's own prompt with what it says of functions that are there. The first
+/// prompt of a conversation decides, by the engine and by `functions`; one that
+/// is resolved again (`prev`) keeps what the conversation has.
+pub(super) async fn with_lines(
+    deps: &Deps,
+    functions: Option<&FunctionPolicy>,
+    prev: Option<&TurnOptions>,
+    prompt: &str,
+) -> String {
+    if let Some(prev) = prev {
+        return prompt::with_lines_of(prompt, prev.system_prompt.as_deref());
+    }
+    let registry = deps.functions().await;
+    let policy = crate::policy::CompiledPolicy::from(functions);
+    prompt::with_lines(prompt, |id| registry.lists(id) && policy.offers(id))
 }
 
 /// Resolve `options.agent` for this send, or `None` when absent, clamping
@@ -6408,6 +6438,7 @@ mod tests {
 
     fn resolved_agent(model: Option<&str>) -> crate::agents::ResolvedAgent {
         crate::agents::ResolvedAgent {
+            iiis_words: false,
             identity: crate::types::turn::AgentIdentity {
                 id: "tech-leader".into(),
                 name: Some("Tech Leader".into()),

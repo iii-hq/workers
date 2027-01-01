@@ -745,7 +745,7 @@ async fn generate_step(
     // arrival order before the context load, so this generation sees them all
     // at once (harness.md § Concurrency & steering).
     let mut drained = Vec::new();
-    let rows = readable_queue(deps, &record.session_id).await?;
+    let rows = boxed(|| readable_queue(deps, &record.session_id)).await?;
     // The step at the cap answers nothing: the end of the turn takes them, for a turn of
     // their own.
     let rows = if record.turn_count >= record.options.max_turns {
@@ -753,15 +753,17 @@ async fn generate_step(
     } else {
         boxed(|| rows_for_step(&session, &record, payload.step, rows)).await?
     };
-    let drain = drain_these(
-        deps,
-        &session,
-        &record.session_id,
-        &record.turn_id,
-        None,
-        rows,
-        &mut drained,
-    )
+    let drain = boxed(|| {
+        drain_these(
+            deps,
+            &session,
+            &record.session_id,
+            &record.turn_id,
+            None,
+            rows,
+            &mut drained,
+        )
+    })
     .await;
     // Stored now, even when the drain failed part-way: a step that fails next
     // is finalized from the stored record. A re-drain may append one of these
@@ -1042,7 +1044,7 @@ async fn generate_step(
         &entries,
         &ids::assistant_entry_id(&record.turn_id, payload.step),
     ) {
-        return Box::pin(advance(deps, &mut record))
+        return boxed(|| advance(deps, &mut record))
             .await
             .map(PreparedStep::Finished);
     }

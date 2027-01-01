@@ -66,6 +66,10 @@ pub struct Launch {
     /// It was started as a conversation with limits (`limited.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
+    /// Where it was told to compact by itself (`window.rs`). None: Claude
+    /// Code decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact: Option<crate::cli::window::AutoCompact>,
 }
 
 impl Launch {
@@ -97,6 +101,9 @@ pub struct Want {
     /// The turn's `skip_permissions.on` (`skip.rs`); None from a harness
     /// that does not resolve the setting.
     pub skip_permissions: Option<bool>,
+    /// The turn's `auto_compact` (`window.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact: Option<crate::cli::window::AutoCompact>,
 }
 
 #[derive(Debug, Clone)]
@@ -654,6 +661,13 @@ pub struct Sess {
     pub named: crate::cli::named::Named,
     /// The attachments saved for it, while they are as they were saved.
     pub copies: Vec<crate::cli::attachments::SavedCopy>,
+    /// The Claude session `/bg` moved this one to in the person's terminal,
+    /// while nothing was said there: [`Self::claude_session_id`] has the
+    /// conversation until then, and [`Self::bg`] is this one's (`adopt.rs`).
+    pub moved_to: Option<String>,
+    /// Its session began outside the Chat, and the worker has not started it
+    /// yet: the conversation only follows it (`adopt.rs`).
+    pub outside: bool,
 }
 
 impl Sess {
@@ -748,6 +762,8 @@ impl Sess {
             early_failure: None,
             named: Default::default(),
             copies: Vec::new(),
+            moved_to: None,
+            outside: false,
             term_card: None,
             held: None,
             held_look: None,
@@ -805,6 +821,15 @@ impl Sess {
         *self = next;
     }
 
+    /// Its transcript is another now, which starts with the conversation so
+    /// far: read from the start, skipping what was handled.
+    pub fn read_from_the_start(&mut self) {
+        self.offset = 0;
+        self.partial.clear();
+        self.tail_bytes = None;
+        self.floor = self.last_ts.clone();
+    }
+
     /// The name used in logs.
     pub fn label(&self) -> String {
         match (&self.parent, &self.agent_id, &self.bg) {
@@ -834,6 +859,12 @@ pub struct SavedState {
     pub sessions: Vec<SavedSession>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deleted: Vec<Deleted>,
+    /// What the person answered about the sessions in their terminals.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::cli::terminals::Terminals::is_default"
+    )]
+    pub terminals: crate::cli::terminals::Terminals,
 }
 
 /// A background session a daemon may still list, and start again on its
@@ -948,6 +979,12 @@ pub struct SavedSession {
     /// [`Sess::copies`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub copies: Vec<crate::cli::attachments::SavedCopy>,
+    /// [`Sess::moved_to`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
+    /// [`Sess::outside`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1082,6 +1119,7 @@ mod tests {
             waits_ms: None,
             own_settings: true,
             limited: false,
+            auto_compact: None,
         };
         // What sessions.json holds, read by that provider.
         let read_there = |launch: &Launch| -> at_1c3e03b06::Launch {

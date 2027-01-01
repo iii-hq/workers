@@ -461,6 +461,21 @@ pub struct ClaudeCodeConfig {
     /// project's `skip_permissions` overrides it.
     #[serde(default)]
     pub skip_permissions: bool,
+    /// Where a conversation compacts when no Auto-compact size applies to it.
+    #[serde(default)]
+    pub auto_compact: ClaudeAutoCompact,
+}
+
+/// [`ClaudeCodeConfig::auto_compact`].
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaudeAutoCompact {
+    /// At 400,000 tokens on a model with a 1M window, Claude Code's own default
+    /// there, unless the person's Claude Code settings name another size.
+    #[default]
+    Default,
+    /// Only near the model's limit.
+    ModelLimit,
 }
 
 impl ClaudeCodeConfig {
@@ -1028,7 +1043,7 @@ mod tests {
         assert!(on.claude_code.skip_permissions);
         assert_eq!(
             on.to_json(),
-            serde_json::json!({ "claude_code": { "skip_permissions": true } })
+            serde_json::json!({ "claude_code": { "skip_permissions": true, "auto_compact": "default" } })
         );
         let mut applied = WorkerConfig::default();
         on.apply(&mut applied);

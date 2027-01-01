@@ -24,6 +24,7 @@ pub mod observe;
 pub mod observer_deliver;
 pub mod observers_list;
 pub mod on_session_deleted;
+pub mod outside;
 pub mod projects;
 pub mod repick_queued;
 pub mod resume;
@@ -795,6 +796,44 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { crate::side_chat::summarize(&d, r).await },
     );
 
+    // Calls made for a conversation outside its turns. Who calls is read in the
+    // handler, from the invocation the engine stamped.
+    register_internal(
+        iii,
+        deps,
+        outside::CALL_ID,
+        outside::CALL_DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            outside::call(&d, r, caller).await
+        },
+    );
+    register_internal(
+        iii,
+        deps,
+        outside::JUDGE_ID,
+        outside::JUDGE_DESC,
+        |d, r| async move { outside::judge(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        outside::ASKED_ID,
+        outside::ASKED_DESC,
+        |d, r| async move { outside::asked(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        outside::ANSWER_ID,
+        outside::ANSWER_DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            outside::answer(&d, r, caller).await
+        },
+    );
+    outside::feed::register(deps);
+
     // A conversation's limits (chat-harnesses Part 9).
     {
         use crate::limits::check;
@@ -1048,6 +1087,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
 
     // harness-hub W1: the accounts of every agent harness.
     crate::accounts_facade::register(iii, deps);
+    crate::context_widgets::register_event(iii, deps);
+    crate::context_widgets::register(iii, deps);
     // Internal llm-router change observer — registered, kept off the catalog.
     register_internal(
         iii,
@@ -1197,6 +1238,8 @@ mod tests {
             "harness::folders::upsert",
             "harness::folders::delete",
             "harness::context-items",
+            "harness::context-widgets",
+            "harness::on-context-widget-of-changed",
             "harness::chat-settings::get",
             "harness::chat-settings::set",
             "harness::projects::on-changed",

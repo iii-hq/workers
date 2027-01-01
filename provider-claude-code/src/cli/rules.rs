@@ -773,7 +773,7 @@ fn rules_mode(ledger: &Ledger, claude_args: &[String], files: &[Option<Value>]) 
 
 /// The settings files whose `defaultMode` counts for a conversation in
 /// `cwd` run from `config`'s folder, in the order [`rules_mode`] reads them.
-fn settings_files(cwd: &str, config: &crate::cli::config::Config) -> [PathBuf; 3] {
+pub(crate) fn settings_files(cwd: &str, config: &crate::cli::config::Config) -> [PathBuf; 3] {
     [
         Path::new(cwd).join(".claude/settings.local.json"),
         Path::new(cwd).join(".claude/settings.json"),
