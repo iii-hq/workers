@@ -58,7 +58,7 @@ impl Checks {
                 self.delay = patience.look;
             }
             _ = sleep_until(&now, regular) => {
-                self.delay = (self.delay * 2).min(patience.look * 10);
+                self.delay = (self.delay * 2).min(patience.look * 5);
             }
         }
     }
@@ -82,13 +82,13 @@ mod tests {
         let now = clock();
         let until = now() + TimeDelta::hours(4);
         let mut count = 0;
-        for minute in [1, 3, 7, 15].into_iter().chain((25..240).step_by(10)) {
+        for minute in [1, 3, 7].into_iter().chain((12..240).step_by(5)) {
             checks.wait(&now, until, TimeDelta::zero, &patience).await;
             checks.looked = now();
             count += 1;
             assert_eq!(now().timestamp(), minute * 60);
         }
-        assert_eq!(count, 26);
+        assert_eq!(count, 49);
         checks.wait(&now, until, TimeDelta::zero, &patience).await;
         assert_eq!(now().timestamp(), 4 * 3600 + 10);
     }

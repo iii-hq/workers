@@ -168,7 +168,7 @@ pub struct Patience {
     pub after: TimeDelta,
     /// Between two schedules that waited for the same.
     pub apart: TimeDelta,
-    /// The first check without an event. The interval grows to ten times this.
+    /// The first check without an event. The interval grows to five times this.
     pub look: TimeDelta,
 }
 

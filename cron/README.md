@@ -493,13 +493,13 @@ time from the provider counts; without one it looks after 2, 5, 15, 30 and then
 every 60 minutes, and starts an hour after the limit was last met, since only a
 try can tell then.
 
-A waiting schedule checks again when it hears `harness::usage-limits::on-changed`,
-`harness::accounts::on-changed` or `router::provider::on-changed`. Several changes
-close together lead to one check. Only the answer to `harness::usage-limits::check`
+A waiting schedule checks again when it hears `harness::usage-limits::on-changed`
+or `router::provider::on-changed`. Several changes close together lead to one check. Only the answer to `harness::usage-limits::check`
 decides whether the schedule can run. Without news it checks after one minute,
-then after two, four, eight and every ten minutes, or sooner when its time comes.
-A change starts the intervals over at one minute. With an older harness that
-sends no events, it can take up to ten minutes to notice a lifted limit.
+then after two, four and every five minutes, or sooner when its time comes. A
+change starts the intervals over at one minute. It can
+take up to five minutes to notice that another account was picked, or that a
+limit was lifted with a harness that sends no such event.
 To try at once, use `cron::schedules::run`.
 
 | What happens meanwhile | What becomes of the wait |

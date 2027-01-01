@@ -26,8 +26,9 @@ const EVENTS: [&str; 5] = [
     "session::on-deleted",
 ];
 
-const MODEL_EVENTS: [&str; 3] = [
-    "harness::accounts::on-changed",
+/// Not `harness::accounts::on-changed`: while somebody observes it, tmux asks
+/// its accounts every second.
+const MODEL_EVENTS: [&str; 2] = [
     "router::provider::on-changed",
     "harness::usage-limits::on-changed",
 ];
