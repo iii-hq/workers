@@ -3,7 +3,12 @@ import { $getSelection, type LexicalEditor } from 'lexical'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
+import {
+  attachToChat,
+  attachToComposer,
+  claimHeldFiles,
+  insertIntoComposer,
+} from '@/lib/composer-insert'
 import type { Attachment } from '@/types/chat'
 import { Composer } from './Composer'
 
@@ -223,6 +228,40 @@ it('puts a second output from a terminal below the first', async () => {
   expect(onSubmit).not.toHaveBeenCalled()
 })
 
+it.each([
+  ['text', 'a trace', () => insertIntoComposer('a trace', { focus: false })],
+  [
+    'a file',
+    'log.txt',
+    () =>
+      attachToComposer([new File(['x'], 'log.txt', { type: 'text/plain' })]),
+  ],
+])(
+  'takes %s and leaves the caret in a window over the chat',
+  async (_kind, shown, put) => {
+    await render()
+    // The caret has been in the editor before.
+    await insert('hello')
+    const over = document.body.appendChild(document.createElement('div'))
+    over.setAttribute('role', 'dialog')
+    const field = over.appendChild(document.createElement('input'))
+    field.focus()
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    await act(async () => {
+      put()
+      await later()
+    })
+    expect(editor()).toContain(shown)
+    expect(document.activeElement).toBe(field)
+    expect(
+      document
+        .querySelector('[contenteditable="true"]')
+        ?.contains(selection?.anchorNode ?? null),
+    ).toBe(false)
+  },
+)
+
 it('tells two files of one name apart, and takes the name they are kept under', async () => {
   await render()
   const shot = () => new File(['x'], 'image.png', { type: 'image/png' })
@@ -241,4 +280,22 @@ it('tells two files of one name apart, and takes the name they are kept under', 
   const synced = { ...chips[1], attachmentId: 'a_2', name: 'image-3.png' }
   await render({ syncedAttachments: [chips[0], synced] })
   expect(editor()).toMatch(/image\.png.*image-3\.png/)
+})
+
+it('leaves files for its chat to a composer somebody sees', async () => {
+  const tab = document.body.firstElementChild as HTMLElement
+  const drop = (name: string) => attachToChat('chat-1', [new File(['x'], name)])
+  tab.setAttribute('inert', '')
+  await render({ sessionId: 'chat-1', externalInput: true })
+  expect(drop('behind.txt')).toBe(false)
+  await act(later)
+  expect(onAttachmentsChange).not.toHaveBeenCalled()
+  expect(claimHeldFiles('chat-1')).toHaveLength(1)
+  tab.removeAttribute('inert')
+  await act(async () => {
+    expect(drop('seen.txt')).toBe(true)
+    await later()
+  })
+  expect(editor()).toContain('seen.txt')
+  expect(editor()).not.toContain('behind.txt')
 })

@@ -24,6 +24,8 @@ export const GENERAL_ANCHOR = {
   skipPermissions: 'settings-general-skip-permissions',
   worktrees: 'settings-general-worktrees',
   worktreesFromRemote: 'settings-general-worktrees-from-remote',
+  projectsFolder: 'settings-general-projects-folder',
+  terminalSessions: 'settings-general-terminal-sessions',
   autocompact: 'settings-general-autocompact',
   harnesses: 'settings-general-harnesses',
   harnessDefault: 'settings-general-harness-default',
@@ -227,6 +229,42 @@ const WORKTREE_FIELDS: SettingsSearchField[] = [
   },
 ]
 
+export const PROJECTS_FOLDER_TITLE = 'Folder for projects'
+export const PROJECTS_FOLDER_DESCRIPTION =
+  'Clones and new projects go here. Empty is your home folder.'
+
+/** Chat › the folder for projects, on a harness that has it. */
+const PROJECTS_FOLDER_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'projects-folder',
+    label: PROJECTS_FOLDER_TITLE,
+    trail: ['Chat'],
+    description: PROJECTS_FOLDER_DESCRIPTION,
+    keywords: ['clone', 'repository', 'git', 'path', 'directory', 'default'],
+    anchor: A.projectsFolder,
+  },
+]
+
+/** Chat › New Claude Code sessions, where provider-claude-code finds them. */
+const TERMINAL_SESSION_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'terminal-sessions',
+    label: 'New Claude Code sessions',
+    trail: ['Chat'],
+    description:
+      'When one starts in a terminal, ask whether to continue it here.',
+    keywords: [
+      'claude code',
+      'terminal',
+      'import',
+      'continue',
+      'ask',
+      'notice',
+    ],
+    anchor: A.terminalSessions,
+  },
+]
+
 /** Chat › Auto-compact, on a harness with `harness::autocompact::models` (chat-projects §3.3.1). */
 const AUTOCOMPACT_FIELDS: SettingsSearchField[] = [
   {
@@ -237,6 +275,7 @@ const AUTOCOMPACT_FIELDS: SettingsSearchField[] = [
     keywords: [
       'compact',
       'autocompact',
+      'claude code',
       'context',
       'tokens',
       'summary',
@@ -374,8 +413,8 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
 
 /**
  * The General page's searchable fields; Harnesses, Permissions, Projects,
- * Session descriptions, Claude Code accounts, Skip permission prompts and
- * Auto-compact only when they render.
+ * Session descriptions, Claude Code accounts, Skip permission prompts, New
+ * Claude Code sessions and Auto-compact only when they render.
  */
 export function generalSearchFields(
   approvalGateAvailable: boolean,
@@ -385,8 +424,10 @@ export function generalSearchFields(
     claudeAccounts?: boolean
     skipPermissions?: boolean
     worktrees?: boolean
+    projectsFolder?: boolean
     autocompact?: boolean
     harnesses?: boolean
+    terminalSessions?: boolean
   } = {},
 ): SettingsSearchField[] {
   return [
@@ -397,6 +438,8 @@ export function generalSearchFields(
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),
     ...(chat.skipPermissions ? SKIP_PERMISSION_FIELDS : []),
     ...(chat.worktrees ? WORKTREE_FIELDS : []),
+    ...(chat.projectsFolder ? PROJECTS_FOLDER_FIELDS : []),
+    ...(chat.terminalSessions ? TERMINAL_SESSION_FIELDS : []),
     ...(chat.autocompact ? AUTOCOMPACT_FIELDS : []),
     ...(approvalGateAvailable ? PERMISSION_FIELDS : []),
     ...TRAILING_FIELDS,

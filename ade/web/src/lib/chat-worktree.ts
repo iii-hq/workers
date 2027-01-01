@@ -5,6 +5,8 @@
  * - **Global** (`harness::chat-settings`): `worktrees {new_chats,
  *   from_remote}`. A harness without it leaves the key out, and every control
  *   hides.
+ * - **One chat** (`Conversation.pickedWorktree`): the person's pick before the
+ *   first message; it wins over both.
  * - **Project** (the record's `worktree`): `{mode: "inherit" | "on" | "off"}`;
  *   absent or unreadable is `inherit`.
  *
@@ -14,7 +16,6 @@
 import type { ChatProject } from '@/lib/backend/projects'
 
 export const WORKTREE_CREATE_FUNCTION_ID = 'shell::worktree::create'
-export const WORKTREE_REMOVE_FUNCTION_ID = 'shell::worktree::remove'
 
 export interface GlobalWorktrees {
   newChats: boolean
@@ -65,14 +66,17 @@ export interface WorktreeStart {
   fromRemote: boolean
 }
 
-/** How a new chat's worktree starts, or null when it gets none. */
+/** How a new chat's worktree starts, or null when it gets none. `picked` is
+    what the person chose for this one chat, and wins over both settings. */
 export function worktreeStart(
   global: GlobalWorktrees | null,
   project: Pick<ChatProject, 'worktree'> | null | undefined,
+  picked?: boolean,
 ): WorktreeStart | null {
   if (!global) return null
   const own = parseProjectWorktree(project?.worktree)
-  const on = own.mode === 'inherit' ? global.newChats : own.mode === 'on'
+  const on =
+    picked ?? (own.mode === 'inherit' ? global.newChats : own.mode === 'on')
   if (!on) return null
   return { fromRemote: global.fromRemote }
 }

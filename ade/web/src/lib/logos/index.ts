@@ -109,6 +109,9 @@ const LOGO_OF: Record<string, string> = {
   sarvam: 'sarvam',
   'command-code': 'command-code',
   llamacpp: 'llamacpp',
+  // Where repositories are.
+  github: 'github',
+  gitlab: 'gitlab',
   // Judges. Decider and SemIf are open projects without a logo.
   'judge-openai': 'openai',
   'judge-typesafe': 'typesafe',

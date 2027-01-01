@@ -62,6 +62,14 @@ const billing: ChatProject = {
   updated_at_ms: 0,
 }
 
+const acme: ChatProject = {
+  ...billing,
+  id: 'prj_acme',
+  name: 'acme',
+  color: 'purple',
+  folders: ['/home/u/work/acme/web'],
+}
+
 const conversations = [
   { id: 'a', workingDir: '/home/u/work/acme/web', projectId: undefined },
   { id: 'b', workingDir: '/home/u/work/acme/web/src', projectId: 'none' },
@@ -75,7 +83,7 @@ let host: HTMLElement | null = null
 
 function render(props: Partial<Parameters<typeof ProjectDialog>[0]> = {}) {
   const save = vi.fn(async (input: { name: string }) => ({
-    project: { ...billing, id: 'prj_new', name: input.name },
+    project: { ...acme, name: input.name },
     moved: 3,
   }))
   const onSaved = vi.fn()
@@ -88,9 +96,9 @@ function render(props: Partial<Parameters<typeof ProjectDialog>[0]> = {}) {
         <ProjectDialog
           open
           onOpenChange={vi.fn()}
-          projects={[billing]}
+          projects={[acme, billing]}
+          project={acme}
           conversations={conversations}
-          initialFolders={['/home/u/work/acme/web/']}
           save={save as never}
           onSaved={onSaved}
           {...props}
@@ -129,11 +137,11 @@ afterEach(() => {
   pickNext.path = '/home/u/work/acme/api'
 })
 
-describe('New project / Edit project (§1.3.2)', () => {
+describe('Edit project (§1.3.2)', () => {
   it("has the spec's copy, six swatches and a counted folder row", () => {
     render()
     const text = dialog().textContent ?? ''
-    expect(text).toContain('New project')
+    expect(text).toContain('Edit project')
     expect(text).toContain('Group folders and the chats started in them.')
     expect(text).toContain('Name')
     expect(text).toContain('Colour')
@@ -142,11 +150,10 @@ describe('New project / Edit project (§1.3.2)', () => {
     // Roots only: the subagent is not counted.
     expect(text).toContain('3 conversations')
     expect(text).toContain('Add folder')
-    expect(button('Create project')).toBeInstanceOf(HTMLButtonElement)
+    expect(button('Save')).toBeInstanceOf(HTMLButtonElement)
     const swatches = [...dialog().querySelectorAll('[role="radio"]')].map((s) =>
       s.getAttribute('aria-label'),
     )
-    // billing-api took blue, so a new project starts on the next colour.
     expect(swatches).toEqual([
       'Sky',
       'Lavender, selected',
@@ -161,15 +168,16 @@ describe('New project / Edit project (§1.3.2)', () => {
       'Orchid',
       'Titanium',
     ])
-    // One conversation has no project yet; the one set to No project ("none")
-    // stays out.
-    expect(text).toContain('Bring the 1 conversation already in these folders')
+    // Its folders are its own already: there is nobody to bring.
+    expect(text).not.toContain('Bring the')
   })
 
   it('says what is missing before calling the engine', async () => {
-    const { save } = render({ initialFolders: [] })
+    const { save } = render()
+    typeName('')
+    act(() => button('Remove ~/work/acme/web')?.click())
     await act(async () => {
-      button('Create project')?.click()
+      button('Save')?.click()
     })
     const text = dialog().textContent ?? ''
     expect(text).toContain('Name is required')
@@ -181,7 +189,7 @@ describe('New project / Edit project (§1.3.2)', () => {
     const { save } = render()
     typeName('Billing-API')
     await act(async () => {
-      button('Create project')?.click()
+      button('Save')?.click()
     })
     expect(dialog().textContent).toContain(
       'A project named “billing-api” already exists',
@@ -194,14 +202,16 @@ describe('New project / Edit project (§1.3.2)', () => {
     expect(save).not.toHaveBeenCalled()
   })
 
-  it('creates with the folders and bring_existing, and removes a folder', async () => {
+  it('adds a folder and brings its conversations', async () => {
     const { save, onSaved } = render()
     typeName(' acme-web ')
     act(() => button('Add folder')?.click())
     expect(dialog().textContent).toContain('~/work/acme/api')
-    expect(dialog().textContent).toContain('1 conversation')
+    expect(dialog().textContent).toContain(
+      'Bring the 1 conversation already in these folders',
+    )
     await act(async () => {
-      button('Create project')?.click()
+      button('Save')?.click()
     })
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -229,7 +239,7 @@ describe('New project / Edit project (§1.3.2)', () => {
     render({ save: failing as never })
     typeName('ACME-WEB')
     await act(async () => {
-      button('Create project')?.click()
+      button('Save')?.click()
     })
     const text = dialog().textContent ?? ''
     expect(text).toContain('A project named “acme-web” already exists')
@@ -252,7 +262,7 @@ describe('New project / Edit project (§1.3.2)', () => {
     render({ save: failing as never })
     typeName('acme-web')
     await act(async () => {
-      button('Create project')?.click()
+      button('Save')?.click()
     })
     expect(dialog().textContent).toContain(
       '~/work/acme/web is already in “infra”',
@@ -262,7 +272,6 @@ describe('New project / Edit project (§1.3.2)', () => {
   it('edits a project: its values, Save, and a patch of what changed', async () => {
     const { save } = render({
       project: billing,
-      initialFolders: undefined,
     })
     expect(dialog().textContent).toContain('Edit project')
     expect(nameInput().value).toBe('billing-api')
@@ -299,7 +308,7 @@ describe("the project's Claude Code account (§4.3.2)", () => {
     expect(save).not.toHaveBeenCalled()
   })
 
-  it('follows the global account by default, and creates with it', async () => {
+  it('follows the global account by default', async () => {
     seedClaudeAccountsForTests({ usage: usageFixture(0) })
     const { save } = render()
     expect(section()?.textContent).toContain('Claude Code account')
@@ -315,7 +324,7 @@ describe("the project's Claude Code account (§4.3.2)", () => {
     ).toBe('Personal · 22% this week')
     typeName('acme-web')
     await act(async () => {
-      button('Create project')?.click()
+      button('Save')?.click()
     })
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({ account: { mode: 'global' } }),
@@ -329,7 +338,6 @@ describe("the project's Claude Code account (§4.3.2)", () => {
         ...billing,
         account: { mode: 'pinned', account_id: 'personal' },
       },
-      initialFolders: undefined,
     })
     expect(
       section()?.querySelector('[data-project-account-pin]')?.textContent,
@@ -397,7 +405,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     expect(section()).toBeNull()
     typeName('acme-web')
     await act(async () => {
-      button('Create project')?.click()
+      button('Save')?.click()
     })
     expect(save.mock.calls[0]?.[0]).not.toHaveProperty('autocompact')
   })
@@ -433,7 +441,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     expect(section()?.querySelector('legend')?.textContent).toBe('Auto-compact')
     expect(radios().map((r) => r.value)).toEqual(['inherit', 'tokens', 'off'])
     expect(new Set(radios().map((r) => r.name)).size).toBe(1)
-    // A new project follows the global.
+    // Without a setting of its own it follows the global.
     expect(checked()).toBe(0)
     // Three segments: no radio circle is drawn, the native radio is hidden.
     expect(radios().map((r) => r.labels?.[0]?.textContent)).toEqual([
@@ -451,7 +459,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     expect(preset(160_000).closest('[role="radiogroup"]')).toBeNull()
   })
 
-  it('creates with a preset size', async () => {
+  it('saves a preset size', async () => {
     withPhase3()
     const { save } = render()
     typeName('acme-web')
@@ -461,7 +469,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     expect(field().value).toBe('160k')
     expect(checked()).toBe(1)
     await act(async () => {
-      button('Create project')?.click()
+      button('Save')?.click()
     })
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -485,7 +493,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     typeTokens('3M')
     expect(checked()).toBe(1)
     await act(async () => {
-      button('Create project')?.click()
+      button('Save')?.click()
     })
     expect(save).not.toHaveBeenCalled()
     expect(section()?.querySelector('[role="alert"]')?.textContent).toBe(
@@ -494,7 +502,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     expect(document.activeElement).toBe(field())
     typeTokens('1.2M')
     await act(async () => {
-      button('Create project')?.click()
+      button('Save')?.click()
     })
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -507,7 +515,6 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     withPhase3()
     const { save } = render({
       project: { ...billing, autocompact: { mode: 'tokens', tokens: 160_000 } },
-      initialFolders: undefined,
     })
     expect(field().value).toBe('160k')
     expect(checked()).toBe(1)
@@ -532,7 +539,6 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     withPhase3()
     const { save } = render({
       project: { ...billing, autocompact: { mode: 'off' } },
-      initialFolders: undefined,
     })
     expect(checked()).toBe(2)
     typeName('billing')
@@ -558,7 +564,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
 
     it('a rename leaves it out of the patch, exact', async () => {
       withPhase3()
-      const { save } = render({ project, initialFolders: undefined })
+      const { save } = render({ project })
       expect(field().value).toBe(shown)
       expect(checked()).toBe(1)
       typeName('billing')
@@ -576,7 +582,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     it('the request a rename sends carries the name only', async () => {
       withPhase3()
       engine.calls.length = 0
-      render({ project, initialFolders: undefined, save: saveProject })
+      render({ project, save: saveProject })
       typeName('billing')
       await act(async () => {
         button('Save')?.click()
@@ -593,7 +599,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
   it('names no global value before the settings are read', () => {
     setChatCapabilitiesForTests({ autocompact: true, chatSettings: true })
     seedChatSettingsForTests(null)
-    render({ project: billing, initialFolders: undefined })
+    render({ project: billing })
     // The hint names no "now at" until the global setting is read.
     expect(section()?.textContent).toContain('Follows the global setting.')
     expect(section()?.textContent).not.toContain('now at')
@@ -615,7 +621,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     act(() => label('Custom size')?.click())
     act(() => preset(800_000).click())
     await act(async () => {
-      button('Create project')?.click()
+      button('Save')?.click()
     })
     expect(section()?.querySelector('[role="alert"]')?.textContent).toBe(
       'Between 20k and 2M tokens',
@@ -711,7 +717,7 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     expect(section()).toBeNull()
     typeName('acme-web')
     await act(async () => {
-      button('Create project')?.click()
+      button('Save')?.click()
     })
     expect(save.mock.calls[0]?.[0]).not.toHaveProperty('skipPermissions')
   })
@@ -739,7 +745,7 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     // The choices speak for themselves: no help line under them.
     expect(section()?.querySelector('p')).toBeNull()
     expect(section()?.hasAttribute('aria-describedby')).toBe(false)
-    // A new project follows the global switch.
+    // Without a choice of its own it follows the global switch.
     expect(checked()).toBe('inherit')
   })
 
@@ -765,7 +771,7 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     expect(checked()).toBe('off')
   })
 
-  it('creates with Skip once confirmed: skip_permissions {mode: "on"}', async () => {
+  it('saves Skip once confirmed: skip_permissions {mode: "on"}', async () => {
     engineWith()
     const { save } = render()
     typeName('acme-web')
@@ -781,7 +787,7 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     await choose('Skip')
     expect(confirmDialog()).toBeNull()
     await act(async () => {
-      button('Create project')?.click()
+      button('Save')?.click()
     })
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({ skipPermissions: { mode: 'on' } }),
@@ -792,7 +798,6 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     engineWith({ claudeCode: { skip_permissions: true } })
     render({
       project: { ...billing, skip_permissions: { mode: 'on' } },
-      initialFolders: undefined,
     })
     // A project that already skips opens on Skip, asking nothing.
     expect(checked()).toBe('on')
@@ -804,29 +809,34 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     expect(checked()).toBe('inherit')
   })
 
-  it('sends skip_permissions in the create request', async () => {
+  it('sends skip_permissions in the request', async () => {
     engineWith()
     engine.calls.length = 0
     render({ save: saveProject })
     typeName('acme-web')
     await choose('Ask')
     await act(async () => {
-      button('Create project')?.click()
+      button('Save')?.click()
     })
-    const creates = engine.calls.filter(
-      ([fn]) => fn === 'harness::projects::create',
+    const updates = engine.calls.filter(
+      ([fn]) => fn === 'harness::projects::update',
     )
-    expect(creates).toHaveLength(1)
-    expect(creates[0]?.[1]).toMatchObject({
-      name: 'acme-web',
-      skip_permissions: { mode: 'off' },
-    })
+    expect(updates).toEqual([
+      [
+        'harness::projects::update',
+        {
+          id: 'prj_acme',
+          name: 'acme-web',
+          skip_permissions: { mode: 'off' },
+        },
+      ],
+    ])
   })
 
   it('reads an older project without the field as Default, and a rename leaves it out', async () => {
     engineWith()
     engine.calls.length = 0
-    render({ project: billing, initialFolders: undefined, save: saveProject })
+    render({ project: billing, save: saveProject })
     expect(checked()).toBe('inherit')
     typeName('billing')
     await act(async () => {
@@ -844,14 +854,13 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     engineWith({ claudeCode: { skip_permissions: true } })
     render({
       project: { ...billing, skip_permissions: { mode: 'sometimes' } },
-      initialFolders: undefined,
     })
     expect(checked()).toBe('off')
   })
 
   it('edits the choice into the patch', async () => {
     engineWith()
-    const { save } = render({ project: billing, initialFolders: undefined })
+    const { save } = render({ project: billing })
     await choose('Ask')
     await act(async () => {
       button('Save')?.click()
@@ -870,7 +879,7 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     engine.calls.length = 0
     act(() => root?.unmount())
     host?.remove()
-    render({ project: billing, initialFolders: undefined, save: saveProject })
+    render({ project: billing, save: saveProject })
     await choose('Ask')
     await act(async () => {
       button('Save')?.click()
@@ -900,7 +909,7 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     render({ save: failing as never })
     typeName('acme-web')
     await act(async () => {
-      button('Create project')?.click()
+      button('Save')?.click()
     })
     const alert = section()?.querySelector('[role="alert"]')
     expect(alert?.textContent).toBe('Choose inherit, on or off.')

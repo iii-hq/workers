@@ -9,7 +9,7 @@ import {
 interface Shown {
   chatId: string
   title: string
-  state: 'started' | 'draft' | 'asks'
+  state: 'started' | 'waits' | 'draft' | 'asks'
   text: string
   dismiss?: () => void
 }
@@ -24,7 +24,7 @@ export function BackgroundNotices({
   onOpen: (chatId: string) => void
 }) {
   const notices: Shown[] = useBackgroundNotices().map(
-    ({ chatId, title, reason, unsure, asks, holds }) => {
+    ({ chatId, title, reason, unsure, waits, asks, holds }) => {
       if (asks !== undefined)
         return {
           chatId,
@@ -43,8 +43,8 @@ export function BackgroundNotices({
         : {
             chatId,
             title,
-            state: 'draft' as const,
-            text: `${unsure ? 'May have been sent' : 'Not sent'}: ${reason}`,
+            state: waits ? ('waits' as const) : ('draft' as const),
+            text: `${waits ? 'Waits for you' : unsure ? 'May have been sent' : 'Not sent'}: ${reason}`,
             dismiss: () => dismissBackgroundNotice(chatId),
           }
     },

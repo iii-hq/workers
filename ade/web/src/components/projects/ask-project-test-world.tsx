@@ -16,6 +16,7 @@ import {
 } from '@/lib/composer-insert'
 import type { Attachment, Conversation } from '@/types/chat'
 import { AskProject, type AskProjectHandle } from './AskProject'
+import { PaletteFrame } from './new-chat-page-test-frame'
 
 export const project = (id: string, ...folders: string[]): ChatProject => ({
   id,
@@ -172,6 +173,7 @@ export async function mount(
       <QueryClientProvider client={queries}>
         <TooltipProvider>
           <World first={[chat]} ready={ready} composer={composer} />
+          <PaletteFrame />
         </TooltipProvider>
       </QueryClientProvider>,
     ),
@@ -266,12 +268,24 @@ export const notice = () =>
 export const row = (name: string) =>
   options().find((option) => option.textContent?.includes(name))
 export const choose = (name: string) => act(async () => row(name)?.click())
-export const press = (key: string) =>
+export const press = (key: string, extra: KeyboardEventInit = {}) =>
   act(async () => {
     field()?.dispatchEvent(
-      new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+      new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+        ...extra,
+      }),
     )
   })
+/** The palette's own search, the step behind the question. */
+export const search = () =>
+  document.querySelector<HTMLInputElement>('input[aria-label="Search the ADE"]')
+export const pageBack = () =>
+  act(async () =>
+    document.querySelector<HTMLElement>('[data-page-back]')?.click(),
+  )
 export async function clickOutside() {
   const at = document.querySelector('[data-slot="dialog-overlay"]')
   for (const type of ['pointerdown', 'mousedown', 'pointerup', 'click'])

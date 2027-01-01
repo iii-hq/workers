@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
+import { browserListState } from './browser-list-state'
 
 /**
  * How the reader arranged the chat list, beyond pins: what they archived and
@@ -128,110 +129,62 @@ export function moveBeside(
   return next.every((x, i) => x === current[i]) ? current : next
 }
 
-const toggled = (list: readonly string[], id: string): string[] =>
-  list.includes(id) ? list.filter((x) => x !== id) : [id, ...list]
-
-/** Heard by the lists of this page: `storage` tells only the other windows. */
-const CHANGED = 'iii-chat-arrangement-changed'
-
-export function isChatArchived(id: string): boolean {
-  return load().archivedChats.includes(id)
+const withOrWithout = (
+  list: readonly string[],
+  id: string,
+  listed: boolean,
+): readonly string[] => {
+  if (list.includes(id) === listed) return list
+  return listed ? [id, ...list] : list.filter((x) => x !== id)
 }
 
-/** Archive a root chat, whether or not a list is on screen. Never takes one
-    back that is archived already. */
-export function archiveChat(id: string): void {
-  const now = load()
-  if (now.archivedChats.includes(id)) return
-  save({ ...now, archivedChats: [id, ...now.archivedChats] })
-  window.dispatchEvent(new Event(CHANGED))
-}
+const state = browserListState(CHAT_LIST_ARRANGEMENT_KEY, load, save)
 
-export function useChatListArrangement(): {
-  arrangement: ChatListArrangement
-  archivedChats: ReadonlySet<string>
-  archivedGroups: ReadonlySet<string>
-  toggleArchiveChat: (id: string) => void
-  toggleArchiveGroup: (key: string) => void
-  /** Move a root chat within its group; `onScreen` is the group's order now. */
-  moveRow: (
-    groupKey: string,
-    onScreen: readonly string[],
-    id: string,
-    targetId: string,
-    place: 'before' | 'after',
-  ) => void
-  /** Move a project group; `onScreen` is the projects' order now. */
-  moveGroup: (
-    onScreen: readonly string[],
-    key: string,
-    targetKey: string,
-    place: 'before' | 'after',
-  ) => void
-} {
-  const [arrangement, setArrangement] = useState(load)
-  useEffect(() => {
-    const onStorage = (event: StorageEvent) => {
-      if (event.key !== CHAT_LIST_ARRANGEMENT_KEY) return
-      setArrangement(load())
-    }
-    const onChanged = () => setArrangement(load())
-    window.addEventListener('storage', onStorage)
-    window.addEventListener(CHANGED, onChanged)
-    return () => {
-      window.removeEventListener('storage', onStorage)
-      window.removeEventListener(CHANGED, onChanged)
-    }
-  }, [])
-  const update = useCallback(
-    (change: (current: ChatListArrangement) => ChatListArrangement) => {
-      setArrangement((current) => {
-        const next = change(current)
-        if (next !== current) save(next)
-        return next
-      })
-    },
-    [],
-  )
-  const toggleArchiveChat = useCallback(
-    (id: string) =>
-      update((a) => ({ ...a, archivedChats: toggled(a.archivedChats, id) })),
-    [update],
-  )
-  const toggleArchiveGroup = useCallback(
-    (key: string) =>
-      update((a) => ({ ...a, archivedGroups: toggled(a.archivedGroups, key) })),
-    [update],
-  )
-  const moveRow = useCallback(
-    (
-      groupKey: string,
-      onScreen: readonly string[],
-      id: string,
-      targetId: string,
-      place: 'before' | 'after',
-    ) =>
-      update((a) => {
-        const next = moveBeside(onScreen, id, targetId, place)
-        return next === onScreen
-          ? a
-          : { ...a, rowOrder: { ...a.rowOrder, [groupKey]: next } }
-      }),
-    [update],
-  )
-  const moveGroup = useCallback(
-    (
-      onScreen: readonly string[],
-      key: string,
-      targetKey: string,
-      place: 'before' | 'after',
-    ) =>
-      update((a) => {
-        const next = moveBeside(onScreen, key, targetKey, place)
-        return next === onScreen ? a : { ...a, groupOrder: next }
-      }),
-    [update],
-  )
+/** As it is stored, whether or not a list is on screen. */
+export const isChatArchived = (id: string): boolean =>
+  load().archivedChats.includes(id)
+
+export const archiveChat = (id: string, archived: boolean) =>
+  state.update((a) => ({
+    ...a,
+    archivedChats: withOrWithout(a.archivedChats, id, archived),
+  }))
+
+const archiveGroup = (key: string, archived: boolean) =>
+  state.update((a) => ({
+    ...a,
+    archivedGroups: withOrWithout(a.archivedGroups, key, archived),
+  }))
+
+/** Move a root chat within its group; `onScreen` is the group's order now. */
+const moveRow = (
+  groupKey: string,
+  onScreen: readonly string[],
+  id: string,
+  targetId: string,
+  place: 'before' | 'after',
+) =>
+  state.update((a) => {
+    const next = moveBeside(onScreen, id, targetId, place)
+    return next === onScreen
+      ? a
+      : { ...a, rowOrder: { ...a.rowOrder, [groupKey]: next } }
+  })
+
+/** Move a project group; `onScreen` is the projects' order now. */
+const moveGroup = (
+  onScreen: readonly string[],
+  key: string,
+  targetKey: string,
+  place: 'before' | 'after',
+) =>
+  state.update((a) => {
+    const next = moveBeside(onScreen, key, targetKey, place)
+    return next === onScreen ? a : { ...a, groupOrder: next }
+  })
+
+export function useChatListArrangement() {
+  const arrangement = state.use()
   const archivedChats = useMemo(
     () => new Set(arrangement.archivedChats),
     [arrangement.archivedChats],
@@ -244,8 +197,8 @@ export function useChatListArrangement(): {
     arrangement,
     archivedChats,
     archivedGroups,
-    toggleArchiveChat,
-    toggleArchiveGroup,
+    archiveChat,
+    archiveGroup,
     moveRow,
     moveGroup,
   }

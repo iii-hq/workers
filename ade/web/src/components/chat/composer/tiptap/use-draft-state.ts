@@ -27,11 +27,13 @@ import {
   writePromptClipboard,
 } from '@/lib/attachments/prompt-clipboard'
 import {
+  claimHeldFiles,
   onComposerAttach,
   onComposerFocusRequest,
   onComposerInsert,
   registerComposer,
 } from '@/lib/composer-insert'
+import type { SendTo } from '@/lib/send-key'
 import type { Attachment } from '@/types/chat'
 import {
   type HistoryNavResult,
@@ -67,6 +69,7 @@ interface HeldSend {
 export function useDraftState(
   host: ComposerHost,
   editorRef: RefObject<DraftEditorHandle | null>,
+  shellRef: RefObject<HTMLElement | null>,
 ) {
   const { chat, draft, send } = host
   // Handlers outlive the render that made them; they read the host here.
@@ -141,9 +144,8 @@ export function useDraftState(
   // send waits for them: without them it would be another message.
   const arriving = useRef(0)
   const waitsForFiles = useRef<string | null>(null)
-  // Whether the send that waits, for its files or the chat, starts a chat in
-  // the background.
-  const waitsInBackground = useRef(false)
+  // Where what waits, for either reason, leads once it goes.
+  const waitsTo = useRef<SendTo>('here')
   // The send came while an input method was writing a word: finishing that word
   // changes the draft, and is no change of mind.
   const sentInWord = useRef(false)
@@ -184,16 +186,27 @@ export function useDraftState(
   }, [editorRef])
 
   const submit = useCallback(
-    (beforeSend?: () => void, inBackground = false) => {
+    (
+      beforeSend?: () => void,
+      to: SendTo = 'here',
+      /** Told of the person's own message, also when it has to wait. */
+      byHand?: (sent: { text: string; withFiles: boolean }) => void,
+    ) => {
       const { send: now, queue } = hostRef.current
       const payload = read()
       const empty = payload.text === '' && payload.attachments.length === 0
       const browsed = browsedRef.current
-      if (inBackground && browsed !== null) return
-      waitsInBackground.current = inBackground
+      if (to === 'new' && browsed !== null) return
+      waitsTo.current = to
+      const tell = () => {
+        if (browsed !== null || payload.text === '') return
+        const withFiles = payload.attachments.length > 0 || arriving.current > 0
+        byHand?.({ text: payload.text, withFiles })
+      }
       // First its files, then the chat: with one of them missing it would be
       // another message.
       if (arriving.current > 0 && (canSendRef.current || now.holdSubmit)) {
+        tell()
         // One wait at a time: an earlier one would outlive a file that is gone.
         setWaiting(null)
         waitsForFiles.current = textRef.current
@@ -204,6 +217,7 @@ export function useDraftState(
       }
       if (!canSendRef.current) {
         if (now.holdSubmit && (browsed !== null || !empty)) {
+          tell()
           setWaiting({
             text: textRef.current,
             own: true,
@@ -218,10 +232,14 @@ export function useDraftState(
         browse(null)
       } else {
         if (empty) return
+        tell()
         beforeSend?.()
         // The box is emptied below, so it goes out one way or the other.
-        const to = (inBackground && now.submitInBackground) || now.submit
-        to(payload)
+        if (to !== 'here' && now.submitInBackground) {
+          now.submitInBackground(payload, to)
+        } else {
+          now.submit(payload)
+        }
       }
       clear()
       hostRef.current.draft.onTextChange('')
@@ -289,7 +307,7 @@ export function useDraftState(
   // as for any Enter then.
   useEffect(() => {
     if (canSend && !ready && waiting.current?.own) {
-      submit(undefined, waitsInBackground.current)
+      submit(undefined, waitsTo.current)
     }
   }, [canSend, ready, submit])
   // What waited goes once the composer can send and has a model.
@@ -310,7 +328,7 @@ export function useDraftState(
     const decided = held?.text ?? claimed
     // The person's own can be files alone, or a queued message emptied.
     if (held?.own || (decided?.trim() && decided === textRef.current)) {
-      submit(undefined, held?.own === true && waitsInBackground.current)
+      submit(undefined, held?.own === true ? waitsTo.current : 'here')
     }
     sendBeside(beside)
   }, [ready, submit])
@@ -318,6 +336,9 @@ export function useDraftState(
   /** The person changed the draft in the editor. */
   const onEditorChange = useCallback(
     (text: string, ids: string[]) => {
+      // When only a file went, the words stay unsaid: another view of the chat
+      // can have newer ones.
+      const isNewText = text !== textRef.current
       textRef.current = text
       setHasText(text.trim() !== '')
       if (waiting.current?.text !== text) setWaiting(null)
@@ -325,7 +346,7 @@ export function useDraftState(
         waitsForFiles.current = sentInWord.current ? text : null
         if (!sentInWord.current) setNotice(null)
       }
-      if (browsedRef.current === null) {
+      if (browsedRef.current === null && isNewText) {
         hostRef.current.draft.onTextChange(text)
       }
       const present = new Set(ids)
@@ -425,7 +446,7 @@ export function useDraftState(
         setNotice(WAITS_FOR_FILES)
       } else if (sends) {
         setNotice(null)
-        submitRef.current(undefined, waitsInBackground.current)
+        submitRef.current(undefined, waitsTo.current)
       }
     },
     [editorRef, setWaiting],
@@ -613,6 +634,11 @@ export function useDraftState(
 
   // The insert bus: IDE, browser, voice, question cards and worker pages.
   const { composerId, externalInput, sessionId } = chat
+  // Mounted, but in a tab behind another: `inert` keeps it out of reach.
+  const isHidden = useCallback(
+    () => Boolean(shellRef.current?.closest('[inert]')),
+    [shellRef],
+  )
   useEffect(() => {
     if (!externalInput) return
     // A page hands a longer text over line by line. Written as one, its blank
@@ -627,7 +653,7 @@ export function useDraftState(
       stay = true
     }
     const off = [
-      registerComposer(composerId, sessionId),
+      registerComposer(composerId, sessionId, isHidden),
       onComposerAttach((picked) => void attachFiles(picked), composerId),
       onComposerFocusRequest(() => editorRef.current?.focus(), composerId),
       onComposerInsert(({ text, inline, submit: sends, focus }) => {
@@ -665,6 +691,7 @@ export function useDraftState(
           setHasText(true)
           seed.onTextChange(text)
           setWaiting({ text, own: false })
+          waitsTo.current = 'here'
         }
       }, composerId),
     ]
@@ -672,7 +699,22 @@ export function useDraftState(
       write()
       for (const stop of off) stop()
     }
-  }, [attachFiles, composerId, editorRef, externalInput, sessionId, setWaiting])
+  }, [
+    attachFiles,
+    composerId,
+    editorRef,
+    externalInput,
+    isHidden,
+    sessionId,
+    setWaiting,
+  ])
+  // Files dropped on the chat's row in the list, before the chat was open. Not
+  // for one nobody sees: the chat is opening somewhere else for them.
+  useEffect(() => {
+    if (externalInput && !isHidden()) {
+      void attachFiles(claimHeldFiles(sessionId))
+    }
+  }, [attachFiles, externalInput, isHidden, sessionId])
 
   return {
     files,

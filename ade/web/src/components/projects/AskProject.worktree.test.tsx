@@ -8,7 +8,8 @@ const mocks = vi.hoisted(() => ({
   readFolders: vi.fn<() => Promise<unknown>>(),
   validate: vi.fn(),
 }))
-vi.mock('@/hooks/use-media-query', () => ({
+vi.mock('@/hooks/use-media-query', async (original) => ({
+  ...(await original<typeof import('@/hooks/use-media-query')>()),
   useMediaQuery: () => mocks.phone,
 }))
 vi.mock('@/lib/backend/folders', () => ({
@@ -142,7 +143,14 @@ describe("a chat that goes on in another chat's folder", () => {
       await mount([web, api], { chat: goesOn(dir) })
       await ask()
       // The first is where the chat is, the second a fresh start.
-      expect(rows()).toEqual(['web', 'api', 'web', 'notes', 'No project'])
+      expect(rows()).toEqual([
+        'web',
+        'api',
+        'web',
+        'notes',
+        'No project',
+        'Add project',
+      ])
       await act(async () =>
         document
           .querySelectorAll<HTMLElement>('[role="option"]')
@@ -210,7 +218,7 @@ describe("a chat that goes on in another chat's folder", () => {
     await mount([web, api], { chat: goesOn() })
     await ask()
     await type('chat-1')
-    expect(rows()).toEqual(['web', 'No project'])
+    expect(rows()).toEqual(['web', 'No project', 'Add project'])
     await press('Enter')
     expect(chatNow()?.keepFolder).toBe(true)
   })

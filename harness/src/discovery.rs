@@ -74,6 +74,15 @@ pub struct FunctionsSnapshot {
 }
 
 impl FunctionsSnapshot {
+    /// Whether the engine has `function_id` where a call that names no
+    /// namespace finds it.
+    pub fn lists(&self, function_id: &str) -> bool {
+        let namespace = crate::clients::engine::resolve_namespace(function_id, None);
+        self.functions
+            .iter()
+            .any(|f| f.function_id == function_id && f.namespace == namespace)
+    }
+
     /// One digest per function `policy` permits, sorted: what a session can
     /// call, each contract on its own. Comparing two of these tells a
     /// function that changed or left (a contract the session may hold went
@@ -439,8 +448,14 @@ async fn reload(
     // Before the swap, so no snapshot offers a new adapter's ids before its denies apply.
     crate::policy::learn_sandbox_adapter(adapter);
     let Some(functions) = functions else {
+        // The call said why.
+        let count = cell.read().await.functions.len();
+        tracing::warn!(
+            count,
+            "the function registry could not be listed; keeping the previous list"
+        );
         return Read {
-            count: cell.read().await.functions.len(),
+            count,
             listed: false,
             whole: false,
         };
@@ -498,7 +513,9 @@ pub async fn seed(iii: &Arc<IIIClient>, cell: &FunctionsCell, timeout_ms: u64, c
         tracing::warn!("the function registry was not read whole at the start; reading it again");
         changes.notify_one();
     }
-    tracing::info!(count = read.count, "seeded function-registry cache");
+    if read.listed {
+        tracing::info!(count = read.count, "seeded function-registry cache");
+    }
 }
 
 /// Reads the registry again for every change rung in `changes`. All that ring
@@ -513,7 +530,9 @@ async fn run_changes(
     loop {
         changes.notified().await;
         let read = reload(&iii, &cell, timeout_ms, None).await;
-        tracing::debug!(count = read.count, "function-registry cache refreshed");
+        if read.listed {
+            tracing::debug!(count = read.count, "function-registry cache refreshed");
+        }
         if !read.whole {
             tokio::time::sleep(READ_AGAIN_AFTER).await;
             changes.notify_one();

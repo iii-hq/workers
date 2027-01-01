@@ -180,6 +180,18 @@ it('shows a command nobody allowed, and runs it on a yes', async () => {
   })
 })
 
+it("archives the list's own way, which can be undone, once it was answered", async () => {
+  const way = vi.fn()
+  await show([chat('c')])
+  await act(async () => requestArchiveChat('c', way))
+  expect(way).not.toHaveBeenCalled()
+  await press('Archive only')
+  expect(way).toHaveBeenCalledTimes(1)
+  // Nothing beside it: the list does all of it.
+  expect(archived()).toBe(false)
+  expect(mocks.start).not.toHaveBeenCalled()
+})
+
 it('takes no answer to one question for the next one', async () => {
   const yes = () =>
     [...document.querySelectorAll('button')].find(
@@ -210,7 +222,7 @@ it('takes no answer to one question for the next one', async () => {
 
 it('runs nothing for a chat that another tab archived while it asked', async () => {
   await archiveChat()
-  archiveElsewhere('c')
+  archiveElsewhere('c', true)
   await press('Run and archive')
   expect(mocks.start).not.toHaveBeenCalled()
   expect(dialog()).toBe('')
@@ -305,7 +317,7 @@ it('never takes a chat back that another window archived meanwhile, and asks onc
     requestArchiveChat('c')
     requestArchiveChat('c')
   })
-  archiveElsewhere('c')
+  archiveElsewhere('c', true)
   await press('Archive only')
   expect(archived()).toBe(true)
   expect(dialog()).toBe('')

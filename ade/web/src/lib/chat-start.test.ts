@@ -6,7 +6,11 @@ const mocks = vi.hoisted(() => ({
   prefill: null as string | null,
 }))
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: async () => ({ call: mocks.call }),
+  getIiiClient: async () => ({
+    call: mocks.call,
+    on: () => () => {},
+    observe: () => () => {},
+  }),
 }))
 vi.mock('@/lib/working-dir', () => ({
   fetchNewChatWorkingDir: async () => mocks.prefill,
@@ -162,10 +166,15 @@ it('fails, and tries again, on anything but a folder that can have none', async 
   expect(await startNewChat(first)).toMatchObject({ worktree: made })
 })
 
-it('says why a chat works in the folder itself, except for a plain folder', async () => {
+it('says why a chat works in the folder itself, also in a plain folder', async () => {
   create = () =>
     Promise.reject({ code: 'S223', message: '/w is not in a git repository' })
-  expect(await startNewChat(chat())).toEqual(plain)
+  // The setting asked for one, and nobody picked it for this chat.
+  expect(await startNewChat(chat())).toEqual({
+    ...plain,
+    notice:
+      'this chat works in the folder itself, without a worktree: /w is not in a git repository.',
+  })
   create = () =>
     Promise.reject({
       code: 'S223',
@@ -205,6 +214,16 @@ it('lets one send start a chat, and Stop end the wait', async () => {
   off()
 })
 
+it('says so when the harness can no longer do what was picked', async () => {
+  settings = {}
+  expect(await startNewChat(chat())).toEqual(plain)
+  expect(await startNewChat(chat({ pickedWorktree: false }))).toEqual(plain)
+  expect((await startNewChat(chat({ pickedWorktree: true })))?.notice).toMatch(
+    /without a worktree: the harness is too old for one\.$/,
+  )
+  expect(created()).toHaveLength(0)
+})
+
 it('waits for a harness that is coming up, and takes an old one as it is', async () => {
   mocks.functions = ['harness::send', CREATE]
   expect(await startNewChat(chat())).toEqual(plain)
@@ -212,6 +231,74 @@ it('waits for a harness that is coming up, and takes an old one as it is', async
   await expect(startNewChat(chat())).rejects.toThrow('still starting')
   setChatCapabilitiesForTests(null)
   expect(created()).toHaveLength(0)
+})
+
+it('does what was picked for the chat, whatever the settings say', async () => {
+  project.worktree = { mode: 'on' }
+  expect(await startNewChat(chat({ pickedWorktree: false }))).toEqual(plain)
+  expect(created()).toHaveLength(0)
+  project.worktree = { mode: 'off' }
+  const picked = chat({ pickedWorktree: true })
+  expect(await startNewChat(picked)).toMatchObject({ worktree: made })
+  // Stopped, and picked again the other way.
+  expect(await startNewChat({ ...picked, pickedWorktree: false })).toEqual(
+    plain,
+  )
+})
+
+it('makes none for a chat that was stopped before its worktree was begun', async () => {
+  mocks.functions.push('shell::worktree::setup::get')
+  const first = chat()
+  const begun = beginChatStart(first.id)
+  const start = startNewChat(first)
+  stopChatStart(first.id)
+  begun?.end()
+  await expect(start).rejects.toThrow('stopped')
+  expect(created()).toHaveLength(0)
+})
+
+it('leaves the next send alone when the stopped one was slower', async () => {
+  const first = chat()
+  // Only the first start's look at the projects takes its time.
+  let list = () => {}
+  const answer = mocks.call.getMockImplementation()
+  let slow = true
+  mocks.call.mockImplementation(async (id, payload) => {
+    if (id === 'harness::projects::list' && slow) {
+      slow = false
+      await new Promise<void>((resolve) => (list = resolve))
+    }
+    return answer?.(id, payload)
+  })
+  const one = beginChatStart(first.id)
+  const stopped = startNewChat(first)
+  await vi.waitFor(() => expect(slow).toBe(false))
+  stopChatStart(first.id)
+  one?.end()
+  mocks.functions.push('shell::worktree::setup::get')
+  let shell = () => {}
+  const now = mocks.call.getMockImplementation()
+  mocks.call.mockImplementation(async (id, payload) => {
+    if ((payload as { prefix?: string })?.prefix === 'shell::')
+      await new Promise<void>((resolve) => (shell = resolve))
+    // As far as it gets here: nobody told it to stop.
+    if (id === CREATE) throw { code: 'S223', message: 'no commit yet' }
+    return now?.(id, payload)
+  })
+  const two = beginChatStart(first.id)
+  const next = startNewChat(first)
+  await vi.waitFor(() =>
+    expect(mocks.call).toHaveBeenLastCalledWith(
+      'engine::functions::list',
+      expect.objectContaining({ prefix: 'shell::' }),
+    ),
+  )
+  list()
+  await new Promise((resolve) => setTimeout(resolve))
+  shell()
+  expect((await next)?.notice).toContain('no commit yet')
+  await stopped
+  two?.end()
 })
 
 describe('several chats at once', () => {

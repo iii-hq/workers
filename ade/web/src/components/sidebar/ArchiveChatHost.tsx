@@ -142,6 +142,8 @@ export function ArchiveChatHost({
   if (Array.isArray(projects)) had.current = true
   // A chat whose archiving is under way, so that a second click is no other one.
   const busy = useRef(new Set<string>())
+  // How the list that asked archives it.
+  const ways = useRef(new Map<string, () => void>())
   // Asked for before the projects were known.
   const early = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   const show = (next: Shown) => {
@@ -162,7 +164,10 @@ export function ArchiveChatHost({
 
   const finish = (chatId: string) => {
     busy.current.delete(chatId)
-    archiveNow(chatId)
+    const archiveIt = ways.current.get(chatId)
+    ways.current.delete(chatId)
+    if (archiveIt) archiveIt()
+    else archiveNow(chatId)
   }
 
   const run = (ending: Ending) => {
@@ -264,7 +269,15 @@ export function ArchiveChatHost({
   }
   const latest = useRef(archive)
   latest.current = archive
-  useEffect(() => onArchiveChatRequest((id) => latest.current(id)), [])
+  useEffect(
+    () =>
+      onArchiveChatRequest((id, way) => {
+        if (way) ways.current.set(id, way)
+        else ways.current.delete(id)
+        latest.current(id)
+      }),
+    [],
+  )
   const state = Array.isArray(projects) ? 'read' : projects
   useEffect(() => {
     const waiting = early.current

@@ -4,9 +4,12 @@ import type { NewChatStart } from '@/components/projects/AskProject'
 import { Button } from '@/components/shadcn/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/shadcn/dialog'
 import { IconButton } from '@/components/ui/IconButton'
+import { useChatProjects } from '@/hooks/use-chat-projects'
 import { attachmentsFromFiles } from '@/lib/attachments/from-files'
 import { withOwnNames } from '@/lib/attachments/names'
+import { getDefaultBackend } from '@/lib/backend'
 import { recentFolderPaths } from '@/lib/backend/folders'
+import { projectOf } from '@/lib/backend/projects'
 import { effectiveModel } from '@/lib/conversation-provider'
 import { formatBinding } from '@/lib/keybindings/bindings'
 import { isSendEvent, sendBinding, useSendKey } from '@/lib/send-key'
@@ -31,6 +34,7 @@ import {
   DEFAULT_SYSTEM_PROMPT_STATE,
   type SystemPromptState,
 } from './system-prompt-selection'
+import { useProjectCloneBanner } from './useProjectCloneBanner'
 import { VoiceSetupMic } from './VoiceSetupMic'
 
 export interface NewChatDraft {
@@ -251,7 +255,11 @@ export function NewChatDialog({
     attachments,
   })
 
-  const ready = text.trim().length > 0
+  // As in a chat: a project that is still being cloned takes no message yet.
+  const { projects } = useChatProjects(getDefaultBackend().id === 'real')
+  const { projectCloneBanner, projectCloneSendBlockReason } =
+    useProjectCloneBanner(open ? projectOf(workingDir, projects) : null)
+  const ready = text.trim().length > 0 && projectCloneSendBlockReason === null
   const leave = (how: 'create' | 'full') => {
     if (!open || left.current || (how === 'create' && !ready)) return
     if (reading > 0) {
@@ -374,6 +382,10 @@ export function NewChatDialog({
               unread.length === 1 ? 'it' : 'them'
             } again, or go on without.`}
           </p>
+        ) : null}
+
+        {projectCloneBanner ? (
+          <div className="px-3">{projectCloneBanner}</div>
         ) : null}
 
         {/* How: the model, then the agent profile (the composer's order);

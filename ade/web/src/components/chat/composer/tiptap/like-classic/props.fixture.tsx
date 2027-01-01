@@ -22,6 +22,7 @@ export function RichComposerFromProps(props: Props) {
       autoFocus: props.autoFocus ?? false,
       compact: props.compact,
       showSuggestions: props.showSuggestions ?? false,
+      renderSuggestions: props.renderSuggestions,
       header: props.header,
     },
     draft: {
@@ -63,6 +64,12 @@ export function RichComposerFromProps(props: Props) {
         noProject: props.workingDirNoProject,
         worktrees: props.worktreePicker,
         onChange: props.onWorkingDirChange ?? nothing,
+        error: props.workingDirError,
+        row: props.folderRow,
+        worktree: props.worktreeChoice,
+        request: props.folderRequest,
+        inRow: props.folderInRow,
+        openInHeadline: props.openInHeadline,
       },
     },
     send: {
@@ -80,6 +87,7 @@ export function RichComposerFromProps(props: Props) {
       onHeldDropped: props.onHeldDropped,
       heldSends: props.heldSends ?? OWN_HELD_SENDS,
       claimDraftSend: props.claimDraftSend ?? (() => undefined),
+      onSentByHand: props.onSentByHand,
     },
     queue: props.onEditQueued
       ? {
@@ -98,6 +106,7 @@ export function RichComposerFromProps(props: Props) {
         mode: props.permissionMode,
         loading: props.permissionModeLoading ?? false,
         onChange: props.onPermissionModeChange,
+        note: props.permissionNote,
       },
       memory: {
         shown: props.showMemoryBank ?? false,

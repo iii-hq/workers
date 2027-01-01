@@ -19,6 +19,12 @@ import {
   type AutocompactSetting,
   TOKENS_RANGE_ERROR,
 } from '@/lib/autocompact'
+import {
+  type ProjectClone,
+  type ProjectRepository,
+  parseProjectClone,
+  parseProjectRepository,
+} from '@/lib/backend/project-clone-status'
 import type { ProjectWorktree } from '@/lib/chat-worktree'
 import { errText } from '@/lib/errors'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
@@ -84,6 +90,14 @@ export function isProjectColor(value: unknown): value is ProjectColor {
   return PROJECT_COLORS.some((color) => color.value === value)
 }
 
+/** A new project takes the first colour no project uses yet. */
+export function firstFreeColor(
+  projects: readonly Pick<ChatProject, 'color'>[],
+): ProjectColor {
+  const used = new Set(projects.map((project) => project.color))
+  return PROJECT_COLORS.find(({ value }) => !used.has(value))?.value ?? 'blue'
+}
+
 export const PROJECT_NAME_MAX = 40
 export const PROJECT_FOLDERS_MAX = 20
 
@@ -137,6 +151,10 @@ export interface ChatProject {
   worktree?: unknown
   /** Its scripts, as the engine sent them (read them with `parseProjectScripts`). */
   scripts?: unknown
+  /** How far its clone is, while its repository is being cloned or could not be. */
+  clone?: ProjectClone
+  /** What there is to know about the repository it was cloned from. */
+  repository?: ProjectRepository
 }
 
 export interface ProjectList {
@@ -148,6 +166,25 @@ export interface ProjectChange {
   revision: number
   project_id: string
   change: 'created' | 'updated' | 'deleted'
+  /** Only how far its clone is has changed; the revision is as it was. */
+  clone?: ProjectClone
+}
+
+/** An event of `harness::projects::on-changed`; null for anything else. */
+export function parseProjectChange(raw: unknown): ProjectChange | null {
+  if (!raw || typeof raw !== 'object') return null
+  const record = raw as Record<string, unknown>
+  const id = str(record.project_id)
+  const { change } = record
+  if (!id) return null
+  if (change !== 'created' && change !== 'updated' && change !== 'deleted')
+    return null
+  return {
+    revision: num(record.revision, -1),
+    project_id: id,
+    change,
+    clone: parseProjectClone(record.clone),
+  }
 }
 
 /** No trailing slash (except `/` itself), the way the engine stores folders. */
@@ -223,6 +260,10 @@ export function parseProject(raw: unknown): ChatProject | null {
     project.skip_permissions = record.skip_permissions
   if ('worktree' in record) project.worktree = record.worktree
   if ('scripts' in record) project.scripts = record.scripts
+  const clone = parseProjectClone(record.clone)
+  if (clone) project.clone = clone
+  const repository = parseProjectRepository(record.repository)
+  if (repository) project.repository = repository
   return project
 }
 
@@ -365,6 +406,8 @@ export interface ProjectError {
    * `skip_permissions`), when the engine names it.
    */
   field?: string
+  /** What the `ide` worker said no with (`S211`: a folder isn't there). */
+  ide_code?: string
 }
 
 function texts(err: unknown, depth = 0): string[] {
@@ -435,6 +478,7 @@ export function parseProjectError(err: unknown): ProjectError | null {
         project_name: str(parsed.project_name),
         folder: str(parsed.folder) ?? str(parsed.path),
         field: str(parsed.field) ?? str(detailsOf(parsed).field),
+        ide_code: str(parsed.ide_code),
       }
     }
   }

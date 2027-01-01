@@ -1,49 +1,48 @@
-import type { ReactNode } from 'react'
-import { Dialog, DialogContent, DialogTitle } from '@/components/shadcn/dialog'
-import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
-
-const QUESTION = 'Which project is this chat for?'
+import { type ReactNode, useEffect, useLayoutEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  closeNewChatPage,
+  type NewChatQuestion,
+  openNewChatPage,
+  useNewChatPageSlot,
+} from '@/lib/palette/new-chat-page'
 
 /**
- * What the list stands in: a sheet on a phone, else a dialog. Neither hands
- * the caret back to what opened it; the composer gets it.
+ * What the list stands in: a page of the command palette. It doesn't hand the
+ * caret back to what opened it; the composer gets it.
  */
 export function AskProjectSurface({
-  phone,
-  closeLabel,
+  question,
+  open,
+  onClosed,
   children,
-  ...surface
 }: {
-  phone: boolean
+  question: NewChatQuestion
   open: boolean
-  closeLabel: string
-  onOpenChange: (open: boolean) => void
-  onOpenChangeComplete: (open: boolean) => void
+  /** The window is gone, a moment after `open` went. */
+  onClosed: () => void
   children: ReactNode
 }) {
-  if (phone)
-    return (
-      <BottomSheet {...surface}>
-        <BottomSheetContent
-          heading={QUESTION}
-          closeLabel={closeLabel}
-          finalFocus={false}
-          className="h-[min(36rem,calc(100dvh-1.5rem))]"
-        >
-          {children}
-        </BottomSheetContent>
-      </BottomSheet>
-    )
-  return (
-    <Dialog {...surface}>
-      <DialogContent
-        variant="palette"
-        showCloseButton={false}
-        finalFocus={false}
-      >
-        <DialogTitle className="sr-only">{QUESTION}</DialogTitle>
-        {children}
-      </DialogContent>
-    </Dialog>
-  )
+  const slot = useNewChatPageSlot()
+  useLayoutEffect(() => {
+    if (!open) return
+    openNewChatPage(question)
+    return () => closeNewChatPage(question)
+  }, [open, question])
+
+  const closed = useRef(onClosed)
+  closed.current = onClosed
+  const wasOpen = useRef(false)
+  useEffect(() => {
+    if (open) {
+      wasOpen.current = true
+      return
+    }
+    if (!wasOpen.current) return
+    wasOpen.current = false
+    const timer = setTimeout(() => closed.current())
+    return () => clearTimeout(timer)
+  }, [open])
+
+  return open && slot ? createPortal(children, slot) : null
 }

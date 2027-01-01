@@ -20,10 +20,20 @@ describe('PermissionModePicker', () => {
 
   it('names no mode while it is not known', () => {
     const html = renderToStaticMarkup(
-      <PermissionModePicker value={undefined} onChange={() => {}} />,
+      <PermissionModePicker value={null} onChange={() => {}} />,
     )
     expect(html).toContain('Permissions')
     expect(html).not.toMatch(/Manual|Auto|Full/)
+  })
+
+  it('shows the icon of the mode', () => {
+    const icon = (props: Partial<Parameters<typeof PermissionModePicker>[0]>) =>
+      renderToStaticMarkup(
+        <PermissionModePicker value="manual" onChange={() => {}} {...props} />,
+      )
+    expect(icon({})).toContain('data-iii-icon="shield"')
+    expect(icon({ value: 'full' })).toContain('data-iii-icon="shield-off"')
+    expect(icon({ loading: true })).toContain('data-iii-icon="shield-question"')
   })
 
   it('carries a gear to the allowlist only in Auto mode', () => {

@@ -2,6 +2,7 @@ import type { NewChatDraft } from '@/components/chat/NewChatDialog'
 import { DEFAULT_SYSTEM_PROMPT_STATE } from '@/components/chat/system-prompt-selection'
 import type { NewChatStart } from '@/components/projects/AskProject'
 import { attachmentsFromFiles } from '@/lib/attachments/from-files'
+import { withOwnNames } from '@/lib/attachments/names'
 import { appendToDraft } from '@/lib/chat-aside'
 import { isChatStarting } from '@/lib/chat-start'
 import {
@@ -68,10 +69,12 @@ export async function addToDraft(
   chatId: string,
   { text, files }: Pasted,
   drafts: DraftStore,
+  /** False while the caret belongs somewhere else. */
+  focus = true,
 ): Promise<void> {
   const composerId = composerForSession(chatId)
   if (composerId !== null) {
-    if (text) insertIntoComposer(text, { composerId })
+    if (text) insertIntoComposer(text, { composerId, focus })
     attachToComposer(files, composerId)
     return
   }
@@ -85,11 +88,10 @@ export async function addToDraft(
   // A composer that came up meanwhile reads the stored files only once.
   const late = composerForSession(chatId)
   if (late !== null) attachToComposer(files, late)
-  else
-    drafts.setDraftAttachments(chatId, [
-      ...(drafts.getDraftAttachments(chatId) ?? []),
-      ...added,
-    ])
+  else {
+    const kept = drafts.getDraftAttachments(chatId) ?? []
+    drafts.setDraftAttachments(chatId, [...kept, ...withOwnNames(added, kept)])
+  }
 }
 
 /** A chat that starts as the last one did, with what was picked and pasted. */
@@ -103,7 +105,7 @@ export async function draftFromStart(
     workingDir: start.workingDir ?? null,
     noProject: start.noProject,
     systemPrompt: DEFAULT_SYSTEM_PROMPT_STATE,
-    attachments: await attachmentsFromFiles(start.files),
+    attachments: withOwnNames(await attachmentsFromFiles(start.files)),
   }
 }
 
@@ -120,11 +122,6 @@ export function watchCaret(): () => boolean {
   return () => {
     window.removeEventListener('pointerdown', note, { capture: true })
     const at = document.activeElement
-    return (
-      !clicked &&
-      (at === null ||
-        at === document.body ||
-        at.closest('[role="dialog"]') !== null)
-    )
+    return !clicked && (at === null || at === document.body)
   }
 }

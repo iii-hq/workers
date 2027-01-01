@@ -2,12 +2,15 @@ import { Plus, TriangleAlert, X } from '@iii-workers/icons'
 import {
   type PointerEvent,
   type ReactNode,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react'
+import { PermissionButton } from '@/components/permissions/PermissionButton'
 import { PermissionModePicker } from '@/components/permissions/PermissionModePicker'
+import { PermissionNotePill } from '@/components/permissions/PermissionNotePill'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
@@ -19,7 +22,7 @@ import { requestsRule } from '@/lib/backend/acp-options'
 import { markComposerUsed } from '@/lib/composer-insert'
 import { ALL_HARNESS_CAPABILITIES, DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { formatMention } from '@/lib/mentions/token'
-import { useSendKey } from '@/lib/send-key'
+import { type SendTo, useSendKey } from '@/lib/send-key'
 import { cn } from '@/lib/utils'
 import { AttachmentButton } from '../../AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from '../../agent-defaults'
@@ -31,9 +34,11 @@ import { composerCardClass } from '../../composer-chrome'
 import { stageComposerHandoff } from '../../composer-handoff'
 import { animateComposerHeight } from '../../composer-height'
 import { DirectoryPicker } from '../../DirectoryPicker'
+import { focusProjectControl } from '../../folder-request'
 import { StarterPrompts } from '../../StarterPrompts'
 import { mentionDroppedChat, useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
+import { ComposerPlace } from '../ComposerPlace'
 import type { ComposerHost } from '../host'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
@@ -75,8 +80,15 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const menuRef = useRef<ComposerMenuHandle>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsPage, setSettingsPage] = useState<'settings' | 'permissions'>(
+    'settings',
+  )
+  const openSettings = (page: 'settings' | 'permissions') => {
+    setSettingsPage(page)
+    setSettingsOpen(true)
+  }
 
-  const state = useDraftState(host, editorRef)
+  const state = useDraftState(host, editorRef, shellRef)
   // The menu and the height follow the editor on the page.
   const [editor, setEditor] =
     useState<ReturnType<DraftEditorHandle['editor']>>(null)
@@ -86,16 +98,42 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     }
   }, [editor])
 
-  const submit = (inBackground = false) =>
-    state.submit(() => {
-      // The sent bubble forms out of where the words were.
-      const rect = shellRef.current
-        ?.querySelector('.composer-editor > :first-child')
-        ?.getBoundingClientRect()
-      stageComposerHandoff(rect && rect.width > 0 ? rect : null)
-    }, inBackground)
+  // Whether the person wrote in this box, or the page alone put words there.
+  const typedRef = useRef(false)
+  useEffect(() => {
+    const box = shellRef.current
+    if (!box) return
+    const typed = (event: Event) => {
+      const kind = event instanceof InputEvent ? event.inputType : 'paste'
+      if (/^(paste|insert(?!Paragraph|LineBreak))/.test(kind))
+        typedRef.current = true
+    }
+    box.addEventListener('beforeinput', typed, true)
+    box.addEventListener('paste', typed, true)
+    return () => {
+      box.removeEventListener('beforeinput', typed, true)
+      box.removeEventListener('paste', typed, true)
+    }
+  }, [])
+
+  /** Enter and the button: the person's own hand. */
+  const submit = (to: SendTo = 'here') =>
+    state.submit(
+      () => {
+        // The sent bubble forms out of where the words were.
+        const rect = shellRef.current
+          ?.querySelector('.composer-editor > :first-child')
+          ?.getBoundingClientRect()
+        stageComposerHandoff(rect && rect.width > 0 ? rect : null)
+      },
+      to,
+      (sent) => {
+        send.onSentByHand?.({ ...sent, typed: typedRef.current })
+        typedRef.current = false
+      },
+    )
   const background = send.submitInBackground
-    ? { newChat: send.newChat === true, submit: () => submit(true) }
+    ? { newChat: send.newChat === true, submit }
     : undefined
 
   // An agent with rules of its own about requests shows those instead.
@@ -136,7 +174,30 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       : (chat.idlePlaceholder ?? GENERIC_COMPOSER_PLACEHOLDER)
 
   const { folder } = files
-  const tray = folder.shown || folder.pending
+  const inFolder = folder.shown || folder.pending
+  const tray = inFolder && folder.row !== false
+  // Gone from sight it stays mounted: a worker's control that is making a
+  // worktree when the first message goes still moves the chat, or says why not.
+  const hadTray = useRef(false)
+  if (tray) hadTray.current = true
+  // A new chat has where it works, and what it may do, in a row under the box;
+  // its headline has the folder. Both are gone from there once the first
+  // message is on its way, and while a notice asks for another folder.
+  const below = chat.showSuggestions && folder.row !== false
+  const folderInHeadline = below && !folder.inRow
+  const trayRef = useRef<HTMLDivElement>(null)
+  const { request: folderRequest, openInHeadline } = folder
+  const handledRequest = useRef(folderRequest)
+  // The row's picker takes a request for the folder itself.
+  useEffect(() => {
+    if (!folderRequest || handledRequest.current === folderRequest) return
+    handledRequest.current = folderRequest
+    if (folderInHeadline && folderRequest.part === 'folder') openInHeadline?.()
+    else if (tray && folderRequest.part === 'branch') {
+      // After the palette has given the focus back.
+      requestAnimationFrame(() => focusProjectControl(trayRef.current))
+    }
+  }, [folderRequest, tray, folderInHeadline, openInHeadline])
   const oneRow = phone && chat.compact === true
 
   const draftEditor = (
@@ -157,7 +218,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         menu: (event) => menuRef.current?.onKey(event) ?? false,
         history: state.history,
       }}
-      onChange={state.onEditorChange}
+      onChange={(text, ids) => {
+        // Emptied again: what comes next can be the page's.
+        if (!text.trim()) typedRef.current = false
+        state.onEditorChange(text, ids)
+      }}
       onPaste={state.onPaste}
       onCopy={state.onCopy}
     />
@@ -180,12 +245,42 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       variant="secondary"
       size={oneRow ? 'icon-touch' : 'icon-lg'}
       onPointerDown={keepCaret}
-      onClick={() => setSettingsOpen(true)}
+      onClick={() => openSettings('settings')}
       aria-label="attach files, model and settings"
     >
       <Plus aria-hidden />
     </Button>
   )
+  const { note } = permissions
+  // In both phone layouts: a message can be sent from either.
+  const permissionButton =
+    note || modeDecides ? (
+      <PermissionButton
+        note={note}
+        mode={permissions.loading ? null : permissions.mode}
+        loading={permissions.loading}
+        named={below}
+        // A note is explained in the sheet; a mode is picked on its page.
+        onOpen={() => openSettings(note ? 'settings' : 'permissions')}
+      />
+    ) : null
+  const permissionPicker = note ? (
+    <PermissionNotePill note={note} />
+  ) : modeDecides ? (
+    <PermissionModePicker
+      value={permissions.mode}
+      onChange={permissions.onChange}
+      disabled={locked}
+      loading={permissions.loading}
+    />
+  ) : null
+  const fillFromSuggestion = (prompt: string) => {
+    if (state.hasContent) return
+    // What was typed before is gone: these words are the page's.
+    typedRef.current = false
+    editorRef.current?.insertText(prompt)
+    editorRef.current?.focus()
+  }
   const modelPicker = (
     <ComposerModelPicker
       {...models}
@@ -204,29 +299,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       data-composer-compact={oneRow || undefined}
       data-composer-welcome={chat.showSuggestions || undefined}
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
-      className="learn-iii-composer composer-shell relative"
+      className="learn-iii-composer composer-shell relative flex flex-col"
     >
-      {tray ? (
-        <div className="composer-tray flex min-w-0 items-center gap-2 text-sm text-ink-faint">
-          <div className="flex min-w-0 flex-1 items-center gap-0.5">
-            <DirectoryPicker
-              value={folder.value}
-              color={folder.color}
-              onChange={folder.onChange}
-              locked={false}
-              disabled={locked || folder.pending}
-              defaultDir={folder.fallback}
-              worktrees={folder.worktrees}
-              noProject={folder.noProject}
-              triggerAppearance="chip"
-              popoverAlign="start"
-              className="min-w-0 max-w-[55%] shrink-0"
-            />
-            {workers.projectControls}
-          </div>
-          {models.harnessPicker}
-        </div>
-      ) : null}
       <div className="relative">
         <ComposerMenu
           ref={menuRef}
@@ -278,6 +352,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               over when a phone is turned. */}
           <div className={oneRow ? 'flex items-end gap-1 p-1' : undefined}>
             {oneRow ? settingsButton : null}
+            {oneRow && !below ? permissionButton : null}
             <div
               ref={slotRef}
               className={cn('composer-editor-slot', oneRow && 'min-w-0 flex-1')}
@@ -307,7 +382,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                     disabled={state.blocked}
                   />
                 ) : null}
-                {tray ? null : models.harnessPicker}
+                {phone && !below ? permissionButton : null}
+                {tray && !below ? null : models.harnessPicker}
                 {modelPicker}
                 {!phone && workers.controls ? (
                   <Fold name="controls">{workers.controls}</Fold>
@@ -331,20 +407,18 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                       running={send.streaming}
                       permissionMode={
                         permissions.shown && !permissions.loading
-                          ? (permissions.mode ?? null)
+                          ? permissions.mode
                           : null
                       }
                       disabled={chat.blocked}
                     />
                   </Fold>
                 ) : null}
-                {!phone && modeDecides ? (
-                  <Fold name="permissions">
-                    <PermissionModePicker
-                      value={permissions.mode}
-                      onChange={permissions.onChange}
-                      disabled={locked || permissions.loading}
-                    />
+                {/* It folds only here: the row under a new chat's box has
+                    room. */}
+                {!phone && !below && permissionPicker ? (
+                  <Fold name={note ? 'permission-note' : 'permissions'}>
+                    {permissionPicker}
                   </Fold>
                 ) : null}
                 <span className="ml-auto flex shrink-0 items-center gap-1">
@@ -356,15 +430,54 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           </div>
         </div>
       </div>
+      <ComposerPlace
+        ref={trayRef}
+        below={below}
+        strip={tray}
+        folderInRow={folder.inRow}
+        picker={
+          tray || (hadTray.current && inFolder) ? (
+            <DirectoryPicker
+              value={folder.value}
+              color={folder.color}
+              onChange={folder.onChange}
+              locked={false}
+              // Out of sight it takes no request, now or once it is back.
+              disabled={locked || folder.pending || !tray || folderInHeadline}
+              hidden={!tray || folderInHeadline}
+              externalError={folder.error}
+              openRequest={
+                folderRequest?.part === 'folder' ? folderRequest.seq : undefined
+              }
+              defaultDir={folder.fallback}
+              worktrees={folder.worktrees}
+              noProject={folder.noProject}
+              triggerAppearance="chip"
+              popoverAlign="start"
+              className="min-w-0 max-w-[55%] shrink-0"
+            />
+          ) : null
+        }
+        controls={workers.projectControls}
+        worktree={folder.worktree}
+        locked={locked || folder.pending}
+        error={folder.error}
+        permissions={phone ? permissionButton : permissionPicker}
+      >
+        {models.harnessPicker}
+      </ComposerPlace>
       {chat.showSuggestions && !state.blocked && !send.streaming ? (
-        <StarterPrompts
-          dormant={state.hasContent}
-          onPick={(prompt) => {
-            if (state.hasContent) return
-            editorRef.current?.insertText(prompt)
-            editorRef.current?.focus()
-          }}
-        />
+        chat.renderSuggestions ? (
+          chat.renderSuggestions({
+            dormant: state.hasContent,
+            fill: fillFromSuggestion,
+          })
+        ) : (
+          <StarterPrompts
+            dormant={state.hasContent}
+            onPick={fillFromSuggestion}
+          />
+        )
       ) : null}
       <input
         ref={fileInputRef}
@@ -379,6 +492,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       {phone ? (
         <ChatSettingsSheet
           open={settingsOpen}
+          openAt={settingsPage}
           onOpenChange={setSettingsOpen}
           model={models.selected}
           modelOptions={models.options}
@@ -386,22 +500,18 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           permissionMode={permissions.mode}
           permissionModeLoading={permissions.loading}
           showPermissionMode={modeDecides}
+          permissionNote={note}
           thinkingLevel={models.thinkingLevel}
           speed={models.speed}
           onSpeedChange={models.onSpeedChange}
-          showWorkingDir={folder.shown}
-          workingDir={folder.value}
           showMemoryBank={options.memory.shown}
           memoryBank={options.memory.bank}
-          defaultWorkingDir={folder.fallback}
-          worktreePicker={folder.worktrees}
           disabled={locked}
           modelDisabled={
             models.locked || models.fixed !== undefined || !capabilities.model
           }
           onModelChange={models.onSelect}
           onMemoryBankChange={options.memory.onChange}
-          onWorkingDirChange={folder.onChange}
           onThinkingLevelChange={models.onThinkingLevelChange}
           onPermissionModeChange={permissions.onChange}
           attachDisabled={state.blocked}
@@ -422,7 +532,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
             background?.newChat && state.hasContent
               ? () => {
                   setSettingsOpen(false)
-                  background.submit()
+                  background.submit('new')
                 }
               : undefined
           }
