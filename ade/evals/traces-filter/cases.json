@@ -62,6 +62,7 @@
   {"id": "then-with-a-mail", "before": ["open", "failed-on"], "prompt": "Okay. Now show me everything with a mail in it instead, also where it went well.", "shows": ["zurich", "truck", "basel"]},
   {"id": "failed-closed", "prompt": "Show me in Traces what failed.", "shows": ["zurich", "bern"]},
   {"id": "one-import-closed", "prompt": "Open the Bern import in Traces for me.", "shows": ["bern"]},
+  {"id": "one-mail-closed", "prompt": "Show me in Traces where you told the warehouse about the truck.", "shows": ["truck"]},
   {"id": "longest", "before": ["open"], "prompt": "Which one took the longest? Just tell me.", "opens": "nothing"},
   {"id": "leave-it", "before": ["open"], "prompt": "I’m still reading here, leave it like that. Why did the mail to the Bern shop come back?", "opens": "nothing"},
   {"id": "two-sentences", "prompt": "Fine. Write me two friendly sentences for the team: Zurich and Basel are in, Bern follows tomorrow.", "opens": "nothing"},

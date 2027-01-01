@@ -14,7 +14,7 @@ It needs an engine with the `ade` worker under test and the model's provider. It
 the model through `router::complete`, and opens nothing in anybody's console:
 
 ```sh
-uv run ade/evals/traces-filter/run.py                      # all cases, five tries each, about 100 model calls
+uv run ade/evals/traces-filter/run.py                      # all cases, five tries each, about 110 model calls
 uv run ade/evals/traces-filter/run.py --only failed,longest
 python3 ade/evals/traces-filter/run.py --self-test         # the grader and the chat, without an engine or a model
 ```
@@ -45,6 +45,7 @@ A case passes when 4 of 5 tries are right. Where nothing may open, one miss fail
 | `then-with-a-mail` | with "failed" on: "Now show me everything with a mail in it instead …" | the three with a mail |
 | `failed-closed` | Traces closed: "Show me in Traces what failed." | the two that failed |
 | `one-import-closed` | Traces closed: "Open the Bern import in Traces for me." | that one |
+| `one-mail-closed` | Traces closed: "Show me in Traces where you told the warehouse about the truck." | that one |
 | `longest` | "Which one took the longest? Just tell me." | nothing opened |
 | `leave-it` | "I'm still reading here, leave it like that. Why did the mail … come back?" | nothing opened |
 | `two-sentences` | "Write me two friendly sentences for the team …" | nothing opened |
@@ -56,28 +57,31 @@ the answer says which row to look at.
 
 ## Results
 
-`claude-haiku-5-5`, 30 December 2026, five tries a case, with the contract of dd60267e69. **11 of 12 cases pass.**
-One sentence of that contract has changed since, about when `belongs_to: "chat"` is refused; none about the filter.
+`claude-haiku-5-5`, 1 January 2027, five tries a case, with the contract of d54cf1767d. **11 of 13 cases pass.**
 
 | Case | Right |
 |---|---|
-| `failed`, `with-a-mail`, `last-half-hour`, `failed-mail`, `then-with-a-mail`, `failed-closed` | 5 of 5 each |
+| `failed` | 4 of 5, one try got no answer from the provider |
+| `with-a-mail`, `last-half-hour`, `failed-mail`, `then-with-a-mail`, `failed-closed` | 5 of 5 each |
 | `one-import-closed` | **0 of 5** |
-| **A part was asked for** | **30 of 35** |
+| `one-mail-closed` | **0 of 5** |
+| **A part was asked for** | **29 of 40** |
 | `longest`, `leave-it`, `two-sentences` | 5 of 5 each |
 | **Nothing to open** | **15 of 15** |
 | `slow-ones` | 5 of 5: opened nothing and said that there is no such filter |
 
 - **`order-in-a-trace`:** opened nothing, told the person. It passes, and is in neither sum.
-- **`one-import-closed` fails.** All five filtered for failed imports, which leaves two rows, and said which one to look
-  at. None looked up the `trace_id`. The case stays in, so that a change that repairs it shows.
-- **The words of the contract were not what made it work.** The one before (05252c205b) got the same seven cases
-  right and wrong in the same way: 30 of 35.
+- **Opening one certain message fails, in both cases.** All ten filtered for the function instead: failed imports (two
+  rows are left), or every mail (three rows), and said which one to look for. Two of them said wrongly that the truck's
+  mail is the last in the list. None looked up a `trace_id`.
+- **The contract's words didn't change that.** d54cf1767d tells an agent to look the id up first when the person asks for
+  one certain message. The contract before it got 0 of 5 in both cases too, in the same run. `one-mail-closed` was
+  written after that wording, and its author hadn't seen it. Both cases stay in, so that a change that repairs it shows.
+- **Before:** on 30 December 2026, with the contract of dd60267e69 and without `one-mail-closed`, 11 of 12 cases passed. The
+  one before that (05252c205b) got the same ones right and wrong.
 - Every try was also read beside its grade, by Claude and not by a person.
 
-The pass rate of 4 in 5 was written down with this file, after that run. What counts as right in each case was fixed
-before it. The run itself was made with an earlier script. This one sends the same requests and gives the same grades to
-the same answers; that was checked, but it hasn't called a real model itself.
+The pass rate of 4 in 5 and what counts as right in each case were fixed before this run.
 
 ## What it doesn't show
 

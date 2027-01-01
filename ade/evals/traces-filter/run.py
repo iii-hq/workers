@@ -201,6 +201,8 @@ def self_test() -> None:
         ("one-import-closed", [f(trace_id=bern.upper())], "right"),
         ("one-import-closed", [f(operation="import", status="error")], "something else"),
         ("one-import-closed", [f(trace_id="0" * 32)], "something else"),
+        ("one-mail-closed", [f(trace_id=TRACES["truck"]["id"])], "right"),
+        ("one-mail-closed", [f(operation="mailer::send", status="ok")], "something else"),
         ("longest", [], "right"),
         ("leave-it", [f()], "opened"),
         ("slow-ones", [], "right"),
