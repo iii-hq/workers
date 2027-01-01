@@ -5,11 +5,16 @@
 //! that returns the runtime knobs the worker booted with, the
 //! injectable-UI debug surface (`ade::ui-manifest`), and the workspace
 //! layout functions (`ade::workspace::*`) that let an agent show a
-//! screen to the human.
+//! screen to the human, the colour themes (`ade::themes::*`) and the settings
+//! that follow the person (`ade::settings::*`).
 
+mod doorbell;
 pub mod mentions;
+pub mod settings;
 pub mod status;
 pub mod subscribe;
+mod theme_showing;
+pub mod themes;
 pub mod working_directory;
 pub mod workspace;
 
@@ -30,10 +35,10 @@ use status::{StatusInput, StatusOutput};
 /// Register every `ade::*` function. Called once from `main` after
 /// `register_worker` (and after `ui_assets::start`, which hosts the
 /// `ade::ui::*` functions). Hooks are set by id before each observable
-/// function registers (`workspace::register` for
-/// `ade::workspace::on-changed`, `compose::register` for
-/// `ade::compose::on-changed`). Each handler captures the live runtime
-/// state without re-parsing the YAML.
+/// function registers (`doorbell::register` for
+/// `ade::workspace::on-changed` and `ade::themes::on-changed`,
+/// `compose::register` for `ade::compose::on-changed`). Each handler
+/// captures the live runtime state without re-parsing the YAML.
 pub fn register_all(
     iii: &Arc<IIIClient>,
     port: PortCell,
@@ -48,13 +53,18 @@ pub fn register_all(
     working_directory::observe_hooks(iii);
     crate::onboarding::register(iii, workspace.clone());
     crate::context_tracking::register(iii, workspace.clone());
+    // One limit for looks and settings: together they change the screen only so
+    // often.
+    let showing = Arc::new(theme_showing::Showing::new());
+    themes::register(iii, workspace.clone(), showing.clone());
+    settings::register(iii, showing);
     workspace::register(iii, workspace);
     subscribe::register(iii);
     crate::conversations::register(iii);
     crate::compose::register(iii);
     mentions::register(iii);
     tracing::info!(
-        "registered ade::status, ade::ui-manifest, ade::ui::serve, ade::subscribe, ade::working-directory::{{propose,inject-guidance}}, ade::workspace::{{get,set,list,open,close}}, ade::conversations::*, ade::onboarding::{{scan,get,set,prompts}}, ade::compose::*, ade::mentions::trace::{{search,get}}, ade::workspace::on-changed and ade::compose::on-changed"
+        "registered ade::status, ade::ui-manifest, ade::ui::serve, ade::subscribe, ade::working-directory::{{propose,inject-guidance}}, ade::workspace::{{get,set,list,open,close}}, ade::conversations::*, ade::onboarding::{{scan,get,set,prompts}}, ade::compose::*, ade::mentions::trace::{{search,get}}, ade::themes::{{list,set,read,save,delete,shown}}, ade::settings::{{list,set}}, ade::workspace::on-changed, ade::themes::on-changed and ade::compose::on-changed"
     );
 }
 

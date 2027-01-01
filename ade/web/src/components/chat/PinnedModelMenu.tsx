@@ -937,7 +937,7 @@ export function PinnedModelMenu({
                   aria-controls="model-picker-all-models"
                   onClick={toggleAllModels}
                   className={cn(
-                    'sticky -top-1.5 -bottom-1.5 z-10 flex h-9 w-full shrink-0 items-center gap-2 bg-popover px-2 text-xs font-medium text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50',
+                    'sticky -top-1.5 -bottom-1.5 z-10 flex h-9 w-full shrink-0 items-center gap-2 glass bg-popover px-2 text-xs font-medium text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50',
                     !favoritesEmpty && 'mt-1 border-t border-edge',
                   )}
                 >

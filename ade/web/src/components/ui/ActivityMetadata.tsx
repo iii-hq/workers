@@ -1,5 +1,6 @@
 import { Clock3 } from '@iii-workers/icons'
 import type * as React from 'react'
+import { part, tone as toneOf } from '@/lib/parts'
 import { formatElapsed } from '@/lib/relative-time'
 import { cn } from '@/lib/utils'
 
@@ -84,6 +85,7 @@ export function MetaRow({
 }: MetaRowProps) {
   return (
     <div
+      {...part('meta-row')}
       className={cn(
         'flex flex-wrap items-center gap-1.5 border-b border-border px-3 py-1.5',
         className,
@@ -130,6 +132,8 @@ export function ActionLine({
 }: ActionLineProps) {
   return (
     <div
+      {...part('action-line')}
+      {...toneOf(tone)}
       className={cn(
         'flex items-start gap-2 border-b border-border px-3 py-2',
         className,

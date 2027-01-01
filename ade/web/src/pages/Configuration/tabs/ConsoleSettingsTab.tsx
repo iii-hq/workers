@@ -73,10 +73,15 @@ import {
   SettingsSection,
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { AppearanceRows } from './AppearanceRows'
+import { ChatListRow } from './ChatListRow'
+import { ChatPictureRow } from './ChatPictureRow'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
+import { StyleRow } from './StyleRow'
 import { TerminalSessionsRow } from './TerminalSessionsRow'
+import { ThemeRows } from './ThemeRows'
 
 // Provider credentials + settings live in the llm-router configuration entry.
 const HARNESS_CONFIG_HASH = hashForWorkersConfiguration('llm-router')
@@ -310,8 +315,13 @@ export function ConsoleSettingsTab({
 
   return (
     <SettingsPageBody>
-      <SettingsSection id={GENERAL_ANCHOR.appearance} title="Appearance">
+      <SettingsSection
+        id={GENERAL_ANCHOR.appearance}
+        title="Appearance"
+        description="These follow you to every browser, but for the chat width and the picture: those are this device’s."
+      >
         <SettingsList>
+          <StyleRow />
           <SettingsRow
             id={GENERAL_ANCHOR.theme}
             label="Interface theme"
@@ -340,6 +350,9 @@ export function ConsoleSettingsTab({
               </Select>
             }
           />
+          <ThemeRows />
+          <AppearanceRows />
+          <ChatPictureRow />
           <DateTimeRows />
         </SettingsList>
       </SettingsSection>
@@ -682,6 +695,7 @@ export function ConsoleSettingsTab({
               </Select>
             }
           />
+          <ChatListRow />
           <SettingsRow
             id={GENERAL_ANCHOR.tabLimit}
             label="Tab limit"

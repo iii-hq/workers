@@ -114,6 +114,14 @@ Use the shared contracts for repeated Console interactions:
   `--motion-duration-*` and `--motion-ease-*` vocabulary. Shared motion
   recipes honor reduced motion; high-frequency streaming updates should be
   immediate.
+- A shared part says what it is with `data-iii-part` (`button`, `menu.item`,
+  `dialog.backdrop`, `settings.row`), so a style can change it without knowing
+  how it is built. `@iii-dev/console-ui/part-names` has the list; names are only
+  added, never renamed. What a page draws itself with `uiClasses` gets the same
+  name by hand: `<button className={uiClasses.treeItem}
+  data-iii-part="tree.item">`. Text and buttons a person needs to decide or to
+  stop something also carry `data-iii-must-show` (`approval`, `question`,
+  `stop`): a style may draw them differently, but not hide them.
 
 Function-call renderers (`host.functionCalls.register`) receive the
 harness's optional user-facing `message.description`. A renderer can declare

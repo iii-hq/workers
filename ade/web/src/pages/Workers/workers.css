@@ -82,10 +82,6 @@
   color: var(--muted-foreground);
 }
 
-[data-theme="dark"] .wk-surface .wk-sidebar .wk-row-detail {
-  color: var(--muted-foreground);
-}
-
 .wk-surface .wk-sidebar .wk-row-detail[data-failed] {
   color: var(--color-alert-strong);
 }

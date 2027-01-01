@@ -367,6 +367,14 @@ export interface ObserverWaiting {
   labels: string[]
 }
 
+/**
+ * What a chat waits on the person for: a yes or no (`approval`), an answer its
+ * turn holds for (`input`), one its agent asked for while it goes on working
+ * (`question`, iii's own), or something only the person can do, somewhere else
+ * (`action`: "Wake the Mac").
+ */
+export type ChatNeed = 'approval' | 'input' | 'question' | 'action'
+
 export interface ObserverFiredData {
   /** The harness observer id (also the engine observer's). */
   observer_id: string
@@ -852,6 +860,11 @@ export interface Conversation {
    * Joined onto the list by the chat panel; absent when none.
    */
   waitingOn?: ObserverWaiting
+  /**
+   * What the session waits on the person for (`harness::needs-you::list`).
+   * Joined onto the list by the chat panel; absent when nothing does.
+   */
+  needsYou?: ChatNeed
   /** An unsent chat a page opened in a column with its own words: not the
       person's draft until they write in it. */
   placedDraft?: true

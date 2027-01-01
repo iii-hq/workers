@@ -47,7 +47,7 @@ describe('Type weight conformance', () => {
     expect(
       offenders(
         sources('.css'),
-        /font-weight:\s*(?!\s|var\(--font-weight-|inherit|initial|unset)[^;}]+/g,
+        /font-weight:\s*(?!\s|var\(--font-weight-|var\(--(?:selected|row)-weight, (?:inherit|var\(--font-weight-)|inherit|initial|unset)[^;}]+/g,
       ),
     ).toEqual([])
   })

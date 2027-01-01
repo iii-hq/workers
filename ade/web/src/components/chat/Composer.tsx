@@ -1518,6 +1518,7 @@ export function Composer({
               onClick={onStop}
               disabled={stopping}
               aria-label={stopping ? 'stopping' : 'stop generating'}
+              data-iii-must-show="stop"
               className={cn(actionButtonClass, actionReadyClass)}
             >
               {stopping ? (

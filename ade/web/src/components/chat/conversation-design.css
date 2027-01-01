@@ -13,6 +13,35 @@
   background: var(--color-panel);
 }
 
+/* A picture behind the messages, if the person chose one (lib/chat-picture).
+   The page's own colour lies over it, as thick as the text needs. It stays
+   where it is while the messages scroll. In a new chat the box stands in the
+   middle of the greeting, and one picture lies behind both. */
+:root[data-chat-picture]
+  :is(.chat-picture-ground, .chat-conversation-body[data-welcome]) {
+  background:
+    linear-gradient(var(--chat-picture-veil), var(--chat-picture-veil)),
+    var(--chat-picture) center / cover no-repeat;
+}
+
+:root[data-chat-picture]
+  .chat-conversation-body[data-welcome]
+  .chat-picture-ground {
+  background: none;
+}
+
+/* What somebody decides on or has opened lies on a solid card, never on the
+   picture. */
+:root[data-chat-picture]
+  .conversation-transcript
+  .function-call-surface:is(
+    [data-function-status="pending"],
+    [data-expanded="true"]
+  ) {
+  border-radius: var(--radius-lg);
+  background: var(--card);
+}
+
 /* Code panes set their own surface; in the chat it is the canvas. */
 .conversation-surface .code-theme-editor {
   --code-surface: var(--background);
@@ -29,7 +58,7 @@
 
 .chat-message-stack {
   width: 100%;
-  max-width: 760px;
+  max-width: var(--chat-column);
 }
 
 .chat-message {
@@ -800,6 +829,12 @@
   background: color-mix(in oklab, var(--foreground) 4%, var(--background));
   /* Its pickers fold against the tray's own width (`.composer-fold`). */
   container-type: inline-size;
+}
+
+/* A theme's own tint: 4% of a near-black ink looks plain grey on it. */
+:root[data-theme-id]
+  :is(.composer-shell .composer-tray, .composer-queue-layer) {
+  background: var(--muted);
 }
 
 /* The queued messages: one more layer on top of the stack, inset further

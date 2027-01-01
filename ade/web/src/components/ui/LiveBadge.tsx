@@ -1,4 +1,5 @@
 import type * as React from 'react'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 export interface LiveBadgeProps
@@ -26,12 +27,12 @@ export function LiveBadge({
   ...props
 }: LiveBadgeProps) {
   const state = error ? 'error' : live ? 'live' : 'idle'
-  const words =
-    label ?? (error ? 'Unreachable' : live ? 'Live' : 'Polling')
+  const words = label ?? (error ? 'Unreachable' : live ? 'Live' : 'Polling')
   return (
     <span
       role="status"
       data-slot="live-badge"
+      {...part('live-badge')}
       data-state={state}
       className={cn(
         'inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-border px-2 font-inter text-body font-medium whitespace-nowrap text-muted-foreground',

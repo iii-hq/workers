@@ -10,6 +10,7 @@ import {
   SheetTitle,
   SheetTrigger,
 } from '@/components/shadcn/sheet'
+import { part } from '@/lib/parts'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
@@ -220,6 +221,7 @@ export const BottomSheetContent = React.forwardRef<
           />
           <DialogPrimitive.Popup
             ref={ref}
+            {...part('sheet')}
             className={cn(
               'iii-ui-motion-sheet fixed inset-x-3 bottom-3 z-50 flex max-h-[calc(100dvh-1.5rem)] flex-col overflow-hidden overscroll-contain md:hidden',
               'rounded-lg border border-edge bg-panel-raised text-ink shadow-floating',

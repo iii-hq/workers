@@ -384,12 +384,18 @@ export function QuickEditCard({
               type="button"
               variant="secondary"
               size="sm"
+              data-iii-must-show="approval"
               onClick={onReject}
             >
               Reject
               <span className="text-xs text-ink-faint">esc</span>
             </Button>
-            <Button type="button" size="sm" onClick={onAccept}>
+            <Button
+              type="button"
+              size="sm"
+              data-iii-must-show="approval"
+              onClick={onAccept}
+            >
               Accept
               <span className="text-xs opacity-70">⏎</span>
             </Button>
@@ -432,6 +438,7 @@ export function QuickEditCard({
                     <button
                       type="button"
                       aria-label="Stop"
+                      data-iii-must-show="stop"
                       onClick={onStop}
                       className="inline-flex size-7 items-center justify-center rounded-md bg-muted text-ink hover:bg-surface-active focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                     >

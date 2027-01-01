@@ -5,6 +5,7 @@ import {
   FieldError,
   FieldLabel,
 } from '@/components/shadcn/field'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 function hasContent(value: React.ReactNode): boolean {
@@ -51,6 +52,7 @@ export const SettingsSection = React.forwardRef<
         aria-describedby={
           ariaDescribedBy ?? (hasDescription ? descriptionId : undefined)
         }
+        {...part('settings.section')}
         className={cn(uiClasses.settingsSection, className)}
         {...props}
       >
@@ -58,13 +60,18 @@ export const SettingsSection = React.forwardRef<
           <div className={uiClasses.settingsSectionHeader}>
             <div className={uiClasses.settingsSectionCopy}>
               {hasTitle ? (
-                <h2 id={titleId} className={uiClasses.settingsSectionTitle}>
+                <h2
+                  id={titleId}
+                  {...part('settings.section-title')}
+                  className={uiClasses.settingsSectionTitle}
+                >
                   {title}
                 </h2>
               ) : null}
               {hasDescription ? (
                 <p
                   id={descriptionId}
+                  {...part('settings.section-description')}
                   className={uiClasses.settingsSectionDescription}
                 >
                   {description}
@@ -90,6 +97,7 @@ export const SettingsList = React.forwardRef<
   <div
     ref={ref}
     role={role}
+    {...part('settings.list')}
     className={cn(uiClasses.settingsList, className)}
     {...props}
   />
@@ -137,14 +145,23 @@ export const SettingsRow = React.forwardRef<HTMLDivElement, SettingsRowProps>(
         role={role}
         data-layout={layout}
         data-has-trailing={hasTrailing || undefined}
+        {...part('settings.row')}
         className={cn(uiClasses.settingsRow, className)}
         {...props}
       >
         <div className={uiClasses.settingsRowInner}>
           <div className={uiClasses.settingsRowCopy}>
-            <div className={uiClasses.settingsRowLabel}>{label}</div>
+            <div
+              {...part('settings.label')}
+              className={uiClasses.settingsRowLabel}
+            >
+              {label}
+            </div>
             {hasContent(description) ? (
-              <div className={uiClasses.settingsRowDescription}>
+              <div
+                {...part('settings.description')}
+                className={uiClasses.settingsRowDescription}
+              >
                 {description}
               </div>
             ) : null}
@@ -153,7 +170,10 @@ export const SettingsRow = React.forwardRef<HTMLDivElement, SettingsRowProps>(
             ) : null}
           </div>
           {hasTrailing ? (
-            <div className={uiClasses.settingsRowControl}>
+            <div
+              {...part('settings.control')}
+              className={uiClasses.settingsRowControl}
+            >
               {hasControl ? control : null}
               {hasAction ? action : null}
             </div>

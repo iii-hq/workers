@@ -1,4 +1,5 @@
 import type * as React from 'react'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 interface SkeletonProps extends React.HTMLAttributes<HTMLSpanElement> {
@@ -15,6 +16,7 @@ export function Skeleton({ className, ...props }: SkeletonProps) {
     <span
       aria-hidden
       data-slot="skeleton"
+      {...part('skeleton')}
       className={cn(
         'inline-block animate-pulse rounded-md bg-muted align-middle',
         className,

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { AgentLookNotice } from '@/components/AgentLookNotice'
 import { ExtOverlays } from '@/components/ExtOverlays'
 import { EngineHost } from '@/components/engine/EngineHost'
+import { InstalledThemes } from '@/components/InstalledThemes'
+import { PersonalNotices } from '@/components/PersonalNotices'
 import { Sheet } from '@/components/ui/Sheet'
 import {
   hashForSettingsLanding,
@@ -88,6 +91,9 @@ export function Standalone({
           ) : null}
         </div>
         <ExtOverlays />
+        <AgentLookNotice />
+        <PersonalNotices />
+        <InstalledThemes />
         <EngineHost />
         {settingsOpen ? (
           <ConfigurationOverlay

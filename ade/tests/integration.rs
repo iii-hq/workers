@@ -218,6 +218,33 @@ async fn engine_ready(client: &IIIClient, max: Duration) -> bool {
     false
 }
 
+/// Start the worker. A second start in the same dir goes on in the same log.
+fn spawn_worker(dir: &Path, engine_url: &str, config_id: &str, http_port: u16) -> Child {
+    let log = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(dir.join("ade.log"))
+        .expect("create the worker log");
+    Command::new(env!("CARGO_BIN_EXE_ade"))
+        .args([
+            "--url",
+            engine_url,
+            "--config",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/config.yaml"),
+            "--http-port",
+            &http_port.to_string(),
+            "--http-host",
+            "127.0.0.1",
+        ])
+        .current_dir(dir)
+        .env("III_CONFIG_NAME", config_id)
+        .env("III_COMPOSE_DIR", dir)
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .expect("start the ade worker")
+}
+
 async fn boot() -> Option<Harness> {
     let source = match engine_source() {
         Ok(source) => source,
@@ -237,30 +264,10 @@ async fn boot() -> Option<Harness> {
         },
     };
 
-    let worker_bin = env!("CARGO_BIN_EXE_ade");
-    let config_path = format!("{}/config.yaml", env!("CARGO_MANIFEST_DIR"));
     let config_id = format!("console-integration-{}", Uuid::new_v4());
     let http_port = free_port();
     let rebound_http_port = free_port();
-    let worker_log = std::fs::File::create(dir.join("ade.log")).expect("create the worker log");
-    let worker = Command::new(worker_bin)
-        .args([
-            "--url",
-            &engine_url,
-            "--config",
-            &config_path,
-            "--http-port",
-            &http_port.to_string(),
-            "--http-host",
-            "127.0.0.1",
-        ])
-        .current_dir(&dir)
-        .env("III_CONFIG_NAME", &config_id)
-        .env("III_COMPOSE_DIR", &dir)
-        .stdout(Stdio::null())
-        .stderr(worker_log)
-        .spawn()
-        .expect("start the ade worker");
+    let worker = spawn_worker(&dir, &engine_url, &config_id, http_port);
 
     let client = register_worker(&engine_url, InitOptions::default());
     let harness = Harness {
@@ -588,10 +595,138 @@ async fn end_to_end_http_ws_proxy_and_configuration_rebind() {
     assert_eq!(next_event(&mut rung, "the workspace ring").await, json!({}));
     observer.dispose().await.expect("dispose failed");
 
-    // 7. Injectable UI.
+    // 7. A theme an agent sets, up to the window that shows it.
+    themes(client).await;
+
+    // 8. A setting an agent changes, and what the person can undo.
+    settings(client).await;
+
+    // 9. Injectable UI.
     ui_assets(client, &rebound_base).await;
 
     harness.client.shutdown_async().await;
+}
+
+/// `ade::settings::*` against the engine: the change and what it was before are
+/// both in `configuration`, where every browser reads them.
+async fn settings(client: &IIIClient) {
+    let value = async |id: &str| {
+        configuration(client, "get", json!({ "id": id, "raw": true }))
+            .await
+            .unwrap_or_else(|error| panic!("{id}: {error}"))["value"]
+            .clone()
+    };
+    let set = |changes: Value| {
+        CallRequest::new("ade::settings::set", json!({ "changes": changes }))
+            .metadata(json!({ "__harness_session": "chat-1" }))
+            .timeout(Duration::from_secs(10))
+    };
+    let said = client
+        .call(set(json!({ "console-interface-theme": "dark" })))
+        .await
+        .expect("ade::settings::set failed");
+    assert_eq!(said["changed"], true, "{said}");
+    assert_eq!(value("console-interface-theme").await, "dark");
+    assert_eq!(
+        value("console-settings-by-agent").await,
+        json!([{
+            "id": "console-interface-theme", "was": null, "now": "dark", "session_id": "chat-1"
+        }])
+    );
+
+    let listed = client
+        .call(CallRequest::new("ade::settings::list", json!({})))
+        .await
+        .expect("ade::settings::list failed");
+    let listed = listed["settings"].as_array().expect("a list");
+    assert!(
+        listed
+            .iter()
+            .any(|one| one["id"] == "console-interface-theme" && one["value"] == "dark"),
+        "{listed:?}"
+    );
+
+    // One wrong value, and nothing of the call counts.
+    let wrong = json!({ "console-menu-opacity": 60, "console-style": "ade:calm" });
+    match client.call(set(wrong)).await {
+        Err(Error::Remote { code, .. }) => assert_eq!(code, "SETTINGS_INVALID"),
+        other => panic!("a setting that isn't for agents was taken: {other:?}"),
+    }
+    assert_eq!(value("console-menu-opacity").await, Value::Null);
+    for id in ["console-interface-theme", "console-settings-by-agent"] {
+        configuration(client, "set", json!({ "id": id, "value": null }))
+            .await
+            .unwrap_or_else(|error| panic!("{id}: {error}"));
+    }
+}
+
+/// `ade::themes::*` against the engine: a window observes the doorbell, reads
+/// the change an agent made in its chat, says that it shows it, and the
+/// agent's call answers so.
+async fn themes(client: &IIIClient) {
+    async fn call(client: &IIIClient, name: &str, payload: Value) -> Value {
+        client
+            .call(CallRequest {
+                function_id: format!("ade::themes::{name}"),
+                payload,
+                action: None,
+                timeout_ms: Some(10_000),
+            })
+            .await
+            .unwrap_or_else(|error| panic!("ade::themes::{name} failed: {error}"))
+    }
+    let mut rung = output_target(client, "integration::themes-rung");
+    let observer = client.observe(
+        Source::function("ade::themes::on-changed").capture([Capture::Output]),
+        "integration::themes-rung",
+    );
+    active(&observer, "the ade::themes::on-changed observer").await;
+    assert_eq!(next_event(&mut rung, "the first ring").await, json!({}));
+
+    // As the harness calls it for a chat.
+    let asked = async {
+        let request = CallRequest::new(
+            "ade::themes::set",
+            json!({ "name": "Forest", "dark": { "background": "#102018" } }),
+        )
+        .metadata(json!({ "__harness_session": "chat-1" }))
+        .timeout(Duration::from_secs(10));
+        client.call(request).await.expect("ade::themes::set failed")
+    };
+    let window = async {
+        loop {
+            next_event(&mut rung, "the ring of a change").await;
+            let read = call(client, "read", json!({})).await;
+            let Some(change) = read.get("change") else {
+                continue;
+            };
+            assert_eq!(change["session_id"], "chat-1");
+            assert_eq!(read["themes"][0]["id"], change["theme_id"]);
+            let shown = json!({ "change": change["id"], "adjusted": ["warning"], "visible": true });
+            assert_eq!(call(client, "shown", shown).await, json!({ "ok": true }));
+            return;
+        }
+    };
+    let (said, ()) = tokio::join!(asked, window);
+    assert_eq!(said["shown"], true, "{said:#}");
+    assert_eq!(said["adjusted"], json!(["warning"]));
+    // The engine's own keys in a call are fine, a misspelled one is refused.
+    let wrong = json!({ "id": said["id"], "drak": { "background": "#200000" } });
+    match client
+        .call(CallRequest::new("ade::themes::set", wrong))
+        .await
+    {
+        Err(Error::Remote { code, message, .. }) => {
+            assert_eq!(code, "THEMES_INVALID");
+            assert!(message.contains("`drak`"), "{message}");
+        }
+        other => panic!("a misspelled field was taken: {other:?}"),
+    }
+    assert_eq!(
+        call(client, "delete", json!({ "id": said["id"] })).await,
+        json!({ "ok": true })
+    );
+    observer.dispose().await.expect("dispose failed");
 }
 
 /// `ade::ui::on-assets-changed` and `ade::ui::asset` against the
@@ -852,6 +987,105 @@ async fn console_assets_served(client: &IIIClient) {
             "the console never served its own assets: {manifest:?}"
         );
         sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// One call of the engine's configuration worker.
+async fn configuration(client: &IIIClient, function: &str, payload: Value) -> Result<Value, Error> {
+    client
+        .call(CallRequest {
+            function_id: format!("configuration::{function}"),
+            payload,
+            action: None,
+            timeout_ms: Some(5_000),
+        })
+        .await
+}
+
+/// The entry that says which chat list is drawn: registered by the worker
+/// itself, and not reset when a new one registers it again.
+#[tokio::test]
+async fn the_chosen_chat_list_outlives_a_restart_of_the_worker() {
+    if !in_private_home("the_chosen_chat_list_outlives_a_restart_of_the_worker") {
+        return;
+    }
+    let Some(mut harness) = boot().await else {
+        return;
+    };
+    // It stores a choice: never over the one on an engine that somebody uses.
+    if harness.engine.is_none() {
+        eprintln!("skipping: this test needs an engine of its own (III_ENGINE_BIN)");
+        return;
+    }
+    let get = json!({ "id": "console-chat-list", "raw": true });
+    let set = |value: Value| json!({ "id": "console-chat-list", "value": value });
+    let client = &harness.client;
+
+    let first = configuration(client, "get", get.clone())
+        .await
+        .expect("the worker registered the entry");
+    assert_eq!(first["value"], Value::Null);
+    configuration(client, "set", set(json!("chat-lists/focus")))
+        .await
+        .expect("store a choice");
+
+    let _ = harness.worker.kill();
+    let _ = harness.worker.wait();
+    harness.worker = spawn_worker(
+        &harness.dir,
+        &harness.engine_url,
+        &harness.config_id,
+        harness.http_port,
+    );
+    assert!(
+        wait_for_listen(harness.http_port, Duration::from_secs(20)).await,
+        "the second worker never listened"
+    );
+
+    for wrong in [json!("focus"), json!("a/b/c"), json!(1)] {
+        let answer = configuration(client, "set", set(wrong.clone())).await;
+        assert!(answer.is_err(), "{wrong} was stored");
+    }
+    let kept = configuration(client, "get", get)
+        .await
+        .expect("read the choice");
+    assert_eq!(kept["value"], json!("chat-lists/focus"));
+    configuration(client, "set", set(Value::Null))
+        .await
+        .expect("take the choice back");
+
+    // A theme made here has a key of its own; a worker's name can't be it.
+    let theme = |value: &str| json!({ "id": "console-colors-dark", "value": value });
+    for right in ["ade:grove", "saved:2077-night", "looks/dusk"] {
+        configuration(client, "set", theme(right))
+            .await
+            .unwrap_or_else(|error| panic!("{right} was refused: {error}"));
+    }
+    for wrong in ["grove", "saved:a/b", "saved:"] {
+        let answer = configuration(client, "set", theme(wrong)).await;
+        assert!(answer.is_err(), "{wrong} was stored");
+    }
+    configuration(
+        client,
+        "set",
+        json!({ "id": "console-colors-dark", "value": null }),
+    )
+    .await
+    .expect("take the theme back");
+
+    // A setting that follows the person takes what the page's list has.
+    for (id, right, wrong) in [
+        ("console-contrast", json!("more"), json!("loud")),
+        ("console-menu-opacity", json!(60), json!(39)),
+    ] {
+        let value = |value: Value| json!({ "id": id, "value": value });
+        for good in [right, Value::Null] {
+            configuration(client, "set", value(good.clone()))
+                .await
+                .unwrap_or_else(|error| panic!("{id}: {good} was refused: {error}"));
+        }
+        let answer = configuration(client, "set", value(wrong.clone())).await;
+        assert!(answer.is_err(), "{id}: {wrong} was stored");
     }
 }
 

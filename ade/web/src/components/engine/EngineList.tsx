@@ -112,6 +112,7 @@ export function EngineList({
                 onClick={() => {
                   if (!current) onSwitch(choice)
                 }}
+                data-iii-part="nav.item"
                 className={cn(
                   navRowVariants({ size: 'auto' }),
                   'gap-2.5 py-2 text-ink',
@@ -181,6 +182,7 @@ export function EngineList({
       <Pressable
         data-engine-add
         onClick={onAdd}
+        data-iii-part="nav.item"
         className={cn(
           navRowVariants({ size: 'auto' }),
           'mt-1 gap-2.5',

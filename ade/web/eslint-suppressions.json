@@ -339,11 +339,6 @@
       "count": 1
     }
   },
-  "src/components/chat/lexical/FlipMenu.tsx": {
-    "shadcn/no-restyle": {
-      "count": 3
-    }
-  },
   "src/components/chat/mentions/MentionPreviewCard.tsx": {
     "shadcn/no-inline-styles": {
       "count": 1

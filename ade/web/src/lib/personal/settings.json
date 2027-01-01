@@ -1,0 +1,40 @@
+{
+  "settings": [
+    {
+      "id": "console-interface-theme",
+      "name": "Interface theme",
+      "description": "Light, dark, or whatever each device is set to.",
+      "values": ["system", "light", "dark"],
+      "default": "system",
+      "agent": true
+    },
+    {
+      "id": "console-contrast",
+      "name": "Contrast",
+      "description": "How strong lines and quiet text are. System follows each device.",
+      "values": ["system", "softer", "standard", "more"],
+      "default": "system",
+      "agent": true
+    },
+    {
+      "id": "console-panel-animation",
+      "name": "Panel animation",
+      "description": "How long a panel takes to open or close, in milliseconds. 0 is at once.",
+      "from": 0,
+      "to": 400,
+      "unit": "ms",
+      "default": 220,
+      "agent": true
+    },
+    {
+      "id": "console-menu-opacity",
+      "name": "Menu opacity",
+      "description": "How solid menus are, in percent. 100 lets nothing through.",
+      "from": 40,
+      "to": 100,
+      "unit": "%",
+      "default": 100,
+      "agent": true
+    }
+  ]
+}
