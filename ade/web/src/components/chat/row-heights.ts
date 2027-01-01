@@ -135,8 +135,7 @@ export function createRowHeights(): RowHeights {
       if (guess === undefined) {
         const kind = kinds.get(rowKind(flat))
         guess = Math.round(
-          guessRow(flat, column, place) *
-            (kind ? kind.real / kind.guessed : 1),
+          guessRow(flat, column, place) * (kind ? kind.real / kind.guessed : 1),
         )
         guesses.set(flat.key, guess)
       }
