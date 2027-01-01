@@ -2,8 +2,14 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { type ConversationsApi, useConversations } from '@/hooks/use-conversations'
-import { publishChatDraftSeeds, registerChatDraftRetirer } from './chat-draft-seeds'
+import {
+  type ConversationsApi,
+  useConversations,
+} from '@/hooks/use-conversations'
+import {
+  publishChatDraftSeeds,
+  registerChatDraftRetirer,
+} from './chat-draft-seeds'
 import { loadUnsentChat } from './unsent-chats'
 
 let api: ConversationsApi
@@ -56,7 +62,10 @@ it('leaves a newer draft here, even before a change in another tab is heard', ()
   act(() => api.setDraftText(id, 'more'))
   act(() => api.letGoOfDraft(id, 'words'))
   expect(loadUnsentChat(id)?.text).toBe('more')
-  localStorage.setItem('iii-unsent-chat:' + id, JSON.stringify({ ...loadUnsentChat(id), text: 'theirs' }))
+  localStorage.setItem(
+    `iii-unsent-chat:${id}`,
+    JSON.stringify({ ...loadUnsentChat(id), text: 'theirs' }),
+  )
   act(() => api.letGoOfDraft(id, 'more'))
   expect(loadUnsentChat(id)?.text).toBe('theirs')
 })

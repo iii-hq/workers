@@ -212,7 +212,8 @@ describe('saved engines', () => {
 describe('per-engine storage', () => {
   it('keeps files of unsent chats on every engine without listing their drafts here', () => {
     const other = scopedStorage(localStorage, enginePrefix('other'))
-    const record = (id: string) => JSON.stringify({ id, text: 'draft', createdAt: 1 })
+    const record = (id: string) =>
+      JSON.stringify({ id, text: 'draft', createdAt: 1 })
     localStorage.setItem('iii-unsent-chat:here', record('here'))
     other.setItem('iii-unsent-chat:there', record('there'))
     expect(unsentChatIds()).toEqual(new Set(['here', 'there']))

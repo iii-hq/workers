@@ -200,7 +200,12 @@ describe('taking a draft along', () => {
     ],
     [
       'the right number of files came back with another id',
-      { 'session::set-draft': () => ({ draft: 'some words', attachments: [{ attachment_id: 'other' }] }) },
+      {
+        'session::set-draft': () => ({
+          draft: 'some words',
+          attachments: [{ attachment_id: 'other' }],
+        }),
+      },
       'What you wrote didn’t arrive whole.',
     ],
     [
@@ -227,8 +232,12 @@ describe('taking a draft along', () => {
   )
 
   it('keeps indentation when verifying the saved words', async () => {
-    const there = engine({ 'session::set-draft': () => ({ draft: 'some words' }) })
-    await expect(carryDraft(draft({ text: '  some words' }), there.call)).rejects.toThrow('What you wrote didn’t arrive whole.')
+    const there = engine({
+      'session::set-draft': () => ({ draft: 'some words' }),
+    })
+    await expect(
+      carryDraft(draft({ text: '  some words' }), there.call),
+    ).rejects.toThrow('What you wrote didn’t arrive whole.')
   })
 
   it('writes nothing when a file isn’t here any more', async () => {

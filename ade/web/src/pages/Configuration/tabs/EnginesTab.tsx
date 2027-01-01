@@ -32,8 +32,8 @@ import {
   connectedEngine,
   type EngineChange,
   type EngineChoice,
-  mayStay,
   engineChoice,
+  mayStay,
   NOT_SAVED,
 } from '@/lib/engines'
 import type { MapEngine } from '@/lib/engines-map'
@@ -240,8 +240,9 @@ export function EnginesTab({ onClose }: { onClose?: () => void }) {
         ) : null}
         {choices.some((c) => c.id === currentId) ? null : (
           <p className="text-sm text-pretty text-muted-foreground">
-            This tab is still on {connected ? engineChoice(connected).name : 'an engine'}, which
-            is no longer in the list. Open another engine to leave it.
+            This tab is still on{' '}
+            {connected ? engineChoice(connected).name : 'an engine'}, which is
+            no longer in the list. Open another engine to leave it.
           </p>
         )}
         {/* Below this width the map's text would have to shrink: the list alone. */}

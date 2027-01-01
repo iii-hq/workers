@@ -104,8 +104,12 @@ it('shows the shared name when adding and opening an engine without a local name
   answer = { ok: true, workers: 1, name: 'Workshop' }
   await type('Address', '10.0.0.2')
   await press('Add and open')
-  expect(checkEngine).toHaveBeenCalledWith(expect.anything(), undefined, { withName: true })
-  expect(switchEngine).toHaveBeenCalledWith(expect.objectContaining({ name: 'Workshop', given: true }))
+  expect(checkEngine).toHaveBeenCalledWith(expect.anything(), undefined, {
+    withName: true,
+  })
+  expect(switchEngine).toHaveBeenCalledWith(
+    expect.objectContaining({ name: 'Workshop', given: true }),
+  )
   expect(loadSavedEngines()[0].given).toBe('Workshop')
 })
 
