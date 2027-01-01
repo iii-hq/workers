@@ -106,5 +106,19 @@ defineApp({
         </Widget>
       ),
     }),
+    near: defineWidget({
+      title: 'Near',
+      icon: 'file',
+      places: ['context'],
+      context: { of: 'demo::near', reads: ['demo::look'] },
+      text: () => 'Near',
+      view: () => (
+        <Widget>
+          <Button testTag="context-pick" onPress={() => pick({})}>
+            Choose
+          </Button>
+        </Widget>
+      ),
+    }),
   },
 })

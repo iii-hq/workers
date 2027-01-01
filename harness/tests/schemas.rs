@@ -147,6 +147,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::projects::assign",
             "harness::projects::upsert",
             "harness::context-items",
+            "harness::context-widgets",
             "harness::chat-settings::get",
             "harness::chat-settings::set",
             "harness::side-chat::open",
