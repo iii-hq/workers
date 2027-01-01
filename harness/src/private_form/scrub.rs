@@ -461,6 +461,11 @@ pub(super) async fn given_here(deps: &Deps, session_id: &str) -> bool {
     place.failed || place.path.iter().any(|id| filled.contains(id))
 }
 
+/// Whether what `secrets` last said is from before something was announced.
+pub(super) fn outdated(deps: &Deps) -> bool {
+    deps.private_forms.with(|inner| inner.outdated())
+}
+
 fn nothing_stored(deps: &Deps) -> bool {
     deps.private_forms.with(|inner| inner.nothing_stored()) || deps.private_forms.never_here()
 }
@@ -560,7 +565,7 @@ async fn cut_now(deps: &Deps, reader: Reader<'_>, value: Value) -> Result<Value,
         Some(why) => Err(Kept {
             why,
             clean: None,
-            everywhere: !away && stored(deps),
+            everywhere: !away && (stored(deps) || outdated(deps)),
         }),
         None => Ok(payload["value"].take()),
     }
@@ -589,8 +594,7 @@ async fn unanswered(deps: &Deps, reader: Reader<'_>, silent: bool) -> Option<Hel
     };
     // Before a restart it may have said that it holds something, and what it said
     // before the last announcement is outdated.
-    let outdated = deps.private_forms.with(|inner| inner.outdated());
-    let nobody_knows = outdated || (!there && !away::read(deps).await);
+    let nobody_knows = outdated(deps) || (!there && !away::read(deps).await);
     match (there, stored(deps) || nobody_knows) {
         (true, true) => Some(Held::Late),
         (true, false) => None,

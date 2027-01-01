@@ -1918,6 +1918,7 @@ async fn after_a_new_connection_secrets_is_asked_again() {
     _ = fake.deps.iii.call(restarts).await;
     fake.data.lock().unwrap().private = Some(KEY);
     until(|| !fake.deps.private_forms.with(|inner| inner.known.none())).await;
+    assert!(!fake.deps.private_forms.with(|inner| inner.known.none()));
     // Until `secrets` answers on the new connection it is held back.
     let mut became = Became::Held;
     for _ in 0..10 {
@@ -1925,6 +1926,8 @@ async fn after_a_new_connection_secrets_is_asked_again() {
         if became != Became::Held {
             break;
         }
+        // `secrets` is left alone for a while after it did not answer.
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
     }
     assert_eq!(became, Became::Cut);
 }
@@ -1950,6 +1953,33 @@ async fn what_was_announced_waits_for_an_answer_of_secrets() {
     silent(false);
     scrub::changed(&fake.deps, false);
     assert_eq!(checked(&fake).await, Became::Cut);
+}
+
+/// The same after a restart of this harness, whoever noticed it before: an answer
+/// that was checked, or the clock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_announced_waits_for_an_answer_after_a_restart_too() {
+    for by_the_clock in [false, true] {
+        let fake = nothing_is_stored().await;
+        {
+            let mut data = fake.data.lock().unwrap();
+            data.private = Some(KEY);
+            data.silent.insert(SCRUB_ID.into());
+        }
+        scrub::changed(&fake.deps, false);
+        match by_the_clock {
+            true => away::round(&fake.deps, 1_000).await,
+            false => assert_eq!(checked(&fake).await, Became::Held),
+        }
+        let everybody = || {
+            let kept = fake.data.lock().unwrap().get(AWAY_SCOPE, "secrets");
+            kept["outages"][0]["everybody"] == true
+        };
+        until(everybody).await;
+        assert!(everybody(), "by the clock: {by_the_clock}");
+        restarts(&fake.deps).await;
+        assert_eq!(checked(&fake).await, Became::Held);
+    }
 }
 
 /// Where a form waits, an answer that `secrets` does not check is held back.

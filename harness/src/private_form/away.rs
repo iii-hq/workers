@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::scrub::{asked, given_here, learn, notices};
+use super::scrub::{asked, given_here, learn, notices, outdated};
 use super::{Failed, Inner, Known, NOBODY, SCRUB_ID, THERE_IN_MS, call_within};
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -54,7 +54,7 @@ struct Outage {
     /// did not notice yet, or it was too short for that.
     #[serde(default)]
     since: Option<i64>,
-    /// Something was stored, so everybody's events were held back. Else only
+    /// Something was stored, or may have been, so everybody's events were held back. Else only
     /// those of conversations a person filled a form in.
     #[serde(default)]
     everybody: bool,
@@ -253,7 +253,7 @@ pub(super) async fn held(deps: &Deps, session_id: &str, everywhere: bool) {
 enum Now {
     /// It answers, or nothing would be held back without it.
     There,
-    /// It does not, and holds something.
+    /// It does not, and holds something, or may since it last answered.
     Holds,
     /// It does not, and a person filled a form in some conversation.
     Away,
@@ -276,7 +276,7 @@ async fn ask(deps: &Deps) -> Now {
         Ok(answer) if learn(deps, &answer, before) => return Now::There,
         // Removed, or being updated: only who filled a form is held up.
         Err(Failed::Absent) => {}
-        _ if matches!(known, Known::Some) => return Now::Holds,
+        _ if matches!(known, Known::Some) || outdated(deps) => return Now::Holds,
         _ => {}
     }
     match filled {
