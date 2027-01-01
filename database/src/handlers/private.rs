@@ -174,9 +174,11 @@ fn server_entry(server: &str) -> Result<Value, CheckResp> {
     if let Some(port) = url.port() {
         entry["port"] = json!(port);
     }
-    // Any other server must speak TLS, as every connection's default is.
+    // Any other server must speak TLS, as every connection's default is. One on
+    // this computer most often has a certificate it made itself, which every
+    // other mode refuses, and what goes there never leaves the computer.
     if is_here(host) {
-        entry["tls"] = json!({ "mode": "prefer" });
+        entry["tls"] = json!({ "mode": "disable" });
     }
     Ok(entry)
 }
@@ -196,9 +198,6 @@ pub(crate) fn goes_to(server: &str, db: &DatabaseConfig, field: &str) -> bool {
     let Ok(mut form) = server_entry(server.trim()) else {
         return false;
     };
-    if form["host"].as_str().is_some_and(is_here) {
-        form["tls"] = json!({ "mode": "disable" });
-    }
     form["user"] = json!("-");
     connections::parse_entry("form", &form).is_ok_and(|form| {
         let to = |db| test_connection::destination(db, field);
@@ -279,9 +278,17 @@ fn find(config: &WorkerConfig, name: &str) -> FindResp {
 }
 
 /// Words for a person, and the field they are about. The driver's own words
-/// name the server and the user, so they stay here.
-fn refusal(stage: Option<Stage>) -> CheckResp {
+/// name the server and the user, so they stay here. `plain`: it was tried
+/// without TLS, as a server on this computer is.
+fn refusal(stage: Option<Stage>, plain: bool) -> CheckResp {
     let (message, field) = match stage {
+        // Its certificate is most often one nobody vouches for, so TLS alone
+        // would not do.
+        Some(Stage::Tls) if plain => (
+            "This server takes only TLS connections. Let it take others from this computer, or \
+             add it in the Database's settings.",
+            Some("server"),
+        ),
         Some(Stage::Auth) => (
             "The server refused this user or password.",
             Some("password"),
@@ -322,6 +329,7 @@ pub async fn check(state: &AppState, req: CheckReq) -> CheckResp {
             connection["tls"] = tls;
         }
     }
+    let plain = connection["tls"]["mode"] == "disable";
     let probe = TestConnectionReq {
         connection: Some(connection),
         credentials: Some(credentials),
@@ -334,8 +342,8 @@ pub async fn check(state: &AppState, req: CheckReq) -> CheckResp {
             message: None,
             field: None,
         },
-        Ok(probe) => refusal(probe.stage),
-        Err(_) => refusal(None),
+        Ok(probe) => refusal(probe.stage, plain),
+        Err(_) => refusal(None, plain),
     }
 }
 
@@ -463,9 +471,11 @@ pub fn register(iii: &Arc<IIIClient>, state: &AppState) {
             "Add a database a person described in a private form, whose password stays in the \
              vault. First ask with secrets::form::ask, for `database`: it has its own fields, \
              `server` (host or host:port, after mysql:// for MySQL), `database`, `user` and \
-             `password`, and you can suggest the first three in `fields`, as { id, suggested }. \
-             The form tries the connection. Then pass its `ref` and a `name`, which is the `db` of \
-             database::query.",
+             `password`, and you can suggest the first three in `fields`, as { id, suggested }. A \
+             form with the name of a connection's password has that connection's server: leave \
+             `server` out to have the password typed again, and take another name for another \
+             server. The form tries the connection. Then pass its `ref` and a `name`, which is \
+             the `db` of database::query.",
         )
         .metadata(iii_private_values::reads())
         .observable(false),
@@ -505,8 +515,42 @@ mod tests {
         );
         for here in ["localhost:5433", "127.0.0.1", "[::1]:5433"] {
             let entry = entry(&typed(json!({ "server": here }))).unwrap();
-            assert_eq!(entry["tls"], json!({ "mode": "prefer" }), "{here}");
+            assert_eq!(entry["tls"], json!({ "mode": "disable" }), "{here}");
             connections::parse_entry("shop", &entry).unwrap();
+        }
+    }
+
+    /// Without TLS goes only what never leaves this computer, by the letters of
+    /// the server: a name that leads here today may lead elsewhere tomorrow.
+    #[test]
+    fn only_this_computer_itself_is_without_tls() {
+        let tls = |server: &str| entry(&typed(json!({ "server": server }))).unwrap()["tls"].clone();
+        for here in [
+            "localhost",
+            "LOCALHOST:1",
+            "127.0.0.1",
+            "127.8.9.1:5433",
+            "[::1]",
+            "mysql://localhost",
+        ] {
+            assert_eq!(tls(here), json!({ "mode": "disable" }), "{here}");
+        }
+        for elsewhere in [
+            "localhost.acme.example",
+            "localhost.",
+            "db.localhost",
+            "my-localhost",
+            "127.0.0.1.acme.example",
+            "127.1",
+            "2130706433",
+            "0.0.0.0",
+            "128.0.0.1",
+            "192.168.0.10",
+            "[::ffff:127.0.0.1]",
+            "[::2]",
+            "db",
+        ] {
+            assert_eq!(tls(elsewhere), Value::Null, "{elsewhere}");
         }
     }
 
@@ -557,7 +601,12 @@ mod tests {
             (Stage::Database, Some("database")),
             (Stage::Config, None),
         ] {
-            assert_eq!(refusal(Some(stage)).field.as_deref(), field);
+            for plain in [false, true] {
+                let refused = refusal(Some(stage), plain);
+                assert_eq!(refused.field.as_deref(), field);
+                // What the `secrets` worker shows of it.
+                assert!(refused.message.unwrap().len() <= 120);
+            }
         }
     }
 }

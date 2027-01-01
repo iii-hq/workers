@@ -22,8 +22,10 @@ import { CONNECTION_CASES } from './cases-connections.ts'
  * in the default listing; the mention pair still has a case.
  */
 const DATABASE_FUNCTIONS = [
+  'database::addPrivateConnection',
   'database::beginTransaction',
   'database::browseTable',
+  'database::checkPrivateConnection',
   'database::columnStats',
   'database::commitTransaction',
   'database::deleteConnection',

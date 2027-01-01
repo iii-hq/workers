@@ -2,14 +2,45 @@
  * The connection editor and app surface added with structured connection
  * entries: max_rows, raw browse filters, distinctValues, insertRow,
  * formatSql, getConnection / saveConnection / deleteConnection, the
- * structured testConnection and the @database mention provider. Minimal real
- * calls asserting the declared envelopes, like the rest of the catalog suite.
+ * structured testConnection, the connection a person describes in a private
+ * form and the @database mention provider. Minimal real calls asserting the
+ * declared envelopes, like the rest of the catalog suite.
  */
 
-import type { TestCase } from './cases.ts'
+import type { CaseContext, TestCase } from './cases.ts'
 import { expect, expectEqual } from './cases.ts'
+import { DATABASE_CONFIG_VALUE } from './database-config.ts'
 
 const TABLE = 'e2e_conn_rows'
+const READY_TIMEOUT_MS = 10_000
+
+/**
+ * Stands in for the `secrets` worker, which does not run in this stack: what it
+ * answers for each reference. Resolves once the engine routes to it.
+ */
+async function mockSecrets(
+  { iii, call }: CaseContext,
+  answers: Record<string, unknown>,
+): Promise<{ unregister: () => void }> {
+  const mock = iii.registerFunction(
+    'secrets::resolve',
+    async (p: { ref: string }) => answers[p.ref] ?? null,
+    { description: 'Harness mock secrets::resolve (connections e2e).' },
+  )
+  const deadline = Date.now() + READY_TIMEOUT_MS
+  for (;;) {
+    try {
+      await call('secrets::resolve', { ref: 'secret://E2E_READY' })
+      return mock
+    } catch (e) {
+      if (Date.now() > deadline) {
+        mock.unregister()
+        throw new Error(`mock secrets::resolve not reachable: ${e}`)
+      }
+      await new Promise((r) => setTimeout(r, 50))
+    }
+  }
+}
 
 export const CONNECTION_CASES: TestCase[] = [
   {
@@ -179,6 +210,73 @@ export const CONNECTION_CASES: TestCase[] = [
       })
       expectEqual(secret.stage, 'secrets', 'an unresolvable reference fails at the secrets stage')
       expect(String(secret.message).includes('secret://E2E_NOPE'), 'naming the reference')
+    },
+  },
+  {
+    name: 'addPrivateConnection takes the reference of a filled form and nothing else',
+    applies: ['sqlite_db'],
+    async run(ctx) {
+      const add = (ref: string) => ctx.call('database::addPrivateConnection', { ref, name: 'e2e_typed' })
+      await ctx.expectError(() => add('a password in words'), 'CONFIG_ERROR')
+      await ctx.expectError(() => add('secret://E2E_NOPE'), 'secret://E2E_NOPE')
+      const secrets = await mockSecrets(ctx, { 'secret://E2E_PLAIN': { value: 'no form' } })
+      try {
+        await ctx.expectError(() => add('secret://E2E_PLAIN'), 'secrets::form::ask')
+      } finally {
+        secrets.unregister()
+      }
+      await ctx.expectError(() => ctx.call('database::getConnection', { name: 'e2e_typed' }), 'UNKNOWN_DB')
+    },
+  },
+  {
+    name: 'a connection described in a private form is tried, added and kept to its server',
+    applies: ['pg_db', 'mysql_db'],
+    async run(ctx) {
+      const { driver, call } = ctx
+      const mysql = driver === 'mysql_db'
+      const url = new URL(DATABASE_CONFIG_VALUE.databases[mysql ? 'mysql_db' : 'pg_db'].url)
+      const typed = {
+        server: mysql ? `mysql://${url.host}` : url.host,
+        database: url.pathname.slice(1),
+        user: url.username,
+        password: url.password,
+      }
+      const secrets = await mockSecrets(ctx, {
+        'secret://E2E_TYPED': { value: typed.password, fields: typed },
+      })
+      try {
+        // Before it is kept: what the secrets worker asks.
+        const free = await call('database::findPrivateConnection', { name: 'E2E_TYPED' })
+        expectEqual(free, {}, 'no connection uses the name yet')
+        const wrong = await call('database::checkPrivateConnection', {
+          name: 'E2E_TYPED',
+          values: { ...typed, password: 'not-the-password' },
+        })
+        expectEqual([wrong.ok, wrong.field], [false, 'password'], `a wrong password is refused: ${wrong.message}`)
+        const right = await call('database::checkPrivateConnection', { name: 'E2E_TYPED', values: typed })
+        expectEqual(right, { ok: true }, 'the right one is taken')
+
+        const added = await call('database::addPrivateConnection', { ref: 'secret://E2E_TYPED', name: 'e2e_typed' })
+        expectEqual(added, { name: 'e2e_typed', ready: true }, 'added, and it answers')
+        const q = await call('database::query', { db: 'e2e_typed', sql: 'SELECT 1 AS one' })
+        expectEqual(Number(q.rows[0].one), 1, 'the connection is used by its name')
+        const got = await call('database::getConnection', { name: 'e2e_typed' })
+        expectEqual(got.connection.password, 'secret://E2E_TYPED', 'the configuration has the reference')
+        const used = await call('database::findPrivateConnection', { name: 'E2E_TYPED' })
+        expectEqual(used, { by: 'e2e_typed', fields: { server: typed.server } }, 'the name has its server now')
+
+        // What was typed for this server goes to no other, with no connection left
+        // to say so either.
+        await call('database::deleteConnection', { name: 'e2e_typed' })
+        const elsewhere = await call('database::testConnection', {
+          connection: { ...got.connection, host: '127.0.0.1', port: 1 },
+          timeout_ms: 3000,
+        })
+        expectEqual([elsewhere.ok, elsewhere.stage], [false, 'secrets'], `not sent elsewhere: ${elsewhere.message}`)
+      } finally {
+        await call('database::deleteConnection', { name: 'e2e_typed' }).catch(() => undefined)
+        secrets.unregister()
+      }
     },
   },
   {

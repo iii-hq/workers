@@ -23,7 +23,8 @@ iii app's Chat.
   the answers, the errors and the traces. The agent gives the form's reference
   and the connection's name, and nothing else. The password goes to the server on
   that form and to no other, also when somebody saves or tries another connection
-  with its `secret://NAME`. A form with the name of a connection's password says
+  with its `secret://NAME`. It must speak TLS, unless it is on this computer
+  (`localhost`, `127.0.0.0/8`, `::1`), which is connected to without it. A form with the name of a connection's password says
   which connection it is, and cannot say another server.
 - **`show` in `database::query`**, `{ title }`: the rows are the answer that the person asked for,
   and the iii app's Chat shows them under that title instead of the call: bars for a name and a
