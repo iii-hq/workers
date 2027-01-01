@@ -12,6 +12,13 @@
   stories before, clear the browser's cache once after the update: files it kept can leave a preview
   empty. Behind a proxy that signs people in with a cookie or HTTP login a preview can stay empty,
   and clearing the cache does not help there.
+- **Claude Code installs from the ADE.** Ticking Claude Code in setup on a computer where it is
+  neither installed nor signed in installs its CLI, with no terminal and no Node.js, and signing in
+  to a Claude account installs it first when it is missing. The Claude Code provider's own screen
+  (the model picker's Claude Code page) has an "Install Claude Code" button in its Sign-in card, and
+  once the CLI is there it shows the command that signs in, by the CLI's path. All three need a
+  `provider-claude-code` that can install it; with an older one, or when the install fails, the ADE
+  shows the command, now Anthropic's own installer instead of npm.
 - **Sub-agents no longer push your chats off the list.** The sidebar lists the 200 newest
   conversations, and the sub-agents and side chats beside them no longer count, a workflow's
   included. Older ones come with "Load more" at the end of the list, and the number on a group counts
@@ -22,6 +29,9 @@
   screen, and in the ADE it lets the person choose.
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **Update `ide` together with the ADE.** The chat's side panel asks the `ide` worker which repository
+  on GitHub a folder belongs to (`shell::scm::repository`) and no longer reads the remote's address
+  itself. Beside an `ide` up to 0.13.24 it shows no repository and no pull requests for the folder.
 - **The copy button of your own message stands under the bubble.** It lay over the upper edge of
   the bubble, and on a message of one line it covered the last words. It still shows on hover.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
@@ -48,6 +58,10 @@
   permission mode", its default. In a narrow composer the permission mode keeps its word; it folded
   to a shield before. An older acp-client with no `auto_allow` set still allows every
   request, though the form then shows the new default: update acp-client with the ADE.
+- **Settings › Chat › Auto-compact: where Claude Code chats compact** while no size
+  applies to all: at 400k, Claude Code's own size on models with a 1M window, or only
+  at the model's limit. A size for all chats, a project or one chat now holds for
+  Claude Code chats too.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -80,9 +94,28 @@
 
 ### Added
 
+- **A Claude Code session that starts in a terminal can go on in the chat.** Above the usage at the
+  end of the chat list, the ADE says that Claude Code is open in a terminal, with what the session is
+  about, and asks once: **Continue here** opens it as a chat, **Not now** leaves it. With the list
+  hidden, a marked button under New chat has the same question. The notice's menu stops the
+  question, and Settings › Chat › New Claude Code sessions brings it back. Needs a
+  `provider-claude-code` with `claude-code::terminals::list`.
+- **A Claude Code history continues in Claude Code.** Import conversations offers **Continue in
+  Claude Code**, on by default, when `provider-claude-code` can take a session over. The chat opens
+  with the history, reasoning and sub-agents included (not its pictures, nor what `/rewind` took
+  back), and works as one that began in the console. A session still open in a terminal shows in the
+  chat as it goes; type `/bg` there to go on with that same session from the chat. Turn the box off
+  to import a copy, as before.
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **A chat in its own browser window.** "Open in its own window" is in a chat row's menu, the chat's
+  header menu and the command palette. Meanwhile the main window shows "This chat is in its own
+  window" with **Bring back here** and **Show window**. What was typed and attached but not sent
+  goes along in both directions, and a message still on its way out is waited for. A draft written in
+  one window of the browser shows in the others that have the same chat open. Links to other
+  chats, a new chat and pages open in the main window, or in this one when there is no main window.
+  It opens at 1080 × 800 or the last size used. Not offered on a phone.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
@@ -91,6 +124,12 @@
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
   or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
   next key saved that over the newer text.
+- **A chat has an address of its own.** `#/chat/<session id>` opens the ADE around that one chat:
+  no chat list and no workspace tabs, the chat's name as the page's title. It survives a reload and
+  works as a bookmark. Files, terminals and side chats open beside the chat there and never touch
+  the shared workspace layout. A link to another chat goes to that chat's address, and Back returns.
+  "Return to main window" is in the chat's header menu. The page changes only once a message on its
+  way out, a file and the draft have arrived, and says so when they don't.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
@@ -106,6 +145,10 @@
   The X on its row discards it, with five seconds to undo.
 - **A chat with something unsent in its composer says so in the list,** with a pen and a light
   yellow tint. The open chat isn't marked.
+- **A file that is not in the saved draft says so.** When a file could not be stored, or the session
+  has lost its copy and the page no longer has the bytes, its chip in the composer reads "not saved"
+  or "attach it again", with the reason on hover. A page that is about to change waits until such a
+  file is removed. Before, the draft went on without it and the chip looked as if it were there.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -116,23 +159,6 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
-- **A chat has an address of its own.** `#/chat/<session id>` opens the ADE around that one chat:
-  no chat list and no workspace tabs, the chat's name as the page's title. It survives a reload and
-  works as a bookmark. Files, terminals and side chats open beside the chat there and never touch
-  the shared workspace layout. A link to another chat goes to that chat's address, and Back returns.
-  "Return to main window" is in the chat's header menu. The page changes only once a message on its
-  way out, a file and the draft have arrived, and says so when they don't.
-- **A file that is not in the saved draft says so.** When a file could not be stored, or the session
-  has lost its copy and the page no longer has the bytes, its chip in the composer reads "not saved"
-  or "attach it again", with the reason on hover. A page that is about to change waits until such a
-  file is removed. Before, the draft went on without it and the chip looked as if it were there.
-- **A chat in its own browser window.** "Open in its own window" is in a chat row's menu, the chat's
-  header menu and the command palette. Meanwhile the main window shows "This chat is in its own
-  window" with **Bring back here** and **Show window**. What was typed and attached but not sent
-  goes along in both directions, and a message still on its way out is waited for. A draft written in
-  one window of the browser shows in the others that have the same chat open. Links to other
-  chats, a new chat and pages open in the main window, or in this one when there is no main window.
-  It opens at 1080 × 800 or the last size used. Not offered on a phone.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -173,6 +199,16 @@
 
 ### Fixed
 
+- **Importing a Claude Code session that was compacted brings all of it.** The preview, the number of
+  messages and a plain import had only what came after the last compaction, and a session compacted
+  at its very end was refused with "No supported Claude Code messages found".
+- **One broken line no longer hides a history from the import.** A Codex or Claude Code history with
+  a line cut in the middle of a write was left out of the list and refused with "Invalid history at
+  line N". The line is left out now, and the preview says so. The same goes for a Claude Code history
+  in which a message follows one that is not in the file.
+- **The import says why it leaves a history out.** The count under the list names the reasons, and
+  the search finds a history by its id. Continuing in an agent whose worker cannot do it says to check
+  that the worker is running and up to date, instead of "Function not found".
 - **The engine's address is shown without its credentials, query and fragment** in the ADE's own log
   lines, in `ade::status` and in `/runtime`, which the engine indicator shows. The ADE still connects
   with the whole address. An address that can't be read, or has an `@` after its host, is shown as
@@ -182,7 +218,9 @@
 - **What a page of the console observes goes to that page alone.** The functions a page registers
   for its own updates, such as the output of a terminal, a file watch or a chat, can no longer be
   observed by another worker, a script or an agent (`NOT_OBSERVABLE`). The page receives them as
-  before. The ADE sees to it for every page, on this computer's engine and on a saved one.
+  before. The ADE sees to it for every page, on this computer's engine and on a saved one. A saved
+  engine needs iii 0.26 or later: an older one does not register these functions, so the page's
+  updates do not arrive there.
 - **The auto-mode allowlist in Settings lists only functions allowed whatever their arguments.** An
   approval rule with argument limits stays a rule: it isn't ticked there or added to new chats as
   trust, and saving the default mode or the allowlist leaves it as it was written.

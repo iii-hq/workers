@@ -82,6 +82,12 @@ export function useCommitMessage(host: Host, root: string | null, conversationId
               .call<CommitMessageConfig>('shell::scm::commit-message-config', {})
               .catch(() => null)
             if (now?.model) return undefined
+            // Without drafts the chat's model writes, and no such setting exists.
+            const old = await host.iii.call('router::kinds', {}, { timeoutMs: 5_000 }).then(
+              () => false,
+              (failed: unknown) => errorCode(failed) === 'function_not_found',
+            )
+            if (old) return undefined
             throw error
           }),
         ])

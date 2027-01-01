@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -55,15 +55,19 @@ use crate::preview::{Casts, Previews};
 use crate::pull::Pulls;
 use crate::recorder::Recording;
 use crate::recorder::library::Library;
+use crate::recorder::marks::Marks;
 use crate::sharp::{Next, Rest};
+use crate::steps::{Doing, Element, Steps};
 use crate::wrong::Wrongs;
 
 pub mod holds;
 mod message;
 mod pose;
+pub mod steps;
 mod windows;
 
 use pose::Pose;
+pub(crate) use pose::patient;
 use windows::{Context, Windows};
 pub use windows::{Opened, Window};
 
@@ -645,6 +649,12 @@ pub struct Tab {
     /// every renderer process (a cross-site navigation, a wake), so they
     /// cannot name refs themselves.
     dom_counter: AtomicU64,
+    /// What the film that is made of it is told of.
+    pub(crate) film: Mutex<Weak<Marks>>,
+    /// What agents did here lately. A worker that starts again begins anew: they
+    /// have words of the page, which are kept with a film of it alone
+    /// (`recorder::moments`).
+    steps: Mutex<Steps>,
     address: Mutex<Address>,
     title: Mutex<String>,
     /// The page's icon for the tab strip, as a `data:` URL; empty when it has
@@ -747,6 +757,8 @@ impl Tab {
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
             dom_counter: AtomicU64::new(0),
+            film: Mutex::default(),
+            steps: Mutex::default(),
             address: Mutex::new(Address::of("about:blank".to_string())),
             title: Mutex::new(String::new()),
             favicon: Mutex::new(String::new()),
@@ -1516,6 +1528,9 @@ pub struct Session {
     /// earlier snapshot of the same document still resolves to the node it
     /// named instead of colliding with a newer snapshot's numbering.
     pub refs: Mutex<HashMap<String, i64>>,
+    /// What refs are, for the person who watches an agent act on them. Cleared
+    /// with `refs`.
+    elements: Mutex<HashMap<String, Element>>,
     /// This document's `d` ref per DOM node (backend node id → name), so a
     /// node read twice keeps its name. Cleared with `refs` on navigation.
     dom_names: Mutex<HashMap<i64, String>>,
@@ -1614,8 +1629,12 @@ impl Session {
     }
 
     pub fn set_viewport(&self, width: u32, height: u32) {
+        let before = self.viewport();
         self.viewport_width.store(width, Ordering::Relaxed);
         self.viewport_height.store(height, Ordering::Relaxed);
+        if let Some(film) = self.tab.film().filter(|_| before != (width, height)) {
+            film.is_resized();
+        }
     }
 
     /// The viewport, after a resize that is on its way (not one that a page
@@ -2071,7 +2090,7 @@ impl Session {
     /// Whether a frame of the current viewport has gone out, newer than
     /// `since` when given. A tab in the user's own browser (attach) is not
     /// sized by the worker, so any frame counts there.
-    fn has_fresh_frame(&self, since: Option<u64>) -> bool {
+    pub(crate) fn has_fresh_frame(&self, since: Option<u64>) -> bool {
         let slot = self.latest_frame.lock().unwrap_or_else(|p| p.into_inner());
         let Some(latest) = slot.as_ref() else {
             return false;
@@ -2407,6 +2426,10 @@ impl Session {
     /// state, not document state.
     fn clear_refs(&self) {
         self.refs.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.elements
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         self.dom_names
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -2577,6 +2600,7 @@ pub struct Sessions {
     adopted_targets: Mutex<std::collections::HashSet<String>>,
     /// Who has each page.
     holding: holds::Holding,
+    steps_to_tell: steps::ToTell,
     /// Resolved `config.data_dir`, fixed at startup: the profile, the
     /// downloads, and `tabs.json` live under it.
     pub data_dir: PathBuf,
@@ -2610,6 +2634,7 @@ impl Sessions {
             adopted_targets: Mutex::new(std::collections::HashSet::new()),
             holding: holds::Holding::default(),
             saving: Mutex::new(()),
+            steps_to_tell: steps::teller(emitter.clone()),
             recordings: Library::open(&data_dir, config.clone(), emitter.clone()),
             previews: Previews::new(&data_dir),
             data_dir,
@@ -2749,6 +2774,8 @@ impl Sessions {
                 pick_counter: AtomicU64::new(0),
                 next_element_id: AtomicU64::new(1),
                 dom_counter: AtomicU64::new(0),
+                film: Mutex::default(),
+                steps: Mutex::default(),
                 address: Mutex::new(Address::of(record.url)),
                 title: Mutex::new(record.title),
                 // Older versions kept an icon's address when they could not
@@ -2891,6 +2918,10 @@ impl Sessions {
         let mut open_error = None;
         let mut timed_out = false;
         if let Some(url) = request.url.as_deref() {
+            let step = request.by_agent.then(|| {
+                let doing = Doing::Navigate(url.to_string());
+                self.agent_does(&tab, doing, &request.conversation_id)
+            });
             session.clear_navigation_error();
             // Before the navigation: the page that opens reports its own address.
             tab.set_location(url, None);
@@ -2913,6 +2944,9 @@ impl Sessions {
                     self.stop(&id, "stopped").await;
                     return Err(error);
                 }
+            }
+            if let Some(step) = step {
+                step.is_over(open_error.is_none());
             }
         }
         Ok((session, open_error, timed_out))
@@ -3140,6 +3174,7 @@ impl Sessions {
             wrong: Wrongs::default(),
             seq: AtomicU64::new(1),
             refs: Mutex::new(HashMap::new()),
+            elements: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(1),
             snapshot_keys: Mutex::new(None),
             dom_names: Mutex::new(HashMap::new()),
@@ -3514,7 +3549,10 @@ impl Sessions {
     }
 
     pub(crate) async fn emit_updated(&self, tab: &Tab) {
-        let _in_order = self.holding.telling.lock().await;
+        let mut told = self.holding.telling.lock().await;
+        let shown = self.shown(&tab.id);
+        let (holder, asks) = (shown.holder.clone(), shown.asks);
+        told.insert(tab.id.clone(), shown);
         // As of now: its turn may have been long in coming.
         let session = self.get(&tab.id);
         self.emitter
@@ -3526,7 +3564,8 @@ impl Sessions {
                     active: session.is_some(),
                     url: tab.url(),
                     title: tab.title(),
-                    holder: self.holder(&tab.id),
+                    holder,
+                    asks,
                     wrong: session.map_or(0, |session| session.wrong.tell()),
                     timestamp: now_ms(),
                 },
@@ -3689,6 +3728,8 @@ impl Sessions {
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
             dom_counter: AtomicU64::new(0),
+            film: Mutex::default(),
+            steps: Mutex::default(),
             address: Mutex::new(Address::of(
                 url.clone().unwrap_or_else(|| "about:blank".to_string()),
             )),
@@ -3748,6 +3789,7 @@ impl Sessions {
             wrong: Wrongs::default(),
             seq: AtomicU64::new(1),
             refs: Mutex::new(HashMap::new()),
+            elements: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(1),
             snapshot_keys: Mutex::new(None),
             dom_names: Mutex::new(HashMap::new()),
@@ -4576,6 +4618,7 @@ impl Sessions {
     fn on_live_input(&self, event: crate::live::HostEvent) -> Option<crate::live::HostEvent> {
         use crate::live::HostEvent;
         let (deed, stream_id) = match &event {
+            HostEvent::Tapped { stream_id, .. } => (Deed::Other, stream_id),
             HostEvent::Pressed { stream_id, what } => (what.deed(), stream_id),
             HostEvent::Edit { stream_id, .. } => (Deed::Typed, stream_id),
             _ => return Some(event),
@@ -4585,6 +4628,17 @@ impl Sessions {
             Some((session, viewer))
         };
         let (session, viewer) = self.live_sessions().into_iter().find_map(of)?;
+        if let HostEvent::Tapped {
+            x,
+            y,
+            width,
+            height,
+            ..
+        } = event
+        {
+            session.is_pressed_on_picture(By::Person, x, y, (width, height));
+            return None;
+        }
         self.person_did(&session.id, deed);
         // Nothing in the page is for a wheel.
         if deed != Deed::Scrolled {
@@ -4624,6 +4678,7 @@ impl Sessions {
     async fn on_live_event(&self, event: crate::live::HostEvent) {
         match event {
             crate::live::HostEvent::Pressed { .. }
+            | crate::live::HostEvent::Tapped { .. }
             | crate::live::HostEvent::Edit { .. }
             | crate::live::HostEvent::Holds { .. } => {}
             crate::live::HostEvent::Closed { stream_id, reason } => {
@@ -6141,7 +6196,8 @@ async fn spawn_event_pumps(
 ) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
     let mut tasks = Vec::new();
     let page = &session.page;
-    let asks = crate::field::ask::follow(&session, &sessions.emitter);
+    let counted = sessions.holding.asks.clone();
+    let asks = crate::field::ask::follow(&session, &sessions.emitter, counted);
     tasks.extend(asks.await.map_err(|e| format!("what the page asks: {e}"))?);
     // chromiumoxide auto-attaches child targets (service workers, workers,
     // OOPIFs) with waitForDebuggerOnStart, then resumes a service worker and
@@ -7521,6 +7577,8 @@ mod tests {
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
             dom_counter: AtomicU64::new(0),
+            film: Mutex::default(),
+            steps: Mutex::default(),
             address: Mutex::new(Address::of(url.to_string())),
             title: Mutex::new(title.to_string()),
             favicon: Mutex::new(String::new()),

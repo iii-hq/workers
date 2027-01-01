@@ -289,7 +289,7 @@ const { rows } = await iii.call({
 
 | Function | Purpose |
 |---|---|
-| `database::query` | Read SQL. Only a statement that starts with a reading keyword is sent, and it cannot write (see [What a read can still do](#what-a-read-can-still-do)). Returns `{ rows, row_count, columns, truncated, elapsed_ms }`. **`max_rows`** caps the rows returned: the worker stops reading after `max_rows + 1` (a postgres portal fetch, mysql's `sql_select_limit`, sqlite's lazy stepping — the SQL is never rewritten) and `truncated` says whether more existed. `elapsed_ms` is the time the statement took, pool acquisition excluded. One statement per call: a sqlite read with a second statement after `;` is refused (`MULTI_STATEMENT`). |
+| `database::query` | Read SQL. Only a statement that starts with a reading keyword is sent, and it cannot write (see [What a read can still do](#what-a-read-can-still-do)). Returns `{ rows, row_count, columns, truncated, elapsed_ms }`. **`max_rows`** caps the rows returned: the worker stops reading after `max_rows + 1` (a postgres portal fetch, mysql's `sql_select_limit`, sqlite's lazy stepping — the SQL is never rewritten) and `truncated` says whether more existed. `elapsed_ms` is the time the statement took, pool acquisition excluded. **`show: { title }`** says that the rows are the answer a person asked for (see [In the Chat](#in-the-chat)); it changes nothing of what is read or returned. One statement per call: a sqlite read with a second statement after `;` is refused (`MULTI_STATEMENT`). |
 | `database::execute` | Write SQL. Returns `{ affected_rows, last_insert_id, returned_rows, elapsed_ms }`.<br>**`returned_rows`** come from a `RETURNING` clause written into the SQL (SQLite, Postgres — MySQL has none): `INSERT INTO t (n) VALUES (?) RETURNING id`. The `returning: [...]` option never adds the clause; SQLite rejects it without one, Postgres and MySQL ignore it.<br>**`last_insert_id` semantics:** SQLite/MySQL surface the engine's `last_insert_rowid()` / `LAST_INSERT_ID()` (only populated for INSERT). Postgres has no equivalent — `last_insert_id` is set from the **first column of the first RETURNING row** of an INSERT, so put your PK first: `RETURNING id, name`, not `RETURNING name, id`. |
 | `database::executeBatch` | Convenience form of `transaction`: statements may be bare SQL strings or `{ sql, params }` objects (use `params` for dynamic values instead of inlining them). Same envelope and semantics as `transaction` — atomic, rolls back on first failure, reports `failed_index`, supports `isolation`. |
 | `database::prepareStatement` | Pin a connection and return `{ handle: { id, expires_at } }`. |
@@ -387,6 +387,40 @@ sqlite returns what each value is stored as (its affinity): `NUMERIC` columns ma
 **PostgreSQL money.** For a parameter typed as `money`, a JSON integer counts minor units, as in earlier versions. In a two-decimal locale, `123` stores `1.23`. A string uses PostgreSQL's monetary input syntax, so `"123"` stores `123.00` there. This also applies to domains and arrays. Use one form throughout a `money[]` parameter. Mixing integer minor units with other amounts in one array is rejected. Integer and all-null monetary arrays preserve nulls even with `array_nulls=off`. Text-format arrays containing nulls require `array_nulls=on`.
 
 **PostgreSQL binary values.** Bind `bytea` as standard padded base64, the format returned by a read. Older builds stored the characters of a string parameter directly as bytes. To store the UTF-8 bytes of plain text explicitly, use `convert_to($1::text, 'UTF8')`. Existing rows are unchanged.
+
+## In the Chat
+
+An agent that reads the rows a person asked for says so, with `show: { title }`
+in `database::query`, and the Chat of the iii app shows them in place of the
+call. The message says that it is of `Database`; the title is the agent's own
+word, and stands over the rows:
+
+- bars, for one name and one number a row, 8 rows at most and nothing under
+  zero;
+- else a table of 8 rows and 4 columns at most (2 where there is little room),
+  with how much isn't there;
+- or, for one row, its columns under each other.
+
+A query without `show` is the agent's own reading, and stays a line in the
+conversation. "Copy" takes what is on the screen, with tabs.
+
+Columns that look private are hidden, by their names and by what is in them:
+
+- a credential (`password_hash`, `api_key`, `sk-…`, a private key) is never
+  shown or copied;
+- what is of a person (an e-mail address, a phone number, an address, a date of
+  birth, an ID or account number) is hidden until somebody presses "Show
+  email", and hidden again in the picture the conversation keeps. A person's
+  name is shown.
+
+**This keeps things from being shown by accident. It protects nothing.** The
+rows are in the conversation, where the agent read them, and a column called
+`notes` with a password in it is shown. Keep an agent from data with a role
+that can't read it.
+
+It is built from `native-ui/` (`@iii-dev/native-ui`, "Messages of the Chat")
+and served by `database::native-ui`, which is internal and denied to agents. It
+never queries the database: it shows what the call answered.
 
 ## Row changes
 
