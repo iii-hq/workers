@@ -265,6 +265,11 @@ impl Data {
                 let start = entries.iter().position(|e| e["entry_id"] == *after);
                 json!({ "messages": entries[start.map_or(0, |at| at + 1)..] })
             }
+            "session::get-message" => {
+                let entries = self.entries.get(&sid).into_iter().flatten();
+                let entry = entries.clone().find(|e| e["entry_id"] == p["entry_id"]);
+                json!({ "entry": entry })
+            }
             "session::append" => {
                 let now = self.tick();
                 let entries = self.entries.entry(sid.clone()).or_default();

@@ -790,18 +790,24 @@ impl Base {
 
 const FORK_TIMEOUT_MS: u64 = 15_000;
 
-/// The worker gives the copy what it keeps for the conversation.
+/// The worker gives the copy what it keeps for the conversation. `known`: where in
+/// the agent's own session the copy ends (`last_turn_id`, `entry_id`), for a copy
+/// that may go on in a copy of it.
 pub(crate) async fn fork_in_worker(
     deps: &Deps,
     target: &ForeignTarget,
     parent_id: &str,
     side_chat_id: &str,
+    known: Value,
 ) -> Result<(), HarnessError> {
+    let mut payload = known;
+    payload["session_id"] = json!(side_chat_id);
+    payload["from_session_id"] = json!(parent_id);
     let answer = deps
         .iii
         .call(CallRequest {
             function_id: format!("{}{FORK_SUFFIX}", target.namespace),
-            payload: json!({ "session_id": side_chat_id, "from_session_id": parent_id }),
+            payload,
             action: None,
             timeout_ms: Some(FORK_TIMEOUT_MS),
         })
@@ -1057,7 +1063,7 @@ async fn tag(
             (lock, last.options.keeps_to_folder())
         }
         Base::Foreign { target, last } => {
-            fork_in_worker(deps, target, &parent.session_id, side_chat_id).await?;
+            fork_in_worker(deps, target, &parent.session_id, side_chat_id, json!({})).await?;
             let last = last.as_deref();
             if let Some(last) = last {
                 ext_turn::seed_copy(deps, last, side_chat_id).await?;

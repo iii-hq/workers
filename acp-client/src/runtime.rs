@@ -108,6 +108,26 @@ pub struct SessionRow {
     /// The folder whose own Codex settings the conversation was told stay out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<String>,
+    /// The last turn accepted here, running or over. A row stored before this
+    /// has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn: Option<String>,
+    /// The chat is a whole copy of another one and has no agent session yet: its
+    /// first turn copies that one's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_of: Option<CopyOf>,
+}
+
+/// A chat as it was when it was copied.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CopyOf {
+    pub session_id: String,
+    /// Its last turn then. One more, and its agent knows what the copy doesn't
+    /// hold.
+    pub turn_id: String,
+    /// The entry the copy ends with. An agent whose sub-agents worked on writes
+    /// more behind it without a turn.
+    pub entry_id: String,
 }
 
 impl SessionRow {
@@ -126,6 +146,7 @@ impl SessionRow {
             adopted: false,
             note_in_system: false,
             home: None,
+            copy_of: None,
             ..self
         }
     }
@@ -672,10 +693,15 @@ impl Manager {
             } else {
                 row.released()
             };
+            // Only the first turn copies the original's session. One that came to
+            // nothing left a message that this session never hears of.
+            let first = row.last_turn.as_ref().is_none_or(|last| *last == turn_id);
             let row = SessionRow {
                 session_id: session_id.clone(),
                 agent: key.to_string(),
+                copy_of: row.copy_of.clone().filter(|_| first),
                 turn_id: Some(turn_id.clone()),
+                last_turn: Some(turn_id.clone()),
                 assistant_entry_id: None,
                 question_id: None,
                 report: None,
@@ -900,10 +926,13 @@ impl Manager {
 
     /// Whether the chat ever ran in this worker.
     pub(crate) async fn has_run(&self, session_id: &str) -> Result<bool, String> {
-        // Any row counts: a release clears the session and the turn but keeps the row.
-        let ran = lock(&self.runs.conversations).contains_key(session_id)
-            || load_row(self.host().as_ref(), session_id).await?.is_some();
-        Ok(ran)
+        if lock(&self.runs.conversations).contains_key(session_id) {
+            return Ok(true);
+        }
+        // Any row counts: a release clears the session and the turn but keeps the
+        // row. Only a copy's is there before its first turn.
+        let row = load_row(self.host().as_ref(), session_id).await?;
+        Ok(row.is_some_and(|row| row.copy_of.is_none() || row.last_turn.is_some()))
     }
 
     /// `started` or `in_use`, when either applies.
@@ -1146,7 +1175,10 @@ fn spawn_idle_stops(convs: &[Arc<Conversation>], stops: &mut JoinSet<()>) {
     }
 }
 
-async fn load_row(host: &dyn Host, session_id: &str) -> Result<Option<SessionRow>, String> {
+pub(crate) async fn load_row(
+    host: &dyn Host,
+    session_id: &str,
+) -> Result<Option<SessionRow>, String> {
     let Some(value) = state_get(host, SESSION_SCOPE, session_id).await? else {
         return Ok(None);
     };

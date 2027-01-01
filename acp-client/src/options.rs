@@ -15,7 +15,7 @@ use crate::host::{
     Host, NOT_DURABLE, private_get, private_restore, private_restore_once, private_set,
 };
 use crate::manager::Manager;
-use crate::runtime::lock;
+use crate::runtime::{CopyOf, SessionRow, lock, save_row};
 
 pub const SCOPE: &str = "acp_client_options";
 
@@ -119,6 +119,13 @@ pub struct OptionsReset {
 pub struct ForkRequest {
     pub session_id: String,
     pub from_session_id: String,
+    /// The original's last turn, when the copy holds all of its messages. An
+    /// agent that can then copies its own session instead of getting them as text.
+    #[serde(default)]
+    pub last_turn_id: Option<String>,
+    /// The original's entry the copy ends with.
+    #[serde(default)]
+    pub entry_id: Option<String>,
 }
 
 /// What a call for a chat that left this agent's harness is refused with.
@@ -342,8 +349,11 @@ impl Manager {
             rev: from.rev,
             ..ChatRecord::default()
         };
+        // The original's session has its options: a copy that was reset starts anew.
+        let mut was_reset = false;
         if from != nothing_kept {
             let write = self.write_options(key, &req.session_id, |record| {
+                was_reset = record.was_reset;
                 if record.was_reset {
                     return;
                 }
@@ -359,6 +369,23 @@ impl Manager {
             });
             let record = write.await?;
             self.changed(&entry, cache.as_ref(), &record).await;
+        }
+        if let (Some(turn_id), Some(entry_id), false) = (req.last_turn_id, req.entry_id, was_reset)
+        {
+            let row = SessionRow {
+                session_id: req.session_id,
+                agent: key.to_string(),
+                copy_of: Some(CopyOf {
+                    session_id: req.from_session_id,
+                    turn_id,
+                    entry_id,
+                }),
+                ..SessionRow::default()
+            };
+            // Without it the copy's agent gets the messages as text.
+            if let Err(error) = save_row(self.host().as_ref(), &row).await {
+                tracing::warn!(session_id = %row.session_id, %error, "the copy's agent session will start with the messages as text");
+            }
         }
         Ok(json!({"status": "forked"}))
     }

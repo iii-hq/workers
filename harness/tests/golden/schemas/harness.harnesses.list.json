@@ -48,7 +48,7 @@
           },
           "fork": {
             "default": false,
-            "description": "A copy of one of its chats (`session::fork`) goes on in it, knowing the messages up to there: its worker answers `<namespace>::harness::fork {session_id, from_session_id}`, called before the copy's first turn, with `{status: \"forked\"}` once the copy has what the worker keeps for the original, the options picked there among it. A harness that does not declare `side_chats` runs its side chats in such copies.",
+            "description": "A copy of one of its chats (`session::fork`) goes on in it, knowing the messages up to there: its worker answers `<namespace>::harness::fork {session_id, from_session_id}`, called before the copy's first turn, with `{status: \"forked\"}` once the copy has what the worker keeps for the original, the options picked there among it. `last_turn_id` comes with a copy of the whole chat: the original's last turn, up to which an agent that can copies its own session; `entry_id` is the original's entry the copy ends with, for one that can cut its session there. A harness that does not declare `side_chats` runs its side chats in such copies.",
             "type": "boolean"
           },
           "instructions": {

@@ -3148,7 +3148,10 @@ The copy runs in the same harness, project and folder. In iii's own loop it goes
 on from the original's last turn: the same instructions, model, effort, skills
 and policy, so its first request reads the original's prompt cache. In another
 harness its worker gets it ready (`capabilities.fork`,
-`<namespace>::harness::fork`, see [Side chats](#side-chats)). It takes no parent,
+`<namespace>::harness::fork`, see [Side chats](#side-chats)). When the copy holds the
+whole chat, that call names the original's last turn (`last_turn_id`), so that an
+agent that can goes on in a copy of its own session. It also names the entry the copy
+ends with (`entry_id`), for a harness that can cut a session there. It takes no parent,
 no side chat marks, no budget and no name along: its title is the original's with
 "(fork)" behind it. What a running turn wrote, the queue, the draft, open
 questions and approvals, "always" grants, observers and auto-fixed pull requests

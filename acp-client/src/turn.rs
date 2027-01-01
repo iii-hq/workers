@@ -32,8 +32,8 @@ use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::runtime::{
-    Conversation, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest, TurnSender,
-    clear_turn, lock, save_row, stop_idle,
+    Conversation, CopyOf, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest, TurnSender,
+    clear_turn, load_row, lock, save_row, stop_idle,
 };
 use crate::subagents::Subagents;
 use crate::transcript::{
@@ -861,7 +861,14 @@ impl Turn {
         let left_out = process.check_folder(values.agent_info.as_ref());
         let left_out = left_out.map_err(Failure::Other)?;
         let reopened = match self.row.acp_session_id.clone() {
-            None => None,
+            None => match self.row.copy_of.clone() {
+                Some(of) => {
+                    let copied = self.copy(process, inbound, &mut values, &of, cwd).await?;
+                    self.row.copy_of = None;
+                    copied
+                }
+                None => None,
+            },
             // Never offered to an agent started another way.
             Some(_) if self.row.fingerprint != fingerprint => {
                 let name = &self.entry.name;
@@ -973,6 +980,115 @@ impl Turn {
         Ok((id, values, new.is_some()))
     }
 
+    /// Copies the agent session of the chat this one is a copy of. `None` when
+    /// the agent can't, or when its session isn't what the copy holds: a new
+    /// session gets the messages as text then.
+    async fn copy(
+        &mut self,
+        process: &AgentProcess,
+        inbound: &mut UnboundedReceiver<Inbound>,
+        values: &mut AgentCache,
+        of: &CopyOf,
+        cwd: &str,
+    ) -> Result<Option<String>, Failure> {
+        if !values.caps.fork {
+            return Ok(None);
+        }
+        let Some(original) = self.as_copied(of, cwd).await else {
+            return Ok(None);
+        };
+        let Some(from) = original.acp_session_id else {
+            return Ok(None);
+        };
+        let method = "session/fork";
+        let mut params = wire::reopen_params(process.rpc.wire(), &from, cwd, false);
+        self.allow_uploads(values, &mut params);
+        if original.note_in_system && values.caps.system_prompt && self.manager.iii_url().is_some()
+        {
+            params["systemPrompt"] = self.system_note().await;
+        }
+        let answer = self
+            .replay(process, inbound, values, method, None, params)
+            .await;
+        let error = match answer {
+            Ok(result) => match result["sessionId"].as_str() {
+                // Its own id for the original's session is no copy.
+                Some(id) if !id.is_empty() && id != from => {
+                    // The original may have gone on while the agent copied.
+                    if self.as_copied(of, cwd).await.is_none() {
+                        return Ok(None);
+                    }
+                    values.absorb_session(&result);
+                    self.row = SessionRow {
+                        copy_of: None,
+                        acp_session_id: Some(id.to_string()),
+                        fingerprint: original.fingerprint,
+                        cwd: original.cwd,
+                        home: original.home,
+                        note_in_system: original.note_in_system,
+                        ..self.row.clone()
+                    };
+                    self.save().await;
+                    return Ok(Some(id.to_string()));
+                }
+                _ => "it answered without the copy's id".to_string(),
+            },
+            // An agent may answer this code for another reason. One that wants a
+            // sign-in says so again to the new session.
+            Err(Failure::SignIn) => "it asked for a sign-in".to_string(),
+            Err(failure) if process.rpc.is_closed() => {
+                // An agent that exits over it would do so with every message.
+                self.row.copy_of = None;
+                self.save().await;
+                return Err(failure);
+            }
+            Err(Failure::Other(error) | Failure::InUse(error)) => error,
+            Err(Failure::Agent { reason, .. }) => reason,
+        };
+        tracing::warn!(session_id = %self.req.session_id, %error, "the agent could not copy its session");
+        let name = &self.entry.name;
+        self.no_resume(
+            format!(
+                "{name} could not copy its session, so it does not remember the earlier messages."
+            ),
+            format!(
+                "{name} could not copy its session, so a new one gets the earlier messages as text."
+            ),
+        );
+        Ok(None)
+    }
+
+    /// The row of the chat this one is a copy of, while the agent finds its session
+    /// from here and that holds what the copy holds: no turn since, and nothing the
+    /// agent said by itself.
+    async fn as_copied(&self, of: &CopyOf, cwd: &str) -> Option<SessionRow> {
+        let host = self.manager.host();
+        let row = load_row(host.as_ref(), &of.session_id).await;
+        let row = row.unwrap_or_else(|error| {
+            tracing::warn!(session_id = %of.session_id, %error, "could not read the row of the chat this one was copied from");
+            None
+        })?;
+        let same = row.agent == self.row.agent
+            && row.fingerprint == self.entry.fingerprint()
+            && row.cwd == cwd
+            && row.home.as_deref() == self.placed.folder()
+            && row.last_turn.as_ref() == Some(&of.turn_id)
+            && row.turn_id.is_none()
+            && !row.context_owed
+            && !row.adopted;
+        if !same {
+            return None;
+        }
+        let since = json!({"session_id": of.session_id, "after_entry_id": of.entry_id,
+            "limit": 1, "include_custom": false, "content": "usage"});
+        let since = host
+            .call("session::messages", since, WRITE_TIMEOUT_MS)
+            .await;
+        let nothing =
+            since.is_ok_and(|since| since["messages"].as_array().is_some_and(Vec::is_empty));
+        nothing.then_some(row)
+    }
+
     /// Names the folder of the person's attached files in `params` as one
     /// the agent may read without asking (`additionalDirectories`), when the
     /// agent takes that field and the folder can be used. It is the whole
@@ -1018,7 +1134,7 @@ impl Turn {
                 params["systemPrompt"] = self.system_note().await;
             }
             match self
-                .replay(process, inbound, values, method, &id, params)
+                .replay(process, inbound, values, method, Some(&id), params)
                 .await
             {
                 Ok(result) => {
@@ -1045,14 +1161,16 @@ impl Turn {
 
     /// Sends `method` for the ACP session `id` and, until it answers, drops
     /// what the agent replays of the conversation and its sub-agents: the
-    /// transcripts already hold it. A v2 notice is new, and is written.
+    /// transcripts already hold it. A v2 notice is new, and is written. Without
+    /// an `id` the answer names the session, and all before it is dropped but
+    /// what it says of its options.
     async fn replay(
         &mut self,
         process: &AgentProcess,
         inbound: &mut UnboundedReceiver<Inbound>,
         values: &mut AgentCache,
         method: &str,
-        id: &str,
+        id: Option<&str>,
         params: Value,
     ) -> Result<Value, Failure> {
         let limit = self.timings().resume;
@@ -1065,7 +1183,9 @@ impl Turn {
             tokio::select! {
                 Some(message) = inbound.recv(), if !fenced => match message {
                     Inbound::Fence(_) => fenced = true,
-                    message => if let Some(n) = replayed(&process.rpc, values, id, message) {
+                    message => if let Some(n) = replayed(&process.rpc, values, id, message)
+                        && id.is_some()
+                    {
                         self.write_replayed(&n).await;
                     },
                 },
@@ -1078,7 +1198,9 @@ impl Turn {
                 match message {
                     Inbound::Fence(_) => break,
                     message => {
-                        if let Some(n) = replayed(&process.rpc, values, id, message) {
+                        if let Some(n) = replayed(&process.rpc, values, id, message)
+                            && id.is_some()
+                        {
                             self.write_replayed(&n).await;
                         }
                     }
@@ -2589,14 +2711,14 @@ fn is_echo(message: &Inbound, session: &str) -> bool {
             && params["update"]["sessionUpdate"] == "user_message_chunk")
 }
 
-/// Keeps what a replayed message says about the session `session`'s
-/// options and window, not a sub-agent's; answers what it asks, a
+/// Keeps what a replayed message says about the session `session`'s (without
+/// one, any session's) options and window, not a sub-agent's; answers what it asks, a
 /// permission request or a question, as unseen. Hands back the session's name,
 /// or a notice to write.
 fn replayed(
     rpc: &RpcClient,
     values: &mut AgentCache,
-    session: &str,
+    session: Option<&str>,
     message: Inbound,
 ) -> Option<Value> {
     match message {
@@ -2604,7 +2726,8 @@ fn replayed(
             let _ = rpc.respond(id, Ok(elicitation::unshown(&method)));
         }
         Inbound::Notification { method, params }
-            if method == "session/update" && params["sessionId"] == session =>
+            if method == "session/update"
+                && session.is_none_or(|session| params["sessionId"] == session) =>
         {
             let update = &params["update"];
             let kind = update.get("sessionUpdate").and_then(Value::as_str);

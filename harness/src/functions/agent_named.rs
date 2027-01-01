@@ -118,8 +118,11 @@ fn patch(
     // the write moves the conversation up the list, as every quiet one does.
     let provisional = metadata.get("title_manual").and_then(Value::as_bool) != Some(true)
         && metadata.get("title_by").and_then(Value::as_str) == Some(crate::titles::CLIENT);
+    // A copied agent session can still have the name of the one it was copied from.
+    let named = given(&req.title, MAX_TITLE_CHARS, &current.title)
+        .filter(|title| !crate::fork::is_the_originals(&current.title, title));
     if (provisional || free(&current.title, AGENT_TITLE, "title_manual"))
-        && let Some(title) = given(&req.title, MAX_TITLE_CHARS, &current.title)
+        && let Some(title) = named
     {
         patch.set.insert("title_by".into(), json!("agent"));
         patch.set.insert(AGENT_TITLE.into(), json!(title));
@@ -207,6 +210,8 @@ mod tests {
             ("Theirs", json!({"title_by": "harness"})),
             ("An older client's", json!({})),
             ("Retry delays", json!({"title_by": "client"})),
+            // A fork, whose agent's copied session has the original's name.
+            ("Retry delays (fork)", json!({"title_by": "client"})),
             ("", json!({"parent_session_id": "s0"})),
             ("", json!({"side_chat_of": "s0"})),
         ] {
