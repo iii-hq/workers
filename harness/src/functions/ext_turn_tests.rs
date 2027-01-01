@@ -33,6 +33,8 @@ pub(crate) struct Data {
     pub(crate) metadata: Value,
     /// A compare-and-set of the foreign turn record answers an error.
     pub(crate) fail_record_swap: bool,
+    /// A foreign turn's record is not written when the turn starts: no answer.
+    pub(crate) hang_turn_start: bool,
     /// Every read of a row of the scope, and every write, answers an error.
     pub(crate) fail_scope: Option<&'static str>,
     /// `session::append` answers an error.
@@ -190,6 +192,11 @@ impl Data {
                 if (self.fail_record_swap && scope == SCOPE) || self.fail_scope == Some(scope) =>
             {
                 Err("state unavailable".into())
+            }
+            "harness::state::compare-and-set"
+                if self.hang_turn_start && scope == SCOPE && p["value"]["status"] == "running" =>
+            {
+                Err(NO_REPLY.into())
             }
             "harness::state::compare-and-set" => {
                 let old = self.get(scope, key);
@@ -1556,6 +1563,54 @@ async fn a_queued_message_starts_the_next_turn_after_the_report() {
     let record = stack.record("s1").await;
     assert_eq!(record.turn_id, turns[1]["turn_id"].as_str().unwrap());
     assert_eq!(record.status, TurnStatus::Running);
+}
+
+/// Prevents: a chat that looks finished, with the answer before, while the
+/// message after it has left the line and its turn has no record yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_whose_queued_message_starts_next_is_not_the_outcome() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "first").await;
+    start(&stack, "second").await;
+    stack.data.lock().unwrap().hang_turn_start = true;
+    let ends = tokio::spawn({
+        let (deps, turn) = (stack.deps.clone(), turn.clone());
+        async move {
+            let end = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" });
+            report(&deps, report_req(end)).await
+        }
+    });
+    let deps = &stack.deps;
+    let ask = |verbose| {
+        let request = StatusRequest {
+            session_id: "s1".into(),
+            verbose,
+        };
+        async move { status(deps, &request).await.unwrap().unwrap() }
+    };
+    let in_line = || async {
+        let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000).await;
+        !rows.unwrap().is_empty()
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while in_line().await {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the message leaves the line");
+    for verbose in [true, false] {
+        let between = ask(verbose).await;
+        assert_eq!(between.turn_id.as_deref(), Some(turn.as_str()));
+        assert_eq!(between.status, TurnStatus::Completed);
+        assert!(between.queued.is_none() && between.observing);
+    }
+
+    // However the start ends, nobody is left waiting for it.
+    ends.abort();
+    assert!(ends.await.unwrap_err().is_cancelled());
+    assert!(!ask(true).await.observing);
 }
 
 #[test]

@@ -12,6 +12,13 @@
 //!   iii_status             this server, and the access control in force
 //!   iii_get_agent          load (and activate) an agent profile
 //!
+//! and the four of [`chat_tools`](crate::chat_tools):
+//!
+//!   iii_project_list       projects
+//!   iii_chat_list          chats, by project and status
+//!   iii_chat_read          a chat's messages
+//!   iii_chat_wait          wait until a chat is done or needs a person
+//!
 //! Listing profiles and reading skills go through iii_call
 //! (directory::agents::list, directory::skills::list / get); skills are also
 //! resources at iii://<id>.
@@ -23,12 +30,13 @@
 use serde_json::{Value, json};
 
 use crate::bus::Bus;
+use crate::chat_tools;
 use crate::config::McpConfig;
 use crate::directory_bridge;
 use crate::rbac_guard::RbacMode;
 use crate::sessions::{Delivery, Observe, ObserveRequest, Sessions};
 
-pub const TOOL_NAMES: [&str; 9] = [
+pub const TOOL_NAMES: [&str; 13] = [
     "iii_call",
     "iii_secret_store",
     "iii_observe",
@@ -38,6 +46,10 @@ pub const TOOL_NAMES: [&str; 9] = [
     "iii_unobserve",
     "iii_status",
     "iii_get_agent",
+    chat_tools::TOOL_NAMES[0],
+    chat_tools::TOOL_NAMES[1],
+    chat_tools::TOOL_NAMES[2],
+    chat_tools::TOOL_NAMES[3],
 ];
 
 const DEFAULT_MAX_CHARS: usize = 100_000;
@@ -72,8 +84,12 @@ pub fn instructions(mode: &RbacMode, cfg: &McpConfig) -> String {
         Some(notice) => format!("{notice} "),
         None => String::new(),
     };
-    if TOOL_NAMES.iter().all(|name| cfg.allows_tool(name)) {
+    let has = |names: &[&str]| names.iter().all(|name| cfg.allows_tool(name));
+    if has(&TOOL_NAMES[..TOOL_NAMES.len() - chat_tools::TOOL_NAMES.len()]) {
         text.push_str(INSTRUCTIONS);
+        if has(&chat_tools::TOOL_NAMES) {
+            text.push_str(chat_tools::INSTRUCTIONS);
+        }
         return text;
     }
     if cfg.allows_tool("iii_get_agent") {
@@ -187,10 +203,9 @@ pub fn tools_list(cfg: &McpConfig) -> Value {
             }
         })),
     ]});
-    result["tools"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|tool| cfg.allows_tool(tool["name"].as_str().unwrap()));
+    let tools = result["tools"].as_array_mut().unwrap();
+    tools.extend(chat_tools::tools(chat_tools::MAX_WAIT_MS));
+    tools.retain(|tool| cfg.allows_tool(tool["name"].as_str().unwrap()));
     result
 }
 
@@ -540,7 +555,21 @@ pub async fn call_tool<B: Bus + Observe>(
             text(&v)
         }
         "iii_get_agent" => iii_get_agent(ctx, args).await,
-        _ => return None,
+        _ => {
+            let env = chat_tools::Env {
+                bus: ctx.bus,
+                waits: ctx.sessions.waits(),
+                pages: ctx.sessions.pages(),
+                sink: ctx.sink,
+                // The operator's rules decide what this connection reaches.
+                may: &chat_tools::Everything,
+                max_wait_ms: chat_tools::MAX_WAIT_MS,
+            };
+            match chat_tools::call(&env, name, args).await? {
+                Ok(v) => raw_text(v.to_string()),
+                Err(e) => error(e),
+            }
+        }
     };
     Some(result)
 }
@@ -576,6 +605,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_chat_tools_add_one_sentence_to_the_instructions() {
+        let all = instructions(&proxied(), &McpConfig::default());
+        assert_eq!(all, format!("{INSTRUCTIONS}{}", chat_tools::INSTRUCTIONS));
+        let mut without = McpConfig::default();
+        without
+            .tools
+            .retain(|name| !chat_tools::TOOL_NAMES.contains(&name.as_str()));
+        assert_eq!(instructions(&proxied(), &without), INSTRUCTIONS);
     }
 
     #[test]
@@ -650,6 +690,10 @@ mod tests {
                 "iii_unobserve",
                 "iii_status",
                 "iii_get_agent",
+                "iii_project_list",
+                "iii_chat_list",
+                "iii_chat_read",
+                "iii_chat_wait",
             ]
         );
         let required = |n: &str| {

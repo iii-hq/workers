@@ -15,12 +15,15 @@
 //!     `resources/*`.
 //!   * [`gateway`]: the gateway tools (`iii_call`, `iii_secret_store`,
 //!     `iii_observe`, ...).
+//!   * [`chat_tools`]: tools for the engine's chats (`iii_chat_list`,
+//!     `iii_chat_read`, `iii_chat_wait`, ...).
 //!   * [`directory_bridge`]: agent profiles and skills from iii-directory.
 //!   * [`rbac_guard`]: refuses to start unless behind rbac-proxy.
 //!   * [`sessions`]: Streamable HTTP sessions and their observers.
 //!   * [`manifest`]: the `--manifest` payload.
 
 pub mod bus;
+pub mod chat_tools;
 pub mod config;
 pub mod directory_bridge;
 pub mod engine;

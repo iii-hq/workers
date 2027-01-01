@@ -326,6 +326,11 @@
   `harness::side-chat::take-back` can take the words back. When the harness restarted in between,
   nobody says any more that the phrase ended: a call that does more than read is refused after 20
   seconds, and the person says it again.
+- **A chat in Claude Code, Codex or another harness no longer looks finished
+  between two queued messages.** While the next message's turn was starting,
+  `harness::status` answered `completed` with nothing queued. It now answers
+  `observing: true` there, as `harness::on-turn-completed` already said with
+  `terminal: false` and as iii's own chats do.
 
 ### Changed
 

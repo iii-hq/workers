@@ -549,6 +549,33 @@ pub struct ExtTurns {
     /// Since when (epoch ms) each namespace's turn function has been out of
     /// the registry.
     pub absent_since: Arc<Mutex<HashMap<String, i64>>>,
+    /// Sessions whose turn ended with a message in line, until the turn of
+    /// that message has its record ([`status`]).
+    followed: Arc<Mutex<HashSet<String>>>,
+}
+
+impl ExtTurns {
+    fn is_followed(&self, session_id: &str) -> bool {
+        self.followed.lock().unwrap().contains(session_id)
+    }
+
+    fn set_followed(&self, session_id: &str, followed: bool) {
+        let mut sessions = self.followed.lock().unwrap();
+        if followed {
+            sessions.insert(session_id.to_string());
+        } else {
+            sessions.remove(session_id);
+        }
+    }
+}
+
+/// Ends what [`settle`] said of the session, however its drain ends.
+struct Drain<'a>(&'a ExtTurns, &'a str);
+
+impl Drop for Drain<'_> {
+    fn drop(&mut self) {
+        self.0.set_followed(self.1, false);
+    }
 }
 
 /// The [`ExtTurns::stop_timers`] id of a session's Stop deadline.
@@ -2038,6 +2065,7 @@ pub(crate) async fn finalize_locked(
     turn_id: &str,
     end: TurnEnd,
 ) -> Result<bool, HarnessError> {
+    let _drain = Drain(&deps.ext_turns, session_id);
     let Some((finished, mut queued)) = settle(deps, session_id, turn_id, end).await? else {
         return Ok(false);
     };
@@ -2194,6 +2222,8 @@ async fn settle(
     // Nothing continues it: no queued message starts now, and its own
     // message is not held for a retry ([`holds_queue`]).
     let terminal = !holds_queue(&done) && queued.is_empty();
+    // Before the event, whose readers ask for the status.
+    deps.ext_turns.set_followed(session_id, !queued.is_empty());
     deps.events
         .emit_completed(
             session_id,
@@ -2747,7 +2777,7 @@ pub async fn status(
     deps: &Deps,
     req: &StatusRequest,
 ) -> Result<Option<StatusReport>, HarnessError> {
-    let Some(record) = get_record(deps, &req.session_id).await? else {
+    let Some(mut record) = get_record(deps, &req.session_id).await? else {
         return Ok(None);
     };
     let queued = if req.verbose {
@@ -2757,6 +2787,15 @@ pub async fn status(
     } else {
         None
     };
+    let next_starts = |record: &ExtTurnRecord| {
+        record.status.is_terminal() && deps.ext_turns.is_followed(&req.session_id)
+    };
+    let mut observing = next_starts(&record);
+    if record.status.is_terminal() && !observing {
+        // It may have started since the record was read.
+        record = get_record(deps, &req.session_id).await?.unwrap_or(record);
+        observing = next_starts(&record);
+    }
     Ok(Some(StatusReport {
         session_id: record.session_id.clone(),
         turn_id: Some(record.turn_id.clone()),
@@ -2783,8 +2822,8 @@ pub async fn status(
             .flatten(),
         skip_permissions: record.skip_permissions.filter(|_| req.verbose),
         children: Vec::new(),
-        observing: false,
-        expects_wake: false,
+        observing,
+        expects_wake: observing,
         open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,
         observers: None,
         armed_wakes: None,

@@ -11,6 +11,8 @@ use crate::sessions::{BoxFuture, Observe, ObserveRequest, ObserverLike};
 
 pub struct Obs {
     id: String,
+    /// The engine refuses a capture that fires on nothing.
+    refused: bool,
     disposed: Arc<AtomicUsize>,
 }
 
@@ -22,7 +24,13 @@ impl ObserverLike for Obs {
         "active".into()
     }
     fn ready(&self) -> BoxFuture<'_, Result<(), BusError>> {
-        Box::pin(async { Ok(()) })
+        let refused = self.refused;
+        Box::pin(async move {
+            match refused {
+                true => Err(BusError::new("INVALID_ARGS", "captures fire on nothing")),
+                false => Ok(()),
+            }
+        })
     }
     fn dispose(&self) -> BoxFuture<'_, ()> {
         self.disposed.fetch_add(1, Ordering::SeqCst);
@@ -67,6 +75,9 @@ impl Observe for Engine {
         let n = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         Box::new(Obs {
             id: format!("obs-{n}"),
+            refused: req.capture.as_ref().is_some_and(|names| {
+                !names.is_empty() && names.iter().all(|n| n == "caller" || n == "metadata")
+            }),
             disposed: self.disposed.clone(),
         })
     }
