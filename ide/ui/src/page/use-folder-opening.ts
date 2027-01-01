@@ -16,8 +16,8 @@ interface Page {
   setShowHidden: (show: boolean) => void
   /** Unfold a folder of the current root in the tree. */
   reveal: (rel: string) => void
-  /** Browse another folder. */
-  changeRoot: (path: string) => void
+  /** Browse another folder. `onFailed`: the worker no longer says yes to it. */
+  changeRoot: (path: string, onFailed: (error: unknown) => void) => void
   openFile: (path: string) => void
   /** Bring the place where the notice stands into sight. */
   showNotice: () => void
@@ -37,6 +37,8 @@ export interface FolderOpener {
   /** Why the folder could not be opened. */
   notice: string | null
 }
+
+const problemOf = (error: unknown): FolderAnswer => ({ problem: errorMessage(error), code: errorCode(error) })
 
 export function useFolderOpening(page: Page): FolderOpener {
   const { host, root, tree, showHidden } = page
@@ -60,7 +62,7 @@ export function useFolderOpening(page: Page): FolderOpener {
       }
       workspaceValidate(host, path).then(
         (found) => settle({ path: found.path }),
-        (error: unknown) => settle({ problem: errorMessage(error), code: errorCode(error) }),
+        (error: unknown) => settle(problemOf(error)),
       )
     },
     [host, forget],
@@ -90,8 +92,12 @@ export function useFolderOpening(page: Page): FolderOpener {
       setNotice(`${path}: ${outcome.why}`)
       showNotice()
     } else if (outcome.open === 'file') openFile(path)
-    else if (outcome.open === 'root') changeRoot(outcome.path)
-    else reveal(outcome.rel)
+    else if (outcome.open === 'root') {
+      const seq = seqRef.current
+      changeRoot(outcome.path, (error) => {
+        if (seqRef.current === seq) setPending({ path, answer: problemOf(error) })
+      })
+    } else reveal(outcome.rel)
   }, [pending, root, tree, showHidden])
 
   return { open, forget, notice }

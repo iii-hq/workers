@@ -34,7 +34,7 @@ const page = {
   showHidden: true,
   setShowHidden: (show: boolean) => void did.push(`hidden ${show}`),
   reveal: (rel: string) => void did.push(`reveal ${rel}`),
-  changeRoot: (path: string) => void did.push(`root ${path}`),
+  changeRoot: (path: string, _onFailed: (error: unknown) => void) => void did.push(`root ${path}`),
   openFile: (path: string) => void did.push(`file ${path}`),
   showNotice: () => void did.push('notice'),
 }
@@ -68,6 +68,27 @@ describe('useFolderOpening', () => {
     asked.get('/repo/run')?.failed('S212', 'not a directory')
     await settle()
     expect(did).toEqual(['reveal src', 'root /private/other', 'file /repo/run'])
+  })
+
+  it('says so when the other folder is gone by the time it is browsed', async () => {
+    const fail: ((error: unknown) => void)[] = []
+    const view = mount(useFolderOpening, { ...page, changeRoot: (_path, onFailed) => void fail.push(onFailed) })
+    const browse = async () => {
+      view.result.open('/other')
+      asked.get('/other')?.found()
+      await settle()
+    }
+    await browse()
+    fail[0](new Error('the worker is away'))
+    await settle()
+    expect(view.result.notice).toBe('/other: the worker is away')
+    expect(did).toEqual(['notice'])
+    // One that something newer took the place of stays silent.
+    await browse()
+    view.result.forget()
+    fail[1](new Error('the worker is away'))
+    await settle()
+    expect(view.result.notice).toBeNull()
   })
 
   it('forgets a folder when something newer is asked for', async () => {
