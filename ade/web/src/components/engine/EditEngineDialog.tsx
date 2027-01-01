@@ -17,12 +17,12 @@ import {
 } from '@/lib/edit-engine'
 import { checkEngine, reloadEngine, switchEngine } from '@/lib/engine-switch'
 import {
+  addressOf,
   engineChoice,
   loadSavedEngines,
   mayStay,
   NOT_SAVED,
   type SavedEngine,
-  serverOf,
   upsertSavedEngine,
 } from '@/lib/engines'
 import { EngineField } from './EngineField'
@@ -154,8 +154,8 @@ function EditForm({
             disabled={busy}
             onChange={(event) => {
               const address = event.target.value
-              // A token is for the server it was typed for.
-              const moved = serverOf(address) !== serverOf(draft.address)
+              // A token is for the address it was typed for.
+              const moved = addressOf(address) !== addressOf(draft.address)
               edit({ address, ...(moved ? { token: '' } : {}) })
             }}
           />

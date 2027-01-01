@@ -32,10 +32,8 @@ describe('editing an engine', () => {
 
   it('keeps everything that was not edited', () => {
     expect(change({})).toEqual(engine)
-    expect(change({ address: 'ws://10.0.0.2:49134/engine' })).toEqual({
-      ...engine,
-      url: 'ws://10.0.0.2:49134/engine',
-    })
+    // The same address, written another way.
+    expect(change({ address: ' http://10.0.0.2:49134/ ' })).toEqual(engine)
   })
 
   it('keeps trust and its own name only for exactly the same address', () => {
@@ -69,6 +67,7 @@ describe('editing an engine', () => {
     ['another port', 'ws://10.0.0.2:49135'],
     ['another scheme', 'wss://10.0.0.2:49134'],
     ['a longer host', 'ws://10.0.0.2.example.com:49134'],
+    ['another path on the same host', 'ws://10.0.0.2:49134/bob'],
   ])('leaves the token behind for %s', (_what, address) => {
     const next = change({ address })
     expect(keepsToken(engine, address)).toBe(false)

@@ -260,14 +260,18 @@ it('changes the token of an engine that closed the connection', async () => {
   expect(loadSavedEngines()[0]).toEqual({ ...studio, token: 'n3w' })
 })
 
-it('empties the token when the address becomes another server’s', async () => {
+it('empties the token when the address becomes another one', async () => {
   upsertSavedEngine(studio)
   answer[studio.url] = { ok: false, reason: 'unreachable', message: 'Gone.' }
   await render()
   await press('Edit address')
   const token = await type('Access token', 'typed')
-  await type('Address', 'ws://10.0.0.2:49134/engine')
+  // The same one, written another way.
+  await type('Address', 'http://10.0.0.2:49134/')
   expect(token.value).toBe('typed')
+  await type('Address', 'ws://10.0.0.2:49134/engine')
+  expect(token.value).toBe('')
+  await type('Access token', 'typed')
   await type('Address', 'ws://10.0.0.9:49134')
   expect(token.value).toBe('')
   expect(document.body.textContent).toContain(

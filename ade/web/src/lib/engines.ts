@@ -478,6 +478,12 @@ export function serverOf(address: string): string | null {
   return `${url.protocol}//${url.host}`
 }
 
+/** The whole of an address but its token; `null` for one that can't be read. */
+export function addressOf(address: string): string | null {
+  const parsed = parseEngineAddress(address)
+  return parsed.ok ? splitToken(parsed.url).url : null
+}
+
 /** The saved engine this tab is on; `undefined` on the home engine. */
 export function activeSavedEngine(): SavedEngine | undefined {
   const id = activeEngineId()

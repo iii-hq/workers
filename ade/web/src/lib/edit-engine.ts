@@ -1,11 +1,10 @@
 import {
+  addressOf,
   defaultEngineName,
   engineChoice,
   mixedContentError,
   parseEngineAddress,
   type SavedEngine,
-  serverOf,
-  shownAddress,
   splitToken,
 } from './engines'
 
@@ -60,20 +59,23 @@ export function engineEdit(engine: SavedEngine): EngineEdit {
   }
 }
 
+/** Whether it is the engine's own address, whatever token stands in it.
+ * Another path on the same server can lead to another engine. */
+function isItsAddress(engine: SavedEngine, address: string): boolean {
+  return addressOf(address) === addressOf(engine.url)
+}
+
 /** Whether the saved token can stay with what is in the address field. */
 export function keepsToken(engine: SavedEngine, address: string): boolean {
-  return (
-    savedToken(engine) !== undefined &&
-    serverOf(address) === serverOf(engine.url)
-  )
+  return savedToken(engine) !== undefined && isItsAddress(engine, address)
 }
 
 /**
  * `engine` with the form's address, token and namespace, or why it can't be
  * saved. Its id stays, and with it everything this browser keeps for it.
  *
- * A token is only ever for the server it was entered for: another scheme,
- * host or port starts without one.
+ * A token is only ever for the address it was entered for: another one,
+ * also on the same server, starts without.
  */
 export function editedEngine(
   engine: SavedEngine,
@@ -95,9 +97,8 @@ export function editedEngine(
   const token = edit.token.trim() || pasted || kept
   const namespace = edit.namespace.trim()
   const { token: _t, namespace: _n, trusted, given, ...rest } = engine
-  // Trust and its own name belong to one engine, and another path on the same
-  // server can lead to another one. As with the yes to open it: the whole address.
-  const same = url === shownAddress(engine)
+  // Trust and its own name belong to it as well, like the yes to open it.
+  const same = isItsAddress(engine, url)
   return {
     ...rest,
     ...(same && trusted ? { trusted } : {}),
