@@ -110,6 +110,12 @@ impl std::fmt::Display for DispatchError {
 /// `metadata`, sees the session id.
 pub const SESSION_STAMP: &str = "__harness_session";
 
+/// The call-metadata key beside [`SESSION_STAMP`] on a call that session's
+/// agent made itself. The stamp alone says only whom a call is for: the
+/// harness also makes calls for a session that somebody else asked for
+/// (`harness::function::call`, a binding's delivery).
+pub const AGENT_STAMP: &str = "__harness_agent_call";
+
 /// The call metadata of a call made for `session_id`.
 pub fn session_stamp(session_id: &str) -> Value {
     json!({ SESSION_STAMP: session_id })
@@ -143,6 +149,8 @@ pub struct EngineClient {
     session: Option<String>,
     /// The call is made by that session's own turn, see [`OWN_TURN_STAMP`].
     own_turn: bool,
+    /// See [`Self::for_agent_call`].
+    agent_call: bool,
 }
 
 impl EngineClient {
@@ -159,6 +167,7 @@ impl EngineClient {
             compose: ComposeScope::from_env(),
             session: None,
             own_turn: false,
+            agent_call: false,
         }
     }
 
@@ -169,6 +178,22 @@ impl EngineClient {
             own_turn: true,
             ..self.clone()
         }
+    }
+
+    /// This client, dispatching a call that the session's own agent made: its
+    /// send and its stop then name that chat ([`crate::calling_chat`]). Only
+    /// for code that got the call from the agent, as the turn loop and the
+    /// release of a held call do. Never for a call another worker hands in
+    /// with a session id: it could name any chat.
+    pub fn for_agent_call(&self) -> Self {
+        Self {
+            agent_call: true,
+            ..self.clone()
+        }
+    }
+
+    pub fn is_agent_call(&self) -> bool {
+        self.agent_call
     }
 
     /// This client, dispatching for `session_id`.
@@ -215,11 +240,14 @@ impl EngineClient {
         // Target the resolved namespace; the SDK defaults it when none is named.
         let mut request = request.namespace(target_namespace);
         if let Some(session) = &self.session {
-            let mut metadata = session_stamp(session);
+            let mut stamp = session_stamp(session);
             if self.own_turn && OWN_TURN_FUNCTIONS.contains(&function_id) {
-                metadata[OWN_TURN_STAMP] = json!(session);
+                stamp[OWN_TURN_STAMP] = json!(session);
             }
-            request = request.metadata(metadata);
+            if self.agent_call {
+                stamp[AGENT_STAMP] = json!(true);
+            }
+            request = request.metadata(stamp);
         }
         let call = self.iii.call(request);
         let result = match baseline {
@@ -1209,11 +1237,18 @@ mod tests {
             .dispatch(stop, None, json!({}))
             .await
             .unwrap();
+        // The mark survives `for_session`, whichever comes first.
+        engine
+            .for_agent_call()
+            .for_session("s_1")
+            .dispatch("svc::work", None, json!({}))
+            .await
+            .unwrap();
         iii.shutdown();
         server.abort();
 
         let sent = sent.lock().unwrap();
-        assert_eq!(sent.len(), 5, "{sent:?}");
+        assert_eq!(sent.len(), 6, "{sent:?}");
         assert_eq!(sent[0]["metadata"], json!({ SESSION_STAMP: "s_1" }));
         assert_eq!(sent[0]["data"], forged, "{:?}", sent[0]);
         assert!(sent[1]["metadata"].is_null(), "{:?}", sent[1]);
@@ -1224,5 +1259,9 @@ mod tests {
         for other in [&sent[3], &sent[4]] {
             assert_eq!(other["metadata"], json!({ SESSION_STAMP: "s_1" }));
         }
+        assert_eq!(
+            sent[5]["metadata"],
+            json!({ SESSION_STAMP: "s_1", AGENT_STAMP: true })
+        );
     }
 }
