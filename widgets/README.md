@@ -451,6 +451,15 @@ may also come later, to an observer that was taken: it ends in `error` with
 over: don't observe again by yourself, and keep what is drawn.
 
 - Observe while the widget is on the screen, and end it when it isn't.
+- `visible` and `online` in `env` say whether events come. `visible`: the widget is on
+  the screen, and observed. `online`: the line is there, and so are this worker and the
+  two it asks what a widget may do, `harness` and `session-manager`. What happens while
+  either is false comes as no event, the last one ("done") neither, so `useCall` reads
+  again when both are true after one wasn't.
+- So say that it is true again last: open the widget again if its pass may be over,
+  observe, and then send the word. The other way round, what happens between the two is
+  in neither the read nor an event. Send `env` before you mount, too: a widget that comes
+  into sight then reads once.
 - An observer ends by itself when the widget is written again or is removed: open
   the widget, and observe with the new pass. It doesn't end because nothing
   happened for long, or because its pass wasn't used. When this worker starts
@@ -519,6 +528,7 @@ like it.
 | No `HtmlView`, `RemoteScreen`, `Video`, `Canvas`, `Compare`, no `file` of an `Image`, no password field | A script that creates one is stopped |
 | What it draws is a list too, by the numbers of the catalogue: `native-ui/src/had.json` has the last of the props that every node has, and of each node that a widget may have the last prop of its own, the last slot and its events. The compiler goes by the same file, and a host has a copy. What a later catalogue brings isn't in it, in a host that draws it elsewhere too | A script is stopped that creates a node of a type that isn't there, sets the common prop 10 or the prop 19 of a `Band`, puts something in the slot 1 of a `Band`, or has a `Band` hear the event 2 |
 | Nothing of a widget is over the app, where it could pass for a question of the app's: no `Page`, `ListDetail` or `Sheet` | A script that creates one is stopped |
+| Back after it was away, it observes before it reads | The worker starts again, then the harness, then the line goes and comes: `online` is false from there on, and true only after the widget was opened again and its observers asked for |
 | What is from before doesn't pass for new | A read that was answered, and then gets `too_soon` with `retry_ms: 200000`: the line has the time of the answer, and goes with the next one. With `retry_ms: 40000` there is no line. Nothing asked again 210 s later: the line is gone |
 | A link in a text is asked about | A touch on it shows the whole address first |
 | The script is the one that was named | A bundle with another hash doesn't run |

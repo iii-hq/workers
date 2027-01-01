@@ -14,7 +14,7 @@ import {
   iii as sdk,
   type Unsubscribe,
 } from '@iii-dev/native-ui'
-import { createEffect, createResource, onCleanup } from 'solid-js'
+import { createEffect, createResource, createSignal, onCleanup } from 'solid-js'
 
 /** All that a widget reaches. */
 export const CALL = 'widget::call'
@@ -91,21 +91,31 @@ export const iii: Iii = {
 
 /** What a call gave back so far. Read it as a function: `orders()`. */
 export interface Reading<T> {
-  /** `undefined` until it is here, and when it failed. */
+  /** `undefined` until it is here, and when it failed. One that nobody asked for leaves it as it fails. */
   (): T | undefined
   readonly loading: boolean
   /** Why it failed. Reading a failed one doesn't throw. */
   readonly error: CallError | undefined
 }
 
-/** How the last read ended. */
-type Read<T> = { value: T } | { error: CallError }
+/** What there is of a function: its last answer, and why the last read failed. */
+interface Known<T> {
+  value?: T
+  error?: CallError
+}
+
+/** A read that nobody asked for. */
+const BACK = 'back'
 
 /**
  * Calls `fn` as a Solid resource, again whenever `payload` changes; `payload`
  * returning undefined (or `enabled` false) means "do not call now". For what
  * only reads: it runs without a touch. One that comes too soon is made again by
  * itself when it may be, and the last answer to the same stays until then.
+ *
+ * It is made again too as the widget comes back into sight, or the engine is
+ * back: nothing was observed meanwhile. What is shown stays until the answer is
+ * here, also as it fails, and `loading` is as it was.
  *
  * `mutate` puts a value in its place, as an event brings it: newer than a read
  * that failed, and than one that was asked before and is still on its way.
@@ -130,32 +140,41 @@ export function useCall<T>(
   // The newest value, and what it is of.
   let last: { to?: string; value: T } | undefined
   let puts = 0
-  const [resource, { refetch, mutate }] = createResource(source, async ({ given }): Promise<Read<T>> => {
+  // The read on its way is one that nobody asked for, and nobody waited for one before it.
+  const [quiet, setQuiet] = createSignal(false)
+  const fetched = async ({ given }: { given: JsonValue }, info: { refetching: unknown }): Promise<Known<T>> => {
     clearTimeout(waits)
+    const mayBeQuiet = info.refetching === BACK && (quiet() || !resource.loading)
+    setQuiet(mayBeQuiet)
     const to = JSON.stringify(given)
     const mine = { to }
     asked = mine
     const before = puts
     const read = await iii.call<T>(fn, given, opts).then(
-      (value): Read<T> => ({ value }),
-      (error: CallError): Read<T> => ({ error }),
+      (value) => ({ value }),
+      (error: CallError) => ({ error }),
     )
     // The resource takes the last one that was asked, and no other.
     if (asked !== mine) return read
     const retryMs = 'error' in read ? read.error.retryMs : undefined
-    if (retryMs !== undefined) waits = setTimeout(refetch, retryMs)
+    if (retryMs !== undefined) waits = setTimeout(() => refetch(mayBeQuiet ? BACK : undefined), retryMs)
     if (last && puts !== before) return { value: last.value }
     if ('value' in read) last = { to, value: read.value }
-    return retryMs !== undefined && last?.to === to ? { value: last.value } : read
-  })
-  const ended = () => {
-    const read = resource()
-    return read && 'error' in read ? { error: read.error } : { value: read?.value }
+    if (last?.to !== to) return read
+    if (retryMs !== undefined) return { value: last.value }
+    return mayBeQuiet ? { ...read, value: last.value } : read
   }
-  const reading = () => ended().value
+  const [resource, { refetch, mutate }] = createResource<Known<T>, { given: JsonValue }, unknown>(source, fetched)
+  // What happened while it was away came as no event, and the last one ("done") has none after it.
+  createEffect<boolean | undefined>((was) => {
+    const here = iii.env.online && iii.env.visible
+    if (here && was === false) refetch(BACK)
+    return here
+  })
+  const reading = () => resource()?.value
   Object.defineProperties(reading, {
-    loading: { get: () => resource.loading },
-    error: { get: () => ended().error },
+    loading: { get: () => resource.loading && !quiet() },
+    error: { get: () => resource()?.error },
   })
   return [
     reading as Reading<T>,

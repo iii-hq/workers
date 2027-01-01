@@ -27,9 +27,9 @@ afterEach(() => host?.dispose())
 /** What the app mounts a widget with, in a conversation. */
 const CALL = { fn: 'widget::call', input: {}, output: null, state: 'done' } as const
 
-/** In a conversation, `w` wide. */
-async function shown(w = 340, script = bundle) {
-  answers = { 'orders::count': { outcome: 'done', value: { count: 12 } } }
+/** In a conversation, `w` wide, where the app is as `env` says. */
+async function shown(w = 340, script = bundle, env: object = {}, first: Answer | Promise<Answer> = orders(12)) {
+  answers = { 'orders::count': first, 'orders::own': orders(1) }
   calls = []
   const broker = (asked: unknown) => {
     const { fn } = asked as { fn: string }
@@ -37,6 +37,7 @@ async function shown(w = 340, script = bundle) {
     return answers[fn] ?? { outcome: 'refused', code: 'not_listed', message: 'It is not in its list.' }
   }
   host = await createTestHost({ bundle: script, ns: 'widget', calls: { 'widget::call': broker } })
+  await host.env(env)
   message = await host.mountMessage('main', [CALL], { w })
 }
 
@@ -215,6 +216,153 @@ test('of two reads on their way, the one that was asked last stays, whichever en
   await press('Read again')
   expect(text('orders')).toContain('4')
   expect(host.errors).toEqual([])
+})
+
+const AWAY = [{ visible: false }, { online: false }]
+const BACK = { visible: true, online: true }
+/** How often `fn` was called. */
+const asked = (fn = 'orders::count') => calls.filter((call) => (call as { fn: string }).fn === fn).length
+
+/** The widget `comes`, with what it read first. */
+async function comes(env: object = BACK) {
+  await shown(340, await build(widgetOf('comes')), env)
+  expect([text('orders'), text('loads')]).toEqual(['orders: 12', 'loads: 1'])
+  expect(asked()).toBe(1)
+}
+
+test.each(AWAY)('what it read is read again as it is back from %o, and stands until then', async (away) => {
+  await comes()
+  await host.env(away)
+  expect(asked()).toBe(1)
+  const end = later()
+  await host.env(BACK)
+  expect(calls.filter((call) => (call as { fn: string }).fn === 'orders::count')).toEqual([
+    { fn: 'orders::count', payload: {} },
+    { fn: 'orders::count', payload: {} },
+  ])
+  // Nobody asked for it: it doesn't say that it loads.
+  expect([text('orders'), text('loads')]).toEqual(['orders: 12', 'loads: 1'])
+  await end(orders(14))
+  expect([text('orders'), text('loads')]).toEqual(['orders: 14', 'loads: 1'])
+  await host.tick(60_000)
+  expect(asked()).toBe(2)
+  expect(host.errors).toEqual([])
+})
+
+test('away in two ways, it is back once', async () => {
+  await comes()
+  await host.env({ visible: false })
+  await host.env({ online: false })
+  await host.env({ visible: true })
+  expect(asked()).toBe(1)
+  await host.env({ online: true, theme: 'light' })
+  expect(asked()).toBe(2)
+  await host.env({ width: 900 })
+  expect(asked()).toBe(2)
+})
+
+test.each(AWAY)('drawn while it is away (%o) it reads, and again as it is back', async (away) => {
+  await comes(away)
+  await host.env(BACK)
+  expect(asked()).toBe(2)
+})
+
+test('what isn’t to be read now isn’t, back or not, and is read once', async () => {
+  await comes()
+  await press('Turn')
+  await host.env({ visible: false })
+  await host.env(BACK)
+  expect(asked()).toBe(1)
+  await press('Turn')
+  expect(asked()).toBe(2)
+  // One that looks at `visible` by itself reads once too.
+  expect(asked('orders::own')).toBe(2)
+})
+
+test('back, what an event brings is newer than the read', async () => {
+  await comes()
+  await host.env({ online: false })
+  const end = later()
+  await host.env(BACK)
+  await placed(20)
+  expect(text('orders')).toBe('orders: 20')
+  await end(orders(14))
+  expect([text('orders'), text('loads')]).toEqual(['orders: 20', 'loads: 1'])
+})
+
+test('back too soon, what it shows stands until it may read', async () => {
+  await comes()
+  answers['orders::count'] = { outcome: 'refused', code: 'too_soon', message: 'Later.', retry_ms: 9_000 }
+  await host.env({ visible: false })
+  await host.env(BACK)
+  expect([text('orders'), text('loads')]).toEqual(['orders: 12', 'loads: 1'])
+  const end = later()
+  await host.tick(9_000)
+  expect(asked()).toBe(3)
+  await end(orders(14))
+  expect([text('orders'), text('loads')]).toEqual(['orders: 14', 'loads: 1'])
+})
+
+test('too soon, a read that was asked for says that it loads as it is made again', async () => {
+  await comes()
+  answers['orders::count'] = { outcome: 'refused', code: 'too_soon', message: 'Later.', retry_ms: 9_000 }
+  await press('Read again')
+  expect([text('orders'), text('loads'), text('loading')]).toEqual(['orders: 12', 'loads: 2', 'loading: no'])
+  await host.tick(9_000)
+  expect([text('orders'), text('loads')]).toEqual(['orders: 12', 'loads: 3'])
+})
+
+test('a read of its return that fails leaves what is shown, and says so', async () => {
+  await comes()
+  const failed: Answer = { outcome: 'failed', code: 'shop_shut', message: 'Come back.' }
+  answers['orders::count'] = failed
+  await host.env({ online: false })
+  await host.env(BACK)
+  expect([text('orders'), text('fails'), text('loads')]).toEqual(['orders: 12', 'fails: shop_shut', 'loads: 1'])
+  // One that was asked for is as it was: only the failure is there.
+  await press('Read again')
+  expect([text('orders'), text('fails')]).toEqual(['orders: reading', 'fails: shop_shut'])
+  answers['orders::count'] = orders(14)
+  await host.env({ online: false })
+  await host.env(BACK)
+  expect([text('orders'), text('fails')]).toEqual(['orders: 14', 'fails: no'])
+  expect(host.errors).toEqual([])
+})
+
+test('a read that somebody asked for says that it loads, whoever else reads', async () => {
+  await comes()
+  // Asked before it was back, and after.
+  for (const before of [true, false]) {
+    const loads = Number(text('loads').split(' ')[1])
+    await host.env({ visible: false })
+    const end = later()
+    if (before) await press('Read again')
+    await host.env(BACK)
+    if (!before) await press('Read again')
+    expect([text('loads'), text('loading')]).toEqual([`loads: ${loads + 1}`, 'loading: yes'])
+    await end(orders(14))
+    expect([text('orders'), text('loads')]).toEqual(['orders: 14', `loads: ${loads + 1}`])
+  }
+})
+
+test('with nothing to show yet, or a failure, it is read again as well', async () => {
+  const script = await build(widgetOf('comes'))
+  for (const [first, says] of [
+    [new Promise<Answer>(() => {}), 'no'],
+    [{ outcome: 'failed', code: 'shop_shut', message: 'Come back.' }, 'shop_shut'],
+  ] as const) {
+    await shown(340, script, BACK, first)
+    const before = [text('orders'), text('fails'), text('loading')]
+    expect(before).toEqual(['orders: reading', `fails: ${says}`, `loading: ${says === 'no' ? 'yes' : 'no'}`])
+    await host.env({ online: false })
+    const end = later()
+    await host.env(BACK)
+    expect([text('orders'), text('fails'), text('loading')]).toEqual(before)
+    await end(orders(14))
+    expect([text('orders'), text('loads')]).toEqual(['orders: 14', 'loads: 1'])
+    expect(host.errors).toEqual([])
+    host.dispose()
+  }
 })
 
 test('a call from a handler says how long to wait', async () => {
