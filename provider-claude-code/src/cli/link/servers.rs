@@ -98,8 +98,8 @@ pub(crate) fn left_out(off: &[String]) -> String {
     format!(
         "This project brings MCP servers you have not allowed yet, so they are off here: {names}. \
          To use one, add its name to the list `{ON}` in `settings.json` in your own Claude folder. \
-         It counts there for every project, from the next time Claude Code starts. \
-         A yes in the project's folder does not count."
+         Be careful: there it counts for every project that has a server of that name. \
+         It starts the next time Claude Code does. A yes in the project's folder does not count."
     )
 }
 
@@ -200,6 +200,7 @@ mod tests {
         let said = left_out(&["notes".into()]);
         assert!(said.contains("off here: notes. To use one, add"), "{said}");
         assert!(said.contains("in your own Claude folder"), "{said}");
+        assert!(said.contains("counts for every project"), "{said}");
     }
 
     // Prevents: what the settings turned off already back on.

@@ -787,7 +787,7 @@ off unless you set it.
   changes the command behind that name. No file in the project's folder can say
   yes, since it may have come with the project. So a yes given in a terminal, which
   Claude Code keeps in the folder's `.claude/settings.local.json`, doesn't count
-  this way.
+  this way. A no in the folder (`disabledMcpjsonServers`) does.
 - **If a file cannot be checked, Claude Code does not start.** The Chat names
   the file to fix. Each `.mcp.json` from this folder up, this folder's
   `.claude/settings.json` and `.claude/settings.local.json`, and your account's
