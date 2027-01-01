@@ -224,6 +224,9 @@ pub const ROOT_PAGE: u64 = 500;
 
 /// Stores a session's harness ([`SessionClient::set_harness`]).
 pub const SET_HARNESS_FN: &str = "session::set-harness";
+pub(crate) const UNSNOOZE: &str = "session::unsnooze";
+pub(crate) const SETTLE: &str = "session::settle";
+pub(crate) const REOPEN: &str = "session::reopen";
 
 impl SessionSummary {
     /// A top-level metadata string, when set and non-empty.
@@ -834,6 +837,33 @@ impl SessionClient {
             payload["reason"] = json!(r);
         }
         self.call("session::set-status", payload).await.map(|_| ())
+    }
+
+    /// End a snooze; with `since` (epoch ms) only one that began by then.
+    pub(crate) async fn unsnooze(
+        &self,
+        session_id: &str,
+        since: Option<i64>,
+    ) -> Result<(), HarnessError> {
+        let mut payload = json!({ "session_id": session_id });
+        if let Some(since) = since {
+            payload["since"] = json!(since);
+        }
+        self.call(UNSNOOZE, payload).await.map(|_| ())
+    }
+
+    /// Mark a conversation as done. `by` is only for whoever reads it later.
+    pub(crate) async fn settle(&self, session_id: &str, by: &str) -> Result<(), HarnessError> {
+        self.call(SETTLE, json!({ "session_id": session_id, "by": by }))
+            .await
+            .map(|_| ())
+    }
+
+    /// Take the settled mark off a conversation; one that is open stays so.
+    pub(crate) async fn reopen(&self, session_id: &str) -> Result<(), HarnessError> {
+        self.call(REOPEN, json!({ "session_id": session_id }))
+            .await
+            .map(|_| ())
     }
 
     /// Store the harness a session runs in, dropping the `unset` metadata keys.

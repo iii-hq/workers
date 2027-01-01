@@ -21,7 +21,7 @@ const isEmpty = ({ text, files }: DraftContent) =>
 
 /** Where a draft's files stand in its words. A draft saved from a browser says
  *  no place. */
-const placesOf = (files: readonly Attachment[]) =>
+export const placesOf = (files: readonly Attachment[]) =>
   files
     .filter(({ offset }) => offset !== undefined)
     .map(({ attachmentId, offset }) => `${attachmentId}@${offset}`)
@@ -45,14 +45,21 @@ export function useDraftCatchUp({
   draftTextsRef,
   draftAttachmentsRef,
   loadedDraftFilesRef,
+  draftPlacesRef: places,
   writtenHereRef,
   lastSavedDraftRef,
   isSaving,
   setConversations,
   save,
   follow,
+  revision,
+  caughtUp,
 }: {
   enabled: boolean
+  /** Window news and explicit handoffs supersede an older background read. */
+  revision: (id: string) => number
+  /** Keep the window-sync books in step with an accepted session read. */
+  caughtUp: (id: string, more: boolean) => void
   /** The chats that are open in this window (server-backed ones). */
   watched: readonly string[]
   conversationsRef: RefObject<Conversation[]>
@@ -60,6 +67,9 @@ export function useDraftCatchUp({
   draftAttachmentsRef: RefObject<DraftAttachmentStore>
   /** What each draft came with, before the composer reported its own chips. */
   loadedDraftFilesRef: RefObject<Map<string, Attachment[]>>
+  /** The places of the files in each session's draft when it was last read: the
+   *  composer's own chips don't tell, and it stays when a chat is closed. */
+  draftPlacesRef: RefObject<Map<string, string>>
   /** The chats a person wrote in here. */
   writtenHereRef: RefObject<Set<string>>
   lastSavedDraftRef: RefObject<Map<string, SavedDraft>>
@@ -78,9 +88,6 @@ export function useDraftCatchUp({
   /** The draft of the session that each open composer was filled with. A list
    *  that is read again changes the conversation, not the composer. */
   const filled = useRef(new Map<string, DraftContent>())
-  /** The places of the files in each session's draft when it was last read: the
-   *  composer's own chips don't tell, and it stays when a chat is closed. */
-  const places = useRef(new Map<string, string>())
   /** What the open composer of a chat was filled with. */
   const shown = useCallback((id: string) => filled.current.get(id), [])
   /** It was emptied: a read under way compares with older words. */
@@ -111,6 +118,7 @@ export function useDraftCatchUp({
         text: saved?.text ?? first?.text ?? '',
         files: saved?.attachmentIds ?? first?.files ?? [],
       }
+      const turn = revision(id)
       const ours = new Set<string>()
       written.current.set(id, ours)
       lastKey.current.set(id, Date.now())
@@ -120,7 +128,8 @@ export function useDraftCatchUp({
         if (current) written.current.delete(id)
       })
       const open = chatNow()
-      if (!current || !meta || !open || open.draft) return
+      if (!current || revision(id) !== turn || !meta || !open || open.draft)
+        return
       // As the composer has it: a file's place is no part of the words.
       const held = draftFromMeta(meta)
       const parked = held.draftAttachments ?? []
@@ -168,6 +177,7 @@ export function useDraftCatchUp({
           attachmentIds: [...there.files],
         })
       }
+      caughtUp(id, more)
       setConversations((list) =>
         list.map((c) =>
           c.id === id
@@ -187,8 +197,11 @@ export function useDraftCatchUp({
       draftAttachmentsRef,
       draftTextsRef,
       lastSavedDraftRef,
+      places,
       writtenHereRef,
       setConversations,
+      revision,
+      caughtUp,
     ],
   )
 
@@ -245,6 +258,7 @@ export function useDraftCatchUp({
     draftAttachmentsRef,
     draftTextsRef,
     loadedDraftFilesRef,
+    places,
   ])
 
   /** The text of a composer is about to change. */

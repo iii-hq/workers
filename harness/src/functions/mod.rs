@@ -27,6 +27,7 @@ pub mod outside;
 pub mod projects;
 pub mod send;
 pub mod session_tree;
+pub mod settle;
 pub mod spawn;
 pub mod status;
 pub mod stop;
@@ -408,6 +409,27 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        crate::notices::PRESENT_ID,
+        crate::notices::PRESENT_DESC,
+        |d, r| async move { crate::notices::present(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::notices::SHOWN_ID,
+        crate::notices::SHOWN_DESC,
+        |d, r| async move { crate::notices::shown(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::notices::LIST_ID,
+        crate::notices::LIST_DESC,
+        |d, r| async move { crate::notices::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
         crate::background::LIST_ID,
         crate::background::LIST_DESC,
         |d, r| async move { crate::background::list(&d, r).await },
@@ -433,6 +455,9 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         "Link the calling session tree's root to a kanban card without replacing other session metadata.",
         |d, r| async move { link_card::handle(&d, r).await },
     );
+    register(iii, deps, settle::ID, settle::DESC, |d, r| async move {
+        settle::handle(&d, r).await
+    });
     // An agent outside iii calls them with `iii call`, which then says whose
     // chat it is by itself (crates/caller-session).
     let callers = || Some(serde_json::json!({ "caller_session_field": "session_id" }));
@@ -1037,6 +1062,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::subscriptions::ON_SESSION_DELETED_DESC,
         |d, r| async move { on_session_deleted::handle_delivered(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        crate::subscriptions::ON_SESSION_SETTLED_ID,
+        crate::subscriptions::ON_SESSION_SETTLED_DESC,
+        |d, r| async move { crate::settled::handle_delivered(&d, r).await },
+    );
 
     tracing::info!("all harness::* functions registered");
 }
@@ -1117,6 +1149,7 @@ mod tests {
             crate::side_chat::SUMMARIZE_ID,
             crate::accounts::ACCOUNT_SPLIT_ID,
             "harness::projects::on-changed",
+            crate::notices::ON_CHANGED_FN,
             "harness::chat-settings::on-changed",
             "harness::harnesses::on-models-changed",
             crate::background::ON_CHANGED_ID,
@@ -1165,8 +1198,8 @@ mod tests {
     /// catalog of `register_all` is the one of origin/main (which added
     /// `harness::ask::list`, `harness::ask::withdraw` and
     /// `harness::link-card`) plus `harness::set-description`,
-    /// `harness::agent::extend` and `harness::todo`, which the model must
-    /// find. The sidechat functions of phase 2 are control-plane too (D37),
+    /// `harness::settle`, `harness::agent::extend` and `harness::todo`, which
+    /// the model must find. The sidechat functions of phase 2 are control-plane too (D37),
     /// and so are phase 4's `harness::retry` and
     /// `harness::metrics::account-split`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1207,6 +1240,10 @@ mod tests {
             "harness::agent-named",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "harness::notices::present",
+            "harness::notices::shown",
+            "harness::notices::list",
+            "harness::notices::on-changed",
             "iii::background::list",
             "iii::background::read",
             "iii::background::stop",
@@ -1260,6 +1297,7 @@ mod tests {
                 "harness::peers",
                 "harness::session-tree",
                 "harness::set-description",
+                "harness::settle",
                 "harness::spawn",
                 "harness::status",
                 "harness::tell",

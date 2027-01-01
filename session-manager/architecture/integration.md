@@ -27,7 +27,7 @@ Integration is always some subset of the same triangle:
 
 1. **Write** through `session::*` mutations (create/ensure, append, update,
    set_status, ...).
-2. **Render** by observing the six event functions with your handlers and
+2. **Render** by observing the seven event functions with your handlers and
    reconciling by `revision` + parent chain.
 3. **Read back** (`messages`, `get`, `list`) for initial load, recovery, or
    non-streaming consumers.
@@ -150,11 +150,14 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 
 // session::list — pagination + filters.
 { limit?, cursor?, status?, metadata?, order?, kinds?, harnesses?, roots?, side_chats?,
-  archived?, include_size?, include_totals? }
+  archived?, settled?, snoozed?, grouped?, include_size?, include_totals? }
   -> { sessions: (SessionMeta & { size?: SessionSize })[], next_cursor?, totals?: { count, bytes? } }
 //   order: "created_asc" | "created_desc" | "updated_desc" (default)
 //          | "archived_desc" (own metadata.archived_at newest first, then updated_at, then id;
 //            unarchived last) | "size_desc" (tree size largest first, then id)
+//          | "snoozed_asc" (own metadata.snoozed, the first to wake first, then without a time,
+//            then the others; then id)
+//          | "settled_desc" (own metadata.settled newest first, then as archived_desc)
 //   metadata: subset-equality against SessionMeta.metadata (every given key must match)
 //   kinds: SessionKind[]; omit for every kind, [] matches nothing
 //   harnesses: string[]; a session's harness, else metadata.agent, else "iii"; [] matches nothing
@@ -163,6 +166,11 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //   archived: "exclude" | "only" | "any" (default); a session counts as archived when it or an
 //             ancestor (parent_session_id, else side_chat_of; cycles end the walk) has
 //             metadata.archived_at
+//   snoozed: "exclude" | "only" | "any" (default); a session is asleep when it or an ancestor has
+//            metadata.snoozed whose until lies ahead of now or is absent
+//   settled: "exclude" | "only" | "any" (default); a session is settled when it or an ancestor has
+//            metadata.settled and nothing in that conversation has the status "working"
+//   grouped: true keeps sessions with metadata.chat_group
 //   include_size: each row gets size (its tree: itself, sub-agents, side chats; logs as stored
 //                 plus attachment files); only the page's trees are read unless size_desc or
 //                 include_totals needs every tree
@@ -173,7 +181,8 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //   archive date changed between calls (dedupe by id)
 
 // session::set-meta — supplied fields replace; metadata replaces WHOLESALE, all but
-// metadata.archived_at (only archive/unarchive write it) and metadata.context_kept (written
+// metadata.archived_at, .settled, .snoozed and .chat_group (only their own functions write them;
+// create, ensure, patch-meta and set-harness refuse them) and metadata.context_kept (written
 // with patch-meta), which keep their stored value or their absence.
 // Calls session::on-meta-updated (all-fields-absent request is a silent no-op).
 // Never touches SessionMeta.draft (that is session::set-draft's field) nor
@@ -190,6 +199,41 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // Calls session::on-meta-updated only when changed; its timestamp is read under the
 // session's write lock (equal times in one millisecond: a client re-reads to order them).
 { session_id, at? } -> { meta, changed: boolean }     // unarchive: { session_id }
+
+// session::settle / session::reopen — set or remove a ROOT conversation's
+// metadata.settled = { at, by? } (epoch ms), as archive does: write lock, updated_at kept, a child is
+// session/invalid_request, and so is settling an archived one. Settled: done, still there; no
+// file is touched. The mark also goes with a user message without an origin, with a status that
+// goes to "working" or "error", with snooze and with unarchive; settle ends a snooze.
+// by: "person" | "agent" (the conversation's own) | "other_agent" | "rule", as the caller says;
+// it decides nothing here. Calls session::on-meta-updated only when changed, and
+// session::on-settled-changed when what session::list counts changes.
+{ session_id, by? } -> { meta, changed: boolean }     // reopen: { session_id }
+
+// session::snooze / session::unsnooze — set or remove a ROOT conversation's
+// metadata.snoozed = { at, until?, woke_at? } (epoch ms), as archive does: write lock, updated_at kept,
+// the only functions that write the key, a child is session/invalid_request. until lies after now;
+// omitted: no end. An archived conversation is refused. unsnooze's since (epoch ms) leaves a
+// snooze alone that began later. Once until has come and somebody observes it, session::on-meta-updated
+// is called once more with snoozed.woke_at set (after a restart too); who asks compares until with now.
+{ session_id, until? } -> { meta }
+{ session_id, since? } -> { meta, changed: boolean }
+
+// session::groups::* — chat groups. Every member carries the group whole
+// (metadata.chat_group = ChatGroup), so a group ends with its last member.
+// ChatGroup = { id, name, icon?, color?, position, revision }
+// save: a new group (no group_id, or one nobody carries) needs a session; omitted icon/color
+// are none; a taken name (any case) is session/invalid_request, another revision
+// session/conflict. delete answers with what save needs to bring the group back: send no
+// old revision, and at most 500 ids in one call. A call that fails halfway has told of each
+// session it wrote; called again, delete answers only with the rest.
+// A sub-agent or a side chat is in no group: a write that makes a session one takes it out.
+// Each calls session::on-meta-updated for every session it changed.
+session::groups::list   {} -> { groups: (ChatGroup & { session_ids: string[] })[] }
+session::groups::save   { group_id?, name, icon?, color?, position?, revision?, session_ids? }
+                          -> { group: ChatGroup, missing: string[] }
+session::groups::assign { session_ids, group_id? } -> { moved: string[], missing: string[] }
+session::groups::delete { group_id } -> { group: ChatGroup, session_ids: string[] }
 
 // session::sizes — each conversation's tree size (at most 500 ids; unknown ids left out).
 // SessionSize = { bytes, transcript_bytes, attachment_bytes, sessions }: the logs as
@@ -502,7 +546,7 @@ copies its original and `delete-attachment` refuses it.
 
 ## 5. Reactive integration
 
-### The six event functions
+### The seven event functions
 
 Every mutation calls the event function for what changed. Each one is
 private (only session-manager calls it) and its handler returns the event it
@@ -536,6 +580,7 @@ match.
 | `session::on-message-updated` | a message's content changed | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | status (or its reason) actually changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
 | `session::on-meta-updated` | title/description/metadata or harness changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, metadata?, harness?, earlier_harnesses?, timestamp, session_metadata? }` |
+| `session::on-settled-changed` | a conversation counts as settled (marked, and nothing in it works), or as open again | `input.session_id`, `input.settled`, `input.session_metadata.<key>` | `{ session_id, settled, by?, timestamp, session_metadata? }` |
 | `session::on-deleted` | session removed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, timestamp, session_metadata? }` |
 
 Filters (iii's filter language; every clause must hold):
@@ -588,6 +633,7 @@ Filters (iii's filter language; every clause must hold):
 | `session/too_many_uploads` | 32 uploads open in the session, or 128 in all. |
 | `session/uploads_unavailable` | A bridged instance whose main is older than uploads in parts. |
 | `session/invalid_request` | Shape violations beyond serde (e.g. both/neither of `message`/`custom`; empty `ensure` id; an `upload-start` whose `client_key` is another file's). |
+| `session/conflict` | `groups::save` with a `revision` that is not the group's: it changed meanwhile, read it again. |
 | `session/storage` | Backend failure (disk error; bridge main unreachable). Retryable. |
 
 Not errors: `get` / `get_message` return `null` for unknown ids;

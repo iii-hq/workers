@@ -20,8 +20,17 @@
  * When the ADE worker's functions are unavailable (an older worker, or
  * the engine is unreachable), reads resolve to `null` and the strip degrades
  * to its localStorage copy.
+ *
+ * A chat in its own window (`#/chat/<id>`) has a layout of its own, kept in
+ * that window (`lib/chat-window-layout.ts`): there both functions stay away
+ * from the engine's, so nothing opened beside the chat reaches the shared one.
  */
 
+import { chatWindowSession } from '@/lib/chat-window-identity'
+import {
+  readChatWindowLayout,
+  writeChatWindowLayout,
+} from '@/lib/chat-window-layout'
 import { getIiiClient } from '@/lib/iii-client'
 
 export const WORKSPACE_GET_FUNCTION_ID = 'ade::workspace::get'
@@ -55,6 +64,8 @@ function isUnavailable(err: unknown): boolean {
  * erroring. An empty store answers `{}`.
  */
 export async function fetchWorkspaceLayout(): Promise<WorkspaceLayoutValue | null> {
+  const chatId = chatWindowSession()
+  if (chatId !== null) return readChatWindowLayout(chatId)
   try {
     const client = await getIiiClient()
     const resp = await client.call<{ value?: unknown }>(
@@ -79,6 +90,11 @@ export async function setWorkspaceLayout(
   value: WorkspaceLayoutValue,
   base: WorkspaceLayoutValue,
 ): Promise<void> {
+  const chatId = chatWindowSession()
+  if (chatId !== null) {
+    writeChatWindowLayout(chatId, value)
+    return
+  }
   const client = await getIiiClient()
   await client.call(WORKSPACE_SET_FUNCTION_ID, {
     value,

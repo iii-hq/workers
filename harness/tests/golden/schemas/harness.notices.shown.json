@@ -1,0 +1,41 @@
+{
+  "function_id": "harness::notices::shown",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "device_id": {
+        "type": "string"
+      },
+      "id": {
+        "description": "The notice, and the revision of it that was shown.",
+        "type": "string"
+      },
+      "revision": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "device_id",
+      "id",
+      "revision"
+    ],
+    "title": "ShownRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "ok": {
+        "description": "False while the harness is starting.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "ok"
+    ],
+    "title": "ShownResponse",
+    "type": "object"
+  }
+}

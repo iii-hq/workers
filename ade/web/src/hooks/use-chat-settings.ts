@@ -26,6 +26,11 @@ import {
 } from '@/lib/claude-auto-compact'
 import { getIiiClient } from '@/lib/iii-client'
 import {
+  type PhoneNotices,
+  parsePhoneNotices,
+  rawNotices,
+} from '@/lib/notices/phone'
+import {
   type ClaudeCodeSettings,
   parseClaudeCodeSettings,
   skipPermissionsPatch,
@@ -167,6 +172,21 @@ const setSkipPermissions = (on: boolean): Promise<void> =>
 const setClaudeAutoCompact = (value: ClaudeAutoCompact): Promise<void> =>
   setClaudeCode('auto_compact', value, { claude_code: { auto_compact: value } })
 
+/* ── notices (`lib/notices/phone.ts`) ── */
+
+/** Shown at once; the harness's answer or, refused, what it still has wins. */
+async function setNotices(patch: Partial<PhoneNotices>): Promise<void> {
+  const before = state.settings
+  if (before) set({ ...before, notices: { ...rawNotices(before), ...patch } })
+  try {
+    set(await setChatSettings({ notices: patch }))
+  } catch (err) {
+    if (before) set(before)
+    void read()
+    throw err
+  }
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
@@ -215,6 +235,10 @@ export interface ChatSettingsApi {
   claudeAutoCompact: ClaudeAutoCompact | null
   /** A rejection is thrown back with the shown value restored. */
   setClaudeAutoCompact: (value: ClaudeAutoCompact) => Promise<void>
+  /** Notices on the phone; null where nobody offers a way to one. */
+  phoneNotices: PhoneNotices | null
+  /** A rejection is thrown back with the shown value restored. */
+  setPhoneNotices: (patch: Partial<PhoneNotices>) => Promise<void>
 }
 
 export function useChatSettings(enabled = true): ChatSettingsApi {
@@ -262,6 +286,8 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       setSkipPermissions,
       claudeAutoCompact: parseClaudeAutoCompact(current.settings),
       setClaudeAutoCompact,
+      phoneNotices: parsePhoneNotices(current.settings),
+      setPhoneNotices: setNotices,
     }),
     [available, current],
   )

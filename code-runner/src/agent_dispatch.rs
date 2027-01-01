@@ -30,6 +30,7 @@ const SESSION_READS: &[&str] = &[
     "session::read-attachment",
     "session::search",
     "session::sizes",
+    "session::groups::list",
     "session::mention::search",
     "session::mention::get",
 ];
@@ -345,6 +346,9 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         // person's name.
         || function_id == "shell::kill-session-jobs"
         || function_id.ends_with("::shell::kill-session-jobs")
+        // Any conversation. An agent says it of its own with a call of its
+        // turn, never from a script.
+        || function_id == "harness::settle"
         || KANBAN_PERSONS.contains(&function_id)
         || HOME_PERSONS.contains(&function_id)
         // What the person picked leads the next palette they open.
@@ -363,6 +367,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "harness::on-ask",
             "harness::needs-you::",
             "harness::on-needs-you",
+            // Which device the person is at, and what they were told there.
+            "harness::notices::",
             // The same cards and answers, of every conversation.
             "control-plane::",
             // Their observers can change or hold any conversation's calls.

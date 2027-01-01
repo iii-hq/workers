@@ -396,6 +396,10 @@ harness::metrics  asks
 harness::metrics::account-split  asks
 harness::metrics::usage  asks
 harness::needs-you::list  asks
+harness::notices::list  asks
+harness::notices::on-changed  asks
+harness::notices::present  asks
+harness::notices::shown  asks
 harness::observe  each time
 harness::observers::dispose  asks
 harness::observers::list  read
@@ -420,6 +424,7 @@ harness::retry  each time
 harness::send  never
 harness::session-tree  asks
 harness::set-description  asks
+harness::settle  asks
 harness::side-chat::close  never
 harness::side-chat::consult  never
 harness::side-chat::digest  never
@@ -743,6 +748,10 @@ session::fork  never
 session::get  asks
 session::get-attachment  asks
 session::get-message  asks
+session::groups::assign  never
+session::groups::delete  never
+session::groups::list  asks
+session::groups::save  never
 session::list  asks
 session::list-attachments  asks
 session::mention::get  read
@@ -756,17 +765,21 @@ session::on-deleted  each time
 session::on-message-added  asks
 session::on-message-updated  asks
 session::on-meta-updated  asks
+session::on-settled-changed  asks
 session::on-status-changed  asks
 session::patch-meta  never
 session::put-attachment  never
 session::read-attachment  asks
+session::reopen  never
 session::search  asks
 session::set-active-leaf  never
 session::set-draft  never
 session::set-harness  never
 session::set-meta  never
 session::set-status  never
+session::settle  never
 session::sizes  read
+session::snooze  never
 session::store::add-attachment  never
 session::store::append-upload  never
 session::store::commit-append  never
@@ -798,6 +811,7 @@ session::store::read-attachment  never
 session::store::set-active-leaf  never
 session::store::stored-sizes  never
 session::unarchive  asks
+session::unsnooze  never
 session::update-message  never
 session::upload-abort  never
 session::upload-chunk  never

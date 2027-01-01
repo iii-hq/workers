@@ -38,6 +38,7 @@ import {
 import { MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useMemo } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import {
   hashForWorkersConfiguration,
@@ -335,6 +336,8 @@ export function Configuration({
     getDefaultBackend().id === 'real',
   ).visible
   const terminalSessions = useTerminalSessions().ask !== null
+  const phoneNotices =
+    useChatSettings(getDefaultBackend().id === 'real').phoneNotices !== null
   const chatSearch = useMemo(
     () => ({
       projects: chatCaps.projects,
@@ -344,6 +347,8 @@ export function Configuration({
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
       terminalSessions,
+      notices: chatCaps.notices,
+      phoneNotices,
     }),
     [
       chatCaps.projects,
@@ -354,6 +359,8 @@ export function Configuration({
       chatCaps.autocompact,
       chatCaps.harnesses,
       terminalSessions,
+      chatCaps.notices,
+      phoneNotices,
     ],
   )
   const searchIndex = useMemo(() => {

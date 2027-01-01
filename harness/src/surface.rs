@@ -97,6 +97,13 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::needs_you::ListRequest, crate::needs_you::ListResponse>(
             crate::needs_you::LIST_ID,
         ),
+        spec::<crate::notices::PresentRequest, crate::notices::PresentResponse>(
+            crate::notices::PRESENT_ID,
+        ),
+        spec::<crate::notices::ShownRequest, crate::notices::ShownResponse>(
+            crate::notices::SHOWN_ID,
+        ),
+        spec::<crate::notices::ListRequest, crate::notices::ListResponse>(crate::notices::LIST_ID),
         spec::<crate::background::ListRequest, crate::background::ListAnswer>(
             crate::background::LIST_ID,
         ),
@@ -107,6 +114,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::background::STOP_ID,
         ),
         spec::<LinkCardRequest, LinkCardResponse>(crate::functions::link_card::ID),
+        spec::<crate::functions::settle::SettleRequest, crate::functions::settle::SettleResponse>(
+            crate::functions::settle::ID,
+        ),
         spec::<crate::tell::TellRequest, crate::tell::TellResponse>(crate::tell::TELL_ID),
         spec::<crate::tell::peers::PeersRequest, crate::tell::peers::PeersResponse>(
             crate::tell::peers::PEERS_ID,

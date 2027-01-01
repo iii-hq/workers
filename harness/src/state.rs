@@ -1034,7 +1034,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 19] = [
+const PRIVATE_SCOPES: [&str; 20] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1052,6 +1052,9 @@ const PRIVATE_SCOPES: [&str; 19] = [
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
+    // What the person was told: a public state write could silence what waits
+    // on them.
+    crate::notices::SCOPE,
     // A public write could point a key at another chat.
     crate::chat_key::SCOPE,
     crate::chat_key::FINGERPRINT_SCOPE,
@@ -1086,6 +1089,7 @@ fn is_written_whole(scope: &str) -> bool {
                 | crate::chat_key::FINGERPRINT_SCOPE
                 | crate::limits::SCOPE
                 | crate::said::SCOPE
+                | crate::notices::SCOPE
                 | crate::background::SCOPE
                 | crate::private_form::LISTS_SCOPE
                 | crate::private_form::AWAY_SCOPE
@@ -1967,6 +1971,7 @@ mod tests {
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
             crate::todo::SCOPE,
+            crate::notices::SCOPE,
             crate::chat_key::SCOPE,
             crate::chat_key::FINGERPRINT_SCOPE,
             crate::limits::SCOPE,

@@ -2,6 +2,8 @@
 import { act, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setChatWindowSessionForTests } from '@/lib/chat-window-identity'
+import { writeChatWindowLayout } from '@/lib/chat-window-layout'
 import type { IiiClient } from '@/lib/iii-client'
 import type { SessionMeta } from '@/lib/sessions/types'
 import type { DecisionChatRequest } from '@/types/injectable-ui'
@@ -14,6 +16,10 @@ import {
 const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   find: vi.fn(),
+  call: vi.fn(),
+}))
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: async () => ({ call: mocks.call }),
 }))
 vi.mock('./side-chat', () => ({
   createDecisionSideChat: mocks.create,
@@ -49,6 +55,12 @@ const request = (
   onUseAnswer: () => {},
   ...overrides,
 })
+
+/** The capabilities in a window with this layout. */
+function layoutOf(value: unknown) {
+  mocks.call.mockImplementation(async () => ({ value }))
+  return decisionChatCapabilities({ call: mocks.call as IiiClient['call'] })
+}
 
 afterEach(() => {
   mocks.create.mockReset()
@@ -88,10 +100,8 @@ describe('decision chat host capability', () => {
       open: vi.fn(),
       close: vi.fn(),
     })
-    const capabilities = decisionChatCapabilities({
-      call: vi.fn(async () => ({
-        value: { tabs: [{ id: 'control-plane', screens: ['chat:copy'] }] },
-      })) as IiiClient['call'],
+    const capabilities = layoutOf({
+      tabs: [{ id: 'control-plane', screens: ['chat:copy'] }],
     })
     mocks.find.mockResolvedValueOnce(null).mockResolvedValueOnce(copy())
 
@@ -113,12 +123,8 @@ describe('decision chat host capability', () => {
       close: vi.fn(),
     })
     mocks.find.mockResolvedValue(copy())
-    const capabilities = decisionChatCapabilities({
-      call: vi.fn(async () => ({
-        value: {
-          tabs: [{ id: 'control-plane', screens: ['ext:control-plane'] }],
-        },
-      })) as IiiClient['call'],
+    const capabilities = layoutOf({
+      tabs: [{ id: 'control-plane', screens: ['ext:control-plane'] }],
     })
     const rebound = await capabilities.rebindDecisionChat?.(request())
 
@@ -171,10 +177,8 @@ describe('decision chat host capability', () => {
     mocks.find
       .mockImplementationOnce(() => old)
       .mockResolvedValueOnce(copy('newest'))
-    const capabilities = decisionChatCapabilities({
-      call: vi.fn(async () => ({
-        value: { tabs: [{ id: 'control-plane', screens: ['chat:newest'] }] },
-      })) as IiiClient['call'],
+    const capabilities = layoutOf({
+      tabs: [{ id: 'control-plane', screens: ['chat:newest'] }],
     })
     const older = capabilities.rebindDecisionChat({
       ...request(),
@@ -221,12 +225,8 @@ describe('decision chat host capability', () => {
         resolve = done
       }),
     )
-    const capabilities = decisionChatCapabilities({
-      call: vi.fn(async () => ({
-        value: {
-          tabs: [{ id: 'control-plane', screens: ['ext:control-plane'] }],
-        },
-      })) as IiiClient['call'],
+    const capabilities = layoutOf({
+      tabs: [{ id: 'control-plane', screens: ['ext:control-plane'] }],
     })
     const opening = capabilities.openDecisionChat({
       ...request(),
@@ -247,5 +247,28 @@ describe('decision chat host capability', () => {
     expect(seen).toHaveBeenLastCalledWith('open')
     stop()
     await act(() => root.unmount())
+  })
+
+  it("finds a copy beside a chat in that chat's own window, not in the shared layout", async () => {
+    sessionStorage.clear()
+    setChatWindowSessionForTests('main')
+    const stop = registerDecisionChatWorkspace({
+      caller: () => ({ tabId: 'tab', paneId: 'pane' }),
+      open: vi.fn(),
+      close: vi.fn(),
+    })
+    try {
+      writeChatWindowLayout('main', {
+        tabs: [{ id: 't', columns: 2, screens: ['chat:main', 'chat:copy'] }],
+      })
+      mocks.find.mockResolvedValue(copy())
+      const capabilities = layoutOf({ tabs: [] })
+      mocks.call.mockClear()
+      expect(await capabilities.rebindDecisionChat(request())).toBeTruthy()
+      expect(mocks.call).not.toHaveBeenCalled()
+    } finally {
+      stop()
+      setChatWindowSessionForTests(null)
+    }
   })
 })
