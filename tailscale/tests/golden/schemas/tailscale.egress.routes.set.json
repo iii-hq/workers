@@ -1,5 +1,5 @@
 {
-  "description": "Create or change an egress route: a userspace node of its own that sends traffic out through the exit nodes you name, failing closed by default. `auth_key` names the secret that holds a tailnet auth key (`secret://NAME`), needed for the node to sign in; never pass the key itself. With `tag` instead (such as `tag:egress`), the worker makes a one-time key with that tag through the admin API whenever the node has to sign in, for which its OAuth client must carry exactly this tag, or a tag that owns it. A new route gets the ports you leave out; an existing one keeps everything you leave out. A locked route is refused.",
+  "description": "Create or change an egress route: a userspace node of its own that sends traffic out through the exit nodes you name, failing closed by default. `auth_key` names the secret that holds a tailnet auth key (`secret://NAME`), needed for the node to sign in; never pass the key itself. With `tag` instead (such as `tag:egress`), the worker makes a one-time key with that tag through the admin API whenever the node has to sign in, for which its OAuth client must carry exactly this tag, or a tag that owns it. A new route gets the ports you leave out; an existing one keeps everything you leave out. Pass the ordered list from `routes::list` as `expected_exit_nodes` to get `conflict:` without saving if the list changed or the route was removed. A locked route is refused.",
   "function_id": "tailscale::egress::routes::set",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -38,6 +38,17 @@
           "type": "string"
         },
         "type": "array"
+      },
+      "expected_exit_nodes": {
+        "default": null,
+        "description": "The route's `exit_nodes` as last read, in the same order. Omit to skip the check.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
       },
       "hostname": {
         "default": null,

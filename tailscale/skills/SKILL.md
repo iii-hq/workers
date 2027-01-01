@@ -80,6 +80,8 @@ unless `serve::reset` is called with `confirm=true`.
 - Before sending through an egress route, call `egress::status` and stop when
   `up` is false. `routes::set` takes the name of the secret that holds the
   auth key, never the key.
+- When editing a route, pass the list you saw as `expected_exit_nodes` and
+  on `conflict:` read `routes::list` again and check the choice before retrying.
 - Two settings hold an egress route: `locked` keeps its settings as they are
   until the worker restarts, and `confined` (Linux) keeps its node from
   connecting past its exit node. Either can be on without the other.

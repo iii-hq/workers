@@ -24,7 +24,7 @@ pub const SET_ID: &str = "tailscale::egress::routes::set";
 pub const REMOVE_ID: &str = "tailscale::egress::routes::remove";
 
 pub const LIST_DESC: &str = "Every egress route this worker has, with its exit nodes, its proxies on loopback, whether its node has signed in, and its state (up, why not, the exit node in use).";
-pub const SET_DESC: &str = "Create or change an egress route: a userspace node of its own that sends traffic out through the exit nodes you name, failing closed by default. `auth_key` names the secret that holds a tailnet auth key (`secret://NAME`), needed for the node to sign in; never pass the key itself. With `tag` instead (such as `tag:egress`), the worker makes a one-time key with that tag through the admin API whenever the node has to sign in, for which its OAuth client must carry exactly this tag, or a tag that owns it. A new route gets the ports you leave out; an existing one keeps everything you leave out. A locked route is refused.";
+pub const SET_DESC: &str = "Create or change an egress route: a userspace node of its own that sends traffic out through the exit nodes you name, failing closed by default. `auth_key` names the secret that holds a tailnet auth key (`secret://NAME`), needed for the node to sign in; never pass the key itself. With `tag` instead (such as `tag:egress`), the worker makes a one-time key with that tag through the admin API whenever the node has to sign in, for which its OAuth client must carry exactly this tag, or a tag that owns it. A new route gets the ports you leave out; an existing one keeps everything you leave out. Pass the ordered list from `routes::list` as `expected_exit_nodes` to get `conflict:` without saving if the list changed or the route was removed. A locked route is refused.";
 pub const REMOVE_DESC: &str = "Take an egress route out: its node stops and its proxies close. Its node stays in the tailnet and its state folder on disk, so the same route set again keeps its identity. A locked route is refused.";
 
 /// The first loopback port a route's proxies are given, and the first WireGuard port.
@@ -74,6 +74,9 @@ pub struct SetInput {
     pub route: String,
     /// Exit nodes in order of preference, by host name, MagicDNS name or Tailscale IP.
     pub exit_nodes: Vec<String>,
+    /// The route's `exit_nodes` as last read, in the same order. Omit to skip the check.
+    #[serde(default)]
+    pub expected_exit_nodes: Option<Vec<String>>,
     /// `fail-closed` (default) or `fail-over`.
     #[serde(default)]
     pub on_down: Option<OnDown>,
@@ -244,6 +247,7 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
     if [&input.route]
         .into_iter()
         .chain(&input.exit_nodes)
+        .chain(input.expected_exit_nodes.iter().flatten())
         .chain(&input.hostname)
         .chain(&input.tag)
         .any(|text| text.contains("tskey-"))
@@ -264,6 +268,17 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
     let running = egress.settings();
     let stored = settings.egress.routes.remove(&name);
     unlocked(egress, &name, stored.as_ref())?;
+    if let Some(expected) = &input.expected_exit_nodes {
+        let Some(route) = &stored else {
+            return Err("conflict: the route was removed meanwhile.".into());
+        };
+        if &route.exit_nodes != expected {
+            return Err(
+                "conflict: its exit nodes were changed meanwhile. Check the choice, then apply it again."
+                    .into(),
+            );
+        }
+    }
     let new = stored.is_none();
     let mut route = stored.unwrap_or_default();
     // What this call sets. The rest of a stored route stays as written, templates included.

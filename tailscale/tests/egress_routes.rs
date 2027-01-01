@@ -207,6 +207,73 @@ async fn routes_created_at_once_get_ports_of_their_own() {
 }
 
 #[tokio::test]
+async fn an_edit_checks_the_stored_exit_nodes_in_order_before_saving() {
+    let rig = rig();
+    let listed = routes::list(&rig.egress, ListInput {});
+    let seen = listed.routes[0].exit_nodes.clone();
+    let mut before = stored(&rig);
+    before["egress"]["routes"]["home"]["exit_nodes"] = json!(["${FIRST:exit-1}", "exit-2"]);
+    rig.engine.lock().unwrap().config = Some(before.clone());
+
+    let edit = async |expected| {
+        let mut input = set_input("home", None);
+        input.expected_exit_nodes = Some(expected);
+        routes::set(&rig.egress, input).await
+    };
+    for expected in [seen, vec!["exit-2".into(), "exit-1".into()], vec![]] {
+        let error = edit(expected).await.unwrap_err();
+        assert_eq!(
+            error,
+            "conflict: its exit nodes were changed meanwhile. Check the choice, then apply it again."
+        );
+    }
+    assert_eq!(stored(&rig), before);
+    {
+        let engine = rig.engine.lock().unwrap();
+        assert!(engine.calls.iter().all(|(id, _)| id == "configuration::get"));
+    }
+
+    let saved = edit(vec!["exit-1".into(), "exit-2".into()]).await.unwrap();
+    assert_eq!(saved.exit_nodes, ["office-router"]);
+}
+
+#[tokio::test]
+async fn an_edit_cannot_recreate_a_removed_route() {
+    let rig = rig();
+    let route = "home".into();
+    routes::remove(&rig.egress, RemoveInput { route })
+        .await
+        .unwrap();
+    let before = stored(&rig);
+    let mut input = set_input("home", None);
+    input.expected_exit_nodes = Some(vec!["exit-1".into()]);
+    let error = routes::set(&rig.egress, input).await.unwrap_err();
+    assert_eq!(error, "conflict: the route was removed meanwhile.");
+    assert_eq!(stored(&rig), before);
+}
+
+#[tokio::test]
+async fn only_one_of_two_edits_to_the_same_list_wins() {
+    let rig = rig();
+    let edit = |node: &str| {
+        let mut input = set_input("home", None);
+        input.expected_exit_nodes = Some(vec!["exit-1".into()]);
+        input.exit_nodes.push(node.into());
+        routes::set(&rig.egress, input)
+    };
+    let (a, b) = tokio::join!(edit("a"), edit("b"));
+    let (saved, error) = match (a, b) {
+        (Ok(saved), Err(error)) | (Err(error), Ok(saved)) => (saved, error),
+        other => panic!("expected one edit to win, got {other:?}"),
+    };
+    assert!(error.starts_with("conflict:"), "{error}");
+    assert_eq!(
+        stored(&rig)["egress"]["routes"]["home"]["exit_nodes"],
+        json!(saved.exit_nodes)
+    );
+}
+
+#[tokio::test]
 async fn a_change_that_does_not_fit_saves_nothing() {
     let rig = rig();
     let before = stored(&rig);
