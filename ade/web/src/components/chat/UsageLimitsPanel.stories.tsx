@@ -16,7 +16,7 @@ const family = (name: string, accounts: object[]) => {
   const [parsed] = parseFamilies({
     harnesses: [{ id: 'made-up', name, default: 'work', accounts }],
   })
-  return { family: parsed, reading: false, failed: false }
+  return { family: parsed, reading: false, failedAt: null }
 }
 const work = { id: 'work', name: 'Work', plan: 'Pro', usage: usage(83, 41) }
 
@@ -76,7 +76,7 @@ export const NotReadJustNow: Story = {
           },
         },
       ]),
-      failed: true,
+      failedAt: Date.now(),
     },
   },
 }

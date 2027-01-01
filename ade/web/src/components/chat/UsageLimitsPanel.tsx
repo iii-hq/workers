@@ -144,7 +144,7 @@ export function UsageLimitsPanel({
   current: string | null
   onClose: () => void
 }) {
-  const { family, reading, failed } = limits
+  const { family, reading, failedAt } = limits
   // Only the words move on by themselves; figures are read on opening.
   const now = useRelativeClock(0)
   const first = current ?? family.defaultAccount
@@ -185,7 +185,9 @@ export function UsageLimitsPanel({
             account={account}
             named={!single}
             mine={account.id === first}
-            failed={failed}
+            failed={
+              failedAt !== null && !((account.usage?.asOfMs ?? 0) > failedAt)
+            }
             times={{ now }}
           />
         ))}

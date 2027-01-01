@@ -50,6 +50,8 @@ export interface AccountLimits {
 export interface AccountFamily {
   id: string
   name: string
+  /** The worker that answers for it. */
+  owner: string | null
   /** The harnesses, and iii's providers, that run on it. */
   runs: string[]
   defaultAccount: string | null
@@ -111,6 +113,7 @@ export function parseFamilies(answer: unknown): AccountFamily[] {
       {
         id,
         name: word(family.name) ?? id,
+        owner: word(family.owner),
         runs: runs.filter((run) => typeof run === 'string'),
         defaultAccount: word(family.default),
         failed: word(record(family.error).code) !== null,
@@ -228,6 +231,12 @@ export function chatAccountOf(
   if (pin.mode === 'pinned') return pin.account_id
   const inUse = word(meta.account_in_use)
   return family.accounts.some(({ id }) => id === inUse) ? inUse : null
+}
+
+/** Whether `next` only stands in for `shown`: while the worker of an agent's
+ *  accounts is away, tmux says what it knows itself, one account of its own. */
+export function standsIn(next: AccountFamily, shown: AccountFamily): boolean {
+  return next.owner === 'tmux' && shown.owner !== 'tmux'
 }
 
 /** What a chat runs on: iii's loop goes by the provider, any other by itself. */

@@ -50,6 +50,7 @@ vi.mock('./MessageList', async (importOriginal) => ({
 const FAMILY: AccountFamily = {
   id: 'garden',
   name: 'Garden',
+  owner: null,
   runs: [],
   defaultAccount: null,
   accounts: [],
@@ -59,7 +60,7 @@ vi.mock('@/hooks/use-usage-limits', () => ({
   useUsageLimits: () => {
     const [open, setOpen] = useState(true)
     return {
-      shown: open ? { family: FAMILY, reading: false, failed: false } : null,
+      shown: open ? { family: FAMILY, reading: false, failedAt: null } : null,
       open: null,
       pending: false,
       close: useCallback(() => setOpen(false), []),

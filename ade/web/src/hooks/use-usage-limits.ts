@@ -18,6 +18,7 @@ import {
   mergeFamilies,
   readFamilies,
   readUsageNow,
+  standsIn,
   withUsage,
 } from '@/lib/account-limits'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
@@ -145,8 +146,8 @@ const getFamilies = () => families
 export interface OpenUsageLimits {
   family: AccountFamily
   reading: boolean
-  /** The reading it was opened with didn't come. */
-  failed: boolean
+  /** When the reading it was opened with didn't come. Newer figures can. */
+  failedAt: number | null
 }
 
 /** `runsOn`: the harness of a chat, or the provider in iii's own loop. */
@@ -182,13 +183,14 @@ export function useUsageLimits(
     family: AccountFamily
     opening: number
     reading: boolean
-    failed: boolean
+    failedAt: number | null
   } | null>(null)
   // What is open follows the list. It closes when another model or harness was
   // picked: those limits are not this chat's.
   if (
     state &&
-    (state.runsOn !== runsOn || (family && family !== state.family))
+    (state.runsOn !== runsOn ||
+      (family && family !== state.family && !standsIn(family, state.family)))
   ) {
     setState(
       family?.id === state.family.id ? { ...state, runsOn, family } : null,
@@ -199,14 +201,14 @@ export function useUsageLimits(
     if (!family) return null
     return () => {
       const opening = ++openings
-      setState({ runsOn, family, opening, reading: true, failed: false })
-      const ended = (failed: boolean) =>
+      setState({ runsOn, family, opening, reading: true, failedAt: null })
+      const ended = (failedAt: number | null) =>
         setState((now) =>
-          now?.opening === opening ? { ...now, reading: false, failed } : now,
+          now?.opening === opening ? { ...now, reading: false, failedAt } : now,
         )
       void readFigures(family.id).then(
-        () => ended(false),
-        () => ended(true),
+        () => ended(null),
+        () => ended(Date.now()),
       )
     }
   }, [runsOn, family])

@@ -424,6 +424,48 @@ describe('usage limits', () => {
     },
   )
 
+  // Prevents: the figures of another account shown as this chat's while the worker
+  // of its accounts starts anew and tmux answers in its place.
+  it('keeps its accounts while tmux stands in for their worker', async () => {
+    const own = list()
+    Object.assign(own.harnesses[0], { owner: 'provider-openai-codex' })
+    listed = async () => own
+    await show('acp-codex')
+    await act(async () => limits.open?.())
+    const tmux = list()
+    Object.assign(tmux.harnesses[0], {
+      owner: 'tmux',
+      default: 'default',
+      accounts: [{ id: 'default', name: 'Default', usage: usage(3) }],
+    })
+    listed = async () => tmux
+    await act(async () => changed?.())
+    expect(accounts()).toHaveLength(2)
+    expect(accounts()[0]).toMatch(/^This chat · Main.*100%/)
+    own.harnesses[0].accounts.pop()
+    listed = async () => own
+    await act(async () => changed?.())
+    expect(accounts()).toHaveLength(1)
+  })
+
+  // Prevents: "couldn't be read" beside figures that came after that.
+  it('says no longer that a reading failed beside newer figures', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-25T12:00:00Z') })
+    fresh = async () => Promise.reject(new Error('timeout'))
+    await show('acp-codex')
+    await act(async () => limits.open?.())
+    expect(accounts()[0]).toContain('Couldn’t be read just now')
+    vi.setSystemTime(new Date('2026-12-25T12:00:05Z'))
+    const later = list()
+    later.harnesses[0].accounts[1].usage = usage(55)
+    listed = async () => later
+    await act(async () => changed?.())
+    expect(accounts()[0]).toContain('55%')
+    expect(accounts()[0]).not.toContain('Couldn’t be read')
+    // Nobody has read this one since.
+    expect(accounts()[1]).toContain('Couldn’t be read just now')
+  })
+
   it('says so when its agent goes away while it is being opened', async () => {
     await show('acp-codex')
     listed = async () => ({ harnesses: [] })
