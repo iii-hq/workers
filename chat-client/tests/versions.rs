@@ -9,50 +9,13 @@ use iii_chat_client::now_ms;
 use iii_chat_client::session::{Fut, Note, Remote, text};
 use iii_chat_client::store::Item;
 use iii_chat_client::view;
-use iii_chat_protocol::api::{APPEND, ENTRIES, EntriesAnswer, EntriesGet, Stored};
+use iii_chat_protocol::api::{ENTRIES, EntriesAnswer, EntriesGet, Stored};
 use iii_chat_protocol::conversation::Op;
-use iii_chat_protocol::entry::{
-    App, Body, Bookmark, Content, ENTRY_DOMAIN, Entry, Forward, Preview, Text,
-};
-use iii_chat_protocol::{Res, Signed, b64};
+use iii_chat_protocol::entry::{App, Body, Bookmark, Content, Entry, Forward, Preview, Text};
+use iii_chat_protocol::{Res, Signed};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use support::{Device, Hub, Line, as_the_first_release, people};
-
-fn id() -> String {
-    uuid::Uuid::new_v4().to_string()
-}
-
-/// An entry of `device`'s person as a later version would sign it. A content is encrypted where it has to be.
-fn from_later(device: &Device, conversation: &str, body: Value) -> (String, Signed) {
-    let known = device.session.conversation(conversation).unwrap();
-    let core = device.session.core();
-    let (id, machine) = (id(), core.keys.id());
-    let body = if known.kind.sealed() && body["is"] == "open" {
-        let (epoch, key) = core.current_key(&known).unwrap().ok().unwrap();
-        let context = format!(
-            "chat/content/v1|{conversation}|{epoch}|{}|{machine}|{id}",
-            core.me
-        );
-        let plain = body["content"].to_string();
-        let (nonce, data) = key.encrypt(&context, plain.as_bytes()).unwrap();
-        json!({ "is": "sealed", "epoch": epoch, "nonce": b64(&nonce), "data": b64(&data) })
-    } else {
-        body
-    };
-    let entry = json!({ "v": 1, "conversation": conversation, "id": id, "person": core.me,
-        "machine": machine, "at": now_ms(), "body": body });
-    let signed = Signed::make(&core.keys, ENTRY_DOMAIN, &entry).unwrap();
-    (id, signed)
-}
-
-async fn write_later(device: &Device, conversation: &str, content: Value) -> String {
-    let body = json!({ "is": "open", "content": content });
-    let (id, signed) = from_later(device, conversation, body);
-    let append = json!({ "entry": signed, "keys": [] });
-    device.line.call(APPEND, append).await.unwrap();
-    id
-}
+use support::{Device, Hub, Line, as_the_first_release, from_later, people, write_later};
 
 fn arrived(device: &Device) -> Vec<String> {
     let mut notes = device.notes.lock().unwrap();

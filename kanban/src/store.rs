@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::KanbanConfig;
+use crate::session_links::Caller;
 use crate::shared::Shared;
 use crate::stages::Stages;
 
@@ -124,6 +125,10 @@ pub struct Activity {
     /// The turn of that session (`iii.message.id`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    /// The harness told which session it was. Without it the call only said so, as an agent outside iii does and any
+    /// agent could, or the entry is older than this field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_known: bool,
     #[serde(flatten)]
     #[schemars(skip)]
     pub extra: Extra,
@@ -318,6 +323,9 @@ pub struct PlanWriter {
     pub session_id: String,
     pub by: String,
     pub at: String,
+    /// See [`Activity::session_known`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub known: bool,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -341,7 +349,7 @@ impl Plan {
     }
 
     /// Stamp a write of the caller's.
-    pub fn written(&mut self, session_id: Option<String>, by: &str, at: &str) {
+    pub fn written(&mut self, caller: Option<Caller>, by: &str, at: &str) {
         // A plan written by hand may name its session here alone.
         if let Some(last) = self.session_id.take().filter(|_| self.writers.is_empty()) {
             self.writers.push(PlanWriter {
@@ -351,17 +359,24 @@ impl Plan {
                 ..PlanWriter::default()
             });
         }
-        if let Some(session_id) = &session_id {
-            let known = self
-                .writers
-                .iter()
-                .position(|writer| writer.session_id == *session_id);
-            let known = known.map(|index| self.writers.remove(index));
+        let session_id = caller.as_ref().map(|caller| caller.session_id.clone());
+        if let Some(Caller {
+            session_id, known, ..
+        }) = caller
+        {
+            // What only says it is a session doesn't take the place of what is known to be it.
+            let mut before = None;
+            self.writers.retain(|writer| {
+                let same = writer.session_id == session_id && (known || !writer.known);
+                before = before.take().or(same.then(|| writer.clone()));
+                !same
+            });
             self.writers.push(PlanWriter {
-                session_id: session_id.clone(),
+                session_id,
                 by: by.to_string(),
                 at: at.to_string(),
-                ..known.unwrap_or_default()
+                known,
+                ..before.unwrap_or_default()
             });
             let old = self.writers.len().saturating_sub(MAX_WRITERS);
             self.writers.drain(..old);
@@ -887,6 +902,7 @@ struct Kept {
 pub struct BoardStore {
     config: ConfigCell,
     write_lock: tokio::sync::Mutex<()>,
+    written: Arc<tokio::sync::Notify>,
     kept: std::sync::Mutex<Option<Kept>>,
 }
 
@@ -902,12 +918,18 @@ impl BoardStore {
         Self {
             config,
             write_lock: tokio::sync::Mutex::new(()),
+            written: Default::default(),
             kept: std::sync::Mutex::new(None),
         }
     }
 
     pub fn config(&self) -> KanbanConfig {
         config_snapshot(&self.config)
+    }
+
+    /// Notified after every write of the board or of its plans; for one listener.
+    pub fn written(&self) -> Arc<tokio::sync::Notify> {
+        self.written.clone()
     }
 
     pub async fn read(&self) -> Result<Board, String> {
@@ -1014,15 +1036,16 @@ impl Exclusive<'_> {
         }
         kept.board.plans = kept.plans.plans();
         *self.store.kept() = Some(kept);
+        self.store.written.notify_one();
         Ok(result)
     }
 
     /// Put another board in place of the whole file, which nothing reads
     /// first: it may be a broken one. The plans of the tickets stay.
     pub async fn replace(&self, board: &Board) -> Result<(), String> {
-        write_board(&self.store.config().board_file(), board)
-            .await
-            .map(drop)
+        write_board(&self.store.config().board_file(), board).await?;
+        self.store.written.notify_one();
+        Ok(())
     }
 }
 

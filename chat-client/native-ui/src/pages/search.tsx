@@ -3,7 +3,6 @@
  * chips; typed ones become chips, too. All of it goes to the worker as one line of text.
  */
 import {
-  Avatar,
   Button,
   batch,
   Chip,
@@ -14,8 +13,8 @@ import {
   createSignal,
   EmptyState,
   For,
-  type IconName,
   iii,
+  type JsonObject,
   List,
   ListRow,
   on,
@@ -53,11 +52,11 @@ import {
   without,
 } from '../../../ui/src/query'
 import { place as placeOf } from '../../../ui/src/telling'
-import type { Conversation, Filter, Hit, Hits, Person, Sent, SentItem } from '../api'
+import type { Filter, Hit, Hits, Person, Sent, SentItem } from '../api'
 import { openConversation, showAt } from '../links'
 import { lineOf, named } from '../names'
 import { More, NoRows, paged } from '../paged'
-import { LEAD, Section } from '../parts'
+import { Face, Lead, type Look, lookOf, lookOfPerson, NO_LOOK, Section } from '../parts'
 import { type SentLine, SentRow, sentKey, sentLine } from '../sent'
 import { conversations, me, openWith, outside, people, status } from '../state'
 import { place } from '../when'
@@ -70,19 +69,17 @@ const many = (label: string, count: number | null | undefined) =>
   count ? `${label} ${count > 99 ? '99+' : count}` : label
 
 /** 0: a message, 1: a file or a link, 2: a person. */
-interface Found extends SentLine {
+interface Found extends Omit<SentLine, 'icon'>, Look {
   kind: 0 | 1 | 2
-  who: string
 }
 
 const NONE: Found = {
+  ...NO_LOOK,
   key: '',
   kind: 0,
   title: '',
   subtitle: '',
-  who: '',
   at: 0,
-  icon: 'file',
   picture: null,
   hasPicture: false,
   hasTile: false,
@@ -97,22 +94,15 @@ function said({ message: m }: Hit, words: readonly string[]): string {
     .join('')
 }
 
-const glyphOf = (c: Conversation): { who: string; icon: IconName | null; shape: 'circle' | 'rounded' } => {
-  const alone = c.kind === 'direct' && c.people.length <= 2
-  return {
-    who: alone ? c.title : '',
-    icon: alone ? null : c.kind === 'direct' ? 'users' : c.kind === 'private' ? 'lock' : 'hash',
-    shape: c.kind === 'direct' ? 'circle' : 'rounded',
-  }
-}
-
-export function SearchPage() {
+/** `in`: the conversation that is looked through. */
+export function SearchPage(props: { params: JsonObject }) {
+  const inside = placesFor(conversations(), me()?.name ?? '', '').find((p) => p.conversation.id === props.params.in)
   const [words, setWords] = createSignal('')
-  const [chosen, setChosen] = createSignal<readonly string[]>([])
+  const [chosen, setChosen] = createSignal<readonly string[]>(inside ? [inside.filter] : [])
   const [tab, setTab] = createSignal(0)
   const [choosing, setChoosing] = createSignal<ChipOf | null>(null)
   /** What is asked, a moment after the last letter. The chips come first: open quotes in the words do not touch them. */
-  const [query, setQuery] = createSignal('')
+  const [query, setQuery] = createSignal(inside?.filter ?? '')
   const whole = () => [...chosen(), words().trim()].filter(Boolean).join(' ')
   let wait: ReturnType<typeof setTimeout> | undefined
   const ask = () => {
@@ -184,7 +174,7 @@ export function SearchPage() {
               kind: 2,
               title: p.me ? `${p.display_name} (you)` : p.display_name,
               subtitle: p.in_chat ? `@${p.name}` : 'Has not opened the chat yet',
-              who: p.display_name,
+              ...lookOfPerson(p),
             }))
           : [],
       )
@@ -195,7 +185,7 @@ export function SearchPage() {
         key: hit.message.id,
         title: said(hit, marks()),
         subtitle: `${hit.message.mine ? 'You' : hit.message.person.display_name} · ${placeOf(hit.kind, hit.title, hit.message.person.display_name)}`,
-        who: hit.message.person.display_name,
+        ...lookOfPerson(hit.message.person),
         at: hit.message.at,
       })),
     )
@@ -262,7 +252,7 @@ export function SearchPage() {
               title={c.title}
               subtitle={c.archived ? 'Archived' : c.member ? c.topic : 'Not joined'}
               chevron
-              leading={<Avatar name={glyphOf(c).who} icon={glyphOf(c).icon} shape={glyphOf(c).shape} size={LEAD} />}
+              leading={<Lead row={lookOf(c)} />}
               onPress={() => {
                 keep()
                 openConversation(c.id)
@@ -277,7 +267,7 @@ export function SearchPage() {
               title={p.display_name}
               subtitle={`@${p.name}`}
               chevron
-              leading={<Avatar name={p.display_name} size={LEAD} />}
+              leading={<Face of={p} />}
               onPress={() => write(p)}
             />
           )}
@@ -368,8 +358,8 @@ export function SearchPage() {
               title={row.title}
               titleLines={2}
               subtitle={row.subtitle}
-              leading={<Avatar name={row.who} size={LEAD} />}
-              trailing={<Timestamp at={row.at} style="short" role="small" tone="faint" />}
+              leading={<Lead row={row} />}
+              trailing={<Timestamp at={row.at} style="short" role="codeSmall" tone="faint" />}
               onPress={open}
             />
           ),
@@ -378,7 +368,7 @@ export function SearchPage() {
             <ListRow
               title={row.title}
               subtitle={row.subtitle}
-              leading={<Avatar name={row.who} size={LEAD} />}
+              leading={<Lead row={row} />}
               onPress={(item: Found) => {
                 const p = people().find((one) => one.name === item.key)
                 if (p) write(p)
@@ -434,6 +424,7 @@ export function SearchPage() {
   )
 }
 
+const SMALL = 28
 /** Rows in a Sheet: it brings its own sides. */
 const IN = [8, 0] as const
 const MOST = 40
@@ -441,28 +432,23 @@ const MOST = 40
 /** Who, where, or what with. */
 function Rows(props: { of: 'from' | 'in' | 'has'; onChoose: (filter: string) => void }) {
   const [text, setText] = createSignal('')
-  const options = (): { key: string; title: string; who: string; icon: IconName | null; round: boolean }[] => {
+  const options = (): { key: string; title: string; look: Look }[] => {
     if (props.of === 'has')
       return HAS.map((h) => ({
         key: h.filter,
         title: h.label,
-        who: '',
-        icon: h.label === 'Link' ? 'link' : h.label === 'Pin' ? 'pin' : 'file',
-        round: false,
+        look: { ...NO_LOOK, icon: h.label === 'Link' ? 'link' : h.label === 'Pin' ? 'pin' : 'file' },
       }))
     if (props.of === 'from')
       return peopleFor(people(), text()).map((p) => ({
         key: `from:@${p.name}`,
         title: p.me ? `${p.display_name} (you)` : p.display_name,
-        who: p.display_name,
-        icon: null,
-        round: true,
+        look: lookOfPerson(p, SMALL),
       }))
     return placesFor(conversations(), me()?.name ?? '', text()).map(({ conversation: c, filter }) => ({
       key: filter,
       title: c.title,
-      ...glyphOf(c),
-      round: c.kind === 'direct',
+      look: lookOf(c, SMALL),
     }))
   }
   return (
@@ -486,7 +472,7 @@ function Rows(props: { of: 'from' | 'in' | 'has'; onChoose: (filter: string) => 
                 testTag={`choose ${o.key}`}
                 padding={IN}
                 title={o.title}
-                leading={<Avatar name={o.who} icon={o.icon} shape={o.round ? 'circle' : 'rounded'} size={28} />}
+                leading={<Lead row={o.look} size={SMALL} />}
                 onPress={() => props.onChoose(o.key)}
               />
             )}
