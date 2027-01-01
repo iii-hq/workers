@@ -1351,7 +1351,14 @@ async fn a_conversation_an_agent_opens_counts_with_its_own() {
         let opens = async |by: &str| -> String {
             let sent = match way {
                 "itself" => {
-                    Box::pin(send::handle_from_invoke(&fake.deps, request(), by, true)).await
+                    Box::pin(send::handle_from_invoke(
+                        &fake.deps,
+                        request(),
+                        by,
+                        true,
+                        None,
+                    ))
+                    .await
                 }
                 "a queue" => {
                     let mut call = made_by("queue");

@@ -194,10 +194,12 @@ pub async fn run_catalog(deps: Arc<Deps>) {
         deps.kicks.catalog.notified().await;
         let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
         let read = crate::discovery::refresh(&deps.iii, &deps.functions, timeout_ms).await;
-        tracing::debug!(
-            count = read.count,
-            "function-registry cache refreshed on worker announce"
-        );
+        if read.listed {
+            tracing::debug!(
+                count = read.count,
+                "function-registry cache refreshed on worker announce"
+            );
+        }
         // A shell back from a restart is only known to answer from here on.
         deps.kicks.background.notify_one();
         crate::skills::refresh(&deps.iii, &deps.skills, timeout_ms).await;
