@@ -13,6 +13,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::check;
+use super::events::{Change, Changed};
 use super::own::{self, Adapter, Own};
 use super::page::Program;
 use super::seal::Seal;
@@ -31,6 +32,8 @@ pub(super) const PREFIX: &str = "reg-";
 /// The versions of one agent. Each has a folder of its own.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Versions {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) revision: String,
     #[serde(default)]
     pub(super) updates: Updates,
     /// The one that starts.
@@ -248,18 +251,32 @@ impl Record {
     pub(super) async fn change<T>(
         &self,
         host: &dyn Host,
+        kind: Change,
         change: impl FnOnce(&mut All) -> Result<T, String>,
     ) -> Result<T, String> {
         let _one = self.changing.lock().await;
-        let mut all = self.read(host).await?;
-        let before = serde_json::to_value(&all).map_err(|e| e.to_string())?;
+        let before = self.read(host).await?;
+        let mut all = before.clone();
         let given = change(&mut all)?;
         all.retain(|_, versions| versions.all().next().is_some());
+        let mut events = Vec::new();
+        for (id, versions) in &mut all {
+            let old = before.get(id);
+            if old != Some(&*versions) {
+                events.push(Changed::stored(id, kind, old, Some(versions)));
+            }
+        }
+        for (id, old) in &before {
+            if !all.contains_key(id) {
+                events.push(Changed::stored(id, kind, Some(old), None));
+            }
+        }
         let value = serde_json::to_value(&all).map_err(|e| e.to_string())?;
         let stored = private_set(host, SCOPE, KEY, value.clone()).await;
         if let Err(error) = stored {
             // The state worker can have taken it, and only not have answered,
             // or not have written it to the disk.
+            let before = serde_json::to_value(&before).map_err(|e| e.to_string())?;
             let back = private_restore(host, SCOPE, KEY, &value, &before).await;
             // Never cleared here: an earlier write can still be the one the
             // state has.
@@ -270,6 +287,10 @@ impl Record {
         }
         self.unsure.store(false, Ordering::SeqCst);
         self.hold(all);
+        drop(_one);
+        for event in events {
+            event.emit(host).await;
+        }
         Ok(given)
     }
 

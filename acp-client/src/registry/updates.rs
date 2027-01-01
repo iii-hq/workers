@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::check;
+use super::events::Change;
 use super::page::{Page, Program, Way, without_query};
 use super::record::{Version, Yes};
 use super::unpack::Form;
@@ -102,7 +103,7 @@ impl Manager {
             return Ok(());
         }
         self.installed
-            .change(host, |all| {
+            .change(host, Change::Candidate, |all| {
                 for (id, before, state) in changes {
                     if let Some(current) = all.get_mut(&id)
                         && *current == before

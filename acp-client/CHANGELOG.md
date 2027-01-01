@@ -18,8 +18,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   Mac only after a second yes when nobody signed it, and chats can use it
   once the person has seen it. Updates are off by default. Before each start
   its files are compared with what was installed.
-  How an install goes on is told through `acp-client::registry::on-changed`,
-  and each version keeps from which connection the yes to it came.
+  Each version keeps from which connection the yes to it came.
+  `acp-client::registry::on-changed` reports install steps and saved changes,
+  including automatic updates, failed first starts and going back. Each
+  change keeps its `event_id` when delivered again.
 - **Update by itself** lets one installed agent take a newer release while
   idle, after three days with the same checksum. Going back or a failed
   first start turns it off. This works for downloads and npm packages.

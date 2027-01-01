@@ -851,7 +851,9 @@ async fn each_step_of_an_install_is_told() {
     at(&worker, Step::Unsigned).await;
     let steps = || {
         let calls = desk.host.calls().into_iter();
-        let told = calls.filter(|(id, _)| id == "acp-client::registry::on-changed");
+        let told = calls.filter(|(id, event)| {
+            id == "acp-client::registry::on-changed" && event["kind"] == "step"
+        });
         told.map(|(_, now)| now["step"].clone())
             .collect::<Vec<Value>>()
     };

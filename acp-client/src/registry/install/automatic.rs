@@ -11,6 +11,7 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use super::priority::interruptible;
 use super::{ANOTHER, Installs, Run, UNKNOWN, Yes, lock, persons};
 use crate::manager::Manager;
+use crate::registry::events::Change;
 use crate::registry::record::{PREFIX, Version, Versions, key};
 use crate::registry::updates::{self, DAY, Updates};
 use crate::registry::{Agent, Platform};
@@ -47,7 +48,7 @@ impl Manager {
         persons(&req.session_id)?;
         let agreed = req.enabled.then(Yes::now);
         self.installed
-            .change(self.host().as_ref(), |all| {
+            .change(self.host().as_ref(), Change::Updates, |all| {
                 let versions = all.get_mut(&req.id).ok_or(UNKNOWN)?;
                 let now = versions.now.as_ref().ok_or(UNKNOWN)?;
                 if now.fingerprint != req.fingerprint {
@@ -212,7 +213,7 @@ impl Manager {
             }
             if self.try_start(&run, id, &version).await.is_err() {
                 if !self.is_closing() && !*stop.borrow() {
-                    self.installed.change(self.host().as_ref(), |all| {
+                    self.installed.change(self.host().as_ref(), Change::UpdateFailed, |all| {
                         let v = all.get_mut(id).ok_or(UNKNOWN)?;
                         if *stop.borrow() {
                             return Err(super::STOPPED.into());
@@ -239,7 +240,7 @@ impl Manager {
             version.updated_from = Some(old.version.clone());
             version.agreed = state.agreed.clone();
             version.installed_at_ms = clock();
-            self.installed.change(self.host().as_ref(), |all| {
+            self.installed.change(self.host().as_ref(), Change::Updated, |all| {
                 let v = all.get_mut(id).ok_or(UNKNOWN)?;
                 if *stop.borrow() {
                     return Err(super::STOPPED.into());
@@ -279,7 +280,7 @@ impl Manager {
             return Ok(());
         }
         self.installed
-            .change(self.host().as_ref(), |all| {
+            .change(self.host().as_ref(), Change::Candidate, |all| {
                 let v = all.get_mut(id).ok_or(UNKNOWN)?;
                 if v != before {
                     return Err(ANOTHER.into());

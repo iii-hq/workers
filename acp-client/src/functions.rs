@@ -18,9 +18,9 @@ use crate::options::{OptionsGet, OptionsReset, OptionsSet};
 use crate::permission::AnswerRequest;
 use crate::preview::{PreviewRequest, PreviewResponse};
 use crate::reconcile::{Wanted, WantedSet};
+use crate::registry::events::Changed;
 use crate::registry::install::{
-    AgentRequest, AnswerRequest as StartAnswer, InstallRequest, Progress, UpdatesRequest,
-    VersionRequest,
+    AgentRequest, AnswerRequest as StartAnswer, InstallRequest, UpdatesRequest, VersionRequest,
 };
 use crate::registry::shelf::{ListRequest, ShowRequest};
 use crate::runtime::{AdoptRequest, CancelRequest, ReleaseRequest, SteerRequest, TurnRequest};
@@ -450,11 +450,12 @@ fn register_installs(iii: &IIIClient, manager: &Arc<Manager>) {
     );
     iii.register_function(
         REGISTRY_ON_CHANGED,
-        RegisterFunction::new_async(|_: Progress| async { Ok::<_, Error>(json!({})) })
+        RegisterFunction::new(|event: Changed| Ok::<_, Error>(event))
             .description(
-                "Called by acp-client, to observe, as an install of an agent goes on, with what acp-client::registry::status answers then. Quick steps can be left out, and two close ones can arrive the other way round: status has the current one. Does nothing.",
+                "Observe first, then read acp-client::registry::installed. Nothing is replayed. Filter on input.id and input.kind: step carries install progress, stored names a saved change in input.change. Steps can be skipped or arrive out of order. Read acp-client::registry::status for the current step. The same change keeps its event_id.",
             )
-            .metadata(internal()),
+            .metadata(internal())
+            .private(),
     );
     let m = manager.clone();
     iii.register_function(

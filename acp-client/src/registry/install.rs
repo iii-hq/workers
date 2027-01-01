@@ -10,11 +10,13 @@ use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
+use uuid::Uuid;
 
 use super::bring::{Arrived, Unfinished, bring};
+use super::events::{Change, Changed};
 use super::page::{Page, Program, Way};
 pub use super::record::Yes;
 use super::record::{Version, Versions, folder_of, key};
@@ -24,7 +26,6 @@ use super::updates::{Source, Updates};
 use super::{Agent, Platform, unpack};
 use crate::builtin::iii_cli_env;
 use crate::cache::ProbeStatus;
-use crate::functions::REGISTRY_ON_CHANGED;
 use crate::host::Host;
 use crate::manager::Manager;
 use crate::probe::probe;
@@ -211,6 +212,7 @@ pub(crate) struct Installs {
 }
 
 struct Run {
+    id: Uuid,
     progress: watch::Sender<Progress>,
     /// Set while it waits for the second yes.
     answer: Mutex<Option<oneshot::Sender<bool>>>,
@@ -227,6 +229,7 @@ impl Step {
 impl Run {
     fn new(page: &Page, program: &Program) -> Self {
         Self {
+            id: Uuid::new_v4(),
             progress: watch::Sender::new(Progress {
                 id: page.id.clone(),
                 name: page.name.clone(),
@@ -283,15 +286,16 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Tells whoever observes it each step of an install, not each byte. Of steps
 /// that follow at once only the last.
-async fn tell_steps(host: Arc<dyn Host>, mut progress: watch::Receiver<Progress>) {
+async fn tell_steps(host: Arc<dyn Host>, run: Uuid, mut progress: watch::Receiver<Progress>) {
     let mut told = None;
     loop {
         let now = progress.borrow_and_update().clone();
-        if told != Some(now.step) {
-            told = Some(now.step);
-            host.emit(REGISTRY_ON_CHANGED, json!(now)).await;
+        let step = now.step;
+        if told != Some(step) {
+            told = Some(step);
+            Changed::step(run, now).emit(host.as_ref()).await;
         }
-        if now.step.is_last() || progress.changed().await.is_err() {
+        if step.is_last() || progress.changed().await.is_err() {
             return;
         }
     }
@@ -337,7 +341,11 @@ impl Manager {
             }
             runs.insert(page.id.clone(), run.clone());
         }
-        tokio::spawn(tell_steps(self.host().clone(), run.progress.subscribe()));
+        tokio::spawn(tell_steps(
+            self.host().clone(),
+            run.id,
+            run.progress.subscribe(),
+        ));
         let (manager, started) = (self.clone(), run.now());
         tokio::spawn(async move {
             let _manual = manual;
@@ -422,7 +430,7 @@ impl Manager {
         self.goes_on(run)?;
         let host = self.host().as_ref();
         self.installed
-            .change(host, |all| {
+            .change(host, Change::Waiting, |all| {
                 all.entry(page.id.clone()).or_default().new = Some(version);
                 Ok(())
             })
@@ -636,7 +644,7 @@ impl Manager {
             |v: &Option<Version>| v.as_ref().is_some_and(|v| v.fingerprint == req.fingerprint);
         let yes = Yes::now();
         let damaged = self.damaged_now(&req.id).await;
-        self.change_installed(&req.id, |versions| {
+        self.change_installed(&req.id, Change::Seen, |versions| {
             if meant(&versions.new) {
                 let damaged = match damaged {
                     Err(why) if versions.has_to_drop_one() => return Err(why),
@@ -703,7 +711,7 @@ impl Manager {
         let own = self.options.registry.own;
         // Both stay when nobody can tell: nothing is lost with that.
         let damaged = self.damaged_now(&req.id).await.unwrap_or_default();
-        self.change_installed(&req.id, |versions| {
+        self.change_installed(&req.id, Change::Back, |versions| {
             let before = versions
                 .before
                 .take()
@@ -739,7 +747,7 @@ impl Manager {
         if let Some(run) = &run {
             run.stop().await;
         }
-        let removed = self.change_installed(&req.id, |versions| {
+        let removed = self.change_installed(&req.id, Change::Removed, |versions| {
             *versions = Default::default();
             Ok(())
         });
@@ -758,11 +766,12 @@ impl Manager {
     async fn change_installed(
         self: &Arc<Self>,
         id: &str,
+        kind: Change,
         change: impl FnOnce(&mut Versions) -> Result<(), String>,
     ) -> Result<(), String> {
         let host = self.host().as_ref();
         self.installed
-            .change(host, |all| change(all.get_mut(id).ok_or(UNKNOWN)?))
+            .change(host, kind, |all| change(all.get_mut(id).ok_or(UNKNOWN)?))
             .await?;
         // Ends what ran and is no more, and offers what is new.
         self.reapply().await;

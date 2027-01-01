@@ -3,6 +3,8 @@
 use super::*;
 use acp_client::registry::install::InstalledAgent;
 
+#[path = "events.rs"]
+mod events;
 #[path = "updates/priority.rs"]
 mod priority;
 #[path = "updates/record.rs"]

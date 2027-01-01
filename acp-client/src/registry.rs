@@ -17,6 +17,7 @@ use crate::config::{CLAUDE_CODE_ADAPTER, CLAUDE_CODE_ADAPTER_ENV};
 
 mod bring;
 mod check;
+pub(crate) mod events;
 pub mod fetch;
 pub mod install;
 pub mod npm;
