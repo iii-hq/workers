@@ -832,7 +832,12 @@ slack::files::info  asks
 slack::files::list  asks
 slack::files::read  asks
 slack::files::upload  each time
+slack::message::on-event  asks
+slack::message::unwatch  asks
+slack::message::watch  asks
+slack::message::watch-status  asks
 slack::notify  each time
+slack::on-message  asks
 slack::on-message-added  asks
 slack::on-message-updated  asks
 slack::on-pending-created  asks
