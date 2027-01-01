@@ -206,3 +206,24 @@ describe('what the node guard refuses', () => {
     expect(panels()[0]).toContain('and restart the worker')
   })
 })
+
+describe('the Account section', () => {
+  it('shows each part that can be read, and says in its place which cannot', async () => {
+    const { now } = await open({ 'tailscale::accounts::list': new Error('profiles access denied') })
+    await click('Account')
+    expect(panels()).toEqual(['The accounts could not be read: profiles access denied'])
+    expect(page.textContent).not.toContain('No account signed in')
+    expect(page.textContent).toContain('1.98.0-long')
+    expect(page.textContent).toContain('Enabled')
+
+    now['tailscale::accounts::list'] = answers()['tailscale::accounts::list']
+    now['tailscale::lock::status'] = new Error('no lock here')
+    now['tailscale::version'] = new Error('no answer')
+    await click('Reload accounts')
+    expect(panels()).toEqual([])
+    expect(page.textContent).toContain('me@example.com')
+    expect(page.textContent).toContain('Could not be read: no lock here')
+    expect(page.textContent).toContain('Could not be read: no answer')
+    expect(page.textContent).not.toContain('up to date')
+  })
+})

@@ -615,20 +615,23 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
   const [accounts, setAccounts] = useState<Account[] | null>(null)
   const [lock, setLock] = useState<LockStatus | null>(null)
   const [version, setVersion] = useState<Version | null>(null)
+  /** Why a part of the section could not be read. */
+  const [unread, setUnread] = useState<{ accounts?: string; lock?: string; version?: string }>({})
 
   const loadAccount = useCallback(async () => {
-    try {
-      const [nextAccounts, nextLock, nextVersion] = await Promise.all([
-        call<{ accounts: Account[] }>('tailscale::accounts::list'),
-        call<LockStatus>('tailscale::lock::status'),
-        call<Version>('tailscale::version', { check_upstream: true }),
-      ])
-      setAccounts(nextAccounts.accounts)
-      setLock(nextLock)
-      setVersion(nextVersion)
-    } catch (cause) {
-      setError(errorMessage(cause))
+    const read = async <T,>(part: keyof typeof unread, reading: Promise<T>, show: (value: T | null) => void) => {
+      const [value, problem] = await reading.then(
+        (answer) => [answer, undefined] as const,
+        (cause) => [null, errorMessage(cause)] as const,
+      )
+      show(value)
+      setUnread((before) => ({ ...before, [part]: problem }))
     }
+    await Promise.all([
+      read('accounts', call<{ accounts: Account[] }>('tailscale::accounts::list'), (next) => setAccounts(next?.accounts ?? null)),
+      read('lock', call<LockStatus>('tailscale::lock::status'), setLock),
+      read('version', call<Version>('tailscale::version', { check_upstream: true }), setVersion),
+    ])
   }, [call])
 
   useEffect(() => {
@@ -640,6 +643,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
       act(async () => {
         const result = await call<{ accounts: Account[] }>('tailscale::accounts::switch', { account: id })
         setAccounts(result.accounts)
+        setUnread((before) => ({ ...before, accounts: undefined }))
         return 'Switched account.'
       }),
     [act, call],
@@ -1339,7 +1343,9 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                 </IconButton>
               }
             >
-              {accounts === null ? (
+              {unread.accounts ? (
+                <StatusPanel variant="alert" headline="The accounts could not be read" detail={unread.accounts} />
+              ) : accounts === null ? (
                 <LoadingRows rows={2} />
               ) : accounts.length === 0 ? (
                 <EmptyState icon={User} title="No account signed in" description="Sign in to add this device to a tailnet." action={refused('login') ? undefined : { label: 'Sign in', onClick: () => void login() }} />
@@ -1371,7 +1377,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
             </SectionCard>
 
             <SectionCard title="Client">
-              {version || lock ? (
+              {version || lock || unread.version || unread.lock ? (
                 <dl className="ts-facts">
                   <div>
                     <dt>Version</dt>
@@ -1379,11 +1385,11 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                   </div>
                   <div>
                     <dt>Latest release</dt>
-                    <dd className="ts-mono">{version?.upstream ?? (version ? 'up to date' : '–')}</dd>
+                    <dd className="ts-mono">{unread.version ? `Could not be read: ${unread.version}` : (version?.upstream ?? (version ? 'up to date' : '–'))}</dd>
                   </div>
                   <div>
                     <dt>Tailnet lock</dt>
-                    <dd>{lock ? (lock.enabled ? `Enabled${lock.node_signed === false ? ' · this node is not signed' : ''}` : 'Not enabled') : '–'}</dd>
+                    <dd>{unread.lock ? `Could not be read: ${unread.lock}` : lock ? (lock.enabled ? `Enabled${lock.node_signed === false ? ' · this node is not signed' : ''}` : 'Not enabled') : '–'}</dd>
                   </div>
                   {lock?.node_key && (
                     <div>
