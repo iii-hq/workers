@@ -202,6 +202,10 @@
               "null"
             ]
           },
+          "drop_if_refused": {
+            "description": "The message is for now or not at all. In another harness, a turn refused before its agent got the message (its account could not be read, say) then holds no later message back, and neither a later send nor `harness::retry` hands this one over again. iii's own loop never holds one back.",
+            "type": "boolean"
+          },
           "force": {
             "description": "Only with a `/compact` message: compact even when the conversation still fits, keeping only the last exchange verbatim. Ignored on a prompt.",
             "type": [
@@ -355,6 +359,10 @@
               }
             ],
             "description": "The message was said aloud and its reply will be read aloud. In a side chat a notice asks for a short reply that names file and line; anywhere else it changes nothing. Such a message never answers a question of the agent: that takes a tap."
+          },
+          "when_free": {
+            "description": "Send only when the chat is free. Otherwise returns accepted: false, busy: true and open_asks.",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -584,6 +592,9 @@
       "accepted": {
         "type": "boolean"
       },
+      "busy": {
+        "type": "boolean"
+      },
       "compaction": {
         "anyOf": [
           {
@@ -602,10 +613,25 @@
           "null"
         ]
       },
+      "entry_id": {
+        "description": "With `queued`: the id the waiting message has in the queue and will have in the transcript. `harness::unqueue` takes it back by this id until a turn has it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "merged": {
         "description": "True when folded into an in-flight turn (steering).",
         "type": [
           "boolean",
+          "null"
+        ]
+      },
+      "open_asks": {
+        "format": "uint",
+        "minimum": 0.0,
+        "type": [
+          "integer",
           "null"
         ]
       },
@@ -636,8 +662,7 @@
     },
     "required": [
       "accepted",
-      "session_id",
-      "turn_id"
+      "session_id"
     ],
     "title": "SendResponse",
     "type": "object"

@@ -81,7 +81,12 @@ describe('listSessions', () => {
     expect(call.mock.calls).toEqual([
       [
         'session::list',
-        { limit: 200, order: 'updated_desc', archived: 'exclude' },
+        {
+          limit: 200,
+          order: 'updated_desc',
+          archived: 'exclude',
+          chat_list: true,
+        },
         { timeoutMs: 10_000 },
       ],
     ])
@@ -99,6 +104,7 @@ describe('listSessions', () => {
       limit: 200,
       order: 'updated_desc',
       archived: 'exclude',
+      chat_list: true,
       kinds: ['user'],
       roots: true,
       side_chats: false,

@@ -145,6 +145,11 @@ export const isUntold = (run: Run): boolean => run.brief && (isBad(run.status) |
 
 /** Why a run did not go well, or how it went, in a sentence or two. */
 export function noteOf(run: Run, clock: Clock): string {
+  if (run.webhook) {
+    if (run.status === 'skipped') return 'From a webhook. Nothing was called.'
+    if (run.status === 'ok' && !run.quiet) return 'From a webhook.'
+    return `From a webhook. ${noteOf({ ...run, webhook: false }, clock)}`
+  }
   const times =
     run.count > 1 && run.until !== null ? ` (${count(run.count, 'time')}, until ${stamp(clock, run.until)})` : ''
   if (isUntold(run) && !run.error) return run.onRequest ? 'Reading who asked…' : 'Reading why…'
@@ -154,7 +159,7 @@ export function noteOf(run: Run, clock: Clock): string {
   }
   switch (run.status) {
     case 'blocked':
-      return `The agent that made this schedule may not make this call any more: ${run.error ?? 'the harness refused it'}. Nothing was called.`
+      return `This call is not allowed: ${(run.error ?? 'the harness refused it').replace(/\.$/, '')}. Nothing was called.`
     case 'interrupted':
       return `${sentence(run.error ?? 'the engine or the cron worker stopped before the answer')}. It may have done its work or not, and is not run again by itself.`
     case 'skipped':
@@ -168,6 +173,8 @@ export function noteOf(run: Run, clock: Clock): string {
     case 'sent':
       return 'The tick went out. Whoever listens does not say how it went.'
     default: {
+      if (run.nothingToDo) return run.reason ? `Nothing to do: ${run.reason.replace(/\.$/, '')}.` : 'Nothing to do.'
+      if (run.quiet) return 'It found nothing to report.'
       const late =
         run.scheduledAt !== null && run.startedAt !== null ? Math.max(0, run.startedAt - run.scheduledAt) : null
       if (run.late) return 'Run once for the times missed while this was off.'

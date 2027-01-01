@@ -55,6 +55,10 @@ pub fn build_manifest() -> ModuleManifest {
                 private: true,
                 ..function::<CronTick, CronTick>(ON_TICK_FN, ON_TICK_DESCRIPTION)
             },
+            function::<crate::webhook::Request, Value>(
+                crate::webhook::RECEIVE,
+                crate::webhook::DESCRIPTION,
+            ),
             function::<schedules::ListRequest, schedules::ListResponse>(
                 schedules::LIST_FN,
                 schedules::LIST_DESCRIPTION,
@@ -158,7 +162,7 @@ mod tests {
             ),
             (
                 "cron::schedules::create",
-                serde_json::json!(["expression", "name", "target"]),
+                serde_json::json!(["name", "target"]),
             ),
             ("cron::schedules::update", serde_json::json!(["id"])),
             ("cron::schedules::resume", serde_json::json!(["id"])),

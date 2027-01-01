@@ -150,11 +150,14 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 
 // session::list — pagination + filters.
 { limit?, cursor?, status?, metadata?, order?, kinds?, harnesses?, roots?, side_chats?,
-  archived?, include_size?, include_totals? }
+  archived?, chat_list?, include_size?, include_totals? }
   -> { sessions: (SessionMeta & { size?: SessionSize })[], next_cursor?, totals?: { count, bytes? } }
 //   order: "created_asc" | "created_desc" | "updated_desc" (default)
 //          | "archived_desc" (own metadata.archived_at newest first, then updated_at, then id;
 //            unarchived last) | "size_desc" (tree size largest first, then id)
+//   chat_list: true with updated_desc sorts a quiet turn by metadata.quiet_turn.previous
+//              while through matches updated_at. Keep the option on each page. The returned
+//              updated_at is unchanged.
 //   metadata: subset-equality against SessionMeta.metadata (every given key must match)
 //   kinds: SessionKind[]; omit for every kind, [] matches nothing
 //   harnesses: string[]; a session's harness, else metadata.agent, else "iii"; [] matches nothing

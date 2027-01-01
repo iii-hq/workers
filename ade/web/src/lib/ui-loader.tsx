@@ -13,6 +13,7 @@
  * only recorded, and imported when a script calls `host.importModule`.
  */
 
+import { useLayoutEffect } from 'react'
 import { decisionChatCapabilities } from '@/components/chat/decision/host'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { hashForWorkerPage, workerRouteFromHash } from '@/hooks/use-hash-route'
@@ -192,6 +193,30 @@ export function ScopedExtension({
       </div>
     </ExtensionScopeProvider>
   )
+}
+
+/**
+ * A worker's Context section in its scope. When it goes, a crash included, what
+ * it had reported goes with it: observers it drew are listed by the panel again.
+ */
+export function scopedContextSection(
+  scope: string,
+  path: string,
+  Body: React.ComponentType<ContextSectionProps>,
+): React.ComponentType<ContextSectionProps> {
+  return (props) => (
+    <ScopedExtension scope={scope} path={path}>
+      <ForgetsSummary setSummary={props.setSummary} />
+      <Body {...props} />
+    </ScopedExtension>
+  )
+}
+
+function ForgetsSummary({
+  setSummary,
+}: Pick<ContextSectionProps, 'setSummary'>) {
+  useLayoutEffect(() => () => setSummary({}), [setSummary])
+  return null
 }
 
 export function ExtErrorChip({ path, error }: { path: string; error: Error }) {
@@ -482,17 +507,12 @@ function makeHost(
         )
       },
       registerContextSection(section) {
-        const Body = section.render
         return track(
           registerExtContextSection({
             ...section,
             scope,
             path,
-            render: (props: ContextSectionProps) => (
-              <ScopedExtension scope={scope} path={path}>
-                <Body {...props} />
-              </ScopedExtension>
-            ),
+            render: scopedContextSection(scope, path, section.render),
           }),
         )
       },

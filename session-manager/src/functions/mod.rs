@@ -172,7 +172,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::list",
-        "List sessions with pagination, ordering (created/updated, archived_desc, size_desc), status/kinds/harnesses/roots/metadata/archived filters, and optional tree sizes (include_size, the page's trees unless size_desc or include_totals needs them all) and totals over the whole filtered set (include_totals; limit 0 returns only the totals). In size_desc and archived_desc, pages can skip or repeat a session whose size or archive date changed between calls: dedupe by id.",
+        "List sessions with pagination, ordering (created/updated, archived_desc, size_desc), status/kinds/harnesses/roots/metadata/archived filters, and optional tree sizes (include_size, the page's trees unless size_desc or include_totals needs them all) and totals over the whole filtered set (include_totals; limit 0 returns only the totals). With updated_desc, chat_list: true keeps quiet turns in place. In size_desc and archived_desc, pages can skip or repeat a session whose size or archive date changed between calls: dedupe by id.",
         false,
         |d, r| async move { list::handle(&d, r).await },
     );

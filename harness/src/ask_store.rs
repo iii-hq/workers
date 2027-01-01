@@ -1159,7 +1159,7 @@ fn watch_relay(deps: &Deps, entry: &Entry) {
     let worker = deps.clone();
     let (session, question) = (entry.session_id.clone(), entry.question_id.clone());
     deps.ask_timers
-        .arm(id, since.saturating_add(RELAY_STALE_MS), async move {
+        .arm_awake(id, since.saturating_add(RELAY_STALE_MS), async move {
             fail_quiet_relay(&worker, &session, &question, since, RELAY_RETRY_FIRST).await;
         });
 }

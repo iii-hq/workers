@@ -47,6 +47,56 @@ describe('waking an agent', () => {
   })
 })
 
+describe('a schedule whose agent runs in another harness', () => {
+  it('leaves the check input with the worker even when the app sends a new target', async () => {
+    for (const field of ['name', 'prompt']) {
+      const only_if = JSON.parse('{"function_id":"acme::pending","input":{"id":9007199254740993}}')
+      const target = { agent: { harness: 'claude-code', only_if } }
+      host = await app(cron({ over: { digest: { target } } }))
+      await host.mount('new', { id: 'digest' } as never)
+      await host.tick(250)
+      await host.type(field, 'New')
+      await host.press('save')
+      const [update] = called(host, 'cron::schedules::update')
+      if (field === 'name') {
+        expect(update.name).toBe('New')
+        expect(update).not.toHaveProperty('target')
+      } else {
+        expect(update.target).toEqual({ agent: { prompt: 'New', harness: 'claude-code' } })
+      }
+      host.dispose()
+    }
+  })
+
+  it('stays there when the app changes what it should do', async () => {
+    for (const as of [
+      { harness: 'claude-code' },
+      { harness: 'claude-code', model: 'm-9' },
+      { harness: 'claude-code', each_run: 'new_chat', quiet: true },
+      { harness: 'claude-code', each_run: 'fresh_session' },
+    ]) {
+      const target = { agent: { ...as, session_id: null } }
+      host = await app(cron({ over: { digest: { target } } }))
+      await host.mount('new', { id: 'digest' } as never)
+      await host.tick(250)
+      expect(host.findAll('runs-as')).toEqual([])
+      expect(host.prop('prompt', 'hint')).toBe(
+        as.each_run === 'fresh_session'
+          ? 'In the same chat, with a fresh session each run.'
+          : as.each_run === 'new_chat'
+            ? 'In a new chat for each run.'
+            : 'In a chat of its own, that each run goes on with.',
+      )
+      await host.type('prompt', 'Summarise open and stale PRs')
+      await host.press('save')
+      expect(called(host, 'cron::schedules::update')[0].target).toEqual({
+        agent: { prompt: 'Summarise open and stale PRs', ...as },
+      })
+      host.dispose()
+    }
+  })
+})
+
 /**
  * What the app sends is what the worker takes: these requests are checked
  * here against the app, and by cron's tests/app_requests.rs against the

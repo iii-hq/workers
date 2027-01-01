@@ -69,10 +69,20 @@ impl From<String> for MessageInput {
 /// Per-send options frozen onto the turn record (harness.md § `harness::send`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct SendOptions {
+    /// Send only when the chat is free. Otherwise returns accepted: false, busy: true and open_asks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub when_free: bool,
     /// Refuse a missing session and never ensure/create it. Durable ask
     /// delivery uses this so an answer cannot resurrect a deleted session.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub require_existing_session: bool,
+    /// The message is for now or not at all. In another harness, a turn
+    /// refused before its agent got the message (its account could not be
+    /// read, say) then holds no later message back, and neither a later send
+    /// nor `harness::retry` hands this one over again. iii's own loop never
+    /// holds one back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drop_if_refused: bool,
     /// Explicit continuation of a user entry on this session's active path.
     /// Resolved and bounded by Harness; never inferred from message text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -303,11 +313,16 @@ fn apply_resolved_reasoning(
     options.provider_options = (!map.is_empty()).then_some(map);
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct SendResponse {
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub turn_id: String,
     pub accepted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub busy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_asks: Option<usize>,
     /// True when folded into an in-flight turn (steering).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged: Option<bool>,
@@ -315,6 +330,11 @@ pub struct SendResponse {
     /// in the transcript when the stream ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<bool>,
+    /// With `queued`: the id the waiting message has in the queue and will
+    /// have in the transcript. `harness::unqueue` takes it back by this id
+    /// until a turn has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<String>,
     /// True when `idempotency_key` matched an earlier send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deduplicated: Option<bool>,
@@ -406,7 +426,7 @@ pub(crate) async fn send_and_settle(
         )
     })
     .await?;
-    let settle = answer.map(|text| {
+    let settle = answer.filter(|_| response.accepted).map(|text| {
         let (deps, session_id) = (deps.clone(), response.session_id.clone());
         let known = response.deduplicated.is_some();
         tokio::spawn(async move {
@@ -480,7 +500,10 @@ fn written_by_a_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) 
         MessageInput::Text(_) => true,
         MessageInput::Message(message) => matches!(message.as_ref(), AgentMessage::User(_)),
     };
-    !automated && written && req.idempotency_key.is_some()
+    !automated
+        && written
+        && req.idempotency_key.is_some()
+        && !req.options.as_ref().is_some_and(|o| o.when_free)
 }
 
 /// What a person writes with. The engine says who calls, and a caller that is
@@ -570,6 +593,56 @@ pub(crate) async fn handle_from_invoke(
     .await
 }
 
+/// Check under the session lock, which the send keeps through the start.
+pub(super) async fn chat_busy(
+    deps: &Deps,
+    id: &str,
+    route: &super::harnesses::Route,
+) -> Result<(bool, usize), HarnessError> {
+    use crate::session_status::{AWAITING_ANSWER_REASON, projection};
+    use crate::types::turn::CallState;
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let mut open = crate::ask_store::open_count(deps, id).await?;
+    let working = match route {
+        super::harnesses::Route::Iii => crate::state::get_turn_unhydrated(&deps.iii, id, timeout)
+            .await?
+            .is_some_and(|turn| {
+                // An older card may have only the turn's status to show for it.
+                if open == 0 && projection(&turn) == Some(("done", Some(AWAITING_ANSWER_REASON))) {
+                    open = 1;
+                }
+                if !turn.status.is_terminal() {
+                    open += turn
+                        .calls
+                        .values()
+                        .filter(|call| {
+                            call.state == CallState::Pending
+                                && call.held_by.as_deref() == Some(crate::hooks::APPROVAL_GATE_ID)
+                        })
+                        .count();
+                }
+                !turn.status.is_terminal() || turn.continues || turn.owes_completion
+            }),
+        super::harnesses::Route::Foreign(_) => super::ext_turn::busy(deps, id).await?,
+    };
+    let busy = working
+        || open > 0
+        || deps.compactions.is_running(id)
+        || !crate::state::list_queued(&deps.iii, id, timeout)
+            .await?
+            .is_empty();
+    Ok((busy, open))
+}
+
+fn busy_reply(session_id: String, open_asks: usize) -> SendResponse {
+    SendResponse {
+        session_id,
+        busy: true,
+        open_asks: Some(open_asks),
+        ..Default::default()
+    }
+}
+
 /// `asked_by`: the conversation whose agent sends, where the caller knows it.
 #[allow(clippy::too_many_arguments)]
 async fn handle_with_delivery_lock(
@@ -622,9 +695,20 @@ async fn handle_with_delivery_lock(
             Value::Null,
         ));
     }
+    let when_free = req
+        .session_id
+        .as_deref()
+        .filter(|_| req.options.as_ref().is_some_and(|o| o.when_free));
+    let guard = when_free.and_then(|id| deps.locks.try_guard(id));
     let (route, stored) =
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
             .await?;
+    if let Some(id) = when_free {
+        let (busy, open) = chat_busy(deps, id, &route).await?;
+        if guard.is_none() || busy {
+            return Ok(busy_reply(id.into(), open));
+        }
+    }
     if let super::harnesses::Route::Foreign(target) = route {
         // A harness that takes `/compact` gets it as its turn's message: its
         // agent compacts its own conversation.
@@ -652,18 +736,19 @@ async fn handle_with_delivery_lock(
             && !spoken(&req)
             && written_by_a_person(iii_sdk::current_invocation().as_ref(), &req);
         return boxed(|| {
-            super::ext_turn::send(deps, req, target, stored, person, asked_by, sender)
+            super::ext_turn::send(deps, req, target, stored, person, asked_by, sender, guard)
         })
         .await;
     }
     if let Some(command) = command_of(&req) {
         return boxed(|| start_compaction(deps, req, command)).await;
     }
-    let out = boxed(|| {
+    let holds_target_session_lock = caller_holds_target_session_lock || guard.is_some();
+    let (out, queued_entry_id) = boxed(|| {
         start_with_delivery_lock(
             deps,
             req,
-            caller_holds_target_session_lock,
+            holds_target_session_lock,
             channel,
             asked_by,
             written_at,
@@ -677,9 +762,10 @@ async fn handle_with_delivery_lock(
         accepted: true,
         merged: out.merged.then_some(true),
         queued: out.queued.then_some(true),
+        entry_id: queued_entry_id,
         deduplicated: out.deduplicated.then_some(true),
         reasoning: out.reasoning,
-        compaction: None,
+        ..Default::default()
     })
 }
 
@@ -854,11 +940,8 @@ async fn start_compaction(
             session_id: existing.session_id,
             turn_id: existing.turn_id,
             accepted: true,
-            merged: None,
-            queued: None,
             deduplicated: Some(true),
-            reasoning: None,
-            compaction: None,
+            ..Default::default()
         });
     }
     let (model, provider) = resolve_model_route(
@@ -901,11 +984,8 @@ async fn start_compaction(
             session_id,
             turn_id,
             accepted: true,
-            merged: None,
-            queued: None,
             deduplicated: Some(true),
-            reasoning: None,
-            compaction: None,
+            ..Default::default()
         });
     }
     let request = crate::compaction::Request {
@@ -954,6 +1034,9 @@ async fn start_compaction(
                 crate::compaction::run_claimed(&background, request, id, running).await;
             });
         }
+        None if req.options.as_ref().is_some_and(|o| o.when_free) => {
+            return Ok(busy_reply(session_id, 0));
+        }
         None => {
             remember_compact_send(deps, &req, &session_id, &turn_id, &entry_id).await;
             let request = crate::compaction::Request {
@@ -969,14 +1052,11 @@ async fn start_compaction(
         session_id,
         turn_id,
         accepted: true,
-        merged: None,
-        queued: None,
-        deduplicated: None,
-        reasoning: None,
         compaction: Some(CompactionStarted {
             compaction_id,
             entry_id,
         }),
+        ..Default::default()
     })
 }
 
@@ -1008,9 +1088,12 @@ async fn remember_compact_send(
 /// Ensure the session, persist the message, and seed/merge the turn.
 pub async fn start(deps: &Deps, req: SendRequest) -> Result<StartOutcome, HarnessError> {
     let direct = DeliveryChannel::Direct;
-    boxed(|| start_with_delivery_lock(deps, req, false, direct, None, None, None)).await
+    boxed(|| start_with_delivery_lock(deps, req, false, direct, None, None, None))
+        .await
+        .map(|(outcome, _)| outcome)
 }
 
+/// [`start`], with the entry id of a message that was queued.
 async fn start_with_delivery_lock(
     deps: &Deps,
     req: SendRequest,
@@ -1019,7 +1102,7 @@ async fn start_with_delivery_lock(
     asked_by: Option<&str>,
     written_at: Option<i64>,
     sender: Option<&Sender>,
-) -> Result<StartOutcome, HarnessError> {
+) -> Result<(StartOutcome, Option<String>), HarnessError> {
     // Only the workflow worker's own direct send joins a run ledger: an
     // agent's send is dispatched by the harness, so it cannot escape its cap.
     if req
@@ -1100,7 +1183,7 @@ async fn start_with_delivery_lock(
             .as_ref()
             .is_some_and(|options| options.skills.is_some()),
     )? {
-        return Ok(outcome);
+        return Ok((outcome, None));
     }
     let voice = req
         .options
@@ -1588,10 +1671,12 @@ async fn start_with_delivery_lock(
         crate::side_chat::after_send(deps, &session_id, prepared).await;
     }
 
-    Ok(StartOutcome {
+    let queued_entry_id = outcome.queued.then_some(entry);
+    let outcome = StartOutcome {
         reasoning: resolved_reasoning,
         ..outcome
-    })
+    };
+    Ok((outcome, queued_entry_id))
 }
 
 /// Label the send's own root span with the message preview. The turn step
@@ -1817,12 +1902,15 @@ async fn claim_parked(
     entry_id: &str,
     timeout_ms: u64,
 ) -> Result<Option<(crate::state::QueuedMessage, crate::locks::LockGuard)>, HarnessError> {
-    let rows = crate::state::list_queued(&deps.iii, session_id, timeout_ms).await?;
-    let Some(row) = rows.into_iter().find(|r| r.entry_id == entry_id) else {
-        return Ok(None);
-    };
-    let Some(guard) = crate::state::claim_queued(&deps.iii, &row, timeout_ms).await? else {
-        return Ok(None);
+    let (row, guard) = loop {
+        let rows = crate::state::list_queued(&deps.iii, session_id, timeout_ms).await?;
+        let Some(row) = rows.into_iter().find(|r| r.entry_id == entry_id) else {
+            return Ok(None);
+        };
+        if let Some(guard) = crate::state::claim_queued(&deps.iii, &row, timeout_ms).await? {
+            break (row, guard);
+        }
+        // Edited or moved since it was listed, or gone: look again.
     };
     let session = deps.session().await;
     if session.entry(session_id, entry_id).await?.is_some() {
@@ -1838,11 +1926,35 @@ async fn claim_parked(
 /// delete by the row's own id.
 pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    let Some((row, _guard)) = claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
-    else {
+    let claimed = claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?;
+    take_out(deps, claimed, timeout).await
+}
+
+/// [`unqueue`] for a caller that holds a lock which whoever has the message's
+/// claim may wait for: it gives up after `wait`, with the message left where
+/// it is. Only the claim is waited for so: a removed message is always told.
+pub(crate) async fn unqueue_within(
+    deps: &Deps,
+    req: UnqueueRequest,
+    wait: std::time::Duration,
+) -> Result<UnqueueResponse, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let claiming = claim_parked(deps, &req.session_id, &req.entry_id, timeout);
+    let claimed = tokio::time::timeout(wait, claiming)
+        .await
+        .map_err(|_| HarnessError::State(format!("message {} is in use", req.entry_id)))??;
+    take_out(deps, claimed, timeout).await
+}
+
+async fn take_out(
+    deps: &Deps,
+    claimed: Option<(crate::state::QueuedMessage, crate::locks::LockGuard)>,
+    timeout_ms: u64,
+) -> Result<UnqueueResponse, HarnessError> {
+    let Some((row, _guard)) = claimed else {
         return Ok(UnqueueResponse { removed: false });
     };
-    crate::state::delete_queued(&deps.iii, &req.session_id, &row.id, timeout).await?;
+    crate::state::delete_queued(&deps.iii, &row.session_id, &row.id, timeout_ms).await?;
     Ok(UnqueueResponse { removed: true })
 }
 

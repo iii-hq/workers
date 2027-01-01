@@ -67,9 +67,12 @@ No provider key or network access is required.
 | INT-057 | `todo-ends-turn` | direct | a `harness::todo` list with no open item, beside reply text, is answered by the turn loop and ends the turn on the reply with one model call; `harness::status` holds the closed list |
 | INT-058 | `todo-after-compaction` | direct | after a `compaction` record with a `null` boundary summarised the todo call away, the next step gets the stored open list once as a user-role notice after the new message (one `model_notice` with `kind: "todo"`); the following turn still holds that notice and is not told again |
 | INT-059 | `todo-deny-removes-tool` | direct | a send that denies `harness::todo` is not offered it, its policy line ends "Deny-listed on top: harness::todo.", and a forged call is refused with `details.error: "policy_denied"` and stores no list |
+| INT-060 | `schedule-in-other-harness` | direct | a schedule with `target.agent.harness` runs an agent of a stand-in harness through the real cron and harness: its run is `ok` and its chat `cron-<id>-<harness>` holds the prompt and the reply; after `harness::switch` moved the chat, the next run is refused with `harness_mismatch` and goes on in the harness it moved to; a turn that fails there fails its run with its reason; while a person's turn runs, the next scheduled prompt never enters the queue, the run reports a busy chat, and the prompt never reaches the stand-in even after the turn ends |
 | INT-066 | `agent-send-names-its-chat` | direct | with the real session-manager between them: the agent of a second chat calls `harness::send` to the run's chat, and `session::messages` returns that message with `sender {kind: "session", session_id, title}` of the calling chat, while the run's own send, from outside any chat, has no `sender`; before that message alone, the model reads one line that names the calling chat |
 | INT-079 | `attachment-names` | direct | a message's file tokens reach the router as the files' names, and each picture right behind its own note, whatever order the blocks came in; a later mention keeps the token beside the name, and every request extends the one before it; after a compaction the kept turn is sent as it was, and the files only the summary has keep their names |
 | INT-080 | `compaction-keeps-question` | direct | a forced compaction keeps the last question although the harness logged a notice right after it: only the turn before is summarised, and the next request has the question, the notice and the answer as they were sent |
+| INT-082 | `quiet-schedule` | direct | a scheduled run of a stand-in harness that answers "Nothing to report." is quiet, but not while a sub-agent of its chat still works or when one ended during the run; a finding is never quiet, and a run whose time is up while its agent asks a person says that this is what it waited for |
+| INT-088 | `quiet-schedule-own-agent` | direct | the same schedule in iii's own agent, with the scripted router: "Nothing to report." beside `harness::set-description` is quiet, a finding is not, a run that asks the person with `harness::ask` fails at its `timeout_ms` and says that this is what it waited for, and the next run waits with `waiting.reason: "answer"` without writing or queuing a prompt. Once the person answers, that same run sends its prompt and finishes quietly |
 | UI-001 | `console-streamed-text` | playground | a message sent by the Console streams to durable completion |
 | UI-002 | `multi-turn-traces` | playground | a native function turn and a Console turn expose distinct traces and function-call events |
 | UI-003 | `console-anthropic-messages-error` | playground | an Anthropic Messages permanent provider failure is shown and the chat recovers |
@@ -87,12 +90,16 @@ visible at the call site. Builders compile directly to the runtime types; there
 is no YAML, macro layer, inferred history, or generic authored-scenario
 compiler.
 
-Two builders reach outside the stack's workers. A stand-in function
+Three builders reach outside the stack's workers. A stand-in function
 (`stand_in_function`) is registered by the probe before the harness starts
 and answers every call with a fixed value, standing in for a worker the stack
 does not run (INT-048's `tmux::accounts::list`). A setup call (`setup_call`)
 runs once the harness is ready and before the send, and its response must
-contain the expected subset (INT-048's `harness::projects::create`).
+contain the expected subset (INT-048's `harness::projects::create`). A
+stand-in harness (`stand_in_harness`) is a worker with a connection of its own
+that takes another harness's turns (INT-060, INT-082). It works on each until a step of
+`other_harness_steps` ends it; those steps run in order after the send, and
+`verify` reads their answers in `run.control`.
 
 ## Run the direct scenarios
 

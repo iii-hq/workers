@@ -820,6 +820,8 @@ export interface Conversation {
   serverMetadataUpdatedAt?: number
   /** Last authoritative lifecycle timestamp for unordered status events. */
   serverStatusUpdatedAt?: number
+  /** A session write after the last status, independent of the browser clock. */
+  serverActivityAt?: number
   messages: Message[]
   /** Whether authoritative session metadata established root vs child. */
   hierarchyResolved?: boolean

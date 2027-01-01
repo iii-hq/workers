@@ -160,6 +160,13 @@
   Secrets of a known shape are masked on the way to a model. Needs a
   provider-claude-code with `claude-code::permissions::check`; an older one
   answers `side_chat_unsupported`, as before.
+- **A message can be for now or not at all.** With `options.drop_if_refused:
+  true` on `harness::send`, a turn in another harness that is refused before its
+  agent got the message (its account could not be read, say) holds no later
+  message back, and neither a later send nor `harness::retry` hands that message
+  over again. Without it nothing changes.
+- **A send that is queued answers `entry_id`**, in iii's own loop and in another
+  harness: what `harness::unqueue` takes the message back by.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
@@ -250,6 +257,10 @@
   begin an exchange. A last exchange too large to keep whole is cut as before. A forced
   `/compact` of a conversation with one exchange answers that there is nothing to compact,
   notices or not. An older context-manager ignores the list and cuts as before.
+- **A message is not both taken back and run.** In another harness,
+  `harness::unqueue` could answer `removed: true` for a message the end of the
+  turn before was just starting. The end of a turn now claims the message it
+  starts, as iii's own loop does, and one that is claimed is not taken back.
 - **What you asked for last goes along when a chat moves to another agent.** A long chat is
   shortened for the new agent, to your first message and the newest items. Several long
   results after your last message pushed that message out. It is kept now, before what is newest.
@@ -925,6 +936,9 @@
   `harness_model_calls` usage telemetry name it instead of `""`. Needs session-manager's
   `session::update-message` `provider` field; an older session-manager ignores it and the
   provider stays empty as before.
+- **A timer keeps its time over a sleep of the computer.** `harness::on-timer`, an observer's
+  deadline and a question's were late by as long as a laptop had slept since they were set. They
+  look at the wall clock every half minute now.
 - **A finished answer is kept while the session store is away.** The last write of
   an answer was tried once. When `session-manager` was restarting or slow at that
   moment, the step ran again: the model answered a second time, billed again, and

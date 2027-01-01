@@ -7037,3 +7037,33 @@ async fn an_extend_whose_profile_does_not_resolve_is_refused_and_the_turn_goes_o
     let counts: Vec<u32> = record.failed_calls.values().map(|f| f.count).collect();
     assert_eq!(counts, [crate::call::REPEATED_FAILURE_LIMIT]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn when_free_waits_for_a_call_at_the_approval_gate() {
+    for (gate, open) in [(crate::hooks::APPROVAL_GATE_ID, 1), ("test::gate", 0)] {
+        let hooks = json!({"harness::hook::on-pre-call":{"decision":"hold","target":gate}});
+        let (reply, calls, turn) = run_on_fake_engine(
+            json!({}),
+            json!([]),
+            Some(hold_reply()["message"].clone()),
+            hooks,
+            |deps| async move {
+                let step = Box::pin(step_one(deps.clone())).await.unwrap();
+                assert_eq!(step.status, TurnStatus::AwaitingFunctions);
+                let req = serde_json::from_value(json!({
+                    "session_id":"s","message":"morning","options":{"when_free":true}
+                }))
+                .unwrap();
+                Box::pin(crate::functions::send::handle_call(&deps, req))
+                    .await
+                    .unwrap()
+            },
+        )
+        .await;
+        assert_eq!(turn["calls"]["call_hold"]["held_by"], gate);
+        assert_eq!(turn["calls"]["call_hold"]["state"], "pending");
+        assert!(reply.busy && !reply.accepted && reply.queued.is_none());
+        assert_eq!(reply.open_asks, Some(open));
+        assert!(!calls.iter().any(|(id, _)| id == "test::hold"));
+    }
+}

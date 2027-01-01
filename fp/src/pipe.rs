@@ -382,7 +382,10 @@ fn forbidden_unprefixed_step(
         );
     }
     // cron's own records, and the list its widget picks from.
-    if function_id.starts_with("cron::state::") || function_id == "cron::schedules::options" {
+    if function_id.starts_with("cron::state::")
+        || function_id == "cron::webhook::receive"
+        || function_id == "cron::schedules::options"
+    {
         return Some(
             "the cron worker's private functions are not supported in a pipe — steps run with \
              worker authority, which would bypass the agent-level deny on them",
@@ -1684,6 +1687,7 @@ pub(crate) mod tests {
             ("cron::runs::list", "call it from the turn"),
             ("laptop::cron::runs::list", "call it from the turn"),
             ("cron::schedules::options", "private functions"),
+            ("cron::webhook::receive", "private functions"),
             ("cron::state::get", "private functions"),
             ("cron::state::compare-and-set", "private functions"),
             ("laptop::cron::state::compare-and-set", "private functions"),

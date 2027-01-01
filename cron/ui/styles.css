@@ -580,3 +580,353 @@
   line-height: 1.5;
   white-space: pre-wrap;
 }
+
+/* ── the Schedules section of a chat's Context panel ────────────────── */
+
+[data-iii-ui='cron'] .cron-ctx-list {
+  /* Five rows and a half: the cut one says that there are more. */
+  max-height: 15.25rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+[data-iii-ui='cron'] .cron-ctx-row {
+  --iii-ui-tree-row: 2.75rem;
+  gap: 6px;
+  cursor: default;
+}
+
+[data-iii-ui='cron'] .cron-ctx-icon {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  color: var(--color-ink-faint);
+}
+
+[data-iii-ui='cron'] .cron-ctx-icon > svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+[data-iii-ui='cron'] .cron-ctx-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+}
+
+[data-iii-ui='cron'] .cron-ctx-text {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  min-width: 0;
+}
+
+[data-iii-ui='cron'] .cron-ctx-name,
+[data-iii-ui='cron'] .cron-ctx-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-iii-ui='cron'] .cron-ctx-name {
+  color: var(--color-ink);
+}
+
+[data-iii-ui='cron'] .cron-ctx-line {
+  color: var(--color-ink-faint);
+  font-size: 11px;
+  font-weight: var(--font-weight-normal);
+}
+
+/* A reminder's row opens it: its text is the button. */
+[data-iii-ui='cron'] .cron-ctx-open {
+  display: flex;
+  flex: 1 1 0%;
+  align-items: center;
+  align-self: stretch;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+[data-iii-ui='cron'] .cron-ctx-open:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 1px;
+}
+
+[data-iii-ui='cron'] .cron-ctx-row[data-ended] .cron-ctx-name {
+  color: var(--color-ink-faint);
+}
+
+/* A schedule's controls are its point here: shown at rest, not on hover. */
+[data-iii-ui='cron'] .cron-ctx-run {
+  opacity: 1;
+}
+
+[data-iii-ui='cron'] .cron-ctx-run[aria-disabled='true'] {
+  opacity: 0.4;
+}
+
+[data-iii-ui='cron'] .cron-ctx-error {
+  margin: 0;
+  color: var(--color-alert);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+/* Empty, it takes no room but stays there for a screen reader to hear. */
+[data-iii-ui='cron'] .cron-ctx-error:not(:empty) {
+  padding: 0 12px 6px;
+}
+
+[data-iii-ui='cron'] .cron-ctx-more {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+
+[data-iii-ui='cron'] .cron-ctx-manage {
+  gap: 6px;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+
+[data-iii-ui='cron'] .cron-ctx-manage > svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+/* ── the saved schedules on the page, and their editor ──────────────── */
+
+[data-iii-ui='cron'] .cron-ui-composer[hidden] {
+  display: none;
+}
+
+[data-iii-ui='cron'] .cron-saved-list,
+[data-iii-ui='cron'] .cron-saved-examples > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-iii-ui='cron'] .cron-saved-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 4px;
+  border-bottom: 1px solid var(--color-edge);
+}
+
+[data-iii-ui='cron'] .cron-saved-text {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+[data-iii-ui='cron'] .cron-saved-name {
+  overflow: hidden;
+  color: var(--color-ink);
+  font-size: 14px;
+  font-weight: var(--font-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-iii-ui='cron'] .cron-saved-row[data-paused] .cron-saved-name {
+  color: var(--color-ink-faint);
+}
+
+[data-iii-ui='cron'] .cron-saved-line,
+[data-iii-ui='cron'] .cron-saved-none {
+  margin: 0;
+  color: var(--color-ink-faint);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+[data-iii-ui='cron'] .cron-saved-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+[data-iii-ui='cron'] .cron-saved-text .cron-ctx-error:not(:empty) {
+  padding: 2px 0 0;
+}
+
+[data-iii-ui='cron'] .cron-saved-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-ink-faint);
+  font: inherit;
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+[data-iii-ui='cron'] .cron-saved-menu {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-ink-faint);
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  [data-iii-ui='cron'] .cron-saved-link:hover,
+  [data-iii-ui='cron'] .cron-saved-menu:hover {
+    color: var(--color-ink);
+  }
+}
+
+[data-iii-ui='cron'] .cron-saved-link:focus-visible,
+[data-iii-ui='cron'] .cron-saved-menu:focus-visible,
+[data-iii-ui='cron'] .cron-edit-day:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 1px;
+}
+
+[data-iii-ui='cron'] .cron-saved-examples {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+[data-iii-ui='cron'] .cron-saved-examples > ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+[data-iii-ui='cron'] .cron-saved-examples li {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+/* The dialog is no taller than the window: what does not fit scrolls. */
+[data-iii-ui='cron'] .cron-edit {
+  --dialog-max-width: 34rem;
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+}
+
+[data-iii-ui='cron'] .cron-ui-by-form {
+  align-self: flex-start;
+}
+
+/* Three lists with their counts are wider than a phone. */
+[data-iii-ui='cron'] .cron-ui-toolbar > [role='tablist'] {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+[data-iii-ui='cron'] .cron-edit-form [role='radiogroup'],
+[data-iii-ui='cron'] .cron-edit-form [role='tablist'] {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+[data-iii-ui='cron'] .cron-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+[data-iii-ui='cron'] .cron-edit-top,
+[data-iii-ui='cron'] .cron-edit-times {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+[data-iii-ui='cron'] .cron-edit-grow {
+  flex: 1 1 220px;
+}
+
+[data-iii-ui='cron'] .cron-edit-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+[data-iii-ui='cron'] .cron-edit-day {
+  min-width: 40px;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-ink-faint);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+[data-iii-ui='cron'] .cron-edit-day[aria-pressed='true'] {
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
+}
+
+@media (pointer: coarse) {
+  [data-iii-ui='cron'] .cron-saved-menu,
+  [data-iii-ui='cron'] .cron-edit-day {
+    min-width: 44px;
+    height: 44px;
+  }
+}
+
+[data-iii-ui='cron'] .cron-webhook-copy,
+[data-iii-ui='cron'] .cron-webhook-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+[data-iii-ui='cron'] .cron-webhook-copy code {
+  flex: 1 1 18rem;
+  min-width: 0;
+  padding: 10px;
+  overflow-wrap: anywhere;
+  user-select: all;
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--color-surface);
+  border-radius: var(--radius-field);
+}
+
+[data-iii-ui='cron'] .cron-webhook-filter > :not(:last-child) {
+  flex: 1 1 7rem;
+  min-width: 0;
+}

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::{ScenarioDriver, VerifyFn};
 use crate::expand::{ALLOWED_FUNCTIONS_MARKER, RESPONSE_LANGUAGE_MARKER};
-use crate::fixtures::{ScenarioFixture, ScenarioIntervention};
+use crate::fixtures::{OtherHarnessStep, ScenarioFixture, ScenarioIntervention};
 use crate::types::frames::{
     AssistantMessage, AssistantMessageEvent, AssistantRoleTag, ContentBlock, ErrorDetails,
     ErrorKind, ErrorShape, RouterChatResponse, StopReason, Usage,
@@ -82,6 +82,7 @@ pub(super) struct Scenario {
     agent_files: Vec<(String, String)>,
     skill_files: Vec<(String, String)>,
     stand_in_functions: Vec<crate::fixtures::StandInFunction>,
+    stand_in_harnesses: Vec<&'static str>,
     setup_calls: Vec<crate::fixtures::SetupCall>,
     match_any: bool,
 }
@@ -119,6 +120,7 @@ impl Scenario {
             agent_files: Vec::new(),
             skill_files: Vec::new(),
             stand_in_functions: Vec::new(),
+            stand_in_harnesses: Vec::new(),
             setup_calls: Vec::new(),
             match_any: false,
         }
@@ -517,6 +519,26 @@ impl Scenario {
         self
     }
 
+    /// Connect a worker of its own before the harness starts, standing in for
+    /// one that runs another harness's agent. It takes every turn and works on
+    /// it until an [`OtherHarnessStep::TurnEnds`].
+    pub(super) fn stand_in_harness(mut self, id: &'static str) -> Self {
+        self.stand_in_harnesses.push(id);
+        self
+    }
+
+    /// Take `steps` in order after the send. `run.control` holds their answers
+    /// by label, and under `turns` what each stand-in harness was given.
+    pub(super) fn other_harness_steps(
+        mut self,
+        steps: impl IntoIterator<Item = OtherHarnessStep>,
+    ) -> Self {
+        self.intervention = Some(ScenarioIntervention::OtherHarness {
+            steps: steps.into_iter().collect(),
+        });
+        self
+    }
+
     /// Call `function_id(payload)` once the harness is ready and before the
     /// send, requiring its response to contain `expected`: state the send's
     /// turn depends on (a project its conversation joins).
@@ -585,7 +607,71 @@ impl Scenario {
             agent_files: self.agent_files,
             skill_files: self.skill_files,
             stand_in_functions: self.stand_in_functions,
+            stand_in_harnesses: self.stand_in_harnesses,
             setup_calls: self.setup_calls,
+        }
+    }
+}
+
+impl OtherHarnessStep {
+    pub(super) fn call(label: &str, function_id: &str, payload: Value) -> Self {
+        Self::Call {
+            label: label.to_string(),
+            function_id: function_id.to_string(),
+            payload,
+        }
+    }
+
+    pub(super) fn run_reaches(schedule_id: &str, harness: &str) -> Self {
+        Self::RunReaches {
+            schedule_id: schedule_id.to_string(),
+            harness: harness.to_string(),
+        }
+    }
+
+    pub(super) fn turn_completes(harness: &str, reply: &str) -> Self {
+        Self::TurnEnds {
+            harness: harness.to_string(),
+            reply: reply.to_string(),
+            failure: None,
+        }
+    }
+
+    pub(super) fn turn_fails(harness: &str, reply: &str, reason: &str) -> Self {
+        Self::TurnEnds {
+            harness: harness.to_string(),
+            reply: reply.to_string(),
+            failure: Some(reason.to_string()),
+        }
+    }
+
+    pub(super) fn turn_asks(harness: &str, question: &str) -> Self {
+        Self::TurnAsks {
+            harness: harness.to_string(),
+            question: question.to_string(),
+        }
+    }
+
+    pub(super) fn run_waits_for_answer(label: &str, schedule_id: &str) -> Self {
+        Self::RunWaitsForAnswer {
+            label: label.to_string(),
+            schedule_id: schedule_id.to_string(),
+        }
+    }
+
+    pub(super) fn run_ends(label: &str, schedule_id: &str) -> Self {
+        Self::RunEnds {
+            label: label.to_string(),
+            schedule_id: schedule_id.to_string(),
+            empty_queue_in: None,
+        }
+    }
+
+    pub(super) fn run_ends_with_empty_queue(label: &str, schedule_id: &str, chat: &str) -> Self {
+        Self::RunEnds {
+            label: label.to_string(),
+            schedule_id: schedule_id.to_string(),
+            empty_queue_in: Some(chat.to_string()),
         }
     }
 }
@@ -792,6 +878,7 @@ pub(super) struct Request {
     messages: Option<JsonMatcherV1>,
     tools: Option<JsonMatcherV1>,
     provider_options: Option<JsonMatcherV1>,
+    names_provider: bool,
 }
 
 impl Request {
@@ -804,7 +891,15 @@ impl Request {
             messages: None,
             tools: None,
             provider_options: None,
+            names_provider: true,
         }
+    }
+
+    /// The turn was started with a model's id alone (a schedule names no
+    /// provider): the request has none either, and the router looks it up.
+    pub(super) fn without_provider(mut self) -> Self {
+        self.names_provider = false;
+        self
     }
 
     /// Require the request's `provider_options` to contain `expected` (e.g.
@@ -994,7 +1089,11 @@ impl Request {
                 }
             },
             model: exact(json!(model.id)),
-            provider: exact(json!(model.provider)),
+            provider: if self.names_provider {
+                exact(json!(model.provider))
+            } else {
+                JsonMatcherV1::Absent
+            },
             system_prompt: self
                 .system_prompt
                 .expect("system prompt matcher is required"),

@@ -27,11 +27,13 @@ use serde_json::{Value, json};
 
 use crate::agents::{self, AGENTS_DESCRIPTION, AGENTS_FN, AgentsRequest, AgentsResponse};
 use crate::cadence::{Cadence, Fires, widest_gap};
-use crate::definition::{Authority, Definition, Missed, Overlap, Work, codes::NO_FUTURE_FIRE};
+use crate::definition::{
+    Authority, EachRun, FunctionWork, Missed, Overlap, Work, codes::NO_FUTURE_FIRE,
+};
 use crate::describe::{Description, Viewer, describe, describe_for};
 use crate::fire::chat_of;
 use crate::keeper::{Broken, Keeper, Kept};
-use crate::log::{Asker, Run, RunStatus};
+use crate::log::{Asker, Reason, Run, RunStatus};
 use crate::on_tick::{ON_TICK_FN, codes as tick_codes};
 use crate::past::past;
 use crate::reader::serve;
@@ -46,9 +48,15 @@ pub const OPTIONS_FN: &str = "cron::schedules::options";
 pub const LIST_DESCRIPTION: &str = "Every schedule this worker runs: { store, durable?, clock, \
      schedules: [{ id, origin: 'saved' | 'code' | 'chat', name?, owner, target?, expression, \
      timezone, description, per_day, enabled, next_at?, since, ends_at?, fires, failed, dropped, \
-     filtered, broken? }] }, the next to run first. A saved one (cron::schedules::create) also has last?, \
+     filtered, broken? }] }, the next to run first. A saved one (cron::schedules::create) also has last? \
+     (last.previous_session_id names the previous chat when the check found no work or failed), \
+     target.agent.only_if? (the check function without its input), \
      skipped_at? (the next time, when somebody asked to skip it; next_at is the one after) and \
      skipped_by? ({ name, session_id? }), \
+     waiting? ({ reason: 'limit' | 'provider_away' | 'signed_out' | 'answer' | 'unknown', since, until?, \
+     provider_named, passed?, run_id?, tries? }: 'answer' waits for an open question or approval in its chat. \
+     For a usage limit, a provider that does not answer or a missing sign-in, one run is made at until for the fires that passed, \
+     or the run in progress, run_id, is tried again then (tries: how often in vain). 'unknown' is a reason a newer worker knows), \
      last_failed?, fired, running, running_ids?, missed, overlap, timeout_ms, max_fires?, expires_at?, authority?, revision, \
      created_by, created_at and updated_at. store is 'ready', 'starting' or 'none' (no state \
      worker, nothing can be saved). Times are epoch ms. description is structured ({ kind: 'every' | 'daily' | \
@@ -60,7 +68,8 @@ pub const FIRES_DESCRIPTION: &str = "When each schedule fires in [from, to) (epo
      schedules: [{ id, fires: [ms], runs? }] }, or { id, band: { every_ms, count, spans: [{ from, \
      to }] }, runs? } for one with more than max_per_schedule (default 200). Past fires start \
      where this worker began to run the schedule. runs: what happened to a saved one in the \
-     window and did not simply go well, [{ id, at, status, count?, until?, skipped_by? }]. A time \
+     window and did not simply go well, [{ id, at, status, count?, until?, skipped_by?, \
+     waited_for? }]. A time \
      somebody asked to skip is not one of fires. known_from: what a saved one did before it is \
      not known any more.";
 
@@ -207,7 +216,7 @@ pub enum RowTarget {
     Function(Target),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Target {
     pub function_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -225,14 +234,29 @@ pub struct AgentRow {
     /// The chat chosen for it. Absent when it makes one of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    /// The chat that gets the message, chosen or its own, which exists from
-    /// its first run on. Not to be sent back.
+    /// The chosen chat, or its own from the first prompt on. An empty
+    /// run does not create the chat. Not to be sent back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// What runs its chat. Absent for iii's own agent, and for a chat somebody
+    /// chose, which has its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    /// `new_chat` when each run starts one: then there is no `chat`, and each
+    /// run in `cron::runs::list` names its own. `fresh_session` starts fresh in
+    /// the same chat. Absent when the conversation continues.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub each_run: Option<EachRun>,
+    /// A run that finds nothing is `quiet`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
+    /// Its check, with input only in cron::schedules::get.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_if: Option<Target>,
 }
 
 /// Who checks a saved schedule's runs. The grant itself is never answered.
@@ -245,6 +269,8 @@ pub struct AuthorityRow {
 /// What only a saved schedule has.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SavedRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook: Option<crate::webhook::Webhook>,
     /// Goes up by one at each change. Send it back to
     /// `cron::schedules::update` to change only what was read.
     pub revision: u64,
@@ -289,13 +315,75 @@ pub struct SavedRow {
     /// Who asked to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_by: Option<Asker>,
+    /// While its model cannot work: nothing runs, and one run is made for all
+    /// the fires that pass. Or the run in progress waits, with its `run_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<WaitingRow>,
+}
+
+/// What a saved schedule waits for. Told to an agent of another chat, only
+/// `reason` and `until`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WaitingRow {
+    pub reason: Reason,
+    /// The first time that did not run, or with a `run_id` when that run began
+    /// to wait. Epoch ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+    /// When it goes on, or tries again. Epoch ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    /// The provider said that the limit is back at `until`. `false`: nobody
+    /// did, and it tries again then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_named: Option<bool>,
+    /// How many times have passed. One run is made for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passed: Option<u64>,
+    /// The run in progress that met what it waits for on its way, and goes on
+    /// by itself. Absent when nothing was sent yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// How often that run was tried again in vain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tries: Option<u64>,
+}
+
+impl WaitingRow {
+    /// What the schedule waits for. A run on its way says best how it stands.
+    fn of(kept: &Kept) -> Option<Self> {
+        let passed = kept.waiting().map(|waiting| waiting.passed);
+        if let Some((run_id, carried)) = kept.carried.as_deref() {
+            return Some(Self {
+                reason: carried.reason,
+                since: carried.since,
+                until: carried.until,
+                provider_named: Some(carried.provider_named),
+                passed,
+                run_id: Some(run_id.clone()),
+                tries: carried.tries,
+            });
+        }
+        kept.waiting().map(|waiting| Self {
+            reason: waiting.reason,
+            since: Some(waiting.since),
+            until: waiting.until,
+            provider_named: Some(waiting.provider_named),
+            passed,
+            run_id: None,
+            tries: None,
+        })
+    }
 }
 
 impl SavedRow {
     fn of(kept: &Kept, now: DateTime<Utc>) -> Self {
-        let Kept { definition, log } = kept;
+        let Kept {
+            definition, log, ..
+        } = kept;
         let (skipped_at, skipped_by) = kept.skip(now).map(|skip| (skip.at, skip.by)).unzip();
         Self {
+            webhook: definition.webhook.clone(),
             revision: definition.revision,
             missed: definition.missed,
             overlap: definition.overlap,
@@ -315,6 +403,7 @@ impl SavedRow {
             running_ids: log.active.iter().map(|run| run.id.clone()).collect(),
             skipped_at,
             skipped_by,
+            waiting: WaitingRow::of(kept),
         }
     }
 }
@@ -379,10 +468,19 @@ pub struct ScheduleRow {
 impl ScheduleRow {
     /// Every time in it, epoch ms. Its runs are between the first and now.
     fn times(&self) -> impl Iterator<Item = i64> + use<> {
-        let skipped_at = self.saved.as_ref().and_then(|saved| saved.skipped_at);
-        [Some(self.since), self.next_at, self.ends_at, skipped_at]
-            .into_iter()
-            .flatten()
+        let saved = self.saved.as_ref();
+        let skipped_at = saved.and_then(|saved| saved.skipped_at);
+        let waiting = saved.and_then(|saved| saved.waiting.as_ref());
+        let until = waiting.and_then(|waiting| waiting.until);
+        [
+            Some(self.since),
+            self.next_at,
+            self.ends_at,
+            skipped_at,
+            until,
+        ]
+        .into_iter()
+        .flatten()
     }
 }
 
@@ -447,16 +545,20 @@ pub struct Mark {
     /// Epoch ms.
     pub at: i64,
     pub status: RunStatus,
-    /// How many fires it stands for, when more than one was missed.
+    /// How many fires it stands for, when it is more than one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u64>,
     /// The last of them, epoch ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
-    /// Who asked to skip it. Absent for one skipped because the run before it
-    /// was still in progress.
+    /// Who asked to skip it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_by: Option<Asker>,
+    /// What the schedule waited for instead of running. A `skipped` one with
+    /// neither this nor `skipped_by` came while the run before it was still in
+    /// progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_for: Option<Reason>,
 }
 
 /// More fires than asked for, as the stretches they fill.
@@ -707,7 +809,9 @@ pub(crate) fn owner_of(authority: Option<&Authority>, since: Option<i64>) -> Own
 impl Planned {
     /// A saved schedule. `None` when it cannot be read.
     fn saved(kept: Kept, now: DateTime<Utc>) -> Option<Self> {
-        let Kept { definition, log } = &kept;
+        let Kept {
+            definition, log, ..
+        } = &kept;
         let cadence = definition.cadence().ok()?;
         let totals = &log.totals;
         let failed = totals.failed + totals.blocked + totals.interrupted;
@@ -720,7 +824,7 @@ impl Planned {
             origin: Origin::Saved,
             name: Some(definition.name.clone()),
             owner: owner_of(definition.authority.as_ref(), definition.owned_since),
-            target: Some(target_row(definition, false)),
+            target: Some(target_row(&kept, false)),
             expression: definition.expression.clone(),
             cadence,
             filter: None,
@@ -991,6 +1095,7 @@ impl Planned {
                 count: run.count,
                 until: run.until,
                 skipped_by: run.skipped_by.clone(),
+                waited_for: run.waited_for,
             })
             .collect();
         marks.sort_by_key(|mark| mark.at);
@@ -1055,20 +1160,30 @@ fn broken_row(broken: &Broken) -> ScheduleRow {
 }
 
 /// What a saved schedule runs; what it is called with only when `whole`.
-fn target_row(definition: &Definition, whole: bool) -> RowTarget {
+fn target_row(
+    Kept {
+        definition, log, ..
+    }: &Kept,
+    whole: bool,
+) -> RowTarget {
+    let function = |target: &FunctionWork| Target {
+        function_id: target.function_id.clone(),
+        namespace: target.namespace.clone(),
+        input: whole.then(|| target.input.clone()),
+    };
     match &definition.target {
-        Work::Function(target) => RowTarget::Function(Target {
-            function_id: target.function_id.clone(),
-            namespace: target.namespace.clone(),
-            input: whole.then(|| target.input.clone()),
-        }),
+        Work::Function(target) => RowTarget::Function(function(target)),
         Work::Agent { agent } => RowTarget::Agent {
             agent: AgentRow {
                 prompt: whole.then(|| agent.prompt.clone()),
                 session_id: agent.session_id.clone(),
-                chat: chat_of(definition),
+                chat: chat_of(definition, log, None),
                 profile: agent.profile.clone(),
                 model: agent.model.clone(),
+                harness: agent.other_harness().map(str::to_string),
+                each_run: agent.each_run,
+                quiet: agent.quiet.unwrap_or_default(),
+                only_if: agent.check_function().map(function),
             },
         },
     }
@@ -1196,7 +1311,7 @@ impl Schedules {
                     "the saved schedule cannot be read",
                 )
             })?;
-        row.target = Some(target_row(&kept.definition, true));
+        row.target = Some(target_row(kept, true));
         Ok(row)
     }
 
@@ -1486,6 +1601,7 @@ pub fn register(iii: &Arc<IIIClient>, schedules: Arc<Schedules>) -> Vec<Function
 mod tests {
     use super::*;
     use crate::cadence::tests::utc;
+    use crate::definition::Definition;
 
     mod edges;
 
@@ -1675,6 +1791,7 @@ mod tests {
         let kept = Kept {
             definition: Arc::new(definition),
             log: Arc::new(serde_json::from_value(fields).unwrap()),
+            carried: None,
         };
         Planned::saved(kept, now()).unwrap()
     }
@@ -1743,8 +1860,36 @@ mod tests {
         // Read back by whoever calls it, as any other row.
         let read: ScheduleRow = serde_json::from_value(row.clone()).unwrap();
         assert_eq!(serde_json::to_value(&read).unwrap(), row);
-        let whole = serde_json::to_value(target_row(&definition, true)).unwrap();
+        let kept = Kept {
+            definition: Arc::new(definition),
+            log: Arc::default(),
+            carried: None,
+        };
+        let whole = serde_json::to_value(target_row(&kept, true)).unwrap();
         assert_eq!(whole["input"], json!({ "secret": "x" }));
+    }
+
+    #[test]
+    fn only_get_includes_the_input_of_only_if() {
+        let check =
+            json!({ "function_id": "acme::pending", "namespace": "shop", "input": { "team": 3 } });
+        let saved = definition(
+            "0 0 9 * * *",
+            json!({
+                "target": { "agent": { "prompt": "Look", "model": "m", "only_if": check } }
+            }),
+        );
+        let kept = Kept {
+            definition: Arc::new(saved),
+            log: Arc::default(),
+            carried: None,
+        };
+        let shown = |whole| json!(target_row(&kept, whole))["agent"]["only_if"].clone();
+        assert_eq!(shown(true), check);
+        assert_eq!(
+            shown(false),
+            json!({ "function_id": "acme::pending", "namespace": "shop" })
+        );
     }
 
     #[test]
@@ -2130,6 +2275,7 @@ mod tests {
             Kept {
                 definition: Arc::new(definition),
                 log: Arc::new(serde_json::from_value(log).unwrap()),
+                carried: None,
             }
         };
         let offered = choices(vec![kept(1, "sync orders"), kept(2, "Back up")]);

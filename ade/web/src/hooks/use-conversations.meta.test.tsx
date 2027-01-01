@@ -2,6 +2,13 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { rowActivity } from '@/lib/chat-row-activity'
+import { buildConversationTree } from '@/lib/conversation-tree'
+import {
+  FINISHED_UNSEEN_KEY,
+  SCHEDULED_UNSEEN_PREFIX,
+  useFinishedUnseen,
+} from '@/lib/finished-unseen'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   fetchTranscriptTail,
@@ -282,6 +289,176 @@ describe('the time of a conversation is its session updated_at (D50)', () => {
     await act(async () => projectEvent('prj_acme', 99))
     expect(time()).toBe(2)
     await vi.waitFor(() => expect(time()).toBe(40))
+  })
+})
+
+describe('a scheduled check in the chat list', () => {
+  const finish = (at: number) => `${SCHEDULED_UNSEEN_PREFIX}${id}:${at}`
+  const schedule = { source: 'reports' }
+  const initial: SessionMeta = {
+    ...meta,
+    kind: 'automation',
+    metadata: schedule,
+  }
+  const quiet = { ...schedule, quiet_turn: { previous: 2, through: 30 } }
+  const finished = { ...initial, metadata: quiet, updated_at: 30 }
+  const other = { ...meta, session_id: 'other', updated_at: 10 }
+  const away = new Set<string>()
+
+  function List({ open = false }: { open?: boolean }) {
+    api = useConversations(undefined, false, true)
+    const rows = api.conversations.filter((c) => !c.draft)
+    const unread = useFinishedUnseen(rows, open ? new Set([id]) : away)
+    const chat = rows.find((c) => c.id === id)
+    if (!chat) return null
+    const order = buildConversationTree(rows).map((n) => n.conversation.id)
+    const activity = rowActivity(chat, { finishedUnseen: unread.has(id) })
+    return <div>{[...order, chat.updatedAt, activity].join(' ')}</div>
+  }
+
+  async function load(chat: SessionMeta) {
+    await act(async () => root.unmount())
+    vi.mocked(listSessions).mockResolvedValue([chat, other])
+    vi.mocked(getSession).mockResolvedValue(chat)
+    root = createRoot(host)
+    await act(async () => root.render(<List />))
+  }
+
+  const status = (next: 'working' | 'done', timestamp: number) =>
+    act(async () =>
+      handlers.onStatusChanged?.({
+        session_id: id,
+        status: next,
+        previous_status: next === 'working' ? 'done' : 'working',
+        timestamp,
+      }),
+    )
+  const patch = (metadata: Record<string, unknown>, timestamp: number) =>
+    act(async () => handlers.onMetaUpdated?.({ ...meta, metadata, timestamp }))
+
+  it('keeps its place without Done, also on a second device', async () => {
+    await load(initial)
+    const before = host.textContent
+    expect(before).toBe(`other ${id} 2 idle`)
+    await status('working', 20)
+    expect(host.textContent).toContain('thinking')
+    await status('done', 30)
+    await patch(quiet, 35)
+    expect(host.textContent).toBe(before)
+    expect(api.conversationRecords.find((c) => c.id === id)?.updatedAt).toBe(30)
+    localStorage.clear()
+    await load(finished)
+    expect(host.textContent).toBe(before)
+  })
+
+  it('keeps a different finish unread across a write and reload', async () => {
+    await load(initial)
+    await status('working', 20)
+    await status('done', 30)
+    expect(localStorage.getItem(finish(30))).toBe('1')
+    const metadata = { ...schedule, quiet_turn: { previous: 2, through: 31 } }
+    const snapshot = { ...finished, updated_at: 31, metadata }
+    vi.mocked(getSession).mockResolvedValue(snapshot)
+    const calls = vi.mocked(getSession).mock.calls.length
+    await patch(schedule, 31)
+    await patch(metadata, 35)
+    expect(host.textContent).toBe(`${id} other 30 finished`)
+    expect(localStorage.getItem(finish(30))).toBe('1')
+    await vi.waitFor(() =>
+      expect(api.conversationRecords.find((c) => c.id === id)?.updatedAt).toBe(
+        31,
+      ),
+    )
+    expect(getSession).toHaveBeenCalledTimes(calls + 1)
+    const live = host.textContent
+    expect(live).toBe(`other ${id} 2 finished`)
+    await load(snapshot)
+    expect(host.textContent).toBe(live)
+  })
+
+  it('a later write moves the row without a status change', async () => {
+    await load(finished)
+    expect(host.textContent).toBe(`other ${id} 2 idle`)
+    vi.mocked(getSession).mockResolvedValue({ ...finished, updated_at: 40 })
+    await patch(quiet, 40)
+    await vi.waitFor(() => expect(host.textContent).toBe(`${id} other 40 idle`))
+  })
+
+  it('removes a new mark even when reloaded before cron answered', async () => {
+    await load(initial)
+    await status('working', 20)
+    await status('done', 30)
+    await load(finished)
+    expect(host.textContent).toBe(`other ${id} 2 idle`)
+    expect(localStorage.getItem(finish(30))).toBeNull()
+  })
+
+  it('keeps a question visible after a check and reload', async () => {
+    const metadata = {
+      ...schedule,
+      quiet_turn: { ...quiet.quiet_turn, awaiting_answer: true },
+    }
+    await load({ ...initial, status_reason: 'awaiting answer' })
+    expect(host.textContent).toBe(`other ${id} 2 question`)
+    await status('working', 20)
+    await status('done', 30)
+    await patch(metadata, 35)
+    expect(host.textContent).toBe(`${id} other 30 question`)
+    await load({ ...finished, metadata })
+    expect(host.textContent).toBe(`${id} other 30 question`)
+    await status('working', 40)
+    await status('done', 50)
+    expect(host.textContent).toBe(`${id} other 50 finished`)
+  })
+
+  it('ignores a late unread mark from a tab missing the verdict', async () => {
+    await load(finished)
+    localStorage.setItem(finish(30), '1')
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: finish(30) }))
+    })
+    expect(host.textContent).toBe(`other ${id} 2 idle`)
+    expect(localStorage.getItem(finish(30))).toBeNull()
+  })
+
+  it('keeps unread answers across reloads until opened', async () => {
+    localStorage.setItem(FINISHED_UNSEEN_KEY, JSON.stringify([id]))
+    await load(initial)
+    expect(host.textContent).toBe(`other ${id} 2 finished`)
+    await status('working', 20)
+    await load(finished)
+    expect(host.textContent).toBe(`other ${id} 2 finished`)
+    await act(async () => root.render(<List open />))
+    expect(host.textContent).toBe(`other ${id} 2 idle`)
+  })
+
+  it('keeps a finding unread through the next quiet finish', async () => {
+    await load(initial)
+    await status('working', 20)
+    await status('done', 30)
+    expect(host.textContent).toBe(`${id} other 30 finished`)
+    await status('working', 40)
+    await patch({ ...schedule, quiet_turn: { previous: 30, through: 50 } }, 55)
+    await status('done', 50)
+    expect(host.textContent).toBe(`${id} other 30 finished`)
+  })
+
+  it('ignores missing, invalid and late marks on a finding', async () => {
+    await load(initial)
+    await status('working', 20)
+    await status('done', 30)
+    expect(host.textContent).toBe(`${id} other 30 finished`)
+    await patch({ ...schedule, quiet_turn: { previous: '2', through: 30 } }, 35)
+    expect(host.textContent).toBe(`${id} other 30 finished`)
+    await act(async () => root.render(<List open />))
+    await act(async () => root.render(<List />))
+    expect(localStorage.getItem(finish(30))).toBeNull()
+    await status('working', 40)
+    await status('done', 50)
+    expect(localStorage.getItem(finish(50))).toBe('1')
+    await patch(quiet, 55)
+    expect(localStorage.getItem(finish(50))).toBe('1')
+    expect(host.textContent).toBe(`${id} other 50 finished`)
   })
 })
 

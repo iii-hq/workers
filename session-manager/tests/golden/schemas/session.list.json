@@ -55,6 +55,13 @@
         ],
         "description": "Keep sessions by archive state. Default `any`. A session counts as archived when it or an ancestor (`parent_session_id`, else `side_chat_of`) has `metadata.archived_at`."
       },
+      "chat_list": {
+        "description": "In updated_desc, keep quiet turns at the time of the last activity before them. Does not change the returned updated_at.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "cursor": {
         "description": "Opaque pagination cursor from a previous response, bound to its order. With `size_desc` or `archived_desc`, pages can skip or repeat a session whose size or archive date changed between calls; dedupe by id.",
         "type": [

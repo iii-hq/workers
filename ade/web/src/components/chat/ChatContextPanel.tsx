@@ -44,6 +44,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -166,7 +167,10 @@ import {
 } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
 import type { Attachment, Conversation, SystemMessage } from '@/types/chat'
-import type { ContextSectionSummary } from '@/types/injectable-ui'
+import type {
+  ContextSectionObserver,
+  ContextSectionSummary,
+} from '@/types/injectable-ui'
 import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import {
   downloadStoredAttachment,
@@ -1090,11 +1094,45 @@ export function ChatContextPanel({
     }
   }
   const subagentRows = capRows(subagents, SUBAGENT_CAP, !!expanded.subagents)
-  const observerRows = capRows(
-    observerListing.rows,
-    SECTION_CAP,
-    !!expanded.observers,
+  // A worker's section may show some kinds of observer in its own list. Only
+  // while it is drawn and says so do they leave this one: hidden, crashed or
+  // with its worker away, they are back here.
+  const [drawingObservers, setDrawingObservers] = useState<ReadonlySet<string>>(
+    () => new Set(),
   )
+  const onDrawsObservers = useCallback((id: string, draws: boolean) => {
+    setDrawingObservers((current) => {
+      if (current.has(id) === draws) return current
+      const next = new Set(current)
+      if (draws) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }, [])
+  const workerSections = useExtContextSections()
+  const drawnElsewhere = new Set(
+    workerSections.flatMap((section) =>
+      drawingObservers.has(section.id) ? (section.observes ?? []) : [],
+    ),
+  )
+  const ownObservers = observerListing.rows.filter(
+    (observer) => !drawnElsewhere.has(observer.functionId),
+  )
+  const observersFor = (functionIds: readonly string[]) =>
+    observerListing.rows
+      .filter((observer) => functionIds.includes(observer.functionId))
+      .map(
+        (observer): ContextSectionObserver => ({
+          id: observer.id,
+          functionId: observer.functionId,
+          label: observerDisplayName(observer),
+          args: observer.args,
+          ended: observerListing.ended.has(observer.id),
+          removable: observerListing.live.has(observer.id),
+          events: observerListing.eventsOf.get(observer.id)?.length ?? 0,
+        }),
+      )
+  const observerRows = capRows(ownObservers, SECTION_CAP, !!expanded.observers)
   const linkRows = capRows(links, SECTION_CAP, !!expanded.links)
   const imageRows = capRows(images, IMAGE_CAP, !!expanded.images)
   const fileRows = capRows(files, SECTION_CAP, !!expanded.files)
@@ -1118,7 +1156,6 @@ export function ChatContextPanel({
   })
   const order = useContextSections()
   const hiddenSections = useHiddenSections()
-  const workerSections = useExtContextSections()
   const { announcement, announce } = useLiveAnnouncer()
   const onMove = (id: string, target: ReorderTarget) => {
     moveSection(
@@ -1980,16 +2017,14 @@ export function ChatContextPanel({
         </Section>
       ) : null,
     observers:
-      observerListing.rows.length > 0 ? (
+      ownObservers.length > 0 ? (
         <Section
           id="observers"
           label="Observers"
-          count={observerListing.rows.length}
+          count={ownObservers.length}
           brief={
             <span className="truncate font-mono text-ink-ghost">
-              {[...new Set(observerListing.rows.map((t) => t.functionId))].join(
-                ' · ',
-              )}
+              {[...new Set(ownObservers.map((t) => t.functionId))].join(' · ')}
             </span>
           }
         >
@@ -2061,7 +2096,7 @@ export function ChatContextPanel({
           <ShowMore
             hidden={observerRows.hidden}
             expanded={!!expanded.observers}
-            total={observerListing.rows.length}
+            total={ownObservers.length}
             cap={SECTION_CAP}
             onToggle={() => toggle('observers')}
           />
@@ -2157,6 +2192,16 @@ export function ChatContextPanel({
         workingDir={workingDir ?? undefined}
         active={active}
         isStreaming={conversation.status === 'working'}
+        observers={
+          section.observes ? observersFor(section.observes) : undefined
+        }
+        onDrawsObservers={onDrawsObservers}
+        onOpenObserver={setOpenObserverId}
+        onRemoveObserver={(id) =>
+          setConfirmObserver(
+            liveObservers.find((observer) => observer.id === id) ?? null,
+          )
+        }
       />
     )
   }
@@ -2739,14 +2784,29 @@ function WorkerSection({
   workingDir,
   active,
   isStreaming,
+  observers,
+  onDrawsObservers,
+  onOpenObserver,
+  onRemoveObserver,
 }: {
   section: RegisteredContextSection
   sessionId: string
   workingDir?: string
   active: boolean
   isStreaming: boolean
+  /** The observers this section asked for; none for one that asks for none. */
+  observers?: readonly ContextSectionObserver[]
+  onDrawsObservers: (id: string, draws: boolean) => void
+  onOpenObserver: (id: string) => void
+  onRemoveObserver: (id: string) => void
 }) {
   const [summary, setSummary] = useState<ContextSectionSummary>({})
+  const draws = summary.observers === true
+  // Before the paint, so that no row stands in both lists for a frame.
+  useLayoutEffect(() => {
+    onDrawsObservers(section.id, draws)
+    return () => onDrawsObservers(section.id, false)
+  }, [onDrawsObservers, section.id, draws])
   const open = !useFoldedGroups().has(section.id)
   const Body = section.render
   return (
@@ -2781,6 +2841,9 @@ function WorkerSection({
         open={open}
         isStreaming={isStreaming}
         setSummary={setSummary}
+        observers={observers}
+        openObserver={onOpenObserver}
+        removeObserver={onRemoveObserver}
       />
     </Section>
   )

@@ -693,6 +693,7 @@ async fn queued_delivery_drain_and_subsequent_send_keep_distinct_stable_ids() {
         .unwrap();
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
+    assert_eq!(out.entry_id.as_ref(), Some(&row.entry_id));
     assert!(row.id.starts_with("q_"));
     assert_eq!(row.entry_id, ids::queued_entry_id(&row.id));
     assert!(row.entry_id.starts_with("e_q_"));
@@ -730,6 +731,31 @@ async fn queued_delivery_drain_and_subsequent_send_keep_distinct_stable_ids() {
     );
     assert_eq!(next["continuation"]["entry_id"], row.entry_id);
     assert_eq!(next["continuation"]["text"], "Parked neutral request");
+}
+
+// Prevents: a schedule's prompt that runs after its run was recorded as failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_send_is_taken_back_by_the_id_it_answered() {
+    let stack = Stack::new().await;
+    stack.reset("queue", TurnStatus::Running).await;
+    let mut req = request("queue", "Look at the failed runs", None, None);
+    req.options.as_mut().unwrap().drop_if_refused = true;
+    let out = handle(&stack.deps, req).await.unwrap();
+    assert_eq!(out.queued, Some(true));
+    let entry_id = out.entry_id.unwrap();
+    let take_back = || {
+        unqueue(
+            &stack.deps,
+            UnqueueRequest {
+                session_id: "queue".into(),
+                entry_id: entry_id.clone(),
+            },
+        )
+    };
+    assert!(take_back().await.unwrap().removed);
+    assert!(!take_back().await.unwrap().removed);
+    assert_eq!(stack.drain("queue").await, 0);
+    assert!(!stack.data.lock().unwrap().messages.contains_key("queue"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5896,4 +5922,161 @@ mod sent_again_after_a_crash {
         assert_eq!(turn(&stack).await.status, TurnStatus::Running);
         assert_eq!(transcript(&stack)[0], TEXT);
     }
+}
+
+fn when_free(text: &str) -> SendRequest {
+    serde_json::from_value(json!({
+        "session_id":"chosen", "message":text, "options":{"when_free":true}
+    }))
+    .unwrap()
+}
+
+async fn busy(stack: &Stack, text: &str, open: usize) {
+    let (before, patched, calls) = {
+        let data = stack.data.lock().unwrap();
+        (data.state.clone(), data.patched.clone(), data.calls.len())
+    };
+    let mut req = when_free(text);
+    req.idempotency_key = Some("once".into());
+    let (reply, settle) = Box::pin(send_and_settle(&stack.deps, req)).await.unwrap();
+    assert!(settle.is_none());
+    assert_eq!(
+        serde_json::to_value(reply).unwrap(),
+        json!({
+            "session_id":"chosen","accepted":false,"busy":true,"open_asks":open
+        })
+    );
+    let data = stack.data.lock().unwrap();
+    assert_eq!(data.state, before);
+    assert!(data.messages.is_empty());
+    assert_eq!(data.patched, patched);
+    assert!(
+        !data.calls[calls..]
+            .iter()
+            .any(|(f, _)| f == "session::ensure")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn when_free_waits_for_the_last_answer_in_a_chosen_chat() {
+    let stack = Stack::new().await;
+    stack.reset("chosen", TurnStatus::Completed).await;
+    let ask = serde_json::from_value(json!({
+        "questions":[{"header":"Builds","question":"How?","options":[{"label":"Share"},{"label":"Isolate"}]}]
+    })).unwrap();
+    for q in ["one", "two"] {
+        crate::ask_store::accept(&stack.deps, "chosen", "t-chosen", q, &ask)
+            .await
+            .unwrap();
+    }
+    for (q, count) in [("one", 2), ("two", 1)] {
+        busy(&stack, "morning", count).await;
+        busy(&stack, "/compact", count).await;
+        let dismiss = serde_json::from_value(json!({
+            "session_id":"chosen","question_id":q,"by":{"channel":"chat"}
+        }))
+        .unwrap();
+        crate::ask_store::dismiss(&stack.deps, dismiss)
+            .await
+            .unwrap();
+    }
+    let sent = handle(&stack.deps, when_free("morning")).await.unwrap();
+    assert!(sent.accepted && !sent.busy && sent.queued.is_none());
+    assert_eq!(stack.data.lock().unwrap().messages["chosen"].len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn when_free_checks_the_turn_queue_compaction_and_lock() {
+    let stack = Stack::new().await;
+    stack.reset("chosen", TurnStatus::Running).await;
+    busy(&stack, "morning", 0).await;
+    stack.reset("chosen", TurnStatus::Completed).await;
+    let guard = stack.deps.locks.guard("chosen").await;
+    busy(&stack, "morning", 0).await;
+    drop(guard);
+    let running = stack.deps.compactions.begin("chosen", "c").unwrap();
+    busy(&stack, "morning", 0).await;
+    drop(running);
+    stack.reset("chosen", TurnStatus::Running).await;
+    let mut person = request("chosen", "another thought", Some("p"), None);
+    person.options.as_mut().unwrap().require_existing_session = true;
+    assert_eq!(
+        handle(&stack.deps, person).await.unwrap().queued,
+        Some(true)
+    );
+    stack.reset("chosen", TurnStatus::Completed).await;
+    busy(&stack, "morning", 0).await;
+    crate::state::delete_turn(&stack.deps.iii, "chosen", 1000)
+        .await
+        .unwrap();
+    busy(&stack, "morning", 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn when_free_waits_for_a_card_without_an_ask_entry_until_dismissed() {
+    let stack = Stack::new().await;
+    stack.reset("chosen", TurnStatus::Completed).await;
+    let mut turn = crate::state::get_turn(&stack.deps.iii, "chosen", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    turn.ask_step = Some(turn.step);
+    crate::state::put_turn(&stack.deps.iii, &turn, 1000)
+        .await
+        .unwrap();
+    busy(&stack, "morning", 1).await;
+    let dismissed = serde_json::from_value(json!({
+        "session_id":"chosen","turn_id":turn.turn_id,"question_id":"legacy","outcome":"dismissed"
+    }))
+    .unwrap();
+    crate::functions::ask_settle::settle(&stack.deps, dismissed)
+        .await
+        .unwrap();
+    assert!(
+        handle(&stack.deps, when_free("morning"))
+            .await
+            .unwrap()
+            .accepted
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn when_free_with_a_key_answers_no_card() {
+    let stack = Stack::new().await;
+    stack.reset("chosen", TurnStatus::Completed).await;
+    let mut req = when_free("morning");
+    req.idempotency_key = Some("once".into());
+    let (sent, settle) = Box::pin(send_and_settle(&stack.deps, req)).await.unwrap();
+    assert!(sent.accepted && settle.is_none());
+    let turn = crate::state::get_turn(&stack.deps.iii, "chosen", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(turn.written_at, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn when_free_compact_loses_the_start_to_another_compaction() {
+    let stack = Stack::new().await;
+    stack.reset("chosen", TurnStatus::Completed).await;
+    let req = when_free("/compact");
+    let command = command_of(&req).unwrap();
+    let _running = stack.deps.compactions.begin("chosen", "c").unwrap();
+    let reply = start_compaction(&stack.deps, req, command).await.unwrap();
+    assert!(reply.busy && !reply.accepted && reply.compaction.is_none());
+    assert!(stack.data.lock().unwrap().messages.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn when_free_starts_a_new_chat() {
+    let stack = Stack::new().await;
+    let mut req = when_free("morning");
+    req.session_id = None;
+    req.model = Some("m".into());
+    let sent = handle(&stack.deps, req).await.unwrap();
+    assert!(sent.accepted && !sent.busy && sent.queued.is_none());
+    assert_eq!(
+        stack.data.lock().unwrap().messages[&sent.session_id].len(),
+        1
+    );
 }

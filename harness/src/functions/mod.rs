@@ -51,7 +51,8 @@ use crate::error::HarnessError;
 
 pub const SEND_ID: &str = "harness::send";
 pub const SEND_DESC: &str = "Entry point: ensure the session, persist the incoming message, and kick off a turn; returns \
-     fast (or merges into a running turn).";
+     fast (or merges into a running turn). With options.when_free, a busy chat answers \
+     { session_id, accepted: false, busy: true, open_asks } and the sender can try again.";
 
 pub const COMPACT_ID: &str = "harness::compact";
 pub const COMPACT_DESC: &str = "Compact a session's conversation now and wait for the outcome: summarise its older \
@@ -125,7 +126,7 @@ pub const TEARDOWN_DESC: &str =
     "Internal control-plane: remove the observers a root harness session tree created.";
 
 pub const UNQUEUE_ID: &str = "harness::unqueue";
-pub const UNQUEUE_DESC: &str = "Internal control-plane: remove a still-parked queued message by entry_id (the console's edit-queued path).";
+pub const UNQUEUE_DESC: &str = "Internal control-plane: remove a still-parked queued message by entry_id (the console's edit-queued path, and a schedule's run that failed before its prompt started).";
 
 pub const EDIT_QUEUED_ID: &str = "harness::edit_queued";
 pub const EDIT_QUEUED_DESC: &str = "Internal control-plane: edit a still-parked queued message in place by entry_id, preserving its queue position.";

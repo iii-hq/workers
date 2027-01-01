@@ -314,3 +314,13 @@ async fn a_send_from_the_harness_s_own_worker_is_not_steered() {
     assert_eq!(own.turn_id, first.turn_id);
     assert!(stack.calls(STEER).is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn when_free_waits_before_steering() {
+    let stack = steering_harness().await;
+    start(&stack, "first").await;
+    still_busy(&stack, "morning", 0).await;
+    still_busy(&stack, "/compact", 0).await;
+    assert!(stack.calls(STEER).is_empty());
+    assert_eq!(send_text(&stack, "more", "mine").await.merged, Some(true));
+}

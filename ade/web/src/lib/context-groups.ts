@@ -224,6 +224,27 @@ export function useContextSections(): ContextSectionInfo[] {
   }, [workers, stored, sideChats])
 }
 
+/**
+ * The section that lists observers of these functions: a worker's that shows
+ * them all, while it is not hidden, else the panel's own.
+ */
+export function useObserversSection(functionIds: readonly string[]): {
+  id: string
+  label: string
+} {
+  const workers = useExtContextSections()
+  const hiddenIds = useHiddenSections()
+  const section = workers.find(
+    ({ id, observes }) =>
+      !hiddenIds.has(id) &&
+      functionIds.length > 0 &&
+      functionIds.every((functionId) => observes?.includes(functionId)),
+  )
+  return section
+    ? { id: section.id, label: section.title }
+    : { id: 'observers', label: GROUP_LABELS.observers }
+}
+
 /** Tests start from a clean slate. */
 export function resetFoldedGroups() {
   folded.reset()

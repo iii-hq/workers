@@ -14,6 +14,8 @@ use iii_sdk::runtime::IIIConnectionState;
 use iii_sdk::{CallAction, CallRequest, CallRequestWithMetadata, IIIClient};
 use serde_json::Value;
 
+pub use crate::chats::ChatChanges;
+
 /// A boxed answer: the trait is used as an object.
 pub type Answer<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -51,6 +53,11 @@ impl Outgoing {
 }
 
 pub trait Bus: Send + Sync + 'static {
+    /// The namespace a call goes to when it names none.
+    fn namespace(&self) -> String {
+        "default".into()
+    }
+
     /// Calls a function and waits for its answer.
     fn call(&self, call: Outgoing) -> Answer<'_, Result<Value, Error>>;
 
@@ -60,16 +67,22 @@ pub trait Bus: Send + Sync + 'static {
     /// Whether the engine is there. The answers of the calls in progress are
     /// lost when it goes.
     fn connected(&self) -> bool;
+
+    fn chat_changes(&self) -> &ChatChanges;
 }
 
 /// The engine this worker is connected to.
 pub struct EngineBus {
     iii: Arc<IIIClient>,
+    changes: ChatChanges,
 }
 
 impl EngineBus {
     pub fn new(iii: Arc<IIIClient>) -> Self {
-        Self { iii }
+        Self {
+            iii,
+            changes: ChatChanges::default(),
+        }
     }
 }
 
@@ -81,6 +94,10 @@ fn traceparent(trace_id: &str) -> String {
 }
 
 impl Bus for EngineBus {
+    fn namespace(&self) -> String {
+        self.iii.namespace().unwrap_or_else(|| "default".into())
+    }
+
     fn call(&self, call: Outgoing) -> Answer<'_, Result<Value, Error>> {
         Box::pin(async move {
             // The SDK would hold the call until there is a connection, and
@@ -122,6 +139,10 @@ impl Bus for EngineBus {
                 tracing::warn!(%function_id, %error, "event not sent");
             }
         });
+    }
+
+    fn chat_changes(&self) -> &ChatChanges {
+        &self.changes
     }
 
     fn connected(&self) -> bool {

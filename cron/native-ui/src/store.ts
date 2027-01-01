@@ -432,9 +432,10 @@ export function useRuns(
     heard?.push(event.run)
     const current = untrack(runs)
     if (current) setRuns(withRunIn(current, event.run))
-    // One that fires all the time counts its runs by the hour, and an event says one.
-    const counted = event.run.status !== 'running' && untrack(listing)?.schedules.some((s) => s.id === of && isDense(s))
-    if (counted || isUntold(event.run)) askAgain()
+    if (event.run.status === 'running') return
+    // An event leaves out hourly counts, failure details and why there was nothing to do.
+    const saved = untrack(() => schedule(of))
+    if ((saved && isDense(saved)) || isUntold(event.run) || event.run.nothingToDo) askAgain()
   }
   runHandlers.add(add)
   onCleanup(() => {

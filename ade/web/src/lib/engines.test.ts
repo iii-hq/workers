@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { enginePrefix, scopedStorage } from './engine-storage'
+import { enginePrefix, scopedStorage, storageKeys } from './engine-storage'
 import {
   activeEngineId,
   activeSavedEngine,
@@ -226,6 +226,7 @@ describe('per-engine storage', () => {
       'iii-chat-active',
       'iii-theme',
     ])
+    expect(storageKeys(a).sort()).toEqual(['iii-chat-active', 'iii-theme'])
     a.clear()
     expect(a.getItem('iii-chat-active')).toBeNull()
     expect(b.getItem('iii-chat-active')).toBe('b-chat')

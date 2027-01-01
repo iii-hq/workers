@@ -159,7 +159,7 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
     return profile ? { profile: profile.id } : model ? { model: model.id } : null
   }
   /** Whether a new chat needs it: one that goes on in a chat somebody chose has its model there. */
-  const needsAs = () => !oldAgent?.sessionId
+  const needsAs = () => !oldAgent?.sessionId && !oldAgent?.harness
   const [runsAgentChosen, setRunsAgent] = createSignal<boolean | null>(target ? target.kind === 'agent' : null)
   /** Running an agent is the first choice, when one can run here. */
   const runsAgent = () => runsAgentChosen() ?? !(agentsError() || noAgent())
@@ -361,7 +361,12 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
         agent: {
           prompt: prompt().trim(),
           ...(oldAgent?.sessionId ? { session_id: oldAgent.sessionId } : {}),
-          ...(as ?? {}),
+          ...(oldAgent?.eachRun ? { each_run: oldAgent.eachRun } : {}),
+          ...(oldAgent?.quiet ? { quiet: true } : {}),
+          // Another harness's agent keeps its own model: the ones offered here are iii's.
+          ...(oldAgent?.harness
+            ? { harness: oldAgent.harness, ...(oldAgent.model ? { model: oldAgent.model } : {}) }
+            : (as ?? {})),
         },
       }
     }
@@ -741,10 +746,13 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
   )
 }
 
-const agentHint = (target: Target | null) =>
-  target?.kind === 'agent' && target.sessionId
-    ? 'In the chat it already has.'
-    : 'In a chat of its own, that each run goes on with.'
+const agentHint = (target: Target | null) => {
+  if (target?.kind === 'agent' && target.sessionId) return 'In the chat it already has.'
+  if (target?.kind === 'agent' && target.eachRun === 'fresh_session')
+    return 'In the same chat, with a fresh session each run.'
+  if (target?.kind === 'agent' && target.eachRun === 'new_chat') return 'In a new chat for each run.'
+  return 'In a chat of its own, that each run goes on with.'
+}
 
 /** One of the next times: the day of the week, the date, the time. */
 /** The narrowest a next run's card reads at ("Wed", "23", "09:00"), and the gap and the page's padding around them. */

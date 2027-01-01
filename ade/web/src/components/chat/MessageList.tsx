@@ -42,20 +42,12 @@ import {
 } from '@/components/observer-activity/grouping'
 import {
   type ObserverRegistration,
-  observerDisplayName,
   registrationFromCall,
   registrationFromRow,
 } from '@/components/observer-activity/model'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
-import { Button } from '@/components/shadcn/button'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/shadcn/tooltip'
 import { ImageViewer } from '@/components/ui/ImageViewer'
 import { JumpPill } from '@/components/ui/JumpPill'
-import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
@@ -90,6 +82,7 @@ import { functionCallGroups } from './function-call-groups'
 import { imageZoomTarget } from './image-zoom-target'
 import { Message, type SpawnTaskContext } from './Message'
 import { ModelWaitingIndicator } from './ModelWaitingIndicator'
+import { ObserverRollup } from './ObserverRollup'
 import {
   type OffscreenQuestions,
   type QuestionJumps,
@@ -256,10 +249,11 @@ interface MessageListProps {
    */
   onLoadActivityEntries?: (entryIds: string[]) => Promise<boolean> | undefined
   /**
-   * Open the side panel's Observers section. Given, a run of observer events
-   * shows as an eye and a count that opens it, not an inline group.
+   * Open the side panel's section that lists the observers: its own, or the
+   * worker's that shows them. Given, a run of observer events shows as an eye
+   * and a count that opens it, not an inline group.
    */
-  onShowObservers?: () => void
+  onShowObservers?: (section: string) => void
 }
 
 const ACTIVITY_RESULT_DWELL_MS = 250
@@ -2091,7 +2085,7 @@ interface FunctionCallGroupProps {
    *  composer's notice always has a card to land on. */
   awaitingQuestionIds?: ReadonlySet<string>
   onLoadActivityEntries?: MessageListProps['onLoadActivityEntries']
-  onShowObservers?: () => void
+  onShowObservers?: MessageListProps['onShowObservers']
 }
 
 function useDwelledActivityKeys(
@@ -2438,56 +2432,15 @@ function FunctionCallGroup({
   }
 
   if (rollsUp && !expanded) {
-    const label = `${row.items.length} observer ${noun}`
-    // Which observers the run came from, most recent first: two names, then
-    // a count, so a run from several observers says so.
-    const names: string[] = []
-    for (let i = row.items.length - 1; i >= 0; i--) {
-      const fired = row.items[i].message
-      const name =
-        fired.role === 'system' && fired.observer
-          ? observerDisplayName({
-              action: fired.observer.action,
-              label: fired.observer.label,
-              functionId: fired.observer.function_id,
-            }) || undefined
-          : undefined
-      if (name && !names.includes(name)) names.push(name)
-    }
-    const sources =
-      names.length > 2
-        ? `${names.slice(0, 2).join(', ')} +${names.length - 2}`
-        : names.join(', ')
     return (
       <section ref={sectionRef} data-observer-rollup="">
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="quiet"
-                onClick={onShowObservers}
-                aria-label={`${label}${sources ? ` from ${sources}` : ''} · show in Observers`}
-                className="-ml-3 max-w-full"
-              >
-                <ObserverIcon
-                  aria-hidden
-                  className="size-4 shrink-0 fill-warn"
-                />
-                <span className="font-medium text-ink tabular-nums">
-                  {row.items.length}
-                </span>
-                <span>{noun}</span>
-                {sources ? (
-                  <span className="min-w-0 truncate" data-observer-sources="">
-                    · {sources}
-                  </span>
-                ) : null}
-              </Button>
-            }
-          />
-          <TooltipContent side="bottom">Show in Observers</TooltipContent>
-        </Tooltip>
+        <ObserverRollup
+          noun={noun}
+          fires={row.items.map(({ message }) =>
+            message.role === 'system' ? message.observer : undefined,
+          )}
+          onShow={onShowObservers}
+        />
       </section>
     )
   }

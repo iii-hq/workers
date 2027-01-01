@@ -299,6 +299,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             // session-manager may call; `on-config-change` just reads its
             // settings again.
             && !function_id.starts_with("session::on-"))
+        || function_id.ends_with("cron::webhook::receive")
         || IIICLOUD_PERSONS.contains(&function_id)
         || HARNESS_PERSONS.contains(&function_id)
         || CREDENTIALS.contains(&function_id)

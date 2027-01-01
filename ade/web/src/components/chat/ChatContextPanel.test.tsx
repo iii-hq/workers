@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 
-import { act, type ReactNode } from 'react'
+import { act, type ReactNode, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
-import { resetFoldedGroups } from '@/lib/context-groups'
+import { resetFoldedGroups, setSectionHidden } from '@/lib/context-groups'
+import { scopedContextSection } from '@/lib/ui-loader'
 import { registerExtContextSection } from '@/lib/ui-slots'
 import type { Conversation, Message } from '@/types/chat'
 import type {
@@ -624,6 +625,152 @@ describe('ChatContextPanel', () => {
       } finally {
         dispose()
       }
+    })
+
+    describe('that shows some of the observers', () => {
+      const observers: SessionObserverInfo[] = [
+        {
+          id: 'tick',
+          functionId: 'cron::on-tick',
+          label: 'Look at the build',
+          args: { expression: '0 0 * * * *' },
+          delivery: { kind: 'notify' },
+        },
+        {
+          id: 'state',
+          functionId: 'state::on-changed',
+          label: 'Watch the orders',
+          delivery: { kind: 'notify' },
+        },
+      ]
+      let given: ContextSectionProps | undefined
+      const register = (render?: (props: ContextSectionProps) => ReactNode) =>
+        registerExtContextSection({
+          id: 'cron-schedules',
+          title: 'Schedules',
+          order: 860,
+          observes: ['cron::on-tick'],
+          scope: 'cron',
+          path: 'cron/page.js',
+          render: (props) => {
+            given = props
+            return render?.(props) ?? <p>schedules</p>
+          },
+        })
+      const own = (view: HTMLElement) =>
+        [...view.querySelectorAll('[data-observer-row]')].map(
+          (row) => row.textContent ?? '',
+        )
+
+      it('leaves them out of Observers while the section says it draws them', async () => {
+        const dispose = register()
+        try {
+          const view = await render(chat('main'), { observers })
+          expect(given?.observers).toEqual([
+            {
+              id: 'tick',
+              functionId: 'cron::on-tick',
+              label: expect.any(String),
+              args: { expression: '0 0 * * * *' },
+              ended: false,
+              removable: true,
+              events: 0,
+            },
+          ])
+          // Not said yet: nothing may be missing from both.
+          expect(own(view)).toHaveLength(2)
+
+          act(() => given?.setSummary({ count: 1, observers: true }))
+          expect(own(view)).toHaveLength(1)
+          expect(own(view)[0]).toContain('Watch the orders')
+
+          act(() => given?.setSummary({}))
+          expect(own(view)).toHaveLength(2)
+        } finally {
+          dispose()
+        }
+      })
+
+      it('has them back when the section is hidden or its worker leaves', async () => {
+        const dispose = register()
+        const view = await render(chat('main'), { observers })
+        act(() => given?.setSummary({ observers: true }))
+        expect(own(view)).toHaveLength(1)
+        act(() => setSectionHidden('cron-schedules', true))
+        expect(own(view)).toHaveLength(2)
+        act(() => setSectionHidden('cron-schedules', false))
+        act(() => given?.setSummary({ observers: true }))
+        expect(own(view)).toHaveLength(1)
+        act(() => dispose())
+        expect(own(view)).toHaveLength(2)
+      })
+
+      it('has them back when the section crashes', async () => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+        let crash: () => void = () => {}
+        const dispose = registerExtContextSection({
+          id: 'cron-schedules',
+          title: 'Schedules',
+          observes: ['cron::on-tick'],
+          scope: 'cron',
+          path: 'cron/page.js',
+          render: scopedContextSection('cron', 'cron/page.js', (props) => {
+            const [crashed, setCrashed] = useState(false)
+            crash = () => setCrashed(true)
+            given = props
+            if (crashed) throw new Error('boom')
+            return <p>schedules</p>
+          }),
+        })
+        try {
+          const view = await render(chat('main'), { observers })
+          act(() => given?.setSummary({ observers: true }))
+          expect(own(view)).toHaveLength(1)
+          act(() => crash())
+          expect(view.textContent).toContain('extension crashed')
+          expect(own(view)).toHaveLength(2)
+        } finally {
+          dispose()
+          error.mockRestore()
+        }
+      })
+
+      it("opens and removes one in the panel's own dialogs", async () => {
+        const dispose = register()
+        try {
+          await render(chat('main'), { observers })
+          act(() => given?.setSummary({ observers: true }))
+          await act(async () => given?.openObserver?.('tick'))
+          expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+          await act(async () => given?.removeObserver?.('tick'))
+          // It asks first.
+          expect(document.body.textContent).toContain('Remove this observer?')
+          expect(mocks.unregister).not.toHaveBeenCalled()
+        } finally {
+          dispose()
+        }
+      })
+
+      it('gives a section that asks for none nothing', async () => {
+        const dispose = registerExtContextSection({
+          id: 'flow-runs',
+          title: 'Flow runs',
+          scope: 'flow',
+          path: 'flow/ui.js',
+          render: (props) => {
+            given = props
+            return <p>runs</p>
+          },
+        })
+        try {
+          const view = await render(chat('main'), { observers })
+          expect(given?.observers).toBeUndefined()
+          act(() => given?.setSummary({ observers: true }))
+          expect(own(view)).toHaveLength(2)
+        } finally {
+          dispose()
+        }
+      })
     })
 
     it("keeps the panel's own sections from a worker's id", async () => {

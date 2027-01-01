@@ -880,13 +880,13 @@ export function ChatView({
       })),
     [],
   )
-  // An observer roll-up in the transcript opens the Observers section.
+  // An observer roll-up in the transcript opens the section that lists them.
   const showObservers = useCallback(
-    () =>
+    (section: string) =>
       setAsideRequest((current) => ({
         seq: (current?.seq ?? 0) + 1,
         tab: 'context',
-        section: 'observers',
+        section,
       })),
     [],
   )

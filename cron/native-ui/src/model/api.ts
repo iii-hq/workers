@@ -47,6 +47,12 @@ export interface AgentTarget {
   /** The chat it sends to: the one chosen, or the one it made. Never sent back. */
   chat: string | null
   profile: string | null
+  /** What runs its chat; null for iii's own agent. */
+  harness: string | null
+  /** How runs start when they do not continue the conversation. */
+  eachRun: string | null
+  /** A run that finds nothing is left alone. */
+  quiet: boolean
   model: string | null
 }
 export type Target = FunctionTarget | AgentTarget
@@ -70,6 +76,7 @@ export interface Asker {
 }
 
 export interface Run {
+  webhook?: boolean
   /** Also the id of its trace. */
   id: string
   status: RunStatus
@@ -79,6 +86,11 @@ export interface Run {
   error: string | null
   /** Known from its event, which never says why a run went wrong: `error` is still to be read. */
   brief: boolean
+  /** Its agent found nothing to report. */
+  quiet: boolean
+  nothingToDo?: boolean
+  /** Why there was nothing to do, in the check's words. */
+  reason?: string | null
   late: boolean
   /** How many fires it stands for. */
   count: number
@@ -198,6 +210,9 @@ export function readTarget(v: unknown): Target | null {
       sessionId: str(agent.session_id),
       chat: str(agent.chat) ?? str(agent.session_id),
       profile: str(agent.profile),
+      harness: str(agent.harness),
+      eachRun: str(agent.each_run),
+      quiet: agent.quiet === true,
       model: str(agent.model),
     }
   }
@@ -221,11 +236,15 @@ export function readRun(v: unknown): Run | null {
   return {
     id,
     status,
+    webhook: o.webhook === true,
     scheduledAt: num(o.scheduled_at),
     startedAt: num(o.started_at),
     tookMs: num(o.took_ms),
     error: str(o.error),
     brief: false,
+    quiet: o.quiet === true,
+    nothingToDo: o.nothing_to_do === true,
+    reason: str(o.reason),
     late: o.late === true,
     count: num(o.count) ?? 1,
     until: num(o.until),

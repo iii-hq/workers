@@ -54,6 +54,14 @@ function shared(key: string): boolean {
   )
 }
 
+const scopedKeys = new WeakMap<Storage, () => string[]>()
+
+/** Enumerate once. Calling key(i) for every key on a saved engine would
+ * scan the whole store once per entry. */
+export function storageKeys(store: Storage): string[] {
+  return scopedKeys.get(store)?.() ?? Object.keys(store)
+}
+
 /**
  * `base` seen through `prefix`: the same `Storage` API, every key but the
  * shared ones stored as `<prefix><key>`, and `length` / `key(i)` / `clear()`
@@ -95,6 +103,7 @@ export function scopedStorage(base: Storage, prefix: string): Storage {
       }
     },
   }
+  scopedKeys.set(scoped, visible)
   return scoped
 }
 

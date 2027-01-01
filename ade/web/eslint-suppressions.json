@@ -165,9 +165,6 @@
     },
     "shadcn/no-raw-colors": {
       "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 1
     }
   },
   "src/components/chat/ModelLibraryDialog.tsx": {

@@ -610,6 +610,28 @@ export interface ContextSectionSummary {
   empty?: boolean
   /** Work under way (`2 running`), with a pulsing dot, folded or not. */
   live?: string
+  /**
+   * The section draws the `observers` it was given. Only while it says so
+   * are they left out of the panel's own Observers section.
+   */
+  observers?: boolean
+}
+
+/** One of the chat's observers, handed to the section that shows its kind. */
+export interface ContextSectionObserver {
+  id: string
+  /** The observed function, one of the section's `observes`. */
+  functionId: string
+  /** What the console calls it. */
+  label: string
+  /** What the observed function was asked for: a schedule's expression. */
+  args?: Readonly<Record<string, unknown>>
+  /** Nothing comes from it any more; listed while the chat holds its events. */
+  ended: boolean
+  /** It is still there to remove. */
+  removable: boolean
+  /** How many of its events the chat holds. */
+  events: number
 }
 
 /** Props a worker's section in the chat's Context panel receives. */
@@ -625,6 +647,15 @@ export interface ContextSectionProps {
   isStreaming: boolean
   /** The header's count and brief; `empty` leaves the section out. */
   setSummary(summary: ContextSectionSummary): void
+  /**
+   * The chat's observers of the functions named in `observes`. Absent on
+   * older consoles, which list them under Observers themselves.
+   */
+  observers?: readonly ContextSectionObserver[]
+  /** Show one's details and events in the console's own dialog. */
+  openObserver?(id: string): void
+  /** Remove one, after the console has asked. */
+  removeObserver?(id: string): void
 }
 
 /**
@@ -644,6 +675,12 @@ export interface ContextSectionRegistration {
    * order the user drags wins.
    */
   order?: number
+  /**
+   * Observed functions whose observers this section shows (`cron::on-tick`):
+   * it gets them as `observers`, and says with `setSummary({ observers: true })`
+   * that it draws them.
+   */
+  observes?: readonly string[]
   render: React.ComponentType<ContextSectionProps>
 }
 

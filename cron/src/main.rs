@@ -2,16 +2,21 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use clap::Parser;
+use iii_cron::targets::SavedTargets;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 
 #[derive(Parser, Debug)]
 #[command(name = "cron", about = "Cron scheduler worker for iii.")]
 struct Cli {
-    /// The engine passes a worker's `config:` block as `--config <file>`. The
-    /// cron worker has no settings and does not read the file.
+    /// Engines before 0.26 passed a worker's `config:` block as `--config
+    /// <file>`. The cron worker does not read it.
     #[arg(long, hide = true)]
     config: Option<String>,
+    /// What a saved schedule may start. Another value is an error: a limit with
+    /// a typing mistake must not count as none.
+    #[arg(long, env = "III_CRON_SAVED_TARGETS", value_enum, default_value_t)]
+    saved_targets: SavedTargets,
     #[arg(long, env = "III_URL", default_value = "ws://127.0.0.1:49134")]
     url: String,
     #[arg(long)]
@@ -45,8 +50,9 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     if let Some(path) = cli.config.as_deref() {
-        tracing::info!(path = %path, "the cron worker has no settings; --config is not read");
+        tracing::info!(path = %path, "the cron worker does not read --config");
     }
+    tracing::info!(saved_targets = ?cli.saved_targets, "what saved schedules may start");
 
     let iii = Arc::new(register_worker(
         &cli.url,
@@ -56,7 +62,7 @@ async fn main() -> Result<()> {
         },
     ));
 
-    let boot = iii_cron::boot::start(iii.clone());
+    let boot = iii_cron::boot::start_with(iii.clone(), cli.saved_targets);
     tracing::info!("iii-cron ready");
 
     tokio::select! {
@@ -75,5 +81,28 @@ async fn main() -> Result<()> {
                  holds this worker name",
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(args: &[&str]) -> Option<SavedTargets> {
+        let args = std::iter::once(&"cron").chain(args);
+        Some(Cli::try_parse_from(args).ok()?.saved_targets)
+    }
+
+    /// Prevents: a limit that is not there, because it was mistyped.
+    #[test]
+    fn what_it_does_not_know_is_an_error() {
+        assert_eq!(read(&[]), Some(SavedTargets::Any));
+        assert_eq!(read(&["--saved-targets", "any"]), Some(SavedTargets::Any));
+        let limited = read(&["--saved-targets", "agents"]);
+        assert_eq!(limited, Some(SavedTargets::Agents));
+        for wrong in ["agent", "", "Agents ", "none"] {
+            assert_eq!(read(&["--saved-targets", wrong]), None, "{wrong:?}");
+        }
+        assert_eq!(read(&["--saved-target", "agents"]), None);
     }
 }

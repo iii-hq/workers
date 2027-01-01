@@ -20,9 +20,13 @@ export function Field({
   const classes = className ? `${uiClasses.field} ${className}` : uiClasses.field
   return (
     <div className={classes}>
-      <label className={uiClasses.fieldLabel} htmlFor={htmlFor}>
-        {label}
-      </label>
+      {htmlFor ? (
+        <label className={uiClasses.fieldLabel} htmlFor={htmlFor}>
+          {label}
+        </label>
+      ) : (
+        <span className={uiClasses.fieldLabel}>{label}</span>
+      )}
       {children}
       {hint ? <span className={uiClasses.fieldDescription}>{hint}</span> : null}
     </div>

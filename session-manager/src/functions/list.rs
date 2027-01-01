@@ -61,6 +61,9 @@ pub struct ListRequest {
     pub archived: Option<ArchivedFilter>,
     /// Sort order. Default `updated_desc`.
     pub order: Option<ListOrder>,
+    /// In updated_desc, keep quiet turns at the time of the last
+    /// activity before them. Does not change the returned updated_at.
+    pub chat_list: Option<bool>,
     /// Give each listed session `size`: its tree's disk space. Only the
     /// page's trees are read, unless `order` is `size_desc` or
     /// `include_totals` is set (those read every tree the filters keep).

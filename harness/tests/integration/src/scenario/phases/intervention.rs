@@ -59,6 +59,9 @@ impl ScenarioRunner<'_> {
                 .await
             }
             ScenarioIntervention::StopHeldCall => self.run_stop_held_call(services, active).await,
+            ScenarioIntervention::OtherHarness { steps } => {
+                self.run_other_harness_steps(services, active, &steps).await
+            }
         };
 
         match result {

@@ -385,6 +385,85 @@ fn event(input: &Value) -> &Value {
         .unwrap_or(input)
 }
 
+/// A schedule for one time, as a person says it.
+fn one_time(at: &str) -> Value {
+    json!({
+        "name": "Call the customer back",
+        "at": at,
+        "timezone": "America/Sao_Paulo",
+        "target": { "function_id": SYNC },
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn one_time_runs_once_late_rather_than_never_and_again_when_moved() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let acme = live.connect("acme-orders").await;
+    let calls = serve(&acme, SYNC, Duration::ZERO, Value::Null);
+    ready(&live, &acme).await;
+    // On the clock of its timezone, `seconds` from now.
+    let clock = |seconds| {
+        (Utc::now() + TimeDelta::seconds(seconds))
+            .with_timezone(&chrono_tz::America::Sao_Paulo)
+            .format("%Y-%m-%dT%H:%M:%S")
+            .to_string()
+    };
+    let next_at = |id: String| {
+        let acme = acme.clone();
+        async move {
+            let got = call(&acme, "cron::schedules::get", json!({ "id": id })).await;
+            got.expect("get")["schedule"].get("next_at").cloned()
+        }
+    };
+
+    let on_time = create(&acme, one_time(&clock(3))).await;
+    let instant = (Utc::now() + TimeDelta::hours(1)).to_rfc3339();
+    let later = create(&acme, one_time(&instant)).await;
+    live.until("it ran", || async {
+        total(&acme, &on_time, "ok").await == 1
+    })
+    .await;
+    assert_eq!(next_at(on_time.clone()).await, None, "nothing comes after");
+    assert!(next_at(later.clone()).await.is_some());
+
+    // Its time passes while nothing runs, and it still runs, once.
+    let late = create(&acme, one_time(&clock(6))).await;
+    live.kill_everything();
+    assert_eq!(count(&calls), 1);
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    live.start().await;
+    ready(&live, &acme).await;
+    live.until("it ran on return", || async {
+        total(&acme, &late, "ok").await == 1
+    })
+    .await;
+    assert_eq!(runs(&acme, &late).await["runs"][0]["late"], true);
+    assert_eq!(total(&acme, &on_time, "ok").await, 1);
+
+    // One that has run is given another time.
+    let moved = json!({ "id": on_time, "at": clock(3) });
+    call(&acme, "cron::schedules::update", moved)
+        .await
+        .expect("update");
+    live.until("it ran again", || async {
+        total(&acme, &on_time, "ok").await == 2
+    })
+    .await;
+    assert_eq!(next_at(on_time).await, None);
+    assert_eq!(count(&calls), 3, "and the one of later did not");
+    no_run_twice(&calls);
+
+    let past = call(
+        &acme,
+        "cron::schedules::create",
+        one_time("2020-12-31T16:00"),
+    )
+    .await;
+    refused_with(past, "NO_FUTURE_FIRE");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
 async fn the_worker_killed_during_a_run_does_not_run_it_again() {
@@ -1254,4 +1333,48 @@ async fn a_stored_record_that_fails_the_checks_never_runs() {
         .await
         .expect("list");
     assert_eq!(listed["schedules"], json!([]));
+}
+
+/// Started with `--saved-targets agents`, the worker saves no schedule that
+/// calls a function, and one saved before calls nothing and says why.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn where_schedules_only_start_agents_none_calls_a_function() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let acme = live.connect("acme-orders").await;
+    let calls = serve(&acme, SYNC, Duration::ZERO, Value::Null);
+    ready(&live, &acme).await;
+    let id = create(&acme, schedule("* * * * * *")).await;
+    live.until("it calls its function", || async { count(&calls) > 0 })
+        .await;
+
+    live.kill_cron();
+    live.start_cron_with(&["--saved-targets", "agents"]);
+    ready(&live, &acme).await;
+    let before = count(&calls);
+    live.until("its times are blocked", || async {
+        total(&acme, &id, "blocked").await >= 2
+    })
+    .await;
+    let history = runs(&acme, &id).await;
+    let blocked = history["runs"].as_array().unwrap();
+    let blocked = blocked.iter().find(|run| run["status"] == "blocked");
+    let why = blocked.expect("a blocked run")["error"].as_str().unwrap();
+    assert!(why.contains("--saved-targets agents"), "{why}");
+    let by_hand = call(&acme, "cron::schedules::run", json!({ "id": id })).await;
+    refused_with(by_hand, "INVALID_TARGET");
+    let another = call(&acme, "cron::schedules::create", schedule("0 0 9 * * *")).await;
+    refused_with(another, "INVALID_TARGET");
+    let mut agent = schedule("0 0 9 * * *");
+    agent["target"] = json!({ "agent": { "prompt": "Look", "model": "acme::small" } });
+    create(&acme, agent).await;
+    assert_eq!(count(&calls), before, "it called its function all the same");
+
+    // Without the limit it goes on.
+    live.kill_cron();
+    live.start_cron();
+    live.until("it calls it again", || async { count(&calls) > before })
+        .await;
+    no_run_twice(&calls);
 }

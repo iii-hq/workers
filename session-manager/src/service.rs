@@ -796,6 +796,13 @@ impl SessionService {
 
     pub async fn list(&self, req: ListRequest) -> ServiceResult<ListResponse> {
         let order = req.order.unwrap_or_default();
+        let chat_list = order == ListOrder::UpdatedDesc && req.chat_list == Some(true);
+        let as_of = chat_list.then(|| self.clock.now_ms());
+        let tag = if chat_list {
+            "chat_list"
+        } else {
+            order_tag(order)
+        };
         let include_size = req.include_size == Some(true);
         let include_totals = req.include_totals == Some(true);
         // `limit: 0` with totals is the count alone (the Archived chip).
@@ -850,8 +857,8 @@ impl SessionService {
         };
         metas.sort_by(|a, b| {
             cmp_in_order(
-                &sort_key(a, order, bytes_of(a)),
-                &sort_key(b, order, bytes_of(b)),
+                &sort_key(a, order, bytes_of(a), as_of),
+                &sort_key(b, order, bytes_of(b), as_of),
                 order,
             )
         });
@@ -865,11 +872,10 @@ impl SessionService {
             None => 0,
             Some(raw) => {
                 let cursor: SessionsCursor = decode_cursor(raw)?;
-                if cursor.o != order_tag(order) {
+                if cursor.o != tag {
                     return Err(SessionError::InvalidCursor(format!(
                         "cursor was issued for order {} but the request asks for {}",
-                        cursor.o,
-                        order_tag(order)
+                        cursor.o, tag
                     )));
                 }
                 let cursor_key = SortKey {
@@ -878,7 +884,7 @@ impl SessionService {
                     id: cursor.id.as_str(),
                 };
                 metas.partition_point(|m| {
-                    cmp_in_order(&sort_key(m, order, bytes_of(m)), &cursor_key, order)
+                    cmp_in_order(&sort_key(m, order, bytes_of(m), as_of), &cursor_key, order)
                         != std::cmp::Ordering::Greater
                 })
             }
@@ -901,9 +907,9 @@ impl SessionService {
         };
         let next_cursor = if end < metas.len() {
             page.last().map(|m| {
-                let key = sort_key(m, order, bytes_of(m));
+                let key = sort_key(m, order, bytes_of(m), as_of);
                 encode_cursor(&SessionsCursor {
-                    o: order_tag(order).to_string(),
+                    o: tag.to_string(),
                     k: key.k,
                     u: (order == ListOrder::ArchivedDesc).then_some(key.u),
                     id: key.id.to_string(),
@@ -2926,11 +2932,38 @@ struct SortKey<'a> {
     id: &'a str,
 }
 
+/// The harness projects approvals as working and an open question as done
+/// with a reason. Only a clean finish can move, and every message advances
+/// updated_at. Use the same clock reading for the entire page and its cursor.
+fn before_quiet_run(meta: &SessionMeta, now: i64) -> Option<i64> {
+    if meta.status != SessionStatus::Done || meta.status_reason.is_some() || meta.updated_at > now {
+        return None;
+    }
+    let mark = meta.metadata.as_ref()?.get("quiet_turn")?;
+    let previous = mark["previous"].as_i64()?;
+    (mark["through"].as_i64()? == meta.updated_at
+        && (meta.created_at..meta.updated_at).contains(&previous)
+        && mark
+            .get("awaiting_answer")
+            .is_none_or(|answer| answer == false))
+    .then_some(previous)
+}
+
 /// `tree_bytes` is the session's tree size, read only by `size_desc`.
-fn sort_key(meta: &SessionMeta, order: ListOrder, tree_bytes: u64) -> SortKey<'_> {
+fn sort_key(
+    meta: &SessionMeta,
+    order: ListOrder,
+    tree_bytes: u64,
+    as_of: Option<i64>,
+) -> SortKey<'_> {
     let (k, u) = match order {
         ListOrder::CreatedAsc | ListOrder::CreatedDesc => (meta.created_at, 0),
-        ListOrder::UpdatedDesc => (meta.updated_at, 0),
+        ListOrder::UpdatedDesc => (
+            as_of
+                .and_then(|now| before_quiet_run(meta, now))
+                .unwrap_or(meta.updated_at),
+            0,
+        ),
         // Newest first puts the unarchived (no date) last.
         ListOrder::ArchivedDesc => (
             archive::archived_at(meta).unwrap_or(i64::MIN),
@@ -4712,6 +4745,149 @@ mod tests {
             .into_iter()
             .map(|s| s.meta.session_id)
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_later_message_invalidates_a_quiet_turn_even_if_the_mark_arrives_last() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let service = ticking_service(&dir);
+        for entry in [
+            user_entry("u1", "What changed?"),
+            json!({"entry_id": "a1", "message": {
+                "role": "assistant", "content": [], "stop_reason": "end",
+                "model": "m", "provider": "p", "timestamp": 1
+            }}),
+        ] {
+            let id = session_with(&service, "reports", json!({}), &[]).await;
+            service
+                .set_status(SetStatusRequest {
+                    session_id: id.clone(),
+                    status: SessionStatus::Done,
+                    reason: None,
+                })
+                .await
+                .unwrap();
+            let finish = service.get_meta(&id).await.unwrap().unwrap();
+            append_json(&service, &id, entry).await;
+            let patch = json!({
+                "session_id": id, "touch": false,
+                "set": {"quiet_turn": {"previous": finish.created_at, "through": finish.updated_at}}
+            });
+            let (patched, _) = service
+                .patch_meta(serde_json::from_value(patch).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                before_quiet_run(&patched.meta, service.clock.now_ms()),
+                None
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quiet_mark_cannot_override_a_failure_work_or_a_wait() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let service = ticking_service(&dir);
+        let id = session_with(
+            &service,
+            "reports",
+            json!({
+                "quiet_turn": {"previous": 10, "through": 30}
+            }),
+            &[],
+        )
+        .await;
+        let mut meta = service.get_meta(&id).await.unwrap().unwrap();
+        meta.created_at = 5;
+        meta.updated_at = 30;
+        meta.status = SessionStatus::Done;
+        assert_eq!(before_quiet_run(&meta, 30), Some(10));
+        for (status, reason) in [
+            (SessionStatus::Error, None),
+            (SessionStatus::Done, Some("stopped")),
+            (SessionStatus::Done, Some("awaiting answer")),
+            (SessionStatus::Working, Some("waiting for pending calls")),
+            (SessionStatus::Done, Some("awaiting approval")),
+            (SessionStatus::Working, None),
+            (SessionStatus::Idle, None),
+        ] {
+            let mut busy = meta.clone();
+            busy.status = status;
+            busy.status_reason = reason.map(str::to_owned);
+            assert_eq!(before_quiet_run(&busy, 30), None, "{status:?} {reason:?}");
+        }
+        assert_eq!(before_quiet_run(&meta, 29), None);
+        for mark in [
+            json!({"previous": 4, "through": 30}),
+            json!({"previous": 31, "through": 30}),
+            json!({"previous": 30, "through": 30}),
+            json!({"previous": 10, "through": 29}),
+            json!({"previous": 10, "through": 31}),
+            json!({"previous": "10", "through": 30}),
+            json!({"previous": 10, "through": 30, "awaiting_answer": true}),
+        ] {
+            meta.metadata
+                .as_mut()
+                .unwrap()
+                .insert("quiet_turn".into(), mark.clone());
+            assert_eq!(before_quiet_run(&meta, 40), None, "{mark}");
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_list_keeps_quiet_runs_in_place_before_paging() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let service = ticking_service(&dir);
+        let chat = session_with(&service, "daily", json!({"source": "reports"}), &[]).await;
+        let previous = service.get_meta(&chat).await.unwrap().unwrap().updated_at;
+        let other = session_with(&service, "other", json!({}), &[]).await;
+        let status = |status| SetStatusRequest {
+            session_id: chat.clone(),
+            status,
+            reason: None,
+        };
+        service
+            .set_status(status(SessionStatus::Done))
+            .await
+            .unwrap();
+        let through = service.get_meta(&chat).await.unwrap().unwrap().updated_at;
+        let patch = json!({
+            "session_id": chat, "touch": false,
+            "set": {"quiet_turn": {"previous": previous, "through": through}}
+        });
+        service
+            .patch_meta(serde_json::from_value(patch).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(list_ids(&service, json!({})).await[0], chat);
+        let (page, _) = service
+            .list(list_req(json!({"limit": 1, "chat_list": true})))
+            .await
+            .unwrap();
+        assert_eq!(page.sessions[0].meta.session_id, other);
+        let cursor = page.next_cursor.unwrap();
+        assert!(
+            service
+                .list(list_req(json!({"cursor": cursor})))
+                .await
+                .is_err()
+        );
+        let (last, _) = service
+            .list(list_req(json!({"chat_list": true, "cursor": cursor})))
+            .await
+            .unwrap();
+        assert_eq!(last.sessions[0].meta.session_id, chat);
+        assert_eq!(last.sessions[0].meta.updated_at, through);
+        for next in [SessionStatus::Working, SessionStatus::Done] {
+            service.set_status(status(next)).await.unwrap();
+            assert_eq!(
+                list_ids(&service, json!({"chat_list": true})).await[0],
+                chat
+            );
+        }
     }
 
     async fn put_bytes(service: &SessionService, session_id: &str, len: usize) {

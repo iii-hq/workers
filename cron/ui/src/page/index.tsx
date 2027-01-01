@@ -30,12 +30,10 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { copyText, errorMessage } from '@iii-dev/console-ui/format'
-import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
+import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { ChevronLeft, Clock, Plus, RefreshCw, Sparkles, X } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  allowScheduleCalls,
-  createSchedule,
   type FunctionSummary,
   listAllSchedules,
   listFunctions,
@@ -50,12 +48,15 @@ import {
   waitForSchedule,
 } from '../lib/api'
 import { nextCronRun } from '../lib/cron'
+import { ownChat } from '../lib/own-chat'
 import {
   createSchedulePrompt,
   manualSchedulePrompt,
   replaceSchedulePrompt,
 } from '../lib/prompts'
+import { type Editing, SavedSchedules, useNow, useSavedSchedules } from '../saved'
 import { ObserverDetail, TaskDetail } from './detail'
+import { answer, isAnswered, parsePageView, type View } from './kept-view'
 import { ManualTaskForm, type ManualTaskSpec } from './manual-form'
 import { parseCronPanelContext } from './panel-context'
 import {
@@ -68,13 +69,11 @@ import {
 import {
   byNextRun,
   countByStatus,
-  type Filter,
   matchesFilter,
   matchesObserverQuery,
   matchesQuery,
 } from './status'
 
-type View = 'tasks' | 'observers'
 type Feedback = {
   tone: 'info' | 'success' | 'warn' | 'alert'
   message: string
@@ -137,8 +136,16 @@ export function CronSchedulesPage({
   conversationId,
   panelContext,
   commands,
+  setDirty,
+  paneId = '',
+  visible = true,
 }: { host: Host } & Partial<PageRenderProps>) {
-  const [view, setView] = useState<View>('tasks')
+  const [kept, keep] = usePaneState<unknown>(`cron:${paneId}:view`, null)
+  const [left] = useState(() => parsePageView(kept))
+  const [view, setView] = useState(left.view)
+  const saved = useSavedSchedules(host)
+  const savedNow = useNow(saved.schedules)
+  const [editing, setEditing] = useState<Editing | null>(null)
   const [tasks, setTasks] = useState<SessionCronTask[]>([])
   const [observers, setObservers] = useState<SystemCronObserver[]>([])
   const [functions, setFunctions] = useState<FunctionSummary[]>([])
@@ -146,24 +153,20 @@ export function CronSchedulesPage({
   const [observersLoading, setObserversLoading] = useState(false)
   const [tasksError, setTasksError] = useState<string | null>(null)
   const [observersError, setObserversError] = useState<string | null>(null)
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(left.query)
   const [composer, setComposer] = useState('')
   const [sending, setSending] = useState(false)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [inspector, setInspector] = useState<Inspector>(null)
   const [replacementTask, setReplacementTask] =
     useState<SessionCronTask | null>(null)
-  const [statusFilter, setStatusFilter] = useState<Filter>('all')
+  const [statusFilter, setStatusFilter] = useState(left.status)
+  useEffect(
+    () => keep({ view, query, status: statusFilter }),
+    [keep, view, query, statusFilter],
+  )
   const { ref: layoutRef, narrow } = useContainerNarrow({ below: 760 })
   const [now, setNow] = useState(() => new Date())
-  /** The schedule session a send is waiting on. `harness::send` resolves only
-      when the whole turn is done, so following its answer would leave the
-      operator on an unrelated chat for the length of a turn.
-      `session::on-created` is called as soon as the session exists, which is both
-      the moment worth following and the last moment before the turn's first
-      call meets the approval gate. */
-  const awaitedSession = useRef<{ title: string; since: number } | null>(null)
-
   const instanceId = useRef(++mountSequence)
   const tasksRequest = useRef(0)
   const observersRequest = useRef(0)
@@ -173,6 +176,7 @@ export function CronSchedulesPage({
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
   const openConversationRef = useRef<(sessionId: string) => void>(() => {})
+  const newChat = useMemo(() => ownChat(host, (sessionId) => openConversationRef.current(sessionId)), [host])
 
   /** A schedule runs in a session of its own, and a session that has never
       taken a turn inherits no model — so a send has to name one. The operator's
@@ -245,10 +249,12 @@ export function CronSchedulesPage({
     setObserversLoading(false)
   }, [host])
 
+  const refreshSaved = saved.refresh
   const refreshAll = useCallback(async () => {
+    refreshSaved()
     await Promise.all([refreshTasks(), refreshObservers()])
     setNow(new Date())
-  }, [refreshTasks, refreshObservers])
+  }, [refreshSaved, refreshTasks, refreshObservers])
 
   useEffect(() => {
     void refreshTasks()
@@ -318,7 +324,7 @@ export function CronSchedulesPage({
 
   useEffect(
     () =>
-      subscribe<{ session_id?: string; title?: string; created_at?: number }>(
+      subscribe<{ session_id?: string }>(
         host,
         `iii::cron_ui_session_created_${instanceId.current}`,
         {
@@ -330,17 +336,9 @@ export function CronSchedulesPage({
             ]),
           ),
         },
-        (event) => {
-          const awaited = awaitedSession.current
-          if (!awaited || !event?.session_id) return
-          if (event.title !== awaited.title) return
-          if ((event.created_at ?? 0) < awaited.since) return
-          awaitedSession.current = null
-          void allowScheduleCalls(host, event.session_id)
-          openConversationRef.current(event.session_id)
-        },
+        (event) => newChat.created(event?.session_id),
       ),
-    [host],
+    [host, newChat],
   )
 
   useEffect(() => {
@@ -415,16 +413,7 @@ export function CronSchedulesPage({
         openConversation(replacing.sessionId)
       } else {
         const title = taskRequest.slice(0, 72)
-        awaitedSession.current = { title, since: Date.now() }
-        const sessionId = await createSchedule(host, {
-          title,
-          instruction,
-          model,
-        })
-        // Usually the observer got there first; this covers a session-manager
-        // that does not host session::on-created.
-        awaitedSession.current = null
-        openConversation(sessionId)
+        const sessionId = await newChat.start({ title, instruction, model })
         if (request !== sendRequest.current) return
         setComposer('')
         setReplacementTask(null)
@@ -470,15 +459,12 @@ export function CronSchedulesPage({
       }
       const model = requireModel()
       if (!model) return
-      awaitedSession.current = { title: spec.label, since: Date.now() }
-      const sessionId = await createSchedule(host, {
+      const sessionId = await newChat.start({
         title: spec.label,
         instruction: manualSchedulePrompt(observation),
         model,
         target: spec.delivery === 'call' ? spec.functionId : undefined,
       })
-      awaitedSession.current = null
-      openConversation(sessionId)
       if (request !== sendRequest.current) return
       closeInspector()
       setSending(false)
@@ -582,27 +568,44 @@ export function CronSchedulesPage({
   // setup-time "New schedule" command (`{ action: 'new' }`). A schedule is
   // left unapplied until it shows up in `tasks` — the page can mount before
   // the first fetch resolves.
-  const appliedContextRef = useRef(0)
   useEffect(() => {
-    if (!panelContext || panelContext.id === appliedContextRef.current) return
+    // One that is out of sight leaves it to the page the person is looking at.
+    if (!visible || !panelContext || isAnswered(panelContext.id)) return
+    const settle = () => answer(panelContext.id)
     const context = parseCronPanelContext(panelContext.context)
     if (!context) {
-      appliedContextRef.current = panelContext.id
+      settle()
       return
     }
-    if (context.action === 'new') {
-      appliedContextRef.current = panelContext.id
-      setView('tasks')
-      setReplacementTask(null)
-      openInspector({ kind: 'new' })
+    // An open editor may hold something unsaved: it is not taken away, and what
+    // was asked for comes after it. Unless it is what was asked for.
+    if (editing !== null) {
+      const open = 'id' in editing ? editing.id : undefined
+      const isIt =
+        context.action === 'new'
+          ? open === undefined
+          : context.action === 'saved' && (!context.id || context.id === open)
+      if (isIt) settle()
+      return
+    }
+    if (context.action !== 'schedule') {
+      settle()
+      setView('saved')
+      setQuery('')
+      setInspector(null)
+      if (context.action !== 'saved') setEditing({})
+      else if (context.id) setEditing({ id: context.id })
       return
     }
     const task = tasks.find((t) => t.observerId === context.observerId)
     if (!task) return // wait for the list to load
-    appliedContextRef.current = panelContext.id
+    settle()
     setView('tasks')
+    // What it was left with might leave out the one that was asked for.
+    setQuery('')
+    setStatusFilter('all')
     openInspector({ kind: 'task', task })
-  }, [panelContext, tasks, openInspector])
+  }, [panelContext, visible, tasks, openInspector, editing])
 
   const counts = countByStatus(tasks, now.getTime())
   const orderedTasks = useMemo(() => {
@@ -630,7 +633,12 @@ export function CronSchedulesPage({
     [observers, query],
   )
 
-  const loading = view === 'tasks' ? tasksLoading : observersLoading
+  const loading =
+    view === 'saved'
+      ? saved.loading
+      : view === 'tasks'
+        ? tasksLoading
+        : observersLoading
   const error = view === 'tasks' ? tasksError : observersError
   const showDetail = inspector !== null
   const detailOnly = narrow && showDetail
@@ -645,18 +653,22 @@ export function CronSchedulesPage({
           title: 'Focus the schedule composer',
           detail: 'Describe a routine to schedule in plain language',
           keywords: ['compose', 'describe'],
-          enabled: () => !detailOnly,
-          run: () => composerRef.current?.focus(),
+          enabled: () => !detailOnly && editing === null,
+          run: () => {
+            setView('tasks')
+            window.requestAnimationFrame(() => composerRef.current?.focus())
+          },
         },
         {
           id: 'new-schedule',
           title: 'New schedule',
-          detail: 'Open the manual schedule form',
+          detail: 'Save a schedule that starts an agent',
           keywords: ['create', 'cron', 'add'],
+          enabled: () => editing === null,
           run: () => {
-            setView('tasks')
-            setReplacementTask(null)
-            openInspector({ kind: 'new' })
+            setView('saved')
+            setInspector(null)
+            setEditing({})
           },
         },
         {
@@ -674,7 +686,7 @@ export function CronSchedulesPage({
           run: () => void refreshAll(),
         },
       ]),
-    [commands, detailOnly, openInspector, refreshAll],
+    [commands, detailOnly, editing, openInspector, refreshAll],
   )
 
   const detailBody =
@@ -723,9 +735,9 @@ export function CronSchedulesPage({
               variant="secondary"
               size="sm"
               onClick={() => {
-                setView('tasks')
-                setReplacementTask(null)
-                openInspector({ kind: 'new' })
+                setView('saved')
+                setInspector(null)
+                setEditing({})
               }}
             >
               <Plus className={uiClasses.icon} aria-hidden />
@@ -754,6 +766,7 @@ export function CronSchedulesPage({
             <div className="cron-ui-content" ref={layoutRef}>
               <form
                 className="cron-ui-composer"
+                hidden={view !== 'tasks'}
                 data-disabled={sending || !model ? '' : undefined}
                 onSubmit={(event) => {
                   event.preventDefault()
@@ -776,7 +789,7 @@ export function CronSchedulesPage({
                   <textarea
                     ref={composerRef}
                     className="cron-ui-composer-input"
-                    data-autofocus=""
+                    data-autofocus={view === 'tasks' ? '' : undefined}
                     rows={1}
                     value={composer}
                     onChange={(event) => setComposer(event.target.value)}
@@ -867,7 +880,7 @@ export function CronSchedulesPage({
                 />
               ) : null}
 
-              {model ? null : (
+              {model || view !== 'tasks' ? null : (
                 <StatusPanel
                   variant="info"
                   headline="Choose a model before scheduling"
@@ -883,8 +896,14 @@ export function CronSchedulesPage({
                     refreshing what they show on the right. */}
                 <div className="cron-ui-toolbar">
                   <ShadcnTabsList variant="line" activateOnFocus>
-                    <ShadcnTabsTrigger value="tasks">
+                    <ShadcnTabsTrigger value="saved">
                       Schedules
+                      <span className="cron-ui-count">
+                        {saved.schedules?.length ?? 0}
+                      </span>
+                    </ShadcnTabsTrigger>
+                    <ShadcnTabsTrigger value="tasks">
+                      Agent reminders
                       <span className="cron-ui-count">{tasks.length}</span>
                     </ShadcnTabsTrigger>
                     <ShadcnTabsTrigger value="observers">
@@ -906,7 +925,9 @@ export function CronSchedulesPage({
                     <IconButton
                       label="Refresh schedules"
                       onClick={() => void refreshAll()}
-                      disabled={tasksLoading || observersLoading}
+                      disabled={
+                        saved.loading || tasksLoading || observersLoading
+                      }
                     >
                       <RefreshCw
                         className={
@@ -919,7 +940,31 @@ export function CronSchedulesPage({
                   </div>
                 </div>
 
+                <ShadcnTabsContent value="saved" className="cron-ui-tab-content">
+                  <SavedSchedules
+                    host={host}
+                    saved={saved}
+                    query={query}
+                    now={savedNow}
+                    conversationId={conversationId}
+                    editing={editing}
+                    onEdit={setEditing}
+                    setDirty={setDirty}
+                  />
+                </ShadcnTabsContent>
+
                 <ShadcnTabsContent value="tasks" className="cron-ui-tab-content">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="cron-ui-by-form"
+                    onClick={() => {
+                      setReplacementTask(null)
+                      openInspector({ kind: 'new' })
+                    }}
+                  >
+                    Fill in a form instead
+                  </Button>
                   {view === 'tasks' ? (
                     <SegmentedControl
                       aria-label="Filter by status"

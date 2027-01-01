@@ -152,8 +152,12 @@ impl Live {
     }
 
     pub fn start_cron(&mut self) {
+        self.start_cron_with(&[]);
+    }
+
+    pub fn start_cron_with(&mut self, args: &[&str]) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_cron"));
-        command.arg("--url").arg(self.url());
+        command.arg("--url").arg(self.url()).args(args);
         self.cron = Some(self.spawn("cron", &mut command));
     }
 

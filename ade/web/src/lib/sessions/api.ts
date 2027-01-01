@@ -120,6 +120,7 @@ async function readSessionPage(
       limit: LIST_PAGE_LIMIT,
       order: 'updated_desc',
       archived: 'exclude',
+      chat_list: true,
       ...filter,
     },
     { timeoutMs: 10_000 },
