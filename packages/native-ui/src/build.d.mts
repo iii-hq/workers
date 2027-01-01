@@ -20,10 +20,14 @@ export interface WidgetDeclaration {
   title: string
   icon: string
   blurb: string
-  sizes: ('S' | 'M' | 'L' | 'XL')[]
-  size: 'S' | 'M' | 'L' | 'XL'
+  /** Absent, as `size`, for one with no place on the Dashboard. */
+  sizes?: ('S' | 'M' | 'L' | 'XL')[]
+  size?: 'S' | 'M' | 'L' | 'XL'
   catalog: number
   params: Record<string, unknown>[]
+  /** Catalogue 10, absent for the Dashboard alone. */
+  places?: ('dashboard' | 'context')[]
+  context?: { of: string; on?: string; pip?: true; reads?: string[] }
 }
 
 /** A message as `ready.messages`, `native.messages.json` and the descriptor carry it. */
@@ -116,6 +120,13 @@ export interface BuildOptions {
    * another one, and the build can't see it. Default false.
    */
   shareStrings?: boolean
+  /**
+   * This app never asks for the person's files, though it has the words
+   * `files` and `pick` for something else: the code of `iii.files` (0.9 KiB)
+   * stays out of the bundle. The build fails if the app has `iii.files` or
+   * `files.pick` in it. Default false: without both words it is left out anyway.
+   */
+  dropFiles?: boolean
   /** Keep rebuilding on changes; pairs with the worker's III_<NS>_NATIVE_UI_WATCH poller. */
   watch?: boolean
   log?: Pick<Console, 'info' | 'warn' | 'error'>
@@ -133,5 +144,5 @@ export declare function checkBundle(
 
 /** The esbuild plugin of the build (JSX through babel-preset-solid, universal). */
 export declare function nativeUiPlugin(
-  options?: Pick<BuildOptions, 'dropTestTags' | 'shortChildren' | 'dropUnusedTypes'>,
+  options?: Pick<BuildOptions, 'dropTestTags' | 'shortChildren' | 'dropUnusedTypes' | 'dropFiles'>,
 ): Plugin

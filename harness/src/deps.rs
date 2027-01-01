@@ -53,6 +53,9 @@ pub struct Deps {
     /// The context pane's per-session transcript indexes
     /// (`harness::context-items`).
     pub context_items: crate::context_items::ContextIndex,
+    /// What the workers know of the conversations asked about
+    /// (`harness::context-widgets`).
+    pub context_widgets: crate::context_widgets::Hub,
     /// Handles of the binding observers this process created; see
     /// [`crate::bindings::ObserverHandles`].
     pub observer_handles: crate::bindings::ObserverHandles,
@@ -126,6 +129,7 @@ impl Deps {
             folders: FolderStore::default(),
             projects: ProjectsStore::default(),
             context_items: crate::context_items::ContextIndex::default(),
+            context_widgets: crate::context_widgets::Hub::default(),
             observer_handles: crate::bindings::ObserverHandles::default(),
             observing_again: crate::bindings::ObservingAgain::default(),
             expiry_timers: crate::timer::OneShots::new(),

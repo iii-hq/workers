@@ -4,6 +4,9 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  padding: 16px 20px 24px;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-panel {
   padding: 14px 16px 24px;
 }
 [data-iii-ui="chat-client"] .tc-panel > * + * {
@@ -20,6 +23,7 @@
 }
 [data-iii-ui="chat-client"] .tc-panel__faint {
   color: var(--color-ink-faint);
+  font-size: 13px;
 }
 [data-iii-ui="chat-client"] .tc-panel__actions {
   display: flex;
@@ -37,8 +41,7 @@
   min-height: 28px;
 }
 [data-iii-ui="chat-client"] .tc-group .iii-ui-settings-section__title {
-  font-size: var(--text-sm);
-  line-height: 1.4;
+  line-height: 16px;
 }
 /* The recipe takes any narrow column for a phone: a panel beside a conversation is not one. */
 [data-iii-ui="chat-client"] .tc-body:not([data-narrow]) .tc-group .iii-ui-settings-section__action button {
@@ -59,8 +62,17 @@
 [data-iii-ui="chat-client"] .tc-person {
   flex: 1;
   gap: 10px;
-  min-height: 44px;
-  padding: 4px 10px;
+  min-height: 48px;
+  padding: 5px 10px;
+}
+[data-iii-ui="chat-client"] .tc-person .iii-ui-list-item__title {
+  font-size: 14px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 20px;
+}
+[data-iii-ui="chat-client"] .tc-person .iii-ui-list-item__description {
+  font-size: 13px;
+  line-height: 18px;
 }
 [data-iii-ui="chat-client"] .tc-person .iii-ui-list-item__meta {
   display: flex;
@@ -126,7 +138,7 @@
   overflow-wrap: anywhere;
 }
 [data-iii-ui="chat-client"] .tc-safety {
-  font-size: var(--text-base);
+  font-size: 15px;
   line-height: 1.6;
 }
 [data-iii-ui="chat-client"] .tc-recovery {

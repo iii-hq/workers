@@ -33,12 +33,19 @@ export function Previews({ message: m, canWrite }: { message: Message; canWrite:
 function Card({ message, preview: p, onRemove }: { message: Message; preview: Preview; onRemove?: () => void }) {
   return (
     <div className="tc-preview">
-      <a className="tc-preview__open" href={p.url} rel="noopener noreferrer" target="_blank" title={p.url}>
-        <span className="tc-preview__site">{p.site}</span>
-        <span className="tc-preview__title">{p.title || p.url}</span>
-        {p.text ? <span className="tc-preview__text">{p.text}</span> : null}
+      <a
+        className="tc-preview__open"
+        href={p.url}
+        rel="noopener noreferrer"
+        target="_blank"
+        title={`${p.site}\n${p.url}`}
+      >
+        {p.image ? <Picture file={p.image} message={message} /> : null}
+        <span className="tc-preview__about">
+          <span className="tc-preview__title">{p.title || p.url}</span>
+          <span className="tc-preview__text">{p.text || p.site}</span>
+        </span>
       </a>
-      {p.image ? <Picture file={p.image} message={message} /> : null}
       {onRemove ? (
         <span className="tc-preview__off">
           <IconButton label="Remove this preview" onClick={onRemove} size="xs">

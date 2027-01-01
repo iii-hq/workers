@@ -54,4 +54,5 @@ pub mod switch;
 pub mod terminals;
 pub mod turns;
 pub mod util;
+pub mod window;
 pub mod worker;
