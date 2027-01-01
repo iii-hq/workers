@@ -5893,7 +5893,11 @@ export function useConversations(
           if (isEmpty()) return fill(text, files)
           // Something was written there since: it stays, after what comes back.
           const now = held()
-          const back = [{ id, text, attachments: files }]
+          // A message's files are counted from its first word.
+          const words = text.trim()
+          const there = carriedPlacing({ text, places: placesOf(files) }, words)
+          const chips = placedChips(files, there?.places ?? new Map())
+          const back = [{ id, text: words, attachments: chips }]
           fill(
             draftWithPulledBack(now.text, back),
             filesWithPulledBack(now.files, back, now.text),

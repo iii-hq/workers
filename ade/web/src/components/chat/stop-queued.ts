@@ -82,14 +82,8 @@ export function filesWithPulledBack(
     const at = start
     const length = row.text.trim().length
     if (length > 0) start += length + 2
-    // Its words come back trimmed, and its files move along.
-    const cut = row.text.length - row.text.trimStart().length
-    const own = (row.attachments ?? []).map((a) =>
-      a.offset === undefined
-        ? a
-        : { ...a, offset: Math.min(Math.max(a.offset - cut, 0), length) },
-    )
-    if (at === 0) return own
+    const own = row.attachments ?? []
+    if (at === 0) return [...own]
     return shiftOffsets(
       own.map((a) => ({ ...a, offset: a.offset ?? 0 })),
       at,
