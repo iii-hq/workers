@@ -227,7 +227,9 @@ You arrange the list for yourself, on all your machines:
 
 **Browse channels** finds the channels you are not in, with or without the
 accents. Archived ones stand at its end. A private channel is there only for who
-is in it.
+is in it: not even the team's server knows what it is called. So two can have one
+name, when somebody makes a channel that is called as a private one they are not
+in. An agent or a command that names it is then asked for its id.
 
 The details of a conversation say what it is for, what you are told of, its
 people, pins and files. Whoever writes there can put up to 20
@@ -308,7 +310,8 @@ Each two people have a number, on the person's page. When both see the same,
 nobody is in between, not even the server. If somebody's key changes, private
 messages to them stop until you accept the new one: ask them first, in person or
 on a call. Until then what is written, edited or deleted with the new key says
-so, and a reaction, a pin, a bookmark or an emoji made with it is not shown.
+so, and a reaction, a pin, a bookmark, an emoji or a private channel's new name
+made with it is not shown.
 
 ### When not everybody has updated
 

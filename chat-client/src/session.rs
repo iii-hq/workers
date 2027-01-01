@@ -23,7 +23,7 @@ use iii_chat_protocol::api::{
 use iii_chat_protocol::chain::{self, Chain, LinkBody, PersonBox, PersonKey};
 use iii_chat_protocol::conversation::{
     CHANGED_MEANWHILE, Conversation, EpochKey, KeyBatch, Kind, Op, channel_id, channel_name,
-    direct_id,
+    direct_id, unnamed,
 };
 use iii_chat_protocol::entry::{Body, Content, FILE_CHUNK, FileRef, Text, file_context};
 use iii_chat_protocol::keys::{DataKey, Machine, MachineKeys, MachineKind, SealKeys};
@@ -1385,15 +1385,28 @@ impl Session {
     ) -> Res<String> {
         self.need_ready()?;
         let name = channel_name(name)?;
+        let topic = topic.trim().to_owned();
+        self.free_name(&name, None)?;
+        let called = Content::Called {
+            name: Some(name.clone()),
+            topic: Some(topic.clone()),
+        };
+        called.check()?;
         let mut members: BTreeSet<String> = people.iter().cloned().collect();
         members.insert(self.core().me.clone());
+        let salt = new_id();
+        // The server is told the name of an open channel only.
+        let (kind, name, topic) = match private {
+            true => (Kind::Private, unnamed(&salt), String::new()),
+            false => (Kind::Open, name, topic),
+        };
         let create = Op::Create {
-            kind: if private { Kind::Private } else { Kind::Open },
+            kind,
             name,
-            topic: topic.trim().to_owned(),
+            topic,
             members: members.iter().cloned().collect(),
             main: false,
-            salt: new_id(),
+            salt,
         };
         let id = channel_id(&self.core().me, &create)?;
         let keys = if private {
@@ -1402,7 +1415,72 @@ impl Session {
             Vec::new()
         };
         self.change(&id, create, keys).await?;
+        if private {
+            let out = self.call_it(&id, called);
+            // It is there by now. Without the server its name waits, as a message would.
+            match self.post_now(&out).await {
+                Err(error) if passing(&error) => self.core().store.queue(&out)?,
+                done => done?,
+            }
+        }
         Ok(id)
+    }
+
+    fn call_it(&self, id: &str, content: Content) -> Outgoing {
+        Outgoing {
+            id: new_id(),
+            conversation: id.to_owned(),
+            item: Item::Content { content },
+            at: now_ms(),
+            error: None,
+        }
+    }
+
+    async fn post_now(&self, out: &Outgoing) -> Res<()> {
+        let _line = self.line.lock().await;
+        self.post(out).await
+    }
+
+    /// Nobody tells which channel is meant when two have one name. The server sees to it for the open ones, and knows
+    /// of no private one what it is called.
+    fn free_name(&self, name: &str, of: Option<&str>) -> Res<()> {
+        let talks = self.core().store.talks()?;
+        let mut known = talks.into_iter().filter(|t| !t.gone);
+        let taken = known.any(|t| {
+            let other = t.conversation.filter(|c| c.kind != Kind::Direct);
+            other.is_some_and(|c| c.name == name && Some(c.id.as_str()) != of)
+        });
+        if taken {
+            return Err(ChatError::new(
+                "NAME_TAKEN",
+                format!("There is a channel named {name} already."),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Calls a private channel something else, or says what it is for. Its server sees only that somebody wrote.
+    async fn change_called(&self, id: &str, change: Op) -> Res<()> {
+        self.may_write(id)?;
+        let content = match change {
+            Op::Rename { name } => {
+                self.free_name(&name, Some(id))?;
+                let (name, topic) = (Some(name), None);
+                Content::Called { name, topic }
+            }
+            Op::Topic { topic } => {
+                let (name, topic) = (None, Some(topic));
+                Content::Called { name, topic }
+            }
+            _ => unreachable!("only these two are not for the server"),
+        };
+        content.check()?;
+        // The name it began with may still wait: it does not overtake this one.
+        let waits = view::waits_to_be_called(&self.core(), id)?.is_some();
+        if waits {
+            self.send_waiting().await?;
+        }
+        self.post_now(&self.call_it(id, content)).await
     }
 
     /// The person opened a conversation. That with themselves is in the list from then on.
@@ -1454,6 +1532,11 @@ impl Session {
 
     pub async fn change_conversation(&self, id: &str, change: Op) -> Res<()> {
         self.need_ready()?;
+        if matches!(change, Op::Rename { .. } | Op::Topic { .. })
+            && self.conversation(id)?.kind == Kind::Private
+        {
+            return self.change_called(id, change).await;
+        }
         for last in [false, false, true] {
             self.conversation(id)?;
             match self.change(id, change.clone(), Vec::new()).await {

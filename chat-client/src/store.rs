@@ -120,6 +120,12 @@ CREATE TABLE given (
     "
 CREATE TABLE agreed (service TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
 ",
+    // What private channels are called, which their server does not know, and the number of what said it last.
+    "
+CREATE TABLE called (
+  conversation TEXT PRIMARY KEY, name TEXT, name_seq INTEGER NOT NULL DEFAULT 0, topic TEXT,
+  topic_seq INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+",
 ];
 
 /// Everything here but whose keys are known: what goes when this machine goes ([`Store::wipe`]).
@@ -134,6 +140,7 @@ const PRIVATE: &[&str] = &[
     "reaction_times",
     "pinned",
     "bookmarks",
+    "called",
     "emoji",
     "personal",
     "superseded",
@@ -566,7 +573,8 @@ impl Store {
 
     pub fn talks(&self) -> Res<Vec<Talk>> {
         self.rows(
-            "SELECT id, state, trust, cursor, seen, muted, gone FROM conversations",
+            "SELECT id, state, trust, cursor, seen, muted, gone, name, topic
+             FROM conversations LEFT JOIN called ON conversation = id",
             [],
             talk,
         )
@@ -574,7 +582,8 @@ impl Store {
 
     pub fn talk(&self, id: &str) -> Res<Option<Talk>> {
         self.row(
-            "SELECT id, state, trust, cursor, seen, muted, gone FROM conversations WHERE id = ?1",
+            "SELECT id, state, trust, cursor, seen, muted, gone, name, topic
+             FROM conversations LEFT JOIN called ON conversation = id WHERE id = ?1",
             [id],
             talk,
         )
@@ -979,6 +988,42 @@ impl Store {
         .map(|n| n > 0)
     }
 
+    /// What its people call a private channel. Answers whether anything is another.
+    pub fn set_called(
+        &self,
+        conversation: &str,
+        name: Option<&str>,
+        topic: Option<&str>,
+        seq: u64,
+    ) -> Res<bool> {
+        self.run(
+            "INSERT OR IGNORE INTO called (conversation) VALUES (?1)",
+            [conversation],
+        )?;
+        let mut changed = 0;
+        for (column, value) in [("name", name), ("topic", topic)] {
+            if value.is_some() {
+                changed += self.run(
+                    &format!(
+                        "UPDATE called SET {column} = ?2, {column}_seq = ?3
+                         WHERE conversation = ?1 AND {column}_seq < ?3"
+                    ),
+                    params![conversation, value, seq],
+                )?;
+            }
+        }
+        Ok(changed > 0)
+    }
+
+    /// The number of what named a private channel last, if its server was never told a name.
+    pub fn named_at(&self, conversation: &str) -> Res<Option<u64>> {
+        self.row(
+            "SELECT name_seq FROM called WHERE conversation = ?1 AND name_seq > 0",
+            [conversation],
+            |r| r.get(0),
+        )
+    }
+
     pub fn bookmarks(&self, conversation: &str) -> Res<Vec<Bookmark>> {
         Ok(self
             .row(
@@ -1310,9 +1355,15 @@ impl Store {
 }
 
 fn talk(r: &Row<'_>) -> rusqlite::Result<Talk> {
+    let mut conversation: Option<Conversation> = maybe(r, 1)?;
+    if let Some(known) = &mut conversation {
+        let (name, topic): (Option<String>, Option<String>) = (r.get(7)?, r.get(8)?);
+        known.name = name.unwrap_or(std::mem::take(&mut known.name));
+        known.topic = topic.unwrap_or(std::mem::take(&mut known.topic));
+    }
     Ok(Talk {
         id: r.get(0)?,
-        conversation: maybe(r, 1)?,
+        conversation,
         trust: maybe(r, 2)?.unwrap_or_default(),
         cursor: r.get(3)?,
         seen: r.get(4)?,

@@ -1120,8 +1120,12 @@ async fn a_message_is_pinned_linked_answered_in_both_places_and_passed_on() {
     .await;
 
     // What Ana keeps in a private channel is not Bia's to open, link or no link.
-    let private = json!({ "name": "contas", "private": true });
-    ana.get("chat-client::conversation::create", private).await;
+    let private = json!({ "name": "contas", "topic": "Fechar o trimestre", "private": true });
+    let made = ana.get("chat-client::conversation::create", private).await;
+    assert_eq!(
+        (&made["title"], &made["topic"]),
+        (&json!("contas"), &json!("Fechar o trimestre"))
+    );
     let base64 = &base64::engine::general_purpose::STANDARD;
     let file = json!({
         "conversation": "#contas", "name": "numeros.csv", "mime": "text/csv",
@@ -1131,7 +1135,10 @@ async fn a_message_is_pinned_linked_answered_in_both_places_and_passed_on() {
     let send = json!({ "conversation": "#contas", "text": "Os números de janeiro", "files": [file["id"]] });
     let secret = ana.get("chat-client::message::send", send).await["message"].take();
     assert_eq!(secret["sending"], Value::Null, "{secret:#}");
-    assert_eq!(server.files_with("Os números de janeiro"), [""; 0]);
+    // Nowhere on the server's computer: not in the chat's data, and not in what its engine and its workers write down.
+    for text in ["Os números de janeiro", "contas", "Fechar o trimestre"] {
+        assert_eq!(server.files_with(text), [""; 0], "{text}");
+    }
     let link = json!({ "message": secret["id"] });
     until("the link opens on Ana's other machine", async || {
         let link = desktop.ask("chat-client::message::link", link.clone());

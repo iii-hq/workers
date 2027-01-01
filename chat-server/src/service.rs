@@ -1003,11 +1003,10 @@ impl Inner {
         }
         let taken = |name: &str| {
             self.talks.values().any(|t| {
-                t.conversation.id != entry.conversation
+                // Of a private channel nobody hears, not even that there is one of this name.
+                t.conversation.kind == Kind::Open
+                    && t.conversation.id != entry.conversation
                     && t.conversation.name == name
-                    // Nobody opens a private channel that everybody left: its name is free again.
-                    && !(t.conversation.kind == Kind::Private && t.conversation.members.is_empty())
-                    && t.conversation.kind != Kind::Direct
             })
         };
         let named = match change {
@@ -1044,9 +1043,12 @@ impl Inner {
                     "There is a channel for everyone already.",
                 ));
             }
-            return Conversation::follow(None, entry, signed);
+            let next = Conversation::follow(None, entry, signed)?;
+            next.tells_nothing(change)?;
+            return Ok(next);
         }
         let before = &self.talk(me, &entry.conversation)?.conversation;
+        before.tells_nothing(change)?;
         Conversation::follow(Some(before), entry, signed)
     }
 

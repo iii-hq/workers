@@ -247,13 +247,20 @@ pub(crate) async fn conversation(session: &Session, reference: &str, open: bool)
     }
     let name = reference.trim_start_matches('#').to_lowercase();
     let talks = session.core().store.talks()?;
-    talks
+    let known = talks
         .into_iter()
         .filter(|t| !t.gone)
-        .filter_map(|t| t.conversation)
-        .find(|c| c.kind != Kind::Direct && c.name == name)
-        .map(|c| c.id)
-        .ok_or_else(|| missing(&format!("conversation named {reference}")))
+        .filter_map(|t| t.conversation);
+    let mut named = known.filter(|c| c.kind != Kind::Direct && c.name == name);
+    match (named.next(), named.next()) {
+        (Some(one), None) => Ok(one.id),
+        // What is meant for a private channel must not go to an open one that somebody called the same.
+        (Some(_), Some(_)) => Err(ChatError::new(
+            "WHICH_CHANNEL",
+            format!("There is more than one channel named {name}. Name it by its id."),
+        )),
+        (None, _) => Err(missing(&format!("conversation named {reference}"))),
+    }
 }
 
 fn shown(session: &Session, id: &str) -> Res<ConversationView> {

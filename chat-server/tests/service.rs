@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use iii_chat_protocol::api::{self, Event, Member, PersonGetAnswer, StateAnswer, Stored};
 use iii_chat_protocol::chain::{Chain, LinkBody, PersonKey, create};
-use iii_chat_protocol::conversation::{EpochKey, KeyBatch, Kind, Op, channel_id, direct_id};
+use iii_chat_protocol::conversation::{
+    EpochKey, KeyBatch, Kind, Op, channel_id, direct_id, unnamed,
+};
 use iii_chat_protocol::entry::{
     Author, Body, Bookmark, Content, ENTRY_DOMAIN, Entry, FileRef, Text,
 };
@@ -49,14 +51,22 @@ fn say(text: &str) -> Content {
 }
 
 fn creation(name: &str, kind: Kind, members: &[&str]) -> Op {
-    let direct = kind == Kind::Direct;
+    // `name` tells two private channels apart here, and the server learns it of none.
+    let salt = match kind {
+        Kind::Direct => String::new(),
+        Kind::Private => format!("0123456789abcdef-{name}"),
+        Kind::Open => "0123456789abcdef".into(),
+    };
     Op::Create {
         kind,
-        name: name.into(),
+        name: match kind {
+            Kind::Private => unnamed(&salt),
+            _ => name.into(),
+        },
         topic: String::new(),
         members: members.iter().map(ToString::to_string).collect(),
         main: false,
-        salt: if direct { "" } else { "0123456789abcdef" }.into(),
+        salt,
     }
 }
 
@@ -476,6 +486,53 @@ fn a_new_member_of_a_private_channel_gets_every_key() {
     assert_eq!(told(&pushes)[0], ("state", vec!["ana", "bia", "caio"]));
     assert_eq!(told(&pushes)[1], ("entry", vec!["ana", "bia"]));
     assert!(!world.state("caio").heads.contains_key(chat));
+}
+
+/// Whoever reads what the server keeps is not to learn what a private channel is about, so it takes no name that tells.
+#[test]
+fn a_private_channel_has_no_name_here() {
+    let world = World::new();
+    let all = ["ana", "bia"];
+    let key = DataKey::generate();
+    let make = |name: &str, topic: &str| {
+        let salt = "0123456789abcdef".to_owned();
+        let create = Op::Create {
+            kind: Kind::Private,
+            name: if name.is_empty() {
+                unnamed(&salt)
+            } else {
+                name.into()
+            },
+            topic: topic.into(),
+            members: all.map(str::to_owned).to_vec(),
+            main: false,
+            salt,
+        };
+        let id = channel_id("ana", &create).unwrap();
+        let keys = vec![world.batch("ana", &id, 1, &key, &all)];
+        world.change("ana", &id, create, keys).map(|_| id)
+    };
+    for (name, topic) in [
+        ("layoffs", ""),
+        ("", "Who goes"),
+        ("private-0123456789abcdef", ""),
+    ] {
+        assert_eq!(make(name, topic).unwrap_err(), "OTHER_VERSION", "{name}");
+    }
+    let chat = &make("", "").unwrap();
+    let rename = Op::Rename {
+        name: "layoffs".into(),
+    };
+    let topic = Op::Topic {
+        topic: "Who goes".into(),
+    };
+    for change in [rename, topic] {
+        let refused = world.change("ana", chat, change, vec![]);
+        assert_eq!(refused.unwrap_err(), "OTHER_VERSION");
+    }
+    // What is no name still goes.
+    world.change("ana", chat, Op::Archive, vec![]).unwrap();
+    world.change("bia", chat, Op::Restore, vec![]).unwrap();
 }
 
 #[test]
