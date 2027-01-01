@@ -199,9 +199,11 @@ impl Worker {
         };
         let typed = match (self.links.get(id), self.pane(id).filter(|p| p.alive())) {
             (Some(open), _) => {
-                let said = open.say(None, text.as_str(), || true);
-                if said.is_ok() {
-                    self.make_room(id, &open);
+                let said = self.say_steer(id, &open, entry_id, &text);
+                match said {
+                    Ok(false) => return, // Already reported lost.
+                    Ok(true) => self.make_room(id, &open),
+                    Err(_) => {}
                 }
                 said.map_err(|_| "Claude Code just ended".to_string())
             }
@@ -235,6 +237,19 @@ impl Worker {
         if end {
             self.end_turn(id, "completed", json!({}), false).await;
         }
+    }
+
+    /// A restart may have given it up while its text was saved.
+    pub(crate) fn say_steer(
+        &self,
+        id: &str,
+        open: &crate::cli::link::open::Open,
+        entry_id: &str,
+        text: &str,
+    ) -> Result<bool, crate::cli::link::connection::Failed> {
+        open.say(None, text, || {
+            self.with(id, |s| s.steers.iter().any(|p| p.entry_id == entry_id)) == Some(true)
+        })
     }
 
     /// Drops the message `entry_id`, whose files were still coming when its

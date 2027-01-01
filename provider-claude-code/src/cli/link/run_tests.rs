@@ -1137,6 +1137,33 @@ async fn a_turn_nothing_comes_of_ends_with_words() {
     w.stop();
 }
 
+#[tokio::test]
+async fn a_steer_given_up_never_reaches_a_new_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "wait").await;
+    written(&w, "wait").await;
+    w.with("c1", |s| {
+        s.steers.push(crate::cli::sess::Steer {
+            entry_id: "e2".into(),
+            turn_id: "t1".into(),
+            text: Some("late".into()),
+            typed: Some("late".into()),
+            held: false,
+        })
+    });
+    w.give_up_steers("c1", "Claude Code starts again").await;
+    w.end_link("c1").await;
+    end_of(&w, "t1").await;
+    send(&w, "t2", "wait again").await;
+    written(&w, "wait again").await;
+    let open = w.links.get("c1").unwrap();
+    assert_eq!(w.say_steer("c1", &open, "e2", "late"), Ok(false));
+    assert!(!open.unread());
+    w.stop();
+}
+
 // Prevents: a message that waits an hour for the command before it.
 #[tokio::test]
 async fn a_long_command_makes_room_for_a_message() {
