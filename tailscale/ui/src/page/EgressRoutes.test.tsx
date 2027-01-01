@@ -22,7 +22,9 @@ vi.mock('@iii-dev/console-ui', () => {
     CardBody: Passthrough,
     CardHeader: Passthrough,
     EmptyState: ({ title }: { title: string }) => <p>{title}</p>,
-    IconButton: () => null,
+    IconButton: ({ label, variant, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; variant: string }) => (
+      <button type="button" aria-label={label} {...props} />
+    ),
     Select: ({
       value,
       options,
@@ -44,7 +46,6 @@ vi.mock('@iii-dev/console-ui', () => {
       </select>
     ),
     Skeleton: () => null,
-    StatusDot: () => null,
     StatusPanel: ({ headline, detail }: { headline: string; detail?: string }) => (
       <p>
         {headline}: {detail}
@@ -90,6 +91,7 @@ function worker(routes: RouteSummary[]) {
     nodes: [node('router', { listed_as: 'router', in_use: true }), node('office', { online: false })] as RouteExitNode[],
     hangs: null as string | null,
     waitForNodes: null as Promise<void> | null,
+    server: async (): Promise<{ exit_node: string | null; error?: string }> => ({ exit_node: null }),
     /** When set, the routes are answered only once it resolves. */
     slow: null as Promise<void> | null,
     /** Why the routes cannot be read. */
@@ -99,10 +101,12 @@ function worker(routes: RouteSummary[]) {
     saved: () => {},
   }
   const call = vi.fn(async (id: string, payload?: Record<string, unknown>) => {
+    if (id === 'tailscale::status') return now.server()
     if (id === 'tailscale::egress::routes::list') {
+      const snapshot = structuredClone(now.routes)
       await now.slow
       if (now.unread) throw new Error(now.unread)
-      return { routes: structuredClone(now.routes) }
+      return { routes: snapshot }
     }
     if (id === 'tailscale::egress::exit-nodes::list') {
       if (payload?.route === now.hangs) return new Promise(() => {})
@@ -153,7 +157,10 @@ const render = (element: ReactNode) => settled(() => root.render(element))
 const show = (host: Host) => render(<EgressRoutes host={host} focus={null} onShown={() => {}} />)
 const card = (name: string) => page.querySelector<HTMLElement>(`[data-route="${name}"]`)
 const picker = () => page.querySelector('select') as HTMLSelectElement
-const button = () => page.querySelector('button') as HTMLButtonElement
+const button = () => page.querySelector('[data-route] button:not([aria-expanded])') as HTMLButtonElement
+const disclosure = (name: string) => card(name)?.querySelector('button[aria-expanded]') as HTMLButtonElement
+const toggle = (name: string) => settled(() => disclosure(name).click())
+const reload = () => settled(() => page.querySelector<HTMLButtonElement>('[aria-label="Reload egress routes"]')?.click())
 const label = () => picker().selectedOptions[0]?.textContent
 const choose = (value: string) =>
   settled(() => {
@@ -166,6 +173,7 @@ describe('an egress route on the page', () => {
   it('shows where its traffic leaves, and follows the event that says it changed', async () => {
     const { host, now, observed, changed } = worker([route('home')])
     await show(host)
+    await toggle('home')
     expect(observed).toEqual(['tailscale::egress::on-changed'])
     expect(card('home')?.textContent).toContain('Up')
     expect(label()).toBe('router')
@@ -175,13 +183,16 @@ describe('an egress route on the page', () => {
     await changed()
     expect(card('home')?.textContent).toContain('Down')
     expect(card('home')?.textContent).toContain('exit node `router` is offline')
-    expect(card('home')?.textContent).toContain('nowhere while it is down')
+    expect(card('home')?.textContent).toContain('It refuses requests while it is down.')
+    expect(card('home')?.querySelector('[title="Internet"]')).toBeNull()
   })
 
   it('does not wait for a route whose node does not answer', async () => {
     const { host, now } = worker([route('home'), route('stuck')])
     now.hangs = 'stuck'
     await show(host)
+    await toggle('stuck')
+    await toggle('home')
     expect(card('stuck')?.textContent).toContain('Up')
     expect(card('home')?.querySelector('select')).not.toBeNull()
   })
@@ -189,6 +200,7 @@ describe('an egress route on the page', () => {
   it('puts the chosen exit node first and keeps the others', async () => {
     const { host, call, now, changed } = worker([route('home')])
     await show(host)
+    await toggle('home')
     expect(button().disabled).toBe(true)
     await choose('office.example.ts.net')
     expect(button().disabled).toBe(false)
@@ -213,12 +225,18 @@ describe('an egress route on the page', () => {
   })
 
   it('says why a change was refused', async () => {
-    const { host, now } = worker([route('home')])
+    const { host, now, changed } = worker([route('home')])
     now.refuses = 'refused: route `home` is locked'
     await show(host)
+    await toggle('home')
     await choose('office.example.ts.net')
     await apply()
+    now.routes[0].locked = true
+    await changed()
+    expect(disclosure('home').getAttribute('aria-expanded')).toBe('true')
     expect(page.textContent).toContain('The exit node was not changed: refused: route `home` is locked')
+    await toggle('home')
+    expect(page.textContent).not.toContain('The exit node was not changed')
   })
 
   it('reads the routes again when somebody else changed them meanwhile, so that applying again keeps what was added', async () => {
@@ -226,6 +244,7 @@ describe('an egress route on the page', () => {
     const saved = vi.fn()
     now.saved = saved
     await show(host)
+    await toggle('home')
     await choose('office.example.ts.net')
     now.routes[0].exit_nodes = ['router', 'hub']
     await apply()
@@ -250,6 +269,7 @@ describe('an egress route on the page', () => {
   it('reports nothing once somebody else has set the same exit node', async () => {
     const { host, now } = worker([route('home')])
     await show(host)
+    await toggle('home')
     await choose('office.example.ts.net')
     now.routes[0].exit_nodes = ['office', 'router']
     now.nodes = [node('router', { listed_as: 'router' }), node('office', { listed_as: 'office' })]
@@ -266,6 +286,7 @@ describe('an egress route on the page', () => {
     const { host, now, call, changed } = worker([route('home')])
     const dns = 'office.example.ts.net'
     await show(host)
+    await toggle('home')
     await choose(dns)
     let finish = () => {}
     now.waitForNodes = new Promise((resolve) => {
@@ -302,6 +323,7 @@ describe('an egress route on the page', () => {
   it('discards a node answer overtaken by another route read', async () => {
     const { host, now, changed } = worker([route('home')])
     await show(host)
+    await toggle('home')
     await choose('office.example.ts.net')
     let finish = () => {}
     now.waitForNodes = new Promise((resolve) => {
@@ -323,6 +345,7 @@ describe('an egress route on the page', () => {
   it('drops a choice whose device no longer offers itself', async () => {
     const { host, now, changed } = worker([route('home')])
     await show(host)
+    await toggle('home')
     await choose('office.example.ts.net')
     now.nodes = now.nodes.slice(0, 1)
     await changed()
@@ -333,15 +356,152 @@ describe('an egress route on the page', () => {
   it('names an exit node in the settings that cannot be used', async () => {
     const { host } = worker([route('home', { exit_nodes: ['gone'] })])
     await show(host)
+    await toggle('home')
     expect(label()).toBe('gone (cannot be used now)')
   })
 
   it('offers no choice for a locked route, and does not ask its node', async () => {
     const { host, call } = worker([route('home', { locked: true })])
     await show(host)
+    await toggle('home')
     expect(page.textContent).toContain('This route is locked')
     expect(page.querySelector('select')).toBeNull()
-    expect(call.mock.calls.map(([id]) => id)).toEqual(['tailscale::egress::routes::list'])
+    expect(call.mock.calls.map(([id]) => id).sort()).toEqual(['tailscale::egress::routes::list', 'tailscale::status'])
+  })
+})
+
+describe('the route drawing', () => {
+  it('reads choices only for open cards and updates them after a change', async () => {
+    const { host, call, changed } = worker([route('home'), route('studio')])
+    const reads = () => call.mock.calls.filter(([id]) => id === 'tailscale::egress::exit-nodes::list').map(([, input]) => input?.route)
+    await show(host)
+    expect(reads()).toEqual([])
+    expect(page.textContent).not.toContain('Proxy')
+    expect(card('home')?.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe('home is up, leaves through router.')
+    await toggle('studio')
+    expect(reads()).toEqual(['studio'])
+    expect(card('studio')?.textContent).toContain('Proxy')
+    await changed()
+    expect(reads()).toEqual(['studio', 'studio'])
+    await toggle('studio')
+    await changed()
+    expect(reads()).toEqual(['studio', 'studio'])
+    expect(disclosure('studio').getAttribute('aria-expanded')).toBe('false')
+    expect(page.querySelector('select')).toBeNull()
+  })
+
+  it('forgets a refused choice and its error only when the card is closed', async () => {
+    const { host, call, now } = worker([route('studio')])
+    await show(host)
+    await toggle('studio')
+    await choose('office.example.ts.net')
+    now.refuses = 'conflict: settings changed'
+    await apply()
+    expect(page.textContent).toContain('conflict: settings changed')
+    expect(picker().value).toBe('office.example.ts.net')
+    expect(call.mock.calls.filter(([id]) => id === 'tailscale::status')).toHaveLength(1)
+    await toggle('studio')
+    await toggle('studio')
+    expect(page.textContent).not.toContain('conflict: settings changed')
+    expect(label()).toBe('router')
+    expect(button().disabled).toBe(true)
+  })
+
+  it('shows every exit in order when opened, including on a confined, locked route', async () => {
+    const { host } = worker([route('vault', {
+      locked: true,
+      exit_nodes: ['west', 'north', 'south', 'east', 'hub'],
+      state: { up: true, confined: true, exit_node: { name: 'east', online: true, in_use: true } },
+    })])
+    await show(host)
+    expect(page.textContent).toContain('Locked')
+    expect(page.textContent).toContain('Confined')
+    expect(page.textContent).toContain('Its node cannot connect past its exit node.')
+    expect(page.textContent).not.toContain('It refuses requests while it is down.')
+    expect(page.textContent).toContain('+3 more')
+    expect(page.textContent).not.toContain('north')
+    await toggle('vault')
+    expect(page.textContent).not.toContain('+3 more')
+    expect(card('vault')?.querySelector('[role="img"]')?.textContent).toMatch(/west.*north.*south.*east.*hub/)
+    expect(page.querySelector('select')).toBeNull()
+  })
+
+  it('keeps the newer snapshot when an event overtakes the first read', async () => {
+    const { host, now, changed } = worker([route('home')])
+    let finish = () => {}
+    now.slow = new Promise((resolve) => { finish = resolve })
+    await show(host)
+    now.slow = null
+    now.routes = [route('studio')]
+    await changed()
+    expect(card('studio')).not.toBeNull()
+    await settled(finish)
+    expect(card('home')).toBeNull()
+    expect(card('studio')).not.toBeNull()
+  })
+
+  it('reads the server independently and reports a failed status without hiding the routes', async () => {
+    const { host, now } = worker([route('studio')])
+    now.server = () => new Promise(() => {})
+    await show(host)
+    expect(card('studio')).not.toBeNull()
+    now.server = async () => { throw new Error('No answer') }
+    await reload()
+    expect(page.textContent).toContain('Unknown. No answer')
+    expect(page.textContent).not.toContain('No exit node selected')
+    now.server = async () => ({ exit_node: null, error: 'Client unavailable' })
+    await reload()
+    expect(page.textContent).toContain('Unknown. Client unavailable')
+    expect(page.textContent).not.toContain('The egress routes could not be read')
+    expect(card('studio')).not.toBeNull()
+  })
+
+  it('shows the server even without routes, and updates its selection on reload', async () => {
+    const { host, now, call, changed } = worker([])
+    await show(host)
+    expect(page.textContent).toContain('No egress routes')
+    expect(page.textContent).toContain('No exit node selected')
+    expect(page.textContent).toMatch(/read at \d+:\d{2}/)
+    now.server = async () => ({ exit_node: 'home-router' })
+    await changed()
+    expect(page.textContent).toContain('No exit node selected')
+    await reload()
+    expect(page.textContent).toContain('Through home-router')
+    expect(call.mock.calls.map(([id]) => id)).not.toContain('tailscale::egress::verify')
+  })
+
+  it('uses the page refresh and ignores an older server answer that arrives later', async () => {
+    const { host, now, call } = worker([route('home')])
+    let finish = () => {}
+    now.server = () => new Promise((resolve) => {
+      finish = () => resolve({ exit_node: 'old-router' })
+    })
+    await show(host)
+    const statusRead = Promise.resolve({ exit_node: 'home-router' })
+    await render(<EgressRoutes host={host} focus={null} onShown={() => {}} statusRead={statusRead} />)
+    await settled(finish)
+    expect(page.textContent).toContain('Through home-router')
+    expect(call.mock.calls.filter(([id]) => id === 'tailscale::status')).toHaveLength(1)
+    now.server = async () => ({ exit_node: null })
+    await reload()
+    expect(page.textContent).toContain('No exit node selected')
+  })
+
+  it('loads on mount in a restored section and leaves no card names in browser storage', async () => {
+    const { host, changed, call } = worker([route('studio')])
+    localStorage.setItem('view', 'egress-routes')
+    const restored = () => localStorage.getItem('view') === 'egress-routes' && <EgressRoutes host={host} focus={null} onShown={() => {}} />
+    await render(restored())
+    await toggle('studio')
+    await render(null)
+    call.mockClear()
+    await changed()
+    expect(call).not.toHaveBeenCalled()
+    await render(restored())
+    expect(disclosure('studio').getAttribute('aria-expanded')).toBe('false')
+    expect({ ...localStorage }).toEqual({ view: 'egress-routes' })
+    expect(sessionStorage.length).toBe(0)
+    localStorage.removeItem('view')
   })
 })
 
@@ -364,6 +524,9 @@ describe('opening the page at a route', () => {
     expect(open).toHaveBeenCalledTimes(1)
     expect(scrolled).toHaveBeenCalledTimes(1)
     expect(document.activeElement).toBe(card('office'))
+
+    expect(disclosure('office').getAttribute('aria-expanded')).toBe('true')
+    expect(disclosure('home').getAttribute('aria-expanded')).toBe('false')
 
     // Neither a change of a route nor opening the page again repeats it.
     await changed()

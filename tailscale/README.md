@@ -215,7 +215,7 @@ Lock a route when a site must never see another address, and on Linux confine it
 
 `egress::exit-nodes::list` returns the exit nodes the route's own node sees, which can differ from this machine's when the route is on another tailnet. `egress::use` sends a route through another of its exit nodes for a while.
 
-The Tailscale page shows every route under **Egress routes**, with its state, and lets a person choose the exit node it uses first. The others stay in the list after it, with any `${VAR}` in `exit_nodes` written out. Another page can open it there with `host.panels.open({ pageId: 'tailscale', context: { section: 'egress-routes', route: 'home' } })`, which brings that route into view.
+Under **Egress routes**, the Tailscale page shows this server's exit node and when it was read. Reload to check it again. Each route shows which exit node it uses or why it is down, and updates when the worker reports a change. Open a route to see its proxy and, unless it is locked, choose its first exit node. The others stay in the list after it, with any `${VAR}` in `exit_nodes` written out. Another page can open it there with `host.panels.open({ pageId: 'tailscale', context: { section: 'egress-routes', route: 'home' } })`, which opens and focuses that route.
 
 The daemons stop with the worker. After SIGTERM they get three seconds and are then killed, and the worker exits within about six. On Linux a daemon also dies with a worker that was killed outright, unless its binary is set-user-ID, set-group-ID or has file capabilities. Otherwise a daemon left behind keeps running until its route next starts, which stops it first.
 

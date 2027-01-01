@@ -1,19 +1,11 @@
 import type { ExtensionIii, PanelContextEvent } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
+import type { RouteLineInput } from './route-line'
 
 /** An egress route, as `tailscale::egress::routes::list` returns it. */
-export type RouteSummary = {
-  route: string
-  exit_nodes: string[]
-  on_down: 'fail-closed' | 'fail-over'
-  locked: boolean
+export type RouteSummary = RouteLineInput & {
   proxy: string
   http_proxy?: string | null
-  state?: {
-    up: boolean
-    reason?: string | null
-    exit_node: { name: string; online: boolean; in_use: boolean }
-  } | null
 }
 
 /** An exit node the route's own node sees. */

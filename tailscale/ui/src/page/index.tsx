@@ -237,6 +237,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands, panel
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [loginUrl, setLoginUrl] = useState<string | null>(null)
+  const [statusRead, setStatusRead] = useState<Promise<Status>>()
   const [refreshing, setRefreshing] = useState(false)
   const [updatedAt, setUpdatedAt] = useState<number | null>(null)
   const [, setTick] = useState(0)
@@ -250,10 +251,9 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands, panel
   const refresh = useCallback(async () => {
     setRefreshing(true)
     try {
-      const [nextStatus, nextConfiguration] = await Promise.all([
-        call<Status>('tailscale::status'),
-        call<Configuration>('tailscale::configuration'),
-      ])
+      const reading = call<Status>('tailscale::status')
+      setStatusRead(reading)
+      const [nextStatus, nextConfiguration] = await Promise.all([reading, call<Configuration>('tailscale::configuration')])
       setStatus(nextStatus)
       setConfiguration(nextConfiguration)
       setUpdatedAt(Date.now())
@@ -1192,7 +1192,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands, panel
           </>
         )
       case 'egress-routes':
-        return <EgressRoutes host={host} focus={routeFocus} onShown={routeShown} />
+        return <EgressRoutes host={host} focus={routeFocus} onShown={routeShown} statusRead={statusRead} />
       case 'settings':
         return (
           <SectionCard
