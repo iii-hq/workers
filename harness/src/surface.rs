@@ -14,7 +14,8 @@ use crate::functions::{
     SEND_ID, SESSION_TREE_ID, SPAWN_ID, STATUS_ID, STOP_ID, SYSTEM_PROMPT_ID, TURN_ID,
 };
 use crate::functions::{
-    agent_named, budget, chat_settings, ext_turn, folders, harnesses, hooks_list, projects, switch,
+    agent_named, budget, chat_settings, ext_turn, folders, harnesses, hooks_list, outside,
+    projects, switch,
 };
 use crate::functions::{
     compact::CompactRequest,
@@ -176,6 +177,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::context_items::ContextItemsRequest, crate::context_items::ContextItemsResponse>(
             crate::context_items::CONTEXT_ITEMS_ID,
         ),
+        spec::<
+            crate::context_widgets::ContextWidgetsRequest,
+            crate::context_widgets::ContextWidgetsResponse,
+        >(crate::context_widgets::LIST_ID),
         spec::<chat_settings::ChatSettingsGetRequest, chat_settings::ChatSettings>(
             chat_settings::GET_ID,
         ),
@@ -236,6 +241,11 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::limits::check::AlwaysRequest, crate::limits::check::GetResponse>(
             crate::limits::check::ALWAYS_ID,
         ),
+        // agent widgets: calls outside a turn
+        spec::<outside::CallRequest, outside::CallResponse>(outside::CALL_ID),
+        spec::<outside::JudgeRequest, outside::JudgeResponse>(outside::JUDGE_ID),
+        spec::<outside::AskedRequest, outside::AskedResponse>(outside::ASKED_ID),
+        spec::<outside::AnswerRequest, outside::AnswerResponse>(outside::ANSWER_ID),
         // chat-projects phase 4
         spec::<crate::accounts::RetryRequest, crate::accounts::RetryResponse>(
             crate::accounts::RETRY_ID,

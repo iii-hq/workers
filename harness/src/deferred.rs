@@ -15,6 +15,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::function_resolve::{FunctionResolveRequest, FunctionResolveResponse};
 use crate::ids;
+use crate::stack::boxed;
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, FunctionResultMessage, FunctionResultRoleTag};
 use crate::types::turn::{CallState, FunctionContractLedgerEntry, TurnStatus};
@@ -28,7 +29,14 @@ fn apply_deferred_contract_updates_after_append(
 }
 
 /// Settle a pending call and resume the parked turn.
-pub async fn resolve(
+pub fn resolve(
+    deps: &Deps,
+    req: FunctionResolveRequest,
+) -> impl Future<Output = Result<FunctionResolveResponse, HarnessError>> + Send {
+    boxed(|| resolve_unboxed(deps, req))
+}
+
+async fn resolve_unboxed(
     deps: &Deps,
     req: FunctionResolveRequest,
 ) -> Result<FunctionResolveResponse, HarnessError> {
@@ -737,8 +745,8 @@ pub async fn resolve_parent(
         by_card: false,
         checked_holder: None,
     };
-    // Boxed: every child finalize awaits this inline, and a debug build reserves
-    // `resolve`'s large state in each of their frames (`turn_loop::stack_tests`).
+    // Every child finalize awaits this inline. `resolve` hands out a box, so its
+    // large state is in none of their frames (`crate::stack`).
     match Box::pin(resolve(deps, req)).await {
         Ok(resp) => resp.resolved,
         Err(e) => {

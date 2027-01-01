@@ -92,6 +92,7 @@ async fn run() -> Result<()> {
 
     let config = Arc::new(RwLock::new(iii_kanban::config::KanbanConfig::default()));
     iii_kanban::events::register(&iii);
+    iii_kanban::session_project::register_event(&iii);
 
     let ctx = Arc::new(Ctx::new(iii.clone(), config.clone()));
 
@@ -113,6 +114,7 @@ async fn run() -> Result<()> {
     iii_kanban::dispatch::register(&ctx);
     iii_kanban::working::register(&ctx);
     iii_kanban::questions::register(&ctx);
+    iii_kanban::session_project::follow(&ctx);
     iii_kanban::questions::spawn_reconcile(ctx.clone());
     // Finish claims a restart interrupted, park cards whose session ended
     // meanwhile, start what the rules call for, and keep checking.

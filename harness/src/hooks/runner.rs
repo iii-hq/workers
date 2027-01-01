@@ -224,6 +224,31 @@ pub enum PostCallOutcome {
     },
 }
 
+/// What the `pre_call` chain decided about a call with `arguments`; no chain ran
+/// without an `outcome`.
+fn pre_call_outcome(outcome: Option<HookChainOutcome>, arguments: &Value) -> PreCallOutcome {
+    let outcome = outcome.unwrap_or_default();
+    let left = outcome.arguments.unwrap_or_else(|| arguments.clone());
+    match outcome.decision {
+        ChainDecision::Deny => PreCallOutcome::Deny(
+            outcome
+                .reason
+                .unwrap_or_else(|| "denied by hook".to_string()),
+        ),
+        ChainDecision::Hold => PreCallOutcome::Hold {
+            held_by: outcome.held_by.unwrap_or_default(),
+            arguments: left,
+            annotations: outcome.annotations,
+            changed_by_hook: outcome.changed_by_hook,
+        },
+        ChainDecision::Continue => PreCallOutcome::Continue {
+            arguments: left,
+            annotations: outcome.annotations,
+            changed_by_hook: outcome.changed_by_hook,
+        },
+    }
+}
+
 /// The `call` of a `pre_call` input: `description` only when the model gave one.
 fn with_description(mut call: Value, description: Option<&str>) -> Value {
     if let Some(description) = description {
@@ -489,31 +514,42 @@ impl HookRegistry {
             input[RESUME_AFTER] = Value::String(holder.to_string());
         }
         let chain = self.call_point_with(HookPoint::PreCall, input, observers, None, None);
-        let Some(outcome) = chain.await else {
-            return PreCallOutcome::Continue {
-                arguments: arguments.clone(),
-                annotations: Map::new(),
-                changed_by_hook: ChangedByHook::default(),
-            };
-        };
-        match outcome.decision {
-            ChainDecision::Deny => PreCallOutcome::Deny(
-                outcome
-                    .reason
-                    .unwrap_or_else(|| "denied by hook".to_string()),
-            ),
-            ChainDecision::Hold => PreCallOutcome::Hold {
-                held_by: outcome.held_by.unwrap_or_default(),
-                arguments: outcome.arguments.unwrap_or_else(|| arguments.clone()),
-                annotations: outcome.annotations,
-                changed_by_hook: outcome.changed_by_hook,
-            },
-            ChainDecision::Continue => PreCallOutcome::Continue {
-                arguments: outcome.arguments.unwrap_or_else(|| arguments.clone()),
-                annotations: outcome.annotations,
-                changed_by_hook: outcome.changed_by_hook,
-            },
+        pre_call_outcome(chain.await, arguments)
+    }
+
+    /// The `pre_call` hooks but the approval gate's own, for a call that no turn
+    /// holds ([`crate::functions::outside`]): there the gate would keep a card
+    /// that nothing settles, so its caller asks `approval::evaluate` instead.
+    pub(crate) async fn run_pre_call_beside_gate(
+        &self,
+        record: &TurnRecord,
+        call_id: &str,
+        function_id: &str,
+        namespace: &str,
+        arguments: &Value,
+    ) -> PreCallOutcome {
+        let point = HookPoint::PreCall;
+        let mut input = self.call_hook_input(
+            point,
+            record,
+            record.step,
+            call_id,
+            function_id,
+            namespace,
+            arguments,
+        );
+        if (record.options.functions.as_ref()).is_some_and(FunctionPolicy::asks) {
+            input["limited"] = Value::Bool(true);
         }
+        let chain = self.call_point_with(point, input, self.beside_gate(point), None, None);
+        pre_call_outcome(chain.await, arguments)
+    }
+
+    /// The observers of `point` that are not the approval gate's.
+    fn beside_gate(&self, point: HookPoint) -> Vec<Observer> {
+        let mut observers = self.iii.observers(point.function_id());
+        observers.retain(|observer| !super::gate::held_by_gate(observer.target()));
+        observers
     }
 
     /// `post_call`: rewrite result content / details / is_error (redaction,
@@ -522,6 +558,57 @@ impl HookRegistry {
     #[allow(clippy::too_many_arguments)]
     pub async fn run_post_call(
         &self,
+        record: &TurnRecord,
+        step: u64,
+        call_id: &str,
+        function_id: &str,
+        namespace: &str,
+        arguments: &Value,
+        result: crate::call::ResultData,
+    ) -> PostCallOutcome {
+        let observers = self.iii.observers(HookPoint::PostCall.function_id());
+        self.post_call_over(
+            observers,
+            record,
+            step,
+            call_id,
+            function_id,
+            namespace,
+            arguments,
+            result,
+        )
+        .await
+    }
+
+    /// [`Self::run_post_call`] without the approval gate's own watch, which would
+    /// hold the result of a call that no turn holds
+    /// ([`Self::run_pre_call_beside_gate`]).
+    pub(crate) async fn run_post_call_beside_gate(
+        &self,
+        record: &TurnRecord,
+        call_id: &str,
+        function_id: &str,
+        namespace: &str,
+        arguments: &Value,
+        result: crate::call::ResultData,
+    ) -> PostCallOutcome {
+        self.post_call_over(
+            self.beside_gate(HookPoint::PostCall),
+            record,
+            record.step,
+            call_id,
+            function_id,
+            namespace,
+            arguments,
+            result,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn post_call_over(
+        &self,
+        observers: Vec<Observer>,
         record: &TurnRecord,
         step: u64,
         call_id: &str,
@@ -546,7 +633,8 @@ impl HookRegistry {
             "is_error": result.is_error,
             "details": result.details,
         });
-        let Some(outcome) = self.call_point(HookPoint::PostCall, input).await else {
+        let chain = self.call_point_with(HookPoint::PostCall, input, observers, None, None);
+        let Some(outcome) = chain.await else {
             return PostCallOutcome::Result {
                 result,
                 annotations: Map::new(),
