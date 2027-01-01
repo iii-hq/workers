@@ -16,7 +16,13 @@ await fs.writeFile(path.join(repo, 'src', 'a.ts'), 'export const x = 1;\nexport 
 
 const src = await import('../src/lib/src.mjs');
 const store = await import('../src/lib/store.mjs');
-store.setWorker({ call: async ({ function_id }) => (function_id === 'state::list' ? [] : null) });
+const stateCalls = [];
+store.setWorker({
+  call: async ({ function_id }) => {
+    stateCalls.push(function_id);
+    return function_id === 'state::list' ? [] : null;
+  },
+});
 
 test('srcList lists files with metadata', async () => {
   const { files } = await src.srcList(wikiId);
@@ -81,7 +87,10 @@ test('an id that is not one folder name is refused, and the other folders keep t
     await assert.rejects(() => src.srcRead(id, 'note.md'), refused, `read ${label}`);
     await assert.rejects(() => src.srcList(id), refused, `list ${label}`);
     await assert.rejects(() => src.srcGrep(id, 'a line'), refused, `grep ${label}`);
+    await assert.rejects(() => src.srcGrep(id, '['), refused, `grep with a pattern that is no regex ${label}`);
+    stateCalls.length = 0;
     await assert.rejects(() => store.deleteWiki(id), refused, `delete ${label}`);
+    assert.deepEqual(stateCalls, [], `delete ${label} reads or removes nothing in state`);
   }
   assert.equal(await fs.readFile(path.join(other, 'note.md'), 'utf8'), 'a line\n');
   assert.ok((await fs.stat(repo)).isDirectory());
