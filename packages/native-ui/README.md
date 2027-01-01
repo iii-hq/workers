@@ -1095,7 +1095,7 @@ can't take a file, so there all three are `unsupported` at once, before
 anything is sent: offer the person something else (`clipboard.writeText` of a
 link). What `defineApp` declares doesn't matter: an app that declares less, to
 be seen in older iii apps too, asks `iii.env.catalog >= 7` first. Some iii apps
-for Android of catalogues 7 to 11 still answer `unsupported` to one that
+for Android of catalogues 7 to 9 still answer `unsupported` to one that
 declares less than 7, so say what the person can do then too.
 
 **`iii.env.hinge`**: `{ at, size }`, where the screen bends, in dp of the

@@ -196,8 +196,8 @@ export interface Clipboard {
    * `iii.mic.start`'s. In an iii app that draws an older catalogue,
    * `unsupported` at once (`share` and `saveFile` of a file too); what
    * `defineApp` declares doesn't matter, so ask `iii.env.catalog >= 7`, and
-   * have something to say: some iii apps for Android answer it to an app that
-   * declares less. Rejects also with `too_big`, `unsupported` (another type),
+   * have something to say: some iii apps for Android (catalogues 7 to 9)
+   * answer it to an app that declares less. Rejects also with `too_big`, `unsupported` (another type),
    * `cancelled` (a newer copy took its place) and what the file's function
    * fails with.
    */
