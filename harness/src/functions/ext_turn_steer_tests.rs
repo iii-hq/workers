@@ -278,7 +278,7 @@ async fn a_notification_is_queued_not_steered() {
         "s1",
         AgentMessage::user_text("a child finished"),
         Some("e_note_1"),
-        None,
+        Marks::default(),
     )
     .await
     .unwrap();
