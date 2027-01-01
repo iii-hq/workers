@@ -344,6 +344,7 @@ async fn a_worktree_that_a_running_turn_is_sent_to_stays() {
                 message: &message,
                 entry_id: None,
                 origin: None,
+                sender: None,
                 lineage: &Default::default(),
                 caller_holds_session_lock: false,
                 skills_explicit: false,
