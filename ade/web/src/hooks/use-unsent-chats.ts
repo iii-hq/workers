@@ -121,6 +121,8 @@ interface UnsentChatsHost {
   isOpen: (id: string) => boolean
   /** Tell the person something in the chat itself. Stable. */
   notice: (id: string, text: string) => void
+  /** The chat's record names its files now, and their bytes are here. Stable. */
+  onFilesKept: (id: string) => void
 }
 
 /** The chat ids another tab changed, with what to do once it pauses. */
@@ -136,6 +138,7 @@ export function useUnsentChats({
   handToSession,
   isOpen,
   notice,
+  onFilesKept,
 }: UnsentChatsHost) {
   /** The conversation each record was last written from, or read into. */
   const [keptFrom] = useState(
@@ -314,13 +317,21 @@ export function useUnsentChats({
           draftTextsRef.current.get(c.id),
         ),
       )
+      onFilesKept(c.id)
       if (!stored && files.length > 0)
         notice(
           c.id,
           'This browser has no room to keep the attached files. They are lost when this tab closes.',
         )
     },
-    [conversationsRef, draftAttachmentsRef, draftTextsRef, notice, readFiles],
+    [
+      conversationsRef,
+      draftAttachmentsRef,
+      draftTextsRef,
+      notice,
+      onFilesKept,
+      readFiles,
+    ],
   )
 
   /** Its session took the chat's place in the list: what only the record says

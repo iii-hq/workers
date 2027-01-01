@@ -888,7 +888,7 @@ export function useDraftState(
       // was not all of them.
       const { chat, draft } = hostRef.current
       keepUntilSaved(chat.sessionId ?? chat.composerId, id)
-      draft.onTextChange(textRef.current)
+      if (text) draft.onTextChange(textRef.current)
       editor.focus()
       return true
     },

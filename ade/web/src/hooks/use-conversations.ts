@@ -165,6 +165,7 @@ import {
 import {
   isUnsent,
   loadLegacyUnsentText,
+  loadUnsentChat,
   loadUnsentChats,
   unsentConversation,
 } from '@/lib/unsent-chats'
@@ -4226,6 +4227,22 @@ export function useConversations(
   const handToSessionRef = useRef(
     async (_id: string, _text: string, _files: Attachment[]) => {},
   )
+  /** New chats whose session is being made, or was: what is kept of them here
+      is handed to that, and only then it is safe. */
+  const gettingSessionRef = useRef(new Set<string>())
+  /** The stash lets go of a prompt that is back in an unsent chat once this
+      browser has the chat's words and every file. */
+  const settleStashedHere = useCallback((id: string) => {
+    if (gettingSessionRef.current.has(id)) return
+    settleStashedIn(id, () => {
+      const kept = loadUnsentChat(id)
+      const files = draftAttachmentsRef.current.get(id) ?? []
+      return (
+        (kept?.text ?? '') === (draftTextsRef.current.get(id) ?? '') &&
+        files.every((file) => kept?.files?.some(({ id }) => id === file.id))
+      )
+    })
+  }, [])
   const {
     isWritten,
     keepText: keepUnsentText,
@@ -4247,6 +4264,7 @@ export function useConversations(
       [],
     ),
     isOpen: useCallback((id: string) => watchCountsRef.current.has(id), []),
+    onFilesKept: settleStashedHere,
     notice: useCallback(
       (id: string, content: string) =>
         patchConversation(id, (c) => ({
@@ -5140,9 +5158,6 @@ export function useConversations(
     [serverEnabled, patchConversation],
   )
 
-  /** New chats whose session is being made, or was: what is kept of them here
-      is handed to that, and only then it is safe. */
-  const gettingSessionRef = useRef(new Set<string>())
   const ensureSession = useCallback(
     async (id: string, titleHint?: string) => {
       const conv = conversations.find((c) => c.id === id)
@@ -5353,21 +5368,21 @@ export function useConversations(
       if (conv) keepUnsentText(id, text)
       // After it was kept: a row says so when the browser has no room for it.
       publishLiveDraft(id, text)
-      if (
-        conv?.draft &&
-        !gettingSessionRef.current.has(id) &&
-        !draftAttachmentsRef.current.get(id)?.length
-      )
-        settleStashedIn(id, () =>
-          loadUnsentChats().some((chat) => chat.id === id && chat.text === text),
-        )
+      if (conv?.draft) settleStashedHere(id)
       if (!serverEnabled) return
       if (!conv || conv.draft) return
       // A composer also reports a draft it was only filled with.
       if (!isChanged && !savesDraft(id)) return
       queueDraftSave(id, { text })
     },
-    [serverEnabled, noteWritten, savesDraft, queueDraftSave, keepUnsentText],
+    [
+      serverEnabled,
+      noteWritten,
+      savesDraft,
+      queueDraftSave,
+      keepUnsentText,
+      settleStashedHere,
+    ],
   )
 
   // Words that were still in a chat when it got its session (typed while its

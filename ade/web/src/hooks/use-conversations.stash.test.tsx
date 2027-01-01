@@ -10,6 +10,7 @@ import {
   listSessions,
   setSessionDraft,
 } from '@/lib/sessions/api'
+import type { Attachment } from '@/types/chat'
 import { type ConversationsApi, useConversations } from './use-conversations'
 
 /** When the stash may let go of a prompt that is back in a chat. */
@@ -20,6 +21,20 @@ vi.mock('@/lib/prompt-stash', () => ({
     if (isSaved()) letGo(id)
   },
 }))
+/** The browser's store for files: it answers once `done` was called. */
+const store = vi.hoisted(() => ({ done: [] as (() => void)[], hasRoom: true }))
+vi.mock('@/lib/unsent-files', async (original) => {
+  const real = await original<typeof import('@/lib/unsent-files')>()
+  return {
+    ...real,
+    keepUnsentFiles: async (_chat: string, list: Attachment[]) => {
+      if (list.length > 0)
+        await new Promise<void>((resolve) => store.done.push(resolve))
+      if (store.hasRoom) real.markKept(list)
+      return store.hasRoom
+    },
+  }
+})
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('@/lib/sessions/api', async (original) => ({
   ...(await original<typeof import('@/lib/sessions/api')>()),
@@ -70,6 +85,8 @@ beforeEach(async () => {
   localStorage.clear()
   onServer = null
   answers = []
+  store.done = []
+  store.hasRoom = true
   meta = {
     session_id: ID,
     title: 'A chat',
@@ -147,6 +164,8 @@ it('keeps it when the save fails', async () => {
 it('lets go when the words were saved already', async () => {
   await write('pears')
   letGo.mockClear()
+  // Put aside and back before that was saved.
+  await act(async () => api.setDraftText(ID, ''))
   await write('pears')
   expect(setSessionDraft).toHaveBeenCalledOnce()
   expect(letGo).toHaveBeenCalledWith(ID)
@@ -167,6 +186,7 @@ async function newChatOnItsWay() {
   })
   let sent: Promise<unknown> = Promise.resolve()
   await act(async () => {
+    api.beginFirstSend?.(id)
     sent = api.ensureSession(id, 'hello')
   })
   return {
@@ -184,11 +204,13 @@ it('keeps one that came back while the chat got its session', async () => {
   const chat = await newChatOnItsWay()
   await act(async () => api.setDraftText(chat.id, 'pears'))
   expect(letGo).not.toHaveBeenCalled()
+  holdNext()
   await chat.made()
-  expect(letGo).not.toHaveBeenCalled()
   await act(async () => vi.advanceTimersByTimeAsync(500))
   // Any words written in that moment are the session's draft.
   expect(setSessionDraft).toHaveBeenCalledWith(chat.id, 'pears', undefined)
+  expect(letGo).not.toHaveBeenCalled()
+  await answer()
   expect(letGo).toHaveBeenCalledWith(chat.id)
 })
 
@@ -207,4 +229,53 @@ it('saves no draft for a chat in which nothing was written since', async () => {
   await chat.made()
   await act(async () => vi.advanceTimersByTimeAsync(500))
   expect(setSessionDraft).not.toHaveBeenCalled()
+})
+
+/** A prompt with a file, back in a chat that was not sent yet. */
+async function backWithFile(fileId: string) {
+  let id = ''
+  await act(async () => {
+    id = api.createNew()
+  })
+  const file = new File(['x'], 'pears.txt', { type: 'text/plain' })
+  const chip = { id: fileId, name: file.name, size: 1, type: file.type, file }
+  await act(async () => {
+    api.setDraftAttachments(id, [chip as Attachment])
+    api.setDraftText(id, 'pears')
+  })
+  return id
+}
+
+it('lets go of a prompt with a file once an unsent chat has both', async () => {
+  const id = await backWithFile('has-room')
+  expect(letGo).not.toHaveBeenCalled()
+  await act(async () => store.done.shift()?.())
+  expect(letGo).toHaveBeenCalledWith(id)
+})
+
+it('keeps a prompt whose file the browser has no room for', async () => {
+  store.hasRoom = false
+  const id = await backWithFile('no-room')
+  await act(async () => store.done.shift()?.())
+  await act(async () => api.setDraftText(id, 'pears and plums'))
+  expect(letGo).not.toHaveBeenCalled()
+})
+
+it("leaves another tab's words in another unsent chat alone", async () => {
+  const KEY = 'iii-unsent-chat:console-other'
+  const other = { id: 'console-other', text: 'plums', createdAt: 5 }
+  await act(async () => root.unmount())
+  localStorage.setItem(KEY, JSON.stringify(other))
+  root = createRoot(document.createElement('div'))
+  await act(async () => root.render(<Probe />))
+  // Typed on there, and this tab has not heard of it yet.
+  localStorage.setItem(KEY, JSON.stringify({ ...other, text: 'plums, too' }))
+  let id = ''
+  await act(async () => {
+    id = api.createNew()
+  })
+  await act(async () => api.setDraftText(id, 'pears'))
+  expect(letGo).toHaveBeenCalledWith(id)
+  await act(async () => api.setWorkingDir(other.id, '/work/acme'))
+  expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').text).toBe('plums, too')
 })
