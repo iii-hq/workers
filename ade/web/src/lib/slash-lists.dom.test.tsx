@@ -5,13 +5,17 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { type SlashEntries, useSlashEntries } from './slash-lists'
 
-const { call, on, observe } = vi.hoisted(() => ({
+const { call, on, observe, connect } = vi.hoisted(() => ({
+  connect: vi.fn(async () => {}),
   call: vi.fn(),
   on: vi.fn(),
   observe: vi.fn(),
 }))
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: async () => ({ call, on, observe, browserId: 'b1' }),
+  getIiiClient: async () => {
+    await connect()
+    return { call, on, observe, browserId: 'b1' }
+  },
 }))
 afterEach(() => vi.unstubAllGlobals())
 
@@ -113,5 +117,34 @@ it('has a new skill at once, and reads once for many', async () => {
   await act(async () => land())
   expect(names()).toEqual(['/skill:old', '/skill:new'])
   expect(reads).toBe(2)
+  await act(async () => root.unmount())
+})
+
+// Prevents: a page that never hears of a new skill, because the engine was away
+// when its first menu opened.
+it('tries to follow again with the next menu', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.resetModules()
+  on.mockClear()
+  const fresh = await import('./slash-lists')
+  call.mockResolvedValue({ functions: [], skills: [] })
+  let seen: SlashEntries | undefined
+  function Menu() {
+    seen = fresh.useSlashEntries({
+      harness: undefined,
+      compact: false,
+      leads: false,
+    })
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  await act(async () => root.render(<Menu />))
+  connect.mockRejectedValue(new Error('away'))
+  await act(async () => seen?.refresh())
+  expect(on).not.toHaveBeenCalled()
+  connect.mockResolvedValue(undefined)
+  await act(async () => seen?.refresh())
+  await act(async () => seen?.refresh())
+  expect(on).toHaveBeenCalledTimes(1)
   await act(async () => root.unmount())
 })
