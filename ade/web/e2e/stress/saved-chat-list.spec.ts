@@ -187,7 +187,10 @@ test("the saved chat list is there before the engine, and never another project'
       await page
         .getByRole('button', { name: 'open Garden 3', exact: true })
         .click({ position: { x: 40, y: 8 } })
-      const answer = page.getByText('Tomatoes grow in Garden 3.')
+      // The chat's own: the saved copy says the same.
+      const answer = page
+        .getByLabel('conversation messages')
+        .getByText('Tomatoes grow in Garden 3.')
       await expect(answer).toBeVisible()
       await expect
         .poll(() => stored(page), { message: 'the chat is saved' })
@@ -213,8 +216,10 @@ test("the saved chat list is there before the engine, and never another project'
       door.state.holdEngine = 3_000
       await page.reload()
       await expect(saved).toBeVisible()
-      await expect(saved).toHaveCount(0)
+      // The copy is put away while it is asked whose address this is, and can
+      // come back: it has gone for good once the chat is there.
       await expect(answer).toBeVisible()
+      await expect(saved).toHaveCount(0)
     })
 
     await test.step('another project at the address: nothing of the first', async () => {
