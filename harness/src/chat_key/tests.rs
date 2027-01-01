@@ -389,7 +389,7 @@ async fn a_turn_that_is_being_stopped_takes_no_more_calls() {
     let stack = Stack::new().await.with_fake_worker().await;
     chat_with_key(&stack, &digest('a')).await;
     let asked_at = stack.deps.cancels.tick(None);
-    ext_turn::stop(&stack.deps, &stop_req(None), asked_at)
+    ext_turn::stop(&stack.deps, &stop_req(None), asked_at, None)
         .await
         .unwrap();
     let proven = prove(&stack.deps, &mcp(), Some(&digest('a'))).await;

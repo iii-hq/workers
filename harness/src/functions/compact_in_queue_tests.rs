@@ -172,7 +172,7 @@ async fn what_the_person_writes_after_that_stop_goes_on() {
         session_id: "s".into(),
         ..Default::default()
     };
-    let stop = crate::functions::stop::stop_one_at(&stack.deps, req, asked_at);
+    let stop = crate::functions::stop::stop_one_at(&stack.deps, req, asked_at, None);
     assert!(Box::pin(stop).await.unwrap().stopping);
     starts_a_turn(&stack).await;
 

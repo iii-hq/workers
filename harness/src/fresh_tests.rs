@@ -365,7 +365,7 @@ async fn only_a_persons_own_message_clears_a_chat() {
             // In another chat, and in its own.
             by_an_agent("s2").await.map(drop),
             by_an_agent("s1").await.map(drop),
-            Box::pin(send::handle_from_invoke(deps, keyed(), "s2", false))
+            Box::pin(send::handle_from_invoke(deps, keyed(), "s2", false, None))
                 .await
                 .map(drop),
             // A script or a worker: no client of a person's.

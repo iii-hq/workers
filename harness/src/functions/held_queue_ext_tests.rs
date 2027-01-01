@@ -182,7 +182,7 @@ async fn a_stop_from_elsewhere_holds_what_waits_for_the_harness() {
         let asked_at = stack.deps.cancels.tick(None);
         // As `stop_and_hold` does, before it waits for anything.
         stack.deps.expected_held.note("s1", &[], asked_at);
-        stack.deps.cancels.note_stop("s1", asked_at);
+        stack.deps.cancels.note_stop("s1", asked_at, None);
         drop(guard);
     };
 
@@ -275,9 +275,17 @@ async fn deliver_late(stack: &Stack, req: SendRequest, written_at: i64) -> SendR
     let Route::Foreign(target) = route else {
         panic!("another harness runs it");
     };
-    crate::functions::ext_turn::send(&stack.deps, req, target, stored, true, Some(written_at))
-        .await
-        .unwrap()
+    crate::functions::ext_turn::send(
+        &stack.deps,
+        req,
+        target,
+        stored,
+        true,
+        Some(written_at),
+        None,
+    )
+    .await
+    .unwrap()
 }
 
 // Prevents: a message from before the stop that comes after it starting the next turn,
@@ -292,7 +300,7 @@ async fn a_stop_tells_apart_what_came_before_and_after_it() {
     // Written after the stop, and in the queue before the stop gets there.
     arrives_late(&stack, "after", "k2", after).await;
 
-    let stopped = stop_within(&stack.deps, &stop_req(None), asked_at, 60_000).await;
+    let stopped = stop_within(&stack.deps, &stop_req(None), asked_at, None, 60_000).await;
     assert!(stopped.unwrap().unwrap().stopping);
     arrives_late(&stack, "before", "k1", before).await;
 
@@ -320,14 +328,22 @@ async fn a_stop_that_waits_for_the_start_holds_what_came_before_it() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let message = AgentMessage::user_text("running");
         let (entry, opts) = ("e_idem_k1".to_string(), Default::default());
-        start_turn_locked(&stack.deps, &target, "s1", message, entry, opts, None)
-            .await
-            .unwrap();
+        start_turn_locked(
+            &stack.deps,
+            &target,
+            "s1",
+            message,
+            entry,
+            opts,
+            Marks::default(),
+        )
+        .await
+        .unwrap();
         drop(guard);
     };
 
     let request = stop_req(None);
-    let stop = stop_within(&stack.deps, &request, asked_at, 60_000);
+    let stop = stop_within(&stack.deps, &request, asked_at, None, 60_000);
     let (stopped, ()) = tokio::join!(stop, starts);
     assert!(stopped.unwrap().unwrap().stopping);
     arrives_late(&stack, "before", "k2", before).await;
@@ -846,7 +862,7 @@ async fn a_message_from_before_a_stop_waits_with_a_held_clear() {
     end(&stack).await;
     let written_at = stack.deps.cancels.tick(None);
     let asked_at = stack.deps.cancels.tick(None);
-    stack.deps.cancels.note_stop("s1", asked_at);
+    stack.deps.cancels.note_stop("s1", asked_at, None);
 
     arrives_late(&stack, "New topic", "k1", written_at).await;
 
@@ -918,7 +934,7 @@ async fn a_stop_after_resume_wins_while_resume_waits() {
         stack
             .deps
             .cancels
-            .note_stop("s1", stack.deps.cancels.tick(None));
+            .note_stop("s1", stack.deps.cancels.tick(None), None);
         drop(guard);
     };
 
@@ -954,7 +970,7 @@ async fn nothing_released_starts_after_a_later_stop() {
     stack
         .deps
         .cancels
-        .note_stop("s1", stack.deps.cancels.tick(None));
+        .note_stop("s1", stack.deps.cancels.tick(None), None);
 
     let last = stack.record("s1").await;
     start_queued(&stack.deps, &last, released, false, Some(at))
@@ -1143,7 +1159,7 @@ async fn a_second_stop_does_not_move_the_deadline() {
     write(&stack, "first", "k1").await;
     let stop = async |deadline_ms| {
         let asked_at = stack.deps.cancels.tick(None);
-        stop_within(&stack.deps, &stop_req(None), asked_at, deadline_ms)
+        stop_within(&stack.deps, &stop_req(None), asked_at, None, deadline_ms)
             .await
             .unwrap()
     };

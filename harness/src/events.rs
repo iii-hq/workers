@@ -154,6 +154,10 @@ pub struct TurnCompletedEvent {
     pub parent: Option<ParentLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// The chat whose agent stopped the turn (`cancelled`). Absent when a
+    /// person did, and when nobody knows who.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<crate::calling_chat::Sender>,
     /// The latest generation's context accounting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<crate::context_snapshot::ContextSnapshotV1>,
@@ -622,6 +626,7 @@ impl TurnEvents {
         open_asks: usize,
         account: Option<&crate::accounts::TurnAccount>,
         waits: Option<crate::limit_wait::WaitsFor>,
+        stopped_by: Option<&crate::calling_chat::Sender>,
     ) {
         let terminal = terminal && waits.is_none();
         tracing::info!(
@@ -672,6 +677,9 @@ impl TurnEvents {
                 payload["waiting_for_provider"] = serde_json::json!(waiting);
             }
             None => {}
+        }
+        if let Some(stopped_by) = stopped_by {
+            payload["stopped_by"] = serde_json::json!(stopped_by);
         }
         self.emit(ON_TURN_COMPLETED_FN, payload).await;
     }
