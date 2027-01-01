@@ -414,6 +414,34 @@
         ],
         "type": "string"
       },
+      "MessageSender": {
+        "additionalProperties": true,
+        "description": "What sent a message. Kept as written: this worker reads none of it, so a kind it does not know is stored and handed out like any other.",
+        "properties": {
+          "kind": {
+            "description": "`session`: the agent of a chat. A reader ignores a kind it does not know.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "`session`: the chat that sent it, this one included.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "`session`: that chat's title when it sent the message. Only for a chat that is gone; a reader shows the live title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
       "StopReason": {
         "description": "Why an assistant message stopped generating.",
         "enum": [
@@ -517,6 +545,17 @@
           "string",
           "null"
         ]
+      },
+      "sender": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/MessageSender"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Who sent the message, as on `session::messages`."
       },
       "session_id": {
         "type": "string"
@@ -956,6 +995,34 @@
         ],
         "type": "string"
       },
+      "MessageSender": {
+        "additionalProperties": true,
+        "description": "What sent a message. Kept as written: this worker reads none of it, so a kind it does not know is stored and handed out like any other.",
+        "properties": {
+          "kind": {
+            "description": "`session`: the agent of a chat. A reader ignores a kind it does not know.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "`session`: the chat that sent it, this one included.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "`session`: that chat's title when it sent the message. Only for a chat that is gone; a reader shows the live title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
       "StopReason": {
         "description": "Why an assistant message stopped generating.",
         "enum": [
@@ -1059,6 +1126,17 @@
           "string",
           "null"
         ]
+      },
+      "sender": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/MessageSender"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Who sent the message, as on `session::messages`."
       },
       "session_id": {
         "type": "string"
