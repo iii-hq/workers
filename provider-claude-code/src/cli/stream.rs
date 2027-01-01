@@ -161,9 +161,7 @@ impl Worker {
             .or(launch_model)
             .unwrap_or_else(|| "claude-opus-5-6".into());
         // Of a model nobody described the size is not known, so none is said.
-        let Some(size) =
-            crate::cli::catalog::context_window(&self.claude_config(id).config_dir, &model)
-        else {
+        let Some(size) = self.compact_window(id, &model) else {
             return;
         };
         self.call_void(

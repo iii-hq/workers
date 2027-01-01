@@ -1556,6 +1556,7 @@ mod tests {
                     own_settings: true,
                     options: Default::default(),
                     limited: false,
+                    auto_compact: None,
                 });
             });
             record_calls(&w);

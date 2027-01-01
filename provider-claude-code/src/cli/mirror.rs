@@ -117,6 +117,7 @@ impl Worker {
     /// One read of the transcript; false when reading it failed (a missing
     /// transcript has nothing to read).
     async fn poll_inner(self: &Arc<Self>, id: &str) -> bool {
+        self.follow_move(id);
         let Some(file) = self.jsonl_path(id) else {
             return true;
         };
@@ -257,6 +258,7 @@ impl Worker {
             // Claude Code's name for the session, written again now and then.
             Some("last-prompt") => self.note_prompt(id, entry["lastPrompt"].as_str()),
             Some("ai-title") => self.queue_name(id, entry["aiTitle"].as_str()),
+            Some("continued-in") => self.on_continued_in(id, entry).await,
             _ => {}
         }
     }
@@ -420,20 +422,7 @@ impl Worker {
                 .with(id, |s| s.calls.get(&call).cloned())
                 .flatten()
                 .unwrap_or_else(|| "claude-code::tool".to_string());
-            // A sub-agent of Claude Code's that met its sign-in error: each
-            // line of Claude Code's own sign-in errors in its text says,
-            // for a failed one (`is_error`, as Claude Code writes a
-            // sub-agent's end on an API error), that its sign-in was
-            // refused, else that it was left out; every other line stays
-            // (what it did before, a line about a "/login" page). Claude
-            // Code's words reach no one (`accounts.rs`).
-            let content = if SUBAGENT_TOOLS.contains(&function.as_str()) {
-                let mut raw = b["content"].clone();
-                without_sign_in_texts(&mut raw, b["is_error"] == true);
-                map_result_content(&raw)
-            } else {
-                map_result_content(&b["content"])
-            };
+            let content = result_content(&function, b);
             self.append(
                 id,
                 format!("cc_r_{call}"),
@@ -492,15 +481,11 @@ impl Worker {
         let Some(text) = self.on_steered_prompt(id, &text).await else {
             return;
         };
-        static COMMAND: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^<command-(name|message)>").unwrap());
-        static OUTPUT: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^<local-command-std(out|err)>").unwrap());
         // Slash commands and their output (older Claude Code writes them as user entries).
-        if COMMAND.is_match(&text) {
+        if is_command(&text) {
             return self.on_command(id, &text).await;
         }
-        if OUTPUT.is_match(&text) || (usage && !self.awaits_words(id)) {
+        if is_command_output(&text) || (usage && !self.awaits_words(id)) {
             return self.on_command_output(id, &text).await;
         }
         // A `!` message, or a command run in the terminal's shell mode.
@@ -553,10 +538,7 @@ impl Worker {
             return;
         }
         // Other notes Claude Code adds are not prompts the person wrote.
-        static NOTES: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^<(local-command|system-reminder|bash-|user-memory)").unwrap()
-        });
-        if NOTES.is_match(&text) {
+        if is_note(&text) {
             return;
         }
         let ours = self.with(id, |s| {
@@ -642,23 +624,10 @@ impl Worker {
         if handled != Some(false) {
             return;
         }
-        static NAME: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(?s)<command-name>(.*?)</command-name>").unwrap());
-        static ARGS: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(?s)<command-args>(.*?)</command-args>").unwrap());
-        let name = NAME.captures(text).map(|c| c[1].trim().to_string());
-        let args = ARGS
-            .captures(text)
-            .map(|c| c[1].trim().to_string())
-            .filter(|a| !a.is_empty());
         if self.quiet(id) {
             return;
         }
-        if let Some(name) = name.filter(|n| !n.is_empty()) {
-            let line = match args {
-                Some(args) => format!("Command in the terminal: {name} {args}"),
-                None => format!("Command in the terminal: {name}"),
-            };
+        if let Some(line) = command_line(text) {
             self.notice(id, &line).await;
         }
     }
@@ -670,11 +639,9 @@ impl Worker {
 
     /// What a slash command printed. A Chat turn that was only that command ends here.
     async fn on_command_output(self: &Arc<Self>, id: &str, text: &str) {
-        static TAGS: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"</?local-command-std(out|err)>").unwrap());
         static COMPACTED: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^\s*Compacted\b").unwrap());
-        let output = TAGS.replace_all(text, "").into_owned();
+        let output = command_printed(text);
         // "Compacted (ctrl+o to see full summary)": the compaction's notice says it already.
         let recent = self
             .with(id, |s| now_ms().saturating_sub(s.compacted_at) < 120_000)
@@ -739,29 +706,17 @@ impl Worker {
         if subtype == "compact_boundary" {
             // Claude Code compacted the conversation: by /compact, or by itself near the end of its window.
             let meta = &entry["compactMetadata"];
-            let (pre, post) = (meta["preTokens"].as_u64(), meta["postTokens"].as_u64());
-            let sizes = match (pre, post) {
-                (Some(pre), Some(post)) => {
-                    format!(" (from {} to {} tokens)", k_tokens(pre), k_tokens(post))
-                }
-                _ => String::new(),
-            };
+            let post = meta["postTokens"].as_u64();
             let (turn, model) = self
                 .with(id, |s| {
                     s.compacted_at = now_ms();
                     (s.turn_id(), s.launch.as_ref().and_then(|l| l.model.clone()))
                 })
                 .unwrap_or((None, None));
-            let line = if meta["trigger"] == "auto" {
-                format!("Claude Code compacted the conversation on its own{sizes}.")
-            } else {
-                format!("Claude Code compacted the conversation{sizes}.")
-            };
-            self.notice(id, &line).await;
+            self.notice(id, &compacted_line(meta)).await;
             if let (Some(turn), Some(post)) = (turn, post) {
                 let model = model.unwrap_or_else(|| "claude-opus-5-6".into());
-                let config_dir = self.claude_config(id).config_dir;
-                if let Some(size) = crate::cli::catalog::context_window(&config_dir, &model) {
+                if let Some(size) = self.compact_window(id, &model) {
                     self.call_void(
                         "harness::turn::report",
                         json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": post, "size": size } }),
@@ -822,6 +777,89 @@ impl Worker {
 
 /// The tools that run Claude Code's own sub-agents, as the Chat names them.
 const SUBAGENT_TOOLS: [&str; 2] = ["claude-code::Agent", "claude-code::Task"];
+
+/// What the Chat gets of `block`, the result of a call of `function`. A
+/// sub-agent of Claude Code's that met its sign-in error: each line of
+/// Claude Code's own sign-in errors in its text says, for a failed one
+/// (`is_error`, as Claude Code writes a sub-agent's end on an API error),
+/// that its sign-in was refused, else that it was left out; every other line
+/// stays (what it did before, a line about a "/login" page). Claude Code's
+/// words reach no one (`accounts.rs`).
+pub(crate) fn result_content(function: &str, block: &Value) -> Value {
+    if !SUBAGENT_TOOLS.contains(&function) {
+        return map_result_content(&block["content"]);
+    }
+    let mut raw = block["content"].clone();
+    without_sign_in_texts(&mut raw, block["is_error"] == true);
+    map_result_content(&raw)
+}
+
+/// Whether `text`, a user entry's, is a slash command as Claude Code files
+/// it, and what one printed (older Claude Code writes both as user entries).
+pub(crate) fn is_command(text: &str) -> bool {
+    static COMMAND: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^<command-(name|message)>").unwrap());
+    COMMAND.is_match(text)
+}
+
+pub(crate) fn is_command_output(text: &str) -> bool {
+    static OUTPUT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^<local-command-std(out|err)>").unwrap());
+    OUTPUT.is_match(text)
+}
+
+/// Whether `text` is another note Claude Code adds, not a prompt the person
+/// wrote.
+pub(crate) fn is_note(text: &str) -> bool {
+    static NOTES: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^<(local-command|system-reminder|bash-|user-memory)").unwrap()
+    });
+    NOTES.is_match(text)
+}
+
+/// Before a command typed in the terminal, in what the Chat says of it.
+pub(crate) const TYPED: &str = "Command in the terminal: ";
+
+/// What the Chat says of the slash command `text` files, typed in the
+/// terminal.
+pub(crate) fn command_line(text: &str) -> Option<String> {
+    static NAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)<command-name>(.*?)</command-name>").unwrap());
+    static ARGS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)<command-args>(.*?)</command-args>").unwrap());
+    let said = |tag: &Regex| {
+        tag.captures(text)
+            .map(|c| c[1].trim().to_string())
+            .filter(|said| !said.is_empty())
+    };
+    let name = said(&NAME)?;
+    Some(match said(&ARGS) {
+        Some(args) => format!("{TYPED}{name} {args}"),
+        None => format!("{TYPED}{name}"),
+    })
+}
+
+/// What a slash command printed, without the tags around it.
+pub(crate) fn command_printed(text: &str) -> String {
+    static TAGS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"</?local-command-std(out|err)>").unwrap());
+    TAGS.replace_all(text, "").into_owned()
+}
+
+/// What the Chat says of a compaction, from its boundary's `compactMetadata`.
+pub(crate) fn compacted_line(meta: &Value) -> String {
+    let sizes = match (meta["preTokens"].as_u64(), meta["postTokens"].as_u64()) {
+        (Some(pre), Some(post)) => {
+            format!(" (from {} to {} tokens)", k_tokens(pre), k_tokens(post))
+        }
+        _ => String::new(),
+    };
+    if meta["trigger"] == "auto" {
+        format!("Claude Code compacted the conversation on its own{sizes}.")
+    } else {
+        format!("Claude Code compacted the conversation{sizes}.")
+    }
+}
 
 /// A sub-agent's result `content` without Claude Code's own sign-in words:
 /// each line of its sign-in errors ("Agent terminated early due to an API

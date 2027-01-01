@@ -208,7 +208,7 @@ fn needs_working(stored: &Value) -> bool {
 }
 
 impl Worker {
-    fn subagents_dir(&self, id: &str) -> Option<PathBuf> {
+    pub(crate) fn subagents_dir(&self, id: &str) -> Option<PathBuf> {
         let file = self.jsonl_path(id)?;
         let claude = self.with(id, |s| s.claude_session_id.clone()).flatten()?;
         Some(file.parent()?.join(claude).join("subagents"))

@@ -483,7 +483,7 @@ mod tests {
             names_effort: false,
         };
         let on_file = |w: &Worker| -> Value {
-            w.write_conversation_settings("c1", None, picked, "")
+            w.write_conversation_settings("c1", None, picked, "", None)
                 .unwrap();
             serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap()
         };

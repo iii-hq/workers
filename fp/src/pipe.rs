@@ -5,9 +5,10 @@
 //! never round-trip through the model; the chat gets a receipt with per-step
 //! sizes and a preview.
 //!
-//! Steps run with THIS worker's authority, not the calling agent's dispatch
-//! policy — the `fp::pipe` call itself is the policy/approval surface
-//! (an approver sees the full step list). `forbidden_step` statically refuses
+//! Steps run with THIS worker's authority. The harness holds the steps of an
+//! agent's pipe to its conversation's dispatch policy before it calls here; the
+//! approval gate is asked about the `fp::pipe` call alone (an approver sees the
+//! full step list). `forbidden_step` statically refuses
 //! every call the root iii-permissions.yaml denies, less a short table of
 //! written exceptions, plus fp's own extra refusals. State writes are among the
 //! exceptions, but not in the scopes that the harness, the approval gate and
@@ -703,10 +704,12 @@ fn forbidden_unprefixed_step(
                 | "mesh::configuration-id"
                 // It calls any function_id later with the queue worker's
                 // authority, so a step could reach what this list refuses. A
-                // bridge calls any at once, on the engine it is connected to.
+                // bridge calls any at once, on the engine it is connected to,
+                // and an MCP client's request any on this one.
                 | "engine::queue::enqueue"
                 | "bridge.invoke"
                 | "bridge.invoke_async"
+                | "mcp-server::handler"
                 // The queue worker's own names for the `iii::` calls: publish,
                 // put back, throw away. `replace` runs a stored call again
                 // with what the step gives it, and `waiting` reads messages no
@@ -1609,6 +1612,7 @@ pub(crate) mod tests {
             ("bridge.invoke", "bus-internal"),
             ("bridge.invoke_async", "bus-internal"),
             ("laptop::bridge.invoke", "bus-internal"),
+            ("mcp-server::handler", "bus-internal"),
             ("security-scan::state::get", "operator-only state"),
             ("storage::on-config-change", "lifecycle"),
             ("database::execute", "read-only"),

@@ -1,0 +1,420 @@
+/* the views beside a conversation, or in its place */
+[data-iii-ui="chat-client"] .tc-tabs {
+  flex: none;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--color-edge);
+}
+[data-iii-ui="chat-client"] .tc-tabs [data-slot="tabs-list"] {
+  height: auto;
+  margin-bottom: -1px;
+  padding: 0;
+  justify-content: flex-start;
+  box-shadow: none;
+}
+[data-iii-ui="chat-client"] .tc-hit__new {
+  flex: none !important;
+  width: 6px;
+  height: 6px;
+  align-self: center;
+  border-radius: var(--radius-full);
+  background: var(--color-accent-ink);
+}
+[data-iii-ui="chat-client"] .tc-hit--acts {
+  padding: 0;
+  cursor: default;
+}
+[data-iii-ui="chat-client"] .tc-hit__open {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 0 8px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+/* It cannot be opened: only what is beside it can be used. */
+[data-iii-ui="chat-client"] .tc-hit--acts[data-still]:hover {
+  background: transparent;
+}
+[data-iii-ui="chat-client"] [data-still] .tc-hit__open {
+  cursor: default;
+}
+[data-iii-ui="chat-client"] .tc-hit__acts {
+  display: flex;
+  flex: none;
+  align-self: flex-start;
+  gap: 2px;
+  padding: 4px 6px 0 0;
+}
+[data-iii-ui="chat-client"] .tc-threads .tc-hit__head .tc-custom {
+  vertical-align: -3px;
+}
+[data-iii-ui="chat-client"] .tc-threads .tc-hit__head .tc-custom svg {
+  width: 16px;
+  height: 16px;
+}
+[data-iii-ui="chat-client"] .tc-emoji > .tc-tabs {
+  margin: -8px -8px 2px;
+  padding: 0 10px;
+}
+[data-iii-ui="chat-client"] .tc-common {
+  margin: 0 -10px;
+}
+[data-iii-ui="chat-client"] .tc-level {
+  width: 200px;
+}
+[data-iii-ui="chat-client"]
+  .tc-body:not([data-narrow])
+  .tc-panel
+  [role="combobox"] {
+  min-height: 36px;
+  font-size: var(--text-sm);
+}
+[data-iii-ui="chat-client"] .tc-panel {
+  overflow-x: hidden;
+}
+[data-iii-ui="chat-client"] .tc-hours {
+  display: grid;
+  gap: 8px;
+}
+[data-iii-ui="chat-client"] .tc-late {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-warn-strong);
+}
+[data-iii-ui="chat-client"] .tc-late svg,
+[data-iii-ui="chat-client"] .tc-hit__foot > svg {
+  flex: none;
+}
+[data-iii-ui="chat-client"] .tc-hit em {
+  font-style: italic;
+}
+[data-iii-ui="chat-client"] .tc-unreads {
+  padding: 8px 0 20px;
+}
+[data-iii-ui="chat-client"] .tc-unread {
+  padding-bottom: 10px;
+}
+[data-iii-ui="chat-client"] .tc-unread + .tc-unread,
+[data-iii-ui="chat-client"] .tc-unread__read + .tc-unread,
+[data-iii-ui="chat-client"] .tc-unread + .tc-unread__read {
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui="chat-client"] .tc-unread + .tc-unread,
+[data-iii-ui="chat-client"] .tc-unread__read + .tc-unread {
+  padding-top: 6px;
+}
+[data-iii-ui="chat-client"] .tc-unread__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 12px 2px;
+}
+[data-iii-ui="chat-client"] .tc-unread__fold {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-ink);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-unread__fold > svg {
+  flex: none;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="chat-client"] .tc-unread__fold strong {
+  font-weight: var(--font-weight-semibold);
+}
+[data-iii-ui="chat-client"] .tc-unread__read {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 20px 0 44px;
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+}
+[data-iii-ui="chat-client"] .tc-unread__read strong {
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui="chat-client"] .tc-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 2px 0;
+}
+[data-iii-ui="chat-client"] .tc-filter {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--color-control-edge);
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-filter[data-set] {
+  padding: 0 3px 0 0;
+  border-color: transparent;
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-filter[data-set] button {
+  display: inline-grid;
+  place-items: center;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-filter[data-set] .tc-filter__of {
+  padding: 0 2px 0 9px;
+}
+[data-iii-ui="chat-client"] .tc-filter[data-set] .tc-filter__off {
+  width: 20px;
+  color: var(--color-ink-faint);
+}
+/* While one types, what Enter opens looks as it does under the pointer: the first place, else the first hit. */
+[data-iii-ui="chat-client"]
+  .tc-nav:has([data-chat-search]:focus)
+  .tc-nav__list:has(.tc-found-tabs)
+  :is(
+    .tc-section > .tc-section__head + .tc-row,
+    .tc-filters + .tc-found-tabs + .tc-hit,
+    .tc-filters + .tc-found-tabs + .tc-found-files > :first-child > .tc-person
+  ) {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui="chat-client"] .tc-found-tabs {
+  margin: 8px -8px 6px;
+}
+[data-iii-ui="chat-client"] .tc-found-more {
+  padding: 6px 2px 0;
+}
+[data-iii-ui="chat-client"] .tc-found-more p,
+[data-iii-ui="chat-client"] .tc-found-none p {
+  margin: 0;
+  padding: 6px 8px;
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+[data-iii-ui="chat-client"] .tc-found-none {
+  padding: 6px 2px 4px;
+}
+[data-iii-ui="chat-client"] .tc-found-none strong {
+  display: block;
+  padding: 6px 8px 0;
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
+}
+[data-iii-ui="chat-client"] .tc-found-none p {
+  padding-top: 2px;
+}
+[data-iii-ui="chat-client"] .tc-under {
+  padding: 0 10px;
+}
+[data-iii-ui="chat-client"] .tc-found-none button {
+  margin: 4px 8px 0;
+}
+[data-iii-ui="chat-client"] .tc-find {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+[data-iii-ui="chat-client"] .tc-kinds {
+  width: 100%;
+}
+[data-iii-ui="chat-client"] .tc-kinds > * {
+  flex: 1;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="chat-client"] .tc-kinds > [aria-pressed="true"] {
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-thumb {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+}
+[data-iii-ui="chat-client"] .tc-thumb svg {
+  display: block;
+}
+[data-iii-ui="chat-client"] .tc-browse {
+  max-width: none;
+}
+[data-iii-ui="chat-client"] .tc-browse > * + * {
+  margin-top: 10px;
+}
+[data-iii-ui="chat-client"] .tc-browse > .iii-ui-search-field,
+[data-iii-ui="chat-client"] .tc-browse > :first-child {
+  max-width: 420px;
+}
+[data-iii-ui="chat-client"] .tc-browse li {
+  gap: 8px;
+  padding-right: 10px;
+}
+[data-iii-ui="chat-client"] .tc-channel__about {
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+[data-iii-ui="chat-client"] .tc-channel__act {
+  min-width: 64px;
+}
+[data-iii-ui="chat-client"] .tc-browse__old {
+  width: auto;
+  margin-left: -6px;
+}
+[data-iii-ui="chat-client"] .tc-undone {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 6px 0 10px;
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+}
+/* It has the width of a conversation, and its rows take it. */
+[data-iii-ui="chat-client"] .tc-side .tc-panel.tc-browse > * {
+  max-width: none;
+}
+[data-iii-ui="chat-client"] .tc-side .tc-panel.tc-browse > :first-child {
+  max-width: 420px;
+}
+[data-iii-ui="chat-client"] .tc-browse__loading {
+  display: grid;
+  gap: 20px;
+  padding: 10px 0;
+}
+[data-iii-ui="chat-client"] .tc-browse__loading > * {
+  height: 14px;
+}
+/* On a phone how many there are and when goes under what it is for. */
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-channel {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  row-gap: 0;
+  padding-block: 6px;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-channel > :first-child {
+  grid-row: 1 / span 2;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-channel > :last-child {
+  grid-column: 2;
+  justify-self: start;
+  margin: 0;
+  padding: 0;
+}
+[data-iii-ui="chat-client"] .tc-filter[data-set][data-wrong] {
+  background: var(--color-warn-muted);
+}
+[data-iii-ui="chat-client"] .tc-filter[data-set] button:disabled {
+  cursor: default;
+}
+[data-iii-ui="chat-client"] .tc-choose-pop {
+  display: grid;
+  gap: 6px;
+  width: min(280px, calc(100vw - 24px));
+  padding: 6px;
+}
+[data-iii-ui="chat-client"] .tc-choose {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+[data-iii-ui="chat-client"] .tc-choose__list {
+  max-height: 264px;
+  overflow-y: auto;
+}
+[data-iii-ui="chat-client"] .tc-choose .tc-choice:hover,
+[data-iii-ui="chat-client"] .tc-choose .tc-choice:focus-visible {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui="chat-client"] .tc-choose .tc-choice > svg {
+  flex: none;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="chat-client"] .tc-choose__days {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px;
+  border-top: 1px solid var(--color-edge);
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+}
+[data-iii-ui="chat-client"] .tc-found-files {
+  margin: 0;
+}
+[data-iii-ui="chat-client"] .tc-waits {
+  display: grid;
+  gap: 18px;
+  padding: 10px;
+}
+[data-iii-ui="chat-client"] .tc-waits .tc-loading__row {
+  padding: 0;
+}
+[data-iii-ui="chat-client"] .tc-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+[data-iii-ui="chat-client"] .tc-unread__all {
+  margin: 4px 0 0 52px;
+}
+[data-iii-ui="chat-client"] .tc-unreads__more {
+  padding: 10px 20px;
+}
+[data-iii-ui="chat-client"] .tc-unread__head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--color-panel);
+}
+/* A link to what is not in one's chat leads nowhere, and does not look like something to press. */
+[data-iii-ui="chat-client"] .tc-link-chip[data-gone] {
+  padding: 0;
+  background: none;
+  color: var(--color-ink-faint);
+  font-weight: inherit;
+  cursor: default;
+}
+/* Where the keyboard is shows as plainly on what the lists add as on the kit's own rows. */
+[data-iii-ui="chat-client"] .tc-hit__open:focus-visible {
+  outline: none;
+}
+[data-iii-ui="chat-client"] .tc-hit--acts:has(> .tc-hit__open:focus-visible),
+[data-iii-ui="chat-client"] .tc-filter:focus-visible,
+[data-iii-ui="chat-client"] .tc-filter button:focus-visible,
+[data-iii-ui="chat-client"] :is(.tc-section__head, .tc-hit__acts, .tc-people) button:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--color-ink) 55%, transparent);
+  outline-offset: 1px;
+  box-shadow: none;
+}

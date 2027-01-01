@@ -74,6 +74,7 @@ impl Worker {
     pub(crate) fn turn_want(&self, id: &str, payload: &Value) -> (Want, Option<String>) {
         let (mut want, told) = self.picked(id, payload).unwrap_or_default();
         want.skip_permissions = crate::cli::skip::from_turn(payload);
+        want.auto_compact = crate::cli::window::AutoCompact::from_turn(payload);
         (want, (!told.is_empty()).then(|| told.join(" ")))
     }
 
@@ -218,6 +219,7 @@ impl Worker {
             effort,
             skip_permissions: None,
             options,
+            auto_compact: None,
         };
         Ok((want, told))
     }

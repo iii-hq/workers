@@ -5,8 +5,8 @@
 //! **Self-skips** when no engine is available (storage-worker pattern):
 //! set `III_ENGINE_BIN=/path/to/iii` or have `iii` on PATH.
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use iii_sdk::errors::Error;
@@ -15,7 +15,8 @@ use iii_sdk::{
     Call, CallRequest, Capture, IIIClient, Observer, ObserverOptions, RegisterFunction, Source,
     register_worker,
 };
-use llm_router::channels::create_router_channel;
+use llm_router::channels::{create_router_channel, open_sink};
+use llm_router::chat::relay::ReadEvent;
 use llm_router::config::entry::{ENTRY_ID, read_entry_value, register_entry, write_entry_value};
 use llm_router::events::RouterEvents;
 use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
@@ -167,6 +168,101 @@ async fn router_channel_creation_uses_default_namespace_from_a_namespaced_worker
     channel.reader.close();
 
     router.shutdown();
+}
+
+/// What `llm_router::channels` logs at `info` and above, in every test here.
+fn stream_log() -> &'static Mutex<Vec<u8>> {
+    static LOG: LazyLock<Mutex<Vec<u8>>> = LazyLock::new(Mutex::default);
+    static ON: Once = Once::new();
+    struct Lines;
+    impl std::io::Write for Lines {
+        fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+            LOG.lock().unwrap().extend_from_slice(line);
+            Ok(line.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    ON.call_once(|| {
+        tracing_subscriber::fmt()
+            .with_env_filter("llm_router::channels=info")
+            .with_ansi(false)
+            .with_writer(|| Lines)
+            .init();
+    });
+    &LOG
+}
+
+/// The lines so far about the stream `channel_id`.
+fn logged(channel_id: &str) -> Vec<String> {
+    let log = String::from_utf8(stream_log().lock().unwrap().clone()).unwrap();
+    let about = log.lines().filter(|line| line.contains(channel_id));
+    about.map(str::to_string).collect()
+}
+
+/// Prevents: a warning after an answer that arrived whole, which hides those
+/// about an answer that did not (review of #3365).
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_answer_that_broke_off_is_logged() {
+    stream_log();
+    let engine = bare_engine_or_skip!();
+    let iii = register_worker(&engine.url, test_init_options());
+    // As a provider does: through `open_sink`, from a worker of its own.
+    let provider = register_worker(&engine.url, test_init_options());
+    let answers = move |_: Value| {
+        let (iii, provider) = (iii.clone(), provider.clone());
+        async move {
+            let mut channel = create_router_channel(&iii).await?;
+            let sink = open_sink(&provider, &channel.writer_ref).await?;
+            for frame in ["one", "two", "done"] {
+                sink.send(frame)
+                    .map_err(|e| Error::Handler(e.to_string()))?;
+            }
+            sink.close();
+            // The relay stops at the last frame, and its handler returns.
+            loop {
+                match channel.reader.next(Duration::from_secs(10)).await {
+                    ReadEvent::Msg(frame) if frame == "done" => break,
+                    ReadEvent::Msg(_) => {}
+                    _ => return Err(Error::Handler("the answer is not whole".into())),
+                }
+            }
+            channel.reader.close();
+            Ok::<Value, Error>(json!(channel.writer_ref.channel_id))
+        }
+    };
+    let caller = register_worker(&engine.url, test_init_options());
+    caller.register_function("test::answers", RegisterFunction::new_async(answers));
+    // The engine hears of the function a moment later.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while let Err(error) = call(&caller, "test::answers", json!({})).await {
+        assert!(Instant::now() < deadline, "{error}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut whole = Vec::new();
+    for _ in 0..60 {
+        let id = call(&caller, "test::answers", json!({})).await.unwrap();
+        whole.push(id.as_str().unwrap().to_string());
+    }
+    // Their tasks end after the answer.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for id in &whole {
+        assert_eq!(logged(id), [""; 0]);
+    }
+
+    let mut channel = create_router_channel(&caller).await.unwrap();
+    let id = channel.writer_ref.channel_id.clone();
+    let writer = open_writer(&channel.writer_ref);
+    writer.bind(&caller);
+    writer.send_text("one").await.unwrap();
+    writer.abort("the provider broke").await.unwrap();
+    while let ReadEvent::Msg(_) = channel.reader.next(Duration::from_secs(10)).await {}
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let lines = logged(&id);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("reading an answer failed"), "{lines:?}");
+    caller.shutdown();
 }
 
 /// A provider's input declaration rides its stream function's registration
