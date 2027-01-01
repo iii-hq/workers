@@ -1,0 +1,16 @@
+{
+  "about": "The color of a file's title face, and what is written on it. The same in both themes. The kind is what the app already says a file is; markdown, table, code and log are what it says a text file is.",
+  "faces": {
+    "picture": { "back": "#0B1F4B", "ink": "#F6E7C8" },
+    "video": { "back": "#5B1B32", "ink": "#FFE0D6" },
+    "audio": { "back": "#F58B1F", "ink": "#0A0A0A" },
+    "document": { "back": "#FFFFFF", "ink": "#0A0A0A" },
+    "markdown": { "back": "#FFFFFF", "ink": "#0A0A0A" },
+    "table": { "back": "#0F3B2E", "ink": "#DDF5E4", "bar": "#46C66E" },
+    "code": { "back": "#1F1836", "ink": "#EDE9FF" },
+    "log": { "back": "#0E1116", "ink": "#C9D1D9" },
+    "text": { "back": "#F3EFE6", "ink": "#0A0A0A" },
+    "archive": { "back": "#D9A05B", "ink": "#0A0A0A" },
+    "other": { "back": "#B98CFF", "ink": "#0A0A0A" }
+  }
+}
