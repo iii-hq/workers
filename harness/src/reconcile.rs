@@ -46,6 +46,7 @@ use serde_json::{Map, Value, json};
 use crate::call::ResultData;
 use crate::config::{CallReconciliation, WorkerConfig};
 use crate::deps::Deps;
+use crate::stack::boxed;
 use crate::types::content::ContentBlock;
 use crate::types::turn::{ExposeMode, TurnRecord};
 
@@ -372,7 +373,34 @@ pub fn note_result(
 /// appends a target's result (turn loop, spawn, deferred release) goes
 /// through here.
 #[allow(clippy::too_many_arguments)]
-pub async fn settle_result(
+pub fn settle_result(
+    deps: &Deps,
+    cfg: &WorkerConfig,
+    data: &mut ResultData,
+    annotations: &mut Map<String, Value>,
+    changes: Option<&[Change]>,
+    namespace: &str,
+    function_id: &str,
+    arguments: &Value,
+    contract_in_context: bool,
+) -> impl Future<Output = ()> + Send {
+    boxed(|| {
+        settle_result_unboxed(
+            deps,
+            cfg,
+            data,
+            annotations,
+            changes,
+            namespace,
+            function_id,
+            arguments,
+            contract_in_context,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn settle_result_unboxed(
     deps: &Deps,
     cfg: &WorkerConfig,
     data: &mut ResultData,
