@@ -4,6 +4,18 @@
 
 ### Added
 
+- **A Claude Code session from a terminal goes on in the Chat.** The new
+  `claude-code::harness::adopt` (internal, called by the ADE's import) opens a
+  conversation with the session's earlier messages, drawn as the Chat's own, and
+  its next message resumes the session with the Chat's settings. One that is
+  still open in a terminal is followed as it goes: `/bg` there hands the same
+  session over, and a message from the Chat before that goes on in a copy. One
+  session continues in one conversation. Needs the ADE that offers it.
+- **The ADE can ask about a Claude Code session as it starts in a terminal.**
+  `claude-code::terminals::list` (internal, with `::set` and `::on-changed`)
+  finds the sessions open in a terminal that no conversation continues, and keeps
+  what the person answered about each. Claude Code's records are looked at only
+  while an ADE is open.
 - **The model picker has Claude Code's own models, with `max`.** The harness
   asks Claude Code for its models and their efforts instead of listing six
   fixed ones with four efforts each; a gateway's models are listed when Claude
@@ -28,6 +40,10 @@
   option the model does not have is ignored and an effort it does not have is
   lowered, and the conversation says so; any other wrong value fails the turn.
   An agent's sub-agent cannot turn on Ultracode or fast mode this way.
+- **The conversation says when fast mode does not run, and why.** Claude Code
+  answers at normal speed without a word when there are no usage credits, the
+  organization does not allow it, or it pauses after a rate limit. The worker
+  asks it for the reason, without a request to a model.
 - **A picked effort wins over `CLAUDE_CODE_EFFORT_LEVEL`** in the `env` of your
   settings, for that conversation. Before, Claude Code ran at the variable's.
 - **An `iii call` from Claude Code says whose conversation it is for.** Some functions take
@@ -36,6 +52,14 @@
   in `III_CALL_DEFAULTS`, which `iii call` reads since iii 0.27, with the defaults you set
   yourself. A call that says another conversation still says that one. A sub-agent's
   conversation and one with limits get it without your defaults.
+- **Claude Code installs from the apps.** `provider::claude-code::install` runs
+  Anthropic's own installer (`https://claude.ai/install.sh`) in the background, with
+  no terminal, no Node.js and no `sudo`, and `provider::claude-code::install::status`
+  says how it is going. `provider::claude-code::install::on-changed` is called with that
+  status each time it changes: observe it to follow an install. A `claude` that is already
+  on `PATH` or in the usual folders, where the tmux worker looks too, is the answer, and
+  nothing is downloaded. Stopping the worker stops an install that runs. The functions take
+  no input, and the harness and `code-runner` refuse an agent's call to any of them.
 - **Claude Code sees a photo it can't open.** A HEIC photo, a TIFF or another picture
   that Claude Code doesn't open is saved as the picture the app made of it, when the
   message has one, with that picture's extension.
@@ -63,6 +87,10 @@
   read is refused to every command that would show it. `runs` in the answer is
   the command with what a file could make it run turned off: that one runs. The
   harness's description declares `side_chats`.
+- **Claude Code compacts where iii says** (`auto_compact` of a turn): at the size
+  chosen in iii, at the model's limit, or at 400,000 tokens when nobody chose one and
+  the person's Claude Code settings name none. It goes into the settings file each
+  conversation has; the person's files stay as they are, and the meter shows the size.
 - **Files in a reply open on a click.** The note sessions get about iii asks
   for each file a reply names as a link to its absolute path, with the line,
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
@@ -195,6 +223,15 @@
 
 ### Fixed
 
+- **A worker that runs for long doesn't end up asking about every call.** What a
+  conversation runs reaches the internet through the worker's proxy. When a program
+  was gone and the server it had talked to never closed its side, the proxy kept both
+  sockets for good. At 1024 open files, the usual limit on Linux, the worker could no
+  longer read its permission rules, and Claude Code asked the person about every
+  call, in every conversation, even with Skip permission prompts on. Such a
+  connection now ends after a minute without a byte.
+- **The worker raises its own limit of open files** at startup, to 65,536 (10,240 on
+  macOS), or to the system's own maximum where that is lower, as the ide worker does.
 - **The first message on a new computer gets its reply.** Where Claude Code was
   signed in from the app and nobody had opened it yet, the yes on the folder card
   led nowhere: Claude Code, opened to trust the folder, showed its first screens (a
@@ -234,16 +271,23 @@
 - **A `/command` sent with a file runs.** The list of its files made the message
   one that Claude Code reads as text, so the command did not run. The files are
   now the command's last arguments, as paths (`/review src /tmp/…/a.png`).
-- **An answer on a card given right after a restart is no longer lost without a
-  word.** In the first seconds the card is still open and its hook not back yet:
-  the answer waits for it, up to 5 s. When none comes (Claude Code went away with
-  its question), the chat says that the answer did not arrive, with the
-  answer to a question in it to send again.
+- **The conversation follows when Claude Code moves to another model by
+  itself:** a model's safeguards refuse a message and another one takes over,
+  or the organization doesn't allow the one picked. The picker kept the old
+  model while another one answered. A line now says what happened, and the
+  picker shows the model that runs, unless you picked another one meanwhile.
+  Claude Code goes on as it runs, with its background commands, unless the
+  model it moved to lacks an effort or an option you had picked.
 - **Thinking off no longer fails on Opus 5.6 and Sonnet 5.6.** They always
   think and refuse `{type: "disabled"}`, but were taken for Opus 5 and
   Sonnet 5, which accept it. The provider now runs them at the lowest effort
   with a warning, as it does Opus 5.5, and their model rows say
   `supports_thinking_off: false`.
+- **An answer on a card given right after a restart is no longer lost without a
+  word.** In the first seconds the card is still open and its hook not back yet:
+  the answer waits for it, up to 5 s. When none comes (Claude Code went away with
+  its question), the chat says that the answer did not arrive, with the
+  answer to a question in it to send again.
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the
@@ -260,6 +304,10 @@
   it opens once no other card waits). So does the card of a held message. A
   dialog whose hook failed also gets its card while the others wait, when it is
   surely about none of them.
+- **A file in a linked folder gets one card.** Claude Code writes where such a
+  file really is under its path, inside or outside its working folder, or that it
+  can't tell, and the worker read both lines as one path: the
+  dialog counted as another call's, and a second card could open for it.
 - **An answer Claude Code took is not said refused.** "Claude Code didn't take
   your answer" came when another call's dialog was on the screen right after
   the answer. The dialogs of Claude Code's own tools (a command, a file, a

@@ -374,6 +374,9 @@ pub(crate) async fn run(
             .await;
         turn.write(writes).await;
         live.subagents.settled();
+        if end == TurnEnd::Finished {
+            turn.keep_window(&live.values).await;
+        }
     }
     let report = turn.end(result).await;
     // Written before the report: once the harness has it, the next turn may
@@ -3305,6 +3308,25 @@ impl Turn {
                 }
             }
         });
+    }
+
+    /// Keeps the window the agent told for the model this turn ran on, for
+    /// the list of models. Only at the end: before the model's first answer
+    /// it can still be that of the model before.
+    async fn keep_window(&self, values: &AgentCache) {
+        let model = values.model().and_then(|m| m.current);
+        let (Some(model), Some(context)) = (model, self.context) else {
+            return;
+        };
+        let known = self.manager.cache(&self.entry.key).await;
+        if known.is_some_and(|c| c.window_of(&model) == Some(context.size)) {
+            return;
+        }
+        self.manager
+            .update_cache(&self.entry.key, self.sign_ins, |c| {
+                c.learn_windows([(model, context.size)]);
+            })
+            .await;
     }
 
     /// Closes the transcript and answers the turn's completed report.

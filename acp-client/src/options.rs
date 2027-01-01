@@ -852,8 +852,8 @@ impl Manager {
         Err(format!("Could not save the chat's options: {e}"))
     }
 
-    /// The view of `record`, in `model` when the caller asked for one; the
-    /// one of the last list also told to `on-changed`, which windows observe.
+    /// The view of `record` in `model`, for whoever changed it. The windows that
+    /// observe `on-changed` are told the one of the agent's last list.
     async fn changed(
         &self,
         entry: &AgentEntry,

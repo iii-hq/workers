@@ -1440,6 +1440,72 @@ mod tests {
         assert_eq!(w.with("c1", |s| s.config_dir.clone()).flatten(), None);
     }
 
+    fn on_haiku() -> crate::cli::sess::Launch {
+        crate::cli::sess::Launch {
+            version: crate::cli::sess::LAUNCH_VERSION,
+            hooks: false,
+            stream: false,
+            model: Some("claude-haiku-5-5".into()),
+            effort: None,
+            config_dir: None,
+            skip_permissions: None,
+            skip_seen: None,
+            mode_reset: false,
+            waits_ms: None,
+            own_settings: true,
+            options: Default::default(),
+            limited: false,
+            auto_compact: None,
+        }
+    }
+
+    // Prevents: Claude Code stopped, and its background commands with it, to
+    // start on the model it already went on with by itself, or on the one
+    // from before, which a queued message still names.
+    #[tokio::test]
+    async fn a_turn_on_the_model_claude_code_moved_to_restarts_nothing() {
+        for (wants, picker, restarts) in [
+            ("claude-opus-5-5", "claude-opus-5-5", false),
+            ("claude-haiku-5-5", "claude-opus-5-5", false),
+            // The person picked the first one again.
+            ("claude-haiku-5-5", "claude-haiku-5-5", true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let w = moving(
+                root,
+                r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle"}]"#,
+            );
+            crate::cli::worker::tests_support::reply(
+                &w,
+                "session::get",
+                move |_| serde_json::json!({ "meta": { "metadata": { "model": format!("claude-code::{picker}") } } }),
+            );
+            crate::cli::worker::tests_support::record_calls(&w);
+            w.with("c1", |s| {
+                s.launch = Some(on_haiku());
+                s.went = Some(crate::cli::moved_model::Went {
+                    from: "claude-haiku-5-5".into(),
+                    to: "claude-opus-5-5".into(),
+                });
+            });
+            let want = crate::cli::sess::Want {
+                model: Some(wants.into()),
+                effort: None,
+                skip_permissions: None,
+                options: None,
+                auto_compact: None,
+            };
+            let limit = std::time::Duration::from_secs(20);
+            let started = tokio::time::timeout(limit, w.ensure_claude("c1", &want)).await;
+            let calls = calls(root);
+            let stopped = calls.iter().any(|c| c.contains("stop"));
+            assert_eq!(stopped, restarts, "{wants}, {picker}: {calls:?}");
+            assert!(restarts || matches!(started, Ok(Ok(false))));
+            w.stop();
+        }
+    }
+
     #[tokio::test]
     async fn a_turn_never_restarts_a_session_claude_code_is_busy_in() {
         let root = tempfile::tempdir().unwrap();
@@ -1449,21 +1515,7 @@ mod tests {
             r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"working"}]"#,
         );
         w.with("c1", |s| {
-            s.launch = Some(crate::cli::sess::Launch {
-                version: crate::cli::sess::LAUNCH_VERSION,
-                hooks: false,
-                stream: false,
-                model: Some("claude-haiku-5-5".into()),
-                effort: None,
-                config_dir: None,
-                skip_permissions: None,
-                skip_seen: None,
-                mode_reset: false,
-                waits_ms: None,
-                own_settings: true,
-                options: Default::default(),
-                limited: false,
-            })
+            s.launch = Some(on_haiku());
         });
         // Another model, while Claude Code works: typed into as it is.
         let want = crate::cli::sess::Want {
@@ -1471,6 +1523,7 @@ mod tests {
             effort: None,
             skip_permissions: None,
             options: None,
+            auto_compact: None,
         };
         assert!(matches!(w.ensure_claude("c1", &want).await, Ok(false)));
         let calls = calls(root);

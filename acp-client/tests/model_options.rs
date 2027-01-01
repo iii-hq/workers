@@ -559,3 +559,25 @@ async fn a_message_that_picks_no_provider_leaves_it_alone() {
     assert_eq!(report["status"], "completed", "{report}");
     assert!(sets(&s).is_empty(), "{:?}", sets(&s));
 }
+
+// Prevents: a model whose window nobody sees before the chat has run on it,
+// though another chat did.
+#[tokio::test]
+async fn a_model_shows_the_window_a_turn_on_it_told() {
+    let mut script = script();
+    let tells = |size: u64| json!({"sessionUpdate": "usage_update", "used": 10, "size": size});
+    // The first is still that of the model before.
+    let updates = script["prompts"][0]["updates"].as_array_mut().unwrap();
+    updates.insert(0, tells(258_400));
+    updates.push(tells(950_000));
+    let s = boot(script, json!({}), fast_run()).await;
+    let ran = run(&s, "t1", json!({})).await;
+    assert_eq!(ran["status"], "completed");
+    let listed = s.host.invoke(MODELS, json!({})).await.unwrap();
+    let window = |id: &str| {
+        let mut rows = listed["models"].as_array().unwrap().iter();
+        rows.find(|row| row["id"] == id).unwrap()["context_window"].clone()
+    };
+    assert_eq!(window("big"), 950_000);
+    assert_eq!(window("small"), Value::Null);
+}

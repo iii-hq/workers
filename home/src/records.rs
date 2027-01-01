@@ -22,6 +22,8 @@ const UNREADABLE: (&str, &str) = ("home_board", "unreadable");
 /// Home's chat: which conversation it is, who runs it and what it may do. Apart
 /// from the board, which it does not wait for.
 const CHAT: (&str, &str) = ("home_chat", "chat");
+/// What the person chose for the widgets beside a conversation.
+pub const CONTEXT: (&str, &str) = ("home_context", "choices");
 /// What each change was, in as many places as changes are kept. Apart from
 /// the board, and in several scopes, because State's `kv` adapter writes a
 /// whole scope at a time.
@@ -102,7 +104,7 @@ impl Swap {
 /// Every scope of ours: State serves what is claimed and nothing else.
 fn scopes() -> Vec<String> {
     let changes = (0..CHANGE_SCOPES).map(scope);
-    let own = [BOARD.0, CHAT.0].map(str::to_string);
+    let own = [BOARD.0, CHAT.0, CONTEXT.0].map(str::to_string);
     own.into_iter().chain(changes).collect()
 }
 
