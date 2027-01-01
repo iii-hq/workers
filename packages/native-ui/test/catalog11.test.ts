@@ -35,6 +35,7 @@ async function app({ options, to = TO, add }: Asked = {}, more: Partial<TestHost
   const h = await createTestHost({
     bundle: await fixture('files11'),
     calls: {
+      'demo::look': () => null,
       'demo::add': (payload, host) => {
         const { data, ...rest } = payload as { data: string }
         const piece = { ...rest, data: Buffer.from(data ?? '', 'base64').length }
@@ -657,6 +658,42 @@ describe('filesSend, for a script that asks by itself', () => {
     expect(await raw(h, METHOD.filesSend, { id: 1, offset: 0, to })).toMatch(/^busy/)
     await h.tick(100)
     expect(got).toHaveLength(1)
+  })
+
+  it.each([
+    'message',
+    'context',
+  ])('begins with only a %s in sight as a call does, and goes on where it began', async (place) => {
+    const some = ['a', 'b', 'c'].map((name) => ({ name, size: 2 * PIECE }))
+    const { h, got } = await having(some, {}, { rawRequests: true })
+    h.files.pace = 1000
+    const send = async (id: number, offset: number, fn = 'demo::add') => {
+      const said = await raw(h, METHOD.filesSend, { id, offset, to: { fn, args: { data: '$data' } } })
+      if (said === 'nothing yet') await h.tick(1000)
+      return said
+    }
+    if (place === 'context') await h.mountContext('near')
+    else await h.mountMessage('kept', [{ fn: 'demo::put', input: {}, output: {}, state: 'done' }])
+    expect(await send(1, 0)).toBe('nothing yet')
+    await h.unmount(1)
+    await h.tick(10_000)
+    const before = got.length
+    expect(await send(2, 0)).toMatch(
+      /^forbidden: demo::add: a message or a widget of the Context calls by itself only what its reads names/,
+    )
+    // Nor from further on, nor the one that began to another place.
+    expect(await send(2, PIECE)).toMatch(/^forbidden/)
+    expect(await send(1, PIECE, 'demo::other')).toMatch(/^forbidden/)
+    expect(got).toHaveLength(before)
+    expect(await send(1, PIECE)).toBe('nothing yet')
+    expect(h.toVm.at(-1)).toContain(`{"sent":${2 * PIECE},`)
+    // What it reads, and a touch on it. It opens no dialog either way.
+    expect(await send(3, 0, 'demo::look')).toBe('nothing yet')
+    await h.press(`${place}-pick`)
+    expect(h.files.open).toBe(false)
+    expect(await send(2, 0)).toBe('nothing yet')
+    await h.tick(5_000)
+    expect(await send(2, PIECE, 'demo::other')).toMatch(/^forbidden/)
   })
 
   it('has no answer of the function until the last piece', async () => {

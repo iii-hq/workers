@@ -55,6 +55,7 @@ import {
 } from '@/lib/configuration-family'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { useTerminalSessions } from '@/lib/terminal-sessions'
 import {
   useExtConfigForms,
   useUiAssetsStatus,
@@ -334,6 +335,7 @@ export function Configuration({
   const skipPermissions = useSkipPermissions(
     getDefaultBackend().id === 'real',
   ).visible
+  const terminalSessions = useTerminalSessions().ask !== null
   const phoneNotices =
     useChatSettings(getDefaultBackend().id === 'real').phoneNotices !== null
   const chatSearch = useMemo(
@@ -344,6 +346,7 @@ export function Configuration({
       skipPermissions,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
+      terminalSessions,
       notices: chatCaps.notices,
       phoneNotices,
     }),
@@ -355,6 +358,7 @@ export function Configuration({
       skipPermissions,
       chatCaps.autocompact,
       chatCaps.harnesses,
+      terminalSessions,
       chatCaps.notices,
       phoneNotices,
     ],

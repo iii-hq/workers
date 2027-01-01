@@ -32,6 +32,39 @@ export function isDraftIn(
   )
 }
 
+/**
+ * Whether a person sent all of `draft`, no notice and no task of a sub-agent.
+ * The last message may go on after it: another browser wrote on when it had
+ * been read here, even in the middle of a word. An earlier one has to be the
+ * same. Spaces don't count, sending puts one beside a file.
+ */
+export function wasSent(
+  draft: DraftContent,
+  items: readonly TranscriptItem[],
+): boolean {
+  const bare = (text: string) => text.replace(/\s/g, '')
+  const words = bare(draft.text)
+  const sent = transcriptToMessages([...items]).filter(
+    (message) =>
+      message.role === 'user' &&
+      !message.notification &&
+      !message.reaction &&
+      !message.spawn &&
+      !message.validation,
+  )
+  return sent.some((message, at) => {
+    if (message.role !== 'user') return false
+    const text = bare(message.content)
+    const isLast = at === sent.length - 1
+    return (
+      (isLast ? text.startsWith(words) : text === words) &&
+      draft.files.every((id) =>
+        message.attachments?.some((a) => a.attachmentId === id),
+      )
+    )
+  })
+}
+
 /** The person's messages among these entries. */
 export function sentMessages(items: readonly TranscriptItem[]): DraftContent[] {
   return transcriptToMessages([...items]).flatMap((message) =>

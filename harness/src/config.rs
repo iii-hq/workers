@@ -222,6 +222,11 @@ pub struct WorkerConfig {
     /// entry, as `default_model`.
     #[serde(skip)]
     pub claude_code: ClaudeCodeConfig,
+
+    /// [`ChatEntry::notices`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub notices: crate::notices::NoticesConfig,
 }
 
 /// The harness's second configuration entry, `<id>-chat`
@@ -267,6 +272,15 @@ pub struct ChatEntry {
     /// out while it is the default.
     #[serde(default, skip_serializing_if = "ClaudeCodeConfig::is_default")]
     pub claude_code: ClaudeCodeConfig,
+
+    /// The notices of what a conversation needs or how it ended: the function
+    /// that brings them to a phone, and what the person wants there. Left out
+    /// while it is the default.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::notices::NoticesConfig::is_default"
+    )]
+    pub notices: crate::notices::NoticesConfig,
 }
 
 /// The keys a pre-release build kept in the harness entry, which live in the
@@ -280,6 +294,7 @@ impl Default for ChatEntry {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            notices: Default::default(),
         }
     }
 }
@@ -288,6 +303,16 @@ impl ChatEntry {
     /// The stored value, read key by key: a key that does not parse keeps
     /// its default (and is logged), unknown keys are ignored.
     pub fn from_stored(value: &Value) -> Self {
+        Self::read(value, false)
+    }
+
+    /// [`Self::from_stored`] for the value as it was written, each `${NAME}` in
+    /// it not filled in.
+    pub(crate) fn from_raw(value: &Value) -> Self {
+        Self::read(value, true)
+    }
+
+    fn read(value: &Value, raw: bool) -> Self {
         let mut entry = Self::default();
         let Some(map) = value.as_object() else {
             if !value.is_null() {
@@ -330,6 +355,15 @@ impl ChatEntry {
                 }
             },
         }
+        match map.get("notices") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match crate::notices::NoticesConfig::from_stored(stored, raw) {
+                Ok(notices) => entry.notices = notices,
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable notices in the harness chat entry; using the default");
+                }
+            },
+        }
         entry
     }
 
@@ -339,6 +373,7 @@ impl ChatEntry {
             folder_preload: cfg.folder_preload.clone(),
             handoff_budget_bytes: cfg.handoff_budget_bytes,
             claude_code: cfg.claude_code.clone(),
+            notices: cfg.notices.clone(),
         }
     }
 
@@ -348,6 +383,7 @@ impl ChatEntry {
         cfg.folder_preload = self.folder_preload;
         cfg.handoff_budget_bytes = self.handoff_budget_bytes;
         cfg.claude_code = self.claude_code;
+        cfg.notices = self.notices;
     }
 
     pub fn to_json(&self) -> Value {
@@ -415,6 +451,21 @@ pub struct ClaudeCodeConfig {
     /// project's `skip_permissions` overrides it.
     #[serde(default)]
     pub skip_permissions: bool,
+    /// Where a conversation compacts when no Auto-compact size applies to it.
+    #[serde(default)]
+    pub auto_compact: ClaudeAutoCompact,
+}
+
+/// [`ClaudeCodeConfig::auto_compact`].
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaudeAutoCompact {
+    /// At 400,000 tokens on a model with a 1M window, Claude Code's own default
+    /// there, unless the person's Claude Code settings name another size.
+    #[default]
+    Default,
+    /// Only near the model's limit.
+    ModelLimit,
 }
 
 impl ClaudeCodeConfig {
@@ -749,6 +800,7 @@ impl Default for WorkerConfig {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            notices: Default::default(),
         }
     }
 }
@@ -947,7 +999,7 @@ mod tests {
         assert!(on.claude_code.skip_permissions);
         assert_eq!(
             on.to_json(),
-            serde_json::json!({ "claude_code": { "skip_permissions": true } })
+            serde_json::json!({ "claude_code": { "skip_permissions": true, "auto_compact": "default" } })
         );
         let mut applied = WorkerConfig::default();
         on.apply(&mut applied);
@@ -980,6 +1032,39 @@ mod tests {
                 "{odd}"
             );
         }
+    }
+
+    /// The notices live there too, for the same reason, and are read as
+    /// leniently.
+    #[test]
+    fn the_notices_settings_live_in_the_chat_entry() {
+        use crate::notices::PhoneChoice;
+        let stored = serde_json::json!({ "notices": {
+            "phone_function": "phone::notice", "phone": "needs-you",
+            "quiet_hours": { "from": "22:00", "to": "07:00", "time_zone": "Europe/Lisbon" },
+        } });
+        let on = ChatEntry::from_stored(&stored);
+        assert_eq!(on.to_json(), stored);
+        let mut applied = WorkerConfig::default();
+        assert_eq!(applied.notices.phone, PhoneChoice::Off);
+        assert_eq!(applied.notices.phone_function, None);
+        on.apply(&mut applied);
+        assert_eq!(applied.notices.phone, PhoneChoice::NeedsYou);
+        assert_eq!(ChatEntry::of(&applied).to_json(), stored);
+        assert!(v1_14::WorkerConfig::from_json(&applied.to_json()).is_ok());
+        let odd = serde_json::json!({ "notices": { "phone": "sometimes" } });
+        assert_eq!(ChatEntry::from_stored(&odd), ChatEntry::default());
+        // Quiet hours nobody can read are none, and take nothing else along.
+        let mut odd = stored.clone();
+        odd["notices"]["quiet_hours"]["to"] = serde_json::json!("7 am");
+        let read = ChatEntry::from_stored(&odd).notices;
+        assert_eq!(read.quiet_hours, None);
+        assert_eq!(read.phone, PhoneChoice::NeedsYou);
+        assert_eq!(read.phone_function.as_deref(), Some("phone::notice"));
+        // As it was written, a variable is not judged before it is filled in.
+        odd["notices"]["quiet_hours"]["to"] = serde_json::json!("${MORNING}");
+        assert_eq!(ChatEntry::from_raw(&odd).to_json(), odd);
+        assert_eq!(ChatEntry::from_stored(&odd).notices.quiet_hours, None);
     }
 
     #[test]

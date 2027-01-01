@@ -10,6 +10,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::sender::MessageSender;
+
 /// JSON object used for app-defined metadata / origin correlation.
 pub type JsonMap = serde_json::Map<String, Value>;
 
@@ -194,6 +196,34 @@ pub fn metadata_matches(want: &JsonMap, have: Option<&JsonMap>) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ArchivedFilter {
+    Exclude,
+    Only,
+    #[default]
+    Any,
+}
+
+/// Which sessions `session::list` keeps by snooze: `exclude` leaves out every
+/// session that is asleep now, `only` keeps only those, `any` (the default)
+/// keeps every session. A session is asleep when it or an ancestor (followed
+/// as for [`ArchivedFilter`]) has a `metadata.snoozed` whose `until` lies
+/// ahead or is absent; one whose time has come is awake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SnoozedFilter {
+    Exclude,
+    Only,
+    #[default]
+    Any,
+}
+
+/// Which sessions `session::list` keeps by the settled mark: `exclude` leaves
+/// out every settled session, `only` keeps only those, `any` (the default)
+/// keeps every session. A session is settled when it or an ancestor (followed
+/// as for [`ArchivedFilter`]) has `metadata.settled` and nothing in that
+/// conversation has the status `working`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SettledFilter {
     Exclude,
     Only,
     #[default]
@@ -648,6 +678,10 @@ pub enum SessionEntry {
         /// Opaque writer-supplied correlation (e.g. `{ turn_id }`).
         #[serde(skip_serializing_if = "Option::is_none")]
         origin: Option<JsonMap>,
+        /// Who sent it, when that is known not to be a person here (the
+        /// harness: another chat). Absent proves nothing about who wrote it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender: Option<MessageSender>,
         message: Box<AgentMessage>,
     },
     /// Bookkeeping *about* the conversation that is not a message at

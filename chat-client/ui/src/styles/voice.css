@@ -1,0 +1,159 @@
+/* while somebody speaks into the field */
+
+[data-iii-ui="chat-client"] .tc-rec {
+  padding-top: 14px;
+}
+[data-iii-ui="chat-client"] .tc-rec__wave {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 60px;
+  padding: 0 18px;
+}
+[data-iii-ui="chat-client"] .tc-rec__wave > i {
+  flex: 1;
+  background: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-rec__wave > i[data-none] {
+  opacity: 0.35;
+}
+[data-iii-ui="chat-client"] .tc-rec__said {
+  min-height: 52px;
+  max-height: 124px;
+  padding: 4px 18px 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--color-tc-second);
+  font-size: 16px;
+  line-height: 24px;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="chat-client"] .tc-rec__said > p {
+  margin: 0;
+}
+[data-iii-ui="chat-client"] .tc-rec__said > .tc-rec__note {
+  color: var(--color-ink-faint);
+  font-size: 14px;
+  line-height: 20px;
+}
+[data-iii-ui="chat-client"] .tc-rec__said > .tc-rec__ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+[data-iii-ui="chat-client"] .tc-rec .tc-switches > [aria-disabled] {
+  opacity: 0.45;
+  cursor: default;
+}
+[data-iii-ui="chat-client"] .tc-rec__dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  margin: 0 4px 0 6px;
+  border-radius: 50%;
+  background: var(--color-alert);
+}
+[data-iii-ui="chat-client"] .tc-rec:not([data-stage="records"]) .tc-rec__dot {
+  background: var(--color-ink-ghost);
+}
+[data-iii-ui="chat-client"] .tc-rec__time {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--font-weight-semibold);
+  line-height: 20px;
+}
+[data-iii-ui="chat-client"] .tc-rec .tc-switches {
+  margin-right: 8px;
+}
+[data-iii-ui="chat-client"] .tc-rec .tc-switches:disabled {
+  opacity: 0.45;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-iii-ui="chat-client"] .tc-rec[data-stage="records"] .tc-rec__dot {
+    animation: chat-client-beat var(--tc-beat) infinite;
+  }
+}
+@keyframes chat-client-beat {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* a message that was spoken */
+
+[data-iii-ui="chat-client"] .tc-voice {
+  max-width: 100%;
+}
+[data-iii-ui="chat-client"] .tc-voice__row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+[data-iii-ui="chat-client"] .tc-voice__play {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--color-ink);
+  color: var(--color-accent-fg);
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-voice__play:hover:enabled {
+  background: color-mix(in oklab, var(--color-ink) 85%, var(--color-bg));
+}
+[data-iii-ui="chat-client"] .tc-voice__play:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+[data-iii-ui="chat-client"] .tc-voice__wave {
+  display: flex;
+  flex: 0 1 207px;
+  align-items: center;
+  gap: 3px;
+  min-width: 150px;
+  height: 36px;
+  border-radius: var(--radius-tc-code);
+  cursor: pointer;
+  touch-action: pan-y;
+}
+[data-iii-ui="chat-client"] .tc-voice__wave > i {
+  flex: 1;
+  max-width: 4px;
+  background: var(--color-ink-faint);
+  pointer-events: none;
+}
+[data-iii-ui="chat-client"] .tc-voice__wave > i[data-heard] {
+  background: var(--color-tc-teal);
+}
+[data-iii-ui="chat-client"] .tc-voice__time {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+[data-iii-ui="chat-client"] :is(.tc-voice__words, .tc-voice__wrong) {
+  max-width: 380px;
+  margin: 0;
+  padding-top: 4px;
+  color: var(--color-ink-faint);
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="chat-client"] .tc-voice__wrong {
+  color: var(--color-alert);
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-voice__play::after {
+  position: absolute;
+  inset: -6px 0;
+  content: "";
+}

@@ -175,6 +175,7 @@ claude-code::background::list  asks
 claude-code::background::on-changed  asks
 claude-code::background::read  asks
 claude-code::background::stop  asks
+claude-code::harness::adopt  asks
 claude-code::harness::answer  asks
 claude-code::harness::cancel  asks
 claude-code::harness::commands  asks
@@ -191,6 +192,9 @@ claude-code::permissions::remove  each time
 claude-code::permissions::retry-relay  asks
 claude-code::sessions::list  asks
 claude-code::terminal::needs  asks
+claude-code::terminals::list  asks
+claude-code::terminals::on-changed  asks
+claude-code::terminals::set  asks
 code-runner::inject-guidance  each time
 code-runner::register_function  each time
 code-runner::run  each time
@@ -364,6 +368,7 @@ harness::chat-settings::set  never
 harness::compact  never
 harness::context-items  asks
 harness::context-policy  asks
+harness::context-widgets  asks
 harness::delete-session-tree  each time
 harness::delete-session-tree-status  each time
 harness::folders::delete  never
@@ -391,6 +396,10 @@ harness::metrics  asks
 harness::metrics::account-split  asks
 harness::metrics::usage  asks
 harness::needs-you::list  asks
+harness::notices::list  asks
+harness::notices::on-changed  asks
+harness::notices::present  asks
+harness::notices::shown  asks
 harness::observe  each time
 harness::observers::dispose  asks
 harness::observers::list  read
@@ -399,6 +408,11 @@ harness::on-ask-relay  asks
 harness::on-ask-settled  asks
 harness::on-needs-you  asks
 harness::on-session-tree-deletion  asks
+harness::outside::answer  asks
+harness::outside::asked  asks
+harness::outside::call  asks
+harness::outside::feed  asks
+harness::outside::judge  asks
 harness::projects::assign  never
 harness::projects::create  never
 harness::projects::delete  never
@@ -409,6 +423,7 @@ harness::retry  each time
 harness::send  never
 harness::session-tree  asks
 harness::set-description  asks
+harness::settle  asks
 harness::side-chat::close  never
 harness::side-chat::consult  never
 harness::side-chat::digest  never
@@ -731,6 +746,10 @@ session::fork  never
 session::get  asks
 session::get-attachment  asks
 session::get-message  asks
+session::groups::assign  never
+session::groups::delete  never
+session::groups::list  asks
+session::groups::save  never
 session::list  asks
 session::list-attachments  asks
 session::mention::get  read
@@ -744,17 +763,21 @@ session::on-deleted  each time
 session::on-message-added  asks
 session::on-message-updated  asks
 session::on-meta-updated  asks
+session::on-settled-changed  asks
 session::on-status-changed  asks
 session::patch-meta  never
 session::put-attachment  never
 session::read-attachment  asks
+session::reopen  never
 session::search  asks
 session::set-active-leaf  never
 session::set-draft  never
 session::set-harness  never
 session::set-meta  never
 session::set-status  never
+session::settle  never
 session::sizes  read
+session::snooze  never
 session::store::add-attachment  never
 session::store::append-upload  never
 session::store::commit-append  never
@@ -786,6 +809,7 @@ session::store::read-attachment  never
 session::store::set-active-leaf  never
 session::store::stored-sizes  never
 session::unarchive  asks
+session::unsnooze  never
 session::update-message  never
 session::upload-abort  never
 session::upload-chunk  never
@@ -952,6 +976,19 @@ tmux::windows::kill  each time
 tmux::windows::move  each time
 tmux::windows::rename  each time
 tmux::windows::select  each time
+widget::call  asks
+widget::feed  asks
+widget::native-ui  asks
+widgets::guide  read
+widgets::keep  asks
+widgets::list  read
+widgets::on-change  asks
+widgets::on-event  asks
+widgets::open  asks
+widgets::read  read
+widgets::remove  each time
+widgets::report  asks
+widgets::write  asks
 worktree::claim  asks
 worktree::create  asks
 worktree::get  read

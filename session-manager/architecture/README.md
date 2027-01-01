@@ -26,7 +26,7 @@ conversations. A session is an append-only log of typed message entries
 supports branching and copy-on-fork, plus a small metadata record (title,
 description, coarse status, app-defined metadata, parked composer draft).
 Thirty-seven `session::*`
-functions mutate and read it; six private event functions
+functions mutate and read it; seven private event functions
 (`session::on-created`, `session::on-message-added`, ...) announce every
 mutation: each mutation calls the function for what changed, and every
 observer of that function whose filters match receives the event, so
@@ -47,7 +47,7 @@ flowchart LR
     subs[observers]
   end
   subgraph worker [session-manager]
-    fns["37 session::* functions"]
+    fns["45 session::* functions"]
     svc["SessionService (domain logic, per-session locks)"]
     emit["Emitter (calls the 6 session::on-* functions while observed)"]
     storeTrait[SessionStore trait]
@@ -68,7 +68,7 @@ flowchart LR
 | Term | Meaning |
 |---|---|
 | **Session** | One conversation: a `SessionMeta` record plus a set of entries. |
-| **Entry** | One stored item, `kind: "message"` (a transcript message) or `kind: "custom"` (bookkeeping, e.g. a compaction record). Entries carry `id`, `parent_id`, `timestamp`, `revision`, optional `origin`. |
+| **Entry** | One stored item, `kind: "message"` (a transcript message) or `kind: "custom"` (bookkeeping, e.g. a compaction record). Entries carry `id`, `parent_id`, `timestamp`, `revision`, optional `origin`; a message also an optional `sender`. |
 | **Parent chain** | Each entry points at its parent. **The chain is the transcript order** — never timestamps, never insertion order. |
 | **Active leaf** | The entry the current conversation path ends at. Appends chain from it and move it. Stored per session. |
 | **Active path** | Walk from the active leaf to the root, reversed (oldest first). What `session::messages` returns. |
@@ -78,5 +78,5 @@ flowchart LR
 | **Attachment** | An uploaded file's original bytes plus `AttachmentMeta`, stored per session outside the transcript (`session::put-attachment`, or `session::upload-*` in parts for a large file), under a name no other file of the session has. A message points at it with a `type: "file"` content block; the bytes are never inline. An `image` block may also carry an `attachment_id` linking its inline copy to the stored original, which lets readers ask `session::messages` for `include_image_data: false` and fetch pictures lazily. The composer's unsent chips are parked on the draft (`draft_attachments`). Deleted with the session. Agents read one by id with `session::read-attachment`; chats mention one as `@attachment(id="a_…")`. |
 | **Main instance** | An fs-backend instance that owns durable storage and is the single event fan-out point in a bridge topology. |
 | **Bridged instance** | A bridge-adapter instance: runs all domain logic locally, stores through the main, publishes its events to the main, and receives every participant's events back through a relay. |
-| **Event function** | One of the six private `session::on-*` functions. Its handler returns the event it is called with, so its observers receive the event; it takes no args, and observers select events with filters on `input.session_id`, `input.message.role` and `input.session_metadata.<key>`. |
+| **Event function** | One of the seven private `session::on-*` functions. Its handler returns the event it is called with, so its observers receive the event; it takes no args, and observers select events with filters on `input.session_id`, `input.message.role` and `input.session_metadata.<key>`. |
 | **Envelope** | `EventEnvelope { function_id, payload, session_metadata }` — the wire form events travel in between instances (`session::store::publish-events`, `session::store::on-events`), carrying session metadata so tenancy filters work at every edge. |

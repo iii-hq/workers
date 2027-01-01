@@ -1,0 +1,72 @@
+name: Harness settle eval
+run-name: Eval · harness_settle_prompt · ${{ github.event_name }}
+
+# Five requests, ten times each. At most 100 calls before retries.
+# Nothing the model asks for runs. See the per-case counts in the summary.
+
+on:
+  schedule:
+    - cron: '57 5 * * 1'
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "A model of Anthropic's, as provider::model"
+        required: false
+        default: 'anthropic::claude-haiku-5-5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-settle-prompt
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  III_RELEASE_TAG: 'iii/v0.27.0'
+
+jobs:
+  prompt:
+    name: Settling a chat with a real model
+    # A fork has no key.
+    if: github.repository == 'iii-hq/workers'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+
+      - name: Install pinned iii engine
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL --retry 3 --retry-connrefused --retry-delay 5 \
+            https://install.iii.dev/iii/main/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # Before any step that has the key: nothing is built with it. The harness
+      # UI is not part of the test.
+      - name: Build the test
+        env:
+          SKIP_UI_BUILD: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p harness/ui/dist
+          touch harness/ui/dist/{page.js,styles.css}
+          bin="$(cargo test --locked --manifest-path harness/Cargo.toml --test settle_prompt \
+            --no-run --message-format=json |
+            jq -er 'select(.reason == "compiler-artifact" and .target.name == "settle_prompt" and .profile.test) | .executable')"
+          echo "SETTLE_PROMPT_BIN=$bin" >> "$GITHUB_ENV"
+
+      - name: Run the cases
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          SETTLE_MODEL: ${{ inputs.model }}
+          III_TELEMETRY_ENABLED: 'false'
+        run: harness/tests/settle_prompt/run.sh

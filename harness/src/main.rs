@@ -94,6 +94,7 @@ async fn main() -> Result<()> {
             ..InitOptions::default()
         },
     ));
+    harness::limits::shell::speaks_to(iii.address());
     debug_assert_eq!(
         iii.namespace().unwrap_or_else(|| "default".into()),
         harness::clients::engine::own_namespace()
@@ -204,10 +205,12 @@ async fn main() -> Result<()> {
     let handles = Arc::new(LifecycleObservers::new(
         configuration::observe_sweep(&iii, &cfg),
         configuration::observe_session_deleted(&iii),
+        configuration::observe_session_settled(&iii),
     ));
 
     // LAST: observe configuration changes.
-    let _config_observer = configuration::observe_config_changes(&iii, cell, handles);
+    let _config_observer =
+        configuration::observe_config_changes(&iii, cell, handles, functions_cell);
 
     harness::functions::delete_session_tree::recover(&deps)
         .await
@@ -279,6 +282,9 @@ async fn main() -> Result<()> {
     // binding pass, the orphaned-turn pass, and (on announce) the catalog
     // refresh.
     harness::engine_events::register(&deps);
+    // What the person is told of all that, before the gate is asked for its
+    // held calls.
+    harness::notices::register(&deps);
     // approval-gate's held calls in the Needs-you index: its events, and its
     // list at boot and on each engine worker change.
     harness::needs_you::approvals::register(&deps);

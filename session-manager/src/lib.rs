@@ -17,7 +17,7 @@
 //!   instance via the internal `session::store::*` protocol).
 //! - [`service`] — all domain logic; returns the response **and** the
 //!   events to emit, so emission stays at the edge.
-//! - [`events`] — the six private event functions this worker hosts
+//! - [`events`] — the seven private event functions this worker hosts
 //!   (`session::on-created`, `session::on-message-added`,
 //!   `session::on-message-updated`, `session::on-status-changed`,
 //!   `session::on-meta-updated`, `session::on-deleted`), the `Emitter`
@@ -29,9 +29,15 @@
 //! - [`archive`] — archived conversations (a root's `metadata.archived_at`,
 //!   inherited by its sub-agents and side chats) and the size of a
 //!   conversation's tree.
+//! - [`settled`] — settled conversations (a root's `metadata.settled`), what
+//!   opens them again and what counts as open meanwhile;
+//! - [`snooze`] — snoozed conversations (a root's `metadata.snoozed`, compared
+//!   with now when read).
+//! - [`groups`] — the person's chat groups, carried whole by each member.
+//! - [`reserved`] — the metadata keys only their own functions write.
 //! - [`pagination`] — block segmentation and elision behind the lazy
 //!   transcript readers (`session::messages-tail` / `messages-range`).
-//! - [`functions`] — the 32 `session::*` typed function handlers plus
+//! - [`functions`] — the 45 `session::*` typed function handlers plus
 //!   the internal `session::store::*` protocol.
 //! - [`runtime`] — the hot-swappable storage + event runtime built from
 //!   the `adapter` config, so an adapter change reloads live (no restart).
@@ -44,17 +50,24 @@ pub mod configuration;
 pub mod error;
 pub mod events;
 pub mod functions;
+pub mod groups;
 pub mod manifest;
 pub mod memory;
 pub mod names;
 pub mod observed;
 pub mod pagination;
 pub mod reading;
+pub mod reserved;
 pub mod resync;
 pub mod runtime;
 pub mod search;
+pub mod sender;
 pub mod service;
+pub mod settled;
+pub mod snooze;
 pub mod store;
+pub mod stored_keys;
 pub mod surface;
 pub mod trim_timer;
 pub mod types;
+pub mod wakes;

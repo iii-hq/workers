@@ -151,6 +151,10 @@ pub struct TurnCompletedEvent {
     pub parent: Option<ParentLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// The chat whose agent stopped the turn (`cancelled`). Absent when a
+    /// person did, and when nobody knows who.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<crate::calling_chat::Sender>,
     /// The latest generation's context accounting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<crate::context_snapshot::ContextSnapshotV1>,
@@ -398,6 +402,13 @@ impl TurnEvents {
              For UIs and infrastructure only: agents cannot observe it.",
             schema_value::<NeedsYouEvent>(),
         );
+        iii.on_observer_added_for(crate::notices::ON_CHANGED_FN, refuse_spawn_target);
+        register_event(
+            iii,
+            crate::notices::ON_CHANGED_FN,
+            crate::notices::ON_CHANGED_DESC,
+            schema_value::<crate::notices::ChangedEvent>(),
+        );
         register_event(
             iii,
             ON_MESSAGE_QUEUED_FN,
@@ -470,7 +481,7 @@ impl TurnEvents {
         tracing::info!(
             "registered harness::on-ready / on-turn-started / on-turn-completed / \
              on-ask / on-ask-settled / on-ask-relay / on-needs-you / on-message-queued / on-message-returned / on-observers-changed / on-session-tree-deletion / on-compaction / \
-             projects::on-changed / chat-settings::on-changed / harnesses::on-models-changed"
+             projects::on-changed / notices::on-changed / chat-settings::on-changed / harnesses::on-models-changed"
         );
 
         Self {
@@ -597,6 +608,7 @@ impl TurnEvents {
         context: Option<&crate::context_snapshot::ContextSnapshotV1>,
         open_asks: usize,
         account: Option<&crate::accounts::TurnAccount>,
+        stopped_by: Option<&crate::calling_chat::Sender>,
     ) {
         tracing::info!(
             session_id,
@@ -638,6 +650,9 @@ impl TurnEvents {
             payload["context"] = serde_json::to_value(snapshot).unwrap_or(Value::Null);
         }
         put_account(&mut payload, account);
+        if let Some(stopped_by) = stopped_by {
+            payload["stopped_by"] = serde_json::json!(stopped_by);
+        }
         self.emit(ON_TURN_COMPLETED_FN, payload).await;
     }
 

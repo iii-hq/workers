@@ -20,6 +20,10 @@ import {
   setChatSettings,
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import {
+  type ClaudeAutoCompact,
+  parseClaudeAutoCompact,
+} from '@/lib/claude-auto-compact'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   type PhoneNotices,
@@ -91,44 +95,67 @@ function stop(): void {
   set(null)
 }
 
-/* ── claude_code.skip_permissions (claude-code-skip-permissions §1) ── */
+/* ── claude_code.* (claude-code-skip-permissions §1) ── */
 
-/** The settings with `claude_code.skip_permissions` set, the rest as they are. */
-function withSkip(settings: ChatSettings, on: boolean): ChatSettings {
-  const claudeCode =
-    settings.claude_code &&
-    typeof settings.claude_code === 'object' &&
-    !Array.isArray(settings.claude_code)
-      ? (settings.claude_code as Record<string, unknown>)
-      : {}
-  return { ...settings, claude_code: { ...claudeCode, skip_permissions: on } }
+function claudeCodeGroup(
+  settings: ChatSettings | null,
+): Record<string, unknown> {
+  const group = settings?.claude_code
+  return group && typeof group === 'object' && !Array.isArray(group)
+    ? (group as Record<string, unknown>)
+    : {}
 }
 
-/** The latest switch change; an earlier one that ends after it is ignored. */
-let skipRequest = 0
+/** The settings with one `claude_code` key set, the rest as they are. */
+function withClaudeCode(
+  settings: ChatSettings,
+  key: string,
+  value: unknown,
+): ChatSettings {
+  return {
+    ...settings,
+    claude_code: { ...claudeCodeGroup(settings), [key]: value },
+  }
+}
+
+/** The latest change of each key; an earlier one that ends after it is ignored. */
+const claudeCodeRequests = new Map<string, number>()
+/** The latest change of any key. */
+let claudeCodeRequest = 0
 
 /**
- * Write the switch: shown at once, then the harness's merged answer. Only
- * the latest change writes its answer or rolls back. A rollback touches
- * `claude_code.skip_permissions` alone, so a change another device made to
- * another setting meanwhile stays, and the harness is read again to settle
- * what an overlapping earlier change may have left.
+ * Write one key of `claude_code`: shown at once, then the harness's merged
+ * answer. Only the key's latest change writes its answer or rolls back. A
+ * rollback touches that key alone, so a change another device made to another
+ * setting meanwhile stays, and the harness is read again to settle what an
+ * overlapping earlier change may have left.
  */
-async function setSkipPermissions(on: boolean): Promise<void> {
-  const seq = ++skipRequest
-  const was = parseClaudeCodeSettings(state.settings)?.skipPermissions
-  if (state.settings) set(withSkip(state.settings, on))
+async function setClaudeCode(
+  key: string,
+  value: unknown,
+  patch: Record<string, unknown>,
+): Promise<void> {
+  const seq = (claudeCodeRequests.get(key) ?? 0) + 1
+  claudeCodeRequests.set(key, seq)
+  const overall = ++claudeCodeRequest
+  const latest = () => claudeCodeRequests.get(key) === seq
+  const was = claudeCodeGroup(state.settings)[key]
+  if (state.settings) set(withClaudeCode(state.settings, key, value))
   try {
-    const answer = await setChatSettings(skipPermissionsPatch(on))
-    if (seq === skipRequest) set(answer)
+    const answer = await setChatSettings(patch)
+    if (overall === claudeCodeRequest) set(answer)
+    // Another key's change went out since: this answer may not have it.
+    else if (latest() && state.settings) {
+      set(withClaudeCode(state.settings, key, claudeCodeGroup(answer)[key]))
+    }
   } catch (err) {
-    if (seq === skipRequest) {
+    if (latest()) {
       if (state.settings && was !== undefined) {
-        set(withSkip(state.settings, was))
+        set(withClaudeCode(state.settings, key, was))
       }
       void getChatSettings().then(
         (settings) => {
-          if (seq === skipRequest) set(settings)
+          if (latest()) set(settings)
         },
         () => {
           // keep the rolled-back value
@@ -138,6 +165,12 @@ async function setSkipPermissions(on: boolean): Promise<void> {
     throw err
   }
 }
+
+const setSkipPermissions = (on: boolean): Promise<void> =>
+  setClaudeCode('skip_permissions', on, skipPermissionsPatch(on))
+
+const setClaudeAutoCompact = (value: ClaudeAutoCompact): Promise<void> =>
+  setClaudeCode('auto_compact', value, { claude_code: { auto_compact: value } })
 
 /* ── notices (`lib/notices/phone.ts`) ── */
 
@@ -198,6 +231,10 @@ export interface ChatSettingsApi {
    * that key restored (the latest change only).
    */
   setSkipPermissions: (on: boolean) => Promise<void>
+  /** Where Claude Code compacts its chats: null as [`claudeCode`] is. */
+  claudeAutoCompact: ClaudeAutoCompact | null
+  /** A rejection is thrown back with the shown value restored. */
+  setClaudeAutoCompact: (value: ClaudeAutoCompact) => Promise<void>
   /** Notices on the phone; null where nobody offers a way to one. */
   phoneNotices: PhoneNotices | null
   /** A rejection is thrown back with the shown value restored. */
@@ -247,6 +284,8 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       },
       claudeCode: parseClaudeCodeSettings(current.settings),
       setSkipPermissions,
+      claudeAutoCompact: parseClaudeAutoCompact(current.settings),
+      setClaudeAutoCompact,
       phoneNotices: parsePhoneNotices(current.settings),
       setPhoneNotices: setNotices,
     }),
@@ -265,6 +304,6 @@ export function seedChatSettingsForTests(settings: ChatSettings | null): void {
  */
 export function resetChatSettingsForTests(): void {
   stop()
-  skipRequest = 0
+  claudeCodeRequests.clear()
   set(null)
 }

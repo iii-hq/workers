@@ -355,9 +355,9 @@ impl Latest {
         let mut visit = |objects| self.found(bucket, id, objects);
         // A provider's client that panics must not leave the bucket "being
         // read" for good.
-        let scan = std::panic::AssertUnwindSafe(backend.scan(&mut visit)).catch_unwind();
+        let scan = std::panic::AssertUnwindSafe(backend.scan(None, &mut visit)).catch_unwind();
         let outcome = match tokio::time::timeout(LONGEST_READING, scan).await {
-            Ok(Ok(Ok(()))) => Ok(true),
+            Ok(Ok(Ok(_))) => Ok(true),
             Ok(Ok(Err(error))) => Err(error),
             Ok(Err(_)) => Err(BackendError::Provider {
                 inner_code: None,
@@ -370,21 +370,26 @@ impl Latest {
 
     /// A batch of the listing. `Break` when the reading is over: the bucket
     /// changed, or enough files were seen.
-    fn found(&self, bucket: &str, id: u64, objects: Vec<ObjectSummary>) -> ControlFlow<()> {
+    fn found(
+        &self,
+        bucket: &str,
+        id: u64,
+        objects: Vec<ObjectSummary>,
+    ) -> ControlFlow<Option<String>> {
         let mut table = self.table();
         let max_files = table.max_files;
         let Some(entry) = table.buckets.get_mut(bucket) else {
-            return ControlFlow::Break(());
+            return ControlFlow::Break(None);
         };
         let first = entry.known.is_none();
         let Some(reading) = entry.reading.as_mut().filter(|reading| reading.id == id) else {
-            return ControlFlow::Break(());
+            return ControlFlow::Break(None);
         };
         let mut flow = ControlFlow::Continue(());
         for object in objects {
             if reading.visited >= max_files {
                 reading.index.set_partial();
-                flow = ControlFlow::Break(());
+                flow = ControlFlow::Break(None);
                 break;
             }
             reading.visited += 1;

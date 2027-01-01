@@ -30,6 +30,7 @@ const SESSION_READS: &[&str] = &[
     "session::read-attachment",
     "session::search",
     "session::sizes",
+    "session::groups::list",
     "session::mention::search",
     "session::mention::get",
 ];
@@ -121,6 +122,10 @@ const HARNESS_PERSONS: &[&str] = &[
     "harness::filesystem::grant",
     "harness::filesystem::revoke",
     "harness::link-card",
+    // It writes in the name of the chat that calls: from here none does, and a
+    // guest could name another.
+    "harness::tell",
+    "harness::peers",
     "harness::retry",
     // An agent spawns under its own turn, with that turn's limits. From here
     // the new agent would have no parent.
@@ -235,6 +240,39 @@ fn is_harness_event(function_id: &str) -> bool {
             .is_some_and(|segment| segment.starts_with("on-"))
 }
 
+/// A `session::*` read without the entries only the person sees
+/// (`origin.person_only`): a message that waits for their answer, which no
+/// agent reads before they give it. The harness does the same for a direct call.
+pub fn without_person_only(function_id: &str, mut answer: Value) -> Value {
+    let person_only = |entry: &Value| entry["origin"]["person_only"] == true;
+    if function_id.starts_with("session::") {
+        if person_only(&answer["entry"]) {
+            return Value::Null;
+        }
+        if let Some(entries) = answer.get_mut("messages").and_then(Value::as_array_mut) {
+            entries.retain(|entry| !person_only(entry));
+        }
+    }
+    answer
+}
+
+/// The reads that answer with a conversation's entries. An observer gets their
+/// answers from the engine, past [`without_person_only`].
+const ENTRY_READS: &[&str] = &[
+    "session::messages",
+    "session::messages-range",
+    "session::messages-tail",
+    "session::get-message",
+];
+
+/// What a guest's observer of `source` adds to its own filters: no event about
+/// an entry that only the person sees.
+pub(crate) fn observer_filter(source: &str) -> Option<Value> {
+    source
+        .starts_with("session::on-message-")
+        .then(|| json!({ "input.origin.person_only": { "$ne": true } }))
+}
+
 fn operator_only(function_id: &str) -> String {
     format!("operator-only function `{function_id}` is not available through code-runner")
 }
@@ -308,10 +346,15 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         // person's name.
         || function_id == "shell::kill-session-jobs"
         || function_id.ends_with("::shell::kill-session-jobs")
+        // Any conversation. An agent says it of its own with a call of its
+        // turn, never from a script.
+        || function_id == "harness::settle"
         || KANBAN_PERSONS.contains(&function_id)
         || HOME_PERSONS.contains(&function_id)
         // What the person picked leads the next palette they open.
         || function_id == "palette::picked"
+        // What the Chat draws of a file, for the iii app alone: a guest has `getObject`.
+        || function_id == "storage::readForMessage"
         || [
             // What waits for the person, their decision about it, how much is
             // asked at all, and the events that carry the waiting calls.
@@ -324,6 +367,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "harness::on-ask",
             "harness::needs-you::",
             "harness::on-needs-you",
+            // Which device the person is at, and what they were told there.
+            "harness::notices::",
             // The same cards and answers, of every conversation.
             "control-plane::",
             // Their observers can change or hold any conversation's calls.
@@ -352,6 +397,14 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             // allow in it, who runs Home's chat and what it may do: a guest
             // must not say yes in their place.
             "harness::limits::",
+            // Calls made for a conversation outside its turns, and the
+            // person's yes to them.
+            "harness::outside::",
+            // What the widgets that agents write reach, by their own name, and
+            // the widgets themselves: a guest's call doesn't say whose it is,
+            // so another conversation's would be open to it.
+            "widget::",
+            "widgets::",
             "home::chat::",
             "home::state::",
             // A call that is charged by the minute, and the person's yes to it.
@@ -389,6 +442,12 @@ pub(crate) fn validate_observe(
     metadata: Option<&Value>,
 ) -> Result<(), String> {
     validate_function(source)?;
+    if ENTRY_READS.contains(&source) {
+        return Err(format!(
+            "observing `{source}` is not available through code-runner: observe \
+             session::on-message-added for what is written, or call it"
+        ));
+    }
     validate_observer_call(target)?;
     match metadata.and_then(harness_mark) {
         Some(mark) => Err(format!(

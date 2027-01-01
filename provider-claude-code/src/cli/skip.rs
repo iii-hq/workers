@@ -412,6 +412,8 @@ pub(crate) mod tests {
             waits_ms: None,
             own_settings: true,
             limited: false,
+            auto_compact: None,
+            engine_url: None,
         }
     }
 

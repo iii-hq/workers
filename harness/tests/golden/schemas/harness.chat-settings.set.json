@@ -88,6 +88,7 @@
               }
             ],
             "default": {
+              "auto_compact": "default",
               "skip_permissions": false
             },
             "description": "The claude-code harness's settings (claude-code-skip-permissions §1): `skip_permissions`, false by default. Always in the answer: clients hide its controls on a harness whose answer has no `claude_code` (D8), which reads here as the default."
@@ -106,6 +107,19 @@
           "descriptions": {
             "$ref": "#/definitions/DescriptionsSettings"
           },
+          "notices": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/NoticesSettings"
+              }
+            ],
+            "default": {
+              "phone": "off",
+              "phone_available": false,
+              "quiet_hours": null
+            },
+            "description": "What of the notices goes to the person's phone, for all their devices. Always in the answer; an older harness has no notices."
+          },
           "titles": {
             "allOf": [
               {
@@ -122,9 +136,37 @@
         ],
         "type": "object"
       },
+      "ClaudeAutoCompact": {
+        "description": "[`ClaudeCodeConfig::auto_compact`].",
+        "oneOf": [
+          {
+            "description": "At 400,000 tokens on a model with a 1M window, Claude Code's own default there, unless the person's Claude Code settings name another size.",
+            "enum": [
+              "default"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Only near the model's limit.",
+            "enum": [
+              "model_limit"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "ClaudeCodeConfig": {
         "description": "[`ChatEntry::claude_code`]: the Chat's settings for the `claude-code` harness (claude-code-skip-permissions §1). Read leniently: a key a later harness adds is ignored, so its entry never stops this one.",
         "properties": {
+          "auto_compact": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/ClaudeAutoCompact"
+              }
+            ],
+            "default": "default",
+            "description": "Where a conversation compacts when no Auto-compact size applies to it."
+          },
           "skip_permissions": {
             "default": false,
             "description": "Claude Code runs with `--dangerously-skip-permissions` in the conversations of every project that inherits it: it edits files, runs commands and uses tools without asking. Off by default (D1). A project's `skip_permissions` overrides it.",
@@ -164,6 +206,86 @@
         },
         "required": [
           "agent_writes"
+        ],
+        "type": "object"
+      },
+      "NoticesSettings": {
+        "description": "The notices' part of the Chat settings.",
+        "properties": {
+          "phone": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/PhoneChoice"
+              }
+            ],
+            "default": "off",
+            "description": "What goes to the phone: `off` (the default), `needs-you` or `all`."
+          },
+          "phone_available": {
+            "default": false,
+            "description": "A way to a phone is configured and there. False: the choice does nothing, and a client offers none.",
+            "type": "boolean"
+          },
+          "quiet_hours": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/QuietHours"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The hours in which only what needs the person goes to the phone."
+          }
+        },
+        "type": "object"
+      },
+      "PhoneChoice": {
+        "description": "What goes to the phone.",
+        "oneOf": [
+          {
+            "enum": [
+              "off"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "What waits on the person, a turn that failed, a limit reached.",
+            "enum": [
+              "needs-you"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "That, and turns that are done.",
+            "enum": [
+              "all"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "QuietHours": {
+        "description": "From one time of day to another, over midnight when `to` is the earlier.",
+        "properties": {
+          "from": {
+            "description": "`HH:MM`, 24 hours.",
+            "type": "string"
+          },
+          "time_zone": {
+            "description": "The time zone both are in, by its IANA name, e.g. `Europe/Lisbon`.",
+            "type": "string"
+          },
+          "to": {
+            "description": "`HH:MM`, 24 hours; not quiet any more at this minute.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "time_zone",
+          "to"
         ],
         "type": "object"
       },

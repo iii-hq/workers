@@ -1,0 +1,193 @@
+{
+  "function_id": "harness::notices::present",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Shows": {
+        "description": "What the person lets a device do.",
+        "properties": {
+          "only_needs_you": {
+            "default": false,
+            "description": "Only what needs the person.",
+            "type": "boolean"
+          },
+          "sound": {
+            "default": false,
+            "description": "It makes sounds.",
+            "type": "boolean"
+          },
+          "system": {
+            "default": false,
+            "description": "It shows the system's notices.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "properties": {
+      "chats": {
+        "default": [],
+        "description": "The conversations on screen in a window that is in front.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "device_id": {
+        "description": "One per browser, not per tab.",
+        "type": "string"
+      },
+      "gone": {
+        "default": false,
+        "description": "The console is closing.",
+        "type": "boolean"
+      },
+      "shows": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Shows"
+          }
+        ],
+        "default": {
+          "only_needs_you": false,
+          "sound": true,
+          "system": false
+        }
+      },
+      "used_at_ms_ago": {
+        "default": null,
+        "description": "How long ago a key, a click or a touch came last, in milliseconds. Absent: not since it was opened.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "device_id"
+    ],
+    "title": "PresentRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Asks": {
+        "description": "What a conversation that needs the person waits for.",
+        "enum": [
+          "approval",
+          "input"
+        ],
+        "type": "string"
+      },
+      "Kind": {
+        "description": "What a notice is about.",
+        "oneOf": [
+          {
+            "enum": [
+              "done",
+              "failed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Something in it waits on the person.",
+            "enum": [
+              "needs-you"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It stands at a usage limit and does not carry on by itself.",
+            "enum": [
+              "limit"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Notice": {
+        "description": "One line to show. The words are the client's.",
+        "properties": {
+          "asks": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Asks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only of `needs-you`: `approval` when one of the things that wait is an approval or a permission, else `input`."
+          },
+          "at_ms": {
+            "description": "When it happened (epoch ms, the harness's clock).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "chats": {
+            "description": "The conversations of a bundle of `done` ones; absent for one alone.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Stays the same while the conversation's notice is replaced.",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/definitions/Kind"
+          },
+          "news": {
+            "description": "The revision that last brought something new. Those after it only lost a conversation, or wait for something else: who showed, closed or rang one of them did so for this.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "revision": {
+            "description": "Rises with every change, also over a restart.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "session_id": {
+            "description": "The main conversation; of a bundle, the first one.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at_ms",
+          "id",
+          "kind",
+          "news",
+          "revision",
+          "session_id"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "ok": {
+        "description": "False while the harness is starting: `open` says nothing then.",
+        "type": "boolean"
+      },
+      "open": {
+        "description": "The notices that are open.",
+        "items": {
+          "$ref": "#/definitions/Notice"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "ok",
+      "open"
+    ],
+    "title": "PresentResponse",
+    "type": "object"
+  }
+}
