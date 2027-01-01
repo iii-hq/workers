@@ -213,7 +213,9 @@ chose for the Context, and the last 200 changes, which can still be undone.
   the same functions, and each event is told under both names. They are marked internal, so an agent that looks for what
   it can do finds the new ones alone. A refusal has the code of the id that was called: `HOME_STALE`, `COCKPIT_STALE`.
 - **A rule that refuses `home::apply`, or asks before it, holds for `cockpit::dashboard::apply`** too, and the other way
-  round, in the harness and in the `approval-gate`. One that allows it does not: write the new name.
+  round, in the harness and in the `approval-gate`. One that allows it does not: write the new name. The Dashboard's own
+  chat still calls `home::look`, `home::apply`, `home::undo` and `home::show`, which the published apps know how to
+  show, so what allows those to it names them so.
 
 | Now | Before |
 |---|---|

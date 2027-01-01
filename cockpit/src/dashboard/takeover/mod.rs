@@ -105,7 +105,7 @@ impl Takeover {
     /// Does not end: an older `home` may come after the move too.
     pub async fn tend(mut self, changed: Arc<Notify>) {
         loop {
-            let wait = match self.step().await {
+            let mut wait = match self.step().await {
                 Ok(wait) => wait,
                 Err(error) => {
                     tracing::debug!(why = %error.why, "the Dashboard of `home` is not moved yet");
@@ -115,10 +115,14 @@ impl Takeover {
                     RETRY
                 }
             };
-            if std::mem::take(&mut self.came)
-                && let Err(error) = identity::again(&self.iii, identity::metadata()).await
-            {
-                tracing::debug!(%error, "the apps are not told of the functions that came");
+            if self.came {
+                match identity::again(&self.iii, identity::metadata()).await {
+                    Ok(()) => self.came = false,
+                    Err(error) => {
+                        tracing::debug!(%error, "the apps are not told yet of the functions that came");
+                        wait = wait.min(RETRY);
+                    }
+                }
             }
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
