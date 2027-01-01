@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { BUILT_IN_CATALOG } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 import { NEW_CHAT_MODEL_FN } from '@/lib/new-chats'
-import { loadDraftPick, loadLastModel, saveLastModel } from '@/lib/storage'
+import { loadLastModel, saveActiveId, saveLastModel } from '@/lib/storage'
+import { loadUnsentChat } from '@/lib/unsent-chats'
 import type { Conversation } from '@/types/chat'
 import { type ConversationsApi, useConversations } from './use-conversations'
 import {
@@ -229,6 +230,33 @@ it('brings a model picked by hand back with the text after a reload', async () =
   expect(draft()).toMatchObject({ model: OPUS, seatedBy: 'default' })
 })
 
+it('leaves a chat written before there was a default on its model', async () => {
+  localStorage.setItem(
+    'iii-unsent-chat:old',
+    JSON.stringify({
+      id: 'old',
+      text: 'Half a thought',
+      createdAt: 1,
+      model: 'here::two',
+    }),
+  )
+  saveActiveId('old')
+  await show()
+  expect(draft()).toMatchObject({ id: 'old', model: 'here::two' })
+})
+
+it('brings the options picked for an unsent chat back with it', async () => {
+  const modelOptions = [{ id: 'contextWindow', value: '1m' }]
+  await show()
+  await act(async () => api.setModel(draft().id, 'here::two'))
+  await act(async () => api.setModelOptions(draft().id, modelOptions))
+  await act(async () => api.setDraftText(draft().id, 'Half a thought'))
+  await act(async () => root.unmount())
+  root = createRoot(document.createElement('div'))
+  await show(true)
+  expect(draft()).toMatchObject({ model: 'here::two', modelOptions })
+})
+
 it('waits for the projects, one of which may have a default of its own', async () => {
   projectsRead = false
   await show(false, { ...SET, newChats: { default: null } })
@@ -257,8 +285,9 @@ it('remembers what was picked in each of several drafts', async () => {
   })
   await act(async () => api.setDraftText(second, 'Two'))
   await act(async () => api.setModel(first, 'here::two'))
-  expect(loadDraftPick(first)).toMatchObject({ model: 'here::two' })
-  expect(loadDraftPick(second)).toBeUndefined()
+  expect(loadUnsentChat(first)).toMatchObject({ model: 'here::two' })
+  expect(loadUnsentChat(second)).toMatchObject({ text: 'Two' })
+  expect(loadUnsentChat(second)?.model).not.toBe('here::two')
 })
 
 it('seats a new chat that only holds a notice, as nobody has said anything there', async () => {

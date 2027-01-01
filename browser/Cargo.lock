@@ -205,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "browser"
-version = "0.3.23"
+version = "0.3.24"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -222,6 +222,7 @@ dependencies = [
  "iii-config-client",
  "iii-console-ui",
  "iii-native-ui",
+ "iii-quiet-traces",
  "iii-sdk",
  "iii-worker-paths",
  "image",
@@ -1179,6 +1180,16 @@ dependencies = [
  "sha2",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "iii-quiet-traces"
+version = "0.1.0"
+dependencies = [
+ "iii-helpers",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

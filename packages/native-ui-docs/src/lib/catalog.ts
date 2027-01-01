@@ -288,6 +288,12 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     added:
       'RemoteScreen: a foot for a bar of the app, under which the page goes on with its colours, and onDrag, which way a finger scrolls it; mark, an outline around a part of the picture with the rest dimmed, on an Image too. iii.chat.open with a text for the field, and iii.env.catalog, the catalogue the app draws, for an app that also runs on older ones. A RemoteScreen scrolled out of sight stops by itself.',
   },
+  {
+    version: 11,
+    title: 'The person’s own photos and files',
+    added:
+      'iii.files.pick: the person chooses photos, videos and files in the system’s own way, a phone’s camera included, and the script hears their names, types and sizes, why one can’t be taken, and a small picture of each photo. sendTo has the app send one to a function of the worker in pieces, with its progress, and goes on by itself when the connection comes back. The script never gets the bytes. The error code unreadable.',
+  },
 ]
 
 /** The newest catalogue the web preview runs (@iii-dev/native-ui-web). */
