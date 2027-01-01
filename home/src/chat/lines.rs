@@ -398,6 +398,8 @@ const DENIED: &[&str] = &[
     "session::patch-meta",
     "session::create",
     "session::ensure",
+    "session::export",
+    "session::import",
     "session::fork",
     "session::delete",
     "session::delete-attachment",
