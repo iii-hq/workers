@@ -148,10 +148,11 @@ async fn the_model_chosen_for_texts_tidies_while_voice_names_none() {
     assert_eq!(own.unwrap(), "demo::own");
 
     // One is chosen or may be, and nobody says which: the text goes to nobody.
-    for state in ["can't tell", "older", "fails"] {
+    // `can't tell`: it names a choice but no model. `fails`: an invalid writing
+    // block answers `router/no_model`.
+    for state in ["can't tell", "fails"] {
         match state {
             "can't tell" => kinds(Value::Null, true),
-            "older" => bus.answer("router::kinds", json!({ "kinds": [] })),
             _ => bus.fail("router::kinds", "router/no_model: no such kind"),
         }
         let asked = bus.asked("router::complete").len();
@@ -161,6 +162,12 @@ async fn the_model_chosen_for_texts_tidies_while_voice_names_none() {
         let own = tidied_by(&bus, &iii, "demo::own").await;
         assert_eq!(own.unwrap(), "demo::own", "{state}");
     }
+
+    // A router too old for `model_chosen` answers `router::kinds` without the
+    // field (as main does before #2995): nobody chose one, so the clean-up
+    // stays on Voice's own default, no error.
+    bus.answer("router::kinds", json!({ "kinds": [] }));
+    assert_eq!(tidied_by(&bus, &iii, "").await.unwrap(), "demo::large");
 
     // A router that doesn't offer `router::kinds`: the clean-up stays on Voice's
     // own default model, no error.

@@ -710,9 +710,13 @@ pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinned, Strin
                     model: model.to_string(),
                     provider: model.split_once("::").map(|(id, _)| id.to_string()),
                 }),
-                Some(false) => Ok(Pinned::default()),
-                // It can't tell which, or is one that does not say whether.
-                _ => Err(UNSAID.into()),
+                // It says one was chosen but won't name it: the text goes to no
+                // other one.
+                Some(true) => Err(UNSAID.into()),
+                // Nobody chose one, or a router too old to carry `model_chosen`
+                // (it answers without the field, as main does before #2995): the
+                // clean-up stays on Voice's own, no error.
+                _ => Ok(Pinned::default()),
             }
         }
         // A router that doesn't offer `router::kinds`: no model is chosen for all
