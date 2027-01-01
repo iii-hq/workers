@@ -943,6 +943,14 @@
             "description": "`options.carry_on` of its send, in iii's own loop; another harness's is in `turn_opts`.",
             "type": "boolean"
           },
+          "carry_on_at": {
+            "description": "When that was asked (epoch ms). Unlike `queued_at` it stays when the queue is reordered.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "channel": {
             "anyOf": [
               {

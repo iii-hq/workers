@@ -135,7 +135,8 @@ fn too_early(wait: &Wait, ended: &Ended, now: i64) -> Option<Wait> {
     let by_send = shown.by == AskedBy::Send;
     // Another limit, or a new message whose own send asked to be carried on. What the
     // chat's own try answers was asked before that try.
-    let anew = !by_harness || ended.asked_at > shown.last_tried_at_ms;
+    let since = shown.last_tried_at_ms;
+    let anew = !by_harness || (since.is_some() && ended.asked_at > since);
     if !is_same(shown, ended) || ended.asked_by_send && !by_send && anew {
         return None;
     }

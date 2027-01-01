@@ -3841,7 +3841,7 @@ fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage])
     // As it was queued: delivered twice, a message asks for nothing anew.
     let asked_at = (rows.iter().filter(counts))
         .filter(|row| row.carry_on)
-        .map(|row| row.queued_at)
+        .map(|row| row.carry_on_at.unwrap_or(row.queued_at))
         .max();
     let somebodys = |row: &crate::state::QueuedMessage| row.written_at.is_some() && !row.carry_on;
     let asked_now = rows.iter().filter(counts).any(somebodys);
@@ -9455,6 +9455,7 @@ mod tests {
             turn_opts: None,
             voice: None,
             carry_on: false,
+            carry_on_at: None,
             queued_at: 0,
         }
     }
@@ -9524,6 +9525,16 @@ mod tests {
             let carried_on = record.options.carry_on;
             assert_eq!(carried_on, expected, "{stopped_at:?}, {written_at:?}");
         }
+        // Asked when it was sent, wherever it stands in the queue now.
+        let mut record = crate::types::turn::tests::record();
+        let row = crate::state::QueuedMessage {
+            carry_on: true,
+            carry_on_at: Some(3),
+            queued_at: 8,
+            ..queued(AgentMessage::user_text("every morning"))
+        };
+        super::note_delivered(&mut record, &[row]);
+        assert_eq!(record.options.carry_on_at, Some(3));
     }
 
     fn custom_notice(text: &str) -> AgentMessage {

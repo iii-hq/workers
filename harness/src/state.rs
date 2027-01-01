@@ -1195,6 +1195,9 @@ pub struct QueuedMessage {
     /// in `turn_opts`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub carry_on: bool,
+    /// When that was asked (epoch ms). Unlike `queued_at` it stays when the queue is reordered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_on_at: Option<i64>,
     pub queued_at: i64,
 }
 
@@ -1918,6 +1921,7 @@ mod tests {
                 turn_opts: None,
                 voice: None,
                 carry_on: false,
+                carry_on_at: None,
                 queued_at: at,
             }
         }

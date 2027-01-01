@@ -1914,6 +1914,7 @@ async fn try_enqueue(
         turn_opts: None,
         voice: d.voice.cloned(),
         carry_on: options.carry_on,
+        carry_on_at: options.carry_on_at,
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
@@ -4481,6 +4482,7 @@ mod tests {
                 turn_opts: None,
                 voice: None,
                 carry_on: false,
+                carry_on_at: None,
                 queued_at: 0,
             }
         }
@@ -4504,6 +4506,7 @@ mod tests {
                 turn_opts: None,
                 voice: None,
                 carry_on: false,
+                carry_on_at: None,
                 queued_at: at,
             }
         }
@@ -4548,6 +4551,7 @@ mod tests {
             turn_opts: None,
             voice: None,
             carry_on: false,
+            carry_on_at: None,
             queued_at: 4242,
         };
         let before = (

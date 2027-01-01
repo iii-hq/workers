@@ -2683,6 +2683,7 @@ async fn the_turn_after_the_last_one_knows_who_asks_for_it() {
                         turn_opts: None,
                         voice: None,
                         carry_on: false,
+                        carry_on_at: None,
                         queued_at: n,
                     };
                     crate::state::enqueue_message(&deps.iii, &row, timeout)
@@ -2723,6 +2724,7 @@ async fn a_message_after_a_stop_is_carried_on_by_its_own_word() {
                     turn_opts: None,
                     voice: None,
                     carry_on: next_one,
+                    carry_on_at: None,
                     queued_at: 9,
                 };
                 crate::state::enqueue_message(&deps.iii, &row, timeout)
@@ -2763,6 +2765,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 turn_opts: None,
                 voice: None,
                 carry_on: false,
+                carry_on_at: None,
                 queued_at: 1,
             };
             crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
@@ -3308,6 +3311,7 @@ async fn queue_three_messages(deps: &Deps) {
             turn_opts: None,
             voice: None,
             carry_on: false,
+            carry_on_at: None,
             queued_at,
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
@@ -3400,6 +3404,7 @@ async fn queue_notification_then_message(deps: &Deps) {
             turn_opts: None,
             voice: None,
             carry_on: false,
+            carry_on_at: None,
             queued_at,
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
@@ -4291,6 +4296,7 @@ async fn finalize_t1_after_queueing_a_notification(
         origin: Some(json!({ "notification": true, "binding": "sub" })),
         voice: None,
         carry_on: false,
+        carry_on_at: None,
         queued_at: 1,
         channel: None,
         written_at: None,
