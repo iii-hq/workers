@@ -17,6 +17,7 @@
 //!   by a space, it writes the text to stdout and exits; `null` never ends.
 //! - `prints_given`: the same in place of `prints` where the environment has
 //!   `OPENCODE_CONFIG_CONTENT`.
+//! - `prints_gateway`: the same where that one has the gateway's models.
 //! - `answers`: `{"<method>": {"result": ..} | {"error": ..} | {"hang": true}
 //!   | {"exit": <code>}}` replaces the default answer of that request; `hang`
 //!   never answers, `exit` exits with that code without answering. A list of
@@ -215,8 +216,10 @@ fn main() {
         std::fs::write(format!("{asks}.loaded"), "").expect("the extension's folder is there");
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let given = std::env::var_os("OPENCODE_CONFIG_CONTENT").is_some();
-    let prints = script.get("prints_given").filter(|_| given);
+    let given = std::env::var("OPENCODE_CONFIG_CONTENT").ok();
+    let gateway = given.as_ref().is_some_and(|g| g.contains("iii-gateway"));
+    let prints = script.get("prints_gateway").filter(|_| gateway);
+    let prints = prints.or_else(|| script.get("prints_given").filter(|_| given.is_some()));
     match prints.unwrap_or(&script["prints"]).get(args.join(" ")) {
         Some(Value::String(text)) => {
             println!("{text}");

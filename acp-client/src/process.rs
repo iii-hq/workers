@@ -371,6 +371,7 @@ pub(crate) fn spawn_direct(
     spec: &SpawnSpec,
     direct: Option<Direct>,
     resume: Option<&str>,
+    asks: bool,
 ) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
     match direct {
         Some(Direct::Codex(command)) => spawn_codex(spec, command),
@@ -388,9 +389,7 @@ pub(crate) fn spawn_direct(
             agent.pi_rpc = true;
             Ok((agent, inbound))
         }
-        Some(Direct::OpenCode(_)) => {
-            crate::opencode::spawn(spec, spec.env.contains_key(crate::opencode::SETTINGS))
-        }
+        Some(Direct::OpenCode(_)) => crate::opencode::spawn(spec, asks),
         None => spawn(spec),
     }
 }

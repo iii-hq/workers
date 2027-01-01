@@ -49,6 +49,9 @@ pub(crate) fn args(spec: &crate::process::SpawnSpec<'_>, resume: Option<&str>) -
     if let Some(file) = spec.env.get(ASKS) {
         args.extend(["--extension".into(), file.clone()]);
     }
+    if let Some(file) = spec.env.get(crate::gateway::pi::STARTS) {
+        args.extend(["--extension".into(), file.clone()]);
+    }
     args
 }
 

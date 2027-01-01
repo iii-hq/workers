@@ -1,7 +1,7 @@
 //! The agents the worker runs: the configuration as loaded, each agent's
 //! cached probe, the probes themselves, and the per-agent functions.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -192,6 +192,9 @@ pub struct Manager {
     /// The order of each conversation's `account_in_use` writes.
     pub(crate) in_use: crate::account::InUseOrders,
     pub(crate) names: crate::names::Names,
+    offers: crate::gateway::Offers,
+    /// The agents whose last start had to do without the gateway's models.
+    without_models: Mutex<HashSet<String>>,
 }
 
 impl Manager {
@@ -220,6 +223,8 @@ impl Manager {
             records: Records::default(),
             in_use: crate::account::InUseOrders::default(),
             names: crate::names::Names::default(),
+            offers: Default::default(),
+            without_models: Default::default(),
         })
     }
 
@@ -316,7 +321,7 @@ impl Manager {
             }
         }
         let enabled = |s: &Settings, key: &str| s.agents.get(key).filter(|e| !e.disabled).cloned();
-        let (fresh, gone, shell, level_changed, rerouted) = {
+        let (fresh, gone, shell, level_changed, rerouted, moved) = {
             let mut inner = self.lock();
             let old = &inner.settings;
             // Removed, disabled or now invalid, with the text its running
@@ -350,9 +355,16 @@ impl Manager {
             let level_changed = inner.settings.auto_allow != new.auto_allow;
             // Another program answers for these now. What the last one told
             // stands until the probe ends.
+            let moved = inner.settings.gateway != new.gateway;
             let switched = |entry: &AgentEntry| {
-                crate::builtin::app_server(self.options.builtins, entry)
-                    .is_some_and(|direct| direct.enabled(&inner.settings) != direct.enabled(&new))
+                let direct = crate::builtin::app_server(self.options.builtins, entry);
+                // Its list of models is another one.
+                let takes = crate::habits::Habits::opencode_acp(entry)
+                    || matches!(direct, Some(crate::route::Direct::Pi(_)));
+                moved && takes
+                    || direct.is_some_and(|direct| {
+                        direct.enabled(&inner.settings) != direct.enabled(&new)
+                    })
             };
             let rerouted: Vec<String> = (new.agents.values())
                 .filter(|e| !e.disabled && switched(e))
@@ -367,8 +379,11 @@ impl Manager {
             } = &mut *inner;
             failed_files.retain(|key, _| enabled(settings, key).is_some_and(|e| e.builtin));
             let shell = self.claim_shell_read(&mut inner);
-            (fresh, gone, shell, level_changed, rerouted)
+            (fresh, gone, shell, level_changed, rerouted, moved)
         };
+        if moved {
+            self.offers.moved(|| self.gateway());
+        }
         if level_changed {
             self.tell_level();
         }
@@ -615,15 +630,24 @@ impl Manager {
             (file, inner.outcomes.get(key).copied())
         };
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(&entry));
+        let route = self.route(&entry);
+        let mut env = entry.env.clone();
+        let handed = self
+            .give_gateway(&entry, route, agent_path.as_deref(), &mut env, true)
+            .await;
         let mut cache = probe(
             &entry,
-            self.route(&entry),
+            &env,
+            route,
             engine_url.as_deref(),
             iii_cli_env(self.options.builtins, &entry),
             agent_path.as_deref(),
             &self.options.probe,
         )
         .await;
+        if let Some(handed) = &handed {
+            handed.tell_windows(&mut cache);
+        }
         let ready = cache.status == ProbeStatus::Ready;
         let _write = self.writes.lock().await;
         {
@@ -698,6 +722,7 @@ impl Manager {
         };
         // The re-apply just started the probe of these: once is enough.
         let probed = self.reapply().await;
+        let back = self.models_are_back().await;
         let keys: Vec<String> = self.lock().settings.agents.keys().cloned().collect();
         for key in keys.into_iter().filter(|k| !probed.contains(k)) {
             let lock = self.probe_lock(&key);
@@ -705,7 +730,7 @@ impl Manager {
             let Ok(_probing) = lock.try_lock() else {
                 continue;
             };
-            if !self.probes_again(&key) {
+            if !self.probes_again(&key, back.contains(&key)) {
                 continue;
             }
             tracing::debug!(agent = %key, "the recheck probes the agent again");
@@ -721,8 +746,9 @@ impl Manager {
 
     /// True for an enabled agent whose last probe did not end ready and that
     /// has no live process or running turn. A `failed` built-in only once its
-    /// file changed. No cache: its first probe is still running.
-    fn probes_again(&self, key: &str) -> bool {
+    /// file changed. No cache: its first probe is still running. `more`: a
+    /// ready one would list more models now.
+    fn probes_again(&self, key: &str, more: bool) -> bool {
         let inner = self.lock();
         let Some(entry) = inner.settings.agents.get(key).filter(|e| !e.disabled) else {
             return false;
@@ -734,7 +760,7 @@ impl Manager {
             let failed = inner.failed_files.get(key);
             failed.is_some_and(|f| inner.found_files.get(key) == Some(f))
         };
-        cache.status != ProbeStatus::Ready
+        (cache.status != ProbeStatus::Ready || more)
             && self.runs.live_sessions(key) == 0
             && !(entry.builtin && cache.status == ProbeStatus::Failed && unchanged())
     }
@@ -1030,6 +1056,76 @@ impl Manager {
             .filter(|direct| direct.enabled(&self.lock().settings))
     }
 
+    fn gateway(&self) -> Option<crate::gateway::Gateway> {
+        self.lock().settings.gateway.clone()
+    }
+
+    /// The agents that started without the gateway's models, once it answers.
+    async fn models_are_back(&self) -> HashSet<String> {
+        let without = (self.without_models.lock())
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if without.is_empty() || self.offers.again(|| self.gateway()).await.is_none() {
+            return HashSet::new();
+        }
+        without
+    }
+
+    /// Adds the models of the person's gateway to what `entry` starts with, if
+    /// it is an agent that takes them. What it returns must outlive the start.
+    /// Without them the agent has its own models, as before.
+    pub(crate) async fn give_gateway(
+        &self,
+        entry: &AgentEntry,
+        route: Route,
+        path: Option<&str>,
+        env: &mut BTreeMap<String, String>,
+        probe: bool,
+    ) -> Option<crate::gateway::Handed> {
+        let opencode = crate::habits::Habits::opencode_acp(entry);
+        if !opencode && !route.is_pi() {
+            return None;
+        }
+        let offer = self.offers.of(|| self.gateway()).await;
+        {
+            let mut without = (self.without_models.lock()).unwrap_or_else(|e| e.into_inner());
+            if offer.is_none() && self.gateway().is_some() {
+                without.insert(entry.key.clone());
+            } else if probe {
+                // A chat that got them says nothing of the list of models.
+                without.remove(&entry.key);
+            }
+        }
+        let offer = offer?;
+        if opencode {
+            let folder = crate::probe::temp_folder().ok()?;
+            let spec = crate::process::SpawnSpec {
+                command: &entry.command,
+                args: &[],
+                env,
+                engine_url: None,
+                iii_env: &[],
+                session: None,
+                path,
+                cwd: folder.path(),
+                also: &[],
+            };
+            // OpenCode 1 writes its settings another way.
+            if !crate::opencode::installed(&spec).await {
+                return None;
+            }
+        }
+        let handed = match opencode {
+            true => offer.to_opencode(env),
+            false => offer.to_pi(env),
+        };
+        handed
+            .inspect_err(|why| {
+                tracing::warn!(agent = %entry.key, %why, "the gateway's models were not handed over");
+            })
+            .ok()
+    }
+
     /// OpenCode keeps its own ACP commands for discovery, sign-in and
     /// stored sessions. Only the chat needs a long-lived server.
     pub(crate) fn route(&self, entry: &AgentEntry) -> Route {
@@ -1038,6 +1134,7 @@ impl Manager {
                 .app_server_of(entry)
                 .filter(|d| !matches!(d, crate::route::Direct::OpenCode(_))),
             missing: missing_adapter(self.options.builtins, entry),
+            asks: false,
         }
     }
 

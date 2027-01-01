@@ -44,6 +44,10 @@ pub fn entry_schema() -> Value {
             "opencode_server": { "type": "boolean" },
             "codex_app_server": { "type": "boolean" },
             "pi_rpc": { "type": "boolean" },
+            "gateway": {
+                "type": "object",
+                "properties": { "url": { "type": "string" }, "key_env": { "type": "string" } }
+            },
             "login_shell_path": { "type": "boolean" },
             "auto_detect": { "type": "boolean" }
         }

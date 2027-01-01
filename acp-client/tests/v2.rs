@@ -249,6 +249,7 @@ async fn probe_v2(script: Value) -> (acp_client::cache::AgentCache, Scripted, Du
     let started = Instant::now();
     let cache = probe(
         &entry,
+        &entry.env,
         Route::default(),
         None,
         &[],

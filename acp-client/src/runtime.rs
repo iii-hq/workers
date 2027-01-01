@@ -516,6 +516,8 @@ pub(crate) struct Live {
     pub(crate) begun: Option<Begun>,
     /// Only held: the files pi asks with go when this does, with the process.
     pub(crate) _pi_asks: Option<crate::pi::Asks>,
+    /// The gateway's models as pi reads them.
+    pub(crate) _gateway: Option<crate::gateway::Handed>,
     /// Its cards offer no "always".
     pub(crate) once_only: bool,
     /// The folder `cwd` led to when the process started. What the level

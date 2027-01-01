@@ -786,6 +786,7 @@ impl Turn {
         let mut route = self.manager.route(&self.entry);
         let server = matches!(app_server, Some(crate::route::Direct::OpenCode(_)));
         let mut once_only = false;
+        let mut rules = None;
         let asks_by = Habits::asks_by(&self.entry).filter(|_| asks);
         if asks_by == Some(AsksBy::Rules) || server {
             let version = self.manager.agent_version(&self.entry.key);
@@ -820,13 +821,52 @@ impl Turn {
             };
             let (given, direct) = settings.map_err(|why| self.asks_nobody(&why))?;
             if let Some(given) = given {
-                env.insert(opencode::SETTINGS.to_string(), given.settings);
+                env.insert(opencode::SETTINGS.to_string(), given.settings.clone());
                 once_only = given.once_only;
+                rules = Some(given);
             }
             if direct {
                 route.direct = app_server;
             }
         }
+        // The entry's own settings of that kind are the person's rules.
+        route.asks = env.contains_key(opencode::SETTINGS);
+        let gateway = tokio::select! {
+            gateway = async {
+                let path = agent_path.as_deref();
+                let gateway = self.manager.give_gateway(&self.entry, route, path, &mut env, false);
+                let gateway = gateway.await?;
+                // The models stand in the settings that hold the rules.
+                let Some(rules) = &rules else {
+                    return Some(gateway);
+                };
+                let spec = SpawnSpec {
+                    command: &self.entry.command,
+                    args: &[],
+                    env: &env,
+                    engine_url: None,
+                    iii_env: &[],
+                    session: None,
+                    path,
+                    cwd: Path::new(cwd),
+                    also: &[],
+                };
+                let Err(why) = rules.holds_in(&spec).await else {
+                    return Some(gateway);
+                };
+                tracing::warn!(agent = %self.entry.key, %why, "it starts without the gateway's models");
+                env.insert(opencode::SETTINGS.to_string(), rules.settings.clone());
+                env.remove(crate::gateway::WORD);
+                None
+            } => gateway,
+            Some(event) = next_stop(events) => {
+                self.note(&event);
+                return match event {
+                    TurnEvent::Remove(why) => Err(Failure::Other(why)),
+                    _ => Ok(None),
+                };
+            }
+        };
         if self.row.asks_from_start != asks {
             self.row.asks_from_start = asks;
             self.save().await;
@@ -969,6 +1009,7 @@ impl Turn {
                     asks_from_start: asks,
                     begun: self.begun,
                     _pi_asks: pi_asks,
+                    _gateway: gateway,
                     once_only,
                     folder,
                     note_in_system,

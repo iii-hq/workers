@@ -6,6 +6,7 @@
 //! Chat harness of the provider-claude-code worker, never an ACP agent here.
 
 use crate::builtin::{names_package, turns_on};
+use crate::gateway::Gateway;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -147,6 +148,8 @@ pub struct Settings {
     pub pi_rpc: bool,
     /// Use OpenCode 2's server for turns.
     pub opencode_server: bool,
+    /// Its models are offered in the agents that take an address of their own.
+    pub gateway: Option<Gateway>,
     pub issues: Vec<Issue>,
 }
 
@@ -286,8 +289,17 @@ pub fn parse(raw: &RawConfig) -> Settings {
             false
         }
     };
+    let gateway = match present(&raw.0, "gateway").map(check_gateway) {
+        None => None,
+        Some(Ok(gateway)) => Some(gateway),
+        Some(Err(found)) => {
+            issues.push(found);
+            None
+        }
+    };
     Settings {
         agents,
+        gateway,
         opencode_server,
         idle_timeout,
         turn_idle_timeout,
@@ -300,6 +312,42 @@ pub fn parse(raw: &RawConfig) -> Settings {
         pi_rpc,
         issues,
     }
+}
+
+fn check_gateway(value: &Value) -> Result<Gateway, Issue> {
+    let text = |key: &str| value[key].as_str().map(str::trim).unwrap_or_default();
+    let url = text("url").trim_end_matches('/');
+    let url = url.strip_suffix("/v1").unwrap_or(url);
+    let parsed = reqwest::Url::parse(url).ok();
+    let plain = parsed.filter(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    });
+    if plain.is_none() {
+        return Err(issue(
+            "gateway.url",
+            "The gateway's address must start with http:// or https:// and have no key in it.",
+        ));
+    }
+    let key_env = text("key_env");
+    let named = !key_env.is_empty()
+        && !key_env.starts_with(|c: char| c.is_ascii_digit())
+        && key_env
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !named {
+        return Err(issue(
+            "gateway.key_env",
+            "Name the variable of the worker's environment that has the gateway's key, not the key itself.",
+        ));
+    }
+    Ok(Gateway {
+        url: url.to_string(),
+        key_env: key_env.to_string(),
+    })
 }
 
 fn timeout(raw: &RawConfig, key: &str, default: u64, issues: &mut Vec<Issue>) -> Duration {

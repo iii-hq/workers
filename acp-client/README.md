@@ -77,7 +77,8 @@ The worker reads one configuration entry: the name in `III_CONFIG_NAME` (under C
   "protocol_v2": true,
   "codex_app_server": false,
   "pi_rpc": false,
-  "opencode_server": false
+  "opencode_server": false,
+  "gateway": { "url": "https://gateway.example", "key_env": "MY_GATEWAY_KEY" }
 }
 ```
 
@@ -100,6 +101,7 @@ The key of an agent is its id: it matches `[a-z][a-z0-9-]*`, `acp-<key>` is at m
 | `login_shell_path` | `true` adds the folders your login shell puts on `PATH` to the agent PATH (below); `false` runs no shell. Default `true`. A value that is not `true` or `false` reads as `false`. |
 | `protocol_v2` | `true` offers ACP version 2 to the built-in `codex`, which it needs for the parts of [ACP version 2](#acp-version-2) below; `false` offers version 1 to external adapters. The internal bridges for `pi_rpc` and `opencode_server` always use version 2, so you can still steer pi and OpenCode. Default `true`. A value that is not `true` or `false` reads as `true`. Your own entries always speak version 1. |
 | `opencode_server` | `true` runs OpenCode 2 through [its own server](#opencode-2-through-its-server). Default `false`. OpenCode 1 always runs over ACP. |
+| `gateway` | A gateway of yours whose models OpenCode 2 and pi offer beside their own; see [The models of a gateway](#the-models-of-a-gateway). Unset by default. |
 | `codex_app_server` | `true` runs the built-in `codex` through Codex's own app server in place of its adapter: turns, probe, sign-in and old sessions; see [Codex without the adapter](#codex-without-the-adapter). Default `false`. A value that is not `true` or `false` reads as `false`. |
 | `pi_rpc` | `true` runs the built-in [pi without the adapter](#pi-without-the-adapter), including its probe. Default `false`. Only `true` turns it on. |
 
@@ -517,6 +519,21 @@ The switch applies at the next turn to the built-in OpenCode and entries that ru
 OpenCode can answer again when a background command finishes. Its reply goes into the chat. The worker declines permission requests from the main session between turns. Stop applies to a running chat turn. A new message can join the work in the same session. On Full, OpenCode can go on working without another message, even when the chat has no turn to stop. A quiet background command can lose its server at the idle timeout, as with `opencode acp`.
 
 The switch does not add rewind, fork, controls for background commands or a way to give OpenCode the app's MCP servers.
+
+## The models of a gateway
+
+With `gateway` set, OpenCode 2 and [pi without the adapter](#pi-without-the-adapter) offer the models of a gateway you run, such as [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI), beside the ones they have. They stand in the picker as `iii-gateway/<model>`.
+
+- `url` is its address, with or without `/v1`. `key_env` is the **name** of a variable in the worker's own environment that holds the key; the key itself never goes into the settings, which are plain text.
+- An agent doesn't know such a model: it would guess the window and the efforts. So the worker reads `GET /v1/models` as Codex, Grok's shell and Claude Code ask for it, joins the three lists by id, and hands the agent each model with its own window, efforts and whether it reads pictures. Models the gateway hides from Codex, such as those for pictures, and those with a window under 32,000 tokens are left out. Without these lists it adds no models, and the worker's log says why; the same when an entry's own `OPENCODE_CONFIG_CONTENT` is no plain JSON, or the list is longer than one variable may be (on Windows about 30,000 characters, some 90 models).
+- The list goes to the agent for one process, never into your own OpenCode or pi files. It is read again at the first start after ten minutes. A new model shows once the agent is probed again. A gateway that didn't answer is asked again with the worker's next recheck, and its models show then.
+- No agent gets the key. It asks the worker at a port of this computer (`127.0.0.1`), with a word made for its one process, and the worker adds the key and passes the request on to `url` alone. The word is good for asking models and nothing else, and ends when the worker lets go of that process. A gateway that answers with another address is not followed: put that one in `url`. A command that an agent runs for the model runs as you, though, and could still look for the key in the worker's own environment: it is as safe as the commands you allow.
+- Change or remove `gateway`, and the chats that are running ask the new one from their next request on, or none.
+- With `http://`, the key travels readable: use it only on this computer or in a network that encrypts by itself, such as a tailnet.
+- An agent with a proxy of its own, from `HTTP_PROXY` in the entry's `env` or pi's `httpProxy` setting, needs `NO_PROXY=127.0.0.1` in that `env`, or it looks for the worker behind the proxy.
+- In a chat on Manual or Auto, OpenCode shows once more that it goes by the chat's rules with the models added. If it doesn't, it starts with the rules and without the models.
+- pi isn't offered the models that come through Google's Antigravity (`owned_by: "antigravity"`): that service refused every request of pi 1.10.0 in our tries, and answered OpenCode.
+- OpenCode 1, pi through its adapter and every other agent keep their own models.
 
 ## omp
 

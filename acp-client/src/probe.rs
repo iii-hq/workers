@@ -6,6 +6,7 @@
 //! ready (a `failed` built-in only after its file changed), so a probe that
 //! ends ready leaves at most one empty session.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -75,10 +76,13 @@ pub(crate) enum Failure {
     Other(String),
 }
 
+/// `env` is the entry's own, with what is added for this start alone.
 /// `engine_url` is set as the agent's `III_URL` with `iii_env`, and
 /// `agent_path` as its `PATH` (under the entry's own `env`), as for a turn.
+#[allow(clippy::too_many_arguments)]
 pub async fn probe(
     entry: &AgentEntry,
+    env: &BTreeMap<String, String>,
     route: Route,
     engine_url: Option<&str>,
     iii_env: &[(&str, &str)],
@@ -90,6 +94,7 @@ pub async fn probe(
         Ok(tmp) => {
             run(
                 entry,
+                env,
                 route,
                 engine_url,
                 iii_env,
@@ -119,6 +124,7 @@ pub async fn probe(
 #[allow(clippy::too_many_arguments)]
 async fn run(
     entry: &AgentEntry,
+    env: &BTreeMap<String, String>,
     mut route: Route,
     engine_url: Option<&str>,
     iii_env: &[(&str, &str)],
@@ -130,7 +136,7 @@ async fn run(
     let spec = SpawnSpec {
         command: &entry.command,
         args: &entry.args,
-        env: &entry.env,
+        env,
         engine_url,
         iii_env,
         session: None,
@@ -431,9 +437,20 @@ mod tests {
         let route = Route {
             direct: None,
             missing: None,
+            asks: false,
         };
-        let (status, detail) =
-            run(&entry, route, None, &[], path, &timings, &cwd, &mut cache).await;
+        let (status, detail) = run(
+            &entry,
+            &entry.env,
+            route,
+            None,
+            &[],
+            path,
+            &timings,
+            &cwd,
+            &mut cache,
+        )
+        .await;
         assert_eq!(status, ProbeStatus::Failed);
         let detail = detail.unwrap();
         assert!(detail.contains("2.18.0"), "{detail}");

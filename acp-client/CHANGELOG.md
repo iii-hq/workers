@@ -118,6 +118,14 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   OpenCode before 1.17. The card now adds the command, the files or the
   address from the agent's own tool call, and a folder that isn't the chat's:
   "bash: npm test (folder: /tmp)". Line breaks and hidden characters show.
+- **The list of models shows the context window of each model a chat ran on.**
+  It was known only for the model the agent starts with. A model nobody used
+  yet still shows none, unless it is your gateway's.
+- **OpenCode 2 and pi without its adapter offer the models of your own gateway.**
+  Set `gateway` to its address and the name of the variable with its key. Each
+  model comes with the window and the efforts the gateway says it has, for the
+  one process, and nothing is written into the agents' own files. The key stays
+  with the worker: the agents ask through it.
 - **Each model says which options it has.** A row of
   `acp-<agent>::harness::models` has `option_descriptors`: the effort with
   every level the agent lists, `max` included, the agent's other options, and
@@ -125,9 +133,6 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   its row in the chat's options says so (`model_option`); `options::get`, `set`
   and `reset` take the `model` whose options are meant. They are the options of that model, as far as a session was in it;
   Codex's probe looks at each of its models once.
-- **The list of models shows the context window of each model a chat ran on.**
-  It was known only for the model the agent starts with. A model nobody used
-  yet still shows none.
 - **A turn takes `model_options`** (`[{id, value}]`), which win over
   `thinking_level` and go to the same record as `options::set`: the newer pick
   wins, a queued message counting when it starts. A value the model does not have fails the turn with the choices, and an

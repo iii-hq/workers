@@ -13,6 +13,7 @@ pub mod describe;
 mod descriptors;
 pub mod elicitation;
 pub mod functions;
+pub mod gateway;
 mod habits;
 pub mod handoff;
 pub mod history;

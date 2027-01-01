@@ -69,6 +69,7 @@ pub(crate) fn spawn(
             !key.eq_ignore_ascii_case("OPENCODE_PASSWORD")
                 && !key.eq_ignore_ascii_case("OPENCODE_SERVER_PASSWORD")
                 && key != super::SETTINGS
+                && key != crate::gateway::WORD
         })
         .map(|(k, v)| (k, Value::String(v)))
         .collect();

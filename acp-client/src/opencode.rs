@@ -93,7 +93,7 @@ const OLDEST: u32 = 15;
 
 /// What one variable of a process may hold: Linux takes 128 KiB, Windows
 /// 32,767 characters.
-const MOST: usize = if cfg!(windows) { 30_000 } else { 120 * 1024 };
+pub(crate) const MOST: usize = if cfg!(windows) { 30_000 } else { 120 * 1024 };
 
 /// The same in OpenCode 2. A script of `execute` asks for each file, command
 /// and address it uses.
@@ -168,6 +168,7 @@ pub(crate) async fn settings(spec: &SpawnSpec<'_>, version: Option<&str>) -> Res
     Ok(Given {
         settings,
         once_only: !second,
+        agents: given,
     })
 }
 
@@ -177,6 +178,21 @@ pub(crate) struct Given {
     /// OpenCode 1 checks what a person always allowed after all rules: one yes
     /// to every edit in Build would let Plan edit too. So its cards offer none.
     pub(crate) once_only: bool,
+    /// With the rules each was given.
+    agents: Vec<Agent>,
+}
+
+impl Given {
+    /// Whether OpenCode goes by these rules also with the settings of `spec`,
+    /// which have more than them. `Err` says why not.
+    pub(crate) async fn holds_in(&self, spec: &SpawnSpec<'_>) -> Result<(), String> {
+        let now = list(spec, &process::env_of(spec).0, !self.once_only).await?;
+        let gone = |given: &&Agent| now.iter().all(|agent| agent.name != given.name);
+        if let Some(agent) = self.agents.iter().find(gone) {
+            return Err(format!("it no longer lists its agent {}", agent.name));
+        }
+        in_force(&now, &self.agents)
+    }
 }
 
 /// Takes the "always" out of a permission request's options.

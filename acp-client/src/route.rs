@@ -52,6 +52,9 @@ pub struct Route {
     pub(crate) direct: Option<Direct>,
     /// What to install, when the adapter isn't there.
     pub(crate) missing: Option<&'static str>,
+    /// OpenCode was given rules, and what it asks goes to the person. Not told
+    /// from its settings: they can hold a gateway's models alone.
+    pub(crate) asks: bool,
 }
 
 impl Route {
@@ -78,7 +81,7 @@ impl Route {
         spec: &SpawnSpec,
         resume: Option<&str>,
     ) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
-        let started = process::spawn_direct(spec, self.direct, resume);
+        let started = process::spawn_direct(spec, self.direct, resume, self.asks);
         if let (Some(program), Err(error)) = (self.direct, &started) {
             tracing::info!(
                 program = program.program(),

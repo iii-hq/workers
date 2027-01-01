@@ -47,8 +47,10 @@ fn entry(raw: Value) -> AgentEntry {
 
 async fn probe_script(script: Value) -> (AgentCache, Scripted) {
     let agent = Scripted::new(script);
+    let entry = entry(agent.entry());
     let cache = probe(
-        &entry(agent.entry()),
+        &entry,
+        &entry.env,
         Route::default(),
         None,
         &[],
@@ -233,8 +235,10 @@ async fn an_auth_status_that_hangs_is_waited_for_at_most_its_timeout() {
         ..timings()
     };
     let started = Instant::now();
+    let entry = entry(agent.entry());
     let cache = probe(
-        &entry(agent.entry()),
+        &entry,
+        &entry.env,
         Route::default(),
         None,
         &[],
@@ -311,8 +315,10 @@ async fn the_probe_deletes_its_session_after_the_close_only_when_advertised() {
         let mut raw = agent.entry();
         raw["protocol"] = json!(protocol);
         let path = worker_path();
+        let entry = entry(raw);
         let cache = probe(
-            &entry(raw),
+            &entry,
+            &entry.env,
             Route::default(),
             None,
             &[],
@@ -374,6 +380,7 @@ async fn a_missing_command_is_install() {
     let missing = entry(json!({"command": "acp-client-test-no-such-agent"}));
     let cache = probe(
         &missing,
+        &missing.env,
         Route::default(),
         None,
         &[],
@@ -405,6 +412,7 @@ async fn an_initialize_that_never_answers_fails_after_the_timeout() {
     let probing = tokio::spawn(async move {
         probe(
             &hanging,
+            &hanging.env,
             Route::default(),
             None,
             &[],
@@ -441,6 +449,7 @@ async fn a_command_that_only_prints_text_fails_with_the_reason() {
     let started = Instant::now();
     let cache = probe(
         &shell,
+        &shell.env,
         Route::default(),
         None,
         &[],
