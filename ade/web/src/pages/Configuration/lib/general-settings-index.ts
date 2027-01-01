@@ -361,6 +361,29 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
   },
 ]
 
+/** What settings search knows about the Engines page. */
+export const ENGINE_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'add-engine',
+    label: 'Add engine',
+    trail: [],
+    description: 'Connect to an engine on another machine or on iii Cloud.',
+    keywords: ['connect', 'remote', 'cloud', 'environment', 'server'],
+  },
+  {
+    key: 'engine-access',
+    label: 'Address and access token',
+    trail: [],
+    keywords: ['url', 'port', 'websocket', 'token', 'sign in', 'namespace'],
+  },
+  {
+    key: 'engine-look',
+    label: 'Name and icon',
+    trail: [],
+    keywords: ['rename', 'laptop', 'desktop', 'server', 'pin'],
+  },
+]
+
 /**
  * The General page's searchable fields; Harnesses, Permissions, Projects,
  * Session descriptions, Claude Code accounts, Skip permission prompts, New

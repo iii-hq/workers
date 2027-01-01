@@ -19,6 +19,7 @@ const engine: EngineChoice = {
   address: 'ada-dev.iii.cloud',
   kind: 'cloud',
   home: false,
+  icon: 'cloud',
   saved: {
     id: 'e1',
     name: 'ada-dev',
@@ -44,7 +45,7 @@ function button(name: string): HTMLButtonElement {
   return found
 }
 
-function render(onRemoved = vi.fn()) {
+function render(onRemoved = vi.fn(() => true)) {
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -129,5 +130,31 @@ describe('RemoveEngineDialog', () => {
     await settle()
     expect(document.body.textContent).not.toContain('Also delete')
     expect(document.body.textContent).not.toContain('Also stop')
+  })
+
+  it('repeats only what is left when the list refused the change', async () => {
+    const onRemoved = vi.fn(() => false)
+    render(onRemoved)
+    await settle()
+    const boxes = document.querySelectorAll<HTMLElement>('[role="checkbox"]')
+    await act(async () => boxes[boxes.length - 1].click())
+    const before = calls.length
+    await act(async () => button('Remove and delete').click())
+    await settle()
+    expect(document.body.textContent).toContain('iii Cloud deleted it')
+    expect(calls.length).toBe(before + 1)
+    // Nothing to ask of iii Cloud any more, and no claim that it stays there.
+    expect(document.querySelectorAll('[role="checkbox"]')).toHaveLength(0)
+    expect(document.body.textContent).toContain(
+      'iii Cloud deleted the computer',
+    )
+    await act(async () => button('Retry remove').click())
+    await settle()
+    expect(document.body.textContent).toContain('iii Cloud deleted it, but')
+    onRemoved.mockReturnValue(true)
+    await act(async () => button('Retry remove').click())
+    await settle()
+    expect(calls.length).toBe(before + 1)
+    expect(onRemoved).toHaveBeenCalledTimes(3)
   })
 })

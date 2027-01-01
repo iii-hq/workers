@@ -48,3 +48,17 @@ provider-llamacpp and provider-sarvam name the source in the file. In
 judge/assets/marks, Cloudflare's and GitHub's are Simple Icons' drawings (CC0
 1.0), laya's is from its repository (https://github.com/NandhaKishorM/laya) and
 TypeSafe's from its site's icon.
+
+Settings › Engines (web/src/pages/Configuration/tabs/EngineRow.tsx,
+web/src/components/engine/MachineIcon.tsx, RenameEngineDialog.tsx and
+AddEngineDialog.tsx, web/src/lib/machine-kind.ts) and its map
+(EnginesMap.tsx and EnginesMapScene.tsx beside EngineRow.tsx,
+web/src/lib/engines-map.ts) are made after T3 Code's list and map of environments
+(https://github.com/pingdotgg/t3code, commit
+75e6cd8d4cbe839a51da6202f1727051bd1eed96): the row, its menu, the kinds of
+machine, two of their icons, the layout of the dialog that adds one, and
+the map's measures, layout and keys.
+"Run on" at the box of a new chat (web/src/components/engine/RunOnPicker.tsx)
+is made after its BranchToolbarEnvironmentSelector, from the same commit.
+T3 Code's license is the one above. The penguin is Simple Icons' drawing (CC0
+1.0).

@@ -29,6 +29,7 @@ const harness = vi.hoisted(() => ({
   kits: [] as unknown[],
   modelsNext: [] as (() => void)[],
   judgeShown: 0,
+  switchPhase: 'idle',
   reported: [] as { step: string; properties: Record<string, unknown> }[],
   ctx: { backend: { id: 'real' }, refreshModels: async () => undefined },
 }))
@@ -65,6 +66,10 @@ vi.mock('@/lib/onboarding/kits', () => ({
 }))
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtxOptional: () => harness.ctx,
+}))
+vi.mock('@/lib/engine-switch', async (original) => ({
+  ...(await original<typeof import('@/lib/engine-switch')>()),
+  useEngineSwitch: () => ({ phase: harness.switchPhase }),
 }))
 vi.mock('./ModelsStep', () => ({
   ModelsStep: ({ onNext }: { onNext: () => void }) => {
@@ -184,6 +189,7 @@ beforeEach(() => {
   harness.kitsStarted = 0
   harness.modelsNext = []
   harness.judgeShown = 0
+  harness.switchPhase = 'idle'
   harness.reported = []
   harness.listeners.clear()
 })
@@ -202,6 +208,25 @@ describe('first run', () => {
     expect(wizard()?.textContent).toContain('Welcome to')
     expect(notice()).toBeNull()
     expect(harness.runs).toHaveLength(0)
+  })
+
+  it('sets nothing up while the tab may be leaving this engine', async () => {
+    const rerender = (phase: string) => {
+      harness.switchPhase = phase
+      return act(async () => root.render(<OnboardingWizardHost />))
+    }
+    harness.switchPhase = 'asking'
+    await mount({ tools: [] })
+    for (const phase of ['checking', 'connected', 'failed']) {
+      expect(wizard()).toBeNull()
+      await rerender(phase)
+    }
+    expect(wizard()).toBeNull()
+    expect(harness.kitsStarted).toBe(0)
+    // The person stays: now it is this engine's turn.
+    await rerender('idle')
+    expect(wizard()).not.toBeNull()
+    expect(harness.kitsStarted).toBe(1)
   })
 
   it('lists only Welcome and Providers: connecting a provider is the whole of setup', async () => {

@@ -40,6 +40,7 @@ import { useCallback, useEffect, useMemo } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import {
+  ENGINES_SETTINGS_HASH,
   hashForWorkersConfiguration,
   replaceHash,
   useWorkersConfigurationRoute,
@@ -65,12 +66,16 @@ import { cn } from '@/lib/utils'
 import { SettingsPageTransition } from './components/motion'
 import { SettingsPageHeader } from './components/primitives'
 import {
+  ENGINES_SEARCH_ID,
   GENERAL_SEARCH_ID,
   type SettingsNavEntry,
   SettingsNavigation,
 } from './components/SettingsNavigation'
 import { isOperatorConfiguration } from './lib/configuration-catalog'
-import { generalSearchFields } from './lib/general-settings-index'
+import {
+  ENGINE_FIELDS,
+  generalSearchFields,
+} from './lib/general-settings-index'
 import { revealGeneralRow } from './lib/reveal-general-row'
 import {
   buildSettingsSearchIndex,
@@ -81,6 +86,7 @@ import {
   stripIdPrefix,
 } from './lib/settings-search'
 import { ConsoleSettingsTab } from './tabs/ConsoleSettingsTab'
+import { EnginesTab } from './tabs/EnginesTab'
 import type { ConfigurationSchemaView } from './tabs/WorkersTab/api'
 import { EditorEmptyState } from './tabs/WorkersTab/EmptyState'
 import {
@@ -297,12 +303,23 @@ export function Configuration({
   const showNavigation = !narrow || workerMenuOpen
   const showContent = !narrow || !workerMenuOpen
 
+  // The demo has no engine to list.
+  const hasEngines = getDefaultBackend().id === 'real'
+  const enginesOpen = hasEngines && route.engines === true
+  const generalOpen = !route.open && !enginesOpen
+
   const selectGeneral = () => {
-    if (!route.open) return
+    if (generalOpen) return
     tryNavigate(() => {
       window.location.hash = '#/configuration'
     })
   }
+  const selectEngines = useCallback(() => {
+    if (enginesOpen) return
+    tryNavigate(() => {
+      window.location.hash = ENGINES_SETTINGS_HASH
+    })
+  }, [enginesOpen, tryNavigate])
   const selectWorker = (configurationId: string) => {
     if (configurationId === route.configurationId) return
     tryNavigate(() => navigateWorker(configurationId))
@@ -367,6 +384,17 @@ export function Configuration({
           'ADE appearance, permissions, providers, and filesystem access.',
         fields: generalSearchFields(approvalGateAvailable, chatSearch),
       },
+      ...(hasEngines
+        ? [
+            {
+              id: ENGINES_SEARCH_ID,
+              name: 'Engines',
+              aliases: ['environments', 'machines', 'servers'],
+              description: 'The engines this browser knows.',
+              fields: ENGINE_FIELDS,
+            },
+          ]
+        : []),
       ...entries.map((entry) => ({
         id: entry.id,
         name: configurationSearchName(entry),
@@ -379,15 +407,19 @@ export function Configuration({
       })),
     ]
     return buildSettingsSearchIndex(docs)
-  }, [entries, hasForm, approvalGateAvailable, chatSearch])
+  }, [entries, hasForm, approvalGateAvailable, chatSearch, hasEngines])
 
   const selectSearchResult = useCallback(
     (docId: string, field?: SettingsSearchField) => {
+      if (docId === ENGINES_SEARCH_ID) {
+        selectEngines()
+        return
+      }
       if (docId === GENERAL_SEARCH_ID) {
         const anchors = [field?.anchor, field?.fallbackAnchor].filter(
           (anchor): anchor is string => Boolean(anchor),
         )
-        if (!route.open) {
+        if (generalOpen) {
           revealGeneralRow(anchors)
           return
         }
@@ -406,16 +438,24 @@ export function Configuration({
       }
       tryNavigate(() => navigateWorker(docId, path))
     },
-    [route.open, route.configurationId, tryNavigate, navigateWorker],
+    [
+      generalOpen,
+      selectEngines,
+      route.configurationId,
+      tryNavigate,
+      navigateWorker,
+    ],
   )
 
-  const paneKey = !route.open
-    ? 'general'
-    : settingsLoading
-      ? 'loading'
-      : configurationsQuery.isError
-        ? 'error'
-        : (route.configurationId ?? 'none')
+  const paneKey = enginesOpen
+    ? 'engines'
+    : !route.open
+      ? 'general'
+      : settingsLoading
+        ? 'loading'
+        : configurationsQuery.isError
+          ? 'error'
+          : (route.configurationId ?? 'none')
 
   return (
     <MotionConfig reducedMotion="user">
@@ -431,9 +471,11 @@ export function Configuration({
         {showNavigation ? (
           <SettingsNavigation
             entries={navEntries}
-            generalSelected={!route.open}
+            generalSelected={generalOpen}
+            enginesSelected={enginesOpen}
             selectedId={route.configurationId}
             onSelectGeneral={selectGeneral}
+            onSelectEngines={hasEngines ? selectEngines : undefined}
             onSelectWorker={selectWorker}
             searchIndex={searchIndex}
             onSelectResult={selectSearchResult}
@@ -455,11 +497,22 @@ export function Configuration({
             aria-label={
               route.configurationId
                 ? `${route.configurationId} settings`
-                : 'General settings'
+                : enginesOpen
+                  ? 'Engines'
+                  : 'General settings'
             }
           >
             <SettingsPageTransition pageKey={paneKey}>
-              {!route.open ? (
+              {enginesOpen ? (
+                <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+                  <SettingsPageHeader
+                    title="Engines"
+                    description="Each engine keeps its own chats, projects and traces."
+                    onBack={narrow ? showMobileNavigation : undefined}
+                  />
+                  <EnginesTab onClose={onClose} />
+                </div>
+              ) : !route.open ? (
                 <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
                   <SettingsPageHeader
                     title="General"

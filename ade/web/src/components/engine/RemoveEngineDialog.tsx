@@ -7,7 +7,7 @@ import {
   cloud,
   computerGone,
 } from '@/lib/cloud'
-import type { EngineChoice } from '@/lib/engines'
+import { type EngineChoice, NOT_SAVED } from '@/lib/engines'
 
 /** What Remove also does to an iii Cloud engine's computer. */
 export type CloudRemoval = 'none' | 'stop' | 'delete'
@@ -30,6 +30,12 @@ function allowedFor(c: CloudComputer): Allowed {
 
 const NOTHING: Allowed = { stop: false, delete: false }
 
+/** Why it is still in the list, and what iii Cloud has done by then. */
+function refused(done: CloudRemoval): string {
+  if (done === 'none') return NOT_SAVED
+  return `iii Cloud ${done === 'delete' ? 'deleted' : 'stopped'} it, but it is still in the list. ${NOT_SAVED}`
+}
+
 /**
  * "Remove engine?". For an iii Cloud engine it also offers to stop or
  * delete the computer, each only when iii Cloud allows it: Remove alone
@@ -45,8 +51,9 @@ export function RemoveEngineDialog({
   engine: EngineChoice | null
   /** The tab is on this engine: removing it moves the tab home. */
   current: boolean
-  /** Forget it here (after the cloud action, when one was ticked). */
-  onRemoved: (engine: EngineChoice) => void
+  /** Forget it here (after the cloud action, when one was ticked). `false`
+   *  when the browser refused to keep that. */
+  onRemoved: (engine: EngineChoice) => boolean
   onClose: () => void
 }) {
   const ids = useId()
@@ -54,9 +61,13 @@ export function RemoveEngineDialog({
   const [allowed, setAllowed] = useState<Allowed>(NOTHING)
   const [action, setAction] = useState<CloudRemoval>('none')
 
+  /** What iii Cloud has done already, when the list then refused the change. */
+  const [done, setDone] = useState<CloudRemoval>('none')
+
   useEffect(() => {
     setAllowed(NOTHING)
     setAction('none')
+    setDone('none')
     if (!ref) return
     let live = true
     void cloud.computer(ref.team, ref.computer).then(
@@ -72,14 +83,21 @@ export function RemoveEngineDialog({
   }, [ref])
 
   const where = current ? ' and moves this tab to this ADE’s engine' : ''
+  // What is done stays said, and is never asked of iii Cloud again.
+  const canStop = allowed.stop && done === 'none'
+  const canDelete = allowed.delete && done !== 'delete'
   const description =
-    action === 'delete'
-      ? `iii Cloud deletes the computer and, 7 days later, its disk. This can’t be undone.`
-      : action === 'stop'
-        ? `The ADE forgets it${where}, and iii Cloud stops the computer. You can start it again from iii Cloud.`
-        : ref
-          ? `The ADE forgets it${where}. The computer stays in iii Cloud as it is.`
-          : `The ADE forgets its address, its access token and what this browser kept for it${where}. Nothing on the engine changes.`
+    done === 'delete'
+      ? `iii Cloud deleted the computer. The ADE still has to forget it${where}.`
+      : action === 'delete'
+        ? `iii Cloud deletes the computer and, 7 days later, its disk. This can’t be undone.`
+        : done === 'stop'
+          ? `iii Cloud stopped the computer. The ADE still has to forget it${where}.`
+          : action === 'stop'
+            ? `The ADE forgets it${where}, and iii Cloud stops the computer. You can start it again from iii Cloud.`
+            : ref
+              ? `The ADE forgets it${where}. The computer stays in iii Cloud as it is.`
+              : `The ADE forgets its address, its access token and what this browser kept for it${where}. Nothing on the engine changes.`
 
   const option = (value: 'stop' | 'delete', label: string) => (
     <span className="flex items-center gap-2.5 text-sm text-ink">
@@ -103,12 +121,10 @@ export function RemoveEngineDialog({
       description={
         <>
           {description}
-          {allowed.stop || allowed.delete ? (
+          {canStop || canDelete ? (
             <span className="mt-4 flex flex-col gap-3">
-              {allowed.stop
-                ? option('stop', 'Also stop it in iii Cloud')
-                : null}
-              {allowed.delete
+              {canStop ? option('stop', 'Also stop it in iii Cloud') : null}
+              {canDelete
                 ? option('delete', 'Also delete it in iii Cloud')
                 : null}
             </span>
@@ -127,8 +143,8 @@ export function RemoveEngineDialog({
       onConfirm={() => {
         if (!engine) return
         if (action === 'none' || !ref) {
-          onRemoved(engine)
-          return
+          if (onRemoved(engine)) return
+          return Promise.reject(new Error(refused(done)))
         }
         return (async () => {
           try {
@@ -144,7 +160,11 @@ export function RemoveEngineDialog({
               )
             }
           }
-          onRemoved(engine)
+          if (onRemoved(engine)) return
+          // Only the list is left: the next try leaves iii Cloud alone.
+          setDone(action)
+          setAction('none')
+          throw new Error(refused(action))
         })()
       }}
     />

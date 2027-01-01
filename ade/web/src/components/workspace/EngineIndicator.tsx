@@ -2,11 +2,12 @@ import { Check, Copy } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { useHomeAddress } from '@/components/engine/EngineHost'
 import {
-  EngineGlyph,
   EngineList,
+  openEnginesPage,
   useEngineChoices,
 } from '@/components/engine/EngineList'
 import { engineUi } from '@/components/engine/engine-ui'
+import { MachineIcon } from '@/components/engine/MachineIcon'
 import { Button } from '@/components/shadcn/button'
 import {
   Popover,
@@ -18,16 +19,17 @@ import {
 } from '@/components/shadcn/popover'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
+import {
+  type EngineConnectionState,
+  useEngineConnection,
+} from '@/hooks/use-engine-connection'
 import { getDefaultBackend } from '@/lib/backend'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { bootEngineId } from '@/lib/engine-storage'
 import { switchEngine } from '@/lib/engine-switch'
 import { engineKind } from '@/lib/engines'
-import {
-  type EngineConnectionInfo,
-  getIiiClient,
-  type IIIConnectionState,
-} from '@/lib/iii-client'
+import type { EngineConnectionInfo } from '@/lib/iii-client'
+import { detectedMachine } from '@/lib/machine-kind'
 import { cn } from '@/lib/utils'
 
 /**
@@ -75,9 +77,7 @@ export function engineAddress(info: EngineConnectionInfo): string {
   return info.engineUrl ?? info.wsUrl
 }
 
-export function connectionStatusLabel(
-  state: IIIConnectionState | 'failed' | 'unknown',
-): string {
+export function connectionStatusLabel(state: EngineConnectionState): string {
   switch (state) {
     case 'connected':
       return 'Connected'
@@ -92,7 +92,7 @@ export function connectionStatusLabel(
   }
 }
 
-function statusTone(state: IIIConnectionState | 'failed' | 'unknown'): string {
+function statusTone(state: EngineConnectionState): string {
   if (state === 'connected') return 'bg-ok'
   if (state === 'failed') return 'bg-destructive'
   return 'bg-warn'
@@ -180,47 +180,12 @@ export function EngineIndicator({
   variant = 'pill',
   className,
 }: EngineIndicatorProps) {
-  const [info, setInfo] = useState<EngineConnectionInfo | null>(null)
-  const [state, setState] = useState<IIIConnectionState | 'failed' | 'unknown'>(
-    'unknown',
-  )
+  const { info, state } = useEngineConnection(enabled)
   const [open, setOpen] = useState(false)
   const homeAddress = useHomeAddress(enabled)
   const choices = useEngineChoices(homeAddress)
   const currentId = bootEngineId()
   const current = choices.find((c) => c.id === currentId)
-
-  useEffect(() => {
-    if (!enabled) return
-    let cancelled = false
-    let off: (() => void) | undefined
-    let retry: number | undefined
-    // A failed bootstrap is not cached (`getIiiClient` starts afresh, or
-    // joins whichever attempt the rest of the app has in flight), so the
-    // indicator keeps asking, backing off, until a client comes up.
-    const connect = (attempt: number) => {
-      void getIiiClient()
-        .then((client) => {
-          if (cancelled) return
-          setInfo(client.connection)
-          off = client.addConnectionStateListener(setState)
-        })
-        .catch(() => {
-          if (cancelled) return
-          setState('failed')
-          retry = window.setTimeout(
-            () => connect(attempt + 1),
-            Math.min(1000 * 2 ** attempt, 30_000),
-          )
-        })
-    }
-    connect(0)
-    return () => {
-      cancelled = true
-      window.clearTimeout(retry)
-      off?.()
-    }
-  }, [enabled])
 
   if (!enabled) return null
 
@@ -228,7 +193,10 @@ export function EngineIndicator({
     ? engineAddress(info)
     : (current?.saved?.url ?? homeAddress ?? null)
   const label = address ? engineHostLabel(address) : 'engine'
-  const kind = address ? engineKind(address) : (current?.kind ?? 'local')
+  const icon =
+    current?.icon ?? detectedMachine(address ? engineKind(address) : 'local')
+  // The person's name for it, over the one read off the address.
+  const given = current?.saved || current?.renamed ? current.name : null
   const status = connectionStatusLabel(state)
   const namespace = info?.namespace ?? 'default'
   const dot = (
@@ -246,24 +214,27 @@ export function EngineIndicator({
           'flex min-h-9 min-w-0 items-center gap-2 rounded-md font-inter text-sm text-ink-faint',
           className,
         )}
-        aria-label={`Engine: ${current?.saved ? `${current.name}, ` : ''}${label}, ${status}. Switch engine`}
+        aria-label={`Engine: ${given ? `${given}, ` : ''}${label}, ${status}. Switch engine`}
         onClick={engineUi.openList}
       >
         {dot}
         <span className="shrink-0 text-ink">{status}</span>
         <span className="min-w-0 truncate tabular-nums">
-          {current?.saved ? `${current.name} · ${label}` : label}
+          {given ? `${given} · ${label}` : label}
         </span>
         <span className="ml-auto shrink-0 text-ink">Switch</span>
       </Pressable>
     )
   }
 
-  const display = current?.saved
-    ? { ...engineDisplay(current.saved.url), name: current.name }
-    : address
-      ? engineDisplay(address)
-      : null
+  // Where this tab is connected, not where the list says by now: another tab
+  // may have edited the address since.
+  const display = address
+    ? {
+        ...engineDisplay(address),
+        ...(given ? { name: given } : {}),
+      }
+    : null
   const summary =
     state === 'connected'
       ? 'This page’s chats and workers run here.'
@@ -274,7 +245,7 @@ export function EngineIndicator({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
-        aria-label={`Engine: ${label}, ${status}`}
+        aria-label={`Engine: ${given ? `${given}, ` : ''}${label}, ${status}`}
         render={
           <Button
             variant="quiet"
@@ -284,7 +255,7 @@ export function EngineIndicator({
         }
       >
         {dot}
-        <EngineGlyph kind={kind} className="ml-0.5 text-ink-faint" />
+        <MachineIcon kind={icon} className="ml-0.5 size-4 text-ink-faint" />
         <span className="min-w-0 truncate font-inter text-xs font-normal tabular-nums">
           {display ? display.name : 'Engine'}
           {display?.port ? (
@@ -299,7 +270,7 @@ export function EngineIndicator({
         <PopoverHeader>
           <div className="flex items-center gap-2">
             {dot}
-            <EngineGlyph kind={kind} className="text-ink-faint" />
+            <MachineIcon kind={icon} className="size-4 text-ink-faint" />
             <PopoverTitle>
               {display ? display.name : 'Engine'}
               <span className="font-normal text-muted-foreground">
@@ -350,6 +321,10 @@ export function EngineIndicator({
             onAdd={() => {
               setOpen(false)
               engineUi.openAdd()
+            }}
+            onManage={() => {
+              setOpen(false)
+              openEnginesPage()
             }}
           />
         </div>

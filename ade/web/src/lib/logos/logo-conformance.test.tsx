@@ -65,6 +65,9 @@ describe('one set of logos', () => {
         'lib/harnesses.ts',
         'lib/provider-icon.ts',
         'lib/markdown.tsx',
+        // The lines of the engines' map.
+        'pages/Configuration/tabs/EnginesMap.tsx',
+        'pages/Configuration/tabs/EnginesMapScene.tsx',
       ]),
     ).toEqual([])
   })

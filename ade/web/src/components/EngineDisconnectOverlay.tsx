@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useEngineChoices } from '@/components/engine/EngineList'
 import { EngineOverlayCard } from '@/components/engine/EngineOverlayCard'
 import {
   engineDialogOpen,
@@ -16,6 +17,7 @@ import {
   subscribeSwitch,
   useEngineSwitch,
 } from '@/lib/engine-switch'
+import { HOME_ENGINE_ID } from '@/lib/engines'
 import {
   type EngineConnectionInfo,
   getIiiClient,
@@ -91,6 +93,8 @@ export function EngineDisconnectOverlay({
     }
     const offSwitch = subscribeSwitch(() => {
       if (switching()) window.clearTimeout(reloadTimer)
+      // It ended here after all: the engine that is back still needs its reload.
+      else if (recovered) reloadSoon()
     })
 
     const probe = () => {
@@ -202,6 +206,9 @@ export function EngineDisconnectOverlay({
   }, [enabled])
 
   const ui = useEngineUi()
+  const current = useEngineChoices().find(
+    (choice) => choice.id === (info?.saved?.id ?? HOME_ENGINE_ID),
+  )
   const switching = useEngineSwitch().phase !== 'idle'
   // An engine dialog opened from here, or a switch under way, has the
   // window: the card steps aside (the dialog is modal) and comes back.
@@ -209,14 +216,13 @@ export function EngineDisconnectOverlay({
     return null
   }
 
-  const name = info?.saved
-    ? info.saved.name
-    : info
-      ? (() => {
-          const display = engineDisplay(engineAddress(info))
-          return `${display.name}${display.port ? ` · ${display.port}` : ''}`
-        })()
-      : 'the engine'
+  const name = (() => {
+    if (current?.saved || current?.renamed) return current.name
+    if (info?.saved) return info.saved.name
+    if (!info) return 'the engine'
+    const display = engineDisplay(engineAddress(info))
+    return `${display.name}${display.port ? ` · ${display.port}` : ''}`
+  })()
   const back = phase === 'back'
   return (
     <EngineOverlayCard

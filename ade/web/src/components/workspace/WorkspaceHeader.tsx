@@ -1,5 +1,5 @@
 import { Menu, Search, Settings, SquareHelp } from '@iii-workers/icons'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Kbd } from '@/components/shadcn/kbd'
 import {
@@ -73,6 +73,10 @@ export function WorkspaceHeader({
     [screenOptions],
   )
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  // Settings cover the page, whichever control in the menu led there.
+  useEffect(() => {
+    if (settingsOpen) setMobileMenuOpen(false)
+  }, [settingsOpen])
   const columns = tabColumns(workspace.activeTab)
   const paletteBinding = bindingsFor('palette.toggle')[0] ?? 'Mod+K'
   const paletteTitle = hoverTitle('Search and commands', 'palette.toggle')

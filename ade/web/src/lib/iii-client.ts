@@ -31,7 +31,9 @@ import {
 import { cloudConsoleBase } from '@/lib/cloud'
 import {
   activeSavedEngine,
+  engineChoice,
   engineSocketUrl,
+  noteConnectedEngine,
   redactEngineUrl,
   type SavedEngine,
 } from '@/lib/engines'
@@ -280,6 +282,7 @@ async function bootstrap(deps: Deps): Promise<IiiClient> {
  */
 function bootstrapSaved(deps: Deps, saved: SavedEngine): IiiClient {
   const browserId = deps.makeBrowserId()
+  noteConnectedEngine(saved)
   const socketUrl = engineSocketUrl(saved)
   const sdk = deps.registerWorker(socketUrl, {
     ...(saved.namespace ? { namespace: saved.namespace } : {}),
@@ -288,10 +291,10 @@ function bootstrapSaved(deps: Deps, saved: SavedEngine): IiiClient {
   return wrapSdk(sdk, browserId, {
     wsUrl: redactEngineUrl(socketUrl),
     ...(saved.namespace ? { namespace: saved.namespace } : {}),
-    engineUrl: saved.url,
+    engineUrl: redactEngineUrl(saved.url),
     saved: {
       id: saved.id,
-      name: saved.name,
+      name: engineChoice(saved).name,
       trusted: saved.trusted === true,
     },
     ...(saved.cloud

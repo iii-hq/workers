@@ -1,0 +1,55 @@
+/* The map's canvas: dots that move and zoom with it. The view comes in as
+   custom properties, set by EnginesMap. */
+.engines-map-canvas {
+  background-image: radial-gradient(
+    circle,
+    var(--border) 1px,
+    transparent 1.5px
+  );
+  background-size: var(--map-dot) var(--map-dot);
+  background-position: var(--map-x) var(--map-y);
+}
+
+.engines-map-scene {
+  transform: translate(var(--map-x), var(--map-y)) scale(var(--map-s));
+}
+
+/* A key, a button or a search eases there; a drag or a pinch follows the hand. */
+@media (prefers-reduced-motion: no-preference) {
+  .engines-map-canvas[data-glide] {
+    transition:
+      height 200ms ease-out,
+      background-size 200ms ease-out,
+      background-position 200ms ease-out;
+  }
+
+  .engines-map-canvas[data-glide] .engines-map-scene {
+    transition: transform 200ms ease-out;
+  }
+}
+
+/* The rings are shadows, which forced colours leave out. */
+.engines-map-card:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  .engines-map-card[aria-pressed="true"],
+  .engines-map-card[data-holds] {
+    outline: 2px solid Highlight;
+  }
+
+  .engines-map-card:focus-visible {
+    outline: 4px solid Highlight;
+  }
+}
+
+/* A phone on its side is wide enough, but the map would fill it and take the
+   finger that scrolls the page. Not while it is in use: a keyboard on the
+   screen makes a tablet's window as low. */
+@media (max-height: 30rem) {
+  .engines-map:not(:focus-within) {
+    display: none;
+  }
+}

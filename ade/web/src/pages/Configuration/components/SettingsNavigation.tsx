@@ -4,6 +4,7 @@ import {
   type LucideIcon,
   Search,
   SearchX,
+  Server,
   Settings2,
   X,
 } from '@iii-workers/icons'
@@ -41,12 +42,17 @@ export interface SettingsNavEntry {
 
 /** The search doc id of the General page. */
 export const GENERAL_SEARCH_ID = 'general'
+/** The search doc id of the Engines page. */
+export const ENGINES_SEARCH_ID = 'ade:engines'
 
 interface SettingsNavigationProps {
   entries: SettingsNavEntry[]
   generalSelected: boolean
+  enginesSelected?: boolean
   selectedId: string | null
   onSelectGeneral: () => void
+  /** Unset: this page has no engines to list. */
+  onSelectEngines?: () => void
   onSelectWorker: (configurationId: string) => void
   /** Every page and its fields; `searchIndex.docs` covers General too. */
   searchIndex: SettingsSearchIndex
@@ -85,8 +91,10 @@ type SearchOption =
 export function SettingsNavigation({
   entries,
   generalSelected,
+  enginesSelected = false,
   selectedId,
   onSelectGeneral,
+  onSelectEngines,
   onSelectWorker,
   searchIndex,
   onSelectResult,
@@ -127,7 +135,10 @@ export function SettingsNavigation({
     [results],
   )
   const icons = useMemo(() => {
-    const map = new Map<string, LucideIcon>([[GENERAL_SEARCH_ID, Settings2]])
+    const map = new Map<string, LucideIcon>([
+      [GENERAL_SEARCH_ID, Settings2],
+      [ENGINES_SEARCH_ID, Server],
+    ])
     for (const entry of entries) map.set(entry.id, entry.icon)
     return map
   }, [entries])
@@ -302,7 +313,9 @@ export function SettingsNavigation({
                 const current =
                   docId === GENERAL_SEARCH_ID
                     ? generalSelected
-                    : selectedId === docId
+                    : docId === ENGINES_SEARCH_ID
+                      ? enginesSelected
+                      : selectedId === docId
                 const more =
                   option.kind === 'page'
                     ? option.result.fields.length - FIELDS_PER_RESULT
@@ -391,6 +404,14 @@ export function SettingsNavigation({
                 selected={generalSelected}
                 onClick={onSelectGeneral}
               />
+              {onSelectEngines ? (
+                <NavItem
+                  icon={Server}
+                  label="Engines"
+                  selected={enginesSelected}
+                  onClick={onSelectEngines}
+                />
+              ) : null}
             </NavGroup>
 
             <NavGroup

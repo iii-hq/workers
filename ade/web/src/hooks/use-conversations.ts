@@ -162,6 +162,7 @@ import {
   saveLastThinkingLevel,
 } from '@/lib/storage'
 import {
+  isHeard,
   isUnsent,
   loadLegacyUnsentText,
   loadUnsentChats,
@@ -2007,6 +2008,14 @@ export interface ConversationsApi {
   moveToProject: (id: string, projectId: string) => Promise<void>
   remove: (id: string, options?: DeleteSessionTreeOptions) => Promise<void>
   setModel: (id: string, model: ModelId) => void
+  /**
+   * What an unsent chat from another engine starts with here. A default, not
+   * the person's pick: neither the last model nor the saved folders learn it.
+   */
+  startArrived: (
+    id: string,
+    start: { model?: ModelId; workingDir?: string },
+  ) => void
   /** Persist this session's reasoning effort and remember it for new chats. */
   setThinkingLevel: (id: string, level: ThinkingLevel) => void
   /** Persist this session's inference speed and remember it for new chats. */
@@ -2101,6 +2110,9 @@ export interface ConversationsApi {
    * restores what the user was typing.
    */
   setDraftText: (id: string, text: string) => void
+  /** An unsent new chat's words are on another engine now: nothing here may
+   *  bring them back. Called while the page goes. */
+  letGoOfDraft: (id: string, text: string) => void
   /**
    * The composer text to seed when (re)opening a conversation: what this tab
    * last recorded via `setDraftText`, else the server-restored
@@ -4738,6 +4750,12 @@ export function useConversations(
     [editMeta],
   )
 
+  const startArrived = useCallback(
+    (id: string, start: { model?: ModelId; workingDir?: string }) =>
+      editMeta(id, (c) => applyConversationMetadataPatch(c, start)),
+    [editMeta],
+  )
+
   const setThinkingLevel = useCallback(
     (id: string, thinkingLevel: ThinkingLevel) => {
       editMeta(id, (c) => applyConversationMetadataPatch(c, { thinkingLevel }))
@@ -5371,6 +5389,22 @@ export function useConversations(
     return conversationsRef.current.find((c) => c.id === id)?.draftText
   }, [])
 
+  const letGoOfDraft = useCallback(
+    (id: string, text: string) => {
+      // Another tab may have written since the last storage event.
+      const chat = conversationsRef.current.find((c) => c.id === id)
+      if (!chat || !isUnsent(chat) || !isHeard(id)) return
+      if ((getDraftText(id) ?? '') !== text) return
+      // A pending file write must see an empty draft, too.
+      draftTextsRef.current.set(id, '')
+      draftAttachmentsRef.current.set(id, [])
+      letUnsentGo(id)
+      retireChatDraftSeed(id)
+      publishLiveDraft(id, '')
+    },
+    [getDraftText, letUnsentGo],
+  )
+
   /** Store every chip in the list that has bytes but no server id yet, one
       at a time and behind any upload already running for the session, then
       park the list. Runs off the composer's event, never awaited by it. */
@@ -5585,6 +5619,8 @@ export function useConversations(
     loadActivityEntries,
     ensureSession,
     setDraftText,
+    letGoOfDraft,
+    startArrived,
     getDraftText,
     setDraftAttachments,
     getDraftAttachments,

@@ -156,7 +156,11 @@ function base(): URL {
 
 async function request<T>(
   path: string,
-  init: { method?: 'GET' | 'POST' | 'DELETE'; body?: unknown } = {},
+  init: {
+    method?: 'GET' | 'POST' | 'DELETE'
+    body?: unknown
+    signal?: AbortSignal
+  } = {},
 ): Promise<T> {
   let res: Response
   try {
@@ -171,6 +175,7 @@ async function request<T>(
           : { 'content-type': 'application/json' }),
       },
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+      signal: init.signal,
     })
   } catch {
     throw new CloudError(0, 'OFFLINE', 'This ADE’s worker isn’t answering.')
@@ -216,8 +221,11 @@ export const cloud = {
     ).computers,
   sizes: (teamId: string) =>
     request<ComputerSizes>(`cloud/teams/${team(teamId)}/computer-sizes`),
-  computer: (teamId: string, id: string) =>
-    request<CloudComputer>(`cloud/teams/${team(teamId)}/computers/${team(id)}`),
+  computer: (teamId: string, id: string, signal?: AbortSignal) =>
+    request<CloudComputer>(
+      `cloud/teams/${team(teamId)}/computers/${team(id)}`,
+      { signal },
+    ),
   create: (teamId: string, name: string, size: ComputerSize) =>
     request<CloudComputer>(`cloud/teams/${team(teamId)}/computers`, {
       method: 'POST',

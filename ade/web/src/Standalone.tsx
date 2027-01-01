@@ -88,6 +88,7 @@ export function Standalone({
           ) : null}
         </div>
         <ExtOverlays />
+        {/* Settings can open another engine from here too. */}
         <EngineHost />
         {settingsOpen ? (
           <ConfigurationOverlay

@@ -104,6 +104,30 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **Settings › Engines.** A page for every engine this browser knows, with its address and whether
+  it answers. Name the engine you're on once and every device that opens it shows the name; a name you
+  typed in one browser stays there. An engine can be renamed, get an icon, be pinned to the top or be switched off, which
+  keeps it in the list and out of the header's menu. Its address, access token and namespace can be
+  edited without removing it, so its open chat and pins stay; a saved token is only used for the
+  address it was entered for. The page checks an engine when it opens, when you come back to the
+  window, when one is new or edited and on "Try again", never on a timer. The header's menu leads there with "Manage engines".
+- **Adding an engine leaves you where you are.** "Add" checks it and keeps it in the list, "Add and
+  open" goes there. An address pasted with its token fills both fields, and one you have already is
+  offered to open. Before a tab moves to an engine that isn't at this machine's own address for the
+  first time you are asked, with the whole address, and again when that changes. An engine saved
+  earlier is asked about the next time you switch to it.
+- **A new chat can start on another engine.** "Run on" stands at the box of a new chat as soon as
+  this browser has a second engine that is switched on. Your message and files go along as the draft
+  of a new chat there, with the harness and the model if that engine has them (an agent's own model
+  goes first), and the tab opens it. If anything fails you stay, with everything still in the box.
+  The folder, agent, memory, permissions, instructions and skills stay behind: the chat gets what a
+  new one starts with there.
+- **A map of your engines.** From the second engine on, Settings › Engines shows this browser, a line
+  to each engine that says how it is reached (this machine, network, Tailscale, public, iii Cloud)
+  and whether it answers. Click an engine for its details, find one by name, move with the arrow
+  keys, zoom with plus, minus and zero. With more than twelve, those that don't answer or refuse,
+  and those that are switched off, fold into one card each. A narrow or low window, such as a phone's, shows
+  the list alone.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.

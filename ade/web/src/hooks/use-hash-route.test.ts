@@ -93,6 +93,21 @@ describe('workers configuration hash helpers', () => {
     })
   })
 
+  it('reads Engines as a page of its own, not as a worker', () => {
+    expect(
+      workersConfigurationRouteFromHash('#/configuration/engines'),
+    ).toEqual({
+      open: false,
+      configurationId: null,
+      fieldPath: [],
+      engines: true,
+    })
+    expect(
+      workersConfigurationRouteFromHash('#/configuration/workers/engines'),
+    ).toEqual({ open: true, configurationId: 'engines', fieldPath: [] })
+    expect(routeFromHash('#/configuration/engines')).toBe('configuration')
+  })
+
   it('routes canonical and legacy configuration hashes to settings', () => {
     expect(routeFromHash('#/configuration/workers/browser')).toBe(
       'configuration',

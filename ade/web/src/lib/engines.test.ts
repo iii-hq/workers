@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enginePrefix, scopedStorage } from './engine-storage'
 import {
   activeEngineId,
   activeSavedEngine,
+  changeEngine,
   defaultEngineName,
   engineChoices,
   engineKind,
@@ -18,9 +19,11 @@ import {
   removeSavedEngine,
   setActiveEngine,
   setEngineTrust,
+  subscribeEngines,
   takeArriving,
   upsertSavedEngine,
 } from './engines'
+import { loadUnsentChats, unsentChatIds } from './unsent-chats'
 
 const cloud = {
   id: 'engine-cloud',
@@ -207,6 +210,16 @@ describe('saved engines', () => {
 })
 
 describe('per-engine storage', () => {
+  it('keeps files of unsent chats on every engine without listing their drafts here', () => {
+    const other = scopedStorage(localStorage, enginePrefix('other'))
+    const record = (id: string) =>
+      JSON.stringify({ id, text: 'draft', createdAt: 1 })
+    localStorage.setItem('iii-unsent-chat:here', record('here'))
+    other.setItem('iii-unsent-chat:there', record('there'))
+    expect(unsentChatIds()).toEqual(new Set(['here', 'there']))
+    expect(loadUnsentChats().map((chat) => chat.id)).toEqual(['here'])
+  })
+
   it('keeps each engine’s keys apart and the person’s preferences shared', () => {
     const a = scopedStorage(localStorage, enginePrefix('a'))
     const b = scopedStorage(localStorage, enginePrefix('b'))
@@ -269,5 +282,111 @@ describe('iii Cloud computers', () => {
 
   it('calls only iii Cloud hosts cloud', () => {
     expect(engineKind('wss://acme.iii.dev/_iii/ws')).toBe('remote')
+  })
+})
+
+describe('how this browser lists an engine', () => {
+  const names = () => engineChoices().map((c) => c.name)
+
+  it('puts pinned engines right after home, each group as added', () => {
+    upsertSavedEngine(cloud)
+    upsertSavedEngine(local)
+    changeEngine(local.id, { pinned: true })
+    expect(names()).toEqual([
+      'This ADE’s engine',
+      'Local engine 49241',
+      'Staging',
+    ])
+    changeEngine(local.id, { pinned: false })
+    expect(names()[1]).toBe('Staging')
+  })
+
+  it('names an engine, and gives it back the name it has without one', () => {
+    upsertSavedEngine(cloud)
+    expect(changeEngine(cloud.id, { name: ' Prod ' })).toBe(true)
+    expect(loadSavedEngines()[0]).toEqual({ ...cloud, name: 'Prod' })
+    changeEngine(cloud.id, { name: '' })
+    expect(names()[1]).toBe('acme.iii.cloud')
+  })
+
+  it('names the home engine too, which is not in the list', () => {
+    changeEngine(HOME_ENGINE_ID, { name: 'Studio' })
+    changeEngine(HOME_ENGINE_ID, { icon: 'mac-studio' })
+    expect(engineChoices()[0]).toMatchObject({
+      name: 'Studio',
+      icon: 'mac-studio',
+      renamed: true,
+    })
+    expect(loadSavedEngines()).toEqual([])
+    changeEngine(HOME_ENGINE_ID, { name: '', icon: null })
+    expect(engineChoices()[0]).toMatchObject({
+      name: 'This ADE’s engine',
+      icon: 'desktop',
+    })
+    expect(engineChoices()[0]).not.toHaveProperty('renamed')
+    localStorage.setItem('iii-engine-home', '{"name":3,"icon":"toaster"}')
+    expect(engineChoices()[0]).toMatchObject({ icon: 'desktop' })
+  })
+
+  it('shows the icon of the kind until another is picked', () => {
+    upsertSavedEngine({ ...cloud, url: 'ws://10.0.0.2:1' })
+    const icon = () => engineChoices()[1].icon
+    expect(icon()).toBe('server')
+    changeEngine(cloud.id, { icon: 'laptop' })
+    expect(icon()).toBe('laptop')
+    changeEngine(cloud.id, { icon: null })
+    expect(icon()).toBe('server')
+  })
+
+  it('opens no new tab on an engine that is switched off', () => {
+    upsertSavedEngine(local)
+    setActiveEngine(local.id)
+    changeEngine(local.id, { off: true })
+    // The tab that is on it stays.
+    expect(activeEngineId()).toBe(local.id)
+    sessionStorage.clear()
+    expect(activeEngineId()).toBe(HOME_ENGINE_ID)
+    expect(loadSavedEngines()[0].off).toBe(true)
+  })
+
+  it('says when the browser refused to keep a change', () => {
+    upsertSavedEngine(local)
+    const full = {
+      getItem: (key: string) => localStorage.getItem(key),
+      setItem: () => {
+        throw new DOMException('full', 'QuotaExceededError')
+      },
+    } as unknown as Storage
+    pinRawStores(full, sessionStorage)
+    expect(upsertSavedEngine(cloud)).toBe(false)
+    expect(changeEngine(local.id, { pinned: true })).toBe(false)
+    expect(changeEngine(HOME_ENGINE_ID, { name: 'Studio' })).toBe(false)
+    // Removed in another tab: nothing was refused.
+    expect(changeEngine('gone', { pinned: true })).toBe(true)
+  })
+
+  it('hears of the home engine’s name from another tab', () => {
+    const heard = vi.fn()
+    const off = subscribeEngines(heard)
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'iii-engine-home' }),
+    )
+    window.dispatchEvent(new StorageEvent('storage', { key: 'iii-theme' }))
+    expect(heard).toHaveBeenCalledTimes(1)
+    off()
+  })
+
+  it('takes the waiting answer back when the list refuses the change', () => {
+    upsertSavedEngine(local)
+    const tight = {
+      getItem: (key: string) => localStorage.getItem(key),
+      setItem: (key: string, value: string) => {
+        if (key === 'iii-engines') throw new DOMException('full')
+        localStorage.setItem(key, value)
+      },
+    } as unknown as Storage
+    pinRawStores(tight, sessionStorage)
+    expect(upsertSavedEngine(cloud)).toBe(false)
+    expect(localStorage.getItem('iii-engine-yes')).not.toContain(cloud.id)
   })
 })

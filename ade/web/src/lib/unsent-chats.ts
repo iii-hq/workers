@@ -9,6 +9,7 @@
  */
 import { newSessionId } from '@/lib/session-id'
 import type { Attachment, Conversation } from '@/types/chat'
+import { rawLocalStorage } from './engines'
 import { isKept, markKept } from './unsent-files'
 
 const KEY_PREFIX = 'iii-unsent-chat:'
@@ -156,16 +157,21 @@ export function loadUnsentChats(): UnsentChat[] {
   }
 }
 
-/** The ids of all kept chats. Reads no record, so none counts as heard. */
-export function unsentChatIds(): Set<string> {
+/** IndexedDB holds files for every engine. Protect every chat's files when
+ * sweeping, even on home. Read keys only, never another engine's records. */
+export function unsentChatIds(): Set<string> | null {
   try {
-    return new Set(
-      Object.keys(localStorage)
-        .filter((key) => key.startsWith(KEY_PREFIX))
-        .map((key) => key.slice(KEY_PREFIX.length)),
-    )
+    const store = rawLocalStorage()
+    if (!store) return null
+    const ids = new Set<string>()
+    for (let i = 0; i < store.length; i++) {
+      const key = store.key(i)?.replace(/^iii-engine:[^:]+:/, '')
+      if (key?.startsWith(KEY_PREFIX)) ids.add(key.slice(KEY_PREFIX.length))
+    }
+    return ids
   } catch {
-    return new Set()
+    // Without a list we cannot tell which files are still in use.
+    return null
   }
 }
 

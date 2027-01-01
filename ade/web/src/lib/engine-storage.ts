@@ -16,11 +16,13 @@
 import {
   activeEngineId,
   ENGINE_LIST_KEYS,
+  forgetYes,
   HOME_ENGINE_ID,
   loadSavedEngines,
   pinRawStores,
   pinTabEngine,
   rawLocalStorage,
+  waitingEngineId,
 } from './engines'
 
 /** Engines removed while a page was still writing their keys. */
@@ -171,6 +173,7 @@ export function installEngineStorage(): string {
     return installed
   }
   pinRawStores(local, session)
+  waiting = waitingEngineId()
   const engineId = activeEngineId()
   installed = engineId
   // This tab stays on what it booted on, whatever another tab picks later.
@@ -186,8 +189,19 @@ export function installEngineStorage(): string {
   return engineId
 }
 
+let waiting: string | null = null
+
+/** Read once: the engine this tab was on, whose new address is to be asked
+ *  about. Until then the tab is on home. */
+export function takeWaitingEngine(): string | null {
+  const id = waiting
+  waiting = null
+  return id
+}
+
 /** Drop a removed engine's saved state. */
 export function forgetEngineStorage(engineId: string): void {
+  forgetYes(engineId)
   const local = rawLocalStorage()
   if (!local || engineId === HOME_ENGINE_ID) return
   const prefix = enginePrefix(engineId)

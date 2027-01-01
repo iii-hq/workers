@@ -26,6 +26,7 @@ import { Wordmark } from '@/components/ui/Wordmark'
 import { type AgentEntry, listAgents } from '@/lib/backend/directory-prompts'
 import { requestComposerFocus } from '@/lib/composer-insert'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { useEngineSwitch } from '@/lib/engine-switch'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   fetchOnboardingState,
@@ -149,7 +150,11 @@ export function OnboardingWizardHost() {
   const reduceMotion = useReducedMotion()
   const ctx = useConversationsCtxOptional()
   const live = ctx?.backend.id === 'real'
-  const [open, setOpen] = useState(false)
+  const [wanted, setOpen] = useState(false)
+  // Nothing is set up on this engine while the tab may be leaving it, from
+  // the question on. It opens once the person stays.
+  const switching = useEngineSwitch().phase !== 'idle'
+  const open = wanted && !switching
   const [step, setStep] = useState<WizardStepId>('welcome')
   const [visited, setVisited] = useState<ReadonlySet<WizardStepId>>(
     () => new Set(['welcome']),

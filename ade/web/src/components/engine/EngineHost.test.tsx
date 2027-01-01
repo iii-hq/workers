@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ENGINE_RELOAD_STUCK_MS } from '@/lib/engine-switch'
 import {
+  engineChoices,
   loadSavedEngines,
   pinRawStores,
   type SavedEngine,
@@ -104,6 +105,17 @@ describe('Trust this engine', () => {
       ['Trust this engine: Engine B', 'false'],
       ['Trust this engine: Engine C', 'false'],
     ])
+  })
+
+  it('names the engine as this browser does, with its address', async () => {
+    const name = 'Local engine 49241'
+    upsertSavedEngine({ ...engine, name, given: 'Engine C' })
+    await open()
+    await act(async () => engineUi.askTrust(engineChoices()[1]))
+    expect(engineChoices()[1].name).toBe('Engine C')
+    expect(dialog()?.textContent).toContain(`Trust ${name}?`)
+    expect(dialog()?.textContent).toContain('ws://127.0.0.1:49241')
+    expect(dialog()?.textContent).not.toContain('Engine C')
   })
 
   it('turns on only once the person confirms what it means', async () => {

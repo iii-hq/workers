@@ -97,11 +97,14 @@ export interface SettingsSectionProps
   extends Omit<React.HTMLAttributes<HTMLElement>, 'title'> {
   title: React.ReactNode
   description?: React.ReactNode
+  /** The section's own action, across from its title. */
+  action?: React.ReactNode
 }
 
 export function SettingsSection({
   title,
   description,
+  action,
   className,
   children,
   ...props
@@ -114,7 +117,11 @@ export function SettingsSection({
     <section
       aria-labelledby={titleId}
       aria-describedby={hasDescription ? descriptionId : undefined}
-      className={cn('flex min-w-0 scroll-mt-6 flex-col', className)}
+      className={cn(
+        'flex min-w-0 scroll-mt-6 flex-col',
+        hasContent(action) && 'relative',
+        className,
+      )}
       {...props}
     >
       <h2
@@ -123,10 +130,14 @@ export function SettingsSection({
           'rounded-sm text-base font-semibold leading-6 text-foreground',
           SEARCH_FLASH,
           '[[data-search-flash]>&]:bg-(--search-flash) [[data-search-flash]>&]:shadow-[-8px_0_0_var(--search-flash),8px_0_0_var(--search-flash)]',
+          hasContent(action) && 'pr-32',
         )}
       >
         {title}
       </h2>
+      {hasContent(action) ? (
+        <div className="absolute top-0 right-0 flex items-center">{action}</div>
+      ) : null}
       {hasDescription ? (
         <p
           id={descriptionId}

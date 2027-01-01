@@ -539,7 +539,8 @@ export function useUnsentChats({
 
   // Once, at the start: what a closed tab left behind.
   useEffect(() => {
-    void sweepUnsentFiles(unsentChatIds())
+    const ids = unsentChatIds()
+    if (ids) void sweepUnsentFiles(ids)
   }, [])
 
   /* What another tab of this browser writes, sends or discards. A chat both

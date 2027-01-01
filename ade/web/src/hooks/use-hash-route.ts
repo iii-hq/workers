@@ -27,6 +27,8 @@ export interface WorkersConfigurationRoute {
   open: boolean
   configurationId: string | null
   fieldPath: string[]
+  /** Settings › Engines, a page of its own beside General. */
+  engines?: true
 }
 
 const CLOSED_CONFIGURATION_ROUTE: WorkersConfigurationRoute = {
@@ -34,6 +36,9 @@ const CLOSED_CONFIGURATION_ROUTE: WorkersConfigurationRoute = {
   configurationId: null,
   fieldPath: [],
 }
+
+/** Settings › Engines. */
+export const ENGINES_SETTINGS_HASH = '#/configuration/engines'
 
 const WORKERS_CONFIGURATION_ROOT = '#/configuration/workers'
 const WORKERS_CONFIGURATION_PREFIX = '#/configuration/workers/'
@@ -71,6 +76,9 @@ function parseConfigurationRouteWithPrefix(
 export function workersConfigurationRouteFromHash(
   hash: string,
 ): WorkersConfigurationRoute {
+  if (hash === ENGINES_SETTINGS_HASH || hash === `${ENGINES_SETTINGS_HASH}/`) {
+    return { ...CLOSED_CONFIGURATION_ROUTE, engines: true }
+  }
   // Bare `#/configuration/workers`: the surface is open with nothing
   // selected — the narrow flow's list page.
   if (
@@ -316,6 +324,7 @@ export function useWorkersConfigurationRoute(): [
       const cur = routeRef.current
       if (
         next.open !== cur.open ||
+        next.engines !== cur.engines ||
         next.configurationId !== cur.configurationId ||
         next.fieldPath.join('/') !== cur.fieldPath.join('/')
       ) {

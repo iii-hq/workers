@@ -15,6 +15,7 @@ import {
   useState,
 } from 'react'
 import { flushSync } from 'react-dom'
+import { RunOnPicker } from '@/components/engine/RunOnPicker'
 import { FilesystemAccessDialog } from '@/components/permissions/FilesystemAccessDialog'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
 import { ProjectDot } from '@/components/projects/ProjectDot'
@@ -37,8 +38,10 @@ import { useApprovalSettings } from '@/hooks/use-approval-settings'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import {
+  deriveTitle,
   harnessStartingModel,
   hasOnlyNotices,
+  metadataFor,
   uid,
 } from '@/hooks/use-conversations'
 import { useFilesystemGrants } from '@/hooks/use-filesystem-grants'
@@ -105,7 +108,7 @@ import {
   mergeFiredObservers,
   type SessionObserverInfo,
 } from '@/lib/backend/observers'
-import { NO_PROJECT, tildePath } from '@/lib/backend/projects'
+import { assignProject, NO_PROJECT, tildePath } from '@/lib/backend/projects'
 import {
   type SessionObserverLoader,
   startSessionObserverLoader,
@@ -116,6 +119,7 @@ import type {
   ContextUsageReport,
   QueuedMessagePreview,
 } from '@/lib/backend/types'
+import { carryChat } from '@/lib/carry-draft'
 import { isWaitingOnAnswer, WAITING_ON_ANSWER_LABEL } from '@/lib/chat-activity'
 import {
   AskInSideChatContext,
@@ -158,6 +162,7 @@ import { formatStopReason } from '@/lib/format-stop-reason'
 import {
   ALL_HARNESS_CAPABILITIES,
   compactIsCommand,
+  conversationHarnessId,
   DEFAULT_HARNESS_ID,
   harnessEntry,
   harnessSwitchBlock,
@@ -195,7 +200,11 @@ import {
   slashChip,
 } from '@/lib/slash-commands'
 import { startedByLine } from '@/lib/started-by'
-import { loadLastModel, saveNewChatNoProject } from '@/lib/storage'
+import {
+  loadLastModel,
+  loadNewChatNoProject,
+  saveNewChatNoProject,
+} from '@/lib/storage'
 import { onThinkingLevelChangeRequest } from '@/lib/thinking-level-request'
 import {
   CHAT_FOCUS_DROP_GRACE_MS,
@@ -339,6 +348,7 @@ import {
   turnEstablishedFrom,
 } from './system-prompt-selection'
 import { deriveTurnVisualState } from './turn-visual-state'
+import { useArrivedModel } from './use-arrived-chat'
 import {
   type AwaitingQuestion,
   useAwaitingQuestions,
@@ -359,6 +369,8 @@ import { WelcomeHandoff } from './WelcomeHandoff'
  * bar reshuffles itself between restarts. `context` leads (it is the widest
  * and the most-read), the rest sort by id.
  */
+const ignoreStart = () => {}
+
 function compareChips(a: { id: string }, b: { id: string }): number {
   if (a.id === b.id) return 0
   if (a.id === 'context') return -1
@@ -564,6 +576,8 @@ export function ChatView({
   asideSide = 'right',
 }: ChatViewProps) {
   const readOnly = conversation.sessionMetadata?.read_only === true
+  /** The first send is storing the chat: until it is, it isn't streaming. */
+  const [startingChat, setStartingChat] = useState(false)
   // Beside the title in the header: read-only, or a non-default agent.
   const headerAside = readOnly
     ? 'Read-only'
@@ -757,6 +771,52 @@ export function ChatView({
     conversation.id,
     harnessId,
   ])
+  // An unsent chat that came along from another engine is stored already, but
+  // starts here like any new one: what it lacks, or what this engine doesn't
+  // have, is what a new chat starts with.
+  const arrived =
+    conversationsCtx?.arrivedId === conversation.id &&
+    !side &&
+    !readOnly &&
+    conversation.hydrated !== false &&
+    conversation.started !== true &&
+    conversation.messages.length === 0
+  const startsHere = conversation.draft === true || arrived
+  // A new chat without a folder is created in no project, or the one that
+  // holds the launch folder would take it on its first send. One that arrived
+  // is marked then, also after a reload or a send that didn't get through.
+  const unsentInNoProject =
+    !side &&
+    !readOnly &&
+    chatCaps.projects &&
+    conversation.draft !== true &&
+    conversation.hydrated !== false &&
+    conversation.started !== true &&
+    conversation.messages.every((message) => message.role === 'system') &&
+    conversation.sessionMetadata?.surface === 'console' &&
+    !conversation.parentId &&
+    !conversation.workingDir &&
+    !conversation.projectId
+  const arrivedModel = !arrived
+    ? null
+    : ownModelList
+      ? ownStartingModel
+      : (conversationsCtx?.newChatModel() ?? null)
+  const startArrived = conversationsCtx?.startArrived ?? ignoreStart
+  useArrivedModel({
+    // An agent's own model stands, whatever the list says.
+    id: arrived && !conversation.agentProfile?.model ? conversation.id : null,
+    model: conversation.model ?? null,
+    ready:
+      chatCaps.loaded &&
+      !catalogLoading &&
+      modelOptions.length > 0 &&
+      (ownModelList ||
+        conversationHarnessId(conversation) === DEFAULT_HARNESS_ID),
+    options: modelOptions,
+    startingModel: arrivedModel,
+    onStart: startArrived,
+  })
   // Each answer's footer reads "<harness> · <model>" (D7, D13).
   const replyHarness = useMemo<ReplyHarness | null>(
     () =>
@@ -2436,10 +2496,14 @@ export function ChatView({
   // biome-ignore lint/correctness/useExhaustiveDependencies: harnessFolders re-runs the prefill once the harness's functions register.
   useEffect(() => {
     if (!workingDirEnabled || !harnessReady || !prefillWorkingDir) return
-    if (!conversation.draft || conversation.workingDir != null) return
+    if (!startsHere || conversation.workingDir != null) return
+    // The last new chat here had "No project": this one starts so too.
+    if (arrived && loadNewChatNoProject()) return
     let cancelled = false
     void fetchNewChatWorkingDir().then((dir) => {
-      if (!cancelled && dir) prefillWorkingDir(conversation.id, dir)
+      if (cancelled || !dir) return
+      if (arrived) startArrived(conversation.id, { workingDir: dir })
+      else prefillWorkingDir(conversation.id, dir)
     })
     return () => {
       cancelled = true
@@ -2449,7 +2513,9 @@ export function ChatView({
     harnessReady,
     harnessFolders,
     prefillWorkingDir,
-    conversation.draft,
+    startArrived,
+    startsHere,
+    arrived,
     conversation.workingDir,
     conversation.id,
   ])
@@ -2924,8 +2990,12 @@ export function ChatView({
       // Materialise draft conversations in session-manager before the first
       // write (no-op for existing sessions and mock backends).
       if (backend.id === 'real' && ensureSession) {
+        setStartingChat(true)
         try {
           await ensureSession(conversationId, payload.text)
+          if (unsentInNoProject) {
+            await assignProject([conversationId], NO_PROJECT)
+          }
         } catch (err) {
           // Nothing was sent: the text goes back into the composer (and into
           // the new chat's saved draft) rather than being lost with the error.
@@ -2938,6 +3008,8 @@ export function ChatView({
             ),
           )
           return
+        } finally {
+          setStartingChat(false)
         }
       }
 
@@ -3790,6 +3862,7 @@ export function ChatView({
       approvalSessionMatcher,
       announcer,
       ensureSession,
+      unsentInNoProject,
       isStreaming,
       serverWorking,
       onAppendMessage,
@@ -4807,6 +4880,37 @@ export function ChatView({
         conversation.started === true ||
         !hasOnlyNotices(conversation)))
   const draftHarness = conversation.draft === true
+  // A chat that has started stays where it is, and so does a side chat.
+  const runOn =
+    conversation.draft && !side && backend.id === 'real' && conversationsCtx ? (
+      <RunOnPicker
+        disabled={readOnly || streamingIndicator || startingChat}
+        carry={() =>
+          carryChat(
+            () => {
+              const text = conversationsCtx.getDraftText(conversation.id) ?? ''
+              return {
+                text,
+                title: conversation.titleManual
+                  ? conversation.title
+                  : deriveTitle(text),
+                titleManual: conversation.titleManual,
+                attachments:
+                  conversationsCtx.getDraftAttachments(conversation.id) ?? [],
+                harness: harnessId,
+                // What only this engine knows stays: folder, agent, memory.
+                metadata: metadataFor({
+                  model: conversation.model,
+                  thinkingLevel: conversation.thinkingLevel,
+                  speed: conversation.speed,
+                }),
+              }
+            },
+            (text) => conversationsCtx.letGoOfDraft(conversation.id, text),
+          )
+        }
+      />
+    ) : undefined
   const harnessPicker =
     harnessUi && conversationsCtx ? (
       <HarnessPicker
@@ -4915,7 +5019,7 @@ export function ChatView({
           onAgentProfileChange={(next, options) =>
             conversationsCtx.setAgentProfile(conversation.id, next, options)
           }
-          preselectDefaultAgent={conversation.draft === true && !harnessBlocked}
+          preselectDefaultAgent={startsHere && !harnessBlocked}
           selectionLocked={selectionLocked}
           onPickInNewChat={canHandoff ? setHandoffProfile : undefined}
         />
@@ -5583,6 +5687,7 @@ export function ChatView({
                 showSuggestions={welcome}
                 composerControls={composerControls?.footer}
                 projectControls={composerControls?.project}
+                runOn={runOn}
                 onSubmit={handleSubmit}
                 onStop={handleStop}
                 stopping={stopping}

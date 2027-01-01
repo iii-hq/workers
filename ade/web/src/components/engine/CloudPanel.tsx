@@ -29,9 +29,9 @@ import {
 } from '@/lib/cloud'
 import { switchEngine } from '@/lib/engine-switch'
 import {
-  displayAddress,
-  type EngineChoice,
+  engineChoice,
   loadSavedEngines,
+  NOT_SAVED,
   newEngineId,
   type SavedEngine,
   upsertSavedEngine,
@@ -48,24 +48,17 @@ export function engineForComputer(
   const known = loadSavedEngines().find(
     (e) => e.cloud?.team === teamId && e.cloud.computer === computer.id,
   )
-  if (known) return known
+  // Opening one that was switched off switches it on.
+  if (known) {
+    const { off: _off, ...on } = known
+    return on
+  }
   return {
     id: newEngineId(),
     name: computer.name,
     url: computer.engine_url,
     cloud: { team: teamId, computer: computer.id },
     addedAt: Date.now(),
-  }
-}
-
-function choiceOf(saved: SavedEngine): EngineChoice {
-  return {
-    id: saved.id,
-    name: saved.name,
-    address: displayAddress(saved.url),
-    kind: 'cloud',
-    home: false,
-    saved,
   }
 }
 
@@ -283,6 +276,9 @@ function SignedIn({
   const teamId = session.team_id ?? teams[0]?.id ?? null
   const [computers, setComputers] = useState<CloudComputer[] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  /** The browser refused to keep the engine that was to be opened. Not an
+   *  error of the list, whose next answer would clear it. */
+  const [unsaved, setUnsaved] = useState(false)
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [size, setSize] = useState<ComputerSize>('small')
@@ -304,22 +300,31 @@ function SignedIn({
     [],
   )
 
+  /** Questions for the list, and the newest one answered: an answer that is
+   *  older than what shows changes nothing. */
+  const asked = useRef(0)
+  const answered = useRef(0)
   const list = useCallback(async () => {
     if (!teamId) return
-    const asked = teamId
+    const mine = ++asked.current
+    const counts = () => {
+      if (!current(teamId) || mine < answered.current) return false
+      answered.current = mine
+      return true
+    }
     try {
-      const found = await cloud.computers(asked)
-      if (!current(asked)) return
+      const found = await cloud.computers(teamId)
+      if (!counts()) return
       setComputers(found)
       setError(null)
     } catch (e) {
-      if (!current(asked)) return
-      setError(errorText(e))
+      if (counts()) setError(errorText(e))
     }
   }, [teamId, current])
 
   useEffect(() => {
     setComputers(null)
+    setUnsaved(false)
     void list()
   }, [list])
 
@@ -352,12 +357,18 @@ function SignedIn({
     return () => window.clearInterval(timer)
   }, [settling, list])
 
-  const open = (c: CloudComputer, team = teamId) => {
-    if (!team) return
+  /** Whether the tab is on its way there. */
+  const open = (c: CloudComputer, team = teamId): boolean => {
+    if (!team) return false
     const saved = engineForComputer(team, c)
-    upsertSavedEngine(saved)
+    if (!upsertSavedEngine(saved)) {
+      setUnsaved(true)
+      return false
+    }
+    setUnsaved(false)
     onDone()
-    void switchEngine(choiceOf(saved), { start: c.state !== 'running' })
+    void switchEngine(engineChoice(saved), { start: c.state !== 'running' })
+    return true
   }
 
   const create = async () => {
@@ -367,16 +378,28 @@ function SignedIn({
       setError('Use small letters, digits and single dashes, like my-dev.')
       return
     }
-    const asked = teamId
+    const team = teamId
     setSubmitting(true)
     setError(null)
+    setUnsaved(false)
     try {
-      const made = await cloud.create(asked, wanted, size)
+      const made = await cloud.create(team, wanted, size)
       // Panel gone or team changed: the computer is made, but opening it
       // now would switch engines behind the person's back.
-      if (current(asked)) open(made, asked)
+      if (current(team) && !open(made, team)) {
+        // It is made: show it in the list, so nobody makes a second one.
+        setComputers((was) => [
+          ...(was ?? []).filter((c) => c.id !== made.id),
+          made,
+        ])
+        setCreating(false)
+        setName('')
+        // What was asked before it was made would drop it again.
+        answered.current = asked.current + 1
+        void list()
+      }
     } catch (e) {
-      if (current(asked)) setError(errorText(e))
+      if (current(team)) setError(errorText(e))
     } finally {
       if (mounted.current) setSubmitting(false)
     }
@@ -616,6 +639,7 @@ function SignedIn({
           </div>
         </fieldset>
       ) : null}
+      {unsaved ? <PanelAlert message={NOT_SAVED} /> : null}
       {error ? (
         <PanelAlert message={error} onRetry={() => void list()} />
       ) : null}
