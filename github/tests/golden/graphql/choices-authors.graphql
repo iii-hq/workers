@@ -1,0 +1,6 @@
+query($search: String, $o0: String!, $n0: String!, $o1: String!, $n1: String!) {
+  rateLimit { limit remaining resetAt }
+  r0: repository(owner: $o0, name: $n0) { found: mentionableUsers(first: 100, query: $search) { totalCount nodes { ...Somebody } } }
+  r1: repository(owner: $o1, name: $n1) { found: mentionableUsers(first: 100, query: $search) { totalCount nodes { ...Somebody } } }
+}
+fragment Somebody on Actor { __typename login avatarUrl ... on User { name } }

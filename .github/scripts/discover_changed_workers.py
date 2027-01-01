@@ -168,6 +168,9 @@ SHARED_TEST_SUPPORT = {
     # Its built-in `iii` is the harness's own prompt, word for word, and a test holds the two together.
     "harness/prompts/default.txt": ("iii-directory",),
     "fp/src/": ("workflow",),
+    # The format of <worker>::items::*: each worker that answers it runs the shared
+    # schema and vectors on its own answers.
+    "docs/sops/items-for-pages/": ("github",),
 }
 
 # Shared JS packages (packages/<dir>/) whose code ends up INSIDE a worker's

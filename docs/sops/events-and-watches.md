@@ -8,9 +8,9 @@ chat watch one thing until it is done.
 `cron::on-tick`, `state::on-changed` and `email::on-new-mail` are events, and
 `github::pr::*` is the first watch. They are older than this page and do not
 keep all of it. Among other things, none of the three events has an `event_id`,
-`state` and `email` carry content, and `github::pr::on-event` by default also
-reports what needs nobody and the account's own comments, and does not say why
-a watch ended. Follow the rules below, not those details.
+`state` and `email` carry content, and `github::pr::on-event` has a `kind` and
+a `category` for the whole event beside its `items`. Follow the rules below,
+not those details.
 
 ## Events
 
@@ -78,7 +78,9 @@ answers for all watches at once. An observer may filter on more, such as
 | Is for another thing | Refuses |
 
 Keep an ended watch for a while (a week is a good number), so that
-`watch-status` can still say why it ended.
+`watch-status` can still say why it ended. For a `watch_id` that it does not
+know, `watch-status` fails with the code `watch_not_found`, and with that code
+for nothing else: whoever shows a watch takes it for gone then.
 
 **Answer of `watch`, `unwatch` and `watch-status`:**
 
@@ -87,6 +89,7 @@ Keep an ended watch for a while (a week is a good number), so that
 | `watch_id`, and what names the thing | What was asked for |
 | `title` | What a person calls the thing, such as `acme/shop#12` or `a thread in #orders`. A page shows it as it is and guesses no name from other fields. Leave out what is private, such as an address or a subject |
 | `status` | `preparing`, `active`, `completed` (the thing is done), `expired` or `stopped`. A worker may add states of its own, such as a cleanup that is still running |
+| `expires_at` | When the watch ends at the latest |
 | `stopped_because` | Once it has ended: `done`, `expired`, `unwatched`, `no_observer`, `unreadable` or `no_progress` |
 | `snapshot` | The thing's state at the last look |
 | `health` | The last read error, if any, and what the watch still waits for |

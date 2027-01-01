@@ -1,14 +1,19 @@
 query($owner: String!, $name: String!, $number: Int!) {
+  rateLimit { limit remaining resetAt }
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    headRefOid changedFiles
+    state headRefOid baseRefName baseRefOid changedFiles
+    mergeCommit { oid parents(first: 1) { nodes { oid } } }
+    locked repository { isArchived viewerPermission } autoMergeRequest { mergeMethod }
+    unsent: reviews(states: [PENDING], first: 1) { totalCount }
     files(first: 100) { nodes { path viewerViewedState } pageInfo { hasNextPage endCursor } }
-    reviewThreads(first: 100) { ...Threads }
+    reviewThreads(first: 100) { totalCount ...Threads }
   } }
 }
 fragment Who on Actor { __typename login ... on User { name } }
 fragment Threads on PullRequestReviewThreadConnection { nodes {
-  isResolved isOutdated path line startLine originalLine diffSide
+  id isResolved isOutdated path line startLine originalLine originalStartLine diffSide startDiffSide subjectType viewerCanResolve viewerCanUnresolve
   comments(first: 30) { totalCount nodes {
-    fullDatabaseId author { ...Who } body createdAt diffHunk pullRequestReview { fullDatabaseId }
+    id fullDatabaseId author { ...Who } body createdAt diffHunk pullRequestReview { fullDatabaseId }
+    isMinimized minimizedReason viewerDidAuthor viewerCanUpdate viewerCanDelete
   } }
 } }

@@ -15,6 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::steps::unsent;
 use super::writes::{HEAD_MOVED, whole_commit};
 use crate::config::Config;
 use crate::events::{MAX_ARGS, truncate};
@@ -153,8 +154,8 @@ fn refused(code: &'static str, why: impl std::fmt::Display) -> Error {
 
 /// One look or one write. When GitHub keeps a part of the answer back, that is
 /// why there is none.
-async fn ask(cfg: &Config, repo: &Repo, document: &str, vars: Value) -> Result<Value, Error> {
-    let got = graphql(cfg, repo.host.as_deref(), document, vars).await?;
+pub(crate) async fn ask(cfg: &Config, repo: &Repo, doc: &str, vars: Value) -> Result<Value, Error> {
+    let got = graphql(cfg, repo.host.as_deref(), doc, vars).await?;
     let Some(problem) = got.problems.first() else {
         return Ok(got.data);
     };
@@ -190,7 +191,8 @@ pub(crate) async fn branch(cfg: &Config, r: &BranchRequest) -> Result<BranchResp
         },
     };
     let vars = json!({ "owner": repo.owner, "name": repo.name, "from": from });
-    let found = &ask(cfg, &repo, START_QUERY, vars).await?["repository"];
+    let found = ask(cfg, &repo, START_QUERY, vars).await.map_err(unsent)?;
+    let found = &found["repository"];
     let Some(start) = found["start"]["oid"].as_str() else {
         let from = r.from.as_ref().map_or("commit", |f| f.as_str());
         return Err(refused(
@@ -210,7 +212,7 @@ pub(crate) async fn branch(cfg: &Config, r: &BranchRequest) -> Result<BranchResp
 
 /// A path as git keeps one. GitHub answers any other with words about a
 /// deletion that nobody asked for.
-fn is_path(path: &str) -> bool {
+pub(crate) fn is_path(path: &str) -> bool {
     !path.contains('\0')
         && path
             .split('/')
@@ -282,7 +284,8 @@ pub(crate) async fn commit(cfg: &Config, r: &CommitRequest) -> Result<CommitResp
 
     let name = format!("refs/heads/{branch}");
     let vars = json!({ "owner": repo.owner, "name": repo.name, "branch": name });
-    let found = &ask(cfg, &repo, TIP_QUERY, vars).await?["repository"];
+    let found = ask(cfg, &repo, TIP_QUERY, vars).await.map_err(unsent)?;
+    let found = &found["repository"];
     let Some(tip) = found["ref"]["target"]["oid"].as_str() else {
         let why = format_args!("{} has no branch {branch}", repo.full());
         return Err(refused("not_found", why));

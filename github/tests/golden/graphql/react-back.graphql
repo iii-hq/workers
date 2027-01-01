@@ -1,0 +1,3 @@
+mutation($id: ID!, $content: ReactionContent!) {
+  removeReaction(input: { subjectId: $id, content: $content }) { clientMutationId }
+}

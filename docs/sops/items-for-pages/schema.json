@@ -1,0 +1,644 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "What <worker>::items::* answers",
+  "description": "docs/sops/items-for-pages.md says what each field means. Each answer is under `definitions` by its function. A field that is not named here is allowed: a page passes it over.",
+  "definitions": {
+    "text": {
+      "description": "A text that is there. A field without one is left out: never null, and never an empty text.",
+      "type": "string",
+      "minLength": 1
+    },
+    "kind": { "type": "string", "enum": ["pull_request", "issue"] },
+    "person": {
+      "description": "`id` is what filters and writes take.",
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "$ref": "#/definitions/text" },
+        "name": { "$ref": "#/definitions/text" },
+        "avatar_url": { "$ref": "#/definitions/text" }
+      }
+    },
+    "place": {
+      "type": "object",
+      "required": ["host", "scope"],
+      "properties": { "host": { "$ref": "#/definitions/text" }, "scope": { "$ref": "#/definitions/text" } }
+    },
+    "problem": {
+      "description": "`message` is a sentence for a person.",
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "not_signed_in",
+            "forbidden",
+            "missing_scope",
+            "saml",
+            "not_found",
+            "rate_limited",
+            "unavailable",
+            "timeout",
+            "unsupported",
+            "invalid"
+          ]
+        },
+        "message": { "$ref": "#/definitions/text" },
+        "source": { "$ref": "#/definitions/text" },
+        "place": { "$ref": "#/definitions/text" },
+        "account": { "$ref": "#/definitions/text" },
+        "retry_at": { "type": "string", "format": "date-time" },
+        "sign_in_url": { "$ref": "#/definitions/text" }
+      }
+    },
+    "late": {
+      "description": "This is an older answer, and why.",
+      "type": "object",
+      "required": ["since", "problem"],
+      "properties": {
+        "since": { "type": "string", "format": "date-time" },
+        "problem": { "$ref": "#/definitions/problem" }
+      }
+    },
+    "item": {
+      "description": "A pull request or an issue, as a list shows it.",
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "provider",
+        "host",
+        "scope",
+        "key",
+        "label",
+        "url",
+        "title",
+        "state",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "id": { "$ref": "#/definitions/text" },
+        "kind": { "$ref": "#/definitions/kind" },
+        "provider": { "$ref": "#/definitions/text" },
+        "host": { "$ref": "#/definitions/text" },
+        "scope": { "$ref": "#/definitions/text" },
+        "key": { "$ref": "#/definitions/text" },
+        "label": { "$ref": "#/definitions/text" },
+        "url": { "$ref": "#/definitions/text" },
+        "title": { "$ref": "#/definitions/text" },
+        "state": {
+          "type": "object",
+          "required": ["category"],
+          "properties": {
+            "category": { "type": "string", "enum": ["open", "draft", "merged", "closed"] },
+            "name": { "$ref": "#/definitions/text" }
+          }
+        },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "checks": {
+          "type": "object",
+          "required": ["total", "passed", "failed", "running"],
+          "properties": {
+            "total": { "type": "integer", "minimum": 0 },
+            "passed": { "type": "integer", "minimum": 0 },
+            "failed": { "type": "integer", "minimum": 0 },
+            "running": { "type": "integer", "minimum": 0 },
+            "waiting": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "stack": {
+          "type": "object",
+          "required": ["id", "size"],
+          "properties": {
+            "id": { "$ref": "#/definitions/text" },
+            "size": { "type": "integer", "minimum": 0 },
+            "position": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "ref": { "$ref": "#/definitions/text" },
+        "account": { "$ref": "#/definitions/text" },
+        "author": { "$ref": "#/definitions/person" },
+        "assignees": { "type": "array", "items": { "$ref": "#/definitions/person" } },
+        "comments": { "type": "integer", "minimum": 0 },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "properties": { "name": { "$ref": "#/definitions/text" }, "color": { "$ref": "#/definitions/text" } }
+          }
+        },
+        "branch": {
+          "type": "object",
+          "required": ["head", "base", "head_sha"],
+          "properties": {
+            "head": { "$ref": "#/definitions/text" },
+            "base": { "$ref": "#/definitions/text" },
+            "head_sha": { "$ref": "#/definitions/text" },
+            "base_sha": { "$ref": "#/definitions/text" },
+            "fork": { "type": "boolean" }
+          }
+        },
+        "review": {
+          "type": "object",
+          "required": ["state"],
+          "properties": {
+            "state": { "type": "string", "enum": ["approved", "changes_requested", "waiting", "none"] },
+            "left": { "type": "integer", "minimum": 0 },
+            "wants_me": { "type": "boolean" }
+          }
+        },
+        "merge": {
+          "type": "object",
+          "required": ["state"],
+          "properties": {
+            "state": { "type": "string", "enum": ["ready", "conflict", "waiting", "blocked", "unknown"] },
+            "name": { "$ref": "#/definitions/text" },
+            "auto": { "type": "object", "properties": { "method": { "$ref": "#/definitions/text" } } },
+            "queue": {
+              "type": "object",
+              "required": ["position", "state"],
+              "properties": {
+                "position": { "type": "integer", "minimum": 1 },
+                "state": { "$ref": "#/definitions/text" }
+              }
+            }
+          }
+        },
+        "waits_for": {
+          "description": "Null when there is nothing to say. Left out only by a worker that doesn't know this field.",
+          "enum": ["conflict", "failed_checks", "changes_requested", "draft", "my_review", "running_checks", "review", "behind", "queue", "checks", "ready", "blocked", null]
+        },
+        "size": {
+          "type": "object",
+          "required": ["additions", "deletions", "files"],
+          "properties": {
+            "additions": { "type": "integer", "minimum": 0 },
+            "deletions": { "type": "integer", "minimum": 0 },
+            "files": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "private": { "type": "boolean" },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "value"],
+            "properties": { "name": { "$ref": "#/definitions/text" }, "value": { "$ref": "#/definitions/text" } }
+          }
+        }
+      }
+    },
+    "written": {
+      "description": "What somebody wrote, in the markup of the service. `cut`: this is only the start. `uploads_url`: what a link that begins with `/uploads/` is put behind.",
+      "type": "object",
+      "required": ["markup", "value"],
+      "properties": {
+        "markup": { "$ref": "#/definitions/text" },
+        "value": { "type": "string" },
+        "base_url": { "$ref": "#/definitions/text" },
+        "uploads_url": { "$ref": "#/definitions/text" },
+        "cut": { "type": "boolean" }
+      }
+    },
+    "on": {
+      "description": "Where a thread on the code is.",
+      "type": "object",
+      "required": ["path", "head_sha"],
+      "properties": {
+        "path": { "$ref": "#/definitions/text" },
+        "head_sha": { "$ref": "#/definitions/text" },
+        "old_path": { "$ref": "#/definitions/text" },
+        "old_line": { "type": "integer", "minimum": 1 },
+        "new_line": { "type": "integer", "minimum": 1 },
+        "start_old_line": { "type": "integer", "minimum": 1 },
+        "start_new_line": { "type": "integer", "minimum": 1 },
+        "outdated": { "type": "boolean" },
+        "version": { "$ref": "#/definitions/text" }
+      }
+    },
+    "blocked": {
+      "description": "`why` is a sentence for a person.",
+      "type": "object",
+      "required": ["why"],
+      "properties": { "why": { "$ref": "#/definitions/text" }, "name": { "$ref": "#/definitions/text" } }
+    },
+    "need": {
+      "description": "What has to be filled in. `field` can have dots: `fields.due` is `{ fields: { due } }`. `removes`: what is named there is taken away.",
+      "type": "object",
+      "required": ["field", "name", "required"],
+      "properties": {
+        "field": { "$ref": "#/definitions/text" },
+        "name": { "$ref": "#/definitions/text" },
+        "required": { "type": "boolean" },
+        "values": { "type": "array", "items": { "$ref": "#/definitions/text" } },
+        "value": {},
+        "of": { "$ref": "#/definitions/text" },
+        "removes": { "type": "boolean" }
+      }
+    },
+    "choice": {
+      "description": "With `input` it brings its own part. Without, its `id` goes into the first of the action's `needs`.",
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "$ref": "#/definitions/text" },
+        "name": { "$ref": "#/definitions/text" },
+        "input": { "type": "object" },
+        "needs": { "type": "array", "items": { "$ref": "#/definitions/need" } },
+        "blocked": { "$ref": "#/definitions/blocked" }
+      }
+    },
+    "action": {
+      "description": "What can be done now. `input` is the part that is fixed.",
+      "type": "object",
+      "required": ["action", "function_id", "input", "asks"],
+      "properties": {
+        "action": { "$ref": "#/definitions/text" },
+        "function_id": { "$ref": "#/definitions/text" },
+        "input": { "type": "object" },
+        "asks": { "type": "boolean" },
+        "queues": { "type": "boolean" },
+        "also": { "type": "array", "items": { "$ref": "#/definitions/text" } },
+        "blocked": { "$ref": "#/definitions/blocked" },
+        "choices": { "type": "array", "items": { "$ref": "#/definitions/choice" } },
+        "needs": { "type": "array", "items": { "$ref": "#/definitions/need" } }
+      }
+    },
+    "talk": {
+      "description": "An entry of the conversation.",
+      "type": "object",
+      "required": ["id", "at", "kind"],
+      "properties": {
+        "id": { "$ref": "#/definitions/text" },
+        "at": { "type": "string", "format": "date-time" },
+        "kind": { "type": "string", "enum": ["comment", "review", "event", "thread", "commit"] },
+        "who": { "$ref": "#/definitions/person" },
+        "body": { "$ref": "#/definitions/written" },
+        "name": { "$ref": "#/definitions/text" },
+        "sha": { "$ref": "#/definitions/text" },
+        "hidden": { "$ref": "#/definitions/text" },
+        "on": { "$ref": "#/definitions/on" },
+        "resolved": { "type": "boolean" },
+        "replies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "at", "body"],
+            "properties": {
+              "id": { "$ref": "#/definitions/text" },
+              "at": { "type": "string", "format": "date-time" },
+              "body": { "$ref": "#/definitions/written" },
+              "who": { "$ref": "#/definitions/person" },
+              "hidden": { "$ref": "#/definitions/text" },
+              "can": { "type": "array", "items": { "$ref": "#/definitions/action" } }
+            }
+          }
+        },
+        "more": { "type": "integer", "minimum": 0 },
+        "can": { "type": "array", "items": { "$ref": "#/definitions/action" } }
+      }
+    },
+    "sources": {
+      "description": "The answer of `sources`.",
+      "type": "object",
+      "required": ["sources"],
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "provider", "name", "host", "kinds", "states", "filters", "sorts"],
+            "properties": {
+              "id": { "$ref": "#/definitions/text" },
+              "provider": { "$ref": "#/definitions/text" },
+              "name": { "$ref": "#/definitions/text" },
+              "host": { "$ref": "#/definitions/text" },
+              "kinds": { "type": "array", "items": { "$ref": "#/definitions/kind" } },
+              "states": {
+                "type": "array",
+                "items": { "type": "string", "enum": ["open", "closed", "merged", "all"] }
+              },
+              "filters": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": ["author", "assignee", "reviewer", "labels", "not_labels", "draft", "review", "checks"]
+                }
+              },
+              "sorts": { "type": "array", "items": { "type": "string", "enum": ["updated", "created", "oldest"] } },
+              "account": { "$ref": "#/definitions/text" },
+              "me": { "$ref": "#/definitions/text" },
+              "views": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["id", "name"],
+                  "properties": { "id": { "$ref": "#/definitions/text" }, "name": { "$ref": "#/definitions/text" } }
+                }
+              },
+              "problem": { "$ref": "#/definitions/problem" }
+            }
+          }
+        },
+        "problems": { "type": "array", "items": { "$ref": "#/definitions/problem" } }
+      }
+    },
+    "list_request": {
+      "description": "What `list` takes.",
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "$ref": "#/definitions/kind" },
+        "sources": { "type": "array", "items": { "$ref": "#/definitions/text" } },
+        "places": { "type": "array", "items": { "$ref": "#/definitions/text" } },
+        "mine": { "type": "string", "enum": ["author", "review", "assignee", "any"] },
+        "state": { "type": "string", "enum": ["open", "closed", "merged", "all"] },
+        "filters": {
+          "type": "object",
+          "properties": {
+            "author": { "$ref": "#/definitions/text" },
+            "assignee": { "$ref": "#/definitions/text" },
+            "reviewer": { "$ref": "#/definitions/text" },
+            "labels": { "type": "array", "items": { "$ref": "#/definitions/text" } },
+            "not_labels": { "type": "array", "items": { "$ref": "#/definitions/text" } },
+            "draft": { "type": "boolean" },
+            "review": { "type": "string", "enum": ["approved", "changes_requested", "waiting", "none"] },
+            "checks": { "type": "string", "enum": ["passed", "failed", "running"] }
+          }
+        },
+        "search": { "type": "string" },
+        "view": { "$ref": "#/definitions/text" },
+        "sort": { "type": "string", "enum": ["updated", "created", "oldest"] },
+        "cursor": { "$ref": "#/definitions/text" },
+        "limit": { "type": "integer", "minimum": 1 },
+        "fresh": { "type": "boolean" }
+      }
+    },
+    "list": {
+      "description": "The answer of `list`.",
+      "type": "object",
+      "required": ["items", "problems", "unsupported", "read_at", "refresh_after_ms"],
+      "properties": {
+        "items": { "type": "array", "items": { "$ref": "#/definitions/item" } },
+        "problems": { "type": "array", "items": { "$ref": "#/definitions/problem" } },
+        "unsupported": { "type": "array", "items": { "$ref": "#/definitions/text" } },
+        "read_at": { "type": "string", "format": "date-time" },
+        "refresh_after_ms": { "type": "integer", "minimum": 1 },
+        "next": { "$ref": "#/definitions/text" },
+        "total": { "type": "integer", "minimum": 0 },
+        "late": { "$ref": "#/definitions/late" }
+      }
+    },
+    "read_request": {
+      "description": "What `read` takes.",
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "$ref": "#/definitions/text" },
+        "account": { "$ref": "#/definitions/text" },
+        "before": { "$ref": "#/definitions/text" },
+        "fresh": { "type": "boolean" }
+      }
+    },
+    "read": {
+      "description": "The answer of `read`.",
+      "type": "object",
+      "required": ["item", "body", "talk", "can", "unread", "problems", "read_at", "refresh_after_ms"],
+      "properties": {
+        "item": { "$ref": "#/definitions/item" },
+        "body": { "$ref": "#/definitions/written" },
+        "talk": { "type": "array", "items": { "$ref": "#/definitions/talk" } },
+        "can": { "type": "array", "items": { "$ref": "#/definitions/action" } },
+        "unread": { "type": "array", "items": { "$ref": "#/definitions/text" } },
+        "problems": { "type": "array", "items": { "$ref": "#/definitions/problem" } },
+        "read_at": { "type": "string", "format": "date-time" },
+        "refresh_after_ms": { "type": "integer", "minimum": 1 },
+        "earlier": { "$ref": "#/definitions/text" },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "name", "state"],
+            "properties": {
+              "id": { "$ref": "#/definitions/text" },
+              "name": { "$ref": "#/definitions/text" },
+              "state": { "type": "string", "enum": ["passed", "failed", "running", "waiting", "skipped"] },
+              "group": { "$ref": "#/definitions/text" },
+              "name_of_state": { "$ref": "#/definitions/text" },
+              "url": { "$ref": "#/definitions/text" },
+              "optional": { "type": "boolean" },
+              "required": { "type": "boolean" }
+            }
+          }
+        },
+        "approvals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["by"],
+            "properties": {
+              "by": { "type": "array", "items": { "$ref": "#/definitions/person" } },
+              "name": { "$ref": "#/definitions/text" },
+              "needed": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "reviewers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["who"],
+            "properties": {
+              "who": { "$ref": "#/definitions/person" },
+              "state": { "type": "string", "enum": ["approved", "changes_requested", "waiting", "none"] }
+            }
+          }
+        },
+        "ties": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["relation", "item"],
+            "properties": {
+              "relation": {
+                "type": "string",
+                "enum": ["closes", "closed_by", "blocks", "blocked_by", "parent", "child", "relates"]
+              },
+              "item": {
+                "type": "object",
+                "required": ["id", "label", "url", "title"],
+                "properties": {
+                  "id": { "$ref": "#/definitions/text" },
+                  "label": { "$ref": "#/definitions/text" },
+                  "url": { "$ref": "#/definitions/text" },
+                  "title": { "$ref": "#/definitions/text" },
+                  "state": {
+                    "type": "object",
+                    "required": ["category"],
+                    "properties": {
+                      "category": { "type": "string", "enum": ["open", "draft", "merged", "closed"] },
+                      "name": { "$ref": "#/definitions/text" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "more": { "type": "integer", "minimum": 0 },
+        "milestone": {
+          "type": "object",
+          "required": ["id", "title"],
+          "properties": { "id": { "$ref": "#/definitions/text" }, "title": { "$ref": "#/definitions/text" } }
+        },
+        "late": { "$ref": "#/definitions/late" }
+      }
+    },
+    "files_request": {
+      "description": "What `files` takes.",
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "$ref": "#/definitions/text" },
+        "head_sha": { "$ref": "#/definitions/text" },
+        "commit": { "$ref": "#/definitions/text" },
+        "after": { "$ref": "#/definitions/text" },
+        "path": { "$ref": "#/definitions/text" },
+        "patches": { "type": "boolean" },
+        "fresh": { "type": "boolean" }
+      }
+    },
+    "files": {
+      "description": "The answer of `files`.",
+      "type": "object",
+      "required": ["head_sha", "files", "threads", "problems", "read_at", "refresh_after_ms"],
+      "properties": {
+        "head_sha": { "$ref": "#/definitions/text" },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "status"],
+            "properties": {
+              "path": { "$ref": "#/definitions/text" },
+              "status": {
+                "type": "string",
+                "enum": ["added", "removed", "modified", "renamed", "copied", "changed"]
+              },
+              "was": { "$ref": "#/definitions/text" },
+              "additions": { "type": "integer", "minimum": 0 },
+              "deletions": { "type": "integer", "minimum": 0 },
+              "patch": { "$ref": "#/definitions/text" },
+              "no_patch": { "type": "string", "enum": ["none", "too_big"] },
+              "url": { "$ref": "#/definitions/text" },
+              "viewed": { "type": "boolean" },
+              "changed_since": { "type": "boolean" },
+              "open_threads": { "type": "integer", "minimum": 0 },
+              "can": { "type": "array", "items": { "$ref": "#/definitions/action" } }
+            }
+          }
+        },
+        "threads": { "type": "array", "items": { "$ref": "#/definitions/talk" } },
+        "problems": { "type": "array", "items": { "$ref": "#/definitions/problem" } },
+        "read_at": { "type": "string", "format": "date-time" },
+        "refresh_after_ms": { "type": "integer", "minimum": 1 },
+        "version": { "$ref": "#/definitions/text" },
+        "total": { "type": "integer", "minimum": 0 },
+        "next": { "$ref": "#/definitions/text" },
+        "more_threads": { "type": "integer", "minimum": 1 },
+        "late": { "$ref": "#/definitions/late" }
+      }
+    },
+    "file_request": {
+      "description": "What `file` takes.",
+      "type": "object",
+      "required": ["id", "path", "head_sha"],
+      "properties": {
+        "id": { "$ref": "#/definitions/text" },
+        "path": { "$ref": "#/definitions/text" },
+        "head_sha": { "$ref": "#/definitions/text" },
+        "side": { "type": "string", "enum": ["new", "old"] }
+      }
+    },
+    "file": {
+      "description": "The answer of `file`.",
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["text", "binary", "folder", "other_encoding", "too_big", "lfs", "link", "submodule", "missing"]
+        },
+        "text": { "type": "string" },
+        "size": { "type": "integer", "minimum": 0 },
+        "executable": { "type": "boolean" },
+        "lfs": {
+          "type": "object",
+          "properties": { "sha256": { "$ref": "#/definitions/text" }, "size": { "type": "integer", "minimum": 0 } }
+        },
+        "submodule": {
+          "type": "object",
+          "properties": { "commit": { "$ref": "#/definitions/text" }, "url": { "$ref": "#/definitions/text" } }
+        }
+      }
+    },
+    "choices_request": {
+      "description": "What `choices` takes.",
+      "type": "object",
+      "required": ["kind", "field"],
+      "properties": {
+        "kind": { "$ref": "#/definitions/kind" },
+        "field": { "type": "string", "enum": ["author", "assignee", "reviewer", "label", "milestone"] },
+        "places": { "type": "array", "items": { "$ref": "#/definitions/text" } },
+        "id": { "$ref": "#/definitions/text" },
+        "search": { "type": "string" }
+      }
+    },
+    "choices": {
+      "description": "The answer of `choices`.",
+      "type": "object",
+      "required": ["choices", "problems"],
+      "properties": {
+        "choices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "name"],
+            "properties": {
+              "id": { "$ref": "#/definitions/text" },
+              "name": { "$ref": "#/definitions/text" },
+              "avatar_url": { "$ref": "#/definitions/text" },
+              "color": { "$ref": "#/definitions/text" }
+            }
+          }
+        },
+        "problems": { "type": "array", "items": { "$ref": "#/definitions/problem" } },
+        "more": { "type": "boolean" }
+      }
+    },
+    "on_change_args": {
+      "description": "What an observer of `on-change` chooses.",
+      "type": "object",
+      "properties": {
+        "places": { "type": "array", "items": { "$ref": "#/definitions/place" } },
+        "kinds": { "type": "array", "items": { "$ref": "#/definitions/kind" } }
+      }
+    },
+    "on_change": {
+      "description": "What `on-change` is called with.",
+      "type": "object",
+      "required": ["event_id", "at", "items", "places", "by"],
+      "properties": {
+        "event_id": { "$ref": "#/definitions/text" },
+        "at": { "type": "string", "format": "date-time" },
+        "items": { "type": "array", "items": { "$ref": "#/definitions/text" } },
+        "places": { "type": "array", "items": { "$ref": "#/definitions/place" } },
+        "by": { "type": "string", "enum": ["worker", "service"] }
+      }
+    }
+  }
+}

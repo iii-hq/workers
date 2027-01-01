@@ -10,10 +10,11 @@ fn inbox(delivery: &str) -> Job {
         body: json!({"data": "x".repeat(1024)}),
     })
 }
-fn watch(id: &str) -> Watch {
+pub(super) fn watch(id: &str) -> Watch {
     Watch {
         spec: WatchSpec {
             watch_id: id.into(),
+            topic: Default::default(),
             repo: "owner/repo".into(),
             number: 1208,
             events: Default::default(),
@@ -29,6 +30,13 @@ fn watch(id: &str) -> Watch {
         error: None,
         seen: Default::default(),
         orphaned_at: None,
+        issue: None,
+        progress: Default::default(),
+        standing: Default::default(),
+        stopped_because: None,
+        limits: Default::default(),
+        held: Vec::new(),
+        named: false,
     }
 }
 fn hook() -> RepoHook {
@@ -54,7 +62,7 @@ fn legacy(path: &Path, text: &str) {
     conn.execute("INSERT INTO state VALUES(1,?1)", [text])
         .unwrap();
 }
-fn prune_at(store: &Store, now: i64) {
+pub(super) fn prune_at(store: &Store, now: i64) {
     let mut db = store.database.lock().unwrap();
     let mut data = db.data.clone();
     let tx = db.connection.transaction().unwrap();
@@ -126,6 +134,7 @@ fn legacy_migration_preserves_installation_secrets_inbox_outbox_and_subscribers(
     data.repos.insert("owner/repo".into(), hook());
     let sub = Subscriber {
         id: "sub".into(),
+        topic: Default::default(),
         filter: EventFilter {
             repo: Some("owner/repo".into()),
             ..Default::default()
@@ -326,6 +335,7 @@ fn pending_notification_pins_terminal_snapshot_until_acknowledged() {
                 crate::webhooks::normalize::make_event(&w, Category::Pr, "closed", "pr", 1, true);
             let target = Subscriber {
                 id: "sub".into(),
+                topic: Default::default(),
                 filter: EventFilter::default(),
             };
             d.jobs.insert(

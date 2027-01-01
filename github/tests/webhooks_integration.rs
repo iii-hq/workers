@@ -93,6 +93,7 @@ fn config_cell(gh_path: &std::path::Path, db_path: &std::path::Path) -> ConfigCe
         webhooks: WebhookConfig {
             enabled: true,
             storage_path: db_path.to_string_lossy().into_owned(),
+            notifications: github::webhooks::notifications::NotificationPolicy::default(),
             ..Default::default()
         },
         ..Default::default()
@@ -724,6 +725,12 @@ async fn review_policy_filters_signed_ingress_and_delivers_compact_retryable_eve
             .expect("rejection in time").unwrap_err();
         assert!(error.to_string().contains("INVALID_ARGS"), "{error}");
         assert!(fixture.database()["subscribers"].as_object().is_none_or(|s| !s.contains_key(refused.id())));
+        // Nor one whose policy asks for what its profile never tells: it gets the words.
+        let refused = consumer.observe(Source::function(ON_EVENT).namespace(PROVIDER)
+            .args(json!({"watch_id":"watch-1", "notifications":{"notify_all_passed":true}})), "integration::compact");
+        let error = tokio::time::timeout(Duration::from_secs(10), refused.ready()).await
+            .expect("rejection in time").unwrap_err().to_string();
+        assert!(error.contains("INVALID_ARGS") && error.contains("profile: agent_actionable"), "{error}");
         let check = |id, name, status, conclusion| json!({"repository":{"full_name":"owner/repo"},"action":"completed",
             "check_run":{"id":id,"name":name,"head_sha":"head-1","status":status,"conclusion":conclusion,
                 "completed_at":"2026-01-01T00:01:00Z","details_url":format!("https://ci.example/{id}")}});

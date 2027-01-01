@@ -1,0 +1,847 @@
+{
+  "rules": [
+    { "rule": "schema", "says": "The answer fits its definition in schema.json." },
+    { "rule": "id", "says": "`id` is kind:host/scope#key in lower case, in a row and in `items` of an event." },
+    { "rule": "sum", "says": "`checks.total` is passed + failed + running. `waiting` is never added." },
+    { "rule": "once", "says": "No item is in a list twice." },
+    { "rule": "utc", "says": "Every time is in UTC." },
+    { "rule": "colour", "says": "The colour of a label is #rrggbb." },
+    { "rule": "asks", "says": "`merge`, `auto_merge`, `revert`, `delete_branch` and `delete` have `asks: true`." },
+    {
+      "rule": "cut",
+      "says": "Where a text is `cut`, no `edit` that isn't blocked takes a new one: the rest would be lost. The worker names that field itself: `body`, `description` or `text`."
+    },
+    {
+      "rule": "choice",
+      "says": "A choice brings its own `input`, or the action has a first of `needs` for its `id`."
+    },
+    { "rule": "fixed", "says": "What is in `input` is not asked for again in `needs`." },
+    { "rule": "patch", "says": "A file has its patch or says why there is none, never both." }
+  ],
+  "wrong": [
+    { "name": "null for what is missing", "in": "list", "at": "/items/0/stack", "put": null, "breaks": "schema" },
+    {
+      "name": "an empty text for what is missing",
+      "in": "list",
+      "at": "/items/0/state",
+      "put": { "category": "open", "name": "" },
+      "breaks": "schema"
+    },
+    {
+      "name": "a word that no page knows",
+      "in": "list",
+      "at": "/items/0/state",
+      "put": { "category": "opened" },
+      "breaks": "schema"
+    },
+    {
+      "name": "no list of problems, though there are none",
+      "in": "list",
+      "at": "/problems",
+      "take": true,
+      "breaks": "schema"
+    },
+    {
+      "name": "a problem with a code of its own",
+      "in": "list",
+      "at": "/problems",
+      "put": [{ "code": "http_502", "message": "It failed." }],
+      "breaks": "schema"
+    },
+    {
+      "name": "an older answer that does not say why",
+      "in": "list",
+      "at": "/late",
+      "put": { "since": "2026-12-18T17:26:00Z" },
+      "breaks": "schema"
+    },
+    { "name": "ask again at once", "in": "list", "at": "/refresh_after_ms", "put": 0, "breaks": "schema" },
+    { "name": "the number alone as the id", "in": "list", "at": "/items/0/id", "put": "482", "breaks": "id" },
+    {
+      "name": "a skipped job in the total",
+      "in": "list",
+      "at": "/items/0/checks",
+      "put": { "total": 6, "passed": 4, "failed": 1, "running": 0 },
+      "breaks": "sum"
+    },
+    {
+      "name": "a job that waits for a person, added up",
+      "in": "list",
+      "at": "/items/0/checks",
+      "put": { "total": 5, "passed": 3, "failed": 1, "running": 0, "waiting": 1 },
+      "breaks": "sum"
+    },
+    { "name": "one that two searches found", "in": "list", "at": "/items/1", "copy": "/items/0", "breaks": "once" },
+    {
+      "name": "a time of somewhere",
+      "in": "list",
+      "at": "/items/0/updated_at",
+      "put": "2026-12-18T18:20:00+01:00",
+      "breaks": "utc"
+    },
+    {
+      "name": "a colour by its name",
+      "in": "list",
+      "at": "/items/0/labels",
+      "put": [{ "name": "bug", "color": "red" }],
+      "breaks": "colour"
+    },
+    {
+      "name": "a filter that no page knows",
+      "in": "sources",
+      "at": "/sources/0/filters",
+      "put": ["status"],
+      "breaks": "schema"
+    },
+    {
+      "name": "a source that does not say where it is",
+      "in": "sources",
+      "at": "/sources/0/host",
+      "take": true,
+      "breaks": "schema"
+    },
+    { "name": "an event without its places", "in": "on_change", "at": "/places", "take": true, "breaks": "schema" },
+    {
+      "name": "the title in place of the id",
+      "in": "on_change",
+      "at": "/items",
+      "put": ["Retry with backoff"],
+      "breaks": "id"
+    },
+    {
+      "name": "a check in the service's own word",
+      "in": "read",
+      "at": "/checks",
+      "put": [{ "id": "1", "name": "Lint", "state": "SUCCESS" }],
+      "breaks": "schema"
+    },
+    {
+      "name": "hidden, and nobody knows why",
+      "in": "read",
+      "at": "/talk/0/hidden",
+      "put": true,
+      "breaks": "schema"
+    },
+    {
+      "name": "nothing says whether a part is missing",
+      "in": "read",
+      "at": "/unread",
+      "take": true,
+      "breaks": "schema"
+    },
+    {
+      "name": "a merge without a question",
+      "in": "read",
+      "at": "/can",
+      "put": [
+        {
+          "action": "merge",
+          "function_id": "github::pr::merge",
+          "input": { "repo": "acme/shop", "number": 482 },
+          "asks": false
+        }
+      ],
+      "breaks": "asks"
+    },
+    {
+      "name": "the start of a text would go back as all of it",
+      "in": "read",
+      "at": "/talk/0",
+      "put": {
+        "id": "1",
+        "at": "2026-12-18T17:26:00Z",
+        "kind": "comment",
+        "body": { "markup": "markdown", "value": "The start of a long", "cut": true },
+        "can": [
+          {
+            "action": "edit",
+            "function_id": "github::comment::edit",
+            "input": { "node_id": "IC_1" },
+            "asks": false,
+            "needs": [{ "field": "body", "name": "Comment", "required": true }]
+          }
+        ]
+      },
+      "breaks": "cut"
+    },
+    {
+      "name": "nobody knows where the choice goes",
+      "in": "read",
+      "at": "/can",
+      "put": [
+        {
+          "action": "close",
+          "function_id": "github::issue::close",
+          "input": { "number": 478 },
+          "asks": false,
+          "choices": [{ "id": "completed", "name": "Done" }]
+        }
+      ],
+      "breaks": "choice"
+    },
+    {
+      "name": "the page could change what is fixed",
+      "in": "read",
+      "at": "/can",
+      "put": [
+        {
+          "action": "assignees",
+          "function_id": "jira::issue::assign",
+          "input": { "names": { "issue": "SHOP-7" } },
+          "asks": false,
+          "needs": [{ "field": "names.issue", "name": "Issue", "required": false }]
+        }
+      ],
+      "breaks": "fixed"
+    },
+    {
+      "name": "a comment deleted without a question",
+      "in": "read",
+      "at": "/talk/0/can",
+      "put": [
+        {
+          "action": "delete",
+          "function_id": "github::comment::delete",
+          "input": { "node_id": "IC_1", "was": "Me too" },
+          "asks": false
+        }
+      ],
+      "breaks": "asks"
+    },
+    {
+      "name": "a patch, and that there is none",
+      "in": "files",
+      "at": "/files/0",
+      "put": {
+        "path": "a.ts",
+        "status": "modified",
+        "additions": 1,
+        "deletions": 0,
+        "patch": "@@ -1 +1,2 @@\n a\n+b",
+        "no_patch": "too_big"
+      },
+      "breaks": "patch"
+    },
+    {
+      "name": "a file by git's letter",
+      "in": "files",
+      "at": "/files/0",
+      "put": { "path": "a.ts", "status": "M" },
+      "breaks": "schema"
+    },
+    {
+      "name": "nothing says whether there are threads",
+      "in": "files",
+      "at": "/threads",
+      "take": true,
+      "breaks": "schema"
+    },
+    {
+      "name": "a name to choose that nobody can read",
+      "in": "choices",
+      "at": "/choices/0",
+      "put": { "id": "ana" },
+      "breaks": "schema"
+    },
+    {
+      "name": "a submodule whose address nobody knows",
+      "in": "file",
+      "at": "/submodule",
+      "put": { "url": null, "commit": "9f2c1ab000000000000000000000000000000000" },
+      "breaks": "schema"
+    },
+    { "name": "a picture as a kind of its own", "in": "file", "at": "/kind", "put": "image", "breaks": "schema" }
+  ],
+  "right": [
+    { "name": "a list that nobody counted", "in": "list", "at": "/total", "take": true },
+    { "name": "a field that came later", "in": "list", "at": "/items/0/weight", "put": 3 },
+    {
+      "name": "a row of GitLab: a port, a group in a group, and auto-merge without its method",
+      "in": "list",
+      "at": "/items/0",
+      "put": {
+        "id": "pull_request:git.example.com:8443/acme/web/shop#12",
+        "kind": "pull_request",
+        "provider": "gitlab",
+        "host": "git.example.com:8443",
+        "scope": "acme/web/shop",
+        "key": "12",
+        "label": "!12",
+        "url": "https://git.example.com:8443/acme/web/shop/-/merge_requests/12",
+        "title": "Retry with backoff",
+        "state": { "category": "open" },
+        "created_at": "2026-12-18T09:00:00Z",
+        "updated_at": "2026-12-18T17:20:00Z",
+        "merge": { "state": "waiting", "auto": {} }
+      }
+    },
+    {
+      "name": "a row of Jira: its own word for the state, no checks, no branch",
+      "in": "list",
+      "at": "/items/0",
+      "put": {
+        "id": "issue:acme.atlassian.net/shop#shop-7",
+        "kind": "issue",
+        "provider": "jira",
+        "host": "acme.atlassian.net",
+        "scope": "SHOP",
+        "key": "SHOP-7",
+        "label": "SHOP-7",
+        "url": "https://acme.atlassian.net/browse/SHOP-7",
+        "title": "The cart is empty after a reload",
+        "state": { "category": "open", "name": "In review" },
+        "created_at": "2026-12-18T09:00:00.120Z",
+        "updated_at": "2026-12-18T17:20:00.500Z",
+        "fields": [{ "name": "priority", "value": "High" }]
+      }
+    },
+    {
+      "name": "the person's saved filters",
+      "in": "sources",
+      "at": "/sources/0/views",
+      "put": [{ "id": "10042", "name": "This week" }]
+    },
+    {
+      "name": "accounts that could not be read, and nobody knows their hosts",
+      "in": "sources",
+      "at": "/problems",
+      "put": [
+        { "code": "not_signed_in", "message": "Sign in to Jira again.", "sign_in_url": "https://id.atlassian.com" }
+      ]
+    },
+    { "name": "a change that does not say of what", "in": "on_change", "at": "/items", "put": [] },
+    {
+      "name": "a merge of GitLab: a way to merge with its own input, a field that starts with a value, and what else happens",
+      "in": "read",
+      "at": "/can",
+      "put": [
+        {
+          "action": "merge",
+          "function_id": "gitlab::mr::merge",
+          "input": { "project": "acme/shop", "sha": "9f2c1ab0", "into": "main" },
+          "asks": true,
+          "also": ["Deploys to production"],
+          "choices": [{ "id": "squash", "name": "Squash", "input": { "squash": true } }],
+          "needs": [
+            {
+              "field": "remove_source_branch",
+              "name": "Delete the branch",
+              "required": true,
+              "of": "boolean",
+              "value": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "moves of Jira: fields with dots, a person, a date, and one move that is blocked",
+      "in": "read",
+      "at": "/can",
+      "put": [
+        {
+          "action": "move",
+          "function_id": "jira::issue::move",
+          "input": { "names": { "issue": "SHOP-7" } },
+          "asks": false,
+          "choices": [
+            {
+              "id": "31",
+              "name": "Done",
+              "input": { "transition": "31" },
+              "needs": [
+                {
+                  "field": "fields.resolution.name",
+                  "name": "Resolution",
+                  "required": true,
+                  "values": ["Fixed", "Won't fix"]
+                },
+                { "field": "fields.assignee", "name": "Who", "required": false, "of": "person" },
+                { "field": "fields.duedate", "name": "Due", "required": false, "of": "date" }
+              ]
+            },
+            {
+              "id": "41",
+              "name": "Release",
+              "input": { "transition": "41" },
+              "blocked": { "why": "Only a release manager can do that." }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "one action twice, each with a field of its own",
+      "in": "read",
+      "at": "/can",
+      "put": [
+        {
+          "action": "edit",
+          "function_id": "gitlab::mr::edit",
+          "input": { "iid": 12 },
+          "asks": false,
+          "needs": [{ "field": "title", "name": "Title", "required": true }]
+        },
+        {
+          "action": "edit",
+          "function_id": "gitlab::mr::edit",
+          "input": { "iid": 12 },
+          "asks": false,
+          "needs": [{ "field": "description", "name": "Description", "required": true }]
+        }
+      ]
+    },
+    {
+      "name": "a text that is no Markdown",
+      "in": "read",
+      "at": "/body",
+      "put": { "markup": "adf", "value": "{\"type\":\"doc\",\"version\":1,\"content\":[]}" }
+    },
+    { "name": "no text at all", "in": "read", "at": "/body", "put": { "markup": "markdown", "value": "" } },
+    {
+      "name": "a tie that says less",
+      "in": "read",
+      "at": "/ties",
+      "put": [
+        {
+          "relation": "blocks",
+          "item": {
+            "id": "issue:acme.atlassian.net/shop#shop-8",
+            "label": "SHOP-8",
+            "url": "https://acme.atlassian.net/browse/SHOP-8",
+            "title": "Pay by card"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a file whose lines nobody counted",
+      "in": "files",
+      "at": "/files/0",
+      "put": { "path": "logo.png", "status": "modified", "no_patch": "none" }
+    },
+    { "name": "a version that is no branch", "in": "files", "at": "/version", "put": "482:17" },
+    {
+      "name": "somebody with another id than name",
+      "in": "choices",
+      "at": "/choices/0",
+      "put": { "id": "5b10a2844c20165700ede21g", "name": "Ana Reis" }
+    },
+    { "name": "there is none on that side", "in": "file", "at": "/kind", "put": "missing" }
+  ],
+  "ids": [
+    {
+      "provider": "github",
+      "kind": "pull_request",
+      "host": "github.com",
+      "scope": "Acme/Shop",
+      "key": "482",
+      "id": "pull_request:github.com/acme/shop#482"
+    },
+    {
+      "provider": "gitlab",
+      "kind": "issue",
+      "host": "git.example.com:8443",
+      "scope": "acme/web/shop",
+      "key": "12",
+      "id": "issue:git.example.com:8443/acme/web/shop#12"
+    },
+    {
+      "provider": "jira",
+      "kind": "issue",
+      "host": "acme.atlassian.net",
+      "scope": "SHOP",
+      "key": "SHOP-7",
+      "id": "issue:acme.atlassian.net/shop#shop-7"
+    }
+  ],
+  "places": {
+    "says": "Two hosts are connected, and the worker's own is the first. A place is on one of them, or it is a line in `problems` and nobody is asked about it. The other places of the same call have their rows all the same.",
+    "connected": ["github.com", "ghe.example.com"],
+    "cases": [
+      { "name": "without a host it is on the worker's own", "place": "acme/shop", "on": "github.com" },
+      { "name": "with the worker's own before it", "place": "github.com/acme/shop", "on": "github.com" },
+      { "name": "a host in any letter case", "place": "GitHub.com/acme/shop", "on": "github.com" },
+      { "name": "the other one", "place": "ghe.example.com/acme/shop", "on": "ghe.example.com" },
+      { "name": "one that nobody connected", "place": "stranger.example/acme/shop", "problem": "invalid" },
+      {
+        "name": "without a host, for a worker that has none of its own",
+        "own_host": false,
+        "place": "acme/shop",
+        "problem": "invalid"
+      }
+    ]
+  },
+  "rows": {
+    "says": "`thing` is what there is at the service, `row` what a list says of it, `without` what is not there at all. A job is passed, failed, running, skipped, waits (for a person) or may_fail (it failed, and is allowed to). Leave out a case for something that the service does not have.",
+    "cases": [
+      {
+        "name": "nobody runs anything on it",
+        "thing": { "kind": "pull_request", "jobs": [] },
+        "row": { "/state/category": "open" },
+        "without": ["/checks", "/merge/auto", "/merge/queue"]
+      },
+      {
+        "name": "a draft",
+        "thing": { "kind": "pull_request", "draft": true },
+        "row": { "/state/category": "draft" }
+      },
+      {
+        "name": "merged is not closed",
+        "thing": { "kind": "pull_request", "state": "merged" },
+        "row": { "/state/category": "merged" },
+        "without": ["/merge"]
+      },
+      {
+        "name": "closed without a merge",
+        "thing": { "kind": "pull_request", "state": "closed" },
+        "row": { "/state/category": "closed" },
+        "without": ["/merge"]
+      },
+      {
+        "name": "an issue has nothing of a pull request",
+        "thing": { "kind": "issue" },
+        "row": { "/state/category": "open" },
+        "without": ["/checks", "/branch", "/review", "/merge", "/size"]
+      },
+      {
+        "name": "a title is not touched",
+        "thing": { "kind": "issue", "title": "<b>Ümlaut</b> & #12" },
+        "row": { "/title": "<b>Ümlaut</b> & #12" }
+      },
+      {
+        "name": "jobs are added up",
+        "thing": { "kind": "pull_request", "jobs": ["passed", "passed", "failed", "running"] },
+        "row": { "/checks": { "total": 4, "passed": 2, "failed": 1, "running": 1 } }
+      },
+      {
+        "name": "a skipped job does not count",
+        "thing": { "kind": "pull_request", "jobs": ["passed", "skipped"] },
+        "row": { "/checks": { "total": 1, "passed": 1, "failed": 0, "running": 0 } }
+      },
+      {
+        "name": "one that may fail and did is no failure",
+        "thing": { "kind": "pull_request", "jobs": ["passed", "may_fail"] },
+        "row": { "/checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 } }
+      },
+      {
+        "name": "one that waits for a person is said",
+        "thing": { "kind": "pull_request", "jobs": ["passed", "waits"] },
+        "row": { "/checks/waiting": 1 }
+      },
+      {
+        "name": "jobs that could not all be read are no jobs that passed",
+        "thing": { "kind": "pull_request", "jobs_kept_back": true },
+        "row": { "/state/category": "open" },
+        "without": ["/checks"]
+      },
+      {
+        "name": "nobody knows yet whether it can go in",
+        "thing": { "kind": "pull_request", "can_go_in": "unknown" },
+        "row": { "/merge/state": "unknown" }
+      },
+      {
+        "name": "it has conflicts",
+        "thing": { "kind": "pull_request", "can_go_in": "conflict" },
+        "row": { "/merge/state": "conflict" }
+      }
+    ]
+  },
+  "waits_for": {
+    "says": "`word` is what `waits_for` says of `item`. `behind`: the service wants its branch updated first, in its own word. Leave out a case for something that the service does not have.",
+    "cases": [
+      {
+        "name": "a conflict, whatever its older checks say",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 1, "failed": 1, "running": 0 },
+          "review": { "state": "changes_requested" },
+          "merge": { "state": "conflict" }
+        },
+        "word": "conflict"
+      },
+      {
+        "name": "a failed check comes before everything but a conflict",
+        "item": {
+          "state": { "category": "draft" },
+          "checks": { "total": 2, "passed": 0, "failed": 1, "running": 1 },
+          "review": { "state": "changes_requested" },
+          "merge": { "state": "blocked" }
+        },
+        "word": "failed_checks"
+      },
+      {
+        "name": "a check has failed that nobody requires",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 1, "failed": 1, "running": 0 },
+          "review": { "state": "approved" },
+          "merge": { "state": "ready" }
+        },
+        "word": "failed_checks"
+      },
+      {
+        "name": "changes are asked for, in a draft too",
+        "item": {
+          "state": { "category": "draft" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "changes_requested" },
+          "merge": { "state": "blocked" }
+        },
+        "word": "changes_requested"
+      },
+      {
+        "name": "a draft, though its checks still run",
+        "item": {
+          "state": { "category": "draft" },
+          "checks": { "total": 2, "passed": 1, "failed": 0, "running": 1 },
+          "review": { "state": "waiting", "wants_me": true },
+          "merge": { "state": "blocked" }
+        },
+        "word": "draft"
+      },
+      {
+        "name": "my review, though its checks still run",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 1, "failed": 0, "running": 1 },
+          "review": { "state": "waiting", "wants_me": true },
+          "merge": { "state": "blocked" }
+        },
+        "word": "my_review"
+      },
+      {
+        "name": "its checks run before anybody else reviews",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 1, "failed": 0, "running": 1 },
+          "review": { "state": "waiting" },
+          "merge": { "state": "blocked" }
+        },
+        "word": "running_checks"
+      },
+      {
+        "name": "a review is missing",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "waiting" },
+          "merge": { "state": "blocked" }
+        },
+        "word": "review"
+      },
+      {
+        "name": "its branch has to be updated",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "approved" },
+          "merge": { "state": "blocked" }
+        },
+        "behind": true,
+        "word": "behind"
+      },
+      {
+        "name": "a missing review comes before the update",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "waiting" },
+          "merge": { "state": "blocked" }
+        },
+        "behind": true,
+        "word": "review"
+      },
+      {
+        "name": "its turn in the queue",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "approved" },
+          "merge": { "state": "waiting", "queue": { "position": 2, "state": "queued" } }
+        },
+        "word": "queue"
+      },
+      {
+        "name": "checks that have not begun",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "approved" },
+          "merge": { "state": "waiting" }
+        },
+        "word": "checks"
+      },
+      {
+        "name": "nothing is missing",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "approved" },
+          "merge": { "state": "ready" }
+        },
+        "word": "ready"
+      },
+      {
+        "name": "nobody asks for a review",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "none" },
+          "merge": { "state": "ready" }
+        },
+        "word": "ready"
+      },
+      {
+        "name": "refused for a reason the service keeps",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "approved" },
+          "merge": { "state": "blocked" }
+        },
+        "word": "blocked"
+      },
+      {
+        "name": "not worked out yet",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "approved" },
+          "merge": { "state": "unknown" }
+        },
+        "word": null
+      },
+      {
+        "name": "not worked out yet, and a check has failed",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 1, "failed": 1, "running": 0 },
+          "review": { "state": "approved" },
+          "merge": { "state": "unknown" }
+        },
+        "word": "failed_checks"
+      },
+      {
+        "name": "not worked out yet, and a draft",
+        "item": {
+          "state": { "category": "draft" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "approved" },
+          "merge": { "state": "unknown" }
+        },
+        "word": "draft"
+      }
+    ]
+  },
+  "failures": {
+    "says": "A list was read. Then `given` happens, and the same page and the one after it are asked for. The next page was never read: it has no items, a problem with `code` and `has`, and the `next` it was asked with. The same page is an older answer when `late` is true: its rows, and `late.problem` with that code. With `rows` it is a new list of two places: the rows of the other one are there, and a problem has `code` and `has`. The call itself fails only for a wrong question, with the code before its words.",
+    "cases": [
+      { "given": "nobody is signed in", "code": "not_signed_in", "has": ["sign_in_url"], "late": false },
+      { "given": "the service does not answer", "code": "unavailable", "has": [], "late": true },
+      { "given": "the service takes too long", "code": "timeout", "has": [], "late": true },
+      { "given": "the limit is used up", "code": "rate_limited", "has": ["retry_at"], "late": true },
+      { "given": "one of two places is gone", "code": "not_found", "has": ["place"], "rows": true },
+      { "given": "a cursor that is none", "fails": "invalid" }
+    ]
+  },
+  "observers": {
+    "says": "Which observer of `on-change` hears of an event. What the event does not say, it may be about.",
+    "cases": [
+      {
+        "name": "without args everything",
+        "event": {
+          "items": ["pull_request:github.com/acme/shop#482"],
+          "places": [{ "host": "github.com", "scope": "acme/shop" }]
+        },
+        "args": {},
+        "hears": true
+      },
+      {
+        "name": "its place",
+        "event": {
+          "items": ["pull_request:github.com/acme/shop#482"],
+          "places": [{ "host": "github.com", "scope": "acme/shop" }]
+        },
+        "args": { "places": [{ "host": "github.com", "scope": "acme/shop" }] },
+        "hears": true
+      },
+      {
+        "name": "its place in other letters",
+        "event": {
+          "items": ["pull_request:github.com/acme/shop#482"],
+          "places": [{ "host": "github.com", "scope": "Acme/Shop" }]
+        },
+        "args": { "places": [{ "host": "github.com", "scope": "acme/shop" }] },
+        "hears": true
+      },
+      {
+        "name": "another place",
+        "event": {
+          "items": ["pull_request:github.com/acme/shop#482"],
+          "places": [{ "host": "github.com", "scope": "acme/shop" }]
+        },
+        "args": { "places": [{ "host": "github.com", "scope": "acme/docs" }] },
+        "hears": false
+      },
+      {
+        "name": "the same name on another host",
+        "event": {
+          "items": ["pull_request:github.com/acme/shop#482"],
+          "places": [{ "host": "github.com", "scope": "acme/shop" }]
+        },
+        "args": { "places": [{ "host": "ghe.example.com", "scope": "acme/shop" }] },
+        "hears": false
+      },
+      {
+        "name": "one of its places, renamed meanwhile",
+        "event": {
+          "items": ["pull_request:github.com/acme/shop#482"],
+          "places": [{ "host": "github.com", "scope": "acme/shop" }, { "host": "github.com", "scope": "acme/old-shop" }]
+        },
+        "args": { "places": [{ "host": "github.com", "scope": "acme/old-shop" }] },
+        "hears": true
+      },
+      {
+        "name": "another kind",
+        "event": {
+          "items": ["pull_request:github.com/acme/shop#482"],
+          "places": [{ "host": "github.com", "scope": "acme/shop" }]
+        },
+        "args": { "places": [{ "host": "github.com", "scope": "acme/shop" }], "kinds": ["issue"] },
+        "hears": false
+      },
+      {
+        "name": "a write that does not say which item",
+        "event": { "items": [], "places": [{ "host": "github.com", "scope": "acme/shop" }] },
+        "args": { "places": [{ "host": "github.com", "scope": "acme/shop" }], "kinds": ["issue"] },
+        "hears": true
+      },
+      {
+        "name": "a write that does not say where",
+        "event": { "items": [], "places": [] },
+        "args": { "places": [{ "host": "github.com", "scope": "acme/shop" }] },
+        "hears": true
+      }
+    ]
+  },
+  "lines": {
+    "says": "A comment on a line. `patch` is the diff of the file. A page sends `on` as it read it, with the `path`, the `head_sha` and the `version` of what `files` answered. `older` is an earlier commit of the pull request, `another` the version it had before it went into another branch. `without` names a field that is not sent: that case is for a service whose `files` answers a `version`. Without `fails` the comment is there afterwards, on that line. With it nothing is sent: `head_moved`, `base_moved`, or true for a code of the worker's own.",
+    "patch": "@@ -1,2 +1,3 @@\n import { ask } from './http'\n+import { waits } from './backoff'\n import { save } from './stock'\n@@ -38,8 +39,11 @@ sync(items)\n   const asked = items.map((i) => i.sku)\n-  for (let n = 0; n < 3; n++) {\n+  const pauses = waits(5)\n+  for (let n = 0; ; n++) {\n     const res = await ask(API, asked)\n     if (res.ok) return save(res.stock)\n-    await sleep(200)\n+    if (n === pauses.length) break\n+    tell({ next: n + 2, of: 5 })\n+    await sleep(pauses[n])\n   }\n-  throw new Error('sent no reply')\n+  throw new NoReply(API, 5)\n }",
+    "cases": [
+      { "name": "an added line", "on": { "new_line": 2 } },
+      { "name": "a removed line", "on": { "old_line": 39 } },
+      { "name": "a line that did not change has both numbers", "on": { "old_line": 2, "new_line": 3 } },
+      { "name": "several lines", "on": { "start_new_line": 40, "new_line": 41 } },
+      { "name": "no line", "on": {}, "fails": true },
+      { "name": "lines that are gone from the diff", "on": { "new_line": 2, "outdated": true }, "fails": true },
+      { "name": "somebody pushed since", "on": { "new_line": 2, "head_sha": "older" }, "fails": "head_moved" },
+      {
+        "name": "it goes into another branch since",
+        "on": { "new_line": 2, "version": "another" },
+        "fails": "base_moved"
+      },
+      { "name": "nothing says which diff it is of", "on": { "new_line": 2 }, "without": "version", "fails": true }
+    ]
+  }
+}

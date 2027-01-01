@@ -1,5 +1,5 @@
 {
-  "description": "Edit an issue's title, body, labels, assignees, or milestone.",
+  "description": "Edit an issue's title, body, labels, assignees, or milestone. Labels and people are added and taken off one by one, so nobody else's change is lost.",
   "function_id": "github::issue::edit",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -25,7 +25,7 @@
         ]
       },
       "body": {
-        "description": "New body (markdown).",
+        "description": "New body (markdown). It replaces all of the old one.",
         "type": [
           "string",
           "null"
@@ -77,6 +77,13 @@
       },
       "title": {
         "description": "New title.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "was": {
+        "description": "The whole body that was read. When it says something else by now, the call fails with the code `changed` and nothing is written.",
         "type": [
           "string",
           "null"

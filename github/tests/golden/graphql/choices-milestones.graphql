@@ -1,0 +1,4 @@
+query($search: String, $o0: String!, $n0: String!) {
+  rateLimit { limit remaining resetAt }
+  r0: repository(owner: $o0, name: $n0) { found: milestones(first: 100, query: $search, states: OPEN, orderBy: { field: DUE_DATE, direction: ASC }) { totalCount nodes { title } } }
+}

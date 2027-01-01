@@ -1,0 +1,74 @@
+{
+  "description": "Ask people and teams to review a pull request, or no longer ask them. Somebody who reviewed it already is asked again. Only those named are touched. Answers who is asked now.",
+  "function_id": "github::pr::reviewers",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "add": {
+        "description": "Whom to ask: logins, and teams of the repository's organization as \"org/team\". GitHub tells each of them.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "number": {
+        "description": "Pull request number.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "remove": {
+        "description": "Whom not to ask any more. What they wrote stays.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      }
+    },
+    "required": [
+      "number",
+      "repo"
+    ],
+    "title": "ReviewersRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "asked": {
+        "description": "Everybody whose review is asked for now: logins, and teams as \"org/team\".",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "note": {
+        "description": "Who was named and is not as the call wanted it: GitHub refuses none of them. A team can have its members asked in its place.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "unchanged": {
+        "description": "True when it was so already and nothing was written.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "asked",
+      "unchanged"
+    ],
+    "title": "ReviewersResponse",
+    "type": "object"
+  }
+}

@@ -7,16 +7,25 @@
 //! `github::on-called`'s feed.
 
 pub mod artifacts;
+pub mod code;
 pub mod facts;
+pub mod failed_log;
 pub mod files;
 pub mod gh;
 pub mod item;
-mod kept;
+pub(crate) mod kept;
+pub(crate) mod limit;
 pub mod media;
+pub(crate) mod merge_base;
 pub mod overview;
+mod part;
 pub mod pending;
+pub mod reactions;
 mod small;
+pub mod templates;
 pub(crate) mod who;
+mod work;
+mod yaml;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -40,9 +49,11 @@ pub(crate) fn forget() {
     overview::KEPT_CHOICES.forget();
     item::KEPT.forget();
     files::KEPT.forget();
+    work::forget();
+    crate::items::forget();
 }
 
-fn register<Req, Resp, F, Fut>(
+pub(crate) fn register<Req, Resp, F, Fut>(
     iii: &IIIClient,
     cell: &ConfigCell,
     id: &'static str,
@@ -123,9 +134,9 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell) {
     register(
         iii,
         cell,
-        files::FAILED_LOG_ID,
-        files::FAILED_LOG_DESC,
-        |c, r| async move { files::failed_log(&c, &r).await },
+        failed_log::FAILED_LOG_ID,
+        failed_log::FAILED_LOG_DESC,
+        |c, r| async move { failed_log::failed_log(&c, &r).await },
     );
     register(
         iii,
@@ -148,11 +159,12 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell) {
         media::MEDIA_DESC,
         |c, r| async move { media::media(&c, &r).await },
     );
+    work::register_all(iii, cell);
 }
 
 /// The wire surface of the reads, in registration order.
 pub fn catalog() -> Vec<FunctionSpec> {
-    vec![
+    let mut all = vec![
         spec::<pending::PendingRequest, pending::PendingResponse>(
             pending::PENDING_ID,
             pending::PENDING_DESC,
@@ -175,9 +187,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<item::ItemRequest, item::ItemResponse>(item::ITEM_ID, item::ITEM_DESC),
         spec::<files::FilesRequest, files::FilesResponse>(files::FILES_ID, files::FILES_DESC),
-        spec::<files::FailedLogRequest, files::FailedLogResponse>(
-            files::FAILED_LOG_ID,
-            files::FAILED_LOG_DESC,
+        spec::<failed_log::FailedLogRequest, failed_log::FailedLogResponse>(
+            failed_log::FAILED_LOG_ID,
+            failed_log::FAILED_LOG_DESC,
         ),
         spec::<artifacts::ArtifactsRequest, artifacts::ArtifactsResponse>(
             artifacts::ARTIFACTS_ID,
@@ -188,13 +200,16 @@ pub fn catalog() -> Vec<FunctionSpec> {
             artifacts::ARTIFACT_DESC,
         ),
         spec::<media::MediaRequest, media::MediaResponse>(media::MEDIA_ID, media::MEDIA_DESC),
-    ]
+    ];
+    all.extend(work::catalog());
+    all
 }
 
 /// The GraphQL documents, for a test against GitHub's schema.
 #[doc(hidden)]
 pub fn documents() -> Vec<(&'static str, String)> {
-    vec![
+    use crate::webhooks::Topic;
+    let mut all = vec![
         ("pending", pending::about_query(2, false)),
         ("pending, nothing chosen", pending::about_query(0, true)),
         ("pending, a later page", pending::about_query(0, false)),
@@ -229,6 +244,26 @@ pub fn documents() -> Vec<(&'static str, String)> {
             "not viewed",
             crate::functions::writes::viewed_mutation(false),
         ),
+        (
+            "watched",
+            crate::webhooks::poll::read::query(&[Topic::PullRequest; 2], true),
+        ),
+        (
+            "watched, checks",
+            crate::webhooks::poll::read::query(&[Topic::PullRequest], false),
+        ),
+        (
+            "watched, with an issue",
+            crate::webhooks::poll::read::query(&[Topic::PullRequest, Topic::Issue], true),
+        ),
+        (
+            "watched, issue",
+            crate::webhooks::poll::read::query(&[Topic::Issue], true),
+        ),
+        (
+            "watched, more checks",
+            crate::webhooks::poll::read::more_checks_query(),
+        ),
         ("artifacts", artifacts::COMMITS_QUERY.into()),
         (
             "branch start",
@@ -243,13 +278,17 @@ pub fn documents() -> Vec<(&'static str, String)> {
             "commit create",
             crate::functions::commits::COMMIT_MUTATION.into(),
         ),
-    ]
+    ];
+    all.extend(crate::functions::work::documents());
+    all.extend(work::documents());
+    all.extend(crate::items::documents());
+    all
 }
 
 /// The reads and the writes against `tests/fixtures/demo-gh.py`, a gh that
 /// carries out the queries over one day of a company that does not exist.
 #[cfg(all(test, unix))]
-mod demo {
+pub(crate) mod demo {
     use std::path::PathBuf;
     use std::sync::LazyLock;
 
@@ -267,7 +306,7 @@ mod demo {
     const WRITTEN: NaiveDate = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
 
     /// A moment of the day.
-    fn at(time: &str) -> String {
+    pub(crate) fn at(time: &str) -> String {
         format!("{}T{time}Z", *YESTERDAY)
     }
 
@@ -290,15 +329,15 @@ mod demo {
     /// several.
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-    struct Day {
-        cfg: Config,
+    pub(crate) struct Day {
+        pub cfg: Config,
         state: PathBuf,
         _dir: tempfile::TempDir,
         _one: tokio::sync::MutexGuard<'static, ()>,
     }
 
     impl Day {
-        async fn new() -> Self {
+        pub async fn new() -> Self {
             let one = ONE.lock().await;
             let dir = tempfile::tempdir().unwrap();
             let state = dir.path().join("state.json");
@@ -318,16 +357,19 @@ mod demo {
             }
         }
 
+        pub fn state(&self) -> Value {
+            serde_json::from_str(&std::fs::read_to_string(&self.state).unwrap()).unwrap()
+        }
+
         /// Change the state by hand.
-        fn change(&self, with: impl FnOnce(&mut Value)) {
-            let mut state: Value =
-                serde_json::from_str(&std::fs::read_to_string(&self.state).unwrap()).unwrap();
+        pub fn change(&self, with: impl FnOnce(&mut Value)) {
+            let mut state = self.state();
             with(&mut state);
             std::fs::write(&self.state, state.to_string()).unwrap();
         }
 
         /// What it warned about, if it did.
-        async fn gh(&self, args: Vec<String>) -> String {
+        pub async fn gh(&self, args: Vec<String>) -> String {
             let out = gh::run(&self.cfg, &args, None).await.unwrap();
             assert_eq!(out.exit_code, Some(0), "{args:?}: {}", out.stderr);
             out.stderr.trim().to_string()
@@ -353,7 +395,7 @@ mod demo {
         }
     }
 
-    fn asked<T: DeserializeOwned>(v: Value) -> T {
+    pub(crate) fn asked<T: DeserializeOwned>(v: Value) -> T {
         serde_json::from_value(v).unwrap()
     }
 
@@ -431,8 +473,14 @@ mod demo {
             add(files::FILES_ID, r, whole(serde_json::to_value(got)));
         }
         let r = json!({ "repo": "acme/shop", "run_id": 482001 });
-        let got = files::failed_log(cfg, &asked(r.clone())).await.unwrap();
-        add(files::FAILED_LOG_ID, r, whole(serde_json::to_value(got)));
+        let got = failed_log::failed_log(cfg, &asked(r.clone()))
+            .await
+            .unwrap();
+        add(
+            failed_log::FAILED_LOG_ID,
+            r,
+            whole(serde_json::to_value(got)),
+        );
         let r = json!({ "number": 482, "repo": "acme/shop" });
         let got = artifacts::artifacts(cfg, &asked(r.clone())).await.unwrap();
         add(artifacts::ARTIFACTS_ID, r, whole(serde_json::to_value(got)));

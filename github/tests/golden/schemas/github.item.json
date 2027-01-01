@@ -382,6 +382,14 @@
               "null"
             ]
           },
+          "can_delete": {
+            "description": "They wrote it, and may delete it.",
+            "type": "boolean"
+          },
+          "can_edit": {
+            "description": "The signed-in person wrote it, and may change its text. That takes all of it: when it is `cut`, github::comment::read has the whole.",
+            "type": "boolean"
+          },
           "commits": {
             "items": {
               "$ref": "#/definitions/CommitRef"
@@ -410,6 +418,13 @@
           },
           "kind": {
             "$ref": "#/definitions/EntryKind"
+          },
+          "node_id": {
+            "description": "The same comment or review, for github::comment::edit, delete, react and reactions.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "state": {
             "type": [
@@ -455,6 +470,8 @@
         },
         "required": [
           "at",
+          "can_delete",
+          "can_edit",
           "commits",
           "cut",
           "kind",
@@ -858,6 +875,15 @@
           "queue": {
             "description": "True when the branch takes its pull requests through a merge queue.",
             "type": "boolean"
+          },
+          "queue_place": {
+            "description": "Its place there.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1083,6 +1109,13 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "node_id": {
+            "description": "Itself, for github::pr::resolve.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "original_line": {
             "description": "The line it was written on.",
             "format": "uint64",
@@ -1135,14 +1168,36 @@
             "description": "Markdown, as its author wrote it, 20,000 characters at most.",
             "type": "string"
           },
+          "can_delete": {
+            "description": "They wrote it, and may delete it.",
+            "type": "boolean"
+          },
+          "can_edit": {
+            "description": "The signed-in person wrote it, and may change its text. That takes all of it: when it is `cut`, github::comment::read has the whole.",
+            "type": "boolean"
+          },
           "cut": {
             "description": "True when `body` is only the start of it.",
             "type": "boolean"
+          },
+          "hidden": {
+            "description": "Why GitHub folds it: `abuse`, `off-topic`, `spam`…",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "id": {
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "node_id": {
+            "description": "The same comment, for github::comment::edit, delete, react and reactions.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "who": {
             "$ref": "#/definitions/Person"
@@ -1151,6 +1206,8 @@
         "required": [
           "at",
           "body",
+          "can_delete",
+          "can_edit",
           "cut",
           "id",
           "who"
@@ -1346,6 +1403,13 @@
           }
         ],
         "description": "Its milestone, with how much of it is done."
+      },
+      "node_id": {
+        "description": "Itself, for github::comment::react and github::comment::reactions.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "problems": {
         "items": {

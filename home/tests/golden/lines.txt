@@ -282,7 +282,10 @@ github::issue::create  each time
 github::issue::edit  each time
 github::issue::list  read
 github::issue::reopen  each time
+github::issue::unwatch  asks
 github::issue::view  read
+github::issue::watch  asks
+github::issue::watch-status  asks
 github::item  read
 github::pending  read
 github::pr::artifact  read

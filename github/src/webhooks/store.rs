@@ -6,6 +6,8 @@ use rand::RngCore;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 #[cfg(test)]
+mod history_tests;
+#[cfg(test)]
 mod persistence_tests;
 pub mod rows;
 #[cfg(test)]
@@ -34,6 +36,21 @@ fn blocking<T>(f: impl FnOnce() -> T) -> T {
 
 use super::{Failure, Result, types::Data};
 
+/// Refuses what is there and is a link or somebody else's.
+#[cfg(unix)]
+fn owned(path: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    if path.exists() {
+        let m = fs::symlink_metadata(path)?;
+        if m.file_type().is_symlink() || m.uid() != unsafe { libc::geteuid() } {
+            return Err(Failure::Invalid(
+                "storage must be owned by worker, without symlinks".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// SQLite is a transactional inbox/outbox, not an execution queue. Execution is
 /// delegated to the installed queue worker. FULL sync precedes every HTTP ack.
 pub struct Store {
@@ -60,24 +77,9 @@ impl Store {
         fs::create_dir_all(parent)?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-            for p in [parent, path] {
-                if p.exists() {
-                    let m = fs::symlink_metadata(p)?;
-                    if m.file_type().is_symlink() || m.uid() != unsafe { libc::geteuid() } {
-                        return Err(Failure::Invalid(
-                            "storage must be owned by worker, without symlinks".into(),
-                        ));
-                    }
-                }
-            }
+            use std::os::unix::fs::PermissionsExt;
+            owned(parent)?;
             fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
-            fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .mode(0o600)
-                .open(path)?;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
         }
         let lock_path = path.with_extension("lock");
         let mut options = fs::OpenOptions::new();
@@ -101,15 +103,29 @@ impl Store {
                 if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
                     break;
                 }
-                let busy = std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock;
-                if !busy || attempts >= 20 {
-                    return Err(Failure::Invalid(
-                        "another process owns this webhook installation".into(),
-                    ));
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::WouldBlock {
+                    return Err(error.into());
+                }
+                if attempts >= 20 {
+                    return Err(Failure::InUse(path.display().to_string()));
                 }
                 attempts += 1;
                 std::thread::sleep(Duration::from_millis(25));
             }
+        }
+        // Only now: without the lock no file is made, or its owner would find
+        // an empty store where its own was moved away.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            owned(path)?;
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .open(path)?;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
         }
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(2))?;

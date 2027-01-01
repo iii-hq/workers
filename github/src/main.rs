@@ -104,9 +104,12 @@ async fn serve() -> Result<()> {
     let called = github::events::register_on_called(&iii);
     register_all(&iii, &cell, &called);
     github::reads::register_all(&iii, &cell);
+    github::items::register_all(&iii, &cell);
 
     // Register the webhook interface even when disabled; only activation uses backends.
     github::webhooks::register(&iii, &cell).await;
+    github::on_notification::register(&iii, &cell).await;
+    github::items::on_change::register(&iii, &cell).await;
 
     // Injectable console UI — after the github::* functions so the console can
     // attribute the assets.

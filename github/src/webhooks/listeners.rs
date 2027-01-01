@@ -5,8 +5,13 @@
 //! disposed), the watch is stopped; cleanup then releases its tunnel lease and deletes the
 //! repository hook once no live watch remains there. The tunnel stops
 //! with its last lease.
+//!
+//! Somebody who observes every watch for good, such as an automation, neither
+//! keeps the watch of a chat alive nor hears its news in its place: once an
+//! observer has named a watch, only those that name it count.
 
-use super::types::{Data, EventFilter, Watch, WatchState};
+use super::ends::StoppedBecause;
+use super::types::{Data, EventFilter, Subscriber, Watch};
 use chrono::{DateTime, Duration, Utc};
 use std::collections::BTreeSet;
 
@@ -21,14 +26,59 @@ pub fn listens(filter: &EventFilter, watch_id: &str, watch: &Watch) -> bool {
         && filter.number.is_none_or(|v| v == watch.spec.number)
 }
 
-/// Live watches that a removed observer listened to and that no remaining
-/// observer listens to. A watch nobody ever observed is never selected: only
-/// losing a listener can orphan a watch.
-pub fn orphaned(data: &Data, removed: &[EventFilter]) -> Vec<String> {
+/// Whether this observer receives events of this watch: it observes the
+/// function of its kind, and its args match.
+pub fn hears(sub: &Subscriber, watch_id: &str, watch: &Watch) -> bool {
+    sub.topic == watch.spec.topic && listens(&sub.filter, watch_id, watch)
+}
+
+/// Whether an observer names this watch, as that of a chat does. One that
+/// observes every watch, such as an automation, does not.
+fn names(sub: &Subscriber, watch_id: &str, watch: &Watch) -> bool {
+    sub.filter.watch_id.is_some() && hears(sub, watch_id, watch)
+}
+
+/// Remembers which watches a leaving observer named: nobody who does not name
+/// them stands in for it.
+pub fn remember_named(data: &mut Data, sub: &Subscriber) {
+    if let Some(id) = &sub.filter.watch_id
+        && data.watches.get(id).is_some_and(|w| names(sub, id, w))
+        && let Some(w) = data.watches.get_mut(id)
+    {
+        w.named = true;
+    }
+}
+
+/// Whether a watch lives for this observer and holds its news for it: for the
+/// ones that name it. A watch that never had one goes by whoever hears it.
+pub fn counts(data: &Data, sub: &Subscriber, watch_id: &str, watch: &Watch) -> bool {
+    let named = || {
+        let mut all = data.subscribers.values();
+        watch.named || all.any(|s| names(s, watch_id, watch))
+    };
+    hears(sub, watch_id, watch) && (names(sub, watch_id, watch) || !named())
+}
+
+/// Whether an observer that the watch lives for is there now.
+pub fn observed(data: &Data, watch_id: &str, watch: &Watch) -> bool {
+    let mut all = data.subscribers.values();
+    all.any(|s| counts(data, s, watch_id, watch))
+}
+
+/// Whether anybody receives the events of this watch now, an automation too.
+pub fn heard(data: &Data, watch_id: &str, watch: &Watch) -> bool {
+    let mut all = data.subscribers.values();
+    all.any(|s| hears(s, watch_id, watch))
+}
+
+/// Live watches that a removed observer counted for and for which no remaining
+/// one does. A watch nobody ever observed is never selected: only losing a
+/// listener can orphan a watch.
+pub fn orphaned(data: &Data, removed: &[Subscriber]) -> Vec<String> {
     data.watches
         .iter()
-        .filter(|(id, w)| w.live() && removed.iter().any(|f| listens(f, id, w)))
-        .filter(|(id, w)| !data.subscribers.values().any(|s| listens(&s.filter, id, w)))
+        .filter(|(id, w)| w.live() && removed.iter().any(|s| counts(data, s, id, w)))
+        .filter(|(id, w)| !observed(data, id, w))
         .map(|(id, _)| id.clone())
         .collect()
 }
@@ -54,7 +104,7 @@ pub fn stale(
 /// Mark the watches a removed observer left without listeners (an earlier mark
 /// is kept). They are not stopped yet: a one-shot observer is disposed
 /// right after it fires, and its agent observes again at the end of its turn.
-pub fn mark_orphans(data: &mut Data, removed: &[EventFilter], now: DateTime<Utc>) -> Vec<String> {
+pub fn mark_orphans(data: &mut Data, removed: &[Subscriber], now: DateTime<Utc>) -> Vec<String> {
     let ids = orphaned(data, removed);
     for id in &ids {
         if let Some(w) = data.watches.get_mut(id) {
@@ -78,10 +128,7 @@ pub fn expire_orphans(data: &mut Data, now: DateTime<Utc>, grace: Duration) -> V
         let Some(w) = data.watches.get(&id) else {
             continue;
         };
-        let listened = data
-            .subscribers
-            .values()
-            .any(|s| listens(&s.filter, &id, w));
+        let listened = observed(data, &id, w);
         let since = w.orphaned_at;
         let Some(w) = data.watches.get_mut(&id) else {
             continue;
@@ -89,8 +136,7 @@ pub fn expire_orphans(data: &mut Data, now: DateTime<Utc>, grace: Duration) -> V
         if listened {
             w.orphaned_at = None;
         } else if since.is_some_and(|t| now - t >= grace) {
-            w.status = WatchState::Stopped;
-            w.orphaned_at = None;
+            w.end(StoppedBecause::NoObserver);
             stopped.push(id);
         }
     }

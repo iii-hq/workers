@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
 use super::gh::{args, classify, failure, push_host, run};
-use super::kept::{Got, Kept};
+use super::kept::{FRESH_EVERY, Got, Kept};
 use crate::config::Config;
 use crate::token::{self, Token};
 
@@ -64,7 +64,7 @@ fn remember<T>(known: &mut HashMap<String, (T, Instant)>, key: String, value: T)
     known.insert(key, (value, Instant::now()));
 }
 
-fn digest(parts: &[&str]) -> String {
+pub(crate) fn digest(parts: &[&str]) -> String {
     let mut hash = Sha256::new();
     for part in parts {
         hash.update((part.len() as u64).to_le_bytes());
@@ -155,6 +155,11 @@ pub(crate) fn changed() -> Error {
     )
 }
 
+/// What `kept` has the answer to `of` under, for this account.
+pub(crate) fn question(account: &Account, of: &Value) -> String {
+    format!("{}\n{of}", account.key)
+}
+
 /// The answer to `of` that `kept` has for the account gh runs as now, or what
 /// `read` gives. An answer is only kept for the account it was read with.
 pub(crate) async fn answered<T, F, Fut>(
@@ -169,7 +174,24 @@ where
     F: Fn() -> Fut,
     Fut: Future<Output = Result<(T, Duration), Error>>,
 {
-    answered_or(&Mutex::new(None), kept, cfg, host, of, fresh, read).await
+    let within = fresh.then_some(FRESH_EVERY);
+    answered_within(kept, cfg, host, of, within, read).await
+}
+
+/// [`answered`] for a caller who says how old a kept answer may be.
+pub(crate) async fn answered_within<T, F, Fut>(
+    kept: &Kept<T>,
+    cfg: &Config,
+    host: Option<&str>,
+    of: &Value,
+    within: Option<Duration>,
+    read: F,
+) -> Result<Got<T>, Error>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<(T, Duration), Error>>,
+{
+    answered_or(&Mutex::new(None), kept, cfg, host, of, within, read).await
 }
 
 /// The same for a `read` that, when it fails, leaves in `part` what it has of
@@ -181,7 +203,7 @@ pub(crate) async fn answered_or<T, F, Fut>(
     cfg: &Config,
     host: Option<&str>,
     of: &Value,
-    fresh: bool,
+    within: Option<Duration>,
     read: F,
 ) -> Result<Got<T>, Error>
 where
@@ -192,9 +214,9 @@ where
     let mut account = account(cfg, host).await?;
     let mut tries = 0;
     loop {
-        let question = format!("{}\n{of}", account.key);
+        let question = question(&account, of);
         let got = kept
-            .get(&question, fresh, || async {
+            .get_within(&question, within, || async {
                 let answer = read().await;
                 let same = find(cfg, host, true).await.map(|a| a.key == account.key);
                 if !matches!(same, Ok(true)) {
@@ -271,7 +293,7 @@ mod tests {
                 Err::<(i32, Duration), _>(failure("offline", "error connecting to api.github.com"))
             };
             let of = Value::from(gone);
-            let got = answered_or(&part, &kept, &cfg, None, &of, false, read).await;
+            let got = answered_or(&part, &kept, &cfg, None, &of, None, read).await;
             let Err(Error::Remote { code, .. }) = got else {
                 panic!("it was answered");
             };

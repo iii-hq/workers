@@ -1,9 +1,19 @@
 {
-  "description": "Edit a pull request's title, body, base branch, or labels.",
+  "description": "Edit a pull request's title, body, base branch, labels, assignees, or milestone. Labels and people are added and taken off one by one, so nobody else's change is lost.",
   "function_id": "github::pr::edit",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "add_assignees": {
+        "description": "Logins to assign, 10 at most. `@me` is the signed-in person.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
       "add_labels": {
         "description": "Labels to add.",
         "items": {
@@ -22,7 +32,14 @@
         ]
       },
       "body": {
-        "description": "New body (markdown).",
+        "description": "New body (markdown). It replaces all of the old one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "milestone": {
+        "description": "Title of the milestone to put it in, in place of the one it has.",
         "type": [
           "string",
           "null"
@@ -34,6 +51,16 @@
         "minimum": 0.0,
         "type": "integer"
       },
+      "remove_assignees": {
+        "description": "Logins to take off. `@me` is the signed-in person.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
       "remove_labels": {
         "description": "Labels to remove.",
         "items": {
@@ -44,12 +71,26 @@
           "null"
         ]
       },
+      "remove_milestone": {
+        "description": "Take it out of its milestone.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "repo": {
         "description": "Target repository, \"owner/name\".",
         "type": "string"
       },
       "title": {
         "description": "New title.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "was": {
+        "description": "The whole body that was read. When it says something else by now, the call fails with the code `changed` and nothing is written.",
         "type": [
           "string",
           "null"
