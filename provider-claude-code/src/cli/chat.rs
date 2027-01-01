@@ -454,52 +454,79 @@ fn picture(b: &Value, room: usize) -> Option<Value> {
         .then(|| json!({ "type": "image", "mime": mime, "data": data }))
 }
 
-/// A result as the Chat has it: its text, then its pictures. One the Chat can't
-/// get stands in the text as `[image]`.
+/// A result in the order Claude Code gave it. Pictures share one allowance,
+/// and the text on either side shares another.
 pub fn map_result_content(raw: &Value) -> Value {
-    let mut pictures = Vec::new();
-    let mut room = MAX_PICTURES;
-    let text = match raw {
-        Value::String(s) => s.clone(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter_map(|b| match b["type"].as_str() {
-                Some("text") => b["text"].as_str().map(str::to_string),
-                Some("image") => match picture(b, room) {
-                    Some(picture) => {
-                        room -= picture["data"].as_str().map_or(0, str::len);
-                        pictures.push(picture);
-                        None
-                    }
-                    None => Some("[image]".to_string()),
-                },
-                _ => None,
-            })
-            .filter(|t| !t.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Value::Null => String::new(),
-        other => other.to_string(),
+    let Value::Array(parts) = raw else {
+        let text = match raw {
+            Value::Null => String::new(),
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        return json!([{ "type": "text", "text": bounded(text) }]);
     };
+    let mut room = MAX_PICTURES;
     let mut blocks = Vec::new();
-    if !text.is_empty() || pictures.is_empty() {
-        blocks.push(json!({ "type": "text", "text": bounded(text) }));
+    let mut text = String::new();
+    for part in parts {
+        let words = match part["type"].as_str() {
+            Some("text") => part["text"].as_str().unwrap_or_default(),
+            Some("image") => match picture(part, room) {
+                Some(image) => {
+                    room -= image["data"].as_str().map_or(0, str::len);
+                    if !text.is_empty() {
+                        blocks.push(json!({ "type": "text", "text": std::mem::take(&mut text) }));
+                    }
+                    blocks.push(image);
+                    continue;
+                }
+                None => "[image]",
+            },
+            _ => continue,
+        };
+        if !words.is_empty() {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(words);
+        }
     }
-    blocks.append(&mut pictures);
+    if !text.is_empty() || blocks.is_empty() {
+        blocks.push(json!({ "type": "text", "text": text }));
+    }
+    limit_text(&mut blocks);
     blocks.into()
+}
+
+fn limit_text(blocks: &mut Vec<Value>) {
+    let mut left = MAX_RESULT_CHARS;
+    let mut cut = false;
+    blocks.retain_mut(|block| {
+        let Some(Value::String(text)) = block.get_mut("text") else {
+            return true;
+        };
+        if cut {
+            return false;
+        }
+        cut = truncate(text, left);
+        left = left.saturating_sub(text.len());
+        true
+    });
 }
 
 /// `text`, no longer than the Chat takes of a result ([`MAX_RESULT_CHARS`]).
 pub fn bounded(mut text: String) -> String {
-    if text.len() > MAX_RESULT_CHARS {
-        let mut cut = MAX_RESULT_CHARS;
-        while !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        text.truncate(cut);
-        text.push_str("\n… [truncated]");
-    }
+    truncate(&mut text, MAX_RESULT_CHARS);
     text
+}
+
+fn truncate(text: &mut String, limit: usize) -> bool {
+    if text.len() <= limit {
+        return false;
+    }
+    text.truncate(text.floor_char_boundary(limit));
+    text.push_str("\n… [truncated]");
+    true
 }
 
 pub fn user_text(content: &Value) -> String {
@@ -598,9 +625,36 @@ mod tests {
             picture("image/svg+xml", "PHN2"),
         ]);
         let mapped = map_result_content(&some);
-        assert_eq!(mapped[0]["text"], "two\n[image]\n[image]");
+        assert_eq!(mapped[0]["text"], "two");
         assert_eq!(mapped[1]["mime"], "image/jpeg");
-        assert_eq!(mapped.as_array().unwrap().len(), 2);
+        assert_eq!(mapped[2]["text"], "[image]\n[image]");
+        assert_eq!(mapped.as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn each_picture_follows_its_label_with_one_text_limit_for_the_result() {
+        let image = |data: &str| {
+            json!({ "type": "image", "source": {
+                "type": "base64", "media_type": "image/png", "data": data
+            } })
+        };
+        let text = |s: &str| json!({ "type": "text", "text": s });
+        let mapped = map_result_content(&json!([
+            text("Original"),
+            image("YQ=="),
+            text("Modified"),
+            image("Yg=="),
+            text(&"é".repeat(MAX_RESULT_CHARS)),
+        ]));
+        assert_eq!(mapped[0], text("Original"));
+        assert_eq!(mapped[1]["data"], "YQ==");
+        assert_eq!(mapped[2], text("Modified"));
+        assert_eq!(mapped[3]["data"], "Yg==");
+        let last = mapped[4]["text"].as_str().unwrap();
+        assert_eq!(
+            last.strip_suffix("\n… [truncated]").unwrap().len(),
+            MAX_RESULT_CHARS - 16
+        );
     }
 
     // Prevents: what a command printed cut short, and the rest of it drawn as
