@@ -94,6 +94,7 @@ import {
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { AutocompactTokenInput } from './AutocompactTokenInput'
+import { ClaudeAutoCompactRow } from './ClaudeAutoCompactRow'
 import { ConversationDetailsDialog } from './ConversationDetailsDialog'
 
 /** The two harness reads behind the page; tests and stories replace them. */
@@ -488,6 +489,13 @@ export function AutocompactDialog({
                 {SETTINGS_HINT}
               </p>
             </section>
+
+            {ready && !on ? (
+              <ClaudeAutoCompactRow
+                value={chatSettings.claudeAutoCompact}
+                onChange={chatSettings.setClaudeAutoCompact}
+              />
+            ) : null}
 
             <section
               className="flex flex-col gap-2"

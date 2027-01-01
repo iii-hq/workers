@@ -11,11 +11,23 @@ use serde::{Deserialize, Serialize};
 /// hands out (see [`observe_script`]).
 const OBSERVE_JS: &str = include_str!("elements.js");
 
+/// Whether what somebody wrote may be in the name of an element.
+const WRITTEN_JS: &str = include_str!("written.js");
+
+/// The same of the element that it runs on (`Runtime.callFunctionOn`), with
+/// whether that is a field.
+pub fn is_written_fn() -> String {
+    // It begins with a comment, which ends its line: a bare `return` would too.
+    let written = WRITTEN_JS.trim_end();
+    format!("function (isField) {{ return ({written})(this, isField) }}")
+}
+
 /// The table read, numbering a new document's refs from `first_id`;
 /// evaluates to `ElementsOutput` JSON (without `generation`) plus `next`, the
 /// registry's next id, or null while the document has no body.
 pub fn observe_script(first_id: u64) -> String {
-    format!("({})({first_id})", OBSERVE_JS.trim_end())
+    let (observe, written) = (OBSERVE_JS.trim_end(), WRITTEN_JS.trim_end());
+    format!("({observe})({first_id}, {written})")
 }
 
 /// Most elements one table lists (`elements.js` enforces it; the rest are
@@ -142,6 +154,11 @@ pub struct Element {
     pub selected: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expanded: Option<String>,
+    /// The label may be what somebody wrote, as that of a link in an editor. For
+    /// the worker alone.
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub written: bool,
     /// `click`, `type` and/or `select`.
     pub operations: Vec<String>,
     /// `<input>` type when not `text` (`email`, `password`, `tel`, …).
