@@ -14,10 +14,27 @@ import { setHarnessCatalogForTests } from '@/lib/harnesses'
 // acp-client: `answers` by function, a value, an error or what makes one.
 const engine = vi.hoisted(() => ({
   calls: [] as [string, unknown][],
+  changed: (_event: unknown) => {},
+  connection: (_state: string) => {},
+  offConnection: vi.fn(),
+  offHandler: vi.fn(),
+  offObserver: vi.fn(),
+  observe: vi.fn(),
   answers: {} as Record<string, unknown>,
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
+    browserId: 'tab',
+    on: (_id: string, handler: typeof engine.changed) => {
+      engine.changed = handler
+      return engine.offHandler
+    },
+    observe: engine.observe,
+    addConnectionStateListener: (listener: typeof engine.connection) => {
+      engine.connection = listener
+      listener('connected')
+      return engine.offConnection
+    },
     call: async (fn: string, payload?: unknown) => {
       const name = fn.replace(/^acp-client::(registry::)?/, '')
       engine.calls.push([name, payload])
@@ -170,6 +187,7 @@ beforeEach(() => {
     agentRegistry: true,
   })
   engine.calls = []
+  engine.observe.mockReturnValue(engine.offObserver)
   engine.answers = {
     installed: { agents: [], installs: [] },
     list: { read_at_ms: 1, problem: null, more: 0, agents: [row('one')] },
@@ -329,6 +347,155 @@ describe('an install that runs', () => {
   })
   const rowOf = (id: string) =>
     document.querySelector(`[data-registry-agent=${id}]`)
+
+  it('observes before reading and asks nothing while someone reads a warning', async () => {
+    engine.answers.installed = running({ step: 'unsigned' })
+    let readsWhenObserved = -1
+    engine.observe.mockImplementationOnce(() => {
+      readsWhenObserved = called('installed').length
+      return engine.offObserver
+    })
+    await render()
+    expect(readsWhenObserved).toBe(0)
+    expect(engine.observe).toHaveBeenCalledWith(
+      { function_id: 'acp-client::registry::on-changed' },
+      expect.stringMatching(/::tab$/),
+      undefined,
+    )
+    await settle(55_000)
+    expect(called('installed')).toHaveLength(1)
+    expect(called('status')).toHaveLength(0)
+    expect(text()).toContain('It waits for your answer.')
+
+    engine.answers.installed = running({ step: 'starting' })
+    await act(async () => {
+      engine.changed({
+        ...INSTALL,
+        step: 'starting',
+        kind: 'step',
+        event_id: 'a',
+      })
+    })
+    expect(text()).toContain('Installing 1.3.0')
+    expect(text()).not.toContain('It waits for your answer.')
+    expect(called('installed')).toHaveLength(2)
+    expect(engine.observe).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads once on reconnect and releases the observer, handler and timers', async () => {
+    await render()
+    engine.answers.installed = running({ step: 'unsigned' })
+    await act(async () => {
+      engine.connection('reconnecting')
+      engine.connection('connected')
+      engine.connection('connected')
+    })
+    expect(called('installed')).toHaveLength(2)
+    expect(text()).toContain('It waits for your answer.')
+    await act(async () => root?.unmount())
+    root = null
+    expect(engine.offObserver).toHaveBeenCalledTimes(1)
+    expect(engine.offHandler).toHaveBeenCalledTimes(1)
+    expect(engine.offConnection).toHaveBeenCalledTimes(1)
+    await settle(61_000)
+    expect(called('installed')).toHaveLength(2)
+    expect(called('status')).toHaveLength(0)
+  })
+
+  it('reads once a minute when an older worker cannot be observed', async () => {
+    engine.observe.mockImplementationOnce(() => {
+      throw new Error('No event')
+    })
+    engine.answers.installed = running({ step: 'checking' })
+    await render()
+    expect(engine.offHandler).toHaveBeenCalledTimes(1)
+    engine.answers.installed = running({ step: 'unsigned' })
+    await settle(55_000)
+    expect(called('installed')).toHaveLength(1)
+    await settle(6_000)
+    expect(called('installed')).toHaveLength(2)
+    expect(called('status')).toHaveLength(0)
+    expect(text()).toContain('It waits for your answer.')
+  })
+
+  it('follows a missed last step to the version waiting for the person', async () => {
+    engine.answers.installed = running({ step: 'starting' })
+    await render()
+    await click('Show the install of ONE')
+    engine.answers.installed = {
+      agents: [agent({ new: version('1.3.0') })],
+      installs: [],
+    }
+    engine.answers.status = { ...INSTALL, step: 'done' }
+    await settle(61_000)
+    expect(text()).toContain('No chat uses it before you say so.')
+    expect(called('seen')).toHaveLength(0)
+  })
+
+  it('reads a stored update without waiting for focus', async () => {
+    engine.answers.installed = {
+      agents: [agent({ now: version('1.2.0'), update_by_itself: true })],
+      installs: [],
+    }
+    await render()
+    const note = 'Version 1.3.0 failed its first start.'
+    engine.answers.installed = {
+      agents: [
+        agent({
+          now: version('1.2.0'),
+          update_by_itself: false,
+          update_note: note,
+        }),
+      ],
+      installs: [],
+    }
+    await act(async () => {
+      engine.changed({
+        kind: 'stored',
+        change: 'update_failed',
+        id: 'one',
+        event_id: 'b',
+      })
+    })
+    expect(text()).toContain(note)
+    expect(called('status')).toHaveLength(0)
+  })
+
+  it('finds another window’s install and ignores late bytes after it moved on', async () => {
+    await render()
+    engine.answers.installed = running({})
+    await act(async () => engine.changed({}))
+    let answer = (_: unknown) => {}
+    engine.answers.status = new Promise((resolve) => {
+      answer = resolve
+    })
+    await settle(800)
+    expect(called('status')).toHaveLength(1)
+    engine.answers.installed = running({ step: 'unsigned' })
+    await act(async () => engine.changed({ kind: 'step', id: 'one' }))
+    await act(async () => answer(INSTALL))
+    await settle(2_000)
+    expect(called('status')).toHaveLength(1)
+    expect(text()).toContain('It waits for your answer.')
+  })
+
+  it('checks an install missing after a reconnect and lets the person dismiss it', async () => {
+    engine.answers.installed = running({ step: 'unsigned' })
+    await render()
+    engine.answers.installed = { agents: [], installs: [] }
+    engine.answers.status = { id: 'one', step: 'unknown' }
+    await act(async () => {
+      engine.connection('reconnecting')
+      engine.connection('connected')
+    })
+    expect(called('status')).toEqual([{ id: 'one' }])
+    expect(text()).toContain(
+      'The agent worker doesn’t know this install any more',
+    )
+    await click('Dismiss the failed install of ONE')
+    expect(rowOf('one')).toBeNull()
+    expect(called('stop')).toHaveLength(0)
+  })
 
   it('says in plain words why it failed', async () => {
     engine.answers.installed = running({})

@@ -8,8 +8,11 @@ import {
   stopInstall,
 } from '@/lib/backend/acp-registry'
 import { errText } from '@/lib/errors'
+import { getIiiClient } from '@/lib/iii-client'
+import { subscribeObserved } from '@/lib/observe-events'
 
-const POLL_MS = 700
+const BYTES_MS = 700
+const FALLBACK_MS = 60_000
 const RETRY_MS = 5_000
 
 const FORGOTTEN =
@@ -31,57 +34,158 @@ export function useInstalledAgents(active: boolean) {
   const [installs, setInstalls] = useState<Record<string, Install>>({})
   const [problem, setProblem] = useState<{ text: string } | null>(null)
   const reads = useRef(0)
+  const latest = useRef(installs)
+  latest.current = installs
 
   const put = useCallback((install: Install) => {
+    reads.current++
     setInstalls((all) => ({ ...all, [install.id]: install }))
   }, [])
   const drop = useCallback((id: string) => {
+    reads.current++
     setInstalls(({ [id]: _, ...rest }) => rest)
   }, [])
 
-  /** The agents it read; null when a later read came first. */
-  const reload = useCallback(async () => {
-    const own = ++reads.current
-    try {
-      const answer = await installedAgents()
-      if (own !== reads.current) return null
-      setAgents(answer.agents)
-      setProblem(null)
-      const waits = (id: string) =>
-        answer.agents.some((agent) => agent.id === id && agent.next)
+  const accept = useCallback(
+    (previous: Install, install: Install | null, agents: InstalledAgent[]) => {
+      const { id } = previous
       setInstalls((all) => {
-        const kept = Object.values(all).filter(
-          (i) => isRunning(i) || i.lost || (i.step === 'done' && waits(i.id)),
-        )
-        return Object.fromEntries(
-          [...kept, ...answer.installs].map((i) => [i.id, i]),
-        )
+        if (all[id] !== previous) return all
+        if (!install) {
+          return {
+            ...all,
+            [id]: {
+              ...previous,
+              step: 'failed',
+              problem: FORGOTTEN,
+              lost: true,
+            },
+          }
+        }
+        const taken =
+          install.step === 'done' &&
+          !agents.some((agent) => agent.id === id && agent.next)
+        if (install.stopped || taken) {
+          const { [id]: _, ...rest } = all
+          return rest
+        }
+        return { ...all, [id]: install }
       })
-      return answer.agents
-    } catch (error) {
-      // The last rows stay.
-      if (own === reads.current) setProblem({ text: errText(error) })
-      throw error
-    }
-  }, [])
+    },
+    [],
+  )
+
+  /** The agents it read; null when a later read came first. */
+  const reload = useCallback(
+    async (finished?: Install) => {
+      const own = ++reads.current
+      const running = Object.values(latest.current).filter(isRunning)
+      try {
+        const answer = await installedAgents()
+        if (own !== reads.current) return null
+        setAgents(answer.agents)
+        setProblem(null)
+        const waits = (id: string) =>
+          answer.agents.some((agent) => agent.id === id && agent.next)
+        setInstalls((all) => {
+          const kept = Object.values(all).filter(
+            (i) =>
+              (isRunning(i) && i.id !== finished?.id) ||
+              i.lost ||
+              (i.step === 'done' && waits(i.id)),
+          )
+          if (finished && waits(finished.id)) kept.push(finished)
+          return Object.fromEntries(
+            [...kept, ...answer.installs].map((i) => [i.id, i]),
+          )
+        })
+        // Missing from the list can mean done, stopped in another window
+        // or forgotten. Only status tells them apart.
+        for (const previous of running) {
+          if (previous.id === finished?.id) continue
+          if (answer.installs.some((i) => i.id === previous.id)) continue
+          void installStatus(previous.id).then(
+            (install) => {
+              if (own === reads.current)
+                accept(previous, install, answer.agents)
+            },
+            () => {},
+          )
+        }
+        return answer.agents
+      } catch (error) {
+        // The last rows stay.
+        if (own === reads.current) setProblem({ text: errText(error) })
+        throw error
+      }
+    },
+    [accept],
+  )
   const again = useCallback(() => void reload().catch(() => {}), [reload])
+
   useEffect(() => {
-    if (active) again()
+    if (!active) return
+    let over = false
+    let dispose: (() => void) | undefined
+    let offConnection: (() => void) | undefined
+    // Steps can arrive out of order. Older workers even return an empty
+    // event. The list also has installs begun in another window.
+    async function watch() {
+      const client = await getIiiClient()
+      if (over) return
+      let away = false
+      offConnection = client.addConnectionStateListener((state) => {
+        if (state === 'connected' && away) again()
+        away = state !== 'connected'
+      })
+      const off = await subscribeObserved(
+        'acp-client::registry::on-changed',
+        {},
+        again,
+        { client },
+      )
+      if (over) return off()
+      dispose = off
+    }
+    // No replay: observe first, then read even if observing failed.
+    void watch()
+      .catch(() => {})
+      .then(() => {
+        if (!over) again()
+      })
+    const timer = setInterval(again, FALLBACK_MS)
+    return () => {
+      over = true
+      reads.current++
+      clearInterval(timer)
+      offConnection?.()
+      dispose?.()
+    }
   }, [active, again])
   useEffect(() => {
-    if (!problem) return
+    if (!active || !problem) return
     const timer = setTimeout(again, RETRY_MS)
     return () => clearTimeout(timer)
-  }, [problem, again])
+  }, [active, problem, again])
 
   // Only for a person who has such agents and looks at them: whether there is
   // another version. The worker asks the registry at most once an hour.
   const some = agents.length > 0
   useEffect(() => {
-    if (some) readRegistry().then(again, () => {})
-  }, [some, again])
+    if (!active || !some) return
+    let over = false
+    readRegistry().then(
+      () => {
+        if (!over) again()
+      },
+      () => {},
+    )
+    return () => {
+      over = true
+    }
+  }, [active, some, again])
 
-  // The worker may have taken a new version while Settings was in the background.
+  // Older workers can update silently while a background tab’s timers sleep.
   const watching = agents.some((agent) => agent.updateByItself)
   useEffect(() => {
     if (!active || !watching) return
@@ -89,62 +193,43 @@ export function useInstalledAgents(active: boolean) {
     return () => window.removeEventListener('focus', again)
   }, [active, watching, again])
 
-  const running = Object.values(installs)
-    .filter(isRunning)
+  const downloads = Object.values(installs)
+    .filter((install) => install.step === 'downloading')
     .map((install) => install.id)
     .sort()
     .join(' ')
   useEffect(() => {
-    if (!running) return
+    if (!active || !downloads) return
     let over = false
     const timers = new Set<ReturnType<typeof setTimeout>>()
-    const look = async (id: string) => {
-      try {
-        const install = await installStatus(id)
-        if (over) return
-        if (!install) {
-          setInstalls((all) =>
-            all[id]
-              ? {
-                  ...all,
-                  [id]: {
-                    ...all[id],
-                    step: 'failed',
-                    problem: FORGOTTEN,
-                    lost: true,
-                  },
-                }
-              : all,
-          )
-        } else if (install.step === 'done') {
-          // First the version it brought. A read that fails is tried again.
-          const agents = await reload()
-          if (over || !agents) return
-          // Else another window took it already, or removed it.
-          if (agents.some((agent) => agent.id === id && agent.next))
-            put(install)
-          else drop(id)
-        } else if (install.stopped) drop(id)
-        else put(install)
-      } catch {
-        // A lost answer: the next look asks again.
-      }
-    }
-    // Each on its own: a lost answer about one holds up no other.
-    const follow = (id: string) => {
+    // Only bytes need a clock. A lost answer about one download holds up
+    // no other, and an event invalidates a byte count still on its way.
+    const tick = (id: string) => {
       const timer = setTimeout(async () => {
         timers.delete(timer)
-        await look(id)
-        if (!over) follow(id)
-      }, POLL_MS)
+        const own = reads.current
+        const previous = latest.current[id]
+        if (previous?.step !== 'downloading') return
+        try {
+          const install = await installStatus(id)
+          if (over) return
+          if (own === reads.current) {
+            if (install?.step === 'done') await reload(install)
+            else accept(previous, install, [])
+          }
+        } catch {
+          // The next look asks again.
+        }
+        if (!over) tick(id)
+      }, BYTES_MS)
       timers.add(timer)
     }
-    running.split(' ').forEach(follow)
+    downloads.split(' ').forEach(tick)
     return () => {
       over = true
       timers.forEach(clearTimeout)
     }
-  }, [running, put, drop, reload])
+  }, [active, downloads, accept, reload])
 
   /** The person has read why it failed. */
   const dismiss = useCallback(
