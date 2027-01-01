@@ -837,7 +837,7 @@ impl Bridge {
             Command::Skills => {
                 let folders = json!({"cwds": [self.chat(params)?.folder]});
                 let skills = self.peer.request("skills/list", folders, SHORT);
-                commands::skills(&skills.await?)
+                commands::skills(&skills.await?, self.off.get("skills.config"))
             }
             Command::Mcp => {
                 let asks = json!({"threadId": self.chat(params)?.thread,

@@ -135,12 +135,22 @@ pub fn status(options: &Value, plans: bool, folder: &str, thread: &str) -> Strin
     lines.join("\n")
 }
 
-pub fn skills(answer: &Value) -> String {
+/// The folder's list includes skills switched off only for this thread.
+pub fn skills(answer: &Value, off: Option<&Value>) -> String {
+    let rules = off.and_then(Value::as_array).into_iter().flatten();
+
     let folders = answer["data"].as_array().into_iter().flatten();
     let skills = folders.filter_map(|folder| folder["skills"].as_array());
     let on = skills.flatten().filter(|skill| skill["enabled"] != false);
     let lines: Vec<String> = on
         .filter_map(|skill| {
+            let hidden = rules.clone().any(|rule| {
+                rule.get("name").is_some_and(|name| name == &skill["name"])
+                    || rule.get("path").is_some_and(|path| path == &skill["path"])
+            });
+            if hidden {
+                return None;
+            }
             let short = [&skill["shortDescription"], &skill["description"]];
             let about = short.into_iter().find_map(Value::as_str);
             Some(row(skill["name"].as_str()?, about.unwrap_or_default()))
@@ -258,13 +268,24 @@ mod tests {
     }
 
     #[test]
+    fn the_list_leaves_out_skills_and_copies_switched_off_for_the_thread() {
+        let answer = json!({"data": [{"skills": [
+            {"name": "deploy", "enabled": true},
+            {"name": "review", "path": "/own", "description": "Mine.", "enabled": true},
+            {"name": "review", "path": "/copy", "description": "Other.", "enabled": true}
+        ]}]});
+        let off = json!([{"name": "deploy", "enabled": false}, {"path": "/copy", "enabled": false}]);
+        assert_eq!(skills(&answer, Some(&off)), "- **review**: Mine.");
+    }
+
+    #[test]
     fn the_lists_are_short_lines() {
         let answer = json!({"data": [{"cwd": "/w", "skills": [
             {"name": "deploy", "description": "Deploys.\nIn detail", "enabled": true},
             {"name": "off", "description": "x", "enabled": false},
         ]}]});
-        assert_eq!(skills(&answer), "- **deploy**: Deploys.");
-        assert_eq!(skills(&Value::Null), "Codex has no skills here.");
+        assert_eq!(skills(&answer, None), "- **deploy**: Deploys.");
+        assert_eq!(skills(&Value::Null, None), "Codex has no skills here.");
         let rows = [
             json!({"name": "docs", "tools": {"find": {}}, "authStatus": "unsupported"}),
             json!({"name": "mail", "tools": {}, "authStatus": "notLoggedIn"}),
