@@ -1228,9 +1228,12 @@ export function parseMarkdownBlocks(source: string): ParsedMarkdown {
 /** Behind the language of a piece of code, up to the end of its first line. */
 const FENCE = /^(?:`{3,}|~{3,})[ \t]*\S+(?=([^\r\n]*))/
 
-/** A picture's title with the space before it, up to the end of the picture. */
+/**
+ * A picture's title with the space before it, up to the end of the picture. It
+ * begins where the space does: from every one in a long run it takes seconds.
+ */
 const PICTURE_TITLE =
-  /\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))(?=\s*\)$)/s
+  /(?<!\s)\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))(?=\s*\)$)/s
 
 /**
  * Where a text says something that is drawn nowhere, in its order: addresses

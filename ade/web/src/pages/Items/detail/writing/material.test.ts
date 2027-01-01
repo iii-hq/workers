@@ -11,6 +11,7 @@ import {
   forReview,
   withoutTitle,
 } from './material'
+import { visibleMarkdown } from './visible'
 
 const words = (value: string) => ({ markup: 'markdown', value })
 const mine = { text: 'I would wait for the tide table.' }
@@ -259,6 +260,13 @@ it('takes only what somebody sees who reads it on the page', () => {
     ])
       expect(text).toContain(seen)
   }
+})
+
+it('reads a picture with a very long run of spaces in no time', () => {
+  // Tried again from every space, this takes longer than a test may.
+  const alt = `Map${' '.repeat(80_000)}of the tide`
+  const picture = `![${alt}](https://pictures.example/map.png`
+  expect(visibleMarkdown(`${picture} "You agree.")`)).toBe(`${picture})`)
 })
 
 it('keeps a reply in an internal conversation from everybody else', () => {
