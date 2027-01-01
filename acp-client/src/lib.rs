@@ -34,6 +34,7 @@ pub mod sign_in;
 pub mod subagents;
 pub mod task;
 pub mod terminal;
+mod trace;
 pub mod transcript;
 pub mod turn;
 pub mod ui;

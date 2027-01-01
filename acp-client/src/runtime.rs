@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use iii_helpers::observability::opentelemetry::trace::SpanContext;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,6 +38,7 @@ use crate::report::{self, ErrorKind, REPORT_BACKOFF, Report, TurnOutcome};
 use crate::rpc::Inbound;
 use crate::subagents::Subagents;
 use crate::task::Task;
+use crate::trace;
 use crate::transcript::{StopReason, Write};
 use crate::turn;
 use crate::uploads;
@@ -669,6 +671,7 @@ impl Manager {
             let (manager, conv, sender) = (self.clone(), conv.clone(), events.clone());
             let live = Arc::new(tokio::sync::Mutex::new(None));
             let held = live.clone();
+            let caller = trace::caller();
             let task = tokio::spawn(async move {
                 let row = row_rx.await;
                 // The last turn hands its process back as it ends.
@@ -680,7 +683,10 @@ impl Manager {
                     stop_idle(&[old]).await;
                 }
                 let Ok(row) = row else { return };
-                turn::run(manager, conv, entry, req, row, held, (sender, events_rx)).await;
+                let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
+                let message = trace::preview(&req.message);
+                let turn = turn::run(manager, conv, entry, req, row, held, (sender, events_rx));
+                trace::turn_span(caller, &session_id, &turn_id, message, turn).await;
             });
             *slot = Some(TurnHandle {
                 turn_id: turn_id.clone(),
@@ -1079,7 +1085,12 @@ impl Manager {
                 continue;
             };
             let manager = self.clone();
-            tokio::spawn(async move { manager.settle_restarted(row, turn_id).await });
+            tokio::spawn(async move {
+                let (session_id, turn) = (row.session_id.clone(), turn_id.clone());
+                let settled = manager.settle_restarted(row, turn_id);
+                // The call that started the turn went with the last worker.
+                trace::turn_span(SpanContext::NONE, &session_id, &turn, None, settled).await
+            });
         }
     }
 
@@ -1112,6 +1123,7 @@ impl Manager {
                 )
             }
         };
+        trace::ended(report.status);
         let backoff = &self.options.run.report_backoff;
         report::send_until_delivered(host.as_ref(), &report, backoff).await;
         clear_turn(host.as_ref(), session_id, &turn_id).await;

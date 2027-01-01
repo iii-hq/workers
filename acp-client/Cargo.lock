@@ -17,6 +17,7 @@ dependencies = [
  "iii-helpers",
  "iii-sdk",
  "libc",
+ "opentelemetry_sdk",
  "portable-pty",
  "process-wrap",
  "schemars",

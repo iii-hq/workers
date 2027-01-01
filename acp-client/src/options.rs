@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
+use iii_helpers::observability::capture_otel_context;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -741,7 +742,8 @@ impl Manager {
         let view = self.view_now(entry, cache, record).await;
         let host = self.host().clone();
         let (entry, session_id, told) = (entry.clone(), record.session_id.clone(), view.clone());
-        tokio::spawn(async move { tell(host.as_ref(), &entry, &session_id, &told).await });
+        let sent = async move { tell(host.as_ref(), &entry, &session_id, &told).await };
+        tokio::spawn(capture_otel_context().attach(sent));
         view
     }
 
@@ -753,10 +755,11 @@ impl Manager {
         record: ChatRecord,
     ) {
         let manager = self.clone();
-        tokio::spawn(async move {
+        let sent = async move {
             let view = manager.view_now(&entry, cache.as_ref(), &record).await;
             tell(manager.host().as_ref(), &entry, &record.session_id, &view).await;
-        });
+        };
+        tokio::spawn(capture_otel_context().attach(sent));
     }
 
     /// The view of `record` with the settings' level and what that is now in
