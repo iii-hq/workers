@@ -55,3 +55,6 @@
   open as `ids`, reads them again when they are due and tells when one changed.
   It looks at lists at their own pace, and tells when GitHub answers again.
   `github::items::sources` says so in `watches`.
+- Watch a pull request or issue without setting up webhooks.
+- `watch`, `unwatch` and `watch-status` return a `title` such as `acme/shop#12`
+  for both pull requests and issues.

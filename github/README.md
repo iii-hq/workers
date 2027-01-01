@@ -182,6 +182,13 @@ With webhooks it is 30 at most, since the watch then holds a tunnel lease and
 those last no longer. When webhooks are turned on later, a watch that would go on
 for longer ends 30 days after that start.
 
+For both pull requests and issues, `watch`, `unwatch` and `watch-status`
+return a name you can show as it is.
+
+| Field | Example | Meaning |
+|---|---|---|
+| `title` | `acme/shop#12` | The repository and number, without the subject |
+
 The answer's `via` says how the worker learns what happened:
 
 | `via` | When | How fast |
@@ -246,7 +253,12 @@ somebody has to act on. Its `items` are:
 | `pull_request:closed` | Closed without a merge, while the watch waits for one |
 | `merged`, `closed`, `expired`, `unreadable`, `no_progress` | The last event (`final_event: true`): see [when it ends](#when-it-ends) |
 
-It leaves out what the signed-in account wrote itself, progress, single
+When the worker can read the signed-in login, it leaves out comments and
+reviews by that login. If the lookup fails, `ignore_self` cannot tell which
+remarks are yours, so you may hear about your own. The worker tries the
+lookup again after five minutes.
+
+It also leaves out progress, single
 successes, pushes and labels, and a review bot's notice that it is running:
 Codex's summary while it runs without findings, CodeRabbit's "review
 triggered" and its review limit. CodeRabbit's failed pre-merge checks and "Too

@@ -320,6 +320,8 @@ pub enum WatchVia {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WatchResponse {
     pub watch_id: String,
+    /// The repository and number for display, such as acme/shop#12.
+    pub title: String,
     pub repo: String,
     pub number: u64,
     pub status: WatchState,

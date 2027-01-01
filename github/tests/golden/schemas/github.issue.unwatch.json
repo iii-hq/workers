@@ -309,6 +309,10 @@
         ],
         "description": "Why it ended, once it has."
       },
+      "title": {
+        "description": "The repository and number for display, such as acme/shop#12.",
+        "type": "string"
+      },
       "untold": {
         "description": "What an ended watch had found and nobody was told, oldest first. When github::issue::watch names it no event follows for it.",
         "items": {
@@ -327,6 +331,7 @@
       "repo",
       "snapshot",
       "status",
+      "title",
       "watch_id"
     ],
     "title": "IssueWatchResponse",

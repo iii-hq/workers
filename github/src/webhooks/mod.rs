@@ -309,6 +309,7 @@ impl Service {
             w.status
         };
         Ok(WatchResponse {
+            title: format!("{}#{}", w.spec.repo, w.spec.number),
             watch_id: id.into(), repo: w.spec.repo.clone(), number: w.spec.number,
             status, via: if polls { WatchVia::Polling } else { WatchVia::Webhooks },
             events: w.spec.events.clone(), expires_at: w.spec.expires_at, stopped_because: w.stopped_because, untold: Vec::new(), omitted_untold: 0,

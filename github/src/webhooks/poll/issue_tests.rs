@@ -56,6 +56,7 @@ const NONE: [&str; 0] = [];
 #[tokio::test]
 async fn an_issue_is_watched_until_it_is_closed() {
     let fake = started("closed").await;
+    assert_eq!(fake.s.issue_status("i1").unwrap().title, "owner/repo#7");
     let at = "2026-01-01T01:00:00Z";
     set(&fake, |issue| {
         issue["comments"]["nodes"] = json!([comment(1, at, "me too")]);
