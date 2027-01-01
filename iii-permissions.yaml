@@ -15,7 +15,7 @@ rules:
   # Gate, state, auth, routing — agents must not call these directly.
   - '!approval::resolve'
   # Read-only verdict probe. The harness calls it worker-to-worker before
-  # an observer calls an ordinary function; an agent probing its own
+  # an observer calls an ordinary function, or hears one's calls; an agent probing its own
   # approval posture is reconnaissance, not a tool.
   - '!approval::evaluate'
   - '!state::set'
@@ -788,7 +788,8 @@ rules:
   # function — an observer never starts an agent (`harness::spawn` is refused
   # as a target). Call targets are checked when observing against the
   # session's own policy AND the approval gate's verdict, so an observer
-  # cannot grant an unattended call the session could not make itself.
+  # cannot grant an unattended call the session could not make itself. So is
+  # an observed function that is not an event, then and before each delivery.
   # engine::observers::dispose stays denied to agents by the harness itself:
   # the harness created every agent observer, so its authority would remove
   # any session's.

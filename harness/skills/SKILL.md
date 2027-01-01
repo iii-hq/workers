@@ -376,6 +376,10 @@ payload?, event_into? }` to have a plain function called with the event
 (never `harness::*`). `harness::on-timer { at | in_ms }` is the one-shot
 deadline.
 
+Observe a worker's event (`<worker>::on-<event>`) where it has one. Any other
+function is observable only while the approval gate allows it without asking a
+person: otherwise the call is refused, and a delivery is held back.
+
 Agents cannot observe the turn events. `harness::observe` refuses
 `harness::on-turn-completed`, `harness::on-turn-started` and every other
 `harness::*` function with `harness/invalid_request: cannot observe harness

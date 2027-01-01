@@ -358,6 +358,22 @@
 
 ### Changed
 
+- **An agent observes a function only where it could call it without asking.** An observer of a
+  function hears the calls others make of it, with what they asked and what they got. So
+  `harness::observe` asks the approval gate about a function that is not an event, as it does about
+  a target, and refuses one that the gate denies, would ask a person about, or cannot answer for.
+  The gate, and the limits the conversation has by then, are asked again before each delivery, for
+  the observers made before this update too. The gate judges that call by its own arguments, since a
+  rule can allow only some. A call the agent may not hear, or whose arguments are not known, is held
+  back, with one entry in the timeline that says why, and the observer stays. An observer with
+  `filters` gets no entry, which would say that they matched the call. The gate is asked with the
+  private values of a form cut out. The gate's own calls are not delivered. Events
+  (`<worker>::on-<event>`, `publish`) are observed as before. A worker whose source delivers itself
+  under another name is no longer heard where the project has a gate: give the source an
+  `on-<event>` name, and keep the old name beside it until its observers have moved to the new one.
+  What a widget observes (`harness::outside::feed`) is held to the same rule, as it starts and
+  before each call is passed on; a call held back there leaves a line in the harness's log, and the
+  observer stays.
 - A function of iii's workers that gets a new name and goes on under the old one
   is refused, or asked for at each call, under both names, whichever the policy's
   `deny` or `ask_each` says, and a hook's `functions` glob covers both. An

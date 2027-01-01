@@ -1434,7 +1434,8 @@ script). All of that is one conversation here: once a list was held back in one
 of them, they are in all, later ones too. A conversation that the person opens
 starts without any of it. After a few different answers with a key or a password
 cut out of them, every such answer is held back as well
-(`private_value_repeated`); the same words again count once. The widgets of a
+(`private_value_repeated`); the same words again count once, and an observed call
+that the approval gate keeps back counts for nothing. The widgets of a
 conversation count apart from its agent, all of them together. The person is
 told in the conversation. A new form starts this count again, and so does a
 restart.
@@ -2179,7 +2180,18 @@ filters? }`, and gets `{ event }` for each event of `function_id`:
 
 - It is judged as the agent's own `harness::observe` is in a turn: what an observer may
   read, the lists, the limits, the gate with the source and its args, and the hooks.
-  Nobody is asked: `would_ask` refuses it.
+  Nobody is asked: `would_ask` refuses it. An observer of a source that is not an event
+  (`<worker>::on-<event>`, `publish`) hears the calls others make of it, so the gate is
+  asked about that function too: whether it runs without asking when it is given no
+  arguments. If it doesn't, `not_allowed` refuses it.
+- Before each event of such a source, the gate is asked whether it allows that very call,
+  with its arguments, under the limits that the conversation has by then: the rule that
+  holds for what agents observe. A call it doesn't allow isn't passed on. Neither is one
+  whose arguments aren't known where the project has a gate, as those of a source that
+  delivers itself. The harness's log says so, with nothing of the call, and the observer
+  stays. When the gate fails, what it said is in the log as it came, and that can quote
+  the call, unless a private value is stored. The gate's own calls of the source, which it makes to answer this, aren't passed
+  on either. About an event none of this is asked.
 - Every call the harness makes, for any conversation, is one of the source's too. What
   another conversation was answered isn't passed on, by the rule that holds for what
   agents observe: only the calls of this conversation and of its sub-agents are, and those
@@ -2189,9 +2201,11 @@ filters? }`, and gets `{ event }` for each event of `function_id`:
   what it writes itself (the rules of the conversation, its turns), and of approval-gate's
   mode, its "always" and its settings, once each is in force. A change it isn't told of (a
   record written into `state` by another program, a policy hook that decides otherwise now)
-  counts within the 3 seconds. When they say no, or the conversation is gone, the observer
-  ends in `error` with the code. While the gate doesn't answer nothing is passed on, and
-  the observer stays.
+  counts within the 3 seconds. Where the answers about one event take longer than that to
+  come, it counts within that time instead: the event goes out by what they say, since asking
+  until each of them is fresh would never end with a slow gate. When the rules say no, or the
+  conversation is gone, the observer ends in `error` with the code. While the gate doesn't
+  answer nothing is passed on, and the observer stays.
 - An event over 64 KiB is dropped, and so are one more than 64 that wait, and a delivery of
   iii that this harness can't read: whose call it was isn't known. A source that
   waits for its observers' answer gets a yes at once, whatever comes of the event.
@@ -3812,7 +3826,29 @@ and its sub-agents did themselves, nor of its own `session::*` events (`own-call
 would notify itself for as long as nobody looks. The
 session's dispatch policy must allow that function, as it must allow a target
 or a condition; functions no agent may call (credential and private state
-accessors, `harness::observer::deliver`) are refused either way. `workflow::start`
+accessors, `harness::observer::deliver`) are refused either way. An observer of a
+function that is not an event (`<worker>::on-<event>`, `publish`) hears the calls
+others make of it, so the approval gate must allow that function too. It is asked
+twice. When the agent observes, no call is there yet, so the question is whether the
+function runs without asking when it is given no arguments: one the gate would ask
+about, or cannot answer for, is not observed. Before each delivery the question is
+whether the gate allows that very call: it is given its arguments, as a rule can
+allow only some (its `args`). Both times a function that only the gate's policy
+function allows counts as one it asks about (`approval::evaluate`). That function
+is asked at each delivery no rule decides, so it must not itself call a function
+that a conversation observes and no rule decides: the harness would ask about that
+call too, and about the next, until the observer is removed. A call the gate does
+not allow is held back, with one entry in the timeline that says why, and the
+observer stays. So is a call whose arguments are not known, because they are a list
+or a plain value or because the source delivers itself (`onObservationDeliver`),
+unless the project has no gate; a worker gives such a source an `on-<event>` name
+to be heard. The gate is given the arguments as the observer would read them, with
+every [private value](#private-forms-secretsformask) cut out: it is a worker too, and
+such a value goes to none but the one that needs it. Arguments that nobody could cut
+count as not known. The entry has nothing of the call in it, and what the gate says
+when it fails goes to the log. An observer with `filters` gets no entry: the source
+sent the call because they matched it, so the entry would say what the call had in
+it. `workflow::start`
 is refused as a target, and a stored binding that names it does not fire: a
 delivered call skips the pre-call hook that stamps the caller's folder. Allowing a
 private event source (`state::on-changed`, `shell::on-job-finished`,

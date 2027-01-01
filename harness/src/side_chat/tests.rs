@@ -43,6 +43,8 @@ pub(crate) struct Data {
     pub(crate) open: std::collections::BTreeSet<String>,
     /// It answers what the harness can't read.
     pub(crate) unread_verdicts: bool,
+    /// It fails, and its error quotes the arguments it was asked about.
+    pub(crate) verdicts_fail: bool,
     /// Functions that never answer.
     pub(crate) silent: std::collections::BTreeSet<String>,
     /// The background jobs the shell worker has; `None`: it is not there, or
@@ -353,6 +355,10 @@ impl Data {
             READ => read_as_the_ide(p)?,
             crate::hooks::APPROVAL_GATE_ID => json!({ "decision": "hold" }),
             "approval::evaluate" if self.unread_verdicts => json!({}),
+            "approval::evaluate" if self.verdicts_fail => {
+                let said = format!("cannot judge {}", p["arguments"]);
+                return Err(("invocation_failed".into(), said));
+            }
             "approval::evaluate"
                 if {
                     let [function, namespace] =

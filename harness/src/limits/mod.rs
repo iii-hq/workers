@@ -438,12 +438,13 @@ fn never(function_id: &str) -> String {
     format!("Agents never call {function_id}: that is for the person's own screen.")
 }
 
-/// The policy the conversation of `binding` has by now. While the state can't
-/// be read, the one it set the binding up with says whether it has limits:
-/// without them nothing of its waits for this.
-pub async fn by_now(deps: &Deps, binding: &Binding) -> Result<Option<FunctionPolicy>, String> {
+/// The limits the conversation has by now, read again while the state doesn't
+/// answer.
+pub(crate) async fn read_now(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<Option<FunctionPolicy>, String> {
     const TRIES: u64 = 3;
-    let session_id = &binding.owner.session_id;
     let mut tried = 0;
     loop {
         let error = match check::policy_of(deps, session_id).await {
@@ -451,19 +452,28 @@ pub async fn by_now(deps: &Deps, binding: &Binding) -> Result<Option<FunctionPol
             Err(error) => error.to_string(),
         };
         tried += 1;
-        if tried < TRIES {
-            tokio::time::sleep(Duration::from_millis(200 * tried)).await;
-            continue;
-        }
-        if binding
-            .capability
-            .as_ref()
-            .is_some_and(FunctionPolicy::asks)
-        {
+        if tried == TRIES {
             return Err(error);
         }
-        tracing::warn!(session_id, %error, "could not read whether a conversation has limits; what it observes goes on as without them");
-        return Ok(None);
+        tokio::time::sleep(Duration::from_millis(200 * tried)).await;
+    }
+}
+
+/// The policy the conversation of `binding` has by now. While the state can't
+/// be read, the one it set the binding up with says whether it has limits:
+/// without them nothing of its waits for this.
+pub async fn by_now(deps: &Deps, binding: &Binding) -> Result<Option<FunctionPolicy>, String> {
+    let session_id = &binding.owner.session_id;
+    let had_limits = || {
+        let capability = binding.capability.as_ref();
+        capability.is_some_and(FunctionPolicy::asks)
+    };
+    match read_now(deps, session_id).await {
+        Err(error) if !had_limits() => {
+            tracing::warn!(session_id, %error, "could not read whether a conversation has limits; what it observes goes on as without them");
+            Ok(None)
+        }
+        read => read,
     }
 }
 

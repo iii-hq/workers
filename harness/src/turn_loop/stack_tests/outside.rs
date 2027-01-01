@@ -322,6 +322,30 @@ async fn no_private_value_reaches_a_widget_in_the_words_of_a_hook_or_of_the_gate
     }
 }
 
+/// A gate that fails quotes it too, in its error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_private_value_reaches_a_widget_in_the_error_of_a_gate_that_fails() {
+    const KEY: &str = crate::private_form::tests::KEY;
+    let gate = json!({ "decision": "continue", "targets": [GATE] });
+    let fails = json!({ "code": "INTERNAL", "message": format!("{KEY} is no album") });
+    let (answer, _, _) = run_on_engine_refusing_with(
+        json!({}),
+        json!([]),
+        None,
+        json!({ PRE_CALL: gate, "private": KEY }),
+        |function, _| function == EVALUATE,
+        |_, _| false,
+        fails,
+        None,
+        |deps| async move { from_widgets(&deps, of("photos::list")).await },
+    )
+    .await;
+    assert_eq!(answer.code.as_deref(), Some("gate_away"), "{answer:?}");
+    let said = json!(answer).to_string();
+    assert!(said.contains("[private] is no album"), "{said}");
+    assert!(!said.contains(KEY), "{said}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_that_acts_on_a_turn_is_called_from_outside_one() {
     let (refused, calls) = on(json!({}), |deps| async move {
