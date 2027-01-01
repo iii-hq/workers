@@ -972,10 +972,12 @@ async fn follow(
     let mut over = None;
     loop {
         let from = Instant::now();
-        let look = async {
-            changes.wait((!held).then_some(time.up)).await;
-            look(bus, session_id, began, STATUS_TIMEOUT).await
-        };
+        changes.wait((!held).then_some(time.up)).await;
+        // A timeout polls its future once even at the deadline.
+        if !held && Instant::now() >= time.up {
+            return None;
+        }
+        let look = look(bus, session_id, began, STATUS_TIMEOUT);
         let status = if held {
             let status = look.await;
             time.up += from.elapsed();
