@@ -364,6 +364,13 @@ person speaking; over 20,000 characters it keeps its start and its end.
 another version. Without `change`, the draft is changed to follow
 `instructions`.
 
+With `change: "style"`, the model rewrites `previous` in your words. Leave out
+`previous` to rewrite `text` itself. The model is asked to keep every fact,
+name, number, date, link, @mention, quote (including its quotation marks) and
+piece of code, and to leave a text that already sounds like you alone. Check
+the result before you send it. You need a style, an example or a word you
+never write in the [settings for texts](#settings-for-texts) that apply here.
+
 ### Everyday kinds
 
 Five kinds belong to no single worker, so the router brings them: `email`,
@@ -487,7 +494,7 @@ The error's `code` says what to do:
 |---|---|---|
 | `router/no_model` | Nothing could write now: no model is set up, a provider is down, a limit is used up, it took too long, every model ran out of output tokens, the engine didn't list the kinds, or the router started with invalid settings, which the message then names | Try again later, a limited number of times |
 | `router/bad_answer` | A model answered twice, without a usable text | Keep your own title, or let the person write |
-| `router/invalid_request` | `text` is empty, `kind` is malformed, or `change` comes without `previous` | Fix the call |
+| `router/invalid_request` | `text` is empty, `kind` is malformed, `shorter` or `again` lacks `previous`, or `style` has no style, examples or words to avoid | Check the call and your settings |
 | `router/unknown_kind` | `router::draft` only: no running worker brings this kind and the call has no `instructions`, or the worker's `writing_kind` is invalid | Start the worker that brings it, send `instructions`, or correct the `writing_kind` as the message says |
 
 An older router doesn't have the functions: the engine answers
@@ -525,19 +532,31 @@ The settings page warns about a `${NAME}` in a text and can write it that way.
 | `thinking` | `low` | `default` (the model's own), `minimal`, `low`, `medium`, `high` or `xhigh` |
 | `title_instructions` | empty | Your own rules for titles, such as "Always in English". They win over the built-in ones. `kinds.title.instructions` wins over them |
 | `style` | empty | Your style for every text, such as "Plain words, no exclamation marks" |
+| `examples` | empty | Up to 20 texts you wrote, each up to 1,500 characters. Drafts follow their tone and length |
+| `never` | empty | Up to 100 words or phrases you avoid, each up to 80 characters |
 | `kinds` | `{}` | Per kind: `model`, `thinking`, `instructions`, `template`, and `max_chars` up to 100,000 |
-| `scopes` | `{}` | Per scope: `style`, `model`, `thinking`, and `kinds` as above |
+| `scopes` | `{}` | Per scope: `style`, `examples`, `never`, `model`, `thinking`, and `kinds` as above |
 
 Every field can be left out. What counts is decided field by field: the kind's
 setting before the general one, and a scope's before both. Of several scopes in
 a call, the last one that has a setting wins; within a scope, the setting of
 the kind does. What no setting says comes from the worker that brings the kind.
 
+Only drafts use `examples` and `never`. Neither goes to `router::title`. Blank
+entries don't count. The last scope with examples replaces the earlier ones.
+Words to avoid add up across your usual settings and all the scopes, each
+once. The model is asked to avoid them except in quotes, names and code or
+when your instructions or material call for them. The router doesn't filter
+the result or ask again for a word. At startup it reads only the first entries
+and characters up to the limits above.
+
 ```yaml
 value:
   small_models: [gpt-6-luna, claude-haiku-5-5]
   writing:
     style: Plain words, no exclamation marks
+    examples: ["Hi Ada, can we move the call to 3?"]
+    never: ["delighted", "at your earliest convenience"]
     kinds:
       commit:
         instructions: Use Conventional Commits
@@ -571,6 +590,11 @@ Any other invalid setting of the entry, such as `smal_models`, stops the
 router's start, with `SCHEMA_INVALID` and the reason in its log.
 
 ### Privacy
+
+Each provider asked for a draft gets the examples and words that apply to it.
+`router::kinds` and `router::writing-places` return neither list. The latter
+reports whether you can use **In my style** in general (`has_style`) and for
+each place (`scope_has_style`).
 
 The text goes to the provider of each model that is asked, and to no provider
 outside `small_models` and the models that `writing` names: its `model`, and

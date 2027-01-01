@@ -101,11 +101,61 @@ fn the_last_scope_that_says_something_wins_field_by_field() {
             instructions: Some("Say why".into()),
             template: Some("T".into()),
             max_chars: Some(72),
+            ..Rules::default()
         }
     );
     let other = config.rules("email", &scope);
     assert_eq!(other.model.as_deref(), Some("a::project"));
     assert_eq!(other.template, None);
+}
+
+#[test]
+fn examples_replace_each_other_and_words_add_up_once() {
+    let config = WritingConfig::from_json(&json!({
+        "examples": ["Hi Ada"], "never": [" sincerely ", "sincerely", " "],
+        "scopes": {
+            "project:p": { "examples": ["Morning"], "never": ["sincerely", "best wishes"] },
+            "repo:Ada/App": { "examples": [" ", "Hi"], "never": ["best wishes", "indeed"] },
+            "channel:app": { "examples": ["\n"] },
+        }
+    }))
+    .unwrap();
+    let scope = ["project:p", "repo:ada/app", "channel:app"].map(String::from);
+    assert_eq!(config.rules("email", &[]).examples, ["Hi Ada"]);
+    assert_eq!(config.rules("email", &scope[..1]).examples, ["Morning"]);
+    let rules = config.rules("email", &scope);
+    assert_eq!(rules.examples, ["Hi"]);
+    assert_eq!(rules.never, ["sincerely", "best wishes", "indeed"]);
+    for key in ["examples", "never"] {
+        let invalid = json!({ "kinds": { "email": { key: ["private-marker"] } } });
+        assert!(WritingConfig::from_json(&invalid).is_err());
+    }
+}
+
+#[test]
+fn the_schema_limits_each_list_and_the_read_at_boot_keeps_what_fits() {
+    let settings = &WritingConfig::json_schema()["properties"];
+    let scope = &settings["scopes"]["additionalProperties"]["properties"];
+    for (key, count, chars) in [("examples", 20, 1_500), ("never", 100, 80)] {
+        for fields in [settings, scope] {
+            assert_eq!(fields[key]["maxItems"], count);
+            assert_eq!(fields[key]["items"]["maxLength"], chars);
+        }
+        let mut values = vec![String::from("  ")];
+        values.extend((0..=count).map(|i| format!("{i}{}", "€".repeat(chars))));
+        let here = json!({ "scopes": { "project:p": { key: values } } });
+        for entry in [json!({ key: values }), here] {
+            let config = WritingConfig::from_json(&entry).unwrap();
+            let rules = config.rules("email", &["project:p".into()]);
+            let texts = if key == "never" {
+                rules.never
+            } else {
+                rules.examples
+            };
+            assert_eq!(texts.len(), count);
+            assert_eq!(texts[0], format!("0{}", "€".repeat(chars - 1)));
+        }
+    }
 }
 
 #[test]

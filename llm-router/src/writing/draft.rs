@@ -37,7 +37,7 @@ pub struct DraftRequest {
     /// The draft to change. Without `change`, it is changed to follow
     /// `instructions`.
     pub previous: Option<String>,
-    /// What to do with `previous`, which it needs.
+    /// How to change `previous`. Only `style` can also rewrite `text` on its own.
     pub change: Option<Change>,
 }
 
@@ -48,6 +48,7 @@ pub enum Change {
     Shorter,
     // Another version of the same text.
     Again,
+    Style,
 }
 
 #[derive(Debug, PartialEq, Serialize, JsonSchema)]
@@ -67,16 +68,17 @@ pub fn parse(payload: Value) -> Result<DraftRequest, WritingError> {
     let mut request: DraftRequest = serde_json::from_value(payload).map_err(|_| {
         WritingError::InvalidRequest(
             "expected { kind, text, answering?, scope?, instructions?, previous?, change? }: strings, \
-             with scope a list of strings and change \"shorter\" or \"again\""
+             with scope a list of strings and change \"shorter\", \"again\" or \"style\""
                 .into(),
         )
     })?;
     title::check(&request.kind, &request.text)?;
     request.previous = request.previous.filter(|draft| !draft.trim().is_empty());
     request.answering = request.answering.filter(|text| !text.trim().is_empty());
-    if request.change.is_some() && request.previous.is_none() {
+    if matches!(request.change, Some(Change::Shorter | Change::Again)) && request.previous.is_none()
+    {
         return Err(WritingError::InvalidRequest(
-            "change needs previous, the draft to change".into(),
+            "shorter and again need previous, the draft to change".into(),
         ));
     }
     Ok(request)
@@ -91,6 +93,12 @@ pub async fn write(
     now_ms: i64,
 ) -> Result<DraftResponse, WritingError> {
     let mut rules = config.rules(&request.kind, request.scope.as_deref().unwrap_or_default());
+    if request.change == Some(Change::Style) && !rules.has_style() {
+        return Err(WritingError::InvalidRequest(
+            "Add your style, an example or a word you never write in Titles and short texts first."
+                .into(),
+        ));
+    }
     let mut listed = registry.running(router, Some(&request.kind)).await;
     // An everyday kind of the router stands in only when nobody brings a
     // better one, and that isn't known while the engine is silent.
