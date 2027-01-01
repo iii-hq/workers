@@ -301,13 +301,7 @@ pub async fn said(deps: &Deps, req: SaidRequest) -> Result<SaidResponse, Harness
     let entry_id = deps
         .session()
         .await
-        .append(
-            &req.session_id,
-            &message,
-            Some(&entry_id),
-            None,
-            Some(&origin),
-        )
+        .append_a_persons(&req.session_id, &message, Some(&entry_id), Some(&origin))
         .await?;
     // What tells an answer of the agent's is no news to it.
     if foreign && req.answers.is_none() {
@@ -455,7 +449,7 @@ pub async fn take_back(
         )
         .await?;
     if let Some(AgentMessage::User(words)) = &path[at].message {
-        let words = ContentBlock::join_text(&words.content);
+        let words = crate::types::attachment_names::words(&words.content);
         unname_after(deps, &session, &req.session_id, &words).await;
     }
     Ok(TakeBackResponse { taken: true })

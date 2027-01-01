@@ -689,12 +689,13 @@ dependencies = [
 
 [[package]]
 name = "iii-home"
-version = "0.2.0"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "clap",
  "iii-function-titles",
  "iii-helpers",
+ "iii-read-functions",
  "iii-sdk",
  "schemars",
  "serde",
@@ -704,6 +705,13 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "iii-read-functions"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

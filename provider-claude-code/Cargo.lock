@@ -1016,6 +1016,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-attachment-download"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
+name = "iii-attachment-names"
+version = "0.1.0"
+dependencies = [
+ "mention-contract",
+ "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "iii-caller-session"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "iii-filter"
 version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1144,7 +1171,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "llm-router"
-version = "1.8.0"
+version = "1.8.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1209,6 +1236,15 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "mention-contract"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "minimal-lexical"
@@ -1509,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "provider-claude-code"
-version = "0.13.0"
+version = "0.14.8"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1519,6 +1555,9 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "iii-attachment-download",
+ "iii-attachment-names",
+ "iii-caller-session",
  "iii-sdk",
  "libc",
  "llm-router",

@@ -14,7 +14,7 @@ describe('approval announcements', () => {
       'Action required: shell::fs::read in namespace laptop needs approval to access /data.',
     )
     expect(approvedAlwaysText('state::list', 'laptop')).toBe(
-      'approved always this session: state::list in namespace laptop',
+      'approved always in the chat that made the call: state::list in namespace laptop',
     )
     expect(
       filesystemDecisionText('allowed /data for this session', 'laptop'),
@@ -29,7 +29,7 @@ describe('approval announcements', () => {
       'Action required: shell::fs::read needs approval to access /data.',
     )
     expect(approvedAlwaysText('state::list')).toBe(
-      'approved always this session: state::list',
+      'approved always in the chat that made the call: state::list',
     )
     expect(filesystemDecisionText('denied filesystem access')).toBe(
       'denied filesystem access',

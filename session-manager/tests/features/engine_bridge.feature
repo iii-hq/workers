@@ -192,3 +192,80 @@ Feature: bridge backend — storage deferral and event propagation
       """
     Then within 10 seconds bridged instance "B1" function "ui::tenant1" receives at least 1 delivery
     And after 1 second bridged instance "B1" function "ui::tenant1" has received exactly 1 delivery
+
+  # Prevents: an upload through a bridge being staged on the bridged
+  # machine, where the main's readers cannot reach it.
+  Scenario: a file sent in parts through a bridge is the main's
+    Given the iii engine is reachable
+    And a bridged instance "B1"
+    When via bridged instance "B1" I call "session::create" with:
+      """
+      { "title": "bridged upload" }
+      """
+    And I alias the response field "session_id" as "S1"
+    When via bridged instance "B1" I call "session::upload-start" with:
+      """
+      { "session_id": "${S1}", "name": "hello.txt", "mime": "text/plain", "size": 5 }
+      """
+    Then the call succeeds
+    And I alias the response field "upload_id" as "U1"
+    When via bridged instance "B1" I call "session::upload-chunk" with:
+      """
+      { "session_id": "${S1}", "upload_id": "${U1}", "offset": 0, "data": "aGVs" }
+      """
+    Then the response field "received" is 3
+    # The main holds the bytes: it can take the rest itself.
+    When over the engine I call "session::upload-chunk" with:
+      """
+      { "session_id": "${S1}", "upload_id": "${U1}", "offset": 3, "data": "bG8=" }
+      """
+    Then the engine response field "received" is 5
+    When via bridged instance "B1" I call "session::upload-finish" with:
+      """
+      { "session_id": "${S1}", "upload_id": "${U1}" }
+      """
+    Then the call succeeds
+    And I alias the response field "attachment.attachment_id" as "A1"
+    When over the engine I call "session::get-attachment" with:
+      """
+      { "session_id": "${S1}", "attachment_id": "${A1}" }
+      """
+    Then the engine response field "data" is "aGVsbG8="
+    When via bridged instance "B1" I call "session::get-attachment" with:
+      """
+      { "session_id": "${S1}", "attachment_id": "${A1}", "offset": 1, "length": 3 }
+      """
+    Then the response field "data" is "ZWxs"
+
+  # Prevents: a bridge and its main giving one name to two files — each has
+  # locks of its own, so the main's store is where a name is chosen.
+  Scenario: a name taken on one side is numbered on the other
+    Given the iii engine is reachable
+    And a bridged instance "B1"
+    When via bridged instance "B1" I call "session::create" with:
+      """
+      { "title": "bridged names" }
+      """
+    And I alias the response field "session_id" as "S1"
+    When over the engine I call "session::put-attachment" with:
+      """
+      { "session_id": "${S1}", "name": "report.pdf", "mime": "", "data": "aGVs" }
+      """
+    Then the engine response field "attachment.name" is "report.pdf"
+    When via bridged instance "B1" I call "session::put-attachment" with:
+      """
+      { "session_id": "${S1}", "name": "report.pdf", "mime": "", "data": "aGVs" }
+      """
+    Then the call succeeds
+    And the response field "attachment.name" is "report-2.pdf"
+    And the response field "block.name" is "report-2.pdf"
+    When via bridged instance "B1" I call "session::upload-start" with:
+      """
+      { "session_id": "${S1}", "name": "report.pdf", "mime": "", "size": 5, "client_key": "k" }
+      """
+    Then the response field "name" is "report-3.pdf"
+    When over the engine I call "session::upload-start" with:
+      """
+      { "session_id": "${S1}", "name": "report.pdf", "mime": "", "size": 5, "client_key": "k" }
+      """
+    Then the engine response field "name" is "report-3.pdf"

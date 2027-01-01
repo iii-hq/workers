@@ -54,7 +54,13 @@ import {
 } from '@/lib/configuration-family'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
-import { useExtConfigForms, useUiAssetsStatus } from '@/lib/ui-slots'
+import { useTerminalSessions } from '@/lib/terminal-sessions'
+import {
+  useExtConfigForms,
+  useUiAssetsStatus,
+  useWorkerPagesOff,
+  WORKER_PAGES_OFF,
+} from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
 import { SettingsPageTransition } from './components/motion'
 import { SettingsPageHeader } from './components/primitives'
@@ -223,6 +229,7 @@ export function Configuration({
   const configurationsQuery = useConfigurationsList()
   const configForms = useExtConfigForms()
   const uiAssetsStatus = useUiAssetsStatus()
+  const pagesOff = useWorkerPagesOff()
   useWorkerRegistryReactivity()
 
   const configFormIds = useMemo(
@@ -327,6 +334,7 @@ export function Configuration({
   const skipPermissions = useSkipPermissions(
     getDefaultBackend().id === 'real',
   ).visible
+  const terminalSessions = useTerminalSessions().ask !== null
   const chatSearch = useMemo(
     () => ({
       projects: chatCaps.projects,
@@ -335,6 +343,7 @@ export function Configuration({
       skipPermissions,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
+      terminalSessions,
     }),
     [
       chatCaps.projects,
@@ -344,6 +353,7 @@ export function Configuration({
       skipPermissions,
       chatCaps.autocompact,
       chatCaps.harnesses,
+      terminalSessions,
     ],
   )
   const searchIndex = useMemo(() => {
@@ -484,12 +494,16 @@ export function Configuration({
                   title={
                     uiAssetsStatus === 'unavailable'
                       ? 'Worker interfaces unavailable'
-                      : 'No settings form'
+                      : pagesOff
+                        ? WORKER_PAGES_OFF.title
+                        : 'No settings form'
                   }
                   description={
                     uiAssetsStatus === 'unavailable'
                       ? 'Check that worker interfaces are enabled in the ADE, then reload the page.'
-                      : 'This configuration is registered, but no form is available to edit it in Settings.'
+                      : pagesOff
+                        ? WORKER_PAGES_OFF.description
+                        : 'This configuration is registered, but no form is available to edit it in Settings.'
                   }
                 />
               ) : selectedEntry ? (

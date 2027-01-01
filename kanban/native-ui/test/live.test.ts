@@ -4,8 +4,12 @@
  * reads itself again only when one was missed, `config.updated` reads the board again, and nothing is observed off
  * screen.
  */
-import { describe, expect, it } from 'vitest'
+import { IiiError, iii } from '@iii-dev/native-ui'
+import { HostError } from '@iii-dev/native-ui/testing'
+import { describe, expect, it, vi } from 'vitest'
+import { listen } from '../src/api'
 import {
+  boardReads,
   callsOf,
   cards,
   countOf,
@@ -15,12 +19,42 @@ import {
   keysOf,
   onTop,
   openCard,
+  type Payload,
+  type Started,
   sample,
   sentenceOf,
   start,
   talkOf,
   tapLink,
 } from './fake'
+import { programme } from './world'
+
+describe('an observer that never began', () => {
+  /** Listens, and leaves or not before the host answers `code`; answers with what was reported. */
+  const reported = async (code: string, leaves: boolean) => {
+    let refuse = (_: Error) => {}
+    const ready = new Promise<void>((_, no) => {
+      refuse = no
+    })
+    const on = vi.spyOn(iii, 'on').mockReturnValue(Object.assign(() => {}, { ready }) as never)
+    const said = vi.spyOn(iii, 'reportError').mockImplementation(() => {})
+    try {
+      const off = listen(() => {})
+      if (leaves) off()
+      refuse(new IiiError(code, 'No'))
+      expect(await off.ready).toBe(false)
+      return said.mock.calls.length
+    } finally {
+      on.mockRestore()
+      said.mockRestore()
+    }
+  }
+
+  it('is said when the worker refused it, not when the page went first', async () => {
+    expect(await reported('function_not_found', false)).toBe(1)
+    expect(await reported('cancelled', true)).toBe(0)
+  })
+})
 
 describe('the board follows kanban::on-change', () => {
   it('creates, moves, updates, deletes and restores what others do', async () => {
@@ -252,6 +286,67 @@ describe('counts and order that the review caught drifting', () => {
     expect(cards(host, 'todo')[0]).toMatchObject({ title: 'Renamed while reading' })
   })
 
+  it('a whole board comes in parts of one moment: again when it changed between two, then all at once', async () => {
+    const all = { priorities: ['medium'] }
+    const open = async (writes: number) => {
+      const fake = new FakeKanban()
+      for (let i = 0; i < 1300; i++) fake.add({ title: `Todo ${i}`, status: 'todo' })
+      for (let i = 0; i < 400; i++) fake.add({ title: `Done ${i}`, status: 'done' })
+      const read = (p: Record<string, unknown>) => {
+        delete fake.overrides['board::get']
+        // Moved up between two parts: the second one, by itself, would have one ticket twice and another not at all.
+        if (p.offset === 100 && writes-- > 0)
+          fake.answer('kanban::ticket::move', { id: `t${1200 + writes}`, status: 'todo', index: 0 })
+        const answer = fake.answer('kanban::board::get', p)
+        fake.overrides['board::get'] = read
+        return answer
+      }
+      fake.overrides['board::get'] = read
+      const { host } = await start({ fake, storage: { filters: all } })
+      await host.tick(100)
+      expect(keysOf(host, 'todo')).toEqual(fake.column('todo').map((t) => t.key))
+      expect(keysOf(host, 'done')).toEqual(fake.column('done').map((t) => t.key))
+      const asked = boardReads(host)
+      host.dispose()
+      return asked
+    }
+    const [first, second, third] = [
+      { limit: 100 },
+      { statuses: ['todo', 'done'], offset: 100, limit: 500 },
+      { statuses: ['todo'], offset: 600, limit: 1000 },
+    ]
+    expect(await open(0)).toEqual([first, second, third])
+    expect(await open(1)).toEqual([first, second, first, second, third])
+    expect(await open(2)).toEqual([first, second, first, second, {}])
+  })
+
+  it('says whose days the milestones are in, or takes UTC’s where the worker doesn’t know them', async () => {
+    const env = { timeZone: 'Pacific/Auckland' }
+    const zones = (host: Started['host']) => callsOf(host, 'board::get').map((p) => p.zone)
+    const { host } = await start({ env })
+    expect(zones(host)).toEqual(['Pacific/Auckland'])
+    host.dispose()
+    // Both of them go at once, and both are told no.
+    const fake = programme()
+    for (const fn of ['board::get', 'overview::get']) {
+      const refuse = (p: Payload): unknown => {
+        if (p.zone) throw new HostError('invocation_failed', `zone must be the name of a timezone: ${p.zone}`)
+        delete fake.overrides[fn]
+        const read = fake.answer(`kanban::${fn}`, p)
+        fake.overrides[fn] = refuse
+        return read
+      }
+      fake.overrides[fn] = refuse
+    }
+    const old = await start({ fake, env, storage: { view: 'pulse' } })
+    expect(old.host.findAll('ring-webhooks')).toHaveLength(1)
+    expect(zones(old.host)).toEqual(['Pacific/Auckland', undefined])
+    // The same days on the widget's axis.
+    await old.host.mountWidget('lands', { project: 'webhooks' }, { size: 'XL', w: 832, h: 278 })
+    await old.host.settle()
+    expect(old.host.prop('time', 'zone')).toBe('Etc/UTC')
+  })
+
   it('a page that comes back after the lane changed is read again, so no card goes missing', async () => {
     const fake = sample()
     for (let i = 0; i < 120; i++) fake.add({ title: `Done ${i}`, status: 'done' })
@@ -277,11 +372,11 @@ describe('counts and order that the review caught drifting', () => {
     for (let i = 0; i < 120; i++) fake.add({ title: `Done ${i}`, status: 'done' })
     const { host } = await start({ fake })
     await host.emit('lane:done', 'endReached')
-    await host.settle()
+    await host.tick(5)
     expect(cards(host, 'done')).toHaveLength(121)
     await host.emit('lane:todo', 'refresh')
     await host.settle()
-    expect(callsOf(host, 'board::get').at(-1)).toEqual({ limit: 150 })
+    expect(boardReads(host).at(-1)).toEqual({ limit: 150 })
     expect(cards(host, 'done')).toHaveLength(121)
   })
 })

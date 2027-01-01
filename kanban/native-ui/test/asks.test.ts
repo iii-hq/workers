@@ -16,21 +16,25 @@ import {
   plainAnswer,
   quickAnswers,
   refusal,
+  sharesOf,
   wholeAnswer,
 } from '../src/asks'
 import { doneMeans } from '../src/checklist'
 import { type Around, follow } from '../src/follow'
-import { at, COLUMNS, card, comment, entry, said, ticket } from './pure'
+import { stagesOf } from '../src/stages'
+import { at, BOARD, COLUMNS, card, comment, entry, said, ticket } from './pure'
 
 const around: Around = {
   done: 'done',
   canceled: 'canceled',
+  stages: stagesOf(BOARD),
   card: (id) => (id === 'p' ? card('p', 'todo', 1) : undefined),
 }
 
 /** An event carries the card alone, never the ticket's words. */
 function event(name: string, t: Ticket, fields: Partial<ChangeEvent> = {}): ChangeEvent {
-  const { description, created_by, parent, children, progress, comments, activity, activity_total, ...summary } = t
+  const { description, created_by, parent, children, progress, comments, activity, activity_total, ...rest } = t
+  const { waited_by, waited_more, ...summary } = rest
   return { event: name, ticket: summary, comment: null, activity: null, from: null, at: t.updated_at, ...fields }
 }
 
@@ -145,6 +149,7 @@ describe('the conversation', () => {
   const who: Who = {
     name: (id) => (id === 'user' ? 'You' : 'Tech Lead'),
     hue: () => 'purple',
+    person: () => false,
     asker: () => 'Backend Engineer',
   }
   const talk = (t: Ticket, unfolded: string[] = []) => conversation(t, COLUMNS, who, true, new Set(unfolded))
@@ -244,6 +249,22 @@ describe('questions', () => {
     expect(quickAnswers(openAsk('q', 't1', { items: [] }))).toBeNull()
   })
 
+  it('answers share a card alike, by their words when one needs more, and are left to the ticket when cut', () => {
+    const shares = (labels: string[], width: number) =>
+      sharesOf(
+        labels.map((label) => ({ label })),
+        width,
+      )
+    expect(shares(['7 days', '30 days', '90 days'], 238)).toEqual([1, 1, 1])
+    expect(shares(['Both', 'Only the new one'], 296)).toEqual([1, 1])
+    const [both, only] = shares(['Both', 'Only the new one'], 238) as [number, number]
+    // 232 dp for the two of them: the long one has room for its words, and so has the other.
+    expect((232 * only) / (both + only)).toBeGreaterThan(136)
+    expect((232 * both) / (both + only)).toBeGreaterThan(53)
+    expect(shares(['Keep both a month', 'Drop the old one'], 238)).toBeNull()
+    expect(shares(['Yes, and tell the receivers'], 238)).toEqual([1])
+  })
+
   it('the question and what was said after it', () => {
     expect(lead('How long? A longer time is safer.')).toEqual({ ask: 'How long?', more: 'A longer time is safer.' })
     expect(lead('Pick one\nThe first is cheaper')).toEqual({ ask: 'Pick one', more: 'The first is cheaper' })
@@ -315,6 +336,7 @@ describe('questions', () => {
     expect(got('When: Staging\nWhere: Demo, Studio, and mine\nWhy: (skipped)')).toBe(false)
     expect(got('When: Demo')).toBe(false)
     expect(got('When: Demo\nWhere: Demo, Studio, and mine\nWhy: (skipped)', 'expired_default')).toBe(false)
+    expect(got('When: Demo\nWhere: Demo, Studio, and mine\nWhy: (skipped)', 'unknown')).toBe(false)
     // Let the agent decide.
     expect(isOwn({ text: 'Decide it yourself', outcome: 'dismissed' }, items, null)).toBe(true)
     expect(isOwn({ text: 'Let the agent decide.', outcome: 'not_delivered' }, items, null)).toBe(true)

@@ -18,6 +18,7 @@ import {
   T,
   TONE,
   topCard,
+  unanswered,
 } from './fake'
 
 const WIDE = { windowClass: 'wide', width: 1320, platform: 'macos' } as const
@@ -296,18 +297,43 @@ describe('the list on a wide screen', () => {
   })
 })
 
+describe('what is done to several on a phone', () => {
+  it('has room for the three used most, and the rest behind one sign', async () => {
+    const { host, answers } = await open({ env: { width: 320 } })
+    await host.press('choose')
+    await check(host, 't4')
+    const bar = host.find('list-bar').id
+    const signs = host.findAll({ type: 'IconButton' }, { within: bar }).filter((n) => n.props?.visible !== false)
+    expect(signs.map((n) => n.props?.testTag)).toEqual([
+      'bar-move',
+      'bar-assign',
+      'bar-priority',
+      'bar-more',
+      'bar-clear',
+    ])
+    // 36 each and the gaps leave the words a fifth of the page.
+    const gap = Number(host.prop('list-bar', 'gap'))
+    expect(320 - 32 - signs.length * 36 - signs.length * gap).toBeGreaterThan(64)
+    answers.menus.push('Delete…')
+    answers.confirms.push(true)
+    await host.press('bar-more')
+    await host.settle()
+    expect(callsOf(host, 'ticket::delete')).toHaveLength(1)
+  })
+})
+
 describe('the list when things are not as usual', () => {
   it('opened while the first rows are on their way, it still gets every ticket', async () => {
     const fake = new FakeKanban()
     for (let i = 0; i < 70; i++) fake.add({ title: `Ticket ${i}`, status: 'todo' })
     fake.hold('board::get')
     const { host } = await start({ fake })
-    await host.select('views', 1)
+    await host.select('views', 3)
     fake.release('board::get')
     await host.settle()
     await host.tick(50)
     expect(listed(host).filter((k) => k.startsWith('KAN-'))).toHaveLength(70)
-    expect(callsOf(host, 'board::get').map((p) => p.limit)).toEqual([50, undefined])
+    expect(callsOf(host, 'board::get').map((p) => p.limit)).toEqual([50, 100])
   })
 
   it('a read of the whole board that another one overtook doesn’t keep it waiting', async () => {
@@ -321,7 +347,7 @@ describe('the list when things are not as usual', () => {
     await host.type('search', '')
     await host.tick(300)
     await host.emit('lane:todo', 'refresh')
-    await host.select('views', 1)
+    await host.select('views', 3)
     while (fake.waiting('board::get').length) {
       fake.release('board::get')
       await host.settle()
@@ -329,6 +355,26 @@ describe('the list when things are not as usual', () => {
     await host.tick(50)
     expect(host.findAll('list-loading')).toHaveLength(0)
     expect(listed(host).filter((k) => k.startsWith('KAN-'))).toHaveLength(70)
+  })
+
+  it.each([false, true])('a read that failed is said, and nothing turns (overtaken: %s)', async (overtaken) => {
+    const fake = new FakeKanban()
+    // Of the first rows of a column none is open: the list has nothing to show without the rest.
+    for (let i = 0; i < 70; i++) fake.add({ title: `Ticket ${i}`, status: 'done' })
+    const { host } = await start({ fake })
+    fake.hold('board::get')
+    await host.select('views', 3)
+    expect(host.findAll('list-loading')).toHaveLength(1)
+    if (overtaken) {
+      // The projects changed: the board is read again, and that read is the one that counts.
+      await fake.announce('plan.updated')
+      await host.tick(1_500)
+    }
+    fake.waiting('board::get').at(-1)?.reject(unanswered())
+    await host.settle()
+    expect(host.findAll('board-error')).toHaveLength(1)
+    expect(host.findAll('list-loading')).toHaveLength(0)
+    expect(host.findAll('list-empty')).toHaveLength(0)
   })
 
   it('everything done: it says so, and shows every ticket by a touch', async () => {

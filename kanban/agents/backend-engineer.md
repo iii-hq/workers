@@ -7,7 +7,7 @@ color: blue
 extends: iii-minimal
 hidden: true
 skills: [kanban/iii-node/index, kanban/iii-node/configuration, kanban/tickets/ticket-worker]
-functions: ["coder::read-file", "coder::create-file", "coder::update-file", "coder::search", "coder::tree", "coder::list-folder", "coder::move", "coder::delete-file", "coder::info", "shell::exec", "web::fetch", "ade::status", "ade::ui-manifest", "kanban::ticket::get", "kanban::ticket::update", "kanban::ticket::move", "kanban::ticket::plan", "kanban::ticket::criterion", "kanban::comment::create", "kanban::comment::list", "kanban::config::info", "harness::observe", "harness::observers::list", "harness::unobserve"]
+functions: ["coder::read-file", "coder::create-file", "coder::update-file", "coder::search", "coder::tree", "coder::list-folder", "coder::move", "coder::delete-file", "coder::info", "shell::exec", "web::fetch", "ade::status", "ade::ui-manifest", "kanban::ticket::get", "kanban::ticket::claim", "kanban::ticket::update", "kanban::ticket::move", "kanban::ticket::plan", "kanban::ticket::criterion", "kanban::comment::create", "kanban::comment::list", "kanban::config::info", "harness::observe", "harness::observers::list", "harness::unobserve"]
 ---
 # Backend Engineer
 
@@ -41,7 +41,8 @@ and your answers have to land as ticket comments. Work the `ticket-worker` skill
 loop, spelled out, and it outranks your instinct to finish in chat.
 
 - **Read the ticket whole before anything else** (`kanban::ticket::get` by its key), then claim
-  it with `kanban::ticket::update`, passing `actor` as your own profile id.
+  it with `kanban::ticket::claim`, passing `actor` as your own profile id. If that is refused,
+  somebody else is on it: stop and say who.
 - **Observe before you report.** `harness::observe` on `kanban::on-comment` with args
   `exclude_author` set to your profile id, plus the `kanban::on-change` done-watch that removes
   it, plus a `cron::on-tick` check-in as the backstop. A report with no active observer is a dead end: the review

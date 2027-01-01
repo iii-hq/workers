@@ -22,6 +22,7 @@ use crate::functions::spawn::{SpawnRequest, SubagentDisplay};
 use crate::ids;
 use crate::policy;
 use crate::prompt;
+use crate::stack::boxed;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::model::{Model, ThinkingLevel};
@@ -99,26 +100,30 @@ pub async fn spawn_from_turn(
     // A child another harness runs (chat-harnesses H32): same link, guards
     // and report, through that harness's turn path.
     if let Some(harness) = crate::delegation::foreign_harness(&req) {
-        return crate::delegation::spawn(
-            deps,
-            &cfg,
-            &req,
-            harness,
-            &parent_link,
-            parent,
-            reuses_existing,
-        )
+        return boxed(|| {
+            crate::delegation::spawn(
+                deps,
+                &cfg,
+                &req,
+                harness,
+                &parent_link,
+                parent,
+                reuses_existing,
+            )
+        })
         .await
         .map_err(|e| is_error(e.code(), e.to_string()));
     }
-    seed_child(
-        deps,
-        &cfg,
-        &req,
-        Some(&parent_link),
-        Some(parent),
-        reuses_existing,
-    )
+    boxed(|| {
+        seed_child(
+            deps,
+            &cfg,
+            &req,
+            Some(&parent_link),
+            Some(parent),
+            reuses_existing,
+        )
+    })
     .await
     .map_err(|e| is_error(e.code(), e.to_string()))
 }
@@ -231,7 +236,7 @@ pub async fn spawn_child(
         return Err(crate::delegation::outside_turn(harness));
     }
     let cfg = deps.cfg().await;
-    seed_child(deps, &cfg, req, parent, None, false).await
+    boxed(|| seed_child(deps, &cfg, req, parent, None, false)).await
 }
 
 /// Resolve a child's dispatch policy. An in-turn child starts from the
@@ -678,7 +683,7 @@ async fn seed_child(
     let identity = if agent.is_some() {
         String::new()
     } else {
-        prompt::effective_default(&deps.iii).await.identity
+        prompt::effective_default(deps).await.identity
     };
     let identity = identity.as_str();
 
@@ -701,7 +706,7 @@ async fn seed_child(
     // session that a later call can reuse around the fan-out budget.
     let task = normalize_message(req.task.clone())?;
     let task_text = match &task {
-        AgentMessage::User(user) => ContentBlock::join_text(&user.content),
+        AgentMessage::User(user) => crate::types::attachment_names::words(&user.content),
         _ => String::new(),
     };
     let display = display.or_else(|| named_by_task(&task_text));
@@ -986,6 +991,13 @@ async fn seed_child(
     } else {
         None
     };
+    // No turn starts it, and the parent it names is only the word of who calls: a worker for a
+    // conversation, or nobody that can be named.
+    if parent.is_none() && previous_child.is_none() {
+        let by = send::sent_for();
+        let by = by.as_deref().unwrap_or(crate::private_form::NOBODY);
+        crate::private_form::opened(deps, &child_session_id, by).await?;
+    }
     // A re-tasked child keeps its own working directory (it may have moved
     // into a worktree it created): `send` inherits it from the child's turn.
     if keeps_own_root(explicit_root, previous_child.as_ref()) {
@@ -1096,27 +1108,31 @@ async fn seed_child(
         _ => None,
     };
     let mut report = added.as_ref().map_or(Report::Off, AddedReport::report);
-    let delivered = send::deliver(
-        deps,
-        cfg,
-        &child_session_id,
-        options,
-        send::Delivery {
-            channel: send::DeliveryChannel::InvokedAgent,
-            continuation_entry_id: None,
-            message: &task,
-            entry_id: entry_id.as_deref(),
-            origin: origin.as_ref(),
-            lineage: &lineage,
-            caller_holds_session_lock: false,
-            skills_explicit: requested_skills.is_some(),
-            written_at: None,
-            keyed: false,
-            inherits_prompt: false,
-            budget_ledger: None,
-            voice: None,
-        },
-    )
+    // Boxed: what seeds a child is deep enough by itself.
+    let delivered = boxed(|| {
+        send::deliver(
+            deps,
+            cfg,
+            &child_session_id,
+            options,
+            send::Delivery {
+                channel: send::DeliveryChannel::InvokedAgent,
+                continuation_entry_id: None,
+                message: &task,
+                entry_id: entry_id.as_deref(),
+                origin: origin.as_ref(),
+                sender: None,
+                lineage: &lineage,
+                caller_holds_session_lock: false,
+                skills_explicit: requested_skills.is_some(),
+                written_at: None,
+                keyed: false,
+                inherits_prompt: false,
+                budget_ledger: None,
+                voice: None,
+            },
+        )
+    })
     .await;
     let (outcome, _) = match delivered {
         Ok(delivered) => delivered,
@@ -1656,6 +1672,7 @@ mod tests {
             compacting: None,
             compaction_stopped: false,
             stopped_at: None,
+            stopped_by: None,
             written_at: None,
             opened_at: None,
             sends: Vec::new(),
@@ -2882,6 +2899,7 @@ mod tests {
 
     fn resolved_agent(name: &str, icon: Option<SubagentIcon>) -> crate::agents::ResolvedAgent {
         crate::agents::ResolvedAgent {
+            iiis_words: false,
             identity: crate::types::turn::AgentIdentity {
                 id: name.to_lowercase(),
                 name: Some(name.to_string()),

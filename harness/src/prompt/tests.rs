@@ -96,7 +96,7 @@ fn default_prompt_enforces_efficiency_discipline() {
     assert!(out.contains("After the required deliverable exists"));
     assert!(out.contains("do not replay successful work"));
     assert!(
-        out.len() <= 27_040,
+        out.len() <= 27_480,
         "default prompt grew to {} bytes",
         out.len()
     );
@@ -182,6 +182,15 @@ fn worker_mention_syntax() {
     assert!(out.contains("A `<mention_providers>` block lists the names"));
     assert!(out.contains("never a guessed one"));
     assert!(out.contains("With no `<mentions>` block, find the owning worker's get-by-id"));
+}
+
+/// Only the judge worker adds `<mention_providers>`. A chat is linked without
+/// it too: the harness never runs without session-manager, which resolves
+/// `@session`.
+#[test]
+fn a_chat_is_linked_without_the_providers_block() {
+    let out = default_prompt().replace('\n', " ");
+    assert!(out.contains("a chat is always @session(id=\"<session_id>\"), never a bare id."));
 }
 
 #[test]

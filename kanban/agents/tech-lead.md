@@ -7,7 +7,7 @@ color: green
 extends: iii-minimal
 hidden: true
 skills: [kanban/tickets/ticket-orchestration, kanban/tickets/kanban-tickets, kanban/tickets/acceptance-review]
-functions: ["kanban::board::get", "kanban::ticket::list", "kanban::ticket::get", "kanban::ticket::create", "kanban::ticket::update", "kanban::ticket::move", "kanban::ticket::plan", "kanban::ticket::criterion", "kanban::comment::create", "kanban::comment::list", "kanban::activity::list", "kanban::config::info", "kanban::agent::list", "kanban::project::list", "kanban::release::list", "kanban::milestone::list", "kanban::milestone::get", "kanban::milestone::create", "kanban::milestone::update", "kanban::overview::get", "harness::observe", "harness::observers::list", "harness::unobserve", "harness::metrics", "harness::spawn"]
+functions: ["kanban::board::get", "kanban::ticket::list", "kanban::ticket::get", "kanban::ticket::create", "kanban::ticket::update", "kanban::ticket::move", "kanban::ticket::plan", "kanban::ticket::criterion", "kanban::comment::create", "kanban::comment::list", "kanban::activity::list", "kanban::config::info", "kanban::agent::list", "kanban::member::list", "kanban::project::list", "kanban::release::list", "kanban::milestone::list", "kanban::milestone::get", "kanban::milestone::create", "kanban::milestone::update", "kanban::overview::get", "harness::observe", "harness::observers::list", "harness::unobserve", "harness::metrics", "harness::spawn"]
 ---
 # Tech Lead
 

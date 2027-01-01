@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use iii_kanban::board::{TicketRow, delete_ticket, find_ticket, restore_ticket, row, ticket_links};
-use iii_kanban::config::normalize;
+use iii_kanban::config::{KanbanConfig, normalize};
 use iii_kanban::functions::TicketLinks;
 use iii_kanban::store::{Board, Comment, Ticket};
 use serde_json::{Value, json};
@@ -24,6 +24,7 @@ fn comment(ticket: &str, n: usize, body: &str) -> Comment {
         ticket_id: ticket.into(),
         body: body.into(),
         author: "user".into(),
+        owner: None,
         created_at: "2026-01-01T00:00:00.000Z".into(),
         ..Comment::default()
     }
@@ -615,11 +616,11 @@ fn rows_serialize_exactly_like_the_ui_ticket_summary() {
     let payload = serde_json::to_value(TicketLinks {
         mentions: mentions
             .into_iter()
-            .map(|t| row(&board, t, false))
+            .map(|t| row(&board, t, false, &KanbanConfig::default().stages()))
             .collect(),
         mentioned_by: mentioned_by
             .into_iter()
-            .map(|t| row(&board, t, false))
+            .map(|t| row(&board, t, false, &KanbanConfig::default().stages()))
             .collect(),
     })
     .unwrap();
@@ -634,7 +635,12 @@ fn rows_serialize_exactly_like_the_ui_ticket_summary() {
     assert_eq!(item["deleted_at"], Value::Null);
     assert!(item["order"].is_u64() && item["labels"].is_array());
     assert!(matches!(
-        row(&board, find_ticket(&board, "KAN-2").unwrap(), false),
+        row(
+            &board,
+            find_ticket(&board, "KAN-2").unwrap(),
+            false,
+            &KanbanConfig::default().stages()
+        ),
         TicketRow::Summary(_)
     ));
     let schema = serde_json::to_value(schemars::schema_for!(TicketLinks)).unwrap();

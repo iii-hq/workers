@@ -217,8 +217,8 @@ class ProfileContractTests(unittest.TestCase):
         # 0.2.6: the check sub-agent's reply reaches the agent only on a harness whose spawned child notifies its parent.
         self.assertIn("# 1.11.9: a spawned child's end notifies its parent", self.manifest)
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.2.8", 'workflow: ">=0.3.18"', "harness: ^1.23.6", 'fp: ">=0.4.10"',
-                           'iii-directory: ">=1.3.14"', "kanban: ^0.2.7", 'github: ">=0.6.1"'])
+                          ["version: 0.2.9", 'workflow: ">=0.3.18"', "harness: ^1.23.6", 'fp: ">=0.4.10"',
+                           'iii-directory: ">=1.3.14"', 'kanban: ">=0.3.1"', 'github: ">=0.6.1"'])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
         self.assertHasAll(self.readme, [f"`{function}`" for function in NEW_FUNCTIONS])
@@ -1010,7 +1010,7 @@ class ProfileContractTests(unittest.TestCase):
             '`The whole plan` then moves each back with `kanban::ticket::update {"id":"<KEY>","status":"todo","remove_labels":["pending"],"actor":"workflow","compact":true}`.',
             "`Only what you approved` settles each wholly past card as `canceled`, its terminal comment's sentence `Left out by the Scope answer: <the plan's reason>.`",
             "rewrites each partly past card without those files and the work on them and moves it back to `todo` as `The whole plan` does",
-            "drops the canceled cards from every other card's `Depends on` and rewrites the cards that remain so each holds without them: the answer is the person's."])
+            "drops the canceled cards from every other card's `Depends on` (`remove_after`) and rewrites the cards that remain so each holds without them: the answer is the person's."])
         self.assertNotIn("stay on the board as canceled", self.profile)
         self.assertIn("Step C's Edge cases card (it takes its recommendations), Step A.8's Scope card (it takes its recommendation) and Step E's Moving target card (it takes its recommendation) go on past a refused card", self.profile)
         self.assertIn("When R's `## Notes` has a `Scope card asked:` line and a card it names is still `pending`: with a `- Scope:` answer on R (`Decided by the user` or `## Notes`), finish that answer for those cards as Step A.8 says, else ask the Scope card again for them (Step A.8) and end the turn on it. Continue with Step B.", self.profile)
@@ -1575,6 +1575,22 @@ class ProfileContractTests(unittest.TestCase):
         self.assertHasAll(self.dl, ["kanban::comment::create", "kanban::question::record", "kanban::project::*",
                                     "kanban::milestone::*", "kanban::release::*", "kanban::label::*"])
 
+    def test_a_card_says_on_the_board_what_it_waits_for(self):
+        """0.2.9: the keys of a card's `Depends on` bullet go in the ticket's `after` too, in the same write."""
+        self.assertHasAll(self.annex, [
+            "with a `- **Depends on:** <keys>` bullet on its card and the same keys in `after` (an item without the bullet has no `after`):",
+            "a write that puts a key on a `Depends on` bullet, or takes one off, passes it in `after` (create), `add_after` or `remove_after` (update), at most 10 a card (of more, the first 10).",
+            "It only informs and people may change it: Step C goes by the bullet. A write refused over one of these keys is sent again without that one, and one refused because the card would come after more than 10 is sent again without its new keys; the bullet keeps them.",
+            "Ready = every key on the card's `Depends on` bullet is in `done`.",
+            "a `Depends on` bullet and those keys in the call's `after`.",
+            "also gets the new keys on that bullet (`add_after`)",
+            """when its card waits for others, `"add_after":["<key>"]`."""])
+        item = re.search(r'kanban::ticket::create (\{"title":"<what it delivers.*\})', self.annex)[1]
+        self.assertEqual(json.loads(item)["after"], ["<key>"])
+        self.assertIn('is created after them, with `"after":["<their keys>"]`; a create refused over one of those keys is sent again without that one', (KIT / "agents/workflow-card.md").read_text())
+        self.assertIn("as `After KAN-12` (kanban 0.3.1)", self.readme)
+        self.assertIn("kanban 0.3.1 or newer", self.readme)
+
     def test_the_core_keeps_the_iii_base_and_stays_small(self):
         head, body = self.core[len("---\n"):].split("\n---\n", 1)
         self.assertIn("extends: iii", head.splitlines())
@@ -1596,7 +1612,8 @@ class ProfileContractTests(unittest.TestCase):
         # limit came down with the hard budget's file, taken out before release: 415,629. 0.2.7 adds the core's growth,
         # and Search in the program's opening. 0.2.8 adds 560 for observers in place of wakes (the renamed notices are
         # longer) across every file. Then 148 for a card's plan and criteria and the milestones in the two copies of DL.
-        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 420813)
+        # 0.2.9 adds 903 for `after`, with which a card says on the board what it waits for.
+        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 421716)
         # Measured for 0.2.2 on Opus: without the effort line 2 of 4 sessions stopped right after opening the pull
         # request, where 4 of 4 with it followed the checks. On DeepSeek the line costs time (medium is sent as high).
         self.assertHasAll(head.splitlines(), ["skills_index: false", "reasoning_effort: medium"])
@@ -2725,11 +2742,12 @@ class ProfileContractTests(unittest.TestCase):
     def test_changelog_readme_and_manifest_describe_028(self):
         # 0.2.8: the agents speak of observers, and workflow-wake is workflow-result.
         changelog = (KIT / "CHANGELOG.md").read_text()
-        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.2.8\n\n- **The agents speak of observers, not wakes.**"))
+        self.assertTrue(changelog.startswith("# Changelog\n\n## 0.2.9\n\n- **A card shows on the board what it waits for.**"))
+        self.assertIn("\n## 0.2.8\n\n- **The agents speak of observers, not wakes.**", changelog)
         section = changelog.split("\n## 0.2.8\n", 1)[1].split("\n## 0.2.7\n", 1)[0]
         self.assertHasAll(section, ["**`workflow-wake` is now `workflow-result`.**", "`[notification] observer expired without firing:`",
                                     "`[notification] observer removed:`", "**Requires harness 1.23.6**"])
-        self.assertIn("version: 0.2.8\n", self.manifest)
+        self.assertIn("version: 0.2.9\n", self.manifest)
         self.assertFalse((KIT / "agents/workflow-wake.md").exists())
         for path in sorted((KIT / "agents").glob("*.md")):
             self.assertNotRegex(path.read_text(), r"(?i)\bwake|\barm(s|ed|ing)?\b|re-arm|expects_wake", path.name)
@@ -2898,7 +2916,7 @@ class ProfileContractTests(unittest.TestCase):
             "73,000", "127,000", "15,000", "32,000", "14",
             "17", "5", "11", "6", "8", "13", "105,000", "174,000", "12", "19", "7", "12",
             "201,000", "923,000", "49,000", "99,000", "19", "58", "8", "12", "11", "24", "0.2.6"])
-        self.assertIn("version: 0.2.8\n", self.manifest)
+        self.assertIn("version: 0.2.9\n", self.manifest)
         description = next(line for line in self.manifest.splitlines() if line.startswith("description:"))
         self.assertIn("A goal to review or find what is wrong is read by agents it starts and, when it asks to fix, "
                       "fixed by others, one file at a time, with no question unless runs=off.", description)
@@ -3163,7 +3181,7 @@ class ProfileContractTests(unittest.TestCase):
                                     "The worker floors do not change."])
         self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
         self.assertNotRegex(section, r"\d tokens")
-        self.assertIn("version: 0.2.8\n", self.manifest)
+        self.assertIn("version: 0.2.9\n", self.manifest)
         description = next(line for line in self.manifest.splitlines() if line.startswith("description:"))
         self.assertHasAll(description, ["Does a goal itself", "only where one pays and you opt in", "loads on demand"])
         self.assertHasAll(self.readme, [
@@ -3548,7 +3566,7 @@ class ProfileContractTests(unittest.TestCase):
                                     "The worker floors do not change."])
         self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
         self.assertNotRegex(section, r"\d tokens")
-        self.assertIn("version: 0.2.8\n", self.manifest)
+        self.assertIn("version: 0.2.9\n", self.manifest)
         self.assertHasAll(self.readme, [
             "| `agents/workflow-patterns.md` |", "before such a run's request, and before its result is read |",
             "Each is a lean run the agent writes itself (`agents/workflow-patterns.md`)",

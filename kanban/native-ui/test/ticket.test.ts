@@ -113,7 +113,7 @@ describe('the head', () => {
   it('threads the conversation: a comment, its reply under it, in their places', async () => {
     const { host } = await openReview()
     expect(talkOf(host).map((i) => [i.kind, i.isReply, i.who, i.text])).toEqual([
-      [0, false, 'You', 'You created this in In review'],
+      [3, false, 'You', 'You created this in In review'],
       [1, false, 'Backend Engineer', 'Pushed the fix; ready for review.'],
       [1, true, 'You', 'Looks good, **merging**.'],
     ])
@@ -170,6 +170,23 @@ describe('done means', () => {
     await fake.elsewhere('ticket::update', { id: 'KAN-4', description: LIST.replace('[ ]', '[x]') })
     expect(itemOf(host, '@done')).toMatchObject({ count: '2 of 2' })
     expect(itemOf(host, '@c1')).toMatchObject({ met: 'Met' })
+    // The worker counts none of it, so no ring does.
+    expect(itemOf(host, '@ring')).toBeUndefined()
+  })
+
+  it('the tickets that can be its parent are cut with how many more there are', async () => {
+    const fake = sample()
+    for (let i = 0; i < 230; i++) fake.add({ title: `One of many ${i}`, status: 'todo' })
+    const started = await start({ fake })
+    await openCard(started.host, 'in_review', 't4')
+    await fromTicketMenu(started, 'Set parent…')
+    await started.host.tick(1_000)
+    const rows = () => started.host.items(onTop(started.host, 'pick-list')) as Record<string, unknown>[]
+    expect(rows()).toHaveLength(201)
+    expect(rows().at(-1)?.title).toMatch(/^\d+ more tickets: search for a word of the title or a number$/)
+    await started.host.type(onTop(started.host, 'pick-search'), 'many 229')
+    await started.host.tick(1_000)
+    expect(rows().map((r) => r.kind)).toEqual([0])
   })
 
   it('a description without one has no such section', async () => {
@@ -288,7 +305,7 @@ describe('comments', () => {
     expect(callsOf(host, 'comment::create').at(-1)).toMatchObject({ parent_id: 'c6', body: 'One more thing' })
     expect(host.findAll('replying')).toHaveLength(0)
     expect(talkOf(host).map((i) => [i.kind, i.isReply])).toEqual([
-      [0, false],
+      [3, false],
       [1, false],
       [1, true],
       [1, true],
@@ -420,6 +437,30 @@ describe('comments', () => {
     expect(host.toasts.at(-1)?.text).toContain("It isn't known whether your comment arrived")
   })
 
+  it('it is known for its own when the worker’s clock is an hour ahead, however late it is looked for', async () => {
+    const now = Date.now()
+    const fake = sample()
+    fake.overview = () => ({ now: now + 3_600_000 })
+    const { host } = await start({ fake, now })
+    await openCard(host, 'in_review', 't4')
+    fake.deaf = true
+    fake.overrides['comment::create'] = () => {
+      throw unanswered()
+    }
+    await host.type('composer', 'Merged, thanks!')
+    await host.press('send')
+    await host.settle()
+    delete fake.overrides['comment::create']
+    const there = new Date(now + 3_600_000 + 1_000).toISOString()
+    fake.stamp = () => there
+    fake.comment('KAN-4', 'Merged, thanks!', 'user')
+    await host.tick(11 * 60_000)
+    await host.press('send')
+    await host.settle()
+    expect(callsOf(host, 'comment::create')).toHaveLength(1)
+    expect(host.prop('composer', 'value')).toBe('')
+  })
+
   it('one that never landed is sent by the second touch', async () => {
     const { host } = await doubted('Merged, thanks!')
     await host.press('send')
@@ -484,9 +525,69 @@ describe('editing', () => {
     expect(callsOf(host, 'ticket::update').at(-1)).toEqual({
       id: 't4',
       description: 'New body, see KAN-1.',
+      // The text is written over what was read, and nothing newer.
+      if_unchanged_since: expect.any(String),
       actor: 'user',
     })
     expect(descriptionOf(host)).toContain('New body, see [KAN-1](#kanban-ticket/KAN-1')
+  })
+
+  it('a description somebody changed meanwhile is not written over: the person says whose stays', async () => {
+    const started = await openReview()
+    const { host, fake, answers } = started
+    await fromTicketMenu(started, 'Edit description')
+    await host.type(onTop(host, 'text-field'), 'Mine')
+    fake.answer('kanban::ticket::update', { id: 't4', description: 'Theirs', actor: 'backend-engineer' })
+    answers.menus.push('Go on editing mine')
+    await host.press(onTop(host, 'text-save'))
+    await host.settle()
+    expect(host.requests.filter((r) => r.method === 'actionMenu').at(-1)?.args).toMatchObject({
+      title: 'Backend Engineer changed the description while you were writing',
+      subtitle: 'Theirs',
+    })
+    // Not now: nothing is written, and what was typed is still there.
+    expect(callsOf(host, 'ticket::update').filter((c) => c.actor === 'user')).toEqual([])
+    expect(host.prop(onTop(host, 'text-field'), 'value')).toBe('Mine')
+    // Seen by now: it is only asked again when it changes again.
+    await host.press(onTop(host, 'text-save'))
+    await host.settle()
+    expect(callsOf(host, 'ticket::update').at(-1)).toMatchObject({ description: 'Mine' })
+    expect(topCard(host)?.name).toBe('ticket')
+  })
+
+  it('what it says now can’t be read: nothing is written, and the words are there on the next try', async () => {
+    const started = await openReview()
+    const { host, fake } = started
+    await host.press('title')
+    await host.type(onTop(host, 'text-field'), 'Search index v2')
+    fake.overrides['ticket::get'] = () => {
+      throw unanswered()
+    }
+    await host.press(onTop(host, 'text-save'))
+    await host.settle()
+    expect(callsOf(host, 'ticket::update')).toEqual([])
+    expect(host.toasts.at(-1)?.text).toBe(
+      "Nothing was saved: it couldn't be checked whether it changed meanwhile. Your words are kept for the next try. The engine didn't answer in time",
+    )
+    delete fake.overrides['ticket::get']
+    await host.press('title')
+    expect(host.prop(onTop(host, 'text-field'), 'value')).toBe('Search index v2')
+    await host.press(onTop(host, 'text-save'))
+    await host.settle()
+    expect(callsOf(host, 'ticket::update').at(-1)).toMatchObject({ title: 'Search index v2' })
+    // Saved, or closed without saving, they aren't kept any more.
+    await host.press('title')
+    await host.type(onTop(host, 'text-field'), 'Something else')
+    fake.overrides['ticket::update'] = () => {
+      throw new Error('the board is locked')
+    }
+    await host.press(onTop(host, 'text-save'))
+    await host.settle()
+    await host.press('title')
+    expect(host.prop(onTop(host, 'text-field'), 'value')).toBe('Something else')
+    await host.back()
+    await host.press('title')
+    expect(host.prop(onTop(host, 'text-field'), 'value')).toBe('Search index v2')
   })
 
   it('edits the title by tapping it; an unchanged or blank title writes nothing', async () => {
@@ -499,7 +600,7 @@ describe('editing', () => {
     await host.type(onTop(host, 'text-field'), 'Search index v2')
     await host.submit(onTop(host, 'text-field'))
     await host.settle()
-    expect(callsOf(host, 'ticket::update')).toEqual([{ id: 't4', title: 'Search index v2', actor: 'user' }])
+    expect(callsOf(host, 'ticket::update')).toMatchObject([{ id: 't4', title: 'Search index v2', actor: 'user' }])
     expect(host.prop('title', 'text')).toBe('Search index v2')
     expect(cards(host, 'in_review')[0]).toMatchObject({ title: 'Search index v2' })
   })
@@ -856,6 +957,7 @@ describe('links in Markdown', () => {
     fake.deaf = true
     fake.answer('kanban::ticket::move', { id: 'KAN-60', status: 'done' })
     fake.deaf = false
+    await host.tick(5)
     await host.itemPress('lane:in_review', 't61')
     await host.settle()
     expect(itemOf(host, '@l:t60')).toMatchObject({ stage: 'Done' })

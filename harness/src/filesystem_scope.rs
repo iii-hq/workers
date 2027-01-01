@@ -48,7 +48,7 @@ impl FilesystemBoundary {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BoundaryMode {
-    /// `workspace` iff approval-gate's access watch is bound, otherwise
+    /// `workspace` iff the project has approval-gate, here or away, otherwise
     /// `configured_roots`.
     #[default]
     Auto,
@@ -112,7 +112,7 @@ fn remote_carrier(function_id: &str) -> bool {
 
 /// Functions that receive the trusted stamp: scoped calls themselves, plus
 /// fp::pipe and fp::batch, which carry the stamp on behalf of their steps.
-fn is_stamped_function(function_id: &str) -> bool {
+pub(crate) fn is_stamped_function(function_id: &str) -> bool {
     is_scoped_function(function_id) || carries_scoped_steps(function_id)
 }
 

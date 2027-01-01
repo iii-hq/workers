@@ -32,6 +32,8 @@ pub struct S3Backend {
     /// addressing and access key) are reachable with one set of credentials,
     /// so one can `CopyObject` from the other.
     copy_scope: String,
+    /// See [`Backend::source`].
+    source: String,
     /// The part size of a server-side multipart copy ([`COPY_PART_SIZE`]).
     copy_part_size: u64,
     /// Whether DeleteObject honours `If-Match`, as probed (held while a
@@ -98,6 +100,13 @@ impl S3Backend {
                 .map(|creds| creds.access_key_id.as_str())
                 .unwrap_or("credential chain"),
         );
+        // AWS's bucket names are one list for everybody (of a partition, which
+        // the region tells), and R2's endpoint has the account in it.
+        let source = super::source_name(
+            opts.provider_tag,
+            opts.endpoint_url.as_deref(),
+            &[opts.region.trim(), &bucket],
+        );
         let mut loader = aws_config::defaults(BehaviorVersion::latest())
             .region(Region::new(opts.region.to_string()));
         if let Some(creds) = opts.credentials {
@@ -134,6 +143,7 @@ impl S3Backend {
             provider_tag: opts.provider_tag,
             location_constraint,
             copy_scope,
+            source,
             copy_part_size: COPY_PART_SIZE,
             delete_if_match: tokio::sync::Mutex::new(DeleteProbe::Unknown),
         })
@@ -765,6 +775,11 @@ impl Backend for S3Backend {
             .content_type
             .unwrap_or_else(|| "application/octet-stream".to_string());
         let etag = resp.e_tag.unwrap_or_default();
+        // S3's own keys take no right; those of KMS do, and so may a kind
+        // that is not known here.
+        let may_need_key = resp
+            .server_side_encryption
+            .is_some_and(|kind| kind != aws_sdk_s3::types::ServerSideEncryption::Aes256);
         let size = match resp.content_length {
             Some(n) if n >= 0 => n as u64,
             _ => 0,
@@ -778,6 +793,7 @@ impl Backend for S3Backend {
             etag,
             last_modified,
             size,
+            may_need_key,
         })
     }
 
@@ -1133,6 +1149,10 @@ impl Backend for S3Backend {
 
     fn provider(&self) -> &'static str {
         self.provider_tag
+    }
+
+    fn source(&self) -> String {
+        self.source.clone()
     }
 
     async fn probe(&self) -> Result<(), ProbeFailure> {
@@ -2232,6 +2252,79 @@ mod tests {
         assert!(
             composite_checksum("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", None, None).is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn head_tells_an_object_encrypted_with_a_key_of_kms() {
+        for (kind, may_need_key) in [
+            ("aws:kms", true),
+            ("aws:kms:dsse", true),
+            ("aws:new", true),
+            ("AES256", false),
+            ("", false),
+        ] {
+            let provider = FakeProvider::start(move |_, _| {
+                let headers = [("x-amz-server-side-encryption", kind)];
+                reply(200, &headers[..usize::from(!kind.is_empty())], "")
+            })
+            .await;
+            let backend = on(&provider).await;
+            let head = backend.head(HeadReq {
+                key: "a.jpg".into(),
+                ..HeadReq::default()
+            });
+            assert_eq!(head.await.unwrap().may_need_key, may_need_key, "{kind}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_source_is_the_bucket_whatever_the_key() {
+        const ACCOUNT: &str = "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com";
+        let source = async |tag, region, key: &str, endpoint: Option<&str>, bucket: &str| {
+            let backend = S3Backend::build(
+                S3BackendOpts {
+                    region,
+                    credentials: Some(S3StaticCreds {
+                        access_key_id: key.into(),
+                        secret_access_key: format!("secret of {key}"),
+                        session_token: None,
+                    }),
+                    endpoint_url: endpoint.map(str::to_string),
+                    force_path_style: false,
+                    provider_tag: tag,
+                    fast_fail: true,
+                },
+                bucket.into(),
+            );
+            backend.await.unwrap().source()
+        };
+        let r2 = source("r2", "auto", "old-key", Some(ACCOUNT), "shelf").await;
+        let rotated = source("r2", "auto", "new-key", Some(ACCOUNT), "shelf").await;
+        assert_eq!(r2, rotated);
+        let secret = "https://ana:hunter2@storage.example:9000/base?token=hunter3";
+        let mut all = vec![
+            r2,
+            source("r2", "auto", "k", Some(ACCOUNT), "other").await,
+            source(
+                "r2",
+                "auto",
+                "k",
+                Some(&ACCOUNT.replace("0123", "3210")),
+                "shelf",
+            )
+            .await,
+            source("s3", "us-east-1", "k", None, "shelf").await,
+            source("s3", "cn-north-1", "k", None, "shelf").await,
+            source("s3", "us-east-1", "k", Some(secret), "shelf").await,
+        ];
+        assert_eq!(
+            all.last().unwrap(),
+            "s3\nhttps://storage.example:9000/base\nus-east-1\nshelf",
+            "nothing of a credential"
+        );
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), 6);
     }
 
     #[tokio::test]

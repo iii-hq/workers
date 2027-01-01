@@ -1,6 +1,6 @@
 iii: v1
 name: iii/workflow
-version: 0.2.8
+version: 0.2.9
 iii_engine_version: ">=0.26.0"
 description: "Does a goal itself, as a developer at the keyboard does, and starts a workflow run only where one pays and you opt in (the runs setting). A goal to review or find what is wrong is read by agents it starts and, when it asks to fix, fixed by others, one file at a time, with no question unless runs=off. The review is chosen from what a wrong result would cost. Every other feature loads on demand, the 0.1 program included: it sizes a goal, runs one or two work items as one workflow run each, with no ticket by default, and a broad one as multi-agent work on the kanban board, one workflow run per wave: the ticket strategy of iii/deepwork with every phase as a workflow node. Installs beside iii/deepwork."
 license: Apache-2.0
@@ -52,8 +52,10 @@ workers:
   # watch as triggers, which the engine drops, so the Kanban page never appears.
   # 0.2.6: board dispatch. 0.2.7: questions mirrored on the card, derived open_questions, the
   # dispatcher's open_asks test (a card waiting on an answer is not parked) and
-  # kanban::question::record. One patch above iii/deepwork's ^0.2.6; the two ranges overlap.
-  kanban: ^0.2.7
+  # kanban::question::record. 0.3.1: `after`, `add_after` and `remove_after`, with which a card says what it waits for
+  # (an older worker drops them). The same floor as iii/deepwork's.
+  # No caret: ^0.2.7 refused 0.3, so installing or updating the kit took a newer board back to 0.2.
+  kanban: ">=0.3.1"
   # shell::exec, shell::on-job-finished and coder::* for the nodes. No caret: projects pin ide@latest.
   ide: ">=0.13.0"
   # fp::pipe + fp::get read node_errors when a workflow::status reply is too large to return.

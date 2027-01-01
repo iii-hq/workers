@@ -1,0 +1,80 @@
+{
+  "description": "The tailnet's DNS configuration from the admin API: global nameservers, split DNS, search paths, MagicDNS and whether it overrides local DNS.",
+  "function_id": "tailscale::dns::config::get",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "EmptyInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "Nameserver": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "description": "IPv4 or IPv6 address of the resolver.",
+            "type": "string"
+          },
+          "use_with_exit_node": {
+            "description": "Also used while an exit node is in use.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "address",
+          "use_with_exit_node"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "The whole DNS configuration. Every field is required: `dns::config::set` replaces all of it, so a field left out would turn MagicDNS off or drop split DNS.",
+    "properties": {
+      "magic_dns": {
+        "description": "MagicDNS on.",
+        "type": "boolean"
+      },
+      "nameservers": {
+        "description": "Global nameservers.",
+        "items": {
+          "$ref": "#/definitions/Nameserver"
+        },
+        "type": "array"
+      },
+      "override_local_dns": {
+        "description": "Devices use the global nameservers instead of their local DNS.",
+        "type": "boolean"
+      },
+      "search_paths": {
+        "description": "Search domains.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "split_dns": {
+        "additionalProperties": {
+          "items": {
+            "$ref": "#/definitions/Nameserver"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "description": "Split DNS: domain -> nameservers for it. The API may answer `null` for a domain; send it back as it is.",
+        "type": "object"
+      }
+    },
+    "required": [
+      "magic_dns",
+      "nameservers",
+      "override_local_dns",
+      "search_paths",
+      "split_dns"
+    ],
+    "title": "DnsConfig",
+    "type": "object"
+  }
+}

@@ -152,7 +152,8 @@ async fn only_the_persons_exact_choice_answers() {
 /// transcript; one declined just goes. `<root>/stuck`: Enter does nothing,
 /// `<root>/deaf`: nor do the arrows; `<root>/frozen`: keys wait, and it
 /// draws all the same. `<root>/busy`: Claude works behind the dialog.
-/// `<root>/under`: a message that comes at the first key of a paste.
+/// `<root>/under`: a message that comes at the first key of a paste. What is
+/// typed stands in the prompt.
 /// The setting that accepts all releases them, but for `<root>/strict`: one
 /// of the project's holds them all the same.
 fn worker(root: &Path) -> Arc<Worker> {
@@ -178,14 +179,14 @@ attach)
   # tenth of a second.
   stty raw -echo min 0 time 1 2>/dev/null
   key() {{ k=$(dd bs=1 count=1 2>/dev/null; echo "$?."); case "$k" in *0.) k=${{k%0.}};; *) exit 0;; esac; }}
-  sel=0
+  sel=0; box=
   first() {{ ls '{root}/msgs' | head -1; }}
   tell() {{ sed "s/@TS@/$(date -u +%Y-%m-%dT%H:%M:%S.999Z)/" '{root}/lines/'"$1" >> '{root}/t.jsonl'; }}
   drawn() {{
     m=$1
     printf '\033[2J\033[H'
     if [ -z "$m" ] && [ -e '{root}/busy' ]; then printf '⏺ done\r\n\r\n✻ Working… (12s · esc to interrupt)\r\n\r\n────────────────────────────────────────\r\n❯ \r\n────────────────────────────────────────\r\n'; return; fi
-    if [ -z "$m" ]; then printf '⏺ done\r\n────────────────────────────────────────\r\n❯ \r\n────────────────────────────────────────\r\n? for shortcuts\r\n'; return; fi
+    if [ -z "$m" ]; then printf '⏺ done\r\n────────────────────────────────────────\r\n❯ %s\r\n────────────────────────────────────────\r\n? for shortcuts\r\n' "$box"; return; fi
     printf '⏺ done\r\n'; cat '{root}/top'; awk '{{ printf "%s\r\n", $0 }}' '{root}/msgs/'"$m"; cat '{root}/rule'
     a=' '; b=' '; [ $sel = 0 ] && a='❯' || b='❯'
     printf ' %s Deny — drop it and tell the sender it was declined\r\n %s Deliver this message to Claude\r\n\r\n ctrl+x a to always deliver › · esc to cancel\r\n' "$a" "$b"
@@ -201,16 +202,18 @@ attach)
         key; rest=$k; key; rest=$rest$k
         [ -e '{root}/under' ] && mv '{root}/under' '{root}/msgs/1'
         if [ -e '{root}/deaf' ]; then echo arrow >> '{root}/calls'; continue; fi
-        case "$rest" in '[B') sel=1;; '[A') sel=0;; '') echo escape >> '{root}/calls'; rm -f '{root}/msgs/'"$(first)";; esac
+        case "$rest" in '[B') sel=1;; '[A') sel=0;; '[2') key; key; key;; '') echo escape >> '{root}/calls'; rm -f '{root}/msgs/'"$(first)";; esac
       elif [ "$k" = $'\r' ]; then
         m=$(first)
-        if [ -z "$m" ]; then echo 'enter at the prompt' >> '{root}/calls'
+        if [ -z "$m" ]; then echo 'enter at the prompt' >> '{root}/calls'; box=
         elif [ -e '{root}/stuck' ]; then echo ignored >> '{root}/calls'
         else
           [ $sel = 1 ] && {{ echo "deliver $m" >> '{root}/calls'; tell "$m"; }} || echo "deny $m" >> '{root}/calls'
           rm -f '{root}/msgs/'"$m"; sel=0
         fi
-      else echo "key $k" >> '{root}/calls'
+      else
+        echo "key $k" >> '{root}/calls'
+        [ "$k" = $'\177' ] && box=${{box%?}} || box=$box$k
       fi
       draw
     else
@@ -1207,7 +1210,7 @@ async fn a_stop_ends_what_waits_under_the_dialog() {
     };
     assert_eq!((erased(root), entered(root)), (0, 0));
     std::fs::remove_file(root.join("msgs/1")).unwrap();
-    ticks(&w, "erased", |_| erased(root) == 5).await;
+    ticks(&w, "erased", |_| erased(root) == 6).await;
     assert_eq!(entered(root), 0);
     // Stopped before any of it was pasted: nothing is.
     hold(root, 2, "two");
@@ -1244,8 +1247,19 @@ async fn a_stop_ends_what_waits_under_the_dialog() {
         sleep_ms(20).await;
     }
     let keys = typed(root)[before..].to_vec();
-    assert_eq!(keys[..3], ["key \u{7f}"; 3], "{keys:?}");
+    assert_eq!(keys[..4], ["key \u{7f}"; 4], "{keys:?}");
     assert_eq!(keys.last().unwrap(), "enter at the prompt");
+    // With the person's words behind it, it stays.
+    std::fs::write(root.join("under"), " five\n").unwrap();
+    assert!(!pane.paste_and_enter("mind", || true).await.unwrap());
+    std::fs::remove_file(root.join("msgs/1")).unwrap();
+    until("❯ mind").await;
+    pane.write(b" me").unwrap();
+    until("❯ mind me").await;
+    let before = erased(root);
+    pane.erase_left().unwrap();
+    sleep_ms(500).await;
+    assert_eq!(erased(root), before);
     w.stop();
 }
 

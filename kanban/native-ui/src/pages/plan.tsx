@@ -1,7 +1,7 @@
 /**
  * Releases and projects, to read (D1, design §2): each with its status and
  * progress; a tap shows its tickets on the board (a filter on it) and goes
- * back to the board. Planning them stays in the console.
+ * back to the board. A project is made on the board; a release, by an agent.
  */
 
 import {
@@ -76,15 +76,25 @@ export function projectRows(list: readonly Project[]): PlanRow[] {
     kind: 0,
     title: p.name,
     subtitle: [p.lead ? nameOf(p.lead) : '', progress(p.done, p.total)].filter(Boolean).join(' · '),
-    icon: 'folder',
+    icon: p.run ? 'bot' : 'folder',
     hue: projectHue(p.color),
     badge: 'Archived',
     badgeVariant: 'default',
     hasBadge: p.archived,
   })
-  const active = list.filter((p) => !p.archived)
-  const archived = list.filter((p) => p.archived)
-  return [...active.map(row), ...(archived.length ? [header('Archived'), ...archived.map(row)] : [])]
+  const under = (title: string, some: readonly Project[]) => (some.length ? [header(title), ...some.map(row)] : [])
+  return [
+    ...list.filter((p) => !p.archived && !p.run).map(row),
+    // As where one is chosen (pick.tsx): the runs of the agent kits are not somebody's projects.
+    ...under(
+      'Agent runs',
+      list.filter((p) => !p.archived && p.run),
+    ),
+    ...under(
+      'Archived',
+      list.filter((p) => p.archived),
+    ),
+  ]
 }
 
 function PlanPage(props: { kind: 'release' | 'project'; title: string; read: () => Promise<PlanRow[]> }) {
@@ -155,7 +165,9 @@ function PlanPage(props: { kind: 'release' | 'project'; title: string; read: () 
               <EmptyState
                 icon={props.kind === 'release' ? 'rocket' : 'folder'}
                 title={`No ${props.kind}s yet`}
-                description={`${props.title} are planned in the console.`}
+                description={
+                  props.kind === 'release' ? 'Ask an agent to plan one.' : 'Make the first one with + on Pulse.'
+                }
               />
             </Show>
           </Show>

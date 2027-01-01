@@ -9,6 +9,9 @@ import { openAsk } from './api'
 
 export type Asks = ReadonlyMap<string, OpenAsk>
 
+/** Whether it waits for the person. An agent of somebody else on the team hears an answer only from their machine. */
+export const forMe = (ask: { owner?: string | null }): boolean => !ask.owner || ask.owner === 'user'
+
 /** The most characters of each answer that fit side by side on a card, by how many there are. */
 const SHORT = [0, 36, 18, 10]
 
@@ -21,6 +24,22 @@ export function quickAnswers(ask: OpenAsk): AskItem['options'] | null {
   // The same words twice can't be told apart, in the answer neither.
   if (new Set(item.options.map((o) => o.label)).size !== item.options.length) return null
   return item.options.every((o) => [...o.label].length <= most) ? item.options : null
+}
+
+/** Between two answers side by side, in dp. */
+export const BETWEEN = 6
+/** What a small button takes, in dp: its letters and the room around them. */
+const taken = (label: string) => 26 + 6.8 * [...label].length
+
+/**
+ * How the answers of a card share its `width`: alike, or each by its words where one of them needs more. Null = not even
+ * so: a button never cuts what it answers, and the ticket asks it.
+ */
+export function sharesOf(answers: readonly { label: string }[], width: number): number[] | null {
+  const each = answers.map((o) => taken(o.label))
+  const free = width - BETWEEN * (each.length - 1)
+  if (Math.max(...each) <= free / each.length) return each.map(() => 1)
+  return each.reduce((sum, w) => sum + w, 0) <= free ? each.map(Math.round) : null
 }
 
 /** The question itself, and what the agent wrote after it: it ends at the first `?` with more behind it, or the line. */
@@ -74,7 +93,7 @@ export function isOwn(
   items: readonly AskItem[],
   answers: readonly AskAnswer[] | null,
 ): boolean {
-  if (got.outcome === 'withdrawn' || got.outcome === 'expired_default') return false
+  if (['withdrawn', 'expired_default', 'unknown'].includes(got.outcome)) return false
   if (!answers) return got.outcome === 'dismissed' || got.text === 'Let the agent decide.'
   const parts = (a: AskAnswer) => [a.choice ?? '', ...(a.choices ?? []), a.other?.trim() ?? ''].filter(Boolean)
   const asGiven = answers.map((a) => written(a.header, parts(a)))
@@ -127,6 +146,7 @@ export const UNHEARD = "The agent had stopped waiting and didn't get it"
 export function endOf(outcome: Outcome, who: string, said: string | null): string {
   if (outcome === 'withdrawn') return 'The question was taken back'
   if (outcome === 'expired_default') return 'Nobody answered in time, so it went on by itself'
+  if (outcome === 'unknown') return said ? `The question is closed: ${said}` : 'The question is closed'
   const told =
     outcome === 'dismissed' || said === null
       ? `${who} let it decide`

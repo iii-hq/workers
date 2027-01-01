@@ -1,7 +1,7 @@
 /**
  * The root page: one header for every view (the project, its colour and the
- * menu of the others; Board and List; the search; New ticket; the rest behind
- * the ⋮) over the board by state or the list.
+ * menu of the others; the views; the search; New ticket, or New project; the
+ * rest behind the ⋮) over the pulse, the board by state or the list.
  */
 
 import {
@@ -9,10 +9,10 @@ import {
   createEffect,
   createMemo,
   createSignal,
-  EmptyState,
   Icon,
   IconButton,
   iii,
+  type JsonObject,
   Match,
   type NodeRef,
   on,
@@ -20,51 +20,65 @@ import {
   onMount,
   Page,
   Row,
-  Segmented,
   Show,
-  Spinner,
   StatusPanel,
   Text,
   TextField,
+  untrack,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
-import { chooseProject, findTicket, newTicket, openTicket, stopFinding, tell } from '../actions'
-import { restoreChoices, setView, type View, view } from '../choices'
+import {
+  chooseProject,
+  findTicket,
+  newMilestone,
+  newProject,
+  newTicket,
+  openTicket,
+  showProject,
+  stopFinding,
+  tell,
+} from '../actions'
+import { which } from '../boards'
+import { GROUPS, restoreChoices, setGroup, setView, VIEWS, type View, view, visitView } from '../choices'
 import { names, shownRows } from '../derived'
-import { activeCount, withoutScope } from '../filters'
-import { projectHue } from '../format'
-import { otherWords, whoWords } from '../look'
+import { followDoor, forgetLost, goThere, lost } from '../door'
+import { activeCount, isEmpty, withoutScope } from '../filters'
+import { mark, projectHue } from '../format'
+import { asRoot, keep } from '../ground'
+import { header, isTwo, SIGN, unread, VIEWS_ROOM } from '../header'
+import { grouping, groupings } from '../lanes'
+import { milestoneWords, otherWords, whoWords } from '../look'
+import { Loading, Square } from '../pieces'
+import { failed, followPulse, reading, readPulse, watching } from '../pulse'
 import { keyNumber } from '../rules'
-import { squareOf } from '../stages'
 import {
   boardRows,
   clearFilters,
+  filtering,
   filters,
-  goLive,
+  heard,
   load,
-  loadAgents,
   loadError,
   meta,
   narrowed,
   needWhole,
   online,
   projectOf,
+  readAll,
   readingAll,
+  remote,
   restore,
   scope,
   setFilters,
-  setNow,
   stampVisit,
+  switchBoard,
 } from '../state'
-import { EDGE, isRoomy, isWide, room, Swatch } from '../ui'
+import { Blank, Choice, EDGE, isWide } from '../ui'
 import { asks, followAsks, readAsks, settle } from '../waiting'
-import { Board, columnOnScreen } from './board'
+import { Board, startsIn, stripShown } from './board'
 import { ListBar, ListView, listKeys } from './list'
-
-const VIEWS: { id: View; label: string }[] = [
-  { id: 'board', label: 'Board' },
-  { id: 'list', label: 'List' },
-]
+import { Pulse } from './pulse'
+import { SpanPicker, TimelineView } from './timeline'
 
 /** The tickets on screen are the ones of every project, of some, or of none. */
 export const projectName = (): string => {
@@ -75,249 +89,373 @@ export const projectName = (): string => {
   return ids[0] ? names.project(ids[0]) : 'No project'
 }
 
+/** Why the team's board can't be used now, when it is the one on screen. */
+const teamDown = () => (which() === 'team' ? (remote()?.error ?? null) : null)
+
 /** The project kept on the device was deleted since. */
 const gone = () => !!meta() && !!scope() && !projectOf(scope())
 
-export function RootPage() {
+/** `params`: where a widget on Home leads (`at` in widgets/frame.tsx); none when the app is opened. */
+export function RootPage(props: { params: JsonObject }) {
+  const led = 'view' in props.params
   const [ready, setReady] = createSignal(false)
   const [searching, setSearching] = createSignal(false)
   let menuButton: NodeRef | undefined
+  let makeButton: NodeRef | undefined
 
   onMount(() => {
-    void Promise.all([restore(), restoreChoices()]).finally(() => setReady(true))
+    // The board first: some choices are kept for each.
+    void restore()
+      .then(restoreChoices)
+      .catch(() => {})
+      .then(() => goThere(props.params))
+      .finally(() => setReady(true))
   })
+  asRoot()
+  followDoor()
 
-  // Live only while some page of the app is on screen: observe, then read; visible again observes and reads again.
+  // Live only while some page of the app is on screen.
   createEffect(() => {
     if (!ready() || !iii.env.visible) return
     onCleanup(followAsks())
-    onCleanup(goLive(readAsks))
-    void loadAgents()
-    setNow(Date.now())
-    const tick = setInterval(() => setNow(Date.now()), 60_000)
-    onCleanup(() => {
-      clearInterval(tick)
-      stampVisit()
+    onCleanup(followPulse())
+    onCleanup(keep())
+    onCleanup(stampVisit)
+    // A tab had read a part of it; the filters that were kept need it all.
+    if (untrack(() => meta() && filtering())) readAll()
+  })
+  // Whenever the board begins to be heard, or is heard again.
+  createEffect(() => {
+    if (!ready() || !heard()) return
+    untrack(() => {
+      void readAsks()
+      void readPulse()
     })
   })
-
-  // Back online: what the bus said meanwhile is lost; read again.
+  // Another view or another project: what it shows is read as it comes on screen.
   createEffect(
-    on(
-      () => iii.env.online,
-      (now, before) => {
-        if (now && before === false && iii.env.visible && ready()) {
-          void load(true)
-          void readAsks()
-        }
-      },
-    ),
+    on([view, which, () => filters().projects.join('\n')], () => ready() && void readPulse(), { defer: true }),
   )
   // The list orders every ticket, so it needs them all.
   createEffect(() => ready() && needWhole('list', view() === 'list'))
+  // A lane that isn't a column takes its tickets from all of them.
+  createEffect(() => ready() && needWhole('lanes', view() === 'board' && grouping() !== 'state'))
   // A question whose ticket isn't here: looked for once the board or the questions change.
   createEffect(on([boardRows, asks], () => settle()))
 
   const shows = (name: View) => view() === name
+  /** Filters that nothing on the board says: a milestone over it is marked. */
+  const besides = () => !isEmpty(withoutScope(stripShown() ? { ...filters(), milestones: [] } : filters()))
+  /** Every project is on screen: what is made here is another one. */
+  const makesProject = () => watching() && !scope()
+  /** A phone has room for one sign: it asks which when both make sense. */
+  const make = async () => {
+    // One lane is on screen: the new ticket starts there.
+    if (!watching() || !(makesProject() || projectOf(scope()))) return newTicket(shows('board') ? startsIn() : {})
+    const items = [
+      { label: 'New ticket', icon: 'square-check', run: () => newTicket() },
+      makesProject()
+        ? { label: 'New project', icon: 'folder', run: () => newProject() }
+        : { label: 'New milestone', icon: 'milestone', run: () => newMilestone(scope() as string) },
+    ]
+    const choice = await iii.ui.actionMenu(makeButton ?? null, {
+      actions: items.map(({ label, icon }) => ({ label, icon })),
+    })
+    await items[choice]?.run()
+  }
+  /** The lanes, where the header has no room for them. */
+  const chooseLanes = async () => {
+    const all = GROUPS.filter((g) => groupings().includes(g.id))
+    const choice = await iii.ui.actionMenu(menuButton ?? null, {
+      title: 'Lanes by',
+      actions: all.map((g) => ({ label: g.label, ...mark(g.id === grouping()) })),
+    })
+    if (all[choice]) setGroup(all[choice].id)
+  }
   const more = async () => {
-    const items: [string, string, () => unknown][] = [
+    const items: [string, string, () => unknown, string?][] = [
+      ...(shows('board') && !header().picker
+        ? [['Lanes by…', 'columns-2', chooseLanes, GROUPS.find((g) => g.id === grouping())?.label] as never]
+        : []),
+      ...(projectOf(scope()) ? [['New milestone', 'milestone', () => newMilestone(scope() as string)] as never] : []),
       ['Filters', 'funnel', () => iii.nav.push('filters')],
+      ['Inbox', 'inbox', () => iii.nav.push('inbox')],
       ['Releases', 'rocket', () => iii.nav.push('releases')],
       ['Projects', 'folder', () => iii.nav.push('projects')],
-      ['Refresh', 'refresh-cw', () => Promise.all([load(), readAsks()])],
+      ['Team', 'users', () => iii.nav.push('team')],
+      ['Refresh', 'refresh-cw', () => Promise.all([load(), readAsks(), readPulse()])],
     ]
-    if (!isWide() && shows('list')) items.unshift(['New ticket', 'plus', () => newTicket()])
-    if (narrowed()) items.push(['Clear filters', 'x', clearFilters])
+    if (!isWide() ? shows('list') : makesProject()) items.unshift(['New ticket', 'plus', () => newTicket()])
+    if (narrowed() && !watching()) items.push(['Clear filters', 'x', clearFilters])
     const n = activeCount(withoutScope(filters()))
+    const hints: Record<string, string | undefined> = {
+      Filters: n ? `${n} on` : undefined,
+      Inbox: unread() ? `${unread()} new` : undefined,
+    }
     const choice = await iii.ui.actionMenu(menuButton ?? null, {
-      actions: items.map(([label, icon]) => ({ label, icon, hint: label === 'Filters' && n ? `${n} on` : undefined })),
+      actions: items.map(([label, icon, , hint]) => ({
+        label,
+        icon,
+        hint: hint ?? hints[label],
+      })),
     })
     await tell(() => items[choice]?.[2]())
   }
 
+  // Led by a widget, nothing until it is there: the app keeps Home on screen meanwhile.
   return (
-    <Page
-      testTag="board"
-      // The project, then the ways to look at it; what is done with them is at the end.
-      leading={
-        // The inner row always has a width: on an iPhone and an iPad the page's title, which this one leaves empty, takes
-        // its share of what is free from a row without one, and cuts the name or the views. The outer one has none: the
-        // desktop app draws a bar's child with a width at the top of the bar, and one without in the middle.
-        <Row>
-          <Row testTag="header" gap={8} width={nameRoom() + (isWide() ? VIEWS_ROOM : 0)}>
-            <ProjectButton />
-            <Segmented
-              testTag="views-wide"
+    <Show when={ready() || !led}>
+      <Page
+        testTag="board"
+        // The project, then the ways to look at it; what is done with them is at the end.
+        leading={
+          // The inner row always has a width: on an iPhone and an iPad the page's title, which this one leaves empty, takes
+          // its share of what is free from a row without one, and cuts the name or the views. The outer one has none: the
+          // desktop app draws a bar's child with a width at the top of the bar, and one without in the middle.
+          <Row>
+            <Row
+              testTag="header"
+              gap={8}
+              width={(isTwo() ? SIGN : 0) + header().name + (header().views ? VIEWS_ROOM : 0)}
+            >
+              <BoardButton />
+              <ProjectButton />
+              <Show when={header().views}>
+                <Choice tag="views-wide" of={VIEWS} now={view()} onPick={setView} />
+              </Show>
+            </Row>
+          </Row>
+        }
+        actions={
+          // One row: the hosts put a page's actions at the top of the bar, where the field is the taller one.
+          <Row gap={4}>
+            <Show when={header().picker}>
+              <Row padding={[0, 8]}>
+                <Show when={shows('board')} fallback={<SpanPicker />}>
+                  <Lanes />
+                </Show>
+              </Row>
+            </Show>
+            <Show when={header().field}>
+              <Search testTag="search" width={220} />
+            </Show>
+            <IconButton
+              testTag="inbox-unread"
+              visible={unread() > 0}
+              icon="inbox"
+              label={`Inbox, ${unread()} new`}
+              tone="accent"
+              onPress={() => void iii.nav.push('inbox')}
+            />
+            <IconButton
+              testTag="search-toggle"
+              visible={!header().field}
+              icon="search"
+              label={searching() ? 'Close the search' : 'Search'}
+              active={searching() || !!filters().q}
+              enabled={!!meta()}
+              onPress={() => setSearching(!searching())}
+            />
+            <IconButton
+              testTag="choose"
+              visible={!isWide() && shows('list') && !!meta()}
+              icon="square-check"
+              label={listKeys.choosing() ? 'Stop choosing' : 'Choose tickets'}
+              active={listKeys.choosing()}
+              onPress={() => listKeys.choose()}
+            />
+            <Button
+              testTag="new-ticket-wide"
               visible={isWide()}
-              options={VIEWS.map((v) => v.label)}
-              selected={VIEWS.findIndex((v) => shows(v.id))}
-              onSelect={(i: number) => VIEWS[i] && setView(VIEWS[i].id)}
-            />
-          </Row>
-        </Row>
-      }
-      actions={
-        // One row: the hosts put a page's actions at the top of the bar, where the field is the taller one.
-        <Row gap={4}>
-          <Show when={isRoomy()}>
-            <Search testTag="search" width={220} />
-          </Show>
-          <IconButton
-            testTag="search-toggle"
-            visible={!isRoomy()}
-            icon="search"
-            label={searching() ? 'Close the search' : 'Search'}
-            active={searching() || !!filters().q}
-            enabled={!!meta()}
-            onPress={() => setSearching(!searching())}
-          />
-          <IconButton
-            testTag="choose"
-            visible={!isWide() && shows('list') && !!meta()}
-            icon="square-check"
-            label={listKeys.choosing() ? 'Stop choosing' : 'Choose tickets'}
-            active={listKeys.choosing()}
-            onPress={() => listKeys.choose()}
-          />
-          <Button
-            testTag="new-ticket-wide"
-            visible={isWide()}
-            small
-            kind="primary"
-            icon="plus"
-            enabled={online() && !!meta()}
-            onPress={() => void newTicket()}
-          >
-            Ticket
-          </Button>
-          <IconButton
-            testTag="new-ticket"
-            visible={!isWide() && !shows('list')}
-            icon="plus"
-            label="New ticket"
-            enabled={online() && !!meta()}
-            // A phone shows one lane: the new ticket starts there.
-            onPress={() => void newTicket(columnOnScreen())}
-          />
-          <IconButton
-            testTag="board-menu"
-            ref={(node) => {
-              menuButton = node
-            }}
-            icon="ellipsis-vertical"
-            label="More"
-            active={narrowed()}
-            onPress={() => void more()}
-          />
-        </Row>
-      }
-      top={[
-        <Show when={!isWide()}>
-          <Row padding={[8, EDGE, 4, EDGE]}>
-            <Segmented
-              testTag="views"
-              weight={1}
-              options={VIEWS.map((v) => v.label)}
-              selected={VIEWS.findIndex((v) => shows(v.id))}
-              onSelect={(i: number) => VIEWS[i] && setView(VIEWS[i].id)}
-            />
-          </Row>
-        </Show>,
-        <Show when={searching() && !isRoomy()}>
-          <Search testTag="search" padding={[4, EDGE]} autofocus />
-        </Show>,
-        <Show when={shows('board') && narrowed() && meta()}>
-          <Narrowed />
-        </Show>,
-        <Show when={loadError()}>
-          {(message: () => string) => (
-            <StatusPanel
-              testTag="board-error"
-              variant="alert"
-              headline="Couldn't read the board"
-              detail={message()}
-              padding={[8, EDGE]}
-              action={
-                <Button testTag="board-retry" small enabled={online()} onPress={() => void load()}>
-                  Retry
-                </Button>
+              small
+              kind="primary"
+              icon="plus"
+              enabled={online() && !!meta()}
+              onPress={() => void tell(() => (makesProject() ? newProject() : newTicket()))}
+            >
+              {makesProject() ? 'Project' : 'Ticket'}
+            </Button>
+            <IconButton
+              testTag="new-ticket"
+              visible={!isWide() && !shows('list')}
+              ref={(node) => {
+                makeButton = node
+              }}
+              icon="plus"
+              label={
+                !watching() || !(makesProject() || scope())
+                  ? 'New ticket'
+                  : makesProject()
+                    ? 'New ticket or project'
+                    : 'New ticket or milestone'
               }
+              enabled={online() && !!meta()}
+              onPress={() => void tell(make)}
             />
-          )}
-        </Show>,
-      ]}
-      bottom={
-        <Show when={shows('list')}>
-          <ListBar />
-        </Show>
-      }
-      shortcuts={shows('list') ? KEYS : []}
-      onShortcut={(id: string) => listKeys.press(id)}
-    >
-      <Show
-        when={meta()}
-        fallback={
-          <Show when={!loadError()}>
-            <Spinner testTag="board-loading" padding={32} />
+            <IconButton
+              testTag="board-menu"
+              ref={(node) => {
+                menuButton = node
+              }}
+              icon="ellipsis-vertical"
+              label="More"
+              active={narrowed() && !watching()}
+              onPress={() => void more()}
+            />
+          </Row>
+        }
+        top={[
+          <Show when={!header().views}>
+            <Row padding={[8, EDGE, 4, EDGE]}>
+              <Choice tag="views" weight={1} of={VIEWS} now={view()} onPick={setView} />
+            </Row>
+          </Show>,
+          <Show when={searching() && !header().field}>
+            <Search testTag="search" padding={[4, EDGE]} autofocus />
+          </Show>,
+          <Show when={shows('board') && besides() && meta()}>
+            <Narrowed />
+          </Show>,
+          <Show when={lost()}>
+            <Row testTag="lost" gap={8} padding={[6, EDGE, 2, EDGE]}>
+              <Icon name="info" size={14} tone="muted" />
+              <Text role="small" tone="secondary" weight={1} maxLines={2}>
+                {`That ${lost()?.what} is gone. These are all the projects.`}
+              </Text>
+              <Button testTag="lost-seen" small kind="ghost" onPress={forgetLost}>
+                OK
+              </Button>
+            </Row>
+          </Show>,
+          <Show when={watching() && !loadError() && !teamDown() ? failed() : null}>
+            {(message: () => string) => (
+              <StatusPanel
+                testTag="pulse-error"
+                variant="alert"
+                headline="Couldn't read the projects"
+                detail={message()}
+                padding={[8, EDGE]}
+                action={
+                  <Button
+                    testTag="pulse-retry"
+                    small
+                    loading={reading()}
+                    enabled={online()}
+                    onPress={() => void readPulse()}
+                  >
+                    Retry
+                  </Button>
+                }
+              />
+            )}
+          </Show>,
+          <Show when={teamDown() ?? loadError()}>
+            {(message: () => string) => (
+              <StatusPanel
+                testTag="board-error"
+                variant="alert"
+                headline={teamDown() ? 'The team board is not available' : "Couldn't read the board"}
+                detail={message()}
+                padding={[8, EDGE]}
+                action={
+                  <Show
+                    when={remote()?.code === 'NOT_A_MEMBER' && teamDown()}
+                    fallback={
+                      <Button testTag="board-retry" small enabled={online()} onPress={() => void load()}>
+                        Retry
+                      </Button>
+                    }
+                  >
+                    <Button testTag="board-team" small onPress={() => void iii.nav.push('team')}>
+                      What to do
+                    </Button>
+                  </Show>
+                }
+              />
+            )}
+          </Show>,
+        ]}
+        bottom={
+          <Show when={shows('list')}>
+            <ListBar />
           </Show>
         }
+        shortcuts={shows('list') ? KEYS : []}
+        onShortcut={(id: string) => listKeys.press(id)}
       >
-        <Choose>
-          <Match when={!meta()?.columns.length}>
-            <EmptyState
-              testTag="no-columns"
-              icon="columns-2"
-              title="No columns configured"
-              description="Add one in the worker's configuration."
-            />
-          </Match>
-          <Match when={!boardRows().length && !readingAll()}>
-            <Nothing
-              title="No ticket yet"
-              words="Write the first one here, or ask an agent to put its work on the board."
-            />
-          </Match>
-          <Match when={!shownRows().length && !readingAll() && gone()}>
-            <EmptyState
-              testTag="project-gone"
-              icon="folder"
-              title="This project is gone"
-              description="Its tickets, if they were kept, are in the other projects."
-              actions={
-                <Button testTag="all-projects" small onPress={() => setFilters({ ...filters(), projects: [] })}>
-                  Show all projects
-                </Button>
-              }
-            />
-          </Match>
-          <Match when={!shownRows().length && !readingAll() && !narrowed()}>
-            <Nothing
-              title={`Nothing in ${projectName()} yet`}
-              words="A ticket belongs to a project from its own page, or from the start."
-            />
-          </Match>
-          <Match when={!shownRows().length && !readingAll()}>
-            <EmptyState
-              testTag="no-match"
-              icon="funnel"
-              title="No ticket is like that"
-              description={`${projectName()} has others.`}
-              actions={
-                <Button testTag="clear" small onPress={clearFilters}>
-                  Clear filters
-                </Button>
-              }
-            />
-          </Match>
-          <Match when={shows('list')}>
-            <ListView />
-          </Match>
-          <Match when={true}>
-            <Board />
-          </Match>
-        </Choose>
-      </Show>
-    </Page>
+        <Show
+          when={!ready() || !watching()}
+          fallback={
+            <Show when={shows('timeline')} fallback={<Pulse />}>
+              <TimelineView />
+            </Show>
+          }
+        >
+          <Tickets />
+        </Show>
+      </Page>
+    </Show>
+  )
+}
+
+/** The board or the list, or why there is nothing in it. */
+function Tickets() {
+  return (
+    <Show
+      when={meta()}
+      fallback={
+        <Show when={!loadError() && !teamDown()}>
+          <Loading tag="board-loading" />
+        </Show>
+      }
+    >
+      <Choose>
+        <Match when={!meta()?.columns.length}>
+          <Blank
+            tag="no-columns"
+            icon="columns-2"
+            title="No columns configured"
+            words="Add one in the worker's configuration."
+          />
+        </Match>
+        <Match when={!boardRows().length && !readingAll()}>
+          <Nothing
+            title="No ticket yet"
+            words="Write the first one here, or ask an agent to put its work on the board."
+          />
+        </Match>
+        <Match when={!shownRows().length && !readingAll() && gone()}>
+          <Blank
+            tag="project-gone"
+            icon="folder"
+            title="This project is gone"
+            words="Its tickets, if they were kept, are in the other projects."
+            act={{ tag: 'all-projects', label: 'Show all projects', run: () => showProject(null) }}
+          />
+        </Match>
+        <Match when={!shownRows().length && !readingAll() && !narrowed()}>
+          <Nothing
+            title={`Nothing in ${projectName()} yet`}
+            words="A ticket belongs to a project from its own page, or from the start."
+          />
+        </Match>
+        <Match when={!shownRows().length && !readingAll()}>
+          <Blank
+            tag="no-match"
+            icon="funnel"
+            title="No ticket is like that"
+            words={`${projectName()} has others.`}
+            act={{ tag: 'clear', label: 'Clear filters', run: clearFilters }}
+          />
+        </Match>
+        <Match when={view() === 'list'}>
+          <ListView />
+        </Match>
+        <Match when={true}>
+          <Board />
+        </Match>
+      </Choose>
+    </Show>
   )
 }
 
@@ -328,46 +466,78 @@ const KEYS = [
   { id: 'open', keys: 'enter', label: 'Open the ticket' },
 ]
 
-/** What the header's buttons leave to the project's name: they are of a fixed size, the name is not (nor are the person's letters). */
-const nameRoom = () => (isWide() ? Math.min(360, Math.round(room() * 0.3)) : room() - 190)
-/** Room for the views after it, larger letters included. */
-const VIEWS_ROOM = 170
+const BOARDS = [
+  { id: 'local', label: 'Board of this machine', icon: 'monitor' },
+  { id: 'team', label: 'Team board', icon: 'users' },
+] as const
+
+/** Which board this is, and the way to the other: only where there are two. */
+function BoardButton() {
+  let anchor: NodeRef | undefined
+  const board = () => BOARDS[which() === 'team' ? 1 : 0]
+  const choose = async () => {
+    const choice = await iii.ui.actionMenu(anchor ?? null, {
+      title: 'Board',
+      actions: BOARDS.map(({ id, label, icon }) => ({ label, icon, ...mark(id === which()) })),
+    })
+    if (BOARDS[choice]) void switchBoard(BOARDS[choice].id)
+  }
+  return (
+    <IconButton
+      testTag="board-switch"
+      ref={(node) => {
+        anchor = node
+      }}
+      visible={isTwo()}
+      icon={board().icon}
+      label={`${board().label}. Choose a board`}
+      tone={which() === 'team' ? 'accent' : 'secondary'}
+      size={36}
+      onPress={() => void choose()}
+    />
+  )
+}
 
 /** The project on screen: its colour, its name and the menu of the others, all of it one button. */
 function ProjectButton() {
   let anchor: NodeRef | undefined
   const choose = () => void tell(() => chooseProject(anchor ?? null))
   // A name that may not fit gives way to the arrows; one that does has them right after it.
-  const long = () => 60 + projectName().length * 8.5 > nameRoom()
+  const long = () => 60 + projectName().length * 8.5 > header().name
   return (
-    <Row testTag="project-row" gap={8} width={long() ? nameRoom() : undefined}>
+    <Row testTag="project-row" gap={8} width={long() ? header().name : undefined}>
       <Show when={scope()} fallback={<Icon name="layers" size={16} tone="secondary" />}>
-        <Swatch block={squareOf(projectHue(projectOf(scope())?.color))} label="" />
+        <Square hue={projectHue(projectOf(scope())?.color)} />
       </Show>
-      <Text
-        testTag="project"
-        role="heading"
-        maxLines={1}
-        weight={long() ? 1 : undefined}
-        a11yLabel={`${projectName()}. Choose a project`}
-        ref={(node) => {
-          anchor = node
-        }}
-        onPress={choose}
-      >
-        {projectName()}
-      </Text>
-      <IconButton
-        testTag="project-menu"
-        icon="chevrons-up-down"
-        label="Choose a project"
-        size={28}
-        tone="muted"
-        onPress={choose}
-      />
+      <Row weight={long() ? 1 : undefined}>
+        <Text
+          testTag="project"
+          role="heading"
+          maxLines={1}
+          weight={long() ? 1 : undefined}
+          padding={[6, 0]}
+          a11yLabel={`${projectName()}. Choose a project`}
+          ref={(node) => {
+            anchor = node
+          }}
+          onPress={choose}
+        >
+          {projectName()}
+        </Text>
+        <IconButton
+          testTag="project-menu"
+          icon="chevrons-up-down"
+          label="Choose a project"
+          tone="muted"
+          onPress={choose}
+        />
+      </Row>
     </Row>
   )
 }
+
+/** Where the person was before the words took them to the tickets that have them, in whichever field they were typed. */
+let from: View | null = null
 
 /** A word of the title, or the number of a ticket: Enter opens the one it names. */
 function Search(props: { testTag: string; width?: number; padding?: [number, number]; autofocus?: boolean }) {
@@ -376,7 +546,15 @@ function Search(props: { testTag: string; width?: number; padding?: [number, num
   onCleanup(() => clearTimeout(timer))
   const say = (q: string) => {
     clearTimeout(timer)
-    if (q !== filters().q) setFilters({ ...filters(), q })
+    if (q === filters().q) return
+    setFilters({ ...filters(), q })
+    if (q && watching()) {
+      from = view()
+      visitView('list')
+    } else if (!q && from && view() === 'list') {
+      visitView(from)
+      from = null
+    }
   }
   // The filters were cleared, or changed on their own page: what was typed and not looked for yet goes with them.
   createEffect(
@@ -443,7 +621,8 @@ function Narrowed() {
     const f = filters()
     const who = f.assignees.length ? [`with ${whoWords(f, names)}`] : []
     const several = f.projects.length > 1 ? ['of several projects'] : []
-    return [...several, ...who, ...otherWords(f, names).map((o) => `${o.before} ${o.text}`)].join(', ')
+    const milestone = f.milestones.length ? [`in ${milestoneWords(f, names)}`] : []
+    return [...several, ...milestone, ...who, ...otherWords(f, names).map((o) => `${o.before} ${o.text}`)].join(', ')
   })
   return (
     <Row testTag="narrowed" gap={8} padding={[6, EDGE, 2, EDGE]}>
@@ -458,25 +637,17 @@ function Narrowed() {
   )
 }
 
-function Nothing(props: { title: string; words: string }) {
-  return (
-    <EmptyState
-      testTag="nothing"
-      icon="kanban"
-      title={props.title}
-      description={props.words}
-      actions={
-        <Button
-          testTag="first-ticket"
-          small
-          kind="primary"
-          icon="plus"
-          enabled={online()}
-          onPress={() => void newTicket()}
-        >
-          New ticket
-        </Button>
-      }
-    />
-  )
-}
+/** What the lanes are. */
+const Lanes = () => (
+  <Choice tag="group" of={GROUPS.filter((g) => groupings().includes(g.id))} now={grouping()} onPick={setGroup} />
+)
+
+const Nothing = (props: { title: string; words: string }) => (
+  <Blank
+    tag="nothing"
+    icon="kanban"
+    title={props.title}
+    words={props.words}
+    act={{ tag: 'first-ticket', label: 'New ticket', run: newTicket, makes: true }}
+  />
+)

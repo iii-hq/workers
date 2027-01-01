@@ -4,8 +4,9 @@
 mod world;
 
 use iii_kanban::config::normalize;
-use iii_kanban::limits::{self, AgentsChange, limit_of};
-use iii_kanban::store::{Board, Ticket};
+use iii_kanban::days::instant;
+use iii_kanban::limits::{self, AgentsChange, limit_of, note, speed};
+use iii_kanban::store::{Board, LimitChange, Ticket};
 use serde_json::{Value, json};
 use world::boards;
 
@@ -291,4 +292,163 @@ fn a_refusal_says_what_to_do() {
         Some("2026-12-15T10:00:00.000Z".into());
     let error = change(&put_away, &mut stored(), "webhooks", 5).unwrap_err();
     assert!(error.contains("archived"), "{error}");
+}
+
+/* ── who made the pace ────────────────────────────────────────────────── */
+
+const DAY: i64 = 86_400_000;
+
+fn day(n: i64) -> i64 {
+    instant("2026-12-01T00:00:00Z").unwrap().timestamp_millis() + n * DAY
+}
+
+/// `(day of December, from, to)`, as they are kept.
+fn changes(of: &[(f64, u32, u32)]) -> Vec<LimitChange> {
+    let kept = of.iter().map(|(at, from, to)| {
+        let at = day(0) + (at * DAY as f64) as i64;
+        let at = chrono::DateTime::from_timestamp_millis(at).unwrap();
+        LimitChange {
+            at: at.to_rfc3339(),
+            from: *from,
+            to: *to,
+            ..LimitChange::default()
+        }
+    });
+    kept.collect()
+}
+
+#[test]
+fn the_pace_was_made_by_the_mean_of_the_agents_there_were() {
+    // Of the 1st to the 11th: ten days.
+    let days = || day(0)..day(10);
+    for (name, known, limit, tried, expected) in [
+        ("nothing known", vec![], Some(4), None, 1.0),
+        ("nothing known, a trial", vec![], Some(4), Some(6), 1.5),
+        ("no rule", vec![(5.0, 4, 6)], None, Some(6), 1.0),
+        ("today", vec![(10.5, 4, 6)], Some(6), None, 1.5),
+        ("half way", vec![(5.0, 4, 6)], Some(6), None, 6.0 / 5.0),
+        (
+            "half way, a trial",
+            vec![(5.0, 4, 6)],
+            Some(6),
+            Some(10),
+            2.0,
+        ),
+        ("by the hour", vec![(9.75, 4, 8)], Some(8), None, 8.0 / 4.1),
+        ("before the days", vec![(-3.0, 1, 6)], Some(6), None, 1.0),
+        (
+            "two",
+            vec![(2.0, 2, 4), (8.0, 4, 1)],
+            Some(1),
+            None,
+            1.0 / 3.0,
+        ),
+        (
+            "1 to 99 and back in a minute",
+            vec![(5.0, 1, 99), (5.0 + 1.0 / 1440.0, 99, 1)],
+            Some(1),
+            None,
+            1.0 / (1.0 + 98.0 / 14_400.0),
+        ),
+        (
+            "the last one ends at another number",
+            vec![(5.0, 4, 6)],
+            Some(8),
+            None,
+            1.0,
+        ),
+        (
+            "one was missed: from the next on",
+            vec![(2.0, 90, 4), (5.0, 6, 2)],
+            Some(2),
+            None,
+            0.5,
+        ),
+        (
+            "2 to 4, then 4 to 6 missed, then 6 to 8: 6 before the last one",
+            vec![(2.0, 2, 4), (5.0, 6, 8)],
+            Some(8),
+            None,
+            8.0 / 7.0,
+        ),
+        (
+            "written by hand as 0",
+            vec![(9.0, 0, 6)],
+            Some(6),
+            None,
+            1.0,
+        ),
+        (
+            "a clock that was ahead",
+            vec![(400.0, 4, 6), (5.0, 6, 3)],
+            Some(3),
+            None,
+            3.0 / 3.5,
+        ),
+    ] {
+        let found = speed(&changes(&known), limit, tried, days());
+        assert!(
+            (found - expected).abs() < 1e-6,
+            "{name}: {found}, not {expected}"
+        );
+    }
+    let mut unread = changes(&[(5.0, 4, 6)]);
+    unread[0].at = "yesterday".into();
+    assert_eq!(speed(&unread, Some(6), None, days()), 1.0);
+}
+
+/// 4 agents, then 8 that do twice as much: the landing goes by the same pace
+/// every day. When they do no more than the 4 did, the promise wears off a bit
+/// a day and is gone after the 28 days.
+#[test]
+fn the_measured_pace_takes_over_day_by_day() {
+    let known = changes(&[(0.6, 4, 8)]);
+    let mut before = 2.0;
+    for today in 1..=40 {
+        let days = day(today - 27)..day(today);
+        let speed = speed(&known, Some(8), None, days);
+        assert!(speed <= before && before - speed < 0.08, "{today}: {speed}");
+        let with_eight = (today as f64 - 0.6).clamp(0.0, 27.0);
+        let done = 4.0 * (27.0 - with_eight) + 8.0 * with_eight;
+        assert!((done / 27.0 * speed - 8.0).abs() < 1e-6, "{today}");
+        before = speed;
+    }
+    assert_eq!(before, 1.0);
+}
+
+#[test]
+fn a_project_keeps_the_changes_of_the_days_of_a_pace() {
+    let mut board = board();
+    let rules = |agents: u32| {
+        normalize(
+            &json!({ "dispatch": [{ "assignee": "qa-engineer", "model": "demo/model",
+            "projects": [{ "project": "webhooks", "root": "/srv/qa", "max_running": agents }] }] }),
+        )
+        .dispatch
+    };
+    let at = |day: i64| format!("2026-12-{day:02}T10:00:00.000Z");
+    note(&mut board, &rules(1), &rules(2), "2026-11-01T10:00:00.000Z");
+    note(&mut board, &rules(2), &rules(3), &at(1));
+    note(&mut board, &rules(3), &rules(3), &at(2));
+    note(&mut board, &rules(3), &rules(4), &at(29));
+    let kept = |board: &Board| -> Vec<(u32, u32)> {
+        let project = &board.projects["webhooks"];
+        let kept = project.agents_changes.iter();
+        kept.map(|change| (change.from, change.to)).collect()
+    };
+    assert_eq!(kept(&board), [(2, 3), (3, 4)]);
+    note(&mut board, &rules(4), &rules(5), &at(31));
+    assert_eq!(kept(&board), [(3, 4), (4, 5)]);
+    // Whoever plays with it all day long doesn't fill the file.
+    for _ in 0..80 {
+        note(&mut board, &rules(5), &rules(6), &at(31));
+        note(&mut board, &rules(6), &rules(5), &at(31));
+    }
+    let kept = kept(&board);
+    assert_eq!((kept.len(), kept[99]), (100, (6, 5)));
+    // Nothing else on the project moved.
+    assert_eq!(
+        board.projects["webhooks"].updated_at,
+        self::board().projects["webhooks"].updated_at
+    );
 }

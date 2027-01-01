@@ -210,6 +210,9 @@ const LABELS: [(u32, &[&str]); 11] = [
     (73, &["security"]),
 ];
 
+/// What a ticket comes after.
+const AFTER: [(u32, &[u32]); 2] = [(67, &[58]), (73, &[70, 72])];
+
 /// What done means, with the proof of what is met.
 #[rustfmt::skip]
 const CRITERIA: [(u32, &[(&str, &str)]); 5] = [
@@ -465,6 +468,10 @@ pub fn id(number: u32) -> String {
 
 fn ticket(clock: &Clock, project: &str, row: &Row, order: usize, created: i64) -> Value {
     let (number, title, status, milestones, short, _) = *row;
+    let after: Option<Vec<String>> = AFTER
+        .iter()
+        .find(|(n, _)| *n == number)
+        .map(|(_, before)| before.iter().map(|before| id(*before)).collect());
     let id = id(number);
     let of = |list: &[(u32, &'static str)]| {
         list.iter()
@@ -512,7 +519,7 @@ fn ticket(clock: &Clock, project: &str, row: &Row, order: usize, created: i64) -
             false => json!({ "id": format!("{id}-k{}", n + 1), "text": text, "met": true, "proof": { "text": proof }, "by": who(short), "at": met_at }),
         })
         .collect();
-    json!({
+    let mut ticket = json!({
         "id": id, "key": format!("KAN-{number}"), "title": title.trim_start_matches('!'), "description": of(&BODIES).unwrap_or_default(),
         "status": status, "priority": if title.starts_with('!') { "high" } else { "medium" }, "assignee": who(short),
         "labels": LABELS.iter().find(|(n, _)| *n == number).map_or(&[][..], |(_, labels)| labels),
@@ -522,7 +529,11 @@ fn ticket(clock: &Clock, project: &str, row: &Row, order: usize, created: i64) -
         "due_at": (number == 72).then(|| clock.date(3)),
         "milestone_ids": milestones.split(',').filter(|id| !id.is_empty()).collect::<Vec<_>>(),
         "criteria": criteria, "comments": comments, "activity": activity,
-    })
+    });
+    if let Some(after) = after {
+        ticket["after_ids"] = json!(after);
+    }
+    ticket
 }
 
 fn milestone(clock: &Clock, project: &str, step: &Step, order: usize) -> Value {

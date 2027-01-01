@@ -45,7 +45,6 @@ Every description is this, headings verbatim, in this order. The acceptance crit
 - <the thing a reasonable reader would assume is included, and is not>
 
 ## Notes
-- Depends on: KAN-4
 - Assumed: <anything you decided without confirmation>
 ```
 
@@ -70,7 +69,7 @@ A ticket is a slice that can ship and be checked on its own.
 
 - One ticket per observable outcome. "Add the search API and build the filter UI" is two outcomes, therefore two tickets.
 - If two tickets must land together before either is checkable, they are one ticket.
-- Ordering is a `Depends on:` line in Notes, not a tenth criterion.
+- Ordering is the ticket's `after`, not a tenth criterion: `"after": ["KAN-4"]`, by key, at most 10. Its card then shows what it waits for. It only informs: nothing on the board stops the ticket from being started early.
 - Infrastructure with no observable outcome is a `Notes` line inside the ticket that needs it — not a ticket.
 
 ## Milestones: the steps of a project, with a date
@@ -105,7 +104,7 @@ kanban::ticket::create {
 ```
 
 - **One level.** The parent must be live and have no parent; a ticket that already has subtasks cannot become a subtask. Move an existing ticket under a feature with `kanban::ticket::update { "id": "KAN-9", "parent": "KAN-7" }` (`"parent": null` detaches).
-- **A subtask is a full ticket.** It carries its own criteria, `Verify:` lines and `Out of scope`; the feature ticket's criteria cover only what no single subtask can show. Ordering between subtasks is still a `Depends on:` line.
+- **A subtask is a full ticket.** It carries its own criteria, `Verify:` lines and `Out of scope`; the feature ticket's criteria cover only what no single subtask can show. Ordering between subtasks is `after`, on each one that waits.
 - **Progress counts only the done column.** The parent's `progress` is `{ done, total }` over its live subtasks in `done_status`; a subtask in `in_review` is not done. The parent does not move when a subtask does, and a feature ticket moved to done with open subtasks is flagged in the console.
 - **Nothing is inherited.** A subtask does not copy its parent's project or release; pass `project` and `release` on each one. Both take an id or a name.
 - **Set them only if the user named them.** Read `kanban::project::list {}` and `kanban::release::list {}` and use what they return. A project or release that does not exist yet is the user's to create in the console (creating, shipping and converting them are not agent actions); ask, or leave the field empty and say so in the ticket's `Notes`.
@@ -145,13 +144,13 @@ kanban::ticket::create {
 
 `status` takes a configured column id (`backlog`, `todo`, `in_progress`, `in_review`, `done` by default — read them from `kanban::config::info`); `priority` is one of `low`, `medium`, `high`, `urgent`.
 
-Assigning is a **separate decision**. Leave `assignee` null unless the user names who does the work; then use the profile id `kanban::agent::list {}` returned — `senior-software-engineer`, never the display name "Senior Software Engineer".
+Assigning is a **separate decision**. Leave `assignee` null unless the user names who does the work; then use the profile id `kanban::agent::list {}` returned — `senior-software-engineer`, never the display name "Senior Software Engineer". A person can be named too: use their `id` from `kanban::member::list {}`.
 
 ## Traps
 
 - **The plan lives in chat.** Symptom: the user comes back next session and the ticket still says what it said yesterday. Cause: you batched the update "for later". Fix: write it in the turn it is agreed, mid-conversation if need be.
 - **You overwrote a description an engineer had started annotating.** Cause: `update` replaced a body that had grown comments. Fix: `kanban::ticket::get` first; if work is underway (a comment, a move to `in_progress`), post the change as a comment and get an answer before rewriting the body.
-- **A ticket nobody can start.** Symptom: the engineer replies with three questions. Cause: criteria written as intentions, with no `Verify:` line and no dependency list.
+- **A ticket nobody can start.** Symptom: the engineer replies with three questions. Cause: criteria written as intentions, with no `Verify:` line, and nothing said about what comes first.
 - **Two tickets that are really one.** Symptom: neither can be moved to `in_review` on its own.
 - **Duplicate plan.** Symptom: two tickets with overlapping criteria. Cause: planning from memory instead of `kanban::board::get`.
 - **You invented scope.** Symptom: the user reads the description and finds a feature they never asked for. Cause: filling a gap with a plausible product decision instead of asking. Fix: ask, or mark it `Assumed:`.
@@ -162,8 +161,8 @@ Assigning is a **separate decision**. Leave `assignee` null unless the user name
 - [ ] Every created or edited ticket read back with `kanban::ticket::get` and matches what you told the user.
 - [ ] Every ticket has ≥3 acceptance criteria in `criteria` (not in the description), each with an observable result and a `Verify:` line.
 - [ ] `Out of scope` is non-empty on every ticket.
-- [ ] Every `Depends on:` key exists on the board.
+- [ ] Every ticket that comes after another says so in `after`, and nowhere else.
 - [ ] A multi-outcome feature has one feature ticket, and each outcome is a subtask created with `parent` (one level only).
 - [ ] Each ticket of a project with milestones is in the one it is needed for, or in none on purpose; every milestone's date came from the user.
 - [ ] `project` / `release` are set only to ids or names `kanban::project::list` / `kanban::release::list` returned, and passed on each subtask explicitly.
-- [ ] `actor: "product-manager"` on every write; `assignee` only set to an id `kanban::agent::list` actually returned.
+- [ ] `actor: "product-manager"` on every write; `assignee` only set to an id `kanban::agent::list` or `kanban::member::list` actually returned.

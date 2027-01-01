@@ -36,6 +36,8 @@ due. A ticket is in none, one or several milestones of its project. What done
 means is the ticket's `criteria`, one line each, marked met one by one with a
 proof. An agent at work keeps a **plan** on the ticket (the steps it will take,
 and what it is doing now) so a person sees how far it is without asking.
+A ticket can say that it comes **after** others, of any project: its card then
+shows what it waits for.
 A column has a **stage** (`todo`, `doing`, `review`, `done`, `canceled`), what
 it means whatever its name; reads return it.
 
@@ -53,6 +55,19 @@ variable itself in the command: a command with one may ask the person every
 time. It printed nothing: leave it out. Inside iii your turn already says it.
 The worker also injects a
 board, a ticket, a releases and a projects page into the console.
+
+There can be a second board, a team's, on another engine (`remote` in
+`kanban::config::info`). You work on the one of this machine unless a ticket is
+on the team's: a call that names a ticket, project, release or milestone goes
+where that is, one that names none is about this machine's board
+(`kanban::overview::get` too), and `board: "team"` asks for the other. A ticket
+of the team's carries `board: "team"`. There `user` is still the person you work
+for, a teammate has a name (`kanban::member::list`),
+and `owner` / `assignee_owner` say whose agent a profile id is: two people can
+both have a `tech-lead`. Everybody on the team reads what you write there. File
+work on the team's board only when the person asks for it; they move projects to
+it. A call that fails with `TEAM_BOARD_UNAVAILABLE` was not queued: tell the
+person, and read the ticket before you repeat a write.
 
 ## When to Use
 
@@ -90,7 +105,8 @@ itself: an alarm, a source system. The day a ticket is due is its `due_at`.
 - Agent profiles are resolved through `iii-directory` (with the configured
   agents folder as the fallback); this worker does not create profiles.
 - The harness owns live question state. Agents ask from a root session with
-  `harness::ask`; only a person calls `kanban::question::answer`.
+  `harness::ask`; only a person calls `kanban::question::answer`, on the
+  machine the asking agent runs on.
 
 ## Comment discipline
 
@@ -122,15 +138,16 @@ of every pull request for that card so the control plane can link it.
 
 ## Functions
 
-- `kanban::config::info` — resolved settings: board file path, columns, `done_status`, `canceled_status` (null when the board has none), priorities, key prefix, agents folder.
+- `kanban::config::info` — resolved settings: board file path, columns, `done_status`, `canceled_status` (null when the board has none), priorities, key prefix, agents folder, and `remote`, the team board in use (null for the local one).
 - `kanban::overview::get` — how the projects go: counts, pace, the day each is due and lands, its state (`late`, `early`, `on_time`, `quiet`), its milestones, what waits for a person, who works and what was done. `project` for one, with its tickets; `zone` for whose days; `agents` to see when it would land with that many.
 - `kanban::board::get` — every column with its ticket summaries and their `total`, plus `done_status`, `projects`, `milestones` and `releases` with their counts; `statuses`, `updated_since`, `limit` and `compact` keep the read small, `offset` pages a long column, and `parent_id`, `project_id`, `release_id` and `milestone_id` narrow it (`""` means none).
-- `kanban::ticket::create` — create a ticket (title, description, `criteria`, status, priority, assignee, labels, pills, `due_at`, actor); `parent`, `project`, `release` and `milestones` file it as a subtask or under a project, a release or milestones.
-- `kanban::ticket::get` — one ticket with comments and activity, by uuid or key, plus its `parent`, its `children` and a `progress` count. The activity is bounded: all comment entries plus the newest 50 others (`activity_total` is the real count), and long changed texts (description edits) are cut with a `[truncated, N chars; ...]` marker; `kanban::activity::list` has the full history.
+- `kanban::ticket::create` — create a ticket (title, description, `criteria`, status, priority, assignee, labels, pills, `due_at`, actor); `parent`, `project`, `release` and `milestones` file it as a subtask or under a project, a release or milestones; `after` lists the tickets it comes after, by key.
+- `kanban::ticket::get` — one ticket with comments and activity, by uuid or key, plus its `parent`, its `children` and a `progress` count, the tickets it comes `after` and the ones that come after it (`waited_by`), each with its `status`, its `stage` and `done` (nobody waits for it any more: done or canceled). The activity is bounded: all comment entries plus the newest 50 others (`activity_total` is the real count), and long changed texts (description edits) are cut with a `[truncated, N chars; ...]` marker; `kanban::activity::list` has the full history.
 - `kanban::ticket::lookup` — confirm up to 100 keys in one call (case-insensitive): the tickets that exist with canonical key, title, column and its label, priority, assignee and `created_at`, and `missing` for the rest (a deleted ticket is missing unless `include_deleted`).
 - `kanban::ticket::list` — ticket summaries in board order, narrowed by column, assignee, `updated_since`, `parent_id`, `project_id`, `release_id` or `milestone_id`, by `stages`, and by `needs_you` (what waits for a person); `sort` orders them; `offset` and `limit` page them (`total` counts every match); `compact` rows for catch-up reads.
 - `kanban::ticket::links` — the tickets one ticket mentions and the tickets that mention it, by key in title, description or comments; summary rows, by uuid or key.
-- `kanban::ticket::update` — change title, description, status, priority, assignee, labels, pills, `due_at`, `parent`, `project` or `release` (a string sets, `null` clears, absent leaves it); `milestones` sets them all, `add_milestones` / `remove_milestones` change some (`add_subtasks: true` takes its subtasks along); `criteria` replaces the whole list, and one with other words is a new one, not met; `add_labels` / `remove_labels` edit the current labels (ASCII case ignored, applied after `labels`, remove before add) so concurrent label edits do not overwrite each other. A patch that changes nothing records and fires nothing. A deleted ticket's other fields can be edited, but its status cannot be changed: restore it first.
+- `kanban::ticket::update` — change title, description, status, priority, assignee, labels, pills, `due_at`, `parent`, `project` or `release` (a string sets, `null` clears, absent leaves it); `milestones` sets them all, `add_milestones` / `remove_milestones` change some (`add_subtasks: true` takes its subtasks along); `after` sets the whole list of tickets it comes after (at most 10, `[]` empties it, a circle is refused), `add_after` / `remove_after` change some; `criteria` replaces the whole list, and one with other words is a new one, not met; `add_labels` / `remove_labels` edit the current labels (ASCII case ignored, applied after `labels`, remove before add) so concurrent label edits do not overwrite each other. A patch that changes nothing records and fires nothing. Pass `if_unchanged_since` (the `updated_at` you read) when you rewrite a title, a description or the criteria: `EDIT_CONFLICT` means somebody changed it after that and nothing was written; read it again and work from their text. A deleted ticket's other fields can be edited, but its status cannot be changed: restore it first.
+- `kanban::ticket::claim` — take a ticket before you work on it: assignee and `in_progress` (or `status`) in one write. `ALREADY_CLAIMED` says who has it, since when and in which session: leave it to them, or pass `take_over` when that work has stopped. `TICKET_CLOSED`: it is done, canceled or deleted. Claiming what you hold changes nothing.
 - `kanban::ticket::move` — move a ticket to a column and position (the board drag and drop); moving to where it already is changes nothing, and a deleted ticket cannot be moved.
 - `kanban::ticket::criterion` — say one criterion is met, with the proof (`"12 tests pass"`, or `{ text, link }`), or take it back with `met: false`; by its id or its words.
 - `kanban::ticket::plan` — `steps`, what you will take on this ticket, each with a `state` (`todo`, `doing`, `done`), and `doing`, what you are doing now in a few words; `doing` alone changes only the words.
@@ -143,7 +160,12 @@ of every pull request for that card so the control plane can link it.
 - `kanban::question::list` — page question comments and their derived state, optionally narrowed by state, project or release.
 - `kanban::question::record` — append a material question and its answer together when an agent made the choice without asking.
 - `kanban::sessions::links` — which agent sessions changed which tickets (first and latest change, how many, the latest kind and turn), by project, ticket, session, or up to 50 sessions at once (`session_ids`: a conversation and its subagents). Each change records the session of the agent turn that made it.
+- `kanban::sessions::project` — the project a conversation works on (the one of the ticket it wrote on last), with its milestones, the ticket it is on and `more`; `null` when it wrote on none. The iii app shows it beside the conversation: you have nothing to do for that but to write on your tickets as you work.
 - `kanban::agent::list` — assignable agent profiles and their ids.
+- `kanban::member::list` — who works on a board (`board: "team"` or `"local"`): the `id` to use as `assignee`, name, and whether they are connected. `team: false` means only the person of this machine.
+- `kanban::inbox::list` — what waits for the person of this machine on either board: assignments, questions, mentions, replies, comments. What they have read is theirs to say (`kanban::inbox::read`).
+- `kanban::backup::list` — the copies of this machine's board. Making and restoring one are human actions.
+- `kanban::team::setup` / `kanban::team::join` / `kanban::team::leave` / `kanban::team::share`, `kanban::member::invite` / `kanban::member::remove`, `kanban::board::rekey` — sharing a board and moving work to it; human actions, refused with `PERSON_ONLY` in your turn, like making and restoring a backup. Ask the person; do not look for another way.
 - `kanban::project::list` — projects with status, totals, `open_questions` and per-column counts; `include_archived` adds the archived ones.
 - `kanban::milestone::list` / `kanban::milestone::get` — milestones with their counts, state (`planned`, `active`, `ready`, `completed`) and days (start, due, lands); `get` adds its tickets. By id, or by name with `project`.
 - `kanban::milestone::create` / `kanban::milestone::update` — a new step of a project (`name`, `target_at`, `after`), or another name, date or place (`order`).
@@ -162,14 +184,21 @@ archived project refuses new tickets, a released release still accepts them.
 A milestone takes only tickets of its project: one of no project gets the
 milestone's, and one that changes project leaves its milestones.
 
+When you split work into tickets, say what comes after what with `after`, so a
+person sees at a glance what can start and what waits:
+`kanban::ticket::create { "title": "Refuse a payload older than 5 minutes", "after": ["KAN-58"], … }`.
+It only informs: a ticket that waits can be moved, assigned and dispatched like
+any other.
+
 A user may mention a ticket in chat as `@kanban(id="<uuid>")`; the message
 then arrives with a `<mentions>` block carrying the ticket's summary and the
 pre-verified `kanban::ticket::get` call. To point the user at a ticket in a
 reply, write `@kanban(id="<uuid>")` with the `id` a function returned — the
 console renders it as a ticket pill. Projects and milestones work the same way:
 `@kanban-project(id="<id>")` and `@kanban-milestone(id="<id>")`. (The
-`kanban::mention::*` functions serve the composer and that block; they are
-internal.)
+`kanban::mention::*` functions serve the composer and that block, and
+`kanban::project::options` and `kanban::milestone::options` the form of a
+widget in the iii app; they are internal.)
 
 ## Observing the board
 
@@ -194,7 +223,8 @@ ticket, selected by ticket and event name only, and it is the right function
 for keeping a view in sync or for a done-watch on `ticket.moved`. Besides
 `ticket_id` and `events` its args take `parent_id` (the parent and any of its
 children), `release_id` and `project_id` (tickets in that release or project,
-and the change that moves one out of it). Three events come only when `events`
+and the change that moves one out of it). No event is sent for a ticket when one
+it comes after is done: observe that one. Three events come only when `events`
 names them: `ticket.progress` (a plan or a criterion changed, as often as every
 minute, always with the ticket's summary), and `plan.updated` (a project, release
 or milestone changed) and `working.updated` (who works did), which name no ticket.

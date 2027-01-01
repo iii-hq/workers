@@ -1,0 +1,42 @@
+{
+  "function_id": "session::upload-status",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      },
+      "upload_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "upload_id"
+    ],
+    "title": "UploadRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "expires_at": {
+        "description": "When the upload is removed if no byte arrives before, in milliseconds since epoch.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "received": {
+        "description": "Bytes held so far: where the next chunk starts.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "expires_at",
+      "received"
+    ],
+    "title": "UploadProgress",
+    "type": "object"
+  }
+}

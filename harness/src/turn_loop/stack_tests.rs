@@ -7,6 +7,11 @@ use futures_util::{SinkExt, StreamExt};
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use tokio::sync::{RwLock, mpsc, oneshot};
 
+mod agent_validator;
+mod gate_away;
+mod outside;
+mod outside_feed;
+
 #[test]
 fn completion_future_keeps_finalization_out_of_its_inline_state() {
     fn future_size<F: std::future::Future>(
@@ -19,6 +24,67 @@ fn completion_future_keeps_finalization_out_of_its_inline_state() {
         bytes <= 8 * 1024,
         "completion future is {bytes} bytes; keep finalization futures boxed"
     );
+}
+
+/// What a turn takes of its thread's stack in a debug build. Every change to the
+/// loop takes a little more, and at the 2 MiB of a test thread whoever comes
+/// last sees some other test end the program: this one says so at half of it.
+#[test]
+fn a_step_of_a_turn_fits_half_a_default_stack() {
+    let call = |id: &str, function: &str, payload: Value| {
+        json!({"type": "function_call", "id": id, "function_id": "agent_call",
+            "arguments": {"function": function, "payload": payload}})
+    };
+    // A dispatched call, then a deep one: a send to its own session runs inside
+    // the step that made it.
+    let mut reply = worktree_reply(false);
+    reply["content"] = json!([
+        call("call_exec", "shell::exec", json!({})),
+        call(
+            "call_send",
+            "harness::send",
+            json!({"session_id": "s", "message": "hi"})
+        ),
+    ]);
+    let hooks =
+        json!({"session::ensure": {"created": false, "meta": {"session_id": "s", "metadata": {}}}});
+    let (result, calls, _) = on_a_stack_of(1024, || generate_observed(reply, hooks));
+    assert_eq!(result.unwrap().next_step, Some(2));
+    assert!(calls.iter().any(|(f, _)| f == "shell::exec"), "{calls:?}");
+    let queued = |(f, data): &(String, Value)| {
+        f == "state::set" && data["scope"] == crate::state::QUEUE_SCOPE
+    };
+    assert!(
+        calls.iter().any(queued),
+        "the send ran in the step: {calls:?}"
+    );
+
+    let (result, _, _) = on_a_stack_of(1024, || generate(text_reply(0.1)["message"].clone()));
+    assert_eq!(result.unwrap().status, TurnStatus::Completed);
+}
+
+/// Runs `make`'s future on a thread with `kib` of stack. When that is not
+/// enough, the program ends with the thread's name.
+fn on_a_stack_of<F: Future>(kib: usize, make: impl FnOnce() -> F + Send) -> F::Output
+where
+    F::Output: Send,
+{
+    let name = format!("over {kib} KiB of stack, see src/stack.rs");
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name(name)
+            .stack_size(kib * 1024)
+            .spawn_scoped(scope, || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(boxed(make))
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    })
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -882,6 +948,70 @@ async fn the_final_write_records_the_provider_the_router_chose() {
     );
 }
 
+/// The write that ends the reply: no other one stamps its time.
+fn ends_the_reply(function: &str, data: &Value) -> bool {
+    function == "session::update-message" && !data["timestamp"].is_null()
+}
+
+/// The session store is away when the answer is finished: the same answer is
+/// written again until it is there, and the model is asked once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finished_reply_is_kept_while_the_session_store_is_away() {
+    static AWAY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2);
+    fn refuse(function: &str, data: &Value) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        ends_the_reply(function, data)
+            && AWAY
+                .fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1))
+                .is_ok()
+    }
+    let (result, calls, _) = run_on_engine_refusing_with(
+        json!({}),
+        json!([]),
+        Some(text_reply(0.25)["message"].clone()),
+        json!({}),
+        refuse,
+        |_, _| false,
+        json!({"code": "function_not_found", "message": "Function not found"}),
+        None,
+        step_one,
+    )
+    .await;
+    let result = result.expect("the step ends with its answer");
+    assert_eq!(result.status, TurnStatus::Completed);
+    let writes: Vec<&Value> = calls
+        .iter()
+        .filter(|(f, data)| ends_the_reply(f, data))
+        .map(|(_, data)| data)
+        .collect();
+    assert_eq!(writes.len(), 3, "{writes:?}");
+    assert!(writes.iter().all(|write| *write == writes[0]), "{writes:?}");
+    let asked = calls.iter().filter(|(f, _)| f == "router::chat").count();
+    assert_eq!(asked, 1, "the model answered again");
+}
+
+/// An answer about the write itself is not asked for twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_the_session_store_refuses_is_written_once() {
+    let (result, calls, _) = run_on_engine_refusing_with(
+        json!({}),
+        json!([]),
+        Some(text_reply(0.25)["message"].clone()),
+        json!({}),
+        ends_the_reply,
+        |_, _| false,
+        json!({"code": "invocation_failed",
+            "message": "handler error: session/entry_not_found: entry e_t1_1_assistant"}),
+        None,
+        step_one,
+    )
+    .await;
+    let error = result.expect_err("the step fails").to_string();
+    assert!(error.contains("session/entry_not_found"), "{error}");
+    let writes = calls.iter().filter(|(f, data)| ends_the_reply(f, data));
+    assert_eq!(writes.count(), 1);
+}
+
 /// A step redelivered after its reply's final write regenerates into the
 /// same entry (the append is idempotent): the clear marks it streaming
 /// again, so the old stop reason never passes for the new generation's.
@@ -1280,6 +1410,38 @@ async fn only_a_step_calling_memory_reads_the_recall_ledger() {
     assert_eq!(turn["recall_sent"], true, "{turn}");
 }
 
+/// A whole step on a message another chat's agent sent: the request says so
+/// from assembly to the provider; a pre-generate hook, which looks for the
+/// user's words, gets the message as it was sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_provider_is_told_who_sent_a_message_and_the_hooks_are_not() {
+    let line = "[Sent by the agent in chat s_2, titled \"Fix login bug\", not by the user.]";
+    let text = |text: &str| json!({"type": "text", "text": text});
+    let user = |content: Value| json!({"role": "user", "timestamp": 1, "content": content});
+    let sender = json!({"kind": "session", "session_id": "s_2", "title": "Fix login bug"});
+    let stored = json!([{"entry_id": "e_u2", "sender": sender,
+        "message": user(json!([text("do it")]))}]);
+    let noted = user(json!([text(line), text("do it")]));
+    let hooks = json!({
+        "context::assemble": {"messages": [user(json!([text("hold")])), noted],
+            "token_count": 10, "usable": 1000, "effective_max_output_tokens": 100},
+        "harness::hook::on-pre-generate": {"decision": "continue"},
+    });
+    let reply = Some(text_reply(0.25)["message"].clone());
+    let (result, calls, _) = run_on_fake_engine(json!({}), stored, reply, hooks, step_one).await;
+    result.unwrap();
+    let last = |function: &str, at: &str| {
+        let (_, data) = calls.iter().find(|(f, _)| f == function).expect(function);
+        let messages = data.pointer(at).and_then(Value::as_array).unwrap();
+        messages.last().unwrap()["content"].clone()
+    };
+    let told = json!([text(line), text("do it")]);
+    assert_eq!(last("context::assemble", "/messages"), told);
+    assert_eq!(last("router::chat", "/messages"), told);
+    let seen = last("harness::hook::on-pre-generate", "/generate/messages");
+    assert_eq!(seen, json!([text("do it")]));
+}
+
 /// A compaction that summarized the `harness::todo` call away tells an open
 /// list back once; the state read happens only when the window lacks it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1448,6 +1610,24 @@ async fn a_step_parked_on_a_held_call_stops_claiming_to_run_tools() {
     );
 }
 
+/// Nobody is asked about a call that would be refused after their yes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_queues_what_is_refused_is_held_by_no_hook() {
+    const HOOK: &str = "harness::hook::on-pre-call";
+    for (function, waits) in [("shop::refund", false), ("shop::ship", true)] {
+        let mut reply = hold_reply()["message"].clone();
+        reply["content"][0]["arguments"] = json!({"function": "queue::enqueue",
+            "payload": {"queue": "later", "function_id": function, "data": {}}});
+        let hooks = json!({HOOK: {"decision": "hold", "held_by": "test::gate"},
+            "approval::evaluate": {"verdict": "needs_approval"},
+            "turn_functions": {"allow": ["*"], "deny": ["shop::refund"]}});
+        let (result, calls, _) = generate_observed(reply, hooks).await;
+        let parked = result.unwrap().status == TurnStatus::AwaitingFunctions;
+        let asked = calls.iter().any(|(called, _)| called == HOOK);
+        assert_eq!((asked, parked), (waits, waits), "{function}: {calls:?}");
+    }
+}
+
 /// A conversation's limits judge what the hooks let through: what a hook
 /// denies or holds is its own to answer for, and a yes on approval-gate's card
 /// is not asked for twice. What waits for their own card runs by its answer
@@ -1516,6 +1696,249 @@ async fn a_conversations_limits_come_after_the_hooks() {
             assert_eq!(turn["calls"]["call_hold"]["held_by"], crate::limits::HOLDER);
         }
     }
+}
+
+/// A call from the connection `id` of the worker `name`, as the engine stamps it.
+fn called_by(id: Option<&str>, name: &str, activation: bool) -> iii_sdk::InvocationCtx {
+    iii_sdk::InvocationCtx {
+        function_id: crate::functions::FUNCTION_RESOLVE_ID.into(),
+        invocation_id: "inv-1".into(),
+        caller: Some(iii_sdk::protocol::Caller {
+            worker_id: id.map(str::to_string),
+            worker_name: Some(name.into()),
+            ..Default::default()
+        }),
+        activation: activation.then(|| iii_sdk::protocol::Activation {
+            observer_id: "obs-1".into(),
+            activation_id: Some("act-1".into()),
+        }),
+        observe_depth: u32::from(activation),
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    }
+}
+
+/// The engine's record of the one connected worker: `conn-gate`, whose
+/// function `test::gate` holds [`held_call`]. It registers approval-gate's two
+/// hooks as well.
+fn gate_connected() -> Value {
+    json!({"engine::workers::info": {"worker": {"id": "conn-gate"},
+        "functions": [{"function_id": "test::gate"},
+            {"function_id": crate::hooks::APPROVAL_GATE_ID},
+            {"function_id": crate::filesystem_scope::FILESYSTEM_ACCESS_WATCH_ID}]}})
+}
+
+/// Each way to settle `call_hold` over the wire: release it, release it with
+/// one more folder, and give its result.
+fn wire_resolves() -> [crate::functions::function_resolve::FunctionResolveRequest; 3] {
+    let mut widened = resolve_request("call_hold", "execute");
+    widened.fs_scope = Some(crate::functions::function_resolve::ResolveFsScope {
+        grants: vec!["/once".into()],
+    });
+    let mut delivered = resolve_request("call_hold", "deliver");
+    delivered.content = Some(vec![ContentBlock::text("a result")]);
+    [resolve_request("call_hold", "execute"), widened, delivered]
+}
+
+/// `caller` settles `call_hold`, which `holder` holds, over the wire.
+async fn resolve_over_the_wire(
+    caller: iii_sdk::InvocationCtx,
+    holder: &str,
+    request: crate::functions::function_resolve::FunctionResolveRequest,
+) -> (
+    Result<crate::functions::function_resolve::FunctionResolveResponse, HarnessError>,
+    Vec<(String, Value)>,
+    Value,
+) {
+    let mut held = held_call();
+    held["held_by"] = json!(holder);
+    run_on_fake_engine(
+        json!({"call_hold": held}),
+        json!([]),
+        None,
+        gate_connected(),
+        |deps| async move {
+            let resolved = crate::functions::function_resolve::handle(&deps, request);
+            iii_sdk::scope(caller, Box::pin(resolved)).await
+        },
+    )
+    .await
+}
+
+/// `caller` is refused every way, and the call stays as it was: pending, not
+/// run, with no result.
+async fn assert_not_the_holder(caller: iii_sdk::InvocationCtx, holder: &str) {
+    for request in wire_resolves() {
+        let case = format!("{holder}: {:?} by {caller:?}", request.action);
+        let (result, calls, turn) = resolve_over_the_wire(caller.clone(), holder, request).await;
+        assert_eq!(
+            result.unwrap_err().rejected_code().as_deref(),
+            Some("function.resolve_not_holder"),
+            "{case}"
+        );
+        assert_eq!(turn["calls"]["call_hold"]["state"], "pending", "{case}");
+        assert!(
+            !calls
+                .iter()
+                .any(|(f, _)| f == "test::hold" || f == "session::append" || f == "harness::turn"),
+            "{case}: {calls:?}"
+        );
+    }
+}
+
+/// What a worker's hook holds waits for that worker's decision: another
+/// connection neither runs the call, nor widens it, nor gives its result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_holders_connection_settles_a_held_call() {
+    for caller in [
+        called_by(Some("conn-other"), "other", false),
+        // The holder's name on another connection.
+        called_by(Some("conn-other"), "gate", false),
+        // An observer's activation is not the holder's own call.
+        called_by(Some("conn-gate"), "gate", true),
+        // No connection stamped.
+        called_by(None, "gate", false),
+    ] {
+        assert_not_the_holder(caller, "test::gate").await;
+    }
+    for request in wire_resolves() {
+        let runs = request.action.as_deref() == Some("execute");
+        let gate = called_by(Some("conn-gate"), "gate", false);
+        let (result, calls, turn) = resolve_over_the_wire(gate, "test::gate", request).await;
+        assert!(result.unwrap().resolved);
+        assert_eq!(turn["calls"]["call_hold"]["state"], "done");
+        let ran = calls.iter().any(|(f, _)| f == "test::hold");
+        assert_eq!(ran, runs, "{calls:?}");
+    }
+}
+
+/// approval-gate sends `fs_scope` only with the answer to a folder request, and
+/// its folder watch holds the calls that wait for one. The call its gate holds
+/// waits for the answer to its own card.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_answer_releases_only_a_call_that_waits_for_a_folder() {
+    let gate = crate::hooks::APPROVAL_GATE_ID;
+    let watch = crate::filesystem_scope::FILESYSTEM_ACCESS_WATCH_ID;
+    let [allowed, folder, _] = wire_resolves();
+    let mut unnamed_folder = folder.clone();
+    unnamed_folder.fs_scope = Some(Default::default());
+    for (holder, request, releases) in [
+        (gate, folder.clone(), false),
+        (gate, unnamed_folder, false),
+        (gate, allowed, true),
+        (watch, folder, true),
+    ] {
+        let case = format!("{holder}: {:?}", request.fs_scope);
+        let caller = called_by(Some("conn-gate"), "gate", false);
+        let (result, calls, turn) = resolve_over_the_wire(caller, holder, request).await;
+        assert_eq!(result.unwrap().resolved, releases, "{case}");
+        let ran = calls.iter().any(|(f, _)| f == "test::hold");
+        assert_eq!(ran, releases, "{case}: {calls:?}");
+        if !releases {
+            let call = &turn["calls"]["call_hold"];
+            assert_eq!(call["state"], "pending", "{case}");
+            assert_eq!(call["held_by"], holder, "{case}");
+        }
+    }
+}
+
+/// A holder that says yes twice at once releases its own hold: the hold a
+/// later hook put on the call meanwhile waits for that hook's worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_release_leaves_the_next_holders_hold() {
+    for second in ["execute", "deliver"] {
+        let mut engine = gate_connected();
+        engine["harness::hook::on-pre-call"] =
+            json!({"decision": "hold", "targets": ["test::gate", "test::next"]});
+        let ((first, second), calls, turn) = run_on_fake_engine(
+            json!({"call_hold": held_call()}),
+            json!([]),
+            None,
+            engine,
+            |deps| async move {
+                // The lock is fair: each reads the holder before either settles.
+                let settle = |action| {
+                    let request = resolve_request("call_hold", action);
+                    let deps = deps.clone();
+                    let resolved = async move {
+                        crate::functions::function_resolve::handle(&deps, request).await
+                    };
+                    let gate = called_by(Some("conn-gate"), "gate", false);
+                    iii_sdk::scope(gate, Box::pin(resolved))
+                };
+                tokio::join!(settle("execute"), settle(second))
+            },
+        )
+        .await;
+        assert!(first.unwrap().resolved);
+        assert!(!second.unwrap().resolved);
+        let call = &turn["calls"]["call_hold"];
+        assert_eq!(call["state"], "pending", "{call}");
+        assert_eq!(call["held_by"], "test::next", "{call}");
+        assert!(!calls.iter().any(|(f, _)| f == "test::hold"), "{calls:?}");
+    }
+}
+
+/// What the harness itself holds, for a conversation's card or a side chat's,
+/// is settled from inside it only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_the_harness_itself_holds_is_not_settled_from_outside() {
+    for holder in [
+        crate::limits::HOLDER,
+        crate::side_chat::consult::judge::HOLDER,
+    ] {
+        assert_not_the_holder(called_by(Some("conn-gate"), "gate", false), holder).await;
+        let mut held = held_call();
+        held["held_by"] = json!(holder);
+        let (result, _, turn) = run_on_fake_engine(
+            json!({"call_hold": held}),
+            json!([]),
+            None,
+            json!({}),
+            |deps| async move {
+                crate::deferred::resolve(&deps, resolve_request("call_hold", "deliver")).await
+            },
+        )
+        .await;
+        assert!(result.unwrap().resolved, "{holder}");
+        assert_eq!(turn["calls"]["call_hold"]["state"], "done", "{holder}");
+    }
+}
+
+/// A holder can decide before the step that got its hold has stored it. That
+/// step has the session's lock: the decision waits for it and is not lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_release_that_arrives_before_the_hold_is_stored_waits_for_it() {
+    let (result, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        None,
+        gate_connected(),
+        |deps| async move {
+            let step = deps.locks.guard("s").await;
+            let release = crate::functions::function_resolve::handle(
+                &deps,
+                resolve_request("call_hold", "execute"),
+            );
+            let gate = called_by(Some("conn-gate"), "gate", false);
+            let stores_the_hold = async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let stored = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000).await;
+                let mut record = stored.unwrap().unwrap();
+                let held = serde_json::from_value(held_call()).unwrap();
+                record.calls.insert("call_hold".into(), held);
+                crate::state::put_turn(&deps.iii, &record, 2_000)
+                    .await
+                    .unwrap();
+                drop(step);
+            };
+            tokio::join!(iii_sdk::scope(gate, Box::pin(release)), stores_the_hold).0
+        },
+    )
+    .await;
+    assert!(result.unwrap().resolved);
+    assert!(calls.iter().any(|(f, _)| f == "test::hold"), "{calls:?}");
 }
 
 /// The controls this harness answers itself wait for the person too.
@@ -1599,6 +2022,38 @@ async fn a_released_call_held_again_stops_claiming_to_run_tools() {
             "waiting for pending calls"
         ]
     );
+}
+
+/// The chat holds what a post_call hook left of a result, not what the function
+/// answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_a_post_call_hook_took_is_not_stored() {
+    let masked = json!({"content": [{"type": "text", "text": "masked"}]});
+    for (answer, stored) in [
+        (json!({"decision": "deny"}), "result_withheld"),
+        (
+            json!({"decision": "continue", "mutations": masked}),
+            "masked",
+        ),
+    ] {
+        let hooks = json!({"harness::hook::on-post-call": answer,
+            "test::hold": {"token": "token-1234"}});
+        let (result, calls, _) = release(json!({"call_hold": held_call()}), hooks).await;
+        assert!(result.unwrap().turn_resumed);
+        let hooked = calls
+            .iter()
+            .find(|(function, _)| function == "harness::hook::on-post-call")
+            .expect("post_call ran");
+        assert!(hooked.1.to_string().contains("token-1234"), "{hooked:?}");
+        let appended: Vec<String> = calls
+            .iter()
+            .filter(|(function, _)| function == "session::append")
+            .map(|(_, data)| data.to_string())
+            .collect();
+        assert_eq!(appended.len(), 1, "{appended:?}");
+        assert!(appended[0].contains(stored), "{appended:?}");
+        assert!(!appended[0].contains("token-1234"), "{appended:?}");
+    }
 }
 
 /// A person approved the call for one namespace: the release must run it there.
@@ -2250,6 +2705,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 message: AgentMessage::user_text("[notification] fired"),
                 entry_id: "e_fire_sub_1".into(),
                 origin: None,
+                sender: None,
                 channel: None,
                 written_at: None,
                 turn_opts: None,
@@ -2728,6 +3184,7 @@ async fn queue_three_messages(deps: &Deps) {
             message: AgentMessage::user_text("hi"),
             entry_id: format!("e_{queued_at}"),
             origin: None,
+            sender: None,
             channel: None,
             written_at: None,
             turn_opts: None,
@@ -2819,6 +3276,7 @@ async fn queue_notification_then_message(deps: &Deps) {
             message: AgentMessage::user_text(entry_id),
             entry_id: entry_id.into(),
             origin,
+            sender: None,
             channel: None,
             written_at: None,
             turn_opts: None,
@@ -3316,7 +3774,7 @@ async fn a_second_stop_while_the_first_turn_ends_takes_its_promise_back() {
                     .await
                     .unwrap();
                 if let Some(asked_at) = second_stop {
-                    deps.cancels.stop("t1", asked_at);
+                    deps.cancels.stop("t1", asked_at, None);
                 }
                 answer_after_stop(&deps, &mut record, cfg.session_timeout_ms).await;
             })
@@ -3712,6 +4170,7 @@ async fn finalize_t1_after_queueing_a_notification(
         message: AgentMessage::user_text("[notification] fired"),
         entry_id: "e_fire_sub_1".into(),
         origin: Some(json!({ "notification": true, "binding": "sub" })),
+        sender: None,
         voice: None,
         queued_at: 1,
         channel: None,
@@ -4560,6 +5019,43 @@ fn observed_hook_points(hooks: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The observers of hook point `id`, as `hook` describes them. `observers` gives
+/// them as they are: a call through one is recorded and answered under its
+/// target, unless its id starts with `o_`.
+fn observers_of(id: &str, hook: &Value) -> Vec<Value> {
+    if let Some(observers) = hook["observers"].as_array() {
+        return observers.clone();
+    }
+    // `targets` observes the point once per target, in chain order.
+    match hook["targets"].as_array() {
+        Some(targets) => targets
+            .iter()
+            .map(|t| json!({"id": format!("o_{id}#{}", t.as_str().unwrap()), "target": t}))
+            .collect(),
+        None => {
+            let target = hook["target"].as_str().unwrap_or("test::gate");
+            vec![json!({"id": format!("o_{id}"), "target": target})]
+        }
+    }
+}
+
+/// `frames_before`: what the engine sends before it answers a function, such as
+/// an observer that comes or goes.
+async fn send_frames(
+    socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    frames: &Value,
+) {
+    let Some(frames) = frames.as_array() else {
+        return;
+    };
+    for frame in frames {
+        let frame = tokio_tungstenite::tungstenite::Message::Text(frame.to_string().into());
+        socket.send(frame).await.unwrap();
+    }
+    // The SDK takes an observer in or out in a task of its own.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
 /// The error a refused engine call answers unless a test names another.
 fn store_busy() -> Value {
     json!({"code": "UNAVAILABLE", "message": "store busy"})
@@ -4675,20 +5171,33 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
             if message["type"] == "registerfunction" {
                 let id = message["id"].as_str().unwrap();
                 if !hooks[id].is_null() {
-                    let target = hooks[id]["target"].as_str().unwrap_or("test::gate");
-                    // `targets` observes the point once per target, in chain order.
-                    let observers: Vec<Value> = match hooks[id]["targets"].as_array() {
-                        Some(targets) => targets
-                            .iter()
-                            .map(|t| json!({"id": format!("o_{id}#{}", t.as_str().unwrap()), "target": t}))
-                            .collect(),
-                        None => vec![json!({"id": format!("o_{id}"), "target": target})],
-                    };
                     let registered = json!({"type": "functionregistered", "id": id, "revision": 1,
-                        "observers": observers});
+                        "observers": observers_of(id, &hooks[id])});
                     let frame = tokio_tungstenite::tungstenite::Message::Text(
                         registered.to_string().into(),
                     );
+                    socket.send(frame).await.unwrap();
+                }
+                continue;
+            }
+            // `observes`: the state of what is observed (`true`: active), at once. It is
+            // recorded with what is said of an observer.
+            let kind = message["type"].as_str().unwrap_or_default().to_string();
+            if !hooks["observes"].is_null()
+                && matches!(kind.as_str(), "observe" | "unobserve" | "observerack")
+            {
+                let state = match kind.as_str() {
+                    "observe" => json!({"type": "observeresult", "id": message["id"],
+                        "state": hooks["observes"].as_str().unwrap_or("active"),
+                        "error": hooks["refused"]}),
+                    "unobserve" => json!({"type": "observerstatechanged", "id": message["id"],
+                        "state": "disposed", "fires": 0}),
+                    _ => Value::Null,
+                };
+                observed.lock().unwrap().push((kind, message));
+                if !state.is_null() {
+                    let frame =
+                        tokio_tungstenite::tungstenite::Message::Text(state.to_string().into());
                     socket.send(frame).await.unwrap();
                 }
                 continue;
@@ -4731,6 +5240,16 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                     turn[field] = value.clone();
                 }
             }
+            // `never_answers`: a function whose worker hangs.
+            if hooks["never_answers"] == function {
+                continue;
+            }
+            // A test calls `test::frames` for what the engine sends now.
+            let frames = match function.as_str() {
+                "test::frames" => &data["frames"],
+                function => &hooks["frames_before"][function],
+            };
+            Box::pin(send_frames(&mut socket, frames)).await;
             if refuse(&function, &data) {
                 if lands(&function, &data) {
                     *stored_turn.lock().unwrap() = data["value"].clone();
@@ -4749,8 +5268,14 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
             let result = match function.as_str() {
                 hook if !hooks[hook].is_null() => hooks[hook].clone(),
                 "engine::workers::register" => json!({"success": true}),
+                // `private`: what `secrets` keeps.
+                "secrets::form::scrub" => {
+                    crate::private_form::tests::scrubbed(&data, hooks["private"].as_str())
+                }
+                // `other_turns`: the turn records of other sessions, by session.
                 "state::get" | "harness::state::get" if data["scope"] == "harness_turn" => {
-                    stored_turn.lock().unwrap().clone()
+                    let other = hooks["other_turns"].get(data["key"].as_str().unwrap());
+                    other.map_or_else(|| stored_turn.lock().unwrap().clone(), Value::clone)
                 }
                 "state::get"
                     if data["scope"] == crate::filesystem_grants::FILESYSTEM_GRANTS_SCOPE =>

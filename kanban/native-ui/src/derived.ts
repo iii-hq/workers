@@ -8,10 +8,12 @@ import { createMemo, createRoot, type Hue } from '@iii-dev/native-ui'
 import type { Summary } from './api'
 import { allRows, subtaskStats } from './board'
 import { opened } from './choices'
-import { matches } from './filters'
+import { matcher } from './filters'
 import { faceHue, isShown, type Names, ordered, type Scene } from './look'
+import type { Need } from './overview'
+import { every, known, overview, when } from './pulse'
 import type { RowContext } from './rows'
-import { stagesOf } from './stages'
+import { type Stage, stagesOf } from './stages'
 import {
   agents,
   complete,
@@ -20,29 +22,31 @@ import {
   lanes,
   matchContext,
   meta,
-  nameOf,
+  milestoneOf,
+  milestones,
   projectOf,
   projects,
   releases,
   scope,
+  signed,
 } from './state'
-import { asks, byTicket, sending, waitsOf } from './waiting'
+import { asks, byTicket, forOthers, sending, waitsOf } from './waiting'
 
-/** Whether a ticket passes the filters, worked out once per version of it: null while there are none. */
+/** The tickets of a column that pass the filters, worked out again only for a column that changed: null while there are none. */
 const judge = createRoot(() =>
   createMemo(() => {
     if (!filtering()) return null
     const f = filters()
     // The clock and this app's own writes only matter to a filter on when a ticket moved.
-    const ctx = f.updated === 'any' ? { lastVisit: null, now: 0 } : matchContext()
-    const seen = new WeakMap<Summary, boolean>()
-    return (t: Summary) => {
-      let passes = seen.get(t)
-      if (passes === undefined) {
-        passes = matches(t, f, ctx)
-        seen.set(t, passes)
+    const passes = matcher(f, f.updated === 'any' ? { lastVisit: null, now: 0 } : matchContext())
+    const seen = new WeakMap<readonly Summary[], Summary[]>()
+    return (rows: Summary[]) => {
+      let kept = seen.get(rows)
+      if (!kept) {
+        kept = rows.filter(passes)
+        seen.set(rows, kept)
       }
-      return passes
+      return kept
     }
   }),
 )
@@ -51,13 +55,14 @@ const judge = createRoot(() =>
 export const passing = createRoot(() =>
   createMemo(() => {
     const passes = judge()
-    return new Map(lanes().map((l) => [l.id, passes ? l.rows.filter(passes) : l.rows]))
+    return new Map(lanes().map((l) => [l.id, passes ? passes(l.rows) : l.rows]))
   }),
 )
 
 const all = createRoot(() => createMemo(() => allRows(lanes())))
 
 export const asksOf = createRoot(() => createMemo(() => byTicket(asks())))
+const others = createRoot(() => createMemo(() => forOthers(asks())))
 
 /** The columns and what they stand for: the same object until the configuration is read again. */
 const board = createRoot(() =>
@@ -75,10 +80,76 @@ const board = createRoot(() =>
 const sameWaits = (a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>) =>
   a.size === b.size && [...a].every(([id, at]) => b.get(id) === at)
 
-/** The same map until something starts or stops to wait. */
-const waiting = createRoot(() => createMemo(() => waitsOf(all(), asksOf()), new Map(), { equals: sameWaits }))
+/** What the worker says of the tickets on screen. */
+const told = createRoot(() =>
+  createMemo(() => {
+    const o = overview()
+    return {
+      needs: new Map(o?.for_you.map((n) => [n.ticket.id, n])),
+      work: new Map(o?.working.map((w) => [w.ticket.id, w])),
+    }
+  }),
+)
 
-export const scene = createRoot(() => createMemo((): Scene => ({ ...board(), waits: waiting() })))
+/** Whether a thing that waited when the worker looked still does: the card is newer than what it said. */
+const still = (need: Need, t: Pick<Summary, 'met'> & { assignee?: string | null }, stage: Stage | undefined) =>
+  need.kind === 'ready'
+    ? stage === 'review' && t.met.total > 0 && t.met.met === t.met.total
+    : need.kind === 'yours' && t.assignee === 'user' && (stage === 'todo' || stage === 'doing')
+
+/** What waits besides a question: a ticket to look at, and the person's own that are due. */
+const needs = createRoot(() =>
+  createMemo((): ReadonlyMap<string, Need> => {
+    const said = told().needs
+    if (!said.size) return said
+    const { stages } = board()
+    const out = new Map<string, Need>()
+    for (const t of all()) {
+      const need = said.get(t.id)
+      if (need && still(need, t, stages.get(t.status))) out.set(t.id, need)
+    }
+    return out
+  }),
+)
+
+/** What a page of its own says of its ticket, by its project's answer: whatever project the root shows, if there is one. */
+export const toldOf = (t: Pick<Summary, 'id' | 'project_id' | 'status' | 'met'>) => {
+  const o = known(t.project_id ?? every())
+  const need = o?.for_you.find((n) => n.ticket.id === t.id && n.kind === 'ready')
+  return {
+    ready: !!need && still(need, t, board().stages.get(t.status)),
+    work: o?.working.find((w) => w.ticket.id === t.id),
+  }
+}
+
+/** Every thing done means is met, and the person hasn't said so yet. */
+export const isReady = (id: string): boolean => needs().get(id)?.kind === 'ready'
+/** What the worker says waits on a ticket. */
+export const needOf = (id: string) => told().needs.get(id)
+/** Who is at work on a ticket, and at what. */
+export const workOf = (id: string) => told().work.get(id)
+
+/** The same map until something starts or stops to wait. */
+const waiting = createRoot(() =>
+  createMemo(
+    () => {
+      const asked = waitsOf(all(), asksOf(), others())
+      for (const [id, need] of needs()) if (!asked.has(id)) asked.set(id, need.at)
+      return asked
+    },
+    new Map(),
+    { equals: sameWaits },
+  ),
+)
+
+/** The same set until somebody starts or stops to work. */
+const busy = createRoot(() =>
+  createMemo((): ReadonlySet<string> => new Set(told().work.keys()), new Set(), {
+    equals: (a, b) => a.size === b.size && [...a].every((id) => b.has(id)),
+  }),
+)
+
+export const scene = createRoot(() => createMemo((): Scene => ({ ...board(), waits: waiting(), busy: busy() })))
 
 const shown = createRoot(() => createMemo(() => [...passing().values()].flat()))
 /** Every ticket that passes the filters, in the board's order. */
@@ -100,8 +171,9 @@ export const forYou = createRoot(() =>
  * ticket go through. Made by the page that shows it, so that a board nobody
  * opened a ticket of doesn't put its thousands in order at each event.
  */
-export const createOpenRows = () =>
+export const createOpenRows = (wanted: () => boolean) =>
   createMemo(() => {
+    if (!wanted()) return []
     const s = scene()
     return ordered(
       shown().filter((t) => isShown(t, 'open', s) || s.waits.has(t.id)),
@@ -121,6 +193,8 @@ export const rowBase = createRoot(() =>
       stages: s.stages,
       priorities: s.priorities,
       oneProject: scope() !== null,
+      milestones: new Map(milestones().map((m) => [m.id, m])),
+      today: when().today,
     }
   }),
 )
@@ -144,15 +218,22 @@ export const rowContext = (chosen: ReadonlySet<string> = NONE): RowContext => ({
   ...lookups(),
   match: matchContext(),
   asks: asksOf(),
+  others: others(),
+  needs: needs(),
+  work: told().work,
   sending: sending(),
   selected: opened(),
   chosen,
 })
 
+/** The board says what there is: until it is read, nobody knows that one is gone. */
+const gone = (what: string) => (meta() ? `a ${what} that is gone` : `a ${what}`)
+
 export const names: Names = {
-  person: nameOf,
-  project: (id) => projectOf(id)?.name ?? 'a project that is gone',
-  release: (id) => releases().find((r) => r.id === id)?.name ?? 'a release that is gone',
+  person: signed,
+  project: (id) => projectOf(id)?.name ?? gone('project'),
+  release: (id) => releases().find((r) => r.id === id)?.name ?? gone('release'),
+  milestone: (id) => milestoneOf(id)?.name ?? gone('milestone'),
 }
 
 export const personOf = (id: string): { name: string; hue: Hue } => {

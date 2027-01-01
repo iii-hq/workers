@@ -11,6 +11,7 @@ use iii_kanban::board::BoardContext;
 use iii_kanban::config::KanbanConfig;
 use iii_kanban::days::{Calendar, instant, zone};
 use iii_kanban::functions::{BoardGetInput, TicketListInput, board_view, ticket_list_view};
+use iii_kanban::limits;
 use iii_kanban::milestones;
 use iii_kanban::overview::{OverviewInput, overview};
 use iii_kanban::store::Board;
@@ -23,6 +24,7 @@ fn now() -> DateTime<Utc> {
 }
 
 struct World {
+    now: DateTime<Utc>,
     board: Board,
     config: KanbanConfig,
     sessions: Sessions,
@@ -35,6 +37,7 @@ impl World {
             sessions.began(id, now().timestamp_millis() - minutes * 60_000, true);
         }
         Self {
+            now: now(),
             board: boards::board(now()),
             config: boards::config(),
             sessions,
@@ -44,8 +47,9 @@ impl World {
     fn moment(&self, name: Option<&str>) -> Moment {
         let context = BoardContext::from(&self.config);
         Moment {
-            calendar: Calendar::new(now(), zone(name).unwrap()),
+            calendar: Calendar::new(self.now, zone(name).unwrap()),
             workers: who_works(&self.board, &context, &self.sessions),
+            person: Default::default(),
         }
     }
 
@@ -76,17 +80,15 @@ impl World {
 
     fn milestones(&self, input: Value) -> Value {
         let input: milestones::ListInput = serde_json::from_value(input).unwrap();
-        let context = BoardContext::from(&self.config);
         let calendar = self.moment(input.zone.as_deref()).calendar;
-        let answer = milestones::list_view(&self.board, &context, &input, &calendar).unwrap();
+        let answer = milestones::list_view(&self.board, &self.config, &input, &calendar).unwrap();
         serde_json::to_value(answer).unwrap()
     }
 
     fn milestone(&self, input: Value) -> Value {
         let input: milestones::GetInput = serde_json::from_value(input).unwrap();
-        let context = BoardContext::from(&self.config);
         let calendar = self.moment(input.zone.as_deref()).calendar;
-        let answer = milestones::get_view(&self.board, &context, &input, &calendar).unwrap();
+        let answer = milestones::get_view(&self.board, &self.config, &input, &calendar).unwrap();
         serde_json::to_value(answer).unwrap()
     }
 
@@ -99,9 +101,65 @@ impl World {
         rows.iter().map(|row| text(&row["key"])).collect()
     }
 
+    /// The configuration this makes of the one there is, in force from now.
+    fn configure(&mut self, change: impl FnOnce(&mut Value)) {
+        let mut stored = self.config.to_json();
+        change(&mut stored);
+        let next = iii_kanban::config::normalize(&stored);
+        let at = self
+            .now
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let (old, new) = (&self.config.dispatch, &next.dispatch);
+        limits::note(&mut self.board, old, new, &at);
+        self.config = next;
+    }
+
+    /// What `kanban::project::agents` does.
+    fn let_work(&mut self, project: &str, agents: u32) {
+        let board = self.board.clone();
+        self.configure(|stored| {
+            let read = stored.clone();
+            limits::change(&board, &read, stored, project, agents).unwrap();
+        });
+    }
+
+    /// What the answers say of when Webhooks v2 lands: the overview's row and
+    /// chart, then its milestones where each function gives them.
+    fn landings(&self, agents: Option<u32>, zone: &str) -> (Value, Value) {
+        let mut input = json!({ "project": "Webhooks v2", "zone": zone });
+        if let Some(agents) = agents {
+            input["agents"] = json!(agents);
+        }
+        let answer = self.overview(input);
+        let row = &answer["projects"][0];
+        let burn = &answer["burn"];
+        let said = json!([
+            row["state"],
+            row["lands"],
+            burn["ahead"],
+            burn["low"],
+            burn["high"]
+        ]);
+        (said, days_of(&row["milestones"]))
+    }
+
     fn change(&mut self, number: u32, change: impl FnOnce(&mut iii_kanban::store::Ticket)) {
         change(self.board.tickets.get_mut(&boards::id(number)).unwrap());
     }
+}
+
+fn days_of(milestones: &Value) -> Value {
+    let rows = milestones.as_array().unwrap().iter();
+    rows.map(|row| {
+        json!([
+            row["id"],
+            row["start"],
+            row["due"],
+            row["lands"],
+            row["off_days"]
+        ])
+    })
+    .collect()
 }
 
 fn text(value: &Value) -> String {
@@ -544,6 +602,221 @@ fn one_project_has_its_chart_and_a_preview_of_more_agents() {
 }
 
 #[test]
+fn what_a_trial_says_is_what_there_is_after_the_yes() {
+    for (zone, agents) in [
+        ("UTC", 6),
+        ("UTC", 3),
+        ("Pacific/Kiritimati", 6),
+        ("Pacific/Midway", 99),
+    ] {
+        let mut world = World::new();
+        let before = world.landings(None, zone);
+        let trial = world.landings(Some(agents), zone);
+        for part in 0..5 {
+            assert_ne!(trial.0[part], before.0[part], "{part}: {zone}, {agents}");
+        }
+        world.let_work("Webhooks v2", agents);
+        assert_eq!(world.landings(None, zone), trial, "{zone}, {agents}");
+        // As many as there are is no trial.
+        assert_eq!(world.landings(Some(agents), zone), trial);
+
+        // Every function that tells when a milestone lands says the same.
+        let whole = world.overview(json!({ "zone": zone }));
+        assert_eq!(
+            days_of(&project(&whole, "Webhooks v2")["milestones"]),
+            trial.1
+        );
+        let id = &project(&whole, "Webhooks v2")["id"];
+        let mut on_the_board = world.board(json!({ "zone": zone }))["milestones"].clone();
+        let rows = on_the_board.as_array_mut().unwrap();
+        rows.retain(|row| row["project_id"] == *id);
+        assert_eq!(days_of(&on_the_board), trial.1);
+        let listed = world.milestones(
+            json!({ "project": "Webhooks v2", "zone": zone, "include_completed": true }),
+        );
+        assert_eq!(days_of(&listed["milestones"]), trial.1);
+        let last = &listed["milestones"][3];
+        let one = world.milestone(json!({ "milestone": last["id"], "zone": zone }));
+        assert_eq!(one["lands"], last["lands"]);
+        assert_eq!(one["off_days"], last["off_days"]);
+    }
+}
+
+#[test]
+fn the_date_of_the_yes_stays_all_day_and_then_the_days_take_over() {
+    let mut world = World::new();
+    world.let_work("Webhooks v2", 8);
+    let said = world.landings(None, "UTC");
+    // Again, and back, the same day: each trial tells what comes after it.
+    for agents in [5, 99, 3, 8] {
+        world.now += chrono::Duration::minutes(1);
+        let trial = world.landings(Some(agents), "UTC");
+        world.let_work("Webhooks v2", agents);
+        assert_eq!(world.landings(None, "UTC"), trial, "{agents}");
+    }
+    world.now = instant("2026-12-15T23:59:59.999Z").unwrap();
+    assert_eq!(world.landings(None, "UTC"), said, "until the day is over");
+
+    // The same yes, said some days ago: each day more of the pace is of the
+    // eight, and in the end all of it.
+    let lands = |world: &World, agents: Option<u32>| {
+        let (said, _) = world.landings(agents, "UTC");
+        said[1]["at"].as_i64().unwrap()
+    };
+    let measured = lands(&World::new(), None);
+    let mut before = lands(&World::new(), Some(8));
+    for ago in 0..=28 {
+        let mut world = World::new();
+        world.now -= chrono::Duration::days(ago);
+        world.let_work("Webhooks v2", 8);
+        world.now = now();
+        let at = lands(&world, None);
+        let days = (at - before) / 86_400_000;
+        assert!((0..=1).contains(&days), "{ago} days ago: {days} later");
+        before = at;
+    }
+    assert_eq!(before, measured);
+}
+
+#[test]
+fn the_pace_shown_is_what_was_done_whoever_did_it() {
+    let mut world = World::new();
+    let pace = |world: &World, input: Value| {
+        project(&world.overview(input), "Webhooks v2")["pace"].clone()
+    };
+    let before = pace(&world, json!({}));
+    assert_eq!(before["per_week"], 5.0);
+    world.let_work("Webhooks v2", 6);
+    assert_eq!(pace(&world, json!({})), before);
+    assert_eq!(pace(&world, json!({ "project": "Webhooks v2" })), before);
+    let tried = pace(&world, json!({ "project": "Webhooks v2", "agents": 6 }));
+    assert_eq!(tried["per_week"], 7.5, "with `agents`, what it would be");
+}
+
+#[test]
+fn a_number_changed_by_hand_counts_and_the_first_rule_or_the_last_does_not() {
+    // By hand, one of the rules: from 4 to 6, as with the function.
+    let mut world = World::new();
+    let trial = world.landings(Some(6), "UTC");
+    world.configure(|stored| {
+        stored["dispatch"][0]["projects"][0]["max_running"] = json!(4);
+    });
+    assert_eq!(world.landings(None, "UTC"), trial);
+
+    // The third rule taken away while others name the project, then put back
+    // with two agents: from 4 to 3, to 5.
+    let mut world = World::new();
+    let mut third = json!(null);
+    let trial = world.landings(Some(3), "UTC");
+    world.configure(|stored| third = stored["dispatch"].as_array_mut().unwrap().remove(2));
+    assert_eq!(world.landings(None, "UTC"), trial);
+    let trial = world.landings(Some(5), "UTC");
+    third["projects"][0]["max_running"] = json!(2);
+    world.configure(|stored| stored["dispatch"].as_array_mut().unwrap().push(third));
+    assert_eq!(world.landings(None, "UTC"), trial);
+
+    // Without any rule, then with one again: the date goes by the pace alone.
+    let mut world = World::new();
+    let measured = world.landings(None, "UTC");
+    let rules = world.config.to_json()["dispatch"].clone();
+    world.configure(|stored| stored["dispatch"] = json!([]));
+    assert_eq!(world.landings(None, "UTC"), measured);
+    assert_eq!(world.landings(Some(8), "UTC"), measured, "nothing to go by");
+    world.configure(|stored| {
+        stored["dispatch"] = json!([rules[0]]);
+        stored["dispatch"][0]["projects"][0]["max_running"] = json!(20);
+    });
+    assert_eq!(world.landings(None, "UTC"), measured);
+    let changes = |world: &World| {
+        let projects = world.board.projects.values();
+        let noted = projects.map(|project| project.agents_changes.len());
+        noted.sum::<usize>()
+    };
+    assert_eq!(changes(&world), 0);
+
+    // The same number shared in another way is no change.
+    let mut world = World::new();
+    world.configure(|stored| {
+        stored["dispatch"][0]["projects"][0]["max_running"] = json!(1);
+        stored["dispatch"][1]["projects"][0]["max_running"] = json!(2);
+    });
+    world.let_work("Webhooks v2", 4);
+    assert_eq!(changes(&world), 0);
+
+    // One that nobody noted: the changes known end at another number.
+    let mut world = World::new();
+    world.let_work("Webhooks v2", 6);
+    let stored = world.config.to_json().to_string();
+    let missed = stored.replace(r#""max_running":3"#, r#""max_running":5"#);
+    world.config = iii_kanban::config::normalize(&serde_json::from_str(&missed).unwrap());
+    assert_ne!(stored, missed);
+    assert_eq!(world.landings(None, "UTC"), measured);
+    // And the next one is right all the same.
+    let trial = world.landings(Some(3), "UTC");
+    world.let_work("Webhooks v2", 3);
+    assert_eq!(world.landings(None, "UTC"), trial);
+}
+
+#[test]
+fn a_young_project_and_one_with_no_pace_change_their_agents_too() {
+    // Everything done lately was done today: a pace over seven days.
+    let young = || {
+        let mut world = World::new();
+        for ticket in world.board.tickets.values_mut() {
+            ticket.done_at = ticket.done_at.is_some().then(|| now().to_rfc3339());
+            ticket.activity.clear();
+        }
+        world
+    };
+    let mut world = young();
+    let trial = world.landings(Some(6), "UTC");
+    assert_ne!(trial, world.landings(None, "UTC"));
+    world.let_work("Webhooks v2", 6);
+    assert_eq!(world.landings(None, "UTC"), trial);
+    // From 4 to 6 three days ago: of the six days before today, 2.4 with 6.
+    let mut world = young();
+    world.now -= chrono::Duration::days(3);
+    world.let_work("Webhooks v2", 6);
+    world.now = now();
+    let six = world.overview(json!({ "project": "Webhooks v2", "agents": 6 }));
+    assert_eq!(six["projects"][0]["pace"]["per_week"], 30.0, "24 x 6 / 4.8");
+
+    let mut world = World::new();
+    world
+        .board
+        .tickets
+        .retain(|_, ticket| ticket.done_at.is_none());
+    let none = world.landings(None, "UTC");
+    assert_eq!(none.0[1], Value::Null);
+    world.let_work("Webhooks v2", 6);
+    assert_eq!(world.landings(None, "UTC"), none);
+}
+
+#[test]
+fn the_changes_are_in_the_file_and_in_no_answer() {
+    let mut world = World::new();
+    world.let_work("Webhooks v2", 6);
+    let kept = serde_json::to_value(&world.board).unwrap();
+    assert_eq!(
+        kept["projects"]["webhooks"]["agents_changes"],
+        json!([{ "at": "2026-12-15T14:26:00.000Z", "from": 4, "to": 6 }])
+    );
+    assert!(kept["projects"]["docs"].get("agents_changes").is_none());
+    for answer in [
+        world.board(json!({})),
+        world.overview(json!({ "project": "Webhooks v2" })),
+        serde_json::to_value(iii_kanban::plan::project_views(
+            &world.board,
+            &BoardContext::from(&world.config),
+            true,
+        ))
+        .unwrap(),
+    ] {
+        assert!(!answer.to_string().contains("agents_changes"));
+    }
+}
+
+#[test]
 fn the_days_are_the_persons() {
     let world = World::new();
     // 14:26 in UTC is already Wednesday in Kiritimati.
@@ -562,6 +835,7 @@ fn the_days_are_the_persons() {
 #[test]
 fn an_empty_board_answers_too() {
     let world = World {
+        now: now(),
         board: Board::empty(),
         config: KanbanConfig::default(),
         sessions: Sessions::default(),
@@ -862,7 +1136,8 @@ fn a_row_says_who_works_on_it() {
     // Null when nobody is; not there at all in an event, which doesn't know.
     assert!(row("KAN-58").as_object().unwrap().contains_key("working"));
     let ticket = &world.board.tickets[&boards::id(64)];
-    let summary = serde_json::to_value(iii_kanban::board::summarize(ticket, None)).unwrap();
+    let summary =
+        serde_json::to_value(iii_kanban::board::summarize(ticket, None, Vec::new())).unwrap();
     assert!(!summary.as_object().unwrap().contains_key("working"));
     let compact = world.rows(json!({ "compact": true, "limit": 1 }));
     assert!(compact[0].get("working").is_none());

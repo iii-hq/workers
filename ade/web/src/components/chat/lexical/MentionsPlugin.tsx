@@ -205,6 +205,11 @@ export function MentionsPlugin({
     }
   }, [options, scoped, menuOpenRef])
 
+  const release = () => {
+    openRef.current = false
+    if (menuOpenRef) menuOpenRef.current = false
+  }
+
   /* The typeahead plugin wraps this callback in editor.update() and passes
  the TextNode holding "@<query>" (shouldSplitNodeWithQuery is true inside
  the plugin). An item becomes its pill plus a trailing space; a source
@@ -271,17 +276,19 @@ export function MentionsPlugin({
   return (
     <LexicalTypeaheadMenuPlugin<MentionOption>
       options={options}
-      onQueryChange={setQuery}
+      onQueryChange={(next) => {
+        setQuery(next)
+        // Typed on before the menu was drawn: the plugin calls no `onClose`,
+        // and Enter would do nothing from then on.
+        if (next === null && openRef.current) release()
+      }}
       onSelectOption={onSelectOption}
       onOpen={() => {
         openRef.current = true
         if (menuOpenRef)
           menuOpenRef.current = options.length > 0 || scoped !== null
       }}
-      onClose={() => {
-        openRef.current = false
-        if (menuOpenRef) menuOpenRef.current = false
-      }}
+      onClose={release}
       triggerFn={atTriggerFn}
       /* Run the typeahead's KEY_ENTER_COMMAND (and arrows/tab/escape) at NORMAL
  so it consumes Enter before the composer's send, which listens at

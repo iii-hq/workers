@@ -3,14 +3,15 @@
  * sentence that says so, and the marks over its columns. Pure: no `iii`.
  */
 
-import type { Hue, SentencePart } from '@iii-dev/native-ui'
+import type { Block, Hue, SentencePart } from '@iii-dev/native-ui'
 import type { Column, Summary } from './api'
 import { movedAt } from './board'
 import type { Filters } from './filters'
+import { milestonesOf } from './filters'
 import { cut, HUES, hueOf, last, listed, priorityLabel, whole } from './format'
 import { isOpen, type Stage } from './stages'
 
-export type Order = 'needs' | 'moved' | 'priority' | 'newest'
+export type Order = 'needs' | 'milestone' | 'moved' | 'priority' | 'newest'
 
 /** `show`: `open`, `all`, `waits` (for the person) or `column:<id>`. */
 export interface Look {
@@ -22,6 +23,7 @@ export const DEFAULT_LOOK: Look = { show: 'open', by: 'needs' }
 
 export const ORDERS: { id: Order; label: string }[] = [
   { id: 'needs', label: 'what needs me' },
+  { id: 'milestone', label: 'milestone' },
   { id: 'moved', label: 'what moved last' },
   { id: 'priority', label: 'priority' },
   { id: 'newest', label: 'the newest' },
@@ -44,6 +46,15 @@ export interface Scene {
   priorities: readonly string[]
   /** Ticket id → when what waits there was asked (epoch ms; 0 = nobody knows); absent = nothing waits. */
   waits: ReadonlyMap<string, number>
+  /** The tickets an agent is at work on now. */
+  busy: ReadonlySet<string>
+}
+
+/** What a milestone is called, where it stands in its project. */
+export interface Place {
+  id: string
+  n: number
+  name: string
 }
 
 /** What the list shows; a column that is gone (the board's columns changed) shows what is open. */
@@ -90,7 +101,10 @@ function byPlace(rows: readonly Summary[], of: (t: Summary) => number): Summary[
   return places.flat()
 }
 
-/** `rows` (in the board's order) in the order asked for. */
+/**
+ * `rows` (in the board's order) in the order asked for. By milestone, they are in the order of what needs the person:
+ * `byMilestone` puts each under its own.
+ */
 export function ordered(rows: readonly Summary[], by: Order, scene: Scene): Summary[] {
   if (by === 'moved') return byNumber(rows, (t) => -(movedAt(t) || 0))
   if (by === 'newest') return byNumber(rows, (t) => -(Date.parse(t.created_at) || 0))
@@ -102,8 +116,11 @@ export function ordered(rows: readonly Summary[], by: Order, scene: Scene): Summ
     const rank = new Map(scene.priorities.map((p, i) => [p, most - 1 - i]))
     return byPlace(rows, (t) => (rank.get(t.priority) ?? most) * columns + at(t))
   }
-  const { waits } = scene
-  const calm = byPlace(waits.size ? rows.filter((t) => !waits.has(t.id)) : rows, at)
+  const { waits, busy } = scene
+  const calm = byPlace(
+    waits.size ? rows.filter((t) => !waits.has(t.id)) : rows,
+    busy.size ? (t) => (busy.has(t.id) ? 0 : columns) + at(t) : at,
+  )
   if (!waits.size) return calm
   return [
     ...byNumber(
@@ -121,15 +138,29 @@ export interface Section {
   rows: Summary[]
 }
 
+/** A section per milestone, in their order, then what is in none: a ticket of several stands under the first of them. */
+export function byMilestone(rows: readonly Summary[], places: readonly Place[]): Section[] {
+  const out = new Map<string, Section>()
+  for (const m of [...places, { id: '', name: 'No milestone' }])
+    out.set(m.id, { id: m.id, title: m.name, waits: false, rows: [] })
+  const order = places.map((m) => m.id)
+  for (const t of rows) {
+    const first = order.find((id) => t.milestone_ids.includes(id))
+    out.get(first ?? '')?.rows.push(t)
+  }
+  return [...out.values()].filter((s) => s.rows.length)
+}
+
 /** What waits for the person, then a section per column, of rows already in the order of what needs them. */
 export function sectionsOf(rows: readonly Summary[], scene: Scene): Section[] {
   const out: Section[] = []
   for (const t of rows) {
     const waits = scene.waits.has(t.id)
-    const id = waits ? 'waits' : inColumn(t.status)
+    const busy = scene.busy.has(t.id)
+    const id = waits ? 'waits' : busy ? 'busy' : inColumn(t.status)
     if (last(out)?.id !== id) {
       const label = scene.columns.find((c) => c.id === t.status)?.label ?? t.status
-      out.push({ id, title: waits ? 'Waits for you' : label, waits, rows: [] })
+      out.push({ id, title: waits ? 'Waits for you' : busy ? 'An agent is on it' : label, waits, rows: [] })
     }
     last(out)?.rows.push(t)
   }
@@ -139,14 +170,16 @@ export function sectionsOf(rows: readonly Summary[], scene: Scene): Section[] {
 // ── The sentence ────────────────────────────────────────────────────────────
 
 export interface Names {
-  person(id: string): string
+  /** `owner`: whose agent it is, on a team's board. */
+  person(id: string, owner?: string | null): string
   project(id: string): string
   release(id: string): string
+  milestone(id: string): string
 }
 
 /** What a filter's words hold at most, so that one long name can't fill the sentence. */
 const MOST = 40
-const some = (words: string[], none: string) =>
+export const some = (words: string[], none: string) =>
   words.length > 2
     ? `${cut(words[0], MOST)} and ${words.length - 1} more`
     : listed(words.map((w) => cut(w || none, MOST)))
@@ -165,6 +198,14 @@ export const whoWords = (f: Filters, names: Names) =>
         '',
       )
     : 'anyone'
+
+export const milestoneWords = (f: Filters, names: Names) =>
+  f.milestones.length
+    ? some(
+        f.milestones.map((id) => (id ? names.milestone(id) : 'no milestone')),
+        '',
+      )
+    : 'any milestone'
 
 /** The filters that have no slot of their own in the sentence, in words: `labelled api`, `in release Phase 2`. */
 export function otherWords(f: Filters, names: Names): { id: string; before: string; text: string }[] {
@@ -224,6 +265,8 @@ export function sentenceOf(
   columns: readonly Column[],
   names: Names,
   short: boolean,
+  /** The project on screen has milestones: which of them is a slot too. */
+  placed = false,
 ): SentencePart[] {
   const show = showWords(showOf(look, columns), columns)
   const slot = (id: string, text: string, label: string): SentencePart => ({
@@ -235,6 +278,7 @@ export function sentenceOf(
   const parts: SentencePart[] = short
     ? [slot('show', show.charAt(0).toUpperCase() + show.slice(1), 'Which tickets')]
     : ['Show', slot('show', show, 'Which tickets'), projectWords(f, names)]
+  if (placed || f.milestones.length) parts.push(', in', slot('milestone', milestoneWords(f, names), 'Which milestone'))
   parts.push(', with', slot('who', whoWords(f, names), 'Whose'))
   for (const other of otherWords(f, names)) parts.push(`, ${other.before}`, slot(other.id, other.text, 'Filters'))
   parts.push(', by', slot('by', ORDERS.find((o) => o.id === look.by)?.label ?? '', 'In what order'), '.')
@@ -250,6 +294,8 @@ export interface Part {
   value: number
   hue: string
   tone: string
+  /** How the tickets of a column are drawn everywhere (`Meter.states`). */
+  state?: Block['state']
 }
 
 /** A Meter holds 16. */
@@ -278,7 +324,7 @@ export function nowParts(rows: readonly Summary[], show: string, scene: Scene, h
     .sort((a, b) => (place.get(a.id) ?? 0) - (place.get(b.id) ?? 0))
     .map((c): Part => {
       const stage = scene.stages.get(c.id) ?? 'doing'
-      const own = stage === 'doing' && hue !== 'none'
+      const own = hue !== 'none' && (stage === 'doing' || stage === 'review')
       // The backlog is behind what is to do next.
       const behind =
         stage === 'todo' &&
@@ -289,6 +335,7 @@ export function nowParts(rows: readonly Summary[], show: string, scene: Scene, h
         value: counts.get(c.id) ?? 0,
         hue: own ? hue : 'none',
         tone: own ? 'default' : behind ? 'dim' : STAGE_TONE[stage],
+        ...(own && { state: stage }),
       }
     })
   const waits: Part = { id: 'waits', label: 'Waits for you', value: waiting, hue: 'amber', tone: 'attention' }
@@ -319,6 +366,23 @@ export function whoParts(rows: readonly Summary[], person: (id: string) => { nam
       const { name, hue } = person(id)
       return { id, label: name, value, hue, tone: 'default' }
     })
+}
+
+/** How the tickets divide between the milestones, each in the project's colour, and the ones in none. */
+export function milestoneParts(rows: readonly Summary[], places: readonly Place[], hue: Hue): Part[] {
+  const counts = new Map<string, number>()
+  for (const t of rows) for (const id of milestonesOf(t)) counts.set(id, (counts.get(id) ?? 0) + 1)
+  const parts = places.map(
+    ({ id, name }): Part => ({
+      id,
+      label: name,
+      value: counts.get(id) ?? 0,
+      hue,
+      tone: hue === 'none' ? 'secondary' : 'default',
+    }),
+  )
+  const none: Part = { id: '', label: 'No milestone', value: counts.get('') ?? 0, hue: 'none', tone: 'dim' }
+  return [...parts.filter((p) => p.value).slice(0, MOST_PARTS), ...(none.value ? [none] : [])]
 }
 
 const WEEK = 7 * 24 * 60 * 60 * 1000

@@ -100,7 +100,7 @@ describe('malformed worker data', () => {
     expect(piecesOf(host)).toEqual([])
     expect(itemOf(host, '@d-none')).toMatchObject({ isNote: true, note: 'No description yet.' })
     expect(talkOf(host).map((i) => [i.kind, i.text])).toEqual([
-      [0, 'You updated this'],
+      [3, 'You updated this'],
       [1, 'dup'],
     ])
   })
@@ -188,6 +188,9 @@ describe('malformed worker data', () => {
     })
     expect(host.failed).toBeNull()
     expect(host.prop('board-menu', 'active')).not.toBe(true)
+    // The first view, and nothing narrowed in the others.
+    expect(host.prop('views', 'selected') ?? 0).toBe(0)
+    await host.select('views', 2)
     expect(host.lanes('lanes').selected).toBe(0)
     expect(cards(host, 'todo')[0]).toMatchObject({ changed: false })
   })
@@ -337,6 +340,7 @@ describe('size', () => {
         assignee: 'backend-engineer',
       })
     const { host, answers } = await start({ fake, storage: { 'visit:KAN': new Date(0).toISOString() } })
+    await host.tick(5)
     expect(cards(host, 'done')).toHaveLength(50)
     expect(cards(host, 'done')[0]).toMatchObject({ changed: true })
     expect(countOf(host, 'done')).toBe('3k')
@@ -344,7 +348,7 @@ describe('size', () => {
     expect(host.failed).toBeNull()
     // The cards are read, and the lane grows, a few hundred at a time, a turn each (1 ms apart).
     expect(cards(host, 'done')).toHaveLength(50)
-    await host.tick(40)
+    await host.tick(80)
     await host.back()
     await host.settle()
     // A step that passes the VM's deadline inside a promise job stops it silently in the test host

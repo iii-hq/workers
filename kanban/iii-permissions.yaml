@@ -13,6 +13,18 @@ rules:
   - '!kanban::question::on-ask'
   - '!kanban::question::on-ask-settled'
   - '!kanban::question::answer'
+  - '!kanban::on-team-change'
+  # Who shares a board, what goes to the team and what is restored is the
+  # person's to say, and an invite opens the board to whoever reads it. The
+  # rest of `team` is between two kanbans.
+  - '!kanban::team::*'
+  - '!kanban::member::invite'
+  - '!kanban::member::remove'
+  - '!kanban::board::rekey'
+  - '!kanban::backup::create'
+  - '!kanban::backup::restore'
+  # What the person has seen is theirs.
+  - '!kanban::inbox::read'
   # Deleting and restoring a ticket is the human's call, made from the
   # ticket screen (see skills/tickets/kanban-tickets.md). Agents move tickets.
   - '!kanban::ticket::delete'
@@ -57,6 +69,10 @@ rules:
   - '!kanban::mention::project::get'
   - '!kanban::mention::milestone::search'
   - '!kanban::mention::milestone::get'
+  # What the form of a widget offers, for the iii app: an agent reads the same
+  # with kanban::project::list and kanban::milestone::list.
+  - '!kanban::project::options'
+  - '!kanban::milestone::options'
   # Reads and the ticket working loop are safe to allow by default.
   - kanban::config::info
   - kanban::board::get
@@ -67,6 +83,7 @@ rules:
   - kanban::ticket::links
   - kanban::ticket::create
   - kanban::ticket::update
+  - kanban::ticket::claim
   - kanban::ticket::move
   - kanban::ticket::criterion
   - kanban::ticket::plan
@@ -82,4 +99,8 @@ rules:
   - kanban::question::record
   - kanban::activity::list
   - kanban::sessions::links
+  - kanban::sessions::project
   - kanban::agent::list
+  - kanban::member::list
+  - kanban::inbox::list
+  - kanban::backup::list
