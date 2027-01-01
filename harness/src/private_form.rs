@@ -752,8 +752,7 @@ async fn run(deps: Arc<Deps>) {
     deps.private_forms.with(|inner| inner.started = true);
     loop {
         reconcile(&deps).await;
-        use crate::needs_you::approvals::{RECONCILE_EVERY, next_round};
-        next_round(&deps.kicks.private_forms, RECONCILE_EVERY).await;
+        crate::needs_you::approvals::next_round(&deps.kicks.private_forms).await;
     }
 }
 

@@ -197,8 +197,11 @@ pub(super) async fn to_wait_with(deps: &Deps, last: &ChildTurn) -> Option<String
 
 /// Take the waiting chats along with the person's automatic rule: one that waits with an
 /// account it switched away from goes on with the one its next turn would use now. True
-/// while a chat waits that a later switch could move: without an open client, nobody tells
-/// of one.
+/// while a chat waits that a later switch could move: then the loop looks again in a minute.
+/// Not by `tmux::on-changed`: while somebody observes that, tmux reads its accounts every
+/// second, for all the hours a chat waits. And no event tells that a parent's next turn runs
+/// on the new account, which is when its sub-agent follows. With a client open the events
+/// come anyway, and the look is at once.
 pub(super) async fn follow_rule(deps: &Deps) -> bool {
     if !deps.limit_waits.any() {
         return false;

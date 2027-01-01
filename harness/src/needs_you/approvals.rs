@@ -208,14 +208,14 @@ pub async fn run(deps: Arc<Deps>) {
             true => RECONCILE_EVERY,
             false => FIRST_ANSWER_EVERY,
         };
-        next_round(&deps.kicks.needs_you, every).await;
+        let _ = tokio::time::timeout(every, deps.kicks.needs_you.notified()).await;
     }
 }
 
 /// Until the next reconcile: an engine worker change (`kick`), or
-/// `every` without one.
-pub(crate) async fn next_round(kick: &tokio::sync::Notify, every: std::time::Duration) {
-    let _ = tokio::time::timeout(every, kick.notified()).await;
+/// [`RECONCILE_EVERY`] without one.
+pub(crate) async fn next_round(kick: &tokio::sync::Notify) {
+    let _ = tokio::time::timeout(RECONCILE_EVERY, kick.notified()).await;
 }
 
 /// Only the engine's delivery of an observed approval event reaches the
