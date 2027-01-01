@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useRef } from 'react'
 import {
   isWorkerPresent,
   useWorkerPresence,
@@ -41,4 +42,29 @@ export function useApprovalGateStatus(enabled: boolean): ApprovalGateStatus {
  */
 export function isApprovalGateAvailable(status: ApprovalGateStatus): boolean {
   return isWorkerPresent(status)
+}
+
+/** Whether there is a gate: at once when that is known, else once it is. */
+export type GateThere = () => boolean | Promise<boolean>
+
+/**
+ * For a message that has to know it. Kept where the chats are, not in a chat's
+ * view: that one goes when another chat is opened, and the message still waits.
+ */
+export function useGateThere(status: ApprovalGateStatus): GateThere {
+  const now = useRef(status)
+  now.current = status
+  const waiting = useRef(new Set<(there: boolean) => void>())
+  useEffect(() => {
+    if (status.loading) return
+    for (const tell of waiting.current) tell(status.present)
+    waiting.current.clear()
+  }, [status])
+  return useCallback(
+    () =>
+      now.current.loading
+        ? new Promise((resolve) => waiting.current.add(resolve))
+        : now.current.present,
+    [],
+  )
 }

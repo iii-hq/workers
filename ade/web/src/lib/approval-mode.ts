@@ -257,12 +257,13 @@ async function allDone(chat: Chat): Promise<void> {
 }
 
 /** `work`, or an error when it takes longer. Only the waiting ends. */
-export function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
+export function inTime<T>(
+  work: Promise<T>,
+  ms: number,
+  late = 'the approval gate does not answer',
+): Promise<T> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error('the approval gate does not answer')),
-      ms,
-    )
+    const timer = setTimeout(() => reject(new Error(late)), ms)
     work.then(resolve, reject).finally(() => clearTimeout(timer))
   })
 }

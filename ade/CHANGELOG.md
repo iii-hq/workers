@@ -121,8 +121,9 @@
   previous installation error when the worker connects from outside the console.
 - **A message sent before the permission mode has loaded waits for it.** The composer names no mode
   until it knows it; it showed "Manual" until the mode was read, and also when it could not be. A
-  message also waits for a mode you just picked, and the last one picked is the one that holds. When
-  the mode can't be read or set, or the gate doesn't answer within 10 seconds, nothing is sent, the
+  message also waits for a mode you just picked, and the last one picked is the one that holds. Right
+  after the page loads it waits to hear whether there is an approval gate at all. When the mode can't
+  be read or set, or no answer comes within 10 seconds, nothing is sent, the
   text goes back into the composer and the chat says why; the next message asks again. Without the
   approval gate nothing changes.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose

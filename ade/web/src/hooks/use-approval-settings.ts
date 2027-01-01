@@ -9,6 +9,8 @@ import {
   approvalModeSettled,
   approvalStateOf,
   changeAllowlist,
+  GATE_ANSWERS_MS,
+  inTime,
   pickApprovalMode,
   watchApprovalState,
 } from '@/lib/approval-mode'
@@ -20,6 +22,7 @@ import {
   approveAlways as rpcApproveAlways,
   removeAlwaysAllow as rpcRemoveAlwaysAllow,
 } from '@/lib/backend/approval-settings'
+import type { GateThere } from './use-approval-gate-status'
 
 interface UseApprovalSettingsResult {
   settings: ApprovalSettings
@@ -49,7 +52,8 @@ const byPerson = (
 /**
  * The chat's permission mode and allowlist (`lib/approval-mode`). `enabled` is
  * false on an engine without the approval gate: then there is no mode, and
- * nothing to wait for.
+ * nothing to wait for. Right after the page loads nobody knows that yet, so a
+ * message asks `gateThere`.
  *
  * Each change shows at once. One the gate does not take is logged, and what
  * the gate has is read again.
@@ -57,6 +61,7 @@ const byPerson = (
 export function useApprovalSettings(
   sessionId: string,
   enabled = true,
+  gateThere?: GateThere,
 ): UseApprovalSettingsResult {
   const watch = useCallback(
     (viewer: () => void) =>
@@ -68,8 +73,12 @@ export function useApprovalSettings(
 
   // Whoever waits when the gate goes away sends as on an engine without one.
   const waiting = useRef(new Set<() => void>())
+  // Not before it was there: a message sent as the view opens waits already.
+  const was = useRef(false)
   useEffect(() => {
-    if (enabled) return
+    const left = was.current && !enabled
+    was.current = enabled
+    if (!left) return
     for (const go of waiting.current) go()
     waiting.current.clear()
   }, [enabled])
@@ -77,13 +86,24 @@ export function useApprovalSettings(
   const enabledNow = useRef(enabled)
   enabledNow.current = enabled
   const settled = useCallback((): Promise<void> | null => {
-    const held = enabledNow.current ? approvalModeSettled(sessionId) : null
-    if (!held) return null
-    return new Promise((resolve, reject) => {
-      waiting.current.add(resolve)
-      held.then(resolve, reject).finally(() => waiting.current.delete(resolve))
-    })
-  }, [sessionId])
+    const mode = (): Promise<void> | null => {
+      const held = approvalModeSettled(sessionId)
+      if (!held) return null
+      return new Promise((resolve, reject) => {
+        waiting.current.add(resolve)
+        held
+          .then(resolve, reject)
+          .finally(() => waiting.current.delete(resolve))
+      })
+    }
+    const there = enabledNow.current || (gateThere?.() ?? false)
+    if (typeof there === 'boolean') return there ? mode() : null
+    return inTime(
+      there,
+      GATE_ANSWERS_MS,
+      'the engine did not say whether there is an approval gate',
+    ).then((yes) => (yes ? (mode() ?? undefined) : undefined))
+  }, [sessionId, gateThere])
 
   const changes = useMemo(
     () => ({

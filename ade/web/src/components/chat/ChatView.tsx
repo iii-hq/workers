@@ -2238,7 +2238,11 @@ export function ChatView({
       ? isHarnessAvailable(conversationsCtx.harnessStatus) &&
         conversationsCtx.approvalGateAvailable
       : false)
-  const approvalSettings = useApprovalSettings(sessionId, approvalEnabled)
+  const approvalSettings = useApprovalSettings(
+    sessionId,
+    approvalEnabled,
+    backend.id === 'real' ? conversationsCtx?.approvalGateThere : undefined,
+  )
   const { settled: modeSettled } = approvalSettings
 
   const handleApprovalEvent = useCallback(

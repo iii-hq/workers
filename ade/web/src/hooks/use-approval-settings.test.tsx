@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
 
-import { act } from 'react'
+import { act, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { resetApprovalModesForTests } from '@/lib/approval-mode'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  GATE_ANSWERS_MS,
+  resetApprovalModesForTests,
+} from '@/lib/approval-mode'
 import {
   type ApprovalSettings,
   getApprovalSettings,
 } from '@/lib/backend/approval-settings'
+import { useGateThere } from './use-approval-gate-status'
 import { useApprovalSettings } from './use-approval-settings'
 
 ;(
@@ -109,5 +113,101 @@ describe('an engine without the approval gate', () => {
     expect(get().mode).toBeUndefined()
     await act(async () => back({ ...base, mode: 'auto' }))
     expect(get().mode).toBe('auto')
+  })
+})
+
+describe('while nobody knows whether there is a gate', () => {
+  const asking = { present: false, loading: true }
+  const there = { present: true, loading: false }
+  const none = { present: false, loading: false }
+
+  /** The chats, and in them the view of one, as on the page. */
+  async function open() {
+    let hook: Hook | undefined
+    function View({ gate }: { gate: ReturnType<typeof useGateThere> }) {
+      hook = useApprovalSettings('s', false, gate)
+      return null
+    }
+    function Chats({ status, view }: { status: typeof asking; view: boolean }) {
+      const gate = useGateThere(status)
+      return view ? <View gate={gate} /> : null
+    }
+    const root = createRoot(document.createElement('div'))
+    const show = (status: typeof asking, view = true) =>
+      act(async () => root.render(<Chats status={status} view={view} />))
+    await show(asking)
+    const sent = vi.fn()
+    const refused = vi.fn()
+    hook?.settled()?.then(sent, refused)
+    await act(async () => {})
+    expect(sent).not.toHaveBeenCalled()
+    return { show, sent, refused, settled: () => (hook as Hook).settled() }
+  }
+
+  let answer: (settings: ApprovalSettings) => void
+  beforeEach(() => {
+    vi.mocked(getApprovalSettings).mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+  })
+  afterEach(() => {
+    vi.mocked(getApprovalSettings).mockReset()
+    vi.mocked(getApprovalSettings).mockImplementation(async () => base)
+    vi.useRealTimers()
+  })
+
+  it('has a message wait for that, and then for the mode', async () => {
+    const { show, sent } = await open()
+    await show(there)
+    expect(sent).not.toHaveBeenCalled()
+    await act(async () => answer(base))
+    expect(sent).toHaveBeenCalledOnce()
+  })
+
+  it('has it wait as well when another chat is opened meanwhile', async () => {
+    const { show, sent } = await open()
+    await show(asking, false)
+    await show(there, false)
+    expect(sent).not.toHaveBeenCalled()
+    await act(async () => answer(base))
+    expect(sent).toHaveBeenCalledOnce()
+  })
+
+  it('has one wait that is sent as the view opens', async () => {
+    const sent = vi.fn()
+    function Composer({ settled }: { settled: Hook['settled'] }) {
+      useEffect(() => void settled()?.then(sent), [settled])
+      return null
+    }
+    function View() {
+      const { settled } = useApprovalSettings('s', false, useGateThere(there))
+      return <Composer settled={settled} />
+    }
+    const root = createRoot(document.createElement('div'))
+    await act(async () => root.render(<View />))
+    expect(getApprovalSettings).toHaveBeenCalled()
+    expect(sent).not.toHaveBeenCalled()
+    await act(async () => answer(base))
+    expect(sent).toHaveBeenCalledOnce()
+  })
+
+  it('lets it go once the engine says there is none', async () => {
+    const { show, sent, settled } = await open()
+    await show(none)
+    expect(sent).toHaveBeenCalledOnce()
+    expect(getApprovalSettings).not.toHaveBeenCalled()
+    expect(settled()).toBeNull()
+  })
+
+  it('refuses it when no answer comes, and says what is missing', async () => {
+    vi.useFakeTimers()
+    const { refused } = await open()
+    await act(async () => vi.advanceTimersByTimeAsync(GATE_ANSWERS_MS - 1))
+    expect(refused).not.toHaveBeenCalled()
+    await act(async () => vi.advanceTimersByTimeAsync(1))
+    expect(refused).toHaveBeenCalledOnce()
+    expect(String(refused.mock.calls[0][0])).toContain('whether there is')
   })
 })
