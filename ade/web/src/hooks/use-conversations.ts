@@ -2947,6 +2947,7 @@ export function useConversations(
         key,
         setTimeout(() => {
           timers.delete(key)
+          const wasClear = !savesDraft(sessionId)
           const turn = draftSync.turnOf(sessionId)
           void getSession(sessionId).then(
             (meta) => {
@@ -2957,7 +2958,7 @@ export function useConversations(
               if (savesDraft(sessionId)) return
               // It left before a save landed, or before another window told of
               // one. That can be the older of the two: it is asked again.
-              if (draftSync.turnOf(sessionId) !== turn)
+              if (!wasClear || draftSync.turnOf(sessionId) !== turn)
                 return readAgainRef.current(sessionId)
               followServerDraft(sessionId, meta).catch(() => undefined)
             },
