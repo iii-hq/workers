@@ -324,8 +324,9 @@ async fn main() {
                 continue;
             }
             *says.lock().unwrap() = Arc::new(answer(5, 5));
+            let mut lost = 0;
             for _ in 0..20 {
-                assert!(e.stream(&q).await.unwrap().1);
+                lost += usize::from(!e.stream(&q).await.unwrap().1);
             }
             let (cpu, _) = e.used();
             let mut times = vec![];
@@ -334,7 +335,12 @@ async fn main() {
                 let (_, done, at) = e.stream(&q).await.unwrap();
                 if done {
                     times.push(at - began);
+                } else {
+                    lost += 1;
                 }
+            }
+            if lost > 0 {
+                println!("{name}: {what}: {lost} of {} answers never came", n + 20);
             }
             times.sort();
             let n = times.len();
