@@ -252,6 +252,10 @@
       "entry_id": {
         "type": "string"
       },
+      "event_id": {
+        "description": "This change: the message's entry and revision, `e_7:12`. The same when it is delivered again.",
+        "type": "string"
+      },
       "revision": {
         "description": "The message's revision with these changes.",
         "format": "uint64",
@@ -278,6 +282,7 @@
       "blocks",
       "changes",
       "entry_id",
+      "event_id",
       "revision",
       "session_id",
       "timestamp"
@@ -537,6 +542,10 @@
       "entry_id": {
         "type": "string"
       },
+      "event_id": {
+        "description": "This change: the message's entry and revision, `e_7:12`. The same when it is delivered again.",
+        "type": "string"
+      },
       "revision": {
         "description": "The message's revision with these changes.",
         "format": "uint64",
@@ -555,6 +564,7 @@
       "blocks",
       "changes",
       "entry_id",
+      "event_id",
       "revision",
       "session_id",
       "timestamp"

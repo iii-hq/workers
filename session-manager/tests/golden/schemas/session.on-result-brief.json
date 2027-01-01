@@ -509,6 +509,10 @@
       "entry_id": {
         "type": "string"
       },
+      "event_id": {
+        "description": "This change: the result's entry and revision, `e_7:0`. The same when it is delivered again.",
+        "type": "string"
+      },
       "message": {
         "allOf": [
           {
@@ -556,6 +560,7 @@
     },
     "required": [
       "entry_id",
+      "event_id",
       "message",
       "revision",
       "session_id",
@@ -1073,6 +1078,10 @@
       "entry_id": {
         "type": "string"
       },
+      "event_id": {
+        "description": "This change: the result's entry and revision, `e_7:0`. The same when it is delivered again.",
+        "type": "string"
+      },
       "message": {
         "allOf": [
           {
@@ -1112,6 +1121,7 @@
     },
     "required": [
       "entry_id",
+      "event_id",
       "message",
       "revision",
       "session_id",

@@ -215,6 +215,12 @@ pub struct SessionDeletedEvent {
     pub timestamp: i64,
 }
 
+/// The `event_id` of a change to a message: unique in its session, and the
+/// same when the change is told again.
+fn change_id(entry_id: &str, revision: u64) -> String {
+    format!("{entry_id}:{revision}")
+}
+
 /// What an event function is called with and returns, so what its
 /// observers observe: the event's fields plus the session's metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

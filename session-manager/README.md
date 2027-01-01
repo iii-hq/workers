@@ -397,8 +397,8 @@ deletion.
 | `session::on-status-changed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | Status moves between idle/working/done/error, or its reason changes | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
 | `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, earlier_harnesses?, timestamp, session_metadata? }` |
 | `session::on-deleted` | none; filter as `session::on-status-changed` | A session and its entries are removed | `{ session_id, timestamp, session_metadata? }` |
-| `session::on-message-streamed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A streaming assistant message is written, except by the write that ends it | `{ session_id, entry_id, revision, after?, blocks, changes, timestamp }`; no `session_metadata` |
-| `session::on-result-brief` | none; filter on `input.session_id`, `input.message.function_id`, `input.session_metadata.<key>` | A function result is appended or its content changes | `{ session_id, entry_id, parent_id?, message, elided?, brief?, revision, origin?, timestamp }`; no `session_metadata` |
+| `session::on-message-streamed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A streaming assistant message is written, except by the write that ends it | `{ event_id, session_id, entry_id, revision, after?, blocks, changes, timestamp }`; no `session_metadata` |
+| `session::on-result-brief` | none; filter on `input.session_id`, `input.message.function_id`, `input.session_metadata.<key>` | A function result is appended or its content changes | `{ event_id, session_id, entry_id, parent_id?, message, elided?, brief?, revision, origin?, timestamp }`; no `session_metadata` |
 | `session::store::on-events` | none | Internal, fs-mode instances only: once per event, for bridged instances (see Storage adapters) | `{ function_id, payload, session_metadata? }`: `function_id` names the event function, `payload` is its event without `session_metadata` |
 
 ### A reply while it streams
@@ -408,10 +408,12 @@ what a client is sent for one reply grows with the square of its length.
 `session::on-message-streamed` carries the difference:
 
 ```json
-{ "session_id": "s_1", "entry_id": "e_7", "revision": 12, "after": 11, "blocks": 2,
+{ "event_id": "e_7:12", "session_id": "s_1", "entry_id": "e_7", "revision": 12, "after": 11, "blocks": 2,
   "changes": [{ "index": 1, "at": 240, "append": " and the tests pass" }], "timestamp": 1717800000000 }
 ```
 
+- `event_id` is the entry and its revision: an event delivered again has the
+  same one.
 - `changes` name content blocks by `index`: `append` goes on the block's
   `text` at `at` (its length before, in UTF-16 units), `block` replaces the
   block or adds one. The message has `blocks` blocks afterwards.

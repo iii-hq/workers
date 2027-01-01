@@ -17,7 +17,7 @@ use std::sync::Mutex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{EmittableEvent, MessageUpdatedEvent, SessionEvent, WithSessionMetadata};
+use super::{EmittableEvent, MessageUpdatedEvent, SessionEvent, WithSessionMetadata, change_id};
 use crate::types::{AgentMessage, ContentBlock};
 
 pub const ON_MESSAGE_STREAMED_FN: &str = "session::on-message-streamed";
@@ -31,6 +31,9 @@ const MAX_HELD: usize = 64;
 /// alone, with the whole message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MessageStreamedEvent {
+    /// This change: the message's entry and revision, `e_7:12`. The same when
+    /// it is delivered again.
+    pub event_id: String,
     pub session_id: String,
     pub entry_id: String,
     /// The message's revision with these changes.
@@ -145,6 +148,7 @@ impl Streams {
             }
         };
         Some(MessageStreamedEvent {
+            event_id: change_id(&event.entry_id, event.revision),
             session_id: event.session_id.clone(),
             entry_id: event.entry_id.clone(),
             revision: event.revision,
@@ -354,7 +358,8 @@ mod tests {
                     let write = write("e", i as u64 + 1, content.clone(), true);
                     let mut piece =
                         serde_json::to_value(streams.changed(&write).unwrap().event).unwrap();
-                    for fixed in ["session_id", "entry_id", "timestamp"] {
+                    assert_eq!(piece["event_id"], format!("e:{}", i + 1));
+                    for fixed in ["event_id", "session_id", "entry_id", "timestamp"] {
                         piece.as_object_mut().unwrap().remove(fixed);
                     }
                     piece
@@ -365,9 +370,9 @@ mod tests {
     }
 
     /// What this event is for: 30,000 characters, written 48 at a time, were
-    /// 9 MB as whole messages. Each piece has about 210 bytes around its text.
+    /// 9 MB as whole messages. Each piece has about 260 bytes around its text.
     #[test]
-    fn a_long_reply_stays_within_six_times_its_size() {
+    fn a_long_reply_stays_within_seven_times_its_size() {
         let streams = Streams::default();
         let reply = "The tests pass. ".repeat(1_875);
         let bytes: usize = (1..=reply.len() / 48)
@@ -375,6 +380,7 @@ mod tests {
             .map(|write| streams.changed(&write).unwrap().event)
             .map(|piece| MessageStreamedEvent {
                 // As long as real ones are.
+                event_id: format!("e_{}:{}", "0".repeat(32), piece.revision),
                 session_id: format!("s_{}", "0".repeat(32)),
                 entry_id: format!("e_{}", "0".repeat(32)),
                 timestamp: 1_700_000_000_000,
@@ -382,7 +388,7 @@ mod tests {
             })
             .map(|piece| serde_json::to_string(&piece).unwrap().len())
             .sum();
-        assert!(bytes < 6 * reply.len(), "{bytes} bytes");
+        assert!(bytes < 7 * reply.len(), "{bytes} bytes");
     }
 
     #[test]

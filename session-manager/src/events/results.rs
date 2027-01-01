@@ -13,7 +13,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{EmittableEvent, SessionEvent, WithSessionMetadata};
+use super::{EmittableEvent, SessionEvent, WithSessionMetadata, change_id};
 use crate::brief::{self, ResultBrief};
 use crate::pagination::elide_message;
 use crate::types::{AgentMessage, JsonMap};
@@ -24,6 +24,9 @@ pub const ON_RESULT_BRIEF_FN: &str = "session::on-result-brief";
 /// changed. Whole when it is short or failed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ResultBriefEvent {
+    /// This change: the result's entry and revision, `e_7:0`. The same when it
+    /// is delivered again.
+    pub event_id: String,
     pub session_id: String,
     pub entry_id: String,
     /// The entry before it, on an appended result.
@@ -80,6 +83,7 @@ pub(super) fn of(ev: &EmittableEvent) -> Option<WithSessionMetadata<ResultBriefE
     }
     Some(WithSessionMetadata {
         event: ResultBriefEvent {
+            event_id: change_id(entry_id, revision),
             session_id: session_id.clone(),
             entry_id: entry_id.clone(),
             parent_id,
@@ -150,6 +154,7 @@ mod tests {
     fn a_long_result_comes_as_its_brief() {
         let event = of(&added(Some(result(&long(), false)))).expect("an event");
         let sent = serde_json::to_value(&event).unwrap();
+        assert_eq!(sent["event_id"], "e_1:0");
         assert_eq!(sent["parent_id"], "e_0");
         assert_eq!(sent["revision"], 0);
         assert_eq!(sent["origin"]["turn_id"], "t_1");
@@ -165,10 +170,11 @@ mod tests {
             "Compiling\n…\nFinished"
         );
         assert_eq!(sent["brief"]["details"]["exit_code"], 0);
-        assert!(sent.to_string().len() < 600, "{sent}");
+        assert!(sent.to_string().len() < 620, "{sent}");
 
         // As a changed one: the revision says which is newer.
         let sent = serde_json::to_value(of(&updated(result(&long(), false)))).unwrap();
+        assert_eq!(sent["event_id"], "e_1:3");
         assert_eq!(sent["revision"], 3);
         assert!(sent.get("parent_id").is_none());
         assert_eq!(sent["elided"], true);
