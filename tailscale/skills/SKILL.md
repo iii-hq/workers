@@ -169,6 +169,10 @@ iii.observe(
 )
 ```
 
+Once the observer is active, read `egress::status` once because earlier
+changes are not replayed. Compare the answer with any event that arrived
+during the read and skip an `event_id` you have already handled.
+
 The event carries the route's whole state (`get function info` has its shape)
 and follows a change at the worker's next check, usually within
 `egress.check_seconds`. The route's proxy refuses connections while the route

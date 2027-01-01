@@ -213,7 +213,7 @@ egress:
 
 Lock a route when a site must never see another address, and on Linux confine it as well: `locked` keeps its settings, `confined` keeps its node from connecting past the exit node. While the worker runs with `locked: true`, the route keeps every setting it has, and `routes::set`, `routes::remove` and `egress::use` refuse it. `tailscale_binary` and everything else under `egress` stay as well, except the other routes. If the route has a `tag`, `api` stays too: another credential would sign its node in to another tailnet, where the exit node's name can belong to another machine. A change of any of these in the stored settings, the lock included, counts from the next start. If the stored settings do not fit beside a locked route, such as another route on its port or one that names its own node like the locked route's exit node, the worker keeps all the settings it has and logs why. A locked route with `on_down: fail-over` still moves between its own exit nodes. The lock holds the exit node's name or address, not the device: whatever the tailnet gives that name or address to is what the route uses. Name the exit nodes by Tailscale IP or full MagicDNS name: a plain host name stops naming a machine once a second one has it. It also holds the references to the auth key and to the credential in `api`, not what is behind them. A lock stored while the worker runs counts once the worker has read it, and the route takes on its settings at its next check.
 
-`egress::exit-nodes::list` returns the exit nodes the route's own node sees, which can differ from this machine's when the route is on another tailnet. `egress::use` sends a route through another of its exit nodes for a while. `egress::on-changed` is called with the route's state on every change; observe it to react when a route goes down.
+`egress::exit-nodes::list` returns the exit nodes the route's own node sees, which can differ from this machine's when the route is on another tailnet. `egress::use` sends a route through another of its exit nodes for a while.
 
 The Tailscale page shows every route under **Egress routes**, with its state, and lets a person choose the exit node it uses first. The others stay in the list after it, with any `${VAR}` in `exit_nodes` written out. Another page can open it there with `host.panels.open({ pageId: 'tailscale', context: { section: 'egress-routes', route: 'home' } })`, which brings that route into view.
 
@@ -222,6 +222,10 @@ The daemons stop with the worker. After SIGTERM they get three seconds and are t
 Each daemon writes a log, `tailscaled.log` in the route's state folder. Past 10 MB the worker moves it to `tailscaled.log.old`, over the last one.
 
 Removing a route stops its node and keeps its state folder. The node stays in the tailnet until you remove it there.
+
+### Observing events
+
+`tailscale::egress::on-changed` carries the route's state whenever it changes, including when the route goes down, switches exit nodes or reports a different reason. It takes no observer arguments. Filter on `input.route`, `input.up` or `input.cause`. Observe first, then read `tailscale::egress::status` once because earlier changes are not replayed. A change during that read can reach you both ways. Compare the states and skip any `event_id` you have already handled.
 
 ## Run from source with compose
 

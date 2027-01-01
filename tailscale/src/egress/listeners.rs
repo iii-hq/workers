@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
@@ -26,7 +26,7 @@ pub enum Kind {
 }
 
 /// Whether the worker holds a route's gate ports and accepts on them now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Listening {
     /// The worker holds the route's SOCKS5 port (`proxy`) and accepts on it now. Until the route
     /// is up, what it accepts it refuses.

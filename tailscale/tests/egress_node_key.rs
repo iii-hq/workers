@@ -124,7 +124,7 @@ async fn rig_with(
     let egress = Egress::new(
         config.clone(),
         call,
-        Arc::new(move |state| sink.lock().unwrap().push(state)),
+        Arc::new(move |event| sink.lock().unwrap().push(event.state)),
     );
     Rig {
         egress,

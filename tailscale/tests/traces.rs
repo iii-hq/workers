@@ -265,6 +265,20 @@ async fn a_pasted_key_reaches_no_trace_no_observer_and_no_log() {
         let sent = String::from_utf8_lossy(bytes);
         assert!(!holds(bytes, PASTED), "the key went to {path}: {sent}");
     }
+    let event = wire
+        .iter()
+        .filter_map(|(_, bytes)| serde_json::from_slice::<Value>(bytes).ok())
+        .find(|frame| {
+            frame["type"] == "registerfunction" && frame["id"] == "tailscale::egress::on-changed"
+        })
+        .expect("the egress event was registered");
+    assert_eq!(event["private"], true);
+    assert_ne!(event["observable"], false);
+    assert_eq!(event["request_format"], event["response_format"]);
+    assert_eq!(
+        event["request_format"]["properties"]["event_id"]["type"],
+        "string"
+    );
     for function in FUNCTIONS {
         let hidden = wire.iter().any(|(_, bytes)| {
             let frame: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);

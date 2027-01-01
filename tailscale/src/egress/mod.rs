@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::process::Command;
 use tokio::task::JoinHandle;
@@ -48,7 +48,7 @@ use crate::api::{Api, EngineCall};
 use crate::config::{SharedConfig, WorkerConfig};
 
 /// Where a route stands, as `tailscale::egress::status` reports it.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteState {
     /// Route name.
     pub route: String,
@@ -89,7 +89,7 @@ impl RouteState {
 }
 
 /// Why a route's state last changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Cause {
     /// The worker started the route.
@@ -147,7 +147,7 @@ impl Probe {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ExitNodeState {
     /// The exit node's name as the route's settings give it.
     pub name: String,
@@ -157,8 +157,16 @@ pub struct ExitNodeState {
     pub in_use: bool,
 }
 
-/// Publishes a change of a route (the `tailscale::egress::on-changed` event).
-pub type Emit = Arc<dyn Fn(RouteState) + Send + Sync>;
+/// An egress route's state when it changed.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RouteChanged {
+    /// Identifies this change, including when it is delivered again.
+    pub event_id: String,
+    #[serde(flatten)]
+    pub state: RouteState,
+}
+
+pub type Emit = Arc<dyn Fn(RouteChanged) + Send + Sync>;
 
 /// An exit node chosen with `tailscale::egress::use`.
 struct ByHand {
@@ -574,7 +582,7 @@ impl Egress {
                     state.listening.socks = false;
                     state.listening.http = state.listening.http.map(|_| false);
                     state.reason = Some("the route was removed".to_string());
-                    (self.emit)(state.clone());
+                    self.emit_change(state.clone());
                 }
                 kept
             });
@@ -590,7 +598,7 @@ impl Egress {
                     state.went_down();
                     state.reason =
                         Some("the route's settings changed; it is starting again".to_string());
-                    (self.emit)(state.clone());
+                    self.emit_change(state.clone());
                 }
             }
         }
@@ -1391,6 +1399,14 @@ impl Egress {
         })
     }
 
+    fn emit_change(&self, state: RouteState) {
+        // A route can return to the same state twice in one second, even across a restart.
+        (self.emit)(RouteChanged {
+            event_id: uuid::Uuid::new_v4().to_string(),
+            state,
+        });
+    }
+
     fn publish(
         &self,
         name: &str,
@@ -1420,7 +1436,7 @@ impl Egress {
             state.went_down();
             state.reason = Some(GATE_CLOSED.to_string());
             state.cause = Cause::ExitNodeDown;
-            (self.emit)(state.clone());
+            self.emit_change(state.clone());
         }
         let previous = states.get(name);
         let since = match previous {
@@ -1475,7 +1491,7 @@ impl Egress {
         }
         states.insert(name.to_string(), next.clone());
         drop(states);
-        (self.emit)(next);
+        self.emit_change(next);
     }
 
     /// Leave to pass the route's gate, while it is open and the route runs with `config`: it

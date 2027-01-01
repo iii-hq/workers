@@ -13,7 +13,7 @@ use super::exit_address::{self, Expected, ExpectedBy};
 use super::routes::{
     self, ListInput, ListOutput, RemoveInput, RemoveOutput, RouteSummary, SetInput,
 };
-use super::{Egress, Emit, RouteState, decide};
+use super::{Egress, Emit, RouteChanged, RouteState, decide};
 use crate::functions::{FunctionSpec, keys, spec};
 
 pub const STATUS_ID: &str = "tailscale::egress::status";
@@ -26,7 +26,7 @@ const STATUS_DESC: &str = "Whether an egress route is up: its own userspace node
 const VERIFY_DESC: &str = "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. The address must be one of the route's `expect_addresses`, or, when that list is empty, a public endpoint the route's own node sees for its exit node; `expected_by` says which. The page is also fetched straight from this machine (`direct_address`). `ok` is false when the route is down, the fetch fails, the address matches neither, nothing can prove it (an empty list never passes on its own), or the route's address is this machine's own, so the exit node cannot be told apart. When the page cannot be fetched from this machine, `direct_note` says why, and only an address in `expect_addresses` still passes.";
 const USE_DESC: &str = "Send an egress route through one of its exit nodes by hand, whatever its order says, for hold_minutes (default 60); exit_node null hands the route back to its settings. The address the route's traffic leaves from changes; while that node is down the route stays down. A locked route is refused.";
 const EXIT_NODES_DESC: &str = "The exit nodes an egress route can use: the devices its own node sees offering themselves as one, whether each is online or in use, and under which name the route lists it. For choosing what to put into the route's `exit_nodes`. `reason` says why when the route's node could not be asked; an empty list without it means that no device offers itself.";
-const ON_CHANGED_DESC: &str = "Called with an egress route's state whenever it changes (up or down, exit node, reason). Observe it; only this worker calls it.";
+const ON_CHANGED_DESC: &str = "Called with an egress route's state whenever it changes (up or down, exit node, reason). Only this worker calls it. Observe first, then read `tailscale::egress::status` once because earlier changes are not replayed. Skip an `event_id` you have already handled.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RouteInput {
@@ -126,7 +126,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ListInput, ListOutput>(routes::LIST_ID, routes::LIST_DESC),
         spec::<SetInput, RouteSummary>(routes::SET_ID, routes::SET_DESC),
         spec::<RemoveInput, RemoveOutput>(routes::REMOVE_ID, routes::REMOVE_DESC),
-        spec::<RouteState, RouteState>(ON_CHANGED_ID, ON_CHANGED_DESC),
+        spec::<RouteChanged, RouteChanged>(ON_CHANGED_ID, ON_CHANGED_DESC),
     ]
 }
 
@@ -136,14 +136,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
 pub fn register_event(iii: &IIIClient) -> Emit {
     let function = iii.register_function(
         ON_CHANGED_ID,
-        RegisterFunction::new(|event: serde_json::Value| Ok::<_, Error>(event))
+        RegisterFunction::new(|event: RouteChanged| Ok::<_, Error>(event))
             .description(ON_CHANGED_DESC)
-            .request_format(
-                serde_json::to_value(schemars::schema_for!(RouteState)).unwrap_or_default(),
-            )
-            .response_format(
-                serde_json::to_value(schemars::schema_for!(RouteState)).unwrap_or_default(),
-            )
             .private(),
     );
     let iii = iii.clone();
@@ -162,9 +156,10 @@ pub fn register_event(iii: &IIIClient) -> Emit {
             }
         }
     });
-    Arc::new(move |state: RouteState| {
+    Arc::new(move |event: RouteChanged| {
         if function.is_observed() {
-            let _ = changes.send(serde_json::to_value(&state).unwrap_or_default());
+            let payload = serde_json::to_value(event).expect("a route change serializes");
+            let _ = changes.send(payload);
         }
     })
 }

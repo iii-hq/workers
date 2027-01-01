@@ -36,6 +36,7 @@ qrcode = "0.14"
 url = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks"] }
 sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
 
 # Signals to an egress route's daemon, and its parent-death signal on Linux.
 [target.'cfg(unix)'.dependencies]

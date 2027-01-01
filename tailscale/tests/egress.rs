@@ -19,7 +19,7 @@ use tailscale::config::WorkerConfig;
 use tailscale::egress::config::{OnDown, RouteConfig};
 use tailscale::egress::exit_address::ExpectedBy;
 use tailscale::egress::functions::{self, RouteInput};
-use tailscale::egress::{Egress, RouteState};
+use tailscale::egress::{Egress, RouteChanged, RouteState};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -113,7 +113,7 @@ async fn rig_with(
     let egress = Arc::new(Egress::new(
         shared.clone(),
         stand_in::engine(engine.clone()),
-        Arc::new(move |state| sink.lock().unwrap().push(state)),
+        Arc::new(move |event| sink.lock().unwrap().push(event.state)),
     ));
     Rig {
         egress,
@@ -266,6 +266,61 @@ async fn a_route_signs_in_takes_its_exit_node_and_only_then_carries_traffic() {
     assert_eq!(ups.first(), Some(&false));
     assert!(ups.contains(&true));
     assert_eq!(ups.last(), Some(&false));
+}
+
+#[tokio::test]
+async fn a_repeated_state_gets_a_new_id_but_a_repeated_delivery_keeps_it() {
+    let mut config = WorkerConfig::default();
+    let mut route = RouteConfig {
+        exit_nodes: vec!["home".into()],
+        socks5_port: route_port(),
+        ..RouteConfig::default()
+    };
+    // An unknown setting changes the reason while the route stays down, keeping `since`.
+    route.others.insert("first".into(), json!(true));
+    config.egress.routes.insert("home".into(), route);
+    let shared = config.into_shared();
+    let (send, events) = std::sync::mpsc::channel();
+    let worker = || {
+        let send = send.clone();
+        Egress::new(
+            shared.clone(),
+            stand_in::engine(Default::default()),
+            Arc::new(move |event| send.send(event).unwrap()),
+        )
+    };
+    let egress = worker();
+    egress.tick().await;
+    let first = events.try_recv().unwrap();
+    let mut state = json!(egress.state("home").unwrap());
+    assert!(state.get("event_id").is_none());
+    assert!(!first.event_id.is_empty());
+    state["event_id"] = json!(first.event_id);
+    assert_eq!(json!(first), state);
+    let delivered: RouteChanged = serde_json::from_value(state.clone()).unwrap();
+    assert_eq!(json!(delivered), state);
+
+    let original = shared.load_full();
+    let mut changed = (*original).clone();
+    let route = changed.egress.routes.get_mut("home").unwrap();
+    route.others = [("second".into(), json!(true))].into();
+    shared.store(Arc::new(changed));
+    egress.tick().await;
+    let second = events.try_recv().unwrap();
+    shared.store(original);
+    egress.tick().await;
+    let third = events.try_recv().unwrap();
+    assert_eq!(first.state, third.state);
+    assert_ne!(first.event_id, second.event_id);
+    assert_ne!(second.event_id, third.event_id);
+    assert_ne!(first.event_id, third.event_id);
+
+    egress.shutdown().await;
+    let restarted = worker();
+    restarted.tick().await;
+    let next = events.try_recv().unwrap();
+    assert_ne!(first.event_id, next.event_id);
+    restarted.shutdown().await;
 }
 
 #[tokio::test]

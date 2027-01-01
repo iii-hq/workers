@@ -1,5 +1,5 @@
 {
-  "description": "Called with an egress route's state whenever it changes (up or down, exit node, reason). Observe it; only this worker calls it.",
+  "description": "Called with an egress route's state whenever it changes (up or down, exit node, reason). Only this worker calls it. Observe first, then read `tailscale::egress::status` once because earlier changes are not replayed. Skip an `event_id` you have already handled.",
   "function_id": "tailscale::egress::on-changed",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -108,7 +108,7 @@
         "type": "object"
       }
     },
-    "description": "Where a route stands, as `tailscale::egress::status` reports it.",
+    "description": "An egress route's state when it changed.",
     "properties": {
       "cause": {
         "allOf": [
@@ -125,6 +125,10 @@
       "daemon": {
         "description": "The route's own `tailscaled` runs (it starts nothing while its node has no state yet and its auth key is missing).",
         "type": "boolean"
+      },
+      "event_id": {
+        "description": "Identifies this change, including when it is delivered again.",
+        "type": "string"
       },
       "exit_node": {
         "allOf": [
@@ -179,6 +183,7 @@
       "cause",
       "confined",
       "daemon",
+      "event_id",
       "exit_node",
       "listening",
       "proxy",
@@ -186,7 +191,7 @@
       "since",
       "up"
     ],
-    "title": "RouteState",
+    "title": "RouteChanged",
     "type": "object"
   },
   "response_schema": {
@@ -296,7 +301,7 @@
         "type": "object"
       }
     },
-    "description": "Where a route stands, as `tailscale::egress::status` reports it.",
+    "description": "An egress route's state when it changed.",
     "properties": {
       "cause": {
         "allOf": [
@@ -313,6 +318,10 @@
       "daemon": {
         "description": "The route's own `tailscaled` runs (it starts nothing while its node has no state yet and its auth key is missing).",
         "type": "boolean"
+      },
+      "event_id": {
+        "description": "Identifies this change, including when it is delivered again.",
+        "type": "string"
       },
       "exit_node": {
         "allOf": [
@@ -367,6 +376,7 @@
       "cause",
       "confined",
       "daemon",
+      "event_id",
       "exit_node",
       "listening",
       "proxy",
@@ -374,7 +384,7 @@
       "since",
       "up"
     ],
-    "title": "RouteState",
+    "title": "RouteChanged",
     "type": "object"
   }
 }
