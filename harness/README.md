@@ -3845,7 +3845,10 @@ function runs without asking when it is given no arguments: one the gate would a
 about, or cannot answer for, is not observed. Before each delivery the question is
 whether the gate allows that very call: it is given its arguments, as a rule can
 allow only some (its `args`). Both times a function that only the gate's policy
-function allows counts as one it asks about (`approval::evaluate`). A call it does
+function allows counts as one it asks about (`approval::evaluate`). That function
+is asked at each delivery no rule decides, so it must not itself call a function
+that a conversation observes and no rule decides: the harness would ask about that
+call too, and about the next, until the observer is removed. A call the gate does
 not allow is held back, with one entry in the timeline that says why, and the
 observer stays. So is a call whose arguments are not known, because they are a list
 or a plain value or because the source delivers itself (`onObservationDeliver`),
