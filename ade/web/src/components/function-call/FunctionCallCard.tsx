@@ -696,6 +696,18 @@ function argsPreview(input: unknown): string | null {
   return entries.map(([k, v]) => `${k}: ${fmt(k, v)}`).join(', ')
 }
 
+/**
+ * What a worker wrote. The bar beside it shows where it ends: a
+ * quotation mark could be part of the text.
+ */
+function TheirWords({ children }: { children: string }) {
+  return (
+    <blockquote className="border-l-2 border-ink-faint pl-2 text-ink [overflow-wrap:anywhere]">
+      <bdi>{children}</bdi>
+    </blockquote>
+  )
+}
+
 export function FunctionCallCard({
   message,
   defaultOpen,
@@ -774,6 +786,7 @@ export function FunctionCallCard({
       ? (rawInput as { _streaming: string })._streaming
       : undefined
   const filesystemAccess = pending ? message.filesystemAccess : undefined
+  const described = pending && !filesystemAccess ? message.described : undefined
   const [open, setOpen] = useState(!!defaultOpen || pending)
   const [loadFailed, setLoadFailed] = useState(false)
   // Once per open, not per parent render (the parent hands over a fresh
@@ -1098,6 +1111,16 @@ export function FunctionCallCard({
         />
       ) : null}
 
+      {described ? (
+        <div
+          className="chat-tool-row__body flex flex-col gap-1 px-3 py-2.5 font-inter text-body text-ink-faint [overflow-wrap:anywhere]"
+          data-described=""
+        >
+          <p>How the worker of {message.functionId} describes it:</p>
+          <TheirWords>{described}</TheirWords>
+        </div>
+      ) : null}
+
       {open && unloaded ? (
         <div className="chat-tool-row__body">
           {loadFailed ? (
@@ -1236,7 +1259,7 @@ export function FunctionCallCard({
             {message.namespace
               ? `Execution is paused until you approve or deny this call in namespace ${message.namespace}.`
               : 'Execution is paused until you approve or deny this call.'}
-            {onAlwaysAllow ? (
+            {onAlwaysAllow && !message.eachTime ? (
               <>
                 {' Approve always also allows every later call of '}
                 <span className="font-geist-mono text-xs wrap-anywhere text-ink">
@@ -1268,7 +1291,7 @@ export function FunctionCallCard({
             >
               {submitting === 'deny' ? 'denying…' : 'deny'}
             </Button>
-            {onAlwaysAllow ? (
+            {onAlwaysAllow && !message.eachTime ? (
               <AlwaysAllowButton
                 // An open confirmation is for the request it was opened on.
                 key={message.pendingAt}

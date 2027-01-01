@@ -38,6 +38,18 @@ const fcallPendingSingle: FCallType = {
   createdAt: Date.now(),
 }
 
+const fcallPendingDescribed: FCallType = {
+  id: 'f0c',
+  role: 'function-call',
+  functionId: 'mail::empty-mailbox',
+  input: { mailbox: 'archive-2024' },
+  described:
+    'Deletes every message in a mailbox for good. Nothing brings them back, not even a backup of the mailbox.',
+  eachTime: true,
+  pendingApproval: true,
+  createdAt: Date.now(),
+}
+
 const fcallPendingMulti: FCallType = {
   id: 'f0b',
   role: 'function-call',
@@ -257,6 +269,11 @@ export const PendingSingleArg: Story = {
 export const PendingMultiArg: Story = {
   name: 'awaiting permission (multi arg)',
   args: { message: fcallPendingMulti },
+}
+
+export const PendingDescribed: Story = {
+  name: "awaiting permission (with the worker's line)",
+  args: { message: fcallPendingDescribed },
 }
 
 export const Running: Story = {

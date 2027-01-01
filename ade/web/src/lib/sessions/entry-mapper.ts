@@ -1530,6 +1530,8 @@ export function applyEntryUpsert(
       pendingApproval: existing.pendingApproval,
       sessionId: existing.sessionId ?? segment.sessionId,
       namespace: existing.namespace ?? segment.namespace,
+      eachTime: existing.eachTime,
+      described: existing.described,
       filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
       pendingAt: existing.pendingAt,
       resultEntryId: existing.resultEntryId ?? segment.resultEntryId,

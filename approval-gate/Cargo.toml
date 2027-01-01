@@ -33,6 +33,8 @@ opentelemetry = { version = "0.32", default-features = false }
 schemars = "0.8"
 base64 = "0.22"
 regex = "1"
+# Splits a command line as the `ide` worker does before it runs it.
+shell-words = "1"
 
 [features]
 # Test-only seam: exposes `testkit` (engine bootstrap for the engine-backed

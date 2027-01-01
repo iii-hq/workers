@@ -28,6 +28,8 @@ export const GENERAL_ANCHOR = {
   permissions: 'settings-general-permissions',
   defaultMode: 'settings-general-default-mode',
   allowlist: 'settings-general-allowlist',
+  alwaysAsk: 'settings-general-always-ask',
+  needsNoHuman: 'settings-general-needs-no-human',
   workspace: 'settings-general-workspace',
   newChat: 'settings-general-new-chat',
   tabLimit: 'settings-general-tab-limit',
@@ -276,7 +278,7 @@ const PERMISSION_FIELDS: SettingsSearchField[] = [
     label: 'Default permission mode',
     trail: ['Permissions'],
     description:
-      'Manual always asks. Auto runs allowlisted functions. Full never asks.',
+      "Manual asks unless one of your rules allows the call. Auto also runs allowlisted functions. Both ask when a function's worker wants a person. Full still asks about what you list under Always ask me.",
     keywords: ['manual', 'auto', 'full', 'approval', 'approve'],
     anchor: A.defaultMode,
   },
@@ -288,6 +290,24 @@ const PERMISSION_FIELDS: SettingsSearchField[] = [
     keywords: ['allow list', 'approval', 'approve'],
     anchor: A.allowlist,
     fallbackAnchor: A.defaultMode,
+  },
+  {
+    key: 'always-ask',
+    label: 'Always ask me',
+    trail: ['Permissions'],
+    description: 'Functions that wait for you, in every mode.',
+    keywords: ['approval', 'approve', 'confirm', 'hold', 'always_ask'],
+    anchor: A.alwaysAsk,
+    fallbackAnchor: A.permissions,
+  },
+  {
+    key: 'needs-no-human',
+    label: "Ignore a worker's mark",
+    trail: ['Permissions'],
+    description: 'Functions whose worker says they need a person.',
+    keywords: ['approval', 'ask', 'needs_human', 'needs_no_human'],
+    anchor: A.needsNoHuman,
+    fallbackAnchor: A.permissions,
   },
 ]
 

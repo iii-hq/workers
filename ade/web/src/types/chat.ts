@@ -314,6 +314,10 @@ export interface FunctionCallMessage extends BaseMessage {
   sessionId?: string
   /** Engine namespace of a held call — shown in the prompt and echoed on approval::resolve. */
   namespace?: string
+  /** No "always" covers this held call's function, so none is offered. */
+  eachTime?: boolean
+  /** How the held function's worker describes it — shown in the prompt. */
+  described?: string
   /**
    * Present when this pending call is a filesystem-access grant request rather
    * than a plain function-call approval — renders `FilesystemAccessPrompt`
@@ -601,6 +605,9 @@ export interface MessagePatch {
   functionCallId?: string
   sessionId?: string
   namespace?: string
+  /** No "always" covers this held call's function, so none is offered. */
+  eachTime?: boolean
+  described?: string
   filesystemAccess?: {
     requestedRoot: string
     attemptedPath?: string

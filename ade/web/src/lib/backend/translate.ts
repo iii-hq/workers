@@ -63,6 +63,8 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
           sessionId: record.session_id,
           pendingAt: record.pending_at,
           ...(record.namespace ? { namespace: record.namespace } : {}),
+          ...(record.each_time ? { eachTime: true } : {}),
+          ...(record.summary ? { described: record.summary } : {}),
           ...(accessRequest
             ? {
                 filesystemAccess: {

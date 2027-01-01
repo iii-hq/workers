@@ -363,6 +363,23 @@ describe.each(Object.entries(paths))(
         }),
       )
     })
+
+    it.each([
+      ['a new row', []],
+      ['the row the call has already', [row]],
+    ])('says on %s what the worker says of it', async (_what, messages) => {
+      const says = {
+        eachTime: true,
+        described: 'Empties the mailbox for good.',
+      }
+      await send(messages, { ...held, ...says })
+      if (messages.length > 0) expect(waitingRow()).toMatchObject(says)
+      else
+        expect(append).toHaveBeenCalledWith(
+          's-1',
+          expect.objectContaining({ pendingApproval: true, ...says }),
+        )
+    })
   },
 )
 

@@ -145,7 +145,7 @@ async fn resolve_record(
 
     // `never` is lifted by nothing, a person's allow included: a call whose
     // function was put in the floor while it waited is refused at release,
-    // as a redelivered step would be. With both floor lists empty this is
+    // as a redelivered step would be. With every floor list empty this is
     // never the case.
     let floor = match req.decision {
         ResolveDecision::Allow => floor_refusal(deps, &record).await,
@@ -473,7 +473,7 @@ async fn floor_refusal(deps: &Deps, record: &PendingApprovalRecord) -> Option<De
         Denial::FloorInvalid { error } => gate_unavailable_envelope(
             function_id,
             &format!(
-                "approval-gate cannot read its never / always_ask lists ({error}), so {function_id} is denied."
+                "approval-gate cannot read its never / always_ask / always_judge lists ({error}), so {function_id} is denied."
             ),
         ),
         // `floor_denial` gives only the three above.
@@ -662,12 +662,15 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "cmd": "ls" }),
+            each_time: false,
+            summary: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
             session_metadata: Some(serde_json::from_value(json!({ "owner": "u_1" })).unwrap()),
             depth: 0,
             assistant_excerpt: None,
+            policy_reason: None,
             kind: PendingKind::Function,
             access_request: None,
             approved: false,
@@ -690,12 +693,15 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "cmd": "ls" }),
+            each_time: false,
+            summary: None,
             pending_at: 200,
             session_title: None,
             session_description: None,
             session_metadata: Some(serde_json::from_value(json!({ "owner": "u_1" })).unwrap()),
             depth: 0,
             assistant_excerpt: None,
+            policy_reason: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {
                 requested_root: "/private/tmp".into(),
@@ -1445,12 +1451,15 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "path": requested_root }),
+            each_time: false,
+            summary: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
+            policy_reason: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {
                 requested_root: requested_root.to_string(),
