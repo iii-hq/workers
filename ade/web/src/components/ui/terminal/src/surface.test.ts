@@ -1005,7 +1005,9 @@ describe("GhosttyTerminalSurface visibility", () => {
     const harness = createHarness();
     const onSelectionChange = vi.fn();
     const onLinkActivate = vi.fn();
+    const onTouchMark = vi.fn();
     const surface = await harness.create({
+      onTouchMark,
       onSelectionChange,
       canActivateLink: () => true,
       onLinkActivate,
@@ -1036,7 +1038,37 @@ describe("GhosttyTerminalSurface visibility", () => {
     vi.advanceTimersByTime(500);
     harness.touch("pointerup", 5);
     expect(surface.getSelection()).toBe(address);
+    expect(onTouchMark).toHaveBeenLastCalledWith({ text: address, low: true });
+
+    // It stays whole while the finger is on it.
+    harness.touch("pointerdown", 5);
+    vi.advanceTimersByTime(500);
+    harness.touch("pointermove", 5, 2, 50);
+    harness.touch("pointerup", 5, 2, 50);
+    expect(surface.getSelection()).toBe(address);
+
+    // A tap only takes the mark away: no link opens, and no program hears of it.
+    surface.write("\x1b[?1000h\x1b[?1006h");
+    harness.onData.mockClear();
+    harness.touch("pointerdown", 5);
+    harness.touch("pointerup", 5);
+    expect(surface.getSelection()).toBe("");
+    expect(harness.onData).not.toHaveBeenCalled();
+    harness.touch("pointerdown", 5);
+    harness.touch("pointerup", 5);
+    expect(harness.onData).toHaveBeenCalled();
     expect(onLinkActivate).not.toHaveBeenCalled();
+  });
+
+  it("marks a path under a finger, not the sentence it stands in", async () => {
+    const harness = createHarness();
+    const surface = await harness.create({ validateLink: async () => true });
+    surface.write("/srv/app or a.json");
+    harness.flushFrame();
+    harness.touch("pointerdown", 5);
+    vi.advanceTimersByTime(500);
+    harness.touch("pointerup", 5);
+    expect(surface.getSelection()).toBe("/srv/app");
   });
 
   it("scrolls or taps with a finger that does not rest, and marks nothing", async () => {

@@ -202,7 +202,6 @@ export function createXtermFallback(
       return buffer.viewportY >= buffer.baseY
     },
     getSelection: () => (disposed ? '' : terminal.getSelection()),
-    clearSelection: () => terminal.clearSelection(),
     setTheme: (theme) => {
       if (!disposed) terminal.options.theme = xtermTheme(theme)
     },

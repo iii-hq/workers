@@ -630,6 +630,66 @@ describe('SharedTerminal', () => {
   })
 })
 
+describe('what a finger has marked', () => {
+  const address = { text: 'https://example.com', low: false }
+  const copy = () =>
+    container.querySelector<HTMLElement>('[data-terminal] > button')
+  const change = () => act(() => surfaces[0].options.onSelectionChange())
+  const finger = (mark = address) =>
+    act(() => {
+      surfaces[0].getSelection.mockReturnValue(mark.text)
+      surfaces[0].options.onSelectionChange()
+      surfaces[0].options.onTouchMark?.(mark)
+    })
+  const clipboard = (writeText: () => Promise<void>) =>
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+
+  it('is offered to copy, away from the finger, and then no longer marked', async () => {
+    const writeText = vi.fn(async () => {})
+    clipboard(writeText)
+    mount()
+    await surfaces[0].ready()
+    // A mouse's mark, or a found match, has its own ways.
+    surfaces[0].getSelection.mockReturnValue('other')
+    change()
+    expect(copy()).toBeNull()
+    finger({ ...address, low: true })
+    expect(copy()?.classList.contains('top-2')).toBe(true)
+    finger()
+    expect(copy()?.classList.contains('bottom-16')).toBe(true)
+    await act(async () => copy()?.click())
+    expect(writeText).toHaveBeenCalledWith(address.text)
+    expect(surfaces[0].clearSelection).toHaveBeenCalled()
+    change()
+    expect(copy()).toBeNull()
+  })
+
+  it('is no longer offered once output or a new start has taken it away', async () => {
+    const terminal = mount()
+    await surfaces[0].ready()
+    finger()
+    terminal.write('more')
+    expect(copy()).not.toBeNull()
+    surfaces[0].getSelection.mockReturnValue('')
+    act(() => terminal.write('\x1b[2J'))
+    expect(copy()).toBeNull()
+    finger()
+    act(() => terminal.reset())
+    expect(copy()).toBeNull()
+  })
+
+  it('stays there when it could not be copied, and says so', async () => {
+    clipboard(async () => Promise.reject(new Error('refused')))
+    document.execCommand = vi.fn(() => false)
+    mount()
+    await surfaces[0].ready()
+    finger()
+    await act(async () => copy()?.click())
+    expect(copy()?.textContent).toContain("Couldn't copy")
+    expect(surfaces[0].clearSelection).not.toHaveBeenCalled()
+  })
+})
+
 describe("the keys beside a phone's keyboard", () => {
   let sent: string[]
   let field: HTMLTextAreaElement
@@ -665,38 +725,6 @@ describe("the keys beside a phone's keyboard", () => {
     expect(bar()).not.toBeNull()
     act(() => field.blur())
     expect(bar()).toBeNull()
-  })
-
-  it('offers to copy what a finger has marked, and takes the mark away', async () => {
-    await open(true)
-    const writeText = vi.fn(async () => {})
-    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
-    const copy = () =>
-      [...container.querySelectorAll('button')].find(
-        (button) => button.textContent === 'Copy',
-      )
-    expect(copy()).toBeUndefined()
-    surfaces[0].getSelection.mockReturnValue('https://example.com')
-    const node = container.querySelector<HTMLElement>('[data-terminal]')
-    if (node) node.getBoundingClientRect = () => new DOMRect(0, 0, 400, 600)
-    // In the half where the finger is not.
-    for (const [clientY, where] of [
-      [20, 'bottom-16'],
-      [580, 'top-2'],
-    ] as const) {
-      const down = new MouseEvent('pointerdown', { clientY })
-      act(() => {
-        node?.dispatchEvent(down)
-        surfaces[0].options.onSelectionChange()
-      })
-      expect(copy()?.classList.contains(where)).toBe(true)
-    }
-    await act(async () => copy()?.click())
-    expect(writeText).toHaveBeenCalledWith('https://example.com')
-    expect(surfaces[0].clearSelection).toHaveBeenCalled()
-    surfaces[0].getSelection.mockReturnValue('')
-    act(() => surfaces[0].options.onSelectionChange())
-    expect(copy()).toBeUndefined()
   })
 
   it('stay away where there is a mouse', async () => {

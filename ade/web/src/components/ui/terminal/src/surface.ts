@@ -609,6 +609,14 @@ export interface TerminalSelectionClickSequence {
 const TERMINAL_LINK_DRAG_THRESHOLD_PX = 4;
 /** A finger that rests this long marks what is under it, as in Android's own texts. */
 const TOUCH_HOLD_MS = 500;
+/** In a lower terminal something over it has no half of its own. */
+const LEAST_HEIGHT_FOR_HALVES = 160;
+
+export interface TouchMark {
+  text: string;
+  /** The finger ended in the lower half. */
+  low: boolean;
+}
 
 export function advanceTerminalSelectionClickSequence(
   previous: TerminalSelectionClickSequence | null,
@@ -653,6 +661,9 @@ export interface GhosttyTerminalSurfaceOptions {
   readonly onReply: (data: string) => void;
   readonly onResize: (cols: number, rows: number) => void;
   readonly onSelectionChange: () => void;
+  /** A finger has marked this and is gone. Comes after its `onSelectionChange`; the next
+      one ends it. */
+  readonly onTouchMark?: (mark: TouchMark) => void;
   /* iii addition (not in T3's adapter): the viewport moved from its own scroll
      handling (wheel, touch, keyboard, scrollbar, scroll-to-bottom), so a host
      can show a "jump to bottom" affordance without polling isAtBottom(). */
@@ -1923,7 +1934,10 @@ export class GhosttyTerminalSurface {
     const { startX: clientX, startY: clientY } = touch;
     this.selectionClickSequence = null;
     this.clearSelection();
-    const range = this.linkAt(clientX, clientY, true)?.range;
+    // The shortest reading: a longer one may be a sentence, and nobody checks it here.
+    let link = this.findLinkAt(clientX, clientY);
+    while (link?.fallback) link = link.fallback;
+    const range = link?.range;
     const start = range && this.core.viewportPointToScreen(range.start.x, range.start.y);
     const end = range && this.core.viewportPointToScreen(range.end.x, range.end.y);
     if (range && start && end) {
@@ -2129,7 +2143,10 @@ export class GhosttyTerminalSurface {
       (cellScreen.y < base.start.y ||
         (cellScreen.y === base.start.y && cellScreen.x < base.start.x));
     const anchor = base === null ? anchorScreen : beforeBase ? base.end : base.start;
-    const end = range === null ? cellScreen : beforeBase ? range.screen.start : range.screen.end;
+    let end = range === null ? cellScreen : beforeBase ? range.screen.start : range.screen.end;
+    // A link holds several words: what it began with stays marked whole.
+    if (base && !beforeBase && (end.y < base.end.y || (end.y === base.end.y && end.x < base.end.x)))
+      end = base.end;
     this.selectionAnchorScreen = anchor;
     this.core.setSelection({ ...anchor, tag: 2 }, { ...end, tag: 2 });
     this.options.onSelectionChange();
@@ -2261,11 +2278,17 @@ export class GhosttyTerminalSurface {
         // No focus: it would bring up the keyboard over what was marked.
         this.setSelectionAutoscroll(0);
         this.options.onSelectionChange();
+        const text = this.getSelection();
+        const { top, height } = this.canvas.getBoundingClientRect();
+        const low = height < LEAST_HEIGHT_FOR_HALVES || event.clientY - top > height / 2;
+        if (text) this.options.onTouchMark?.({ text, low });
         return;
       }
       if (event.type === "pointercancel" || touch.moved) return;
       this.focus();
-      if (shouldReportTerminalMouse(this.core.isMouseTracking(), event)) {
+      // Only the mark goes: no program hears of this tap, and no link opens.
+      if (this.hasSelection()) this.clearSelection();
+      else if (shouldReportTerminalMouse(this.core.isMouseTracking(), event)) {
         this.sendMouse("press", ghosttyMouseButton(0), event);
         this.sendMouse("release", ghosttyMouseButton(0), event);
       } else {
