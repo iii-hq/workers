@@ -791,6 +791,17 @@ it('uses a decided send up, also when Enter was held', async () => {
   expect(claimDraftSend).toHaveBeenCalledTimes(1)
 })
 
+// Prevents: the same chat in a second view, with newer words, gets the old ones.
+it('says nothing of the words when only a file goes', async () => {
+  await render({ initialText: 'mine', initialAttachments: [plan] })
+  onTextChange.mockClear()
+  await click('remove plan.txt')
+  expect(onAttachmentsChange).toHaveBeenLastCalledWith([], { reason: 'remove' })
+  expect(onTextChange).not.toHaveBeenCalled()
+  await type('!')
+  expect(onTextChange).toHaveBeenCalledOnce()
+})
+
 it('leaves a draft that is only a file alone when a queue is browsed', async () => {
   await render({
     initialAttachments: [plan],
