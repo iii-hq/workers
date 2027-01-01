@@ -29,7 +29,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/shadcn/button'
 import { KeyCombo } from '@/components/ui/KeyCombo'
 import { Pressable } from '@/components/ui/Pressable'
 import { bindingsFor, hoverTitle } from '@/lib/keybindings/registry'
@@ -85,7 +85,7 @@ export function ExpandedPaneBar({
   return (
     <div className="flex h-7 shrink-0 items-center gap-2 px-3 text-xs text-ink-faint">
       <span>1 of {count} panels</span>
-      <Button variant="ghost" size="sm" onClick={onShowAll}>
+      <Button variant="quiet" size="sm" onClick={onShowAll}>
         Show all panels
         {key ? <KeyCombo binding={key} /> : null}
       </Button>
@@ -304,7 +304,7 @@ export function ResizeHandle({
         'relative hidden w-1.5 shrink-0 cursor-col-resize touch-none select-none focus-visible:outline-none sm:block',
         'after:absolute after:inset-y-0 after:left-1/2 after:w-0.5 after:-translate-x-1/2 after:rounded-full after:transition-colors',
         // Easier to grab than it is wide: 12 px, over the panes' edges.
-        'before:absolute before:inset-y-0 before:-inset-x-[3px] before:z-10',
+        'before:absolute before:inset-y-0 before:-inset-x-0.75 before:z-10',
         disabled && 'pointer-events-none cursor-default',
         motionState === 'entering' &&
           'workspace-panel-divider-enter pointer-events-none',

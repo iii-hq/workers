@@ -75,6 +75,22 @@ mod tests {
         unique_name(name, taken.iter().copied())
     }
 
+    /// The ADE tells by these names which of its own files a stored one is
+    /// (`ade/web/src/lib/attachments/stored-name.ts`), and lets go of a file
+    /// that is stored. Its tests read the same cases, so a change here changes
+    /// them there too.
+    #[test]
+    fn the_cases_the_ade_shares() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/stored-names.json")).unwrap();
+        for case in cases.as_array().unwrap() {
+            let taken = case["taken"].as_array().unwrap().iter();
+            let taken = taken.map(|name| name.as_str().unwrap());
+            let stored = unique_name(case["name"].as_str().unwrap(), taken);
+            assert_eq!(case["stored"], stored, "{case}");
+        }
+    }
+
     #[test]
     fn a_free_name_is_kept_and_a_taken_one_gets_the_next_number() {
         assert_eq!(named("report.pdf", &[]), "report.pdf");

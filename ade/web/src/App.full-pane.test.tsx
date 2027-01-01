@@ -12,6 +12,7 @@ import {
 } from '@/lib/chats-on-screen'
 import {
   expandPane,
+  fullPaneOf,
   noteClosing,
   showAllPanes,
   toggleFullPane,
@@ -190,6 +191,13 @@ it('belongs to its own workspace tab, and stays while another one is shown', asy
   expect(seen()).toEqual(['c', 'd'])
   await show(['a', 'b'])
   expect(seen()).toEqual(['b'])
+})
+
+it('does not fill another workspace tab whose panes have the same ids', async () => {
+  await show(['a', 'b'])
+  await act(() => expandPane(activeTab, 'b'))
+  expect(fullPaneOf(activeTab)).toBe('b')
+  expect(fullPaneOf({ ...activeTab, id: 'twin' })).toBeNull()
 })
 
 it('does not fill the tab again when its chat comes back', async () => {

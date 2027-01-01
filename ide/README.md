@@ -447,10 +447,11 @@ draft** swaps it with what you had typed before.
 - **Settings of a project or repository**: `scope` goes to `router::draft` as it is. The
   page sends `["project:<id>", "repo:<owner>/<name>"]`: the chat project whose
   folder holds the checkout (for a worktree, the main checkout) and the
-  repository of the remote `origin`. Without a harness, a project or such a remote
-  that part is left out. When it can't be read, Generate stops and says why: the
-  setting it would miss can name another model. The other ways to write don't
-  know a scope, so with `commit_messages.model` set it goes on without one.
+  repository of the remote `origin`, in small letters. Without a harness, a project
+  or such a remote that part is left out. When it can't be read, Generate stops and
+  says why: the setting it would miss can name another model. The other ways to
+  write don't know a scope, so it goes on without one when `commit_messages.model`
+  is set or the router has no `router::draft`.
 - **Protected files**: of a file `code.non_accessible_globs` protects, the page
   sends the name and not the content.
 - **Rules**: an imperative summary of at most 72 characters, an optional

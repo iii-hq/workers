@@ -593,6 +593,40 @@ describe('the panels of a chat’s sub-agents and side chats', () => {
     })
   })
 
+  it('are named in the order they stand, also when started at the same time', () => {
+    const all = { z: ide('i-z'), a: ide('i-a') }
+    const twins = (id: string) =>
+      id === 'z' || id === 'a' ? { parent: 'root', since: 5 } : undefined
+    const closed = { root: { at: 1, pages: ['ext:ide' as const] } }
+    const beside = (id: string) => twins(id)?.parent
+    expect(pagesElsewhere('root', closed, all, beside, twins)).toEqual([
+      { page: 'ext:ide', owner: 'a' },
+    ])
+    const drawn = projectTab(alone, all, showing('root').home, twins)
+    expect(tabPaneIds(drawn)).toEqual(['p-chat', 'i-a'])
+  })
+
+  it('leave a tab that is full as it is, and stay with their chat', () => {
+    const paneIds = ['p-chat', ...Array.from({ length: 63 }, (_, i) => `p${i}`)]
+    const full: WorkspaceTab = {
+      id: 'home',
+      columns: 64,
+      screens: ['chat', ...paneIds.slice(1).map((id) => `ext:${id}` as const)],
+      paneIds,
+    }
+    const state = { ...start(full), chatPanels: { root: ide('i-root') } }
+    const seen = projectTab(full, state.chatPanels, showing('root').home)
+    expect(tabPaneIds(seen)).toEqual(paneIds)
+    const after = inChatView(
+      (now) => ({
+        ...now,
+        tabs: now.tabs.map((t) => withPaneRemoved(t, 'p0')),
+      }),
+      { shown: showing('root'), asking: 'root', isShared },
+    )(state)
+    expect(after.chatPanels).toEqual(state.chatPanels)
+  })
+
   it('don’t change places when one of them is changed', () => {
     const wide = editBeside({ sub: ide('i-sub'), deep: ide('i-deep') }, (tab) =>
       withTabSizes(tab, [0.4, 0.6]),
