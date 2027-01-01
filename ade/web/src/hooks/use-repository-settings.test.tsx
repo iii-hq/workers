@@ -34,8 +34,8 @@ vi.mock('./use-chat-projects', () => ({
 }))
 
 interface Command {
-  cwd: string
-  command: string
+  cwd?: string
+  path?: string
 }
 
 let root: Root
@@ -64,28 +64,32 @@ beforeEach(() => {
   mocks.caps = { loaded: true, chatSettings: true, projects: true }
   mocks.call
     .mockReset()
-    .mockImplementation(async (_: string, { cwd, command }: Command) => {
-      if (cwd === '/gone')
-        throw new Error(
-          'S211: cwd not found: /gone: No such file or directory (os error 2)',
-        )
-      if (cwd === '/away') throw new Error('Nobody runs commands here.')
-      const failed = {
-        exit_code: 128,
-        stdout: '',
-        stderr: 'fatal: not a git repository',
+    .mockImplementation(async (name: string, { cwd, path }: Command) => {
+      const folder = cwd ?? path ?? ''
+      if (folder === '/away') throw new Error('Nobody runs commands here.')
+      if (name === 'shell::exec') {
+        if (folder === '/gone')
+          throw new Error(
+            'S211: cwd not found: /gone: No such file or directory (os error 2)',
+          )
+        const below: Record<string, string> = {
+          '/work': './api/.git\n./web/.git\n',
+          '/alone': './.git\n./vendor/ferry/.git\n',
+        }
+        return { exit_code: 0, stdout: below[folder] ?? '' }
       }
-      if (cwd.endsWith('/odd'))
-        return { ...failed, stderr: 'fatal: detected dubious ownership' }
-      if (cwd === '/work')
-        return command === 'find'
-          ? { exit_code: 0, stdout: './api/.git\n./web/.git\n' }
-          : failed
-      const name = cwd.split('/').at(-1)
-      return {
-        exit_code: 0,
-        stdout: `origin\tgit@github.com:Quay/${name}.git (fetch)\n`,
-      }
+      if (folder === '/gone')
+        throw new Error('S211: /gone: not found or not accessible')
+      if (folder === '/odd') throw new Error('GIT_FAILED: git ended with 128')
+      if (folder === '/work' || folder === '/alone')
+        return { repository: null, host: null, remotes: [] }
+      const repository = `Quay/${folder.split('/').at(-1)}`
+      const origin = { repository, host: 'github.com' }
+      if (folder === '/old/tides') return origin
+      const upstream = { repository: 'Quay/Ferry', host: 'github.com' }
+      const own = { repository: 'mira/ferry', host: 'github.com' }
+      if (folder === '/fork') return { ...own, remotes: [own, upstream] }
+      return { ...origin, remotes: [origin] }
     })
   queries = new QueryClient()
   root = createRoot(document.createElement('div'))
@@ -115,7 +119,7 @@ it('is the choice of the project that has a checkout of it', async () => {
   await show('quay/tides')
   expect(choice.settings?.merge_method).toBe('merge')
   // Only where a project says something of its own.
-  expect(mocks.call.mock.calls.map(([, { cwd }]) => cwd)).not.toContain(
+  expect(mocks.call.mock.calls.map(([, { path }]) => path)).not.toContain(
     '/other',
   )
 })
@@ -124,6 +128,30 @@ it('finds the checkouts below a folder that is none', async () => {
   mocks.projects = [{ id: 'p1', folders: ['/work'], ...rebase }]
   await show('quay/web')
   expect(choice.settings?.merge_method).toBe('rebase')
+})
+
+it('knows a fork by the repository it comes from, and asks for no address', async () => {
+  mocks.projects = [{ id: 'p1', folders: ['/fork'], ...rebase }]
+  await show('quay/ferry')
+  expect(choice.settings?.merge_method).toBe('rebase')
+  await show('mira/ferry')
+  expect(choice.settings?.merge_method).toBe('rebase')
+  expect(mocks.call.mock.calls.map(([name]) => name)).toEqual([
+    'shell::scm::repository',
+  ])
+})
+
+it('goes by origin where the worker doesn’t tell the others', async () => {
+  mocks.projects = [{ id: 'p1', folders: ['/old/tides'], ...rebase }]
+  await show('quay/tides')
+  expect(choice.settings?.merge_method).toBe('rebase')
+})
+
+it('takes nothing inside of a repository for the project’s own', async () => {
+  mocks.projects = [{ id: 'p1', folders: ['/alone'], ...rebase }]
+  await show('quay/ferry')
+  expect(choice.settings?.merge_method).toBe('merge')
+  expect(choice.isUnsure).toBe(false)
 })
 
 it('is the setting for all where two projects don’t agree', async () => {

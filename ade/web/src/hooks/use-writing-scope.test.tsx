@@ -53,27 +53,29 @@ beforeEach(() => {
   mocks.call
     .mockReset()
     .mockImplementation(
-      async (_: string, { cwd, command }: { cwd: string; command: string }) => {
-        if (cwd === '/away') throw new Error('Nobody runs commands here.')
-        if (cwd === '/odd')
-          return { exit_code: 128, stdout: '', stderr: 'dubious ownership' }
-        if (cwd === '/closed')
-          throw new Error('S211: cwd not found: /closed: Permission denied')
-        if (cwd === '/many' || cwd === '/some')
-          return command === 'find'
-            ? {
-                exit_code: 0,
-                stdout: Array.from(
-                  { length: cwd === '/many' ? 41 : 40 },
-                  (_, n) => `./${n}/.git\n`,
-                ).join(''),
-              }
-            : { exit_code: 128, stdout: '', stderr: 'not a git repository' }
-        if (cwd === '/slow') return { exit_code: null, stdout: '', stderr: '' }
-        return {
-          exit_code: 0,
-          stdout: `origin\tgit@github.com:Quay/${cwd.slice(1)}.git (fetch)\n`,
+      async (
+        name: string,
+        { cwd, path }: { cwd?: string; path?: string },
+      ): Promise<object> => {
+        const folder = cwd ?? path ?? ''
+        if (folder === '/away') throw new Error('Nobody runs commands here.')
+        const isSeveral = ['/many', '/some', '/shut'].includes(folder)
+        if (name === 'shell::exec') {
+          if (folder === '/closed')
+            throw new Error('S211: cwd not found: /closed: Permission denied')
+          const count = folder === '/many' ? 41 : folder === '/some' ? 40 : 2
+          const below = Array.from({ length: count }, (_, n) => `./${n}/.git\n`)
+          return { exit_code: 0, stdout: isSeveral ? below.join('') : '' }
         }
+        if (folder === '/odd') throw new Error('GIT_FAILED: git ended with 128')
+        if (folder === '/slow') throw new Error('GIT_FAILED: git took too long')
+        // One that is there, and can't be entered.
+        if (folder === '/closed' || folder === '/shut/1')
+          throw new Error(`S211: ${folder}: not found or not accessible`)
+        if (isSeveral) return { repository: null, host: null, remotes: [] }
+        const repository = `Quay/${folder.slice(1)}`
+        const origin = { repository, host: 'github.com' }
+        return { ...origin, remotes: [origin] }
       },
     )
   queries = new QueryClient()
@@ -109,7 +111,7 @@ it('reads no folder before somebody can write, nor for a project in Jira', async
   expect(await found.readScope()).toEqual([])
 })
 
-it.each(['/away', '/odd', '/slow', '/closed', '/many'])(
+it.each(['/away', '/odd', '/slow', '/closed', '/shut', '/many'])(
   'fails where %s can’t be read, unless the project is known anyway',
   async (folder) => {
     mocks.projects = [

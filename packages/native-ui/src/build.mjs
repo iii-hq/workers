@@ -22,6 +22,9 @@
  * `shareStrings: true` writes each string that is there many times once
  * (shared-strings.mjs).
  *
+ * What only some apps use of the `iii` object, the person's files
+ * (`iii.files`), is in the bundle only when the app has the words for it.
+ *
  * The bundle is written only after it passes, atomically (a temp file and a
  * rename), so the worker's III_<NS>_NATIVE_UI_WATCH poller never serves a
  * broken or half-written file. `watch: true` keeps rebuilding.
@@ -113,6 +116,7 @@ function dropTestTagsPlugin(_, { own }) {
 
 const RENDERER = '@iii-dev/native-ui/renderer'
 const GETTERS = '@iii-dev/native-ui/getters'
+const SDK = ['@iii-dev/native-ui', RENDERER, GETTERS]
 /** Whether a getter's own body reads what an arrow function would take from around it. */
 function readsItsOwn(getter) {
   let own = false
@@ -264,6 +268,31 @@ function withoutIconNames(source) {
 }
 
 /**
+ * Whether the app may ask for the person's files. Nobody calls `iii.files.pick` without writing `files` and `pick`
+ * somewhere, in the app or in a package it uses, so a bundle without both can do without that part; one that has them
+ * for something else keeps it, and so does one that doesn't build here: the build itself says why.
+ */
+async function mayPickFiles(options) {
+  try {
+    const { outputFiles } = await esbuild.build({
+      ...options,
+      ...{ plugins: [], external: [...SDK, 'solid-js'], jsx: 'preserve' },
+      ...{ write: false, minify: false, legalComments: 'none', logLevel: 'silent' },
+    })
+    return outputFiles.some(({ text }) => /\bfiles\b/.test(text) && /\bpick\b/.test(text))
+  } catch {
+    return true
+  }
+}
+
+/** iii.ts without `iii.files`: its parts are marked by comments, as the icons' names in widget.ts. */
+function withoutFiles(source) {
+  const parts = /^ *\/\/ <files>[\s\S]*?\/\/ <\/files>\n/gm
+  if (source.match(parts)?.length !== 2) throw new Error('iii.ts has not the two <files> parts')
+  return source.replace(parts, '')
+}
+
+/**
  * The esbuild plugin of the build: JSX through babel-preset-solid
  * (universal) and the SDK's own modules resolved from this package, so a
  * bundle always holds one renderer and one solid-js.
@@ -273,6 +302,7 @@ export function nativeUiPlugin({
   shortChildren = false,
   dropUnusedTypes = false,
   checkIcons = false,
+  dropUnusedFiles = false,
 } = {}) {
   return {
     name: 'iii-native-ui',
@@ -296,6 +326,17 @@ export function nativeUiPlugin({
         build.onLoad({ filter: /[\\/]widget\.ts$/ }, async (args) => {
           if (args.path !== join(pkgRoot, 'src', 'widget.ts')) return null
           return { contents: withoutIconNames(await readFile(args.path, 'utf8')), loader: 'ts' }
+        })
+      }
+      if (dropUnusedFiles) {
+        let used = true
+        // Each time, as the app may begin to ask for them while it is watched.
+        build.onStart(async () => {
+          used = await mayPickFiles(build.initialOptions)
+        })
+        build.onLoad({ filter: /[\\/]iii\.ts$/ }, async (args) => {
+          if (used || args.path !== join(src, 'iii.ts')) return null
+          return { contents: withoutFiles(await readFile(args.path, 'utf8')), loader: 'ts' }
         })
       }
       build.onLoad({ filter: /\.[jt]sx$/ }, async (args) => {
@@ -338,7 +379,7 @@ function esbuildOptions({ entry, ns, minify, checkIcons, ...asked }) {
     define: { 'process.env.NODE_ENV': '"production"', __IIIUI_NS__: JSON.stringify(ns) },
     legalComments: 'none',
     logLevel: 'silent',
-    plugins: [nativeUiPlugin({ ...asked, checkIcons })],
+    plugins: [nativeUiPlugin({ ...asked, checkIcons, dropUnusedFiles: true })],
   }
 }
 

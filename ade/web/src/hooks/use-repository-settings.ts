@@ -10,14 +10,17 @@ import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 import {
   isPlace,
   ownSettings,
+  type Remote,
   type RemotePlace,
   type RepositorySettings,
-  remotePlaces,
+  remotePlace,
   repositorySettings,
 } from '@/lib/repository-settings'
 
 /** A slow disk doesn't hold up a merge for long. */
 const TIMEOUT_MS = 4_000
+/** The `ide` worker gives git 4 seconds. */
+const REMOTES_MS = 5_000
 /** Repositories looked for below a folder that is none itself. */
 export const MOST_BELOW = 40
 
@@ -53,23 +56,22 @@ async function runIn(
   }
 }
 
-/** `null` where there is no repository. Fails when git can't say. */
+/**
+ * Where the remotes of a folder lead: nowhere also without a repository. An
+ * `ide` worker that doesn't tell all of them tells `origin`. Fails when git
+ * can't say.
+ */
 async function remotesIn(
   client: IiiClient,
-  cwd: string,
-): Promise<RemotePlace[] | null> {
-  // fsmonitor off: a repository's own config must not run a hook here.
-  const ran = await runIn(client, cwd, 'git', [
-    '--no-optional-locks',
-    '-c',
-    'core.fsmonitor=false',
-    'remote',
-    '-v',
-  ])
-  if (!ran) return null
-  if (ran.exit_code === 0) return remotePlaces(ran.stdout)
-  if (/not a git repository/i.test(ran.stderr)) return null
-  throw new Error(`git can't read ${cwd}.`)
+  path: string,
+): Promise<RemotePlace[]> {
+  const { repository, host, remotes } = await client.call<{
+    repository: string | null
+    host: string | null
+    remotes?: Remote[]
+  }>('shell::scm::repository', { path }, { timeoutMs: REMOTES_MS })
+  const origin = repository && host ? [{ repository, host }] : []
+  return (remotes ?? origin).map(remotePlace)
 }
 
 interface Below {
@@ -82,8 +84,12 @@ interface Below {
 
 /** Where the remotes of a folder lead, or those of the checkouts in it. */
 async function placesIn(client: IiiClient, folder: string): Promise<Below> {
-  const own = await remotesIn(client, folder)
-  if (own) return { places: own, isPart: false, isCrowded: false }
+  const own = await remotesIn(client, folder).catch((error: unknown) => {
+    // Gone or closed, which it doesn't tell apart: the command below does.
+    if (/\bS211\b/.test(errText(error))) return []
+    throw error
+  })
+  if (own.length > 0) return { places: own, isPart: false, isCrowded: false }
   // It ends with 1 for folders below that nobody here can enter: whoever
   // works in one of those doesn't do it from here.
   const below = await runIn(client, folder, 'find', [
@@ -101,9 +107,12 @@ async function placesIn(client: IiiClient, folder: string): Promise<Below> {
     '-prune',
     '-print',
   ])
-  const checkouts = (below?.stdout ?? '')
-    .split('\n')
-    .filter(Boolean)
+  const found = (below?.stdout ?? '').split('\n').filter(Boolean)
+  // It is a repository itself whose remotes lead nowhere: what is in it, such as
+  // a submodule, isn't the project's.
+  if (found.includes('./.git'))
+    return { places: [], isPart: false, isCrowded: false }
+  const checkouts = found
     .map(
       (path) =>
         `${folder}/${path.replace(/^\.\//, '').replace(/\/?\.git$/, '')}`,
@@ -114,7 +123,7 @@ async function placesIn(client: IiiClient, folder: string): Promise<Below> {
   )
   return {
     places: each.flatMap((one) =>
-      one.status === 'fulfilled' ? (one.value ?? []) : [],
+      one.status === 'fulfilled' ? one.value : [],
     ),
     isPart: isCrowded || each.some((one) => one.status === 'rejected'),
     isCrowded,

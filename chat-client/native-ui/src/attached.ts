@@ -1,0 +1,138 @@
+/**
+ * The files of a message that is being written. Each goes to the worker as soon as it was chosen, and the message names
+ * it by the id that it has there. The app sends them: nothing of what is in them comes here.
+ */
+import { createSignal, iii, type PickedFile } from '@iii-dev/native-ui'
+import { act, isError, say } from './api'
+import { size } from './rows'
+import { status } from './state'
+import { newId } from './uuid'
+
+/** As the worker has it, too. */
+export const MOST = 10
+
+export interface Attached extends Pick<PickedFile, 'id' | 'name' | 'mime' | 'size' | 'preview'> {
+  /** How much of it is there, 0 to 1. */
+  part: number
+  /** What the message names it by, once all of it is there. */
+  file: string | null
+  error: string | null
+}
+
+const [all, setAll] = createSignal<ReadonlyMap<string, readonly Attached[]>>(new Map())
+const picked = new Map<number, PickedFile>()
+const going = new Map<number, Promise<void>>()
+
+/** By the field: the thread or the conversation. */
+export const filesIn = (key: string) => all().get(key) ?? []
+const put = (key: string, files: readonly Attached[]) => setAll((was) => new Map(was).set(key, files))
+const change = (key: string, id: number, to: Partial<Attached>) =>
+  put(
+    key,
+    filesIn(key).map((f) => (f.id === id ? { ...f, ...to } : f)),
+  )
+
+/** An older app has no way to choose one. */
+export const canAttach = () => iii.env.catalog >= 11
+
+const WHY = {
+  too_many: `A message has at most ${MOST} files.`,
+  type: 'It can not be sent.',
+  too_big: '',
+  unreadable: 'It can not be read. A folder can not be sent.',
+}
+
+export const attach = (key: string, conversation: string) =>
+  act(async () => {
+    const max = MOST - filesIn(key).length
+    if (max < 1) throw new Error(WHY.too_many)
+    const maxBytes = status()?.max_file_bytes
+    const { files, refused } = await iii.files.pick({ max, maxBytes, preview: true })
+    const [no] = refused
+    if (no) {
+      const why = no.why === 'too_big' ? `It is larger than ${size(maxBytes ?? 0)}.` : WHY[no.why]
+      const more = refused.length > 1 ? ` ${refused.length - 1} more could not be taken.` : ''
+      iii.ui.toast(no.why === 'too_many' ? why : `${no.name}: ${why}${more}`, 'error')
+    }
+    for (const file of files) picked.set(file.id, file)
+    put(key, [
+      ...filesIn(key),
+      ...files.map(({ id, name, mime, size, preview }) => ({
+        id,
+        name,
+        mime,
+        size,
+        preview,
+        part: 0,
+        file: null,
+        error: size === 0 ? 'This is empty' : null,
+      })),
+    ])
+    for (const file of files) if (file.size > 0) send(key, conversation, file)
+  })
+
+function send(key: string, conversation: string, file: PickedFile) {
+  const { id } = file
+  const args = {
+    conversation,
+    upload: newId(),
+    name: '$name',
+    mime: '$mime',
+    width: '$width',
+    height: '$height',
+    data: '$data',
+    offset: '$offset',
+    more: '$more',
+  }
+  const go = async () => {
+    try {
+      const to = { fn: 'chat-client::file::add', args }
+      const added = await file.sendTo<{ file: { id: string } }>(to, { onProgress: (part) => change(key, id, { part }) })
+      picked.delete(id)
+      change(key, id, { file: added.file.id })
+    } catch (error) {
+      if (!isError(error, 'cancelled')) change(key, id, { error: say(error) })
+    }
+  }
+  going.set(id, go())
+}
+
+/** Takes one out of the message. */
+export function takeOut(key: string, id: number) {
+  put(
+    key,
+    filesIn(key).filter((f) => f.id !== id),
+  )
+  drop(id)
+}
+
+function drop(id: number) {
+  picked.get(id)?.drop()
+  picked.delete(id)
+  going.delete(id)
+}
+
+/** Once none of them is on its way any more: whether all are there. */
+export async function allThere(key: string): Promise<boolean> {
+  for (;;) {
+    const waits = filesIn(key).filter((f) => !f.file && !f.error)
+    if (waits.length === 0) return filesIn(key).every((f) => f.file)
+    await Promise.all(waits.map((f) => going.get(f.id)))
+  }
+}
+
+/** They go with a message: the field is empty again. `back` puts them there once more when it could not go. */
+export function takeFiles(key: string): { files: string[]; back: () => void } {
+  const files = filesIn(key)
+  put(key, [])
+  return {
+    files: files.flatMap((f) => f.file ?? []),
+    back: () => put(key, [...files, ...filesIn(key)]),
+  }
+}
+
+/** Another team, or none. */
+export function forgetFiles() {
+  for (const files of all().values()) for (const f of files) drop(f.id)
+  setAll(new Map())
+}

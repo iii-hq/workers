@@ -1249,6 +1249,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-caller-session"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "iii-config-client"
 version = "0.1.0"
 dependencies = [
@@ -2000,7 +2008,7 @@ dependencies = [
 
 [[package]]
 name = "provider-claude-code"
-version = "0.14.3"
+version = "0.14.7"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2012,6 +2020,7 @@ dependencies = [
  "hyper-util",
  "iii-attachment-download",
  "iii-attachment-names",
+ "iii-caller-session",
  "iii-sdk",
  "libc",
  "llm-router",
@@ -2040,7 +2049,7 @@ dependencies = [
 
 [[package]]
 name = "provider-command-code"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "clap",
  "futures",
@@ -2140,7 +2149,7 @@ dependencies = [
 
 [[package]]
 name = "provider-openai-codex"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "base64 0.22.1",
  "chrono",

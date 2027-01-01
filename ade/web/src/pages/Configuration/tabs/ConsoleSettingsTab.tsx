@@ -79,6 +79,7 @@ import { DiffsSection } from './DiffsSection'
 import { HarnessesSection } from './HarnessesSection'
 import { RepositoriesSection } from './RepositoriesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
+import { TerminalSessionsRow } from './TerminalSessionsRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
 const HARNESS_CONFIG_HASH = hashForWorkersConfiguration('llm-router')
@@ -484,6 +485,7 @@ export function ConsoleSettingsTab({
           {/* Beside the accounts: Claude Code's other setting
               (claude-code-skip-permissions §5). */}
           <SkipPermissionsRow />
+          <TerminalSessionsRow />
           {chatCaps.autocompact && chatCaps.chatSettings ? (
             <SettingsRow
               id={GENERAL_ANCHOR.autocompact}
