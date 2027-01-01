@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::stop::{StopRequest, handle_at as stop};
+use super::stop::{StopRequest, handle_by as stop};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
@@ -51,7 +51,7 @@ pub async fn handle(
     // Before the turn hears of the stop: it reads the queue once more as it
     // ends. The person wants it to stop, whatever becomes of the queue.
     // Noted first, for a send that is about to release what is held.
-    deps.cancels.note_stop(&req.session_id, asked_at);
+    deps.cancels.note_stop(&req.session_id, asked_at, None);
     let hold = async || {
         let held = crate::held_queue::hold_session(deps, &req.session_id, asked_at).await;
         if let Err(error) = &held {
@@ -75,7 +75,7 @@ pub async fn handle(
         turn_id: None,
         quiet_deadlines: true,
     };
-    let stopped = Box::pin(stop(deps, request, asked_at)).await?;
+    let stopped = Box::pin(stop(deps, request, asked_at, None)).await?;
     // Again for one whose turn was over by then.
     let held = match held_first {
         Some(held) => held,
