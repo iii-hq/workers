@@ -323,7 +323,7 @@
 
 [data-iii-ui='tailscale'] .ts-line {
   display: grid;
-  grid-template-columns: 18% 22% minmax(0, 1fr) 20%;
+  grid-template-columns: 28% minmax(0, 1fr) 20%;
   row-gap: calc(var(--spacing-gutter) / 4);
   align-items: center;
 }
@@ -339,17 +339,13 @@
   flex: none;
 }
 
-[data-iii-ui='tailscale'] .ts-line-from {
-  grid-column: 1;
-}
-
 [data-iii-ui='tailscale'] .ts-line-route {
-  grid-column: 2;
+  grid-column: 1;
   text-align: center;
 }
 
 [data-iii-ui='tailscale'] .ts-line-node {
-  grid-column: 3;
+  grid-column: 2;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -357,11 +353,10 @@
 }
 
 [data-iii-ui='tailscale'] .ts-line-result {
-  grid-column: 4;
+  grid-column: 3;
   padding-inline-start: calc(var(--spacing-gutter) / 2);
 }
 
-[data-iii-ui='tailscale'] .ts-line-from,
 [data-iii-ui='tailscale'] .ts-line-mark,
 [data-iii-ui='tailscale'] .ts-line-device,
 [data-iii-ui='tailscale'] .ts-line-end {
@@ -371,7 +366,6 @@
   color: var(--color-ink-faint);
 }
 
-[data-iii-ui='tailscale'] .ts-line-from::after,
 [data-iii-ui='tailscale'] .ts-line-node[data-used='true']::before,
 [data-iii-ui='tailscale'] .ts-line-end::before {
   content: '';
@@ -439,27 +433,18 @@
     grid-template-columns: 38% minmax(0, 1fr);
   }
 
-  [data-iii-ui='tailscale'] .ts-line-headings,
-  [data-iii-ui='tailscale'] .ts-line-from::after {
+  [data-iii-ui='tailscale'] .ts-line-headings {
     display: none;
   }
 
-  [data-iii-ui='tailscale'] .ts-line-from,
   [data-iii-ui='tailscale'] .ts-line-result {
-    order: -1;
-  }
-
-  [data-iii-ui='tailscale'] .ts-line-route {
-    grid-column: 1;
-  }
-
-  [data-iii-ui='tailscale'] .ts-line-node {
-    grid-column: 2;
-  }
-
-  [data-iii-ui='tailscale'] .ts-line-result {
-    grid-column: 2;
+    grid-area: 1 / 1 / auto / -1;
     padding: 0;
-    text-align: end;
+  }
+
+  /* Beside "Up", which is all it ever stands with. */
+  [data-iii-ui='tailscale'] .ts-line-detail {
+    grid-column-start: 2;
+    align-self: center;
   }
 }

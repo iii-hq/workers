@@ -1,11 +1,10 @@
 import { Badge } from '@iii-dev/console-ui'
-import { ArrowRight, CircleHelp, Globe, Lock, Network, Shield } from '@iii-workers/icons'
+import { ArrowRight, Globe, Lock, Network, Shield } from '@iii-workers/icons'
 import { routeLine, type RouteLineInput } from '../lib/route-line'
 
 export function RouteHeadings() {
   return (
     <div className="ts-line ts-line-headings" aria-hidden="true">
-      <span>From</span>
       <span className="ts-line-route">Route</span>
       <span className="ts-line-node">Exit node</span>
       <span className="ts-line-result">Result</span>
@@ -39,7 +38,6 @@ export function RouteLine({ route, expanded }: { route: RouteLineInput; expanded
     <div className="ts-line-summary">
       <div className="ts-line" role="img" aria-label={line.sentence}>
         {line.nodes.slice(0, line.main).map((node) => <ExitNode key={node.name} {...node} />)}
-        <span className="ts-line-from"><CircleHelp size={16} />Unknown</span>
         <span className="ts-line-route ts-line-name">{line.name}</span>
         {line.nodes.slice(line.main, line.main + 1).map((node) => <ExitNode key={node.name} {...node} />)}
         <span className="ts-line-result">
