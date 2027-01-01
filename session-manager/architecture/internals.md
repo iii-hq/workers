@@ -20,7 +20,8 @@ in-process.
 | [src/names.rs](../src/names.rs) | `unique_name`: an attachment's name, numbered when the session has it. Pure, unit-tested. |
 | [src/manifest.rs](../src/manifest.rs) | `--manifest` JSON for the registry publish pipeline; `default_config` mirrors `WorkerConfig::default()`. |
 | [src/types.rs](../src/types.rs) | Wire contracts: `Role`, `ContentBlock` (5 variants), `AgentMessage` (4 roles), `SessionEntry` (message/custom envelope), `SessionMeta`, `SessionStatus`, `CustomPayload`, `ArchivedFilter`, `SessionSize`, `metadata_matches` (subset-equality helper for `session::list`). All serde + `schemars::JsonSchema`; serde tags keep the JSON byte-compatible with the spec's TypeScript. |
-| [src/archive.rs](../src/archive.rs) | Archived conversations and tree sizes, over the metas one call loaded: `archived_at` / `is_child` / `keep_archived_at` (`set-meta` keeps the stored mark), `Forest` (parents through `parent_session_id`, else `side_chat_of`; `lineage` and `archived_ids`, each walk cycle-guarded and memoised), `tree_members` (children indexed by parent once per call, walked down from the targets only) + `tree_sizes` (each target's tree and the union, from one `stored_sizes` call). Pure, unit-tested. |
+| [src/archive.rs](../src/archive.rs) | Archived conversations and tree sizes, over the metas one call loaded: `archived_at` / `is_child`, `Forest` (parents through `parent_session_id`, else `side_chat_of`; `lineage` and `archived_ids`, each walk cycle-guarded and memoised), `tree_members` (children indexed by parent once per call, walked down from the targets only) + `tree_sizes` (each target's tree and the union, from one `stored_sizes` call). Pure, unit-tested. |
+| [src/stored_keys.rs](../src/stored_keys.rs) | `STORED_KEYS`: the metadata keys `set-meta` leaves as stored (`archived_at`, `context_kept`), and why. Pure. |
 | [src/error.rs](../src/error.rs) | `SessionError` — every variant renders as `code: message` with a stable `session/*` code; `From<SessionError> for Error` puts that string on the bus. |
 | [src/store/mod.rs](../src/store/mod.rs) | `SessionStore` trait (`attachment_owners` with a scanning default, `add_attachment` naming a new file, the uploads in parts with defaults that take none; `stored_sizes` stats a session's log and attachment files) + `StoredSize` + `StoreError` (maps to `session/storage`). |
 | [src/store/fs.rs](../src/store/fs.rs) | Filesystem backend (JSONL per session). |
@@ -107,8 +108,9 @@ one is a regression even if all types still line up):
    cause), `working` (phase detail), and `done` (terminal detail such as a
    user stop); `idle` clears it.
 8. **`set_meta` replaces `metadata` wholesale** when supplied (it is the
-   tenancy hook; merging would leak stale keys). An all-`None` request is a
-   silent no-op.
+   tenancy hook; merging would leak stale keys), all but the few keys of
+   [src/stored_keys.rs](../src/stored_keys.rs), which stay as stored. An
+   all-`None` request is a silent no-op.
 9. **Fork is copy-on-fork:** the root→`entry_id` path (including custom
    entries) is copied with fresh ids, structure preserved, revisions reset to
    0, original timestamps kept, source `metadata` copied (tenancy follows),

@@ -16,7 +16,6 @@ import {
   Row,
   Sheet,
   Show,
-  Spinner,
   Text,
   TextField,
 } from '@iii-dev/native-ui'
@@ -25,12 +24,12 @@ import type { DraftItem, Hit, Place, Scheduled } from '../api'
 import { act, call, say } from '../api'
 import { Ago, type Line, Lines, line, Tabs } from '../lines'
 import { lineOf, named } from '../names'
+import { glyphOf, Loading, type Look, lookOf, NO_LOOK, NotRead } from '../parts'
 import { conversation } from '../state'
 import { pickTime, place, WhenChips } from '../when'
 import { begun, keyOf, scheduled, setDraft, textIn } from '../writing'
 
 const PARTS = ['drafts', 'scheduled', 'sent'] as const
-const ICONS = { open: 'hash', private: 'lock', direct: 'users' } as const
 
 const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
 const where = (at: Pick<Place, 'title' | 'kind' | 'thread'> | null) =>
@@ -39,9 +38,9 @@ const where = (at: Pick<Place, 'title' | 'kind' | 'thread'> | null) =>
     : 'a conversation you are not in'
 
 /** A person is their picture; a channel, or several people, a tile. */
-const looks = (at: Pick<Place, 'title' | 'kind'> | null): Partial<Line> => {
-  if (!at) return { icon: 'message-circle' }
-  return at.kind === 'direct' && !at.title.includes(',') ? { who: at.title } : { icon: ICONS[at.kind] }
+const looks = (at: Pick<Place, 'conversation' | 'kind'> | null): Look => {
+  const c = conversation(at?.conversation ?? null)
+  return c ? lookOf(c) : { ...NO_LOOK, icon: at ? glyphOf(at.kind) : 'message-circle' }
 }
 
 /** The person is not in the conversation any more: the words are theirs still. The list may know it before the draft. */
@@ -68,7 +67,7 @@ const scheduledLine = (s: Scheduled) =>
 
 const sentLine = ({ message: m, title, kind }: Hit) =>
   line(m.id, lineOf(m), {
-    ...looks({ title, kind }),
+    ...looks({ conversation: m.conversation, kind }),
     subtitle: where({ title, kind, thread: m.thread }),
     at: m.at,
     to: { conversation: m.conversation, message: m.id, thread: m.thread ?? undefined },
@@ -310,19 +309,10 @@ export function DraftsPage(props: { params: JsonObject }) {
         />
       </Show>
       <Show when={at() === 2 && error()}>
-        <EmptyState
-          icon="circle-alert"
-          title="What you sent could not be read"
-          description={error() ?? ''}
-          actions={
-            <Button testTag="again" onPress={begin}>
-              Try again
-            </Button>
-          }
-        />
+        <NotRead title="What you sent could not be read" why={error()} onAgain={begin} />
       </Show>
       <Show when={at() === 2 && !error()}>
-        <Show when={sent()} fallback={<Spinner padding={32} />}>
+        <Show when={sent()} fallback={<Loading />}>
           <EmptyState
             icon="send"
             title="Nothing sent in the last 30 days"
@@ -335,7 +325,7 @@ export function DraftsPage(props: { params: JsonObject }) {
   return (
     <Page
       testTag="drafts-page"
-      title="Drafts & sent"
+      title="Drafts and sent"
       top={
         <Tabs
           of={[

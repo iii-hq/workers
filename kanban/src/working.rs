@@ -187,14 +187,19 @@ pub struct Worker {
 }
 
 /// Each session's last write of a plan: (session, profile it wrote as, when).
-fn plan_writes(plan: Option<&Plan>) -> impl DoubleEndedIterator<Item = (&str, &str, &str)> {
+pub(crate) fn plan_writes(
+    plan: Option<&Plan>,
+) -> impl DoubleEndedIterator<Item = (&str, &str, &str, bool)> {
     // One written by hand, or by none that is remembered, still says whose it is.
     let own = plan
         .filter(|plan| plan.writers.is_empty())
-        .and_then(|plan| Some((plan.session_id.as_deref()?, plan.by.as_str(), &*plan.at)));
+        .and_then(|plan| {
+            let session = plan.session_id.as_deref()?;
+            Some((session, plan.by.as_str(), &*plan.at, false))
+        });
     let writers = plan.into_iter().flat_map(|plan| &plan.writers);
     writers
-        .map(|writer| (&*writer.session_id, &*writer.by, &*writer.at))
+        .map(|writer| (&*writer.session_id, &*writer.by, &*writer.at, writer.known))
         .chain(own)
 }
 
@@ -207,7 +212,7 @@ fn last_written<'a>(board: &'a Board, sessions: &'a Sessions) -> HashMap<&'a str
             .iter()
             .filter(|entry| entry.kind != "ticket.created")
             .filter_map(|entry| Some((entry.session_id.as_deref()?, entry.at.as_str())))
-            .chain(plan_writes(plan).map(|(session_id, _, at)| (session_id, at)))
+            .chain(plan_writes(plan).map(|(session_id, _, at, _)| (session_id, at)))
             .map(move |(session_id, at)| (session_id, at, ticket))
     });
     let mut last: HashMap<&str, (&str, &Ticket)> = HashMap::new();
@@ -275,8 +280,8 @@ fn who(board: &Board, ticket: &Ticket, session_id: &str, owner: Option<&String>)
         .map(|entry| entry.actor.as_str())
         .chain(
             plan_writes(plan)
-                .filter(|(writer, _, _)| *writer == session_id)
-                .map(|(_, by, _)| by),
+                .filter(|(writer, ..)| *writer == session_id)
+                .map(|(_, by, ..)| by),
         )
         .chain(ticket.assignee.as_deref())
         // The name of a person is no profile's.
@@ -296,7 +301,7 @@ fn doing(
         .plan(&ticket.id)
         .filter(|plan| {
             let last = plan_writes(Some(plan)).next_back();
-            last.is_some_and(|(writer, _, _)| writer == session_id)
+            last.is_some_and(|(writer, ..)| writer == session_id)
         })
         .and_then(progress::doing);
     if let Some(words) = planned {
