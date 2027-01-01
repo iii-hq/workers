@@ -272,6 +272,10 @@ const FORBIDDEN: &[&str] = &[
     "secrets::on-config-change",
     "secrets::on-changed",
     "secrets::future-operation",
+    // A name with a machine in front is read as the harness reads it.
+    "laptop::secrets::resolve",
+    "laptop::secrets::form::fill",
+    "laptop::secrets::list::secrets::resolve",
 ];
 
 async fn denied<T: std::fmt::Debug>(
@@ -437,6 +441,10 @@ async fn ordinary_calls_still_reach_the_transport() {
         "secrets::get",
         "secrets::status",
         "secrets::detect",
+        "laptop::secrets::list",
+        "laptop::secrets::get",
+        "laptop::secrets::status",
+        "laptop::secrets::detect",
         "session::get",
         "session::list",
         "session::messages",
