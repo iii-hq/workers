@@ -173,55 +173,7 @@ export function saveNewChatNoProject(noProject: boolean): void {
   }
 }
 
-const NEW_CHAT_DRAFT_KEY = 'iii-chat-new-draft'
-const NEW_CHAT_DRAFT_NO_PROJECT_KEY = 'iii-chat-new-draft-no-project'
-
-/** What was typed in the new chat: a local draft with no session yet, so
-    nothing on the server holds it. Kept here to outlive the browser; once
-    the chat is sent, its session holds its draft. */
-export function loadNewChatDraft(): string {
-  try {
-    return localStorage.getItem(NEW_CHAT_DRAFT_KEY) ?? ''
-  } catch {
-    return ''
-  }
-}
-
-/** `noProject`: that chat was set to "No project", and still is when its text
-    comes back. */
-export function saveNewChatDraft(text: string, noProject = false): void {
-  try {
-    if (text) localStorage.setItem(NEW_CHAT_DRAFT_KEY, text)
-    else localStorage.removeItem(NEW_CHAT_DRAFT_KEY)
-    if (text)
-      localStorage.setItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY, noProject ? '1' : '0')
-    else localStorage.removeItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY)
-  } catch {
-    /* best-effort */
-  }
-}
-
-/** For a saved text. One from before this key existed went by the last pick:
-    it keeps the one of now, whatever is picked for other chats later. */
-export function loadNewChatDraftNoProject(): boolean {
-  try {
-    const saved = localStorage.getItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY)
-    if (saved !== null) return saved === '1'
-  } catch {
-    return false
-  }
-  const last = loadNewChatNoProject()
-  try {
-    localStorage.setItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY, last ? '1' : '0')
-  } catch {
-    /* best-effort */
-  }
-  return last
-}
-
 const DRAFT_TEXTS_KEY = 'iii-draft-texts'
-/** Unsent drafts remembered at most: the newest edits win. */
-const MAX_DRAFT_TEXTS = 20
 
 function loadDraftTexts(): Record<string, string> {
   try {
@@ -239,26 +191,10 @@ function loadDraftTexts(): Record<string, string> {
   }
 }
 
-/** What was typed in an unsent draft, by its id: a draft a column brings back after a reload keeps its edits. */
+/** What was typed in an unsent draft before unsent chats were kept whole
+    (`unsent-chats.ts`), by its id. Only read: nothing writes it any more. */
 export function loadDraftText(id: string): string | undefined {
   return loadDraftTexts()[id]
-}
-
-/** Remember (or, with no text, forget) an unsent draft's text under its id. */
-export function saveDraftText(id: string, text: string): void {
-  try {
-    const { [id]: _previous, ...rest } = loadDraftTexts()
-    const next = text ? { ...rest, [id]: text } : rest
-    const kept = Object.entries(next).slice(-MAX_DRAFT_TEXTS)
-    if (kept.length)
-      localStorage.setItem(
-        DRAFT_TEXTS_KEY,
-        JSON.stringify(Object.fromEntries(kept)),
-      )
-    else localStorage.removeItem(DRAFT_TEXTS_KEY)
-  } catch {
-    /* best-effort */
-  }
 }
 
 const EDGE_ADD_DISCOVERED_KEY = 'iii-edge-add-discovered'

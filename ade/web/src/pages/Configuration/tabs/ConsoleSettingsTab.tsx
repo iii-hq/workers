@@ -79,6 +79,7 @@ import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { ProjectsFolderRow } from './ProjectsFolderRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
+import { TerminalSessionsRow } from './TerminalSessionsRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
 const HARNESS_CONFIG_HASH = hashForWorkersConfiguration('llm-router')
@@ -476,6 +477,7 @@ export function ConsoleSettingsTab({
               (claude-code-skip-permissions §5). */}
           <SkipPermissionsRow />
           <ProjectsFolderRow />
+          <TerminalSessionsRow />
           {chatCaps.autocompact && chatCaps.chatSettings ? (
             <SettingsRow
               id={GENERAL_ANCHOR.autocompact}

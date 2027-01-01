@@ -6,13 +6,13 @@
  * 5a09406d4c, https://github.com/pingdotgg/t3code), changed for iii.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
  *
- * iii: a new chat is the unsent one there is, so that one is watched too.
+ * iii: a new chat is the blank one there is, so that one is watched too.
  */
 import { useRef } from 'react'
 import type { ScreenOption } from '@/components/workspace/use-screen-options'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
-import { unsentDraft } from '@/hooks/use-conversations'
+import { blankDraft } from '@/hooks/use-conversations'
 import { upsertSavedFolder } from '@/lib/backend/folders'
 import type { ChatProject } from '@/lib/backend/projects'
 import { hideSideChats } from '@/lib/chat-aside'
@@ -60,12 +60,14 @@ export function useAddProjectHost({
   host: AddProjectHost
   openExistingProject: (project: ChatProject) => void
 } {
-  const { conversations, active, shellAvailable } = useConversationsCtx()
+  const { conversations, active, shellAvailable, getDraftText } =
+    useConversationsCtx()
   const capabilities = useChatCapabilities(live)
   const { projects } = useChatProjects(live)
   const { projectsFolder } = useChatSettings(live)
-  const now = useRef({ conversations, projects, activeId: active?.id })
-  now.current = { conversations, projects, activeId: active?.id }
+  const state = { conversations, projects, activeId: active?.id, getDraftText }
+  const now = useRef(state)
+  now.current = state
 
   // A chat can move away and back before its project is ready, so every render
   // looks, not only the last one.
@@ -128,12 +130,20 @@ export function useAddProjectHost({
       },
       captureProjectOpen: () => {
         const { activeId } = now.current
-        // Without a chat it is for, a new one starts, and that is the unsent
+        // Without a chat it is for, a new one starts, and that is the blank
         // one there is already. By the time of the answer it can be another.
         const chatToTake = () =>
           chatId ??
-          unsentDraft(now.current.conversations, now.current.activeId ?? null)
-            ?.id ??
+          blankDraft(
+            now.current.conversations,
+            now.current.activeId ?? null,
+            (chat) =>
+              Boolean(
+                (
+                  now.current.getDraftText?.(chat.id) ?? chat.draftText
+                )?.trim() || chat.draftAttachments?.length,
+              ),
+          )?.id ??
           null
         const forChat = chatToTake()
         const request = Symbol()

@@ -20,11 +20,11 @@ it('knows a project archived for this visit when the browser stores nothing', as
   }
   const root = createRoot(document.createElement('div'))
   await act(async () => root.render(<Probe />))
-  await act(async () => list.toggleArchiveGroup('chat-project:api'))
+  await act(async () => list.archiveGroup('chat-project:api', true))
   expect([...loadArchivedGroups()]).toEqual(['chat-project:api'])
   // Stored again: what is stored counts, another window's too.
   full.mockRestore()
-  await act(async () => list.toggleArchiveGroup('chat-project:web'))
+  await act(async () => list.archiveGroup('chat-project:web', true))
   localStorage.clear()
   expect([...loadArchivedGroups()]).toEqual([])
   await act(async () => root.unmount())
@@ -43,7 +43,7 @@ it('takes what another window stored while no list was on screen', async () => {
   }
   const root = createRoot(document.createElement('div'))
   await act(async () => root.render(<Probe />))
-  await act(async () => list.toggleArchiveGroup('chat-project:api'))
+  await act(async () => list.archiveGroup('chat-project:api', true))
   await act(async () => root.unmount())
   // Nothing newer: what lasts this visit is still there.
   expect([...loadArchivedGroups()]).toEqual(['chat-project:api'])

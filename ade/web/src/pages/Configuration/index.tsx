@@ -55,6 +55,7 @@ import {
 } from '@/lib/configuration-family'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { useTerminalSessions } from '@/lib/terminal-sessions'
 import {
   useExtConfigForms,
   useUiAssetsStatus,
@@ -337,6 +338,7 @@ export function Configuration({
   const hasProjectsFolder =
     useChatSettings(getDefaultBackend().id === 'real').projectsFolder !==
     undefined
+  const terminalSessions = useTerminalSessions().ask !== null
   const chatSearch = useMemo(
     () => ({
       projects: chatCaps.projects,
@@ -346,6 +348,7 @@ export function Configuration({
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
       projectsFolder: hasProjectsFolder,
+      terminalSessions,
     }),
     [
       chatCaps.projects,
@@ -356,6 +359,7 @@ export function Configuration({
       chatCaps.autocompact,
       chatCaps.harnesses,
       hasProjectsFolder,
+      terminalSessions,
     ],
   )
   const searchIndex = useMemo(() => {

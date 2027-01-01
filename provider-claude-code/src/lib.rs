@@ -18,6 +18,7 @@ pub mod count_tokens;
 pub mod curated;
 pub mod discovery;
 pub mod errors;
+pub mod install;
 pub mod limits;
 pub mod manifest;
 pub mod profile;
