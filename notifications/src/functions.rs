@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::FunctionRef;
@@ -14,6 +15,7 @@ use tokio::sync::{Mutex, mpsc};
 use crate::bus::Bus;
 use crate::caller::Caller;
 use crate::chats::{Chat, Chats};
+use crate::configuration::Config;
 use crate::console::{Console, Presented};
 use crate::decide::{Event, Outcome, Presence, Sending, ToWay};
 use crate::desk::{Clock, Desk, now_ms};
@@ -24,7 +26,11 @@ use crate::ways::Catalogue;
 use crate::wire::{Notification, OWN_TOPICS, Shows, Urgency};
 use crate::words::{self, MAX_TEXT, MAX_TITLE};
 
+mod events;
 mod ways;
+
+pub(crate) use events::change;
+use events::{event, switched};
 
 pub use ways::*;
 
@@ -336,8 +342,9 @@ struct Switching {
 pub struct Notifications {
     bus: Arc<dyn Bus>,
     console: Console,
-    /// Questions keep their sound until the console says that they are meant.
+    /// The start option holds even when the setting is off.
     stay_loud: bool,
+    configured_loud: AtomicBool,
     pub desk: Desk,
     chats: Chats,
     catalogue: Catalogue,
@@ -403,6 +410,7 @@ impl Notifications {
         let (to_way, calls) = mpsc::unbounded_channel();
         Arc::new(Self {
             stay_loud,
+            configured_loud: AtomicBool::new(true),
             console,
             desk: Desk::new(bus.clone(), to_way, clock),
             chats: Chats::new(bus.clone()),
@@ -413,12 +421,9 @@ impl Notifications {
         })
     }
 
-    /// The only things told quietly are those an agent took the sound from.
-    fn told_as(&self, how: How) -> How {
-        match how {
-            How::Quiet if self.stay_loud => How::Loud,
-            how => how,
-        }
+    pub fn apply_config(&self, config: Config) {
+        self.configured_loud
+            .store(config.questions_stay_loud, Ordering::Relaxed);
     }
 
     /// The chat a call is about: an agent's own, else the one it names.
@@ -569,6 +574,12 @@ impl Notifications {
         };
         let of_chat = main.and_then(|id| settings.chats.get(id).cloned());
         let of_project = project.and_then(|id| settings.projects.get(id).cloned());
+        // Read once so both parts of the answer agree across a change.
+        let stay_loud = self.stay_loud || self.configured_loud.load(Ordering::Relaxed);
+        let told_as = |how| match how {
+            How::Quiet if stay_loud => How::Loud,
+            how => how,
+        };
         Ok(SettingsAnswer {
             session_id: main.map(str::to_string),
             chat: of_chat.map(|kept| shown(kept, own.as_deref() == main)),
@@ -577,9 +588,9 @@ impl Notifications {
             holds: Holds {
                 on: verdict.on,
                 by: verdict.by,
-                how: self.told_as(verdict.how),
+                how: told_as(verdict.how),
             },
-            questions: self.told_as(questions.how),
+            questions: told_as(questions.how),
         })
     }
 
@@ -743,11 +754,7 @@ impl Notifications {
             now: now.map(|kept| kept.entry).unwrap_or_default(),
             set_by,
         };
-        self.bus.emit(crate::bus::Event {
-            function_id: ON_SETTINGS_CHANGED_FN,
-            event: serde_json::json!(changed),
-            waits: true,
-        });
+        self.bus.emit(switched(ON_SETTINGS_CHANGED_FN, changed));
     }
 
     /// A yes in the console, on the line that says what an agent switched.
@@ -954,19 +961,4 @@ pub fn register(iii: &IIIClient, all: &Arc<Notifications>) -> Vec<FunctionRef> {
         event::<Changed>(iii, ON_CHANGED_FN, ON_CHANGED_DESCRIPTION),
         event::<SettingsChanged>(iii, ON_SETTINGS_CHANGED_FN, ON_SETTINGS_CHANGED_DESCRIPTION),
     ]
-}
-
-/// One of this worker's events: a private function whose handler returns what
-/// it is called with, which is what its observers observe.
-fn event<Told>(iii: &IIIClient, id: &'static str, description: &'static str) -> FunctionRef
-where
-    Told: DeserializeOwned + Serialize + JsonSchema + Send + 'static,
-{
-    iii.register_function(
-        id,
-        RegisterFunction::new(|event: Told| Ok::<_, Error>(event))
-            .description(description)
-            .metadata(titles::metadata(id))
-            .private(),
-    )
 }

@@ -14,7 +14,8 @@ const FREE: [&str; 5] = [
     "notifications::settings::get",
     "notifications::chat::set",
 ];
-const REFUSED: [&str; 14] = [
+const REFUSED: [&str; 15] = [
+    "notifications::on-config-change",
     "notifications::ways::list",
     "notifications::ways::set",
     "notifications::ways::quiet",
@@ -73,6 +74,10 @@ async fn no_function_is_forgotten() {
     let functions =
         iii_function_titles::registered(async |iii| iii_notifications::boot::start(iii, false))
             .await;
+    assert_eq!(
+        functions["notifications::on-config-change"]["internal"],
+        true
+    );
     for id in functions.keys() {
         let decided = FREE.iter().chain(&REFUSED).chain(&NO_RULE);
         assert!(decided.clone().any(|known| known == id), "{id}");

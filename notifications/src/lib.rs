@@ -5,6 +5,7 @@ pub mod boot;
 pub mod bus;
 pub mod caller;
 pub mod chats;
+pub mod configuration;
 pub mod console;
 pub mod decide;
 pub mod desk;

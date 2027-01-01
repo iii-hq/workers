@@ -20,6 +20,7 @@ path = "src/main.rs"
 [dependencies]
 iii-sdk = "=0.27.0"
 iii-helpers = "=0.27.0"
+iii-config-client = { path = "../crates/config-client" }
 # Says that a call came through the console.
 iii-console-token = { path = "../crates/console-token" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
@@ -38,6 +39,8 @@ chrono-tz = "0.10"
 url = "2"
 
 [dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+tokio-tungstenite = "0.28"
 iii-function-titles = { path = "../crates/function-titles" }
 serial_test = "3"
 tokio = { version = "1", features = ["test-util"] }

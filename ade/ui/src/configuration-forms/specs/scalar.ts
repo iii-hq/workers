@@ -574,6 +574,25 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
     ],
   },
   {
+    id: 'notifications',
+    title: 'Notifications',
+    description: 'What still rings when a chat goes quiet.',
+    sections: [
+      {
+        title: 'Quiet chats',
+        fields: [
+          toggle(
+            'questions_stay_loud',
+            'Keep questions loud',
+            'When an agent switches a chat off or you remove an exception in the chat, questions, approvals, failures and usage limits still ring until you silence them too in the console. If the worker started with --questions-stay-loud, they ring even with this switch off.',
+            { defaultValue: false },
+          ),
+        ],
+      },
+    ],
+    expectedFields: ['questions_stay_loud'],
+  },
+  {
     id: 'openwiki',
     title: 'OpenWiki',
     description: 'Wiki generation defaults.',

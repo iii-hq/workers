@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use iii_notifications::bus::{Answer, Bus, Event, Outgoing};
 use iii_notifications::caller::Caller;
+use iii_notifications::configuration::Config;
 use iii_notifications::console::Console;
 use iii_notifications::functions::{Notifications, SendRequest, Told};
 use iii_sdk::errors::Error;
@@ -134,6 +135,7 @@ impl World {
             ..Made::default()
         });
         let all = Notifications::new(made.clone(), "default".into(), console(), false);
+        all.apply_config(Config::default());
         Self { made, all }
     }
 
@@ -191,6 +193,28 @@ async fn an_agent_tells_the_person_on_the_device_they_are_at() {
         (&json!("show"), &json!("mac"))
     );
     assert_eq!(told[0]["notification"]["session_id"], "main");
+}
+
+fn event_id(event: &Value) -> &str {
+    event["event_id"].as_str().expect("an event id")
+}
+
+#[tokio::test]
+async fn asking_another_device_is_another_event_for_the_same_revision() {
+    let world = World::new();
+    let present = async |said: Value| {
+        let said = serde_json::from_value(said).unwrap();
+        world.all.present(program(), said).await.unwrap();
+    };
+    present(json!({ "device_id": "tablet", "used_at_ms_ago": 300_000 })).await;
+    world.here().await;
+    world.send(&program(), json!({ "title": "Hello" })).await;
+    present(json!({ "device_id": "mac", "gone": true })).await;
+    let told = world.made.told();
+    assert_eq!(told[0]["ring"], "mac");
+    assert_eq!(told[1]["ring"], "tablet");
+    assert_eq!(told[0]["notification"], told[1]["notification"]);
+    assert_ne!(event_id(&told[0]), event_id(&told[1]));
 }
 
 #[tokio::test]
@@ -697,7 +721,8 @@ async fn an_agents_off_leaves_questions_on_screen_until_the_person_says_yes() {
         .await
         .unwrap();
     assert_eq!(how(&world, "side", "needs-you").await, "quiet");
-    let at = world.made.told()[0]["set_by"]["at_ms"].as_i64().unwrap();
+    let switched = world.made.told();
+    let at = switched[0]["set_by"]["at_ms"].as_i64().unwrap();
     assert!(yes(at, "", program()).await.is_err());
     assert!(yes(at, TOKEN, agent("main")).await.is_err());
     assert_eq!(world.made.told(), [] as [Value; 0]);
@@ -709,7 +734,10 @@ async fn an_agents_off_leaves_questions_on_screen_until_the_person_says_yes() {
     );
     let answer = yes(at, TOKEN, program()).await.unwrap();
     assert_eq!(answer["chat"]["questions"], true);
-    assert_eq!(world.made.told()[0]["questions"], true);
+    let confirmed = world.made.told();
+    assert_eq!(confirmed[0]["questions"], true);
+    assert_eq!(confirmed[0]["set_by"]["at_ms"], at);
+    assert_ne!(event_id(&switched[0]), event_id(&confirmed[0]));
     assert_eq!(how(&world, "main", "failed").await, "silent");
     // The agent switches again, and nobody was asked about that.
     let but = json!({ "mode": "off", "except": [{ "topic": "a" }] });
@@ -741,27 +769,32 @@ async fn the_token_goes_nowhere() {
 /// console's word still silences them.
 #[tokio::test]
 async fn questions_stay_loud_until_the_console_says_that_they_are_meant() {
-    for (stay_loud, before) in [(false, "quiet"), (true, "loud")] {
+    for stay_loud in [false, true] {
         let mut world = World::new();
         world.all = Notifications::new(world.made.clone(), "default".into(), console(), stay_loud);
         let off = serde_json::from_value(json!({ "mode": "off" })).unwrap();
         let answer = json!(world.all.chat_set(agent("main"), off).await.unwrap());
-        assert_eq!(answer["questions"], before);
-        let how = async |topic: &str| {
-            let get = json!({ "session_id": "main", "topic": topic });
-            let get = serde_json::from_value(get).unwrap();
-            json!(world.all.settings_get(program(), get).await.unwrap())["holds"]["how"].clone()
-        };
-        for topic in ["needs-you", "failed", "limit"] {
-            assert_eq!(how(topic).await, before, "{topic} {stay_loud}");
+        assert_eq!(answer["questions"], "loud", "before the first read");
+        for questions_stay_loud in [false, true, false] {
+            world.all.apply_config(Config {
+                questions_stay_loud,
+            });
+            let expected = if stay_loud || questions_stay_loud {
+                "loud"
+            } else {
+                "quiet"
+            };
+            for topic in ["needs-you", "failed", "limit"] {
+                assert_eq!(how(&world, "main", topic).await, expected, "{topic}");
+            }
+            assert_eq!(how(&world, "main", "done").await, "silent");
         }
-        assert_eq!(how("done").await, "silent");
         let yes = json!({ "session_id": "main", "at_ms": answer["chat"]["set_by"]["at_ms"],
                           "console_token": TOKEN });
         let yes = serde_json::from_value(yes).unwrap();
         let answer = world.all.settings_questions(program(), yes).await.unwrap();
         assert_eq!(json!(answer)["questions"], "silent");
-        assert_eq!(how("needs-you").await, "silent");
+        assert_eq!(how(&world, "main", "needs-you").await, "silent");
     }
 }
 
@@ -909,6 +942,19 @@ async fn whoever_switches_it_on_makes_it_say_so() {
     // It is on already.
     away.set(program(), on).await.unwrap();
     assert!(away.calls().is_empty() && away.world.made.told().is_empty());
+}
+
+#[tokio::test]
+async fn switching_the_same_way_on_again_is_another_event() {
+    let away = Away::new().await;
+    away.on().await;
+    away.set(program(), json!({ "on": false })).await.unwrap();
+    away.on().await;
+    let told = away.world.made.told();
+    assert_eq!(told.len(), 3);
+    assert_ne!(event_id(&told[0]), event_id(&told[1]));
+    assert_ne!(event_id(&told[0]), event_id(&told[2]));
+    assert_ne!(event_id(&told[1]), event_id(&told[2]));
 }
 
 #[tokio::test]

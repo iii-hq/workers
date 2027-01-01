@@ -2,6 +2,7 @@
 version: 1
 
 rules:
+  - '!notifications::on-config-change'
   # What is open and what is on, as the state worker keeps it.
   - '!notifications::state::*'
   # What the person's devices say of themselves, and that the person closed one.

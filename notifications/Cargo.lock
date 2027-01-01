@@ -671,6 +671,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-config-client"
+version = "0.1.0"
+dependencies = [
+ "iii-sdk",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "iii-console-token"
 version = "0.1.0"
 dependencies = [
@@ -729,6 +741,8 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "clap",
+ "futures-util",
+ "iii-config-client",
  "iii-console-token",
  "iii-function-titles",
  "iii-helpers",
@@ -739,6 +753,7 @@ dependencies = [
  "serde_json",
  "serial_test",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
  "url",

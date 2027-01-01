@@ -1,5 +1,5 @@
 //! Boot sequence: the functions, which answer at once, the timer, and the
-//! observer of deleted chats.
+//! observers of settings and deleted chats.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,6 +13,7 @@ use serde_json::json;
 use tokio::task::JoinSet;
 
 use crate::bus::EngineBus;
+use crate::configuration;
 use crate::console::Console;
 use crate::functions::{self, Notifications};
 
@@ -63,6 +64,7 @@ pub fn start(iii: Arc<IIIClient>, stay_loud: bool) -> BootHandle {
     functions.push(register_session_deleted(&iii, &all));
 
     let mut tasks = JoinSet::new();
+    tasks.spawn(configuration::observe(&iii, &all, RETRY));
     tasks.spawn(all.clone().tell_ways());
     tasks.spawn(async move { all.desk.tend().await });
     let deleted = Source::function(ON_DELETED_FN).capture([Capture::Output]);

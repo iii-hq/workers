@@ -23,6 +23,7 @@ const EXPECTED_IDS = [
   'http',
   'memory',
   'memory-consolidate',
+  'notifications',
   'opencode',
   'openwiki',
   'pdf',
@@ -135,11 +136,11 @@ async function loadModelCatalog() {
   return import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
 }
 
-test('manifest covers the 38 worker-owned configuration entries', async () => {
+test('manifest covers the 39 worker-owned configuration entries', async () => {
   const manifest = await loadManifest()
   assert.doesNotThrow(() => manifest.validateWorkerConfigurationManifest())
-  assert.equal(manifest.workerConfigurationManifest.length, 38)
-  assert.equal(new Set(manifest.workerConfigurationIds).size, 38)
+  assert.equal(manifest.workerConfigurationManifest.length, 39)
+  assert.equal(new Set(manifest.workerConfigurationIds).size, 39)
   assert.deepEqual([...manifest.workerConfigurationIds].sort(), EXPECTED_IDS)
   assert.equal(manifest.workerConfigurationIds.includes('shell-ui'), false)
 })
@@ -156,6 +157,16 @@ test('entry registers every manifest id explicitly', async () => {
       `missing explicit registration for ${id}`,
     )
   }
+})
+
+test('Notifications has one switch, off by default', async () => {
+  const manifest = await loadManifest()
+  const spec = manifest.workerConfigurationSpecs.get('notifications')
+  assert.deepEqual(manifest.declaredFields(spec), ['questions_stay_loud'])
+  const field = spec.sections[0].fields[0]
+  assert.equal(field.kind, 'switch')
+  assert.equal(field.defaultValue, false)
+  assert.match(field.description, /--questions-stay-loud/)
 })
 
 test('acp-client edits a map of agents, each with a string map for env', async () => {

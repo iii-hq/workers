@@ -8,12 +8,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::{Mutex, Notify, mpsc};
 
-use crate::bus::{Bus, Event as Told};
+use crate::bus::Bus;
 use crate::decide::{Action, Event, Op, Outcome, State, ToWay, decide};
-use crate::functions::{Changed, ON_CHANGED_FN};
+use crate::functions::{Changed, ON_CHANGED_FN, change};
 use crate::refusal::{Refusal, UNAVAILABLE, UNKNOWN};
 use crate::settings::Settings;
 use crate::store::{Doc, Store};
@@ -228,11 +228,7 @@ impl Desk {
                 return;
             }
         };
-        self.bus.emit(Told {
-            function_id: ON_CHANGED_FN,
-            event: json!(changed),
-            waits: true,
-        });
+        self.bus.emit(change(ON_CHANGED_FN, changed));
     }
 
     pub async fn open(&self) -> Result<Vec<Notification>, Refusal> {

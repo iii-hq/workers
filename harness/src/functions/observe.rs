@@ -585,6 +585,7 @@ const NOTIFICATIONS_PERSONS: &[&str] = &[
     "notifications::settings::questions",
     "notifications::on-changed",
     "notifications::on-settings-changed",
+    "notifications::on-config-change",
     "notifications::on-session-deleted",
     "notifications::ways::list",
     "notifications::ways::set",

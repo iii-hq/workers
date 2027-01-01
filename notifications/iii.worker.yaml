@@ -9,4 +9,5 @@ bin: notifications
 tags: [notifications, notify, alerts, console, chat]
 description: Tells the person something with `notifications::send`, on the one device they are at. On, off, or only for what they named, per chat, project and overall.
 dependencies:
+  configuration: "latest"
   state: "latest"

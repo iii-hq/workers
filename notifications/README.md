@@ -59,8 +59,15 @@ That is what `harness::observe` takes (an observer with a `target` stays until i
 
 ## Configuration
 
-The worker has no configuration file. `NOTIFICATIONS_QUESTIONS_STAY_LOUD=true` (or `--questions-stay-loud`) keeps the sound
-of a chat's [questions](#questions) when its agent switches it off. What you are told is an entry for a chat, a project or everything:
+In **Settings → Workers → Notifications**, **Keep questions loud** is off at first. Save a change and it holds at once.
+The `configuration` worker keeps `questions_stay_loud` in the `notifications` entry (or the name in `III_CONFIG_NAME`).
+Starting with `NOTIFICATIONS_QUESTIONS_STAY_LOUD=true` or `--questions-stay-loud` keeps it on even when the switch is
+off. It leaves the saved setting alone.
+
+Notices still have to reach you when `configuration` is away, so the worker starts anyway and keeps
+[questions](#questions) loud until it can read the setting. If a later read fails, the last setting holds.
+
+What you are told is an entry for a chat, a project or everything:
 
 ```bash
 # Nothing from this chat but a failed build, and its questions.
@@ -96,14 +103,14 @@ it tells you of a chat, so "off" covers those too:
 | Switched off | Finished turns | Questions, approvals, failures, usage limits |
 | --- | --- | --- |
 | with **Off** in the console | silent | silent |
-| by an agent for its chat, or in the console by taking an exception away | silent | shown in an open console, without a sound |
+| by an agent for its chat, or in the console by taking an exception away | silent | shown in an open console, with sound if **Keep questions loud** is on |
 | in any other way | silent | as ever |
 
 An approval that nobody hears of holds up the work, so those are only silent when the console says so. After an agent
 switched its chat off, the line over the message box asks whether you mean them too. The chat's row says that it needs
-you all the same, and what still waits when you switch it on again is told then. With
-`NOTIFICATIONS_QUESTIONS_STAY_LOUD=true` an agent doesn't take their sound either: they ring as ever until the console
-says that they are meant. Without this worker, or when it does not answer, the harness tells you of everything.
+you all the same, and what still waits when you switch it on again is told then. With [Keep questions loud](#configuration)
+or the start option, questions, approvals, failures and usage limits still ring until you silence them too in the console.
+Without this worker, or when it does not answer, the harness tells you of everything.
 
 ## Which device
 
@@ -172,3 +179,7 @@ taken out, and what looks like a key or a password is hidden. That cannot catch 
 `notifications::on-changed` tells the consoles what to show and what to take back. It carries the words of every chat's
 notifications, so agents can't observe it. A console says that it is there with `notifications::present`, and that it
 showed one with `notifications::shown`.
+
+`notifications::on-settings-changed` tells them what was switched for a chat, a project or everything.
+`notifications::on-ways-changed` tells them when a way changes. All three carry an `event_id` that stays the same
+when the same change is delivered again.

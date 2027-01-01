@@ -195,6 +195,34 @@ async fn who_carries_an_agents_mark_speaks_for_no_device() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn the_same_chat_follows_the_notifications_setting_both_ways() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let mac = Console::open(&live, "mac").await;
+    a_chat(&mac.iii);
+    let off = json!({ "mode": "off" });
+    call_as_agent(&mac.iii, "notifications::chat::set", off)
+        .await
+        .unwrap();
+
+    let questions = async |how: &str| {
+        let get = json!({ "session_id": "s-1", "topic": "needs-you" });
+        let answer = call(&mac.iii, "notifications::settings::get", get).await;
+        let answer = answer.unwrap_or_default();
+        answer["questions"] == how && answer["holds"]["how"] == how
+    };
+    live.until("quiet by default", async || questions("quiet").await)
+        .await;
+    for (on, how) in [(true, "loud"), (false, "quiet")] {
+        let set = json!({ "id": "test-notifications", "value": { "questions_stay_loud": on } });
+        call(&mac.iii, "configuration::set", set).await.unwrap();
+        live.until(how, async || questions(how).await).await;
+    }
+}
+
 /// The timer, without a call that would wake it.
 #[tokio::test(flavor = "multi_thread")]
 #[serial]

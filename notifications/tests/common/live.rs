@@ -163,7 +163,11 @@ impl Live {
 
     pub fn start_worker(&mut self) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_notifications"));
-        command.arg("--url").arg(self.url());
+        command
+            .env("III_CONFIG_NAME", "test-notifications")
+            .env_remove("NOTIFICATIONS_QUESTIONS_STAY_LOUD")
+            .arg("--url")
+            .arg(self.url());
         self.worker = self.spawn("notifications", &mut command);
     }
 

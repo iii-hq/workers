@@ -17,8 +17,9 @@ struct Cli {
     config: Option<String>,
     #[arg(long, env = "III_URL", default_value = "ws://127.0.0.1:49134")]
     url: String,
-    /// Questions, approvals and failures of a chat keep their sound when its
-    /// agent switches it off, until the console says that they are meant too.
+    /// Keep questions, approvals, failures and usage limits loud when a chat
+    /// goes quiet, until you silence them too in the console. Turning off
+    /// questions_stay_loud in Settings cannot undo this option.
     #[arg(
         long,
         env = "NOTIFICATIONS_QUESTIONS_STAY_LOUD",

@@ -7,7 +7,7 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::Notifications;
+use super::{Notifications, switched};
 use crate::caller::Caller;
 use crate::decide::{Event, Op, Reached, ToWay};
 use crate::desk::now_ms;
@@ -160,11 +160,7 @@ impl Notifications {
                 now,
                 why,
             };
-            self.bus.emit(crate::bus::Event {
-                function_id: ON_WAYS_CHANGED_FN,
-                event: serde_json::json!(changed),
-                waits: true,
-            });
+            self.bus.emit(switched(ON_WAYS_CHANGED_FN, changed));
         }
         doubt.map_or(Ok(before), Err)
     }

@@ -46,6 +46,7 @@ export default function setup(host: Host) {
   host.configForms.register('http', configurationForm('http'))
   host.configForms.register('memory', configurationForm('memory'))
   host.configForms.register('memory-consolidate', configurationForm('memory-consolidate'))
+  host.configForms.register('notifications', configurationForm('notifications'))
   host.configForms.register('opencode', configurationForm('opencode'))
   host.configForms.register('openwiki', configurationForm('openwiki'))
   host.configForms.register('pdf', configurationForm('pdf'))
