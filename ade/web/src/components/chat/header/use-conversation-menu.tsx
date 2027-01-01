@@ -1,5 +1,6 @@
 import type { ComponentProps } from 'react'
 import type { ConversationMenuItems } from '@/components/sidebar/ConversationMenuItems'
+import { useUndoableList } from '@/components/sidebar/use-undoable-list'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatListArrangement } from '@/lib/chat-list-arrangement'
 import { projectGroupKeyOf } from '@/lib/conversation-groups'
@@ -22,14 +23,14 @@ export function useConversationMenu(
   const { available, loaded, projects } = useChatProjects(
     ctx?.backend?.id === 'real',
   )
-  const { pinned, togglePin } = usePinnedConversations()
-  const { archivedChats, archivedGroups, toggleArchiveChat } =
-    useChatListArrangement()
+  const pins = usePinnedConversations()
+  const filing = useChatListArrangement()
+  const undoable = useUndoableList(pins, filing)
+  const { archivedChats, archivedGroups } = filing
   if (!ctx || !conversation || conversation.draft) return null
   const { id } = conversation
   // A sub-agent's project and place in the list are its parent's.
   const root = !conversation.parentId
-  const isPinned = pinned.has(id)
   const archived = root && archivedChats.has(id)
   // The list files a chat under its project, and an archived project's chats
   // are never under Pinned.
@@ -51,17 +52,11 @@ export function useConversationMenu(
     onOpenDetails,
     projects: root && available && loaded ? projects : undefined,
     onMoveToProject: (projectId) => ctx.moveToProject(id, projectId),
-    pinned: isPinned,
+    pinned: pins.pinned.has(id),
     onTogglePin:
-      archived || inArchivedProject ? undefined : () => togglePin(id),
+      archived || inArchivedProject ? undefined : () => undoable.pin(id),
     archived,
-    onToggleArchive: root
-      ? () => {
-          // An archived chat leaves Pinned too, as from its row.
-          if (!archived && isPinned) togglePin(id)
-          toggleArchiveChat(id)
-        }
-      : undefined,
+    onToggleArchive: root ? () => undoable.archive(id) : undefined,
     onRemove: onRemove ? () => onRemove(id) : undefined,
   }
 }

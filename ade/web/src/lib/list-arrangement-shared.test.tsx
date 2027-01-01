@@ -30,7 +30,7 @@ it('shows a pin and an archived chat in every reader at once', () => {
   )
   act(() => {
     readers[0].togglePin('a')
-    readers[0].toggleArchiveChat('b')
+    readers[0].archiveChat('b', true)
   })
   act(() => readers[1].togglePin('c'))
   expect(readers.map((r) => r.pinnedIds)).toEqual([

@@ -85,6 +85,7 @@ use tokio::time::Instant;
 use crate::adapter::{
     FixData, Found, FunctionQueueConfig, LeftBehind, QueueAdapter, QueueMessage, Stage, TopicInfo,
 };
+use crate::stamp::Stamp;
 use crate::store::{Job, Look, QueueStore, TopicStats};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber, topic_of};
@@ -322,6 +323,7 @@ impl QueueAdapter for BuiltinAdapter {
         data: Value,
         _traceparent: Option<String>,
         _baggage: Option<String>,
+        stamp: Option<Stamp>,
     ) {
         // This store's `Job` carries no trace context yet, so traceparent/
         // baggage are accepted (for trait parity) but dropped.
@@ -339,11 +341,12 @@ impl QueueAdapter for BuiltinAdapter {
             Some(subscription_ids) if !subscription_ids.is_empty() => {
                 for subscription_id in &subscription_ids {
                     let queue_name = internal_queue_name(topic, subscription_id);
-                    let _ = self.store.enqueue(&queue_name, data.clone()).await;
+                    let copy = self.store.enqueue(&queue_name, data.clone(), stamp.clone());
+                    let _ = copy.await;
                 }
             }
             _ => {
-                let _ = self.store.enqueue(topic, data).await;
+                let _ = self.store.enqueue(topic, data, stamp).await;
             }
         }
     }
@@ -656,6 +659,7 @@ impl QueueAdapter for BuiltinAdapter {
         topic: &str,
         message_id: &str,
         fixed: &FixData<'_>,
+        stamp: Option<&Stamp>,
     ) -> anyhow::Result<bool> {
         for queue_name in self.store_queues(topic).await {
             let configs = self.function_queue_configs.read().await;
@@ -677,7 +681,7 @@ impl QueueAdapter for BuiltinAdapter {
             };
             if self
                 .store
-                .replace_dlq_message(&queue_name, message_id, &with_data)
+                .replace_dlq_message(&queue_name, message_id, &with_data, stamp)
                 .await?
             {
                 return Ok(true);
@@ -834,6 +838,7 @@ impl QueueAdapter for BuiltinAdapter {
         baggage: Option<String>,
         namespace: Option<String>,
         priority: Option<u8>,
+        stamp: Option<Stamp>,
     ) -> anyhow::Result<()> {
         if !self
             .function_queue_configs
@@ -862,7 +867,7 @@ impl QueueAdapter for BuiltinAdapter {
             priority,
         };
         self.store
-            .enqueue_call(queue_name, serde_json::to_value(envelope)?)
+            .enqueue_call(queue_name, serde_json::to_value(envelope)?, stamp)
             .await?;
         Ok(())
     }
@@ -1142,6 +1147,7 @@ async fn run_function_queue_consumer(
             traceparent: envelope.traceparent,
             baggage: envelope.baggage,
             namespace: envelope.namespace,
+            stamp: job.stamp.clone(),
         };
         deliveries.lock().await.insert(
             delivery_id,
@@ -1403,7 +1409,7 @@ async fn process_job(
     let delivery = Delivery::begin();
     let result = cfg
         .subscriber
-        .deliver(invoker.as_ref(), job.payload.clone())
+        .deliver(invoker.as_ref(), job.payload.clone(), job.stamp.as_ref())
         .await;
 
     let settled = match result {
@@ -1497,6 +1503,7 @@ mod tests {
                 Some("bag".to_string()),
                 Some("my-harness-ns".to_string()),
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -1556,6 +1563,7 @@ mod tests {
                 receipt,
                 3,
                 10,
+                None,
                 None,
                 None,
                 None,
@@ -1732,6 +1740,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -1869,6 +1878,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -1914,6 +1924,7 @@ mod tests {
                 "receipt-1",
                 config.max_retries,
                 config.backoff_ms,
+                None,
                 None,
                 None,
                 None,
@@ -1965,6 +1976,7 @@ mod tests {
                 "receipt-1",
                 config.max_retries,
                 config.backoff_ms,
+                None,
                 None,
                 None,
                 None,
@@ -2081,16 +2093,26 @@ mod tests {
 
     #[async_trait]
     impl QueueStore for FaultInjectingStore {
-        async fn enqueue(&self, topic: &str, payload: Value) -> anyhow::Result<String> {
+        async fn enqueue(
+            &self,
+            topic: &str,
+            payload: Value,
+            stamp: Option<Stamp>,
+        ) -> anyhow::Result<String> {
             if payload == json!("racing") {
                 self.entered.notify_one();
                 self.release.notified().await;
             }
-            self.inner.enqueue(topic, payload).await
+            self.inner.enqueue(topic, payload, stamp).await
         }
 
-        async fn enqueue_call(&self, queue: &str, envelope: Value) -> anyhow::Result<String> {
-            self.inner.enqueue_call(queue, envelope).await
+        async fn enqueue_call(
+            &self,
+            queue: &str,
+            envelope: Value,
+            stamp: Option<Stamp>,
+        ) -> anyhow::Result<String> {
+            self.inner.enqueue_call(queue, envelope, stamp).await
         }
 
         async fn dequeue(&self, topic: &str) -> anyhow::Result<Option<Job>> {
@@ -2182,6 +2204,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -2198,6 +2221,7 @@ mod tests {
                 "waiting",
                 3,
                 0,
+                None,
                 None,
                 None,
                 None,
@@ -2381,7 +2405,9 @@ mod tests {
 
             for round in 1..=3 {
                 let enqueued_at = Instant::now();
-                adapter.enqueue("demo", json!(round), None, None).await;
+                adapter
+                    .enqueue("demo", json!(round), None, None, None)
+                    .await;
                 tokio::time::timeout(
                     Duration::from_millis(50),
                     calls.wait_for(|count| *count == round),
@@ -2421,6 +2447,7 @@ mod tests {
                     receipt,
                     config.max_retries,
                     config.backoff_ms,
+                    None,
                     None,
                     None,
                     None,
@@ -2468,7 +2495,9 @@ mod tests {
                     }),
                 )
                 .await;
-            adapter.enqueue("demo", json!("job"), None, None).await;
+            adapter
+                .enqueue("demo", json!("job"), None, None, None)
+                .await;
 
             tokio::time::timeout(Duration::from_secs(2), calls.wait_for(|count| *count == 2))
                 .await
@@ -2511,7 +2540,9 @@ mod tests {
                 .await;
 
             for round in 1..=200usize {
-                adapter.enqueue("demo", json!(round), None, None).await;
+                adapter
+                    .enqueue("demo", json!(round), None, None, None)
+                    .await;
                 tokio::time::timeout(
                     Duration::from_secs(1),
                     calls.wait_for(|count| *count == round),
@@ -2527,7 +2558,7 @@ mod tests {
                 publishers.spawn(async move {
                     for i in 0..50 {
                         adapter
-                            .enqueue("demo", json!(1_000 + publisher * 100 + i), None, None)
+                            .enqueue("demo", json!(1_000 + publisher * 100 + i), None, None, None)
                             .await;
                         tokio::task::yield_now().await;
                     }
@@ -2570,7 +2601,7 @@ mod tests {
         let consumers = [consumer(Mode::Concurrent), consumer(Mode::Fifo)];
 
         for i in 0..200 {
-            store.enqueue("shared", json!(i)).await.unwrap();
+            store.enqueue("shared", json!(i), None).await.unwrap();
         }
         tokio::time::timeout(
             Duration::from_secs(2),
@@ -2611,7 +2642,7 @@ mod tests {
             .subscribe("demo", "sub1", Subscriber::new("backend"), None)
             .await;
         adapter
-            .enqueue("demo", json!({"hello": "world"}), None, None)
+            .enqueue("demo", json!({"hello": "world"}), None, None, None)
             .await;
 
         wait_until(|| {
@@ -2640,7 +2671,7 @@ mod tests {
             .await;
 
         for i in 0..3 {
-            adapter.enqueue("demo", json!(i), None, None).await;
+            adapter.enqueue("demo", json!(i), None, None, None).await;
         }
 
         wait_until(|| {
@@ -2667,7 +2698,7 @@ mod tests {
         let adapter = BuiltinAdapter::new(store.clone(), invoker);
 
         adapter
-            .enqueue("demo", json!("no subscribers yet"), None, None)
+            .enqueue("demo", json!("no subscribers yet"), None, None, None)
             .await;
 
         assert_eq!(store.topic_stats("demo").await.depth, 1);
@@ -2699,7 +2730,7 @@ mod tests {
             )
             .await;
         adapter
-            .enqueue("demo", json!({"hello": "world"}), None, None)
+            .enqueue("demo", json!({"hello": "world"}), None, None, None)
             .await;
 
         sleep(Duration::from_millis(200)).await;
@@ -2729,7 +2760,7 @@ mod tests {
             )
             .await;
         for i in 0..12 {
-            adapter.enqueue("demo", json!(i), None, None).await;
+            adapter.enqueue("demo", json!(i), None, None, None).await;
         }
 
         wait_until(|| {
@@ -2765,7 +2796,7 @@ mod tests {
             )
             .await;
         for i in 0..20 {
-            adapter.enqueue("demo", json!(i), None, None).await;
+            adapter.enqueue("demo", json!(i), None, None, None).await;
         }
 
         wait_until(|| {
@@ -2802,7 +2833,9 @@ mod tests {
                 }),
             )
             .await;
-        adapter.enqueue("demo", json!("job"), None, None).await;
+        adapter
+            .enqueue("demo", json!("job"), None, None, None)
+            .await;
 
         wait_until(|| async { adapter.dlq_count("demo").await.unwrap_or(0) > 0 }).await;
 
@@ -2821,7 +2854,7 @@ mod tests {
         let fixed = json!({"function_id": "data that looks like an envelope"});
         assert!(
             adapter
-                .replace_dlq_message("demo", id, &|_| Ok(fixed.clone()))
+                .replace_dlq_message("demo", id, &|_| Ok(fixed.clone()), None)
                 .await
                 .unwrap()
         );
@@ -2833,7 +2866,7 @@ mod tests {
         assert_eq!(adapter.dlq_count("demo").await.unwrap(), 0);
         assert!(
             !adapter
-                .replace_dlq_message("demo", id, &|_| Ok(fixed.clone()))
+                .replace_dlq_message("demo", id, &|_| Ok(fixed.clone()), None)
                 .await
                 .unwrap()
         );
@@ -2859,7 +2892,7 @@ mod tests {
             adapter
                 .subscribe(topic, id, Subscriber::new("backend"), once())
                 .await;
-            adapter.enqueue(topic, json!(topic), None, None).await;
+            adapter.enqueue(topic, json!(topic), None, None, None).await;
             wait_until(|| async { adapter.dlq_count(topic).await.unwrap_or(0) == 1 }).await;
         }
         assert!(adapter.left_behind().await.unwrap().is_empty());
@@ -2914,8 +2947,11 @@ mod tests {
         });
         let mut own = envelope.clone();
         own["tenant"] = json!("acme");
-        store.enqueue_call("turns", envelope.clone()).await.unwrap();
-        store.enqueue("turns", own.clone()).await.unwrap();
+        store
+            .enqueue_call("turns", envelope.clone(), None)
+            .await
+            .unwrap();
+        store.enqueue("turns", own.clone(), None).await.unwrap();
         for _ in 0..2 {
             let job = store.dequeue("turns").await.unwrap().unwrap();
             store.nack("turns", job, 1, 1).await.unwrap();
@@ -2927,7 +2963,7 @@ mod tests {
             Ok(data)
         };
         let refused = adapter
-            .replace_dlq_message("turns", &dead[0].id, &to_y)
+            .replace_dlq_message("turns", &dead[0].id, &to_y, None)
             .await
             .unwrap_err();
         assert!(refused.to_string().contains("not set up"), "{refused}");
@@ -2936,7 +2972,7 @@ mod tests {
         // Somebody's own message that only looks like one is the data itself.
         assert!(
             adapter
-                .replace_dlq_message("turns", &dead[1].id, &to_y)
+                .replace_dlq_message("turns", &dead[1].id, &to_y, None)
                 .await
                 .unwrap()
         );
@@ -2949,7 +2985,7 @@ mod tests {
             .unwrap();
         assert!(
             adapter
-                .replace_dlq_message("turns", &dead[0].id, &to_y)
+                .replace_dlq_message("turns", &dead[0].id, &to_y, None)
                 .await
                 .unwrap()
         );
@@ -2976,15 +3012,21 @@ mod tests {
         let store: Arc<dyn QueueStore> = Arc::new(InMemoryStore::new());
         let adapter = BuiltinAdapter::new(store.clone(), Arc::new(FakeInvoker::default()));
         assert!(!adapter.is_only_a_queue("turns").await);
-        adapter.enqueue("turns", forged("a::1"), None, None).await;
+        adapter
+            .enqueue("turns", forged("a::1"), None, None, None)
+            .await;
         adapter
             .setup_function_queue("turns", &function_queue_config())
             .await
             .unwrap();
         assert!(adapter.is_only_a_queue("turns").await);
-        adapter.enqueue("turns", forged("a::2"), None, None).await;
+        adapter
+            .enqueue("turns", forged("a::2"), None, None, None)
+            .await;
         let mut receiver = adapter.consume_function_queue("turns", 1).await.unwrap();
-        adapter.enqueue("turns", forged("a::3"), None, None).await;
+        adapter
+            .enqueue("turns", forged("a::3"), None, None, None)
+            .await;
         wait_until(|| async { store.dlq_messages("turns", 9).await.len() == 3 }).await;
 
         // Nor when it is put back, one by one or all.
@@ -3009,6 +3051,7 @@ mod tests {
                 "m2",
                 3,
                 1,
+                None,
                 None,
                 None,
                 None,
@@ -3044,11 +3087,11 @@ mod tests {
         let adapter = BuiltinAdapter::new(store.clone(), Arc::new(FakeInvoker::default()));
         let forge = |_: &Value| Ok(forged("a::1"));
         for name in ["later", "turns"] {
-            store.enqueue(name, json!({})).await.unwrap();
+            store.enqueue(name, json!({}), None).await.unwrap();
         }
         // The queue of the subscriber `b` of `a`, and a named queue of that name.
         store
-            .enqueue_call("a::b", forged("harness::turn"))
+            .enqueue_call("a::b", forged("harness::turn"), None)
             .await
             .unwrap();
         for name in ["later", "turns", "a::b"] {
@@ -3067,7 +3110,7 @@ mod tests {
         }
 
         let refused = adapter
-            .replace_dlq_message("turns", &id("turns").await, &forge)
+            .replace_dlq_message("turns", &id("turns").await, &forge, None)
             .await
             .unwrap_err();
         assert!(refused.to_string().contains("published"), "{refused}");
@@ -3075,7 +3118,7 @@ mod tests {
         // A topic's: its data is what was asked for, and stays data.
         assert!(
             adapter
-                .replace_dlq_message("later", &id("later").await, &forge)
+                .replace_dlq_message("later", &id("later").await, &forge, None)
                 .await
                 .unwrap()
         );
@@ -3093,7 +3136,7 @@ mod tests {
             .await;
         assert!(
             adapter
-                .replace_dlq_message("a", &id("a::b").await, &forge)
+                .replace_dlq_message("a", &id("a::b").await, &forge, None)
                 .await
                 .unwrap()
         );
@@ -3135,7 +3178,9 @@ mod tests {
             .subscribe("demo", "sub-b", Subscriber::new("fn-b"), retry_cfg())
             .await;
 
-        adapter.enqueue("demo", json!("job"), None, None).await;
+        adapter
+            .enqueue("demo", json!("job"), None, None, None)
+            .await;
 
         // Both subscribers get their own copy and both fail straight to
         // their own DLQ (max_retries: 1) -> dlq_count aggregates both.
@@ -3205,7 +3250,7 @@ mod tests {
         adapter
             .subscribe("demo", "sub1", Subscriber::new("backend"), None)
             .await;
-        adapter.enqueue("demo", json!(1), None, None).await;
+        adapter.enqueue("demo", json!(1), None, None, None).await;
         wait_for_calls(&mut calls, 1).await;
         wait_until(|| async { adapter.topic_stats("demo").await.unwrap().delivered == 1 }).await;
         (adapter, store, invoker, calls)
@@ -3223,7 +3268,7 @@ mod tests {
             .unsubscribe("demo", "sub1", Duration::from_secs(60))
             .await;
         for n in [2, 3] {
-            adapter.enqueue("demo", json!(n), None, None).await;
+            adapter.enqueue("demo", json!(n), None, None, None).await;
         }
         sleep(Duration::from_secs(59)).await;
 
@@ -3246,7 +3291,7 @@ mod tests {
             .unsubscribe("demo", "sub1", Duration::from_secs(60))
             .await;
         for n in [2, 3] {
-            adapter.enqueue("demo", json!(n), None, None).await;
+            adapter.enqueue("demo", json!(n), None, None, None).await;
         }
         sleep(Duration::from_secs(30)).await;
         adapter
@@ -3258,7 +3303,7 @@ mod tests {
         // Past the deadline of the cancelled stop.
         sleep(Duration::from_secs(120)).await;
         assert!(routes_to(&adapter, "demo", "sub1").await);
-        adapter.enqueue("demo", json!(4), None, None).await;
+        adapter.enqueue("demo", json!(4), None, None, None).await;
         wait_for_calls(&mut calls, 4).await;
         sleep(Duration::from_secs(1)).await;
         assert_eq!(delivered(&invoker).await, vec![1, 2, 3, 4]);
@@ -3275,12 +3320,12 @@ mod tests {
         adapter
             .unsubscribe("demo", "sub1", Duration::from_secs(60))
             .await;
-        adapter.enqueue("demo", json!(2), None, None).await;
+        adapter.enqueue("demo", json!(2), None, None, None).await;
         sleep(Duration::from_secs(61)).await;
         assert!(!routes_to(&adapter, "demo", "sub1").await);
         assert!(adapter.retained.lock().await.is_empty());
 
-        adapter.enqueue("demo", json!(3), None, None).await;
+        adapter.enqueue("demo", json!(3), None, None, None).await;
         assert_eq!(depth(&store, &queue_name).await, 1, "only 2 is queued");
         assert_eq!(depth(&store, "demo").await, 1, "3 is on the bare topic");
 
@@ -3302,7 +3347,7 @@ mod tests {
         adapter.unsubscribe("demo", "sub1", Duration::ZERO).await;
         assert!(!routes_to(&adapter, "demo", "sub1").await);
         assert!(adapter.retained.lock().await.is_empty());
-        adapter.enqueue("demo", json!(2), None, None).await;
+        adapter.enqueue("demo", json!(2), None, None, None).await;
         sleep(Duration::from_secs(1)).await;
         assert_eq!(depth(&store, &queue_name).await, 0);
         assert_eq!(depth(&store, "demo").await, 1);
@@ -3370,9 +3415,9 @@ mod tests {
         adapter
             .subscribe("demo", "@billing", Subscriber::new("member-b"), None)
             .await;
-        adapter.enqueue("demo", json!(1), None, None).await;
+        adapter.enqueue("demo", json!(1), None, None, None).await;
         sleep(Duration::from_secs(120)).await;
-        adapter.enqueue("demo", json!(2), None, None).await;
+        adapter.enqueue("demo", json!(2), None, None, None).await;
         wait_until(|| {
             let invoker = invoker.clone();
             async move { invoker.calls().await.len() == 2 }
@@ -3442,7 +3487,9 @@ mod tests {
                 }),
             )
             .await;
-        adapter.enqueue("demo", json!("queued"), None, None).await;
+        adapter
+            .enqueue("demo", json!("queued"), None, None, None)
+            .await;
         let queue_name = internal_queue_name("demo", "sub1");
         assert_eq!(store.topic_stats(&queue_name).await.depth, 1);
 
@@ -3453,7 +3500,7 @@ mod tests {
             "the backlog is durable state and must survive unsubscribe"
         );
 
-        store.enqueue("demo", json!("after")).await.unwrap();
+        store.enqueue("demo", json!("after"), None).await.unwrap();
         sleep(Duration::from_millis(120)).await;
         assert!(invoker.calls().await.is_empty());
 
@@ -3483,7 +3530,9 @@ mod tests {
         adapter
             .subscribe("demo", "sub1", Subscriber::new("backend"), None)
             .await;
-        adapter.enqueue("demo", json!("inflight"), None, None).await;
+        adapter
+            .enqueue("demo", json!("inflight"), None, None, None)
+            .await;
         tokio::time::timeout(Duration::from_secs(1), invoker.started.notified())
             .await
             .expect("delivery should start");
@@ -3540,7 +3589,9 @@ mod tests {
         let publishing = {
             let adapter = adapter.clone();
             tokio::spawn(async move {
-                adapter.enqueue("demo", json!("racing"), None, None).await;
+                adapter
+                    .enqueue("demo", json!("racing"), None, None, None)
+                    .await;
             })
         };
         tokio::time::timeout(Duration::from_secs(1), entered)
@@ -3549,7 +3600,7 @@ mod tests {
 
         tokio::time::timeout(
             Duration::from_secs(1),
-            adapter.enqueue("other", json!("free"), None, None),
+            adapter.enqueue("other", json!("free"), None, None, None),
         )
         .await
         .expect("an unrelated topic's publish must not wait on demo's store write");
@@ -3602,7 +3653,7 @@ mod tests {
         let invoker = Arc::new(FakeInvoker::default());
         let adapter = BuiltinAdapter::new(store.clone(), invoker);
 
-        store.enqueue("demo", json!("job")).await.unwrap();
+        store.enqueue("demo", json!("job"), None).await.unwrap();
         let job = store.dequeue("demo").await.unwrap().unwrap();
         store.nack("demo", job, 1, 1).await.unwrap();
 
@@ -3633,6 +3684,7 @@ mod tests {
                 "receipt-1",
                 1,
                 1,
+                None,
                 None,
                 None,
                 None,

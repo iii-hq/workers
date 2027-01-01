@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo } from 'react'
+import { browserListState } from './browser-list-state'
 
 /**
  * Pinned chats: a per-browser list of conversation ids the reader keeps at
@@ -41,6 +42,17 @@ export function togglePinnedId(ids: readonly string[], id: string): string[] {
   return ids.includes(id) ? ids.filter((x) => x !== id) : [id, ...ids]
 }
 
+/** Pin `id` at a place (an unpin taken back), or unpin it with `null`. */
+export function setPinnedAt(
+  ids: readonly string[],
+  id: string,
+  at: number | null,
+): readonly string[] {
+  if (at === null) return ids.includes(id) ? ids.filter((x) => x !== id) : ids
+  if (ids.includes(id)) return ids
+  return [...ids.slice(0, at), id, ...ids.slice(at)]
+}
+
 /**
  * Move `id` to land just before or after `targetId` (a drag dropped on a
  * row's upper or lower half). Unknown ids, or a drop on itself, change
@@ -60,59 +72,22 @@ export function movePinnedId(
   return next.every((x, i) => x === ids[i]) ? ids : next
 }
 
-/** Every mounted reader: a pin set in the chat's header shows in the list. */
-const readers = new Set<(ids: readonly string[]) => void>()
-/** What they show, for one that mounts later: the store may not have it. */
-let shown: readonly string[] | null = null
+const pins = browserListState<readonly string[]>(
+  PINNED_CONVERSATIONS_KEY,
+  loadPinnedConversationIds,
+  savePinnedConversationIds,
+)
 
-export function usePinnedConversations(): {
-  pinnedIds: readonly string[]
-  pinned: ReadonlySet<string>
-  togglePin: (id: string) => void
-  movePin: (id: string, targetId: string, place: 'before' | 'after') => void
-} {
-  const [pinnedIds, setPinnedIds] = useState<readonly string[]>(
-    () => shown ?? loadPinnedConversationIds(),
-  )
-  const latest = useRef(pinnedIds)
-  useEffect(() => {
-    const read = (ids: readonly string[]) => {
-      shown = ids
-      latest.current = ids
-      setPinnedIds(ids)
-    }
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === PINNED_CONVERSATIONS_KEY)
-        read(loadPinnedConversationIds())
-    }
-    readers.add(read)
-    if (shown) read(shown)
-    else shown = latest.current
-    window.addEventListener('storage', onStorage)
-    return () => {
-      readers.delete(read)
-      window.removeEventListener('storage', onStorage)
-      if (readers.size === 0) shown = null
-    }
-  }, [])
-  const update = useCallback(
-    (change: (current: readonly string[]) => readonly string[]) => {
-      const next = change(latest.current)
-      if (next === latest.current) return
-      savePinnedConversationIds(next)
-      for (const read of [...readers]) read(next)
-    },
-    [],
-  )
-  const togglePin = useCallback(
-    (id: string) => update((current) => togglePinnedId(current, id)),
-    [update],
-  )
-  const movePin = useCallback(
-    (id: string, targetId: string, place: 'before' | 'after') =>
-      update((current) => movePinnedId(current, id, targetId, place)),
-    [update],
-  )
+const togglePin = (id: string) =>
+  pins.update((current) => togglePinnedId(current, id))
+/** Put a pin back where it was, or take it off with `null`. */
+const setPin = (id: string, at: number | null) =>
+  pins.update((current) => setPinnedAt(current, id, at))
+const movePin = (id: string, targetId: string, place: 'before' | 'after') =>
+  pins.update((current) => movePinnedId(current, id, targetId, place))
+
+export function usePinnedConversations() {
+  const pinnedIds = pins.use()
   const pinned = useMemo(() => new Set(pinnedIds), [pinnedIds])
-  return { pinnedIds, pinned, togglePin, movePin }
+  return { pinnedIds, pinned, togglePin, setPin, movePin }
 }

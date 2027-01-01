@@ -1,5 +1,5 @@
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { ChevronRight, Ellipsis, Pin } from '@iii-workers/icons'
+import { ChevronRight, Ellipsis, PenLine, Pin } from '@iii-workers/icons'
 import type { CSSProperties, DragEvent } from 'react'
 import { useRef, useState } from 'react'
 import { ConversationDetailsDialog } from '@/components/chat/ConversationDetailsDialog'
@@ -93,6 +93,8 @@ interface ConversationRowProps {
   conversations?: readonly Conversation[]
   /** Its last turn finished while the reader was elsewhere (finished-unseen). */
   finishedUnseen?: boolean
+  /** What waits unsent in its composer: its first words, or its files. */
+  unsentText?: string
   /** Filed under Archived. */
   archived?: boolean
   /** Archive or unarchive from the row's menu. */
@@ -151,6 +153,7 @@ export function ConversationRow({
   agentSwitch = false,
   conversations,
   finishedUnseen = false,
+  unsentText,
   archived = false,
   onToggleArchive,
   folder,
@@ -196,7 +199,15 @@ export function ConversationRow({
       // The name stays `open <title>` (how people and tests find a chat);
       // a state that needs them is its description, read after the name.
       aria-label={`open ${conversation.title}`}
-      aria-description={attention ? activityLabel.toLowerCase() : undefined}
+      aria-description={
+        [
+          attention ? activityLabel.toLowerCase() : null,
+          unsentText ? `not sent: ${unsentText}` : null,
+        ]
+          .filter(Boolean)
+          .join(', ') || undefined
+      }
+      data-unsent-text={unsentText ? '' : undefined}
       // The title is a heading the model writes after the first ask, so
       // tests (the published quickstart) find a chat by its session id.
       data-conversation-id={conversation.id}
@@ -277,6 +288,11 @@ export function ConversationRow({
  and the ⋯ share one cell at the far right, the ⋯ taking the time's
  place on hover. Nothing slides under the pointer. */}
       <span className="conversation-row__trailing">
+        {unsentText ? (
+          <span title={`Not sent: ${unsentText}`}>
+            <PenLine aria-hidden className="unsent-chat-row__pen" />
+          </span>
+        ) : null}
         {kindTag ? (
           <span
             className={cn(

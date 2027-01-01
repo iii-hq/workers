@@ -13,17 +13,17 @@ type Reader = { pins: readonly string[]; archived: string[] } & Pick<
   ReturnType<typeof usePinnedConversations>,
   'togglePin'
 > &
-  Pick<ReturnType<typeof useChatListArrangement>, 'toggleArchiveChat'>
+  Pick<ReturnType<typeof useChatListArrangement>, 'archiveChat'>
 
 const readers: Record<string, Reader> = {}
 function Read({ name }: { name: string }) {
   const { pinnedIds, togglePin } = usePinnedConversations()
-  const { archivedChats, toggleArchiveChat } = useChatListArrangement()
+  const { archivedChats, archiveChat } = useChatListArrangement()
   readers[name] = {
     pins: pinnedIds,
     archived: [...archivedChats],
     togglePin,
-    toggleArchiveChat,
+    archiveChat,
   }
   return null
 }
@@ -36,7 +36,7 @@ const show = (...names: string[]) =>
 const both = (name: string, id: string) =>
   act(async () => {
     readers[name].togglePin(id)
-    readers[name].toggleArchiveChat(id)
+    readers[name].archiveChat(id, true)
   })
 
 beforeEach(() => {

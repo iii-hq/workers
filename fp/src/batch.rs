@@ -266,7 +266,10 @@ async fn one(
             if !gated.is_empty() && pipe::approval_gate_running(&iii).await.unwrap_or(true) {
                 Err(("FORBIDDEN".to_string(), gated.join("; ")))
             } else {
-                iii.call(request).await.map_err(|e| error_parts(&e))
+                iii.call(request)
+                    .await
+                    .map(|answer| pipe::without_person_only(&function, answer))
+                    .map_err(|e| error_parts(&e))
             }
         }
     };
