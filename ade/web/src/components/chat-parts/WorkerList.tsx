@@ -28,6 +28,7 @@ import { PATIENCE_MS, useAfter } from './use-loaded-list'
 export function WorkerList({
   part,
   Body,
+  revision,
   place,
   waiting,
   onDrawn,
@@ -37,6 +38,8 @@ export function WorkerList({
   part: RegisteredChatList
   /** Memoized: it draws again only when something it gets changed. */
   Body: ComponentType<ChatListProps>
+  /** Which code `Body` is. */
+  revision: string
   /** Names this place in the mark of its draw. */
   place: string
   waiting: ReadonlySet<string>
@@ -120,9 +123,7 @@ export function WorkerList({
         ? latest.current.onCreateInProject?.(folder)
         : latest.current.onCreate?.(),
   }))
-  const [mark] = useState(() =>
-    markPartStarting(part.key, part.revision, place),
-  )
+  const [mark] = useState(() => markPartStarting(part.key, revision, place))
   // Gone before it was drawn: nothing hangs.
   useEffect(() => {
     mark.renew()

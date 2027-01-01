@@ -44,8 +44,10 @@ interface Filing {
 interface Rows {
   subscribe(listener: () => void): () => void
   state(id: string): RowState | undefined
-  /** The newest props, read when a row draws or acts. */
+  /** The newest props on screen, read when a row acts. */
   list(): ListProps
+  /** The props its state is from, read when a row draws. */
+  drawn(): ListProps
   togglePin(id: string): void
   toggleArchive(id: string): void
 }
@@ -66,7 +68,7 @@ export const Row = memo(function Row({ chatId }: { chatId: string }) {
   }, [rows, chatId])
   const state = rows.state(chatId)
   if (!state) return null
-  const list = rows.list()
+  const list = rows.drawn()
   const main = !state.conversation.parentId
   return (
     // The row takes its measures from the tree around it.
@@ -115,6 +117,7 @@ export function useRows(props: ListProps, filing: Filing): Rows {
   const [store] = useState(() => {
     const listeners = new Set<() => void>()
     let states: ReadonlyMap<string, RowState> = new Map()
+    let taken = props
     const rows: Rows = {
       subscribe(listener) {
         listeners.add(listener)
@@ -122,6 +125,7 @@ export function useRows(props: ListProps, filing: Filing): Rows {
       },
       state: (id) => states.get(id),
       list: () => now.current.props,
+      drawn: () => taken,
       togglePin: (id) => now.current.filing.togglePin(id),
       toggleArchive(id) {
         const { pinned, archivedChats, togglePin, toggleArchiveChat } =
@@ -159,6 +163,7 @@ export function useRows(props: ListProps, filing: Filing): Rows {
           next.set(id, old && same(old, state) ? old : state)
         }
         states = next
+        taken = props
       },
       tell() {
         for (const listener of [...listeners]) listener()

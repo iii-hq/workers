@@ -88,6 +88,33 @@ describe('listNeedsYou', () => {
 })
 
 describe('startNeedsYouSubscription', () => {
+  it('reads again once calls reach it, and not after it was stopped', async () => {
+    const active: (() => void)[] = []
+    const observe = () =>
+      Object.assign(() => {}, {
+        ready: () => new Promise<void>((done) => active.push(done)),
+      })
+    const onChanged = vi.fn()
+    const stop = startNeedsYouSubscription(
+      {
+        browserId: 'tab-1',
+        on: () => () => {},
+        observe,
+      } as unknown as Parameters<typeof startNeedsYouSubscription>[0],
+      onChanged,
+    )
+    expect(onChanged).not.toHaveBeenCalled()
+    active[0]()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(onChanged).toHaveBeenCalledTimes(1)
+    stop()
+    active[1]()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(onChanged).toHaveBeenCalledTimes(1)
+  })
+
   it('observes every session once and lets go of both ends', () => {
     const offHandler = vi.fn()
     const offObserver = vi.fn()

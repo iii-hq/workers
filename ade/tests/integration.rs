@@ -884,6 +884,11 @@ async fn the_chosen_chat_list_outlives_a_restart_of_the_worker() {
     let Some(mut harness) = boot().await else {
         return;
     };
+    // It stores a choice: never over the one on an engine that somebody uses.
+    if harness.engine.is_none() {
+        eprintln!("skipping: this test needs an engine of its own (III_ENGINE_BIN)");
+        return;
+    }
     let get = json!({ "id": "console-chat-list", "raw": true });
     let set = |value: Value| json!({ "id": "console-chat-list", "value": value });
     let client = &harness.client;
@@ -891,10 +896,7 @@ async fn the_chosen_chat_list_outlives_a_restart_of_the_worker() {
     let first = configuration(client, "get", get.clone())
         .await
         .expect("the worker registered the entry");
-    // An engine that was running already can have a choice from before.
-    if harness.engine.is_some() {
-        assert_eq!(first["value"], Value::Null);
-    }
+    assert_eq!(first["value"], Value::Null);
     configuration(client, "set", set(json!("chat-lists/focus")))
         .await
         .expect("store a choice");

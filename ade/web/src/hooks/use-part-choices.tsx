@@ -30,8 +30,9 @@ function PartChoice({ kind }: { kind: PartKind }) {
     if (data === undefined) return
     const save = async (value: string) => {
       await storePartChoice(entry, value)
-      await qc.cancelQueries({ queryKey: [entry] })
-      qc.setQueryData([entry], value)
+      // Another device may have chosen since: what the engine has now counts,
+      // not what was sent. This also ends a read that began before.
+      void qc.invalidateQueries({ queryKey: [entry] })
     }
     kind.storeWith(save)
     kind.receive(data)

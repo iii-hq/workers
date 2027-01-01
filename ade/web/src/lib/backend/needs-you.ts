@@ -89,11 +89,22 @@ export function startNeedsYouSubscription(
   client: Pick<IiiClient, 'browserId' | 'on' | 'observe'>,
   onChanged: () => void,
 ): () => void {
-  const off = client.on(CHANGED_HANDLER, () => onChanged())
-  const observers = [CHANGED_FN, READY_FN].map((function_id) =>
-    client.observe({ function_id }, `${CHANGED_HANDLER}::${client.browserId}`),
-  )
+  let over = false
+  const changed = () => {
+    if (!over) onChanged()
+  }
+  const off = client.on(CHANGED_HANDLER, changed)
+  const observers = [CHANGED_FN, READY_FN].map((function_id) => {
+    const end = client.observe(
+      { function_id },
+      `${CHANGED_HANDLER}::${client.browserId}`,
+    )
+    // What changed before it was active rang for nobody.
+    end.ready?.().then(changed, () => undefined)
+    return end
+  })
   return () => {
+    over = true
     off()
     for (const offObserver of observers) {
       try {

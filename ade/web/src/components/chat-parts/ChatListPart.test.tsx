@@ -279,6 +279,39 @@ describe('the place of the chat list', () => {
     expect(host.textContent).toContain('After a restart')
   })
 
+  it("doesn't hold an error of old code against the new one", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    let revision = '1'
+    let bad = false
+    let arrive = () => {}
+    let load = async () => ({
+      default: ({ chats }: ChatListProps) => {
+        if (bad) throw new Error('old')
+        return <p>{chats.length} old</p>
+      },
+    })
+    offers.push(
+      registerChatList(
+        { id: 'mine', title: 'Mine', load: () => load() },
+        () => revision,
+      ),
+    )
+    chooseChatList('worker/mine')
+    await draw()
+    // New code is on its way, and the old one throws meanwhile.
+    revision = '2'
+    load = () =>
+      new Promise((done) => {
+        arrive = () => done({ default: () => <p>New code</p> })
+      })
+    await act(async () => refreshChatLists('worker'))
+    bad = true
+    await draw([chats[0]])
+    expect(builtIn()).toBe(true)
+    await act(async () => arrive())
+    expect(host.textContent).toContain('New code')
+  })
+
   it('keeps the list when a reload of its script fails', async () => {
     offer(() => <p>Good version</p>)
     chooseChatList('worker/mine')
@@ -667,6 +700,22 @@ describe('the place of the chat list', () => {
     expect(rowDraws.mock.calls.map(([id]) => id)).toEqual(['b'])
   })
 
+  it('draws a new row with the list it came with', async () => {
+    offer(({ chats: all, Row }) =>
+      all.map((item) => <Row key={item.id} chatId={item.id} />),
+    )
+    chooseChatList('worker/mine')
+    await draw()
+    rowDraws.mockClear()
+    await draw([...chats, chat('child', { parentId: 'a' })])
+    const first = rowDraws.mock.calls.find(([id]) => id === 'child')?.[1]
+    expect(first.conversations.map(({ id }: Conversation) => id)).toEqual([
+      'a',
+      'b',
+      'child',
+    ])
+  })
+
   it('loads again when a module of its worker has new code', async () => {
     let code = 'Old'
     offers.push(
@@ -868,6 +917,12 @@ describe('what stands outside the part', () => {
       expect(builtIn()).toBe(false)
       expect(rows()[at].enabled?.()).toBe(false)
     }
+    // Another device chose: until the person said yes, their own stands in,
+    // and can be taken for good.
+    await act(async () => chooseChatList(BUILT_IN_PART))
+    await act(async () => chatLists.receive('two/mine'))
+    expect(chatLists.view().wanted).toBe(BUILT_IN_PART)
+    expect(rows()[0].enabled?.()).toBe(true)
     await act(async () => void rows()[0].run())
     expect(builtIn()).toBe(true)
   })

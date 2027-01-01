@@ -37,6 +37,7 @@ import {
 import { loadApprovalGateDefaults } from './approval-gate-config'
 import { onTurnAutocompact } from './autocompact'
 import { compactionWindow, latestCompactionAnchor } from './compaction-window'
+import { everySessionDoorbell } from './every-session-doorbell'
 import {
   getTurnStatus,
   type HarnessFunctionPolicy,
@@ -827,35 +828,6 @@ function realOnObserversChanged(
     disposed = true
     off?.()
     offConn?.()
-  }
-}
-
-/** A doorbell for every session, with the same reconnect catch-up as
- *  `realOnObserversChanged`. */
-function everySessionDoorbell(
-  start: (
-    client: Awaited<ReturnType<typeof getIiiClient>>,
-    onEvent: () => void,
-  ) => () => void,
-): (onEvent: () => void) => () => void {
-  return (onEvent) => {
-    let disposed = false
-    let off: (() => void) | null = null
-    let offConn: (() => void) | null = null
-    getIiiClient()
-      .then((client) => {
-        if (disposed) return
-        off = start(client, onEvent)
-        offConn = client.addConnectionStateListener((state) => {
-          if (state === 'connected') onEvent()
-        })
-      })
-      .catch(() => {})
-    return () => {
-      disposed = true
-      off?.()
-      offConn?.()
-    }
   }
 }
 

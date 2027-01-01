@@ -74,8 +74,7 @@ function ChosenList({
   const name = part?.title ?? 'The chat list you chose'
   const isBroken =
     state.is === 'ready' &&
-    (state.version === broken ||
-      (threw !== undefined && threw === part?.revision))
+    (state.version === broken || threw === state.revision)
   const why =
     state.is === 'hung'
       ? `${name} didn't finish drawing last time.`
@@ -128,7 +127,7 @@ function ChosenList({
                 onBroke={() => {
                   // It came back from drawing: it didn't hang.
                   markPartDrawn(chosen, place)
-                  markPartThrew(chosen, part.revision)
+                  markPartThrew(chosen, state.revision)
                   setBroken(state.version)
                 }}
               />
@@ -137,6 +136,7 @@ function ChosenList({
             <WorkerList
               part={part}
               Body={state.Body}
+              revision={state.revision}
               place={place}
               waiting={waiting.all}
               onDrawn={() => setStuck(undefined)}
