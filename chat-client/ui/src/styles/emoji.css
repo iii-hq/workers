@@ -106,34 +106,8 @@
   color: var(--color-ink-faint);
   font-size: var(--text-body);
 }
-[data-iii-ui="chat-client"] .tc-menu {
-  min-width: 212px;
-}
-[data-iii-ui="chat-client"] .tc-menu__quick {
-  display: flex;
-  justify-content: space-between;
-  font-size: 18px;
-}
-[data-iii-ui="chat-client"] .tc-menu__when {
-  padding: 4px 8px;
-  color: var(--color-muted-foreground);
-  font-size: var(--text-xs);
-}
 [data-iii-ui="chat-client"] .tc-message__note .tc-link {
   margin-left: 6px;
-}
-[data-iii-ui="chat-client"] .tc-composer__why {
-  margin: 0;
-  padding: 0 18px 8px;
-  color: var(--color-warn-strong);
-  font-size: var(--text-xs);
-}
-[data-iii-ui="chat-client"] .tc-menu__note {
-  max-width: 260px;
-  margin: 0;
-  padding: 6px 8px;
-  color: var(--color-ink-faint);
-  font-size: var(--text-xs);
 }
 [data-iii-ui="chat-client"] .tc-address {
   display: flex;
@@ -147,13 +121,6 @@
 }
 
 @media (pointer: coarse) {
-  [data-iii-ui="chat-client"] .tc-menu [role="menuitem"] {
-    min-height: 44px;
-  }
-  [data-iii-ui="chat-client"] .tc-menu__quick [role="menuitem"] {
-    flex: 1;
-    justify-content: center;
-  }
   [data-iii-ui="chat-client"] .tc-choice {
     min-height: 44px;
   }

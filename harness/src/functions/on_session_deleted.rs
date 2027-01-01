@@ -74,6 +74,7 @@ pub async fn handle(
     crate::usage_report::delete(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
     crate::file_ledger::forget(deps, &event.session_id, cfg.session_timeout_ms).await?;
     deps.context_items.forget(&event.session_id);
+    deps.context_widgets.forget(&event.session_id);
     crate::hooks::recall::purge(deps, &event.session_id).await;
     crate::background::forget(deps, &event.session_id).await;
     // Before the locks below: a message on its way holds its own lock and

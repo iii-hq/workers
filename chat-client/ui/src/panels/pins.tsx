@@ -4,7 +4,7 @@ import { EmptyState, IconButton, Skeleton } from '@iii-dev/console-ui'
 import { PinOff } from '@iii-workers/icons'
 import { useEffect, useMemo, useState } from 'react'
 import type { Conversation, Message } from '../api'
-import { Avatar, firstName, Tile, useWhen } from '../bits'
+import { AgentFace, Avatar, firstName, useWhen } from '../bits'
 import { Hit, Hits } from '../hit'
 import { lastWins } from '../reads'
 import { say } from '../say'
@@ -92,15 +92,7 @@ function List({ conversation: c }: { conversation: Conversation }) {
           }
           at={when.short(m.at)}
           foot={m.pinned ? `Pinned by ${firstName(m.pinned, me?.name)}` : undefined}
-          glyph={
-            m.app ? (
-              <Tile>
-                <span className="tc-tile__emoji">{m.app.icon}</span>
-              </Tile>
-            ) : (
-              <Avatar person={m.person} />
-            )
-          }
+          glyph={m.app ? <AgentFace /> : <Avatar person={m.person} />}
           key={m.id}
           onOpen={() => openLink({ message: m.id })}
           text={wordsOf(m, people)}

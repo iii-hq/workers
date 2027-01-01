@@ -1321,13 +1321,13 @@ async fn generate_step(
         // or veto. Annotations ride the assistant entry's origin (audit trail).
         // The hook futures are boxed out of line here and below: inline, they
         // grow this frame past a default thread stack in debug builds.
-        let unnoted = crate::sender_note::without(&assembled.messages, &entries);
+        let for_hooks = crate::sender_note::without(&assembled.messages, &entries);
         let (gen_system_prompt, appended, append_sources, gen_annotations) = match boxed(|| {
             deps.hooks.run_pre_generate(
                 &record,
                 payload.step,
                 assembled.system_prompt.clone(),
-                &unnoted,
+                &for_hooks,
                 current_generation,
                 &decision_tools,
                 &entries,

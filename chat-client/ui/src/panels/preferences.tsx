@@ -1,7 +1,7 @@
 import { Input, Select, SettingsField, SettingsList, Skeleton, StatusPanel, Switch, Toggle } from '@iii-dev/console-ui'
 import { CircleAlert } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
-import type { Level, Prefs, Quiet } from '../api'
+import type { Level, Prefs, Quiet, Writer } from '../api'
 import { ActButton } from '../bits'
 import { Field } from '../form'
 import { Group } from '../invites'
@@ -129,12 +129,71 @@ function Settings({ prefs }: { prefs: Prefs }) {
         </SettingsList>
         {rest.wrong}
       </div>
+      <Writers />
       {told ? (
         <div>
           <p className="tc-panel__faint tc-small">{SERVER_SEES}</p>
         </div>
       ) : null}
     </>
+  )
+}
+
+/** Whom the person lets write down what they say. There is nothing to say while it is nobody. */
+function Writers() {
+  const { model } = useScreen()
+  const [services, setServices] = useState<readonly Writer[]>([])
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let here = true
+    model.call<{ services: Writer[] }>('voice::agreed').then(
+      (answer) => here && setServices(answer.services),
+      () => {},
+    )
+    return () => {
+      here = false
+    }
+  }, [model])
+  const stop = async (service: string) => {
+    setError(null)
+    try {
+      await model.call('voice::forget', { service })
+      setServices((all) => all.filter((s) => s.service !== service))
+    } catch (e) {
+      setError(say(e))
+    }
+  }
+  if (services.length === 0) return null
+  return (
+    <div className="tc-hours">
+      <SettingsList className="tc-switch">
+        {services.map(({ service, name }) => (
+          <SettingsField
+            controlSize="fit"
+            key={service}
+            label={`${name} writes the words of your voice messages down`}
+            layout="inline"
+            // Without the row's id: a press on its words would be one on the button.
+            renderControl={() => (
+              <ActButton
+                aria-label={`Stop ${name}`}
+                onAct={() => stop(service)}
+                size="sm"
+                type="button"
+                variant="secondary"
+              >
+                Stop
+              </ActButton>
+            )}
+          />
+        ))}
+      </SettingsList>
+      {error ? (
+        <p className="tc-form__error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </div>
   )
 }
 
@@ -167,8 +226,7 @@ function Keywords({ words }: { words: readonly string[] }) {
       />
       {wrong}
       <p className="tc-panel__faint tc-small">
-        You get a notice when somebody writes one of them, and find it in Activity. The conversation shows no number for
-        it. Put a comma between two.
+        You get a notice when somebody writes one of them, and find it in Activity. Put a comma between two.
       </p>
     </Group>
   )

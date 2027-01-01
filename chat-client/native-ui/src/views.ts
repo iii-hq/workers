@@ -5,6 +5,7 @@ import { DraftsPage } from './pages/drafts'
 import { LaterPage } from './pages/later'
 import { ThreadsPage } from './pages/threads'
 import { UnreadsPage } from './pages/unreads'
+import { isWide } from './parts'
 import { activity, due, outside, threads, unreadTalks, unreadThreads } from './state'
 import { begun, scheduled } from './writing'
 
@@ -18,6 +19,8 @@ export interface View {
   when(): boolean
   /** What is new in it, or waits in it. */
   count(): number
+  /** What that is, for who hears it. */
+  counts: string
 }
 
 /** A machine that was not let in yet knows nothing of what the person keeps for themselves. */
@@ -30,8 +33,9 @@ export const VIEWS: readonly View[] = [
     label: 'Unreads',
     icon: 'inbox',
     page: UnreadsPage,
-    when: () => unreadTalks() > 0,
+    when: () => isIn() || unreadTalks() > 0,
     count: unreadTalks,
+    counts: 'new',
   },
   {
     id: 'threads',
@@ -40,6 +44,7 @@ export const VIEWS: readonly View[] = [
     page: ThreadsPage,
     when: () => isIn() || threads().length > 0,
     count: unreadThreads,
+    counts: 'new',
   },
   {
     id: 'activity',
@@ -48,6 +53,7 @@ export const VIEWS: readonly View[] = [
     page: ActivityPage,
     when: isIn,
     count: activity,
+    counts: 'new',
   },
   {
     id: 'later',
@@ -56,14 +62,17 @@ export const VIEWS: readonly View[] = [
     page: LaterPage,
     when: isIn,
     count: due,
+    counts: 'due',
   },
   {
     id: 'drafts',
-    label: 'Drafts & sent',
+    label: 'Drafts and sent',
     icon: 'send',
     page: DraftsPage,
-    when: () => begun().length + scheduled().length > 0,
+    // A phone has less room: there it stands only while something is in it.
+    when: () => (isWide() && isIn()) || begun().length + scheduled().length > 0,
     count: () => begun().length + scheduled().length,
+    counts: 'begun',
   },
 ]
 
