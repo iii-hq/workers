@@ -1,9 +1,9 @@
 //! The caller's half of the `secrets` worker's manager token.
 //!
-//! `secrets::set`, `access`, `import` and `delete` change any secret only for
-//! a call that carries `manager_token`. A worker that makes such a call for
-//! the person reads the token where `secrets::status` says it is and puts it
-//! in the payload:
+//! The console presents `manager_token` for `secrets::set`, `access`, `import`
+//! and `delete`, and for `secrets::form::fill`, `not-now` and `remove`.
+//! A worker acting for the person reads the token where `secrets::status`
+//! says it is and puts it in the payload:
 //!
 //! ```
 //! # let status = serde_json::json!({});
@@ -28,11 +28,17 @@ const MIN_LEN: usize = 32;
 /// A token is under 100 bytes; anything longer is some other file.
 const MAX_LEN: u64 = 4096;
 
-/// Whether `function_id` takes the token.
+/// Whether to attach the token to a console call.
 pub fn takes_token(function_id: &str) -> bool {
     matches!(
         function_id,
-        "secrets::set" | "secrets::access" | "secrets::import" | "secrets::delete"
+        "secrets::set"
+            | "secrets::access"
+            | "secrets::import"
+            | "secrets::delete"
+            | "secrets::form::fill"
+            | "secrets::form::not-now"
+            | "secrets::form::remove"
     )
 }
 
@@ -133,11 +139,35 @@ mod tests {
     }
 
     #[test]
-    fn only_the_four_changes_take_the_token() {
-        for id in ["set", "access", "import", "delete"] {
+    fn only_console_changes_take_the_token() {
+        for id in [
+            "set",
+            "access",
+            "import",
+            "delete",
+            "form::fill",
+            "form::not-now",
+            "form::remove",
+        ] {
             assert!(takes_token(&format!("secrets::{id}")), "{id}");
         }
-        for id in ["get", "list", "status", "resolve", "compare-and-set"] {
+        for id in [
+            "get",
+            "list",
+            "status",
+            "resolve",
+            "compare-and-set",
+            "form::ask",
+            "form::get",
+            "form::list",
+            "form::readers",
+            "form::add",
+            "form::scrub",
+            "form::forget",
+            "form::on-changed",
+            "form::fill-more",
+            "once::set",
+        ] {
             assert!(!takes_token(&format!("secrets::{id}")), "{id}");
         }
     }

@@ -83,6 +83,9 @@ fn secret_values_and_writes_are_denied_in_root_and_worker_permissions() {
             "secrets::delete",
             "secrets::access",
             "secrets::import",
+            "secrets::form::fill",
+            "secrets::form::not-now",
+            "secrets::form::remove",
             "secrets::on-config-change",
             "secrets::on-changed",
         ] {

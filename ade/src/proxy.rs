@@ -33,7 +33,7 @@
 //!    observer. The SPA never registers these ids, so dropping breaks
 //!    nothing.
 //! 4. A call that changes a secret (`secrets::set`, `access`, `import`,
-//!    `delete`) gets the secrets worker's manager token (see
+//!    `delete`, `form::fill`, `form::not-now`, `form::remove`) gets the token (see
 //!    [`present_manager_token`]): the page acts for the person, and a page
 //!    cannot read the file the token is in.
 
@@ -757,11 +757,22 @@ mod tests {
         let frame = |kind: &str, id: &str| {
             serde_json::json!({"type": kind, "function_id": id, "data": {"name": "A"}}).to_string()
         };
-        for id in ["set", "access", "import", "delete"] {
+        for id in [
+            "set",
+            "access",
+            "import",
+            "delete",
+            "form::fill",
+            "form::not-now",
+            "form::remove",
+        ] {
             assert!(secret_change(&frame("invokefunction", &format!("secrets::{id}"))).is_some());
         }
         for (kind, id) in [
             ("invokefunction", "secrets::list"),
+            ("invokefunction", "secrets::form::get"),
+            ("invokefunction", "secrets::form::add"),
+            ("registerfunction", "secrets::form::fill"),
             ("invokefunction", "secrets::resolve"),
             ("invokefunction", "myapp::secrets::set"),
             ("registerfunction", "secrets::set"),
