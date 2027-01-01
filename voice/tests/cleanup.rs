@@ -13,7 +13,7 @@
 mod common;
 
 use common::Bus;
-use iii_sdk::{CallRequest, InitOptions, register_worker};
+use iii_sdk::{InitOptions, register_worker};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use voice::cleanup::{Leave, polish};
