@@ -1,13 +1,27 @@
+import { useSyncExternalStore } from 'react'
 import {
   type AgentLook,
   type AppearancePrefs,
   readAppearance,
+  subscribeAppearance,
   writeAppearance,
 } from '../appearance-prefs'
 import { bootEngineId } from '../engine-storage'
-import { type ChosenThemes, chooseThemes, chosenTheme } from './colors'
+import {
+  type ChosenThemes,
+  chooseThemes,
+  chosenTheme,
+  subscribeColors,
+} from './colors'
 import { saveTheme } from './installation'
-import { type AddedTheme, findTheme, type NotKept } from './library'
+import {
+  type AddedTheme,
+  addedThemes,
+  findTheme,
+  type NotKept,
+  subscribeThemes,
+  themesFor,
+} from './library'
 import type { Mode } from './palette'
 import { OWN_LOOK } from './themes'
 
@@ -26,6 +40,49 @@ export function onScreen(
   }
   const id = chosenTheme(mode)
   return { id, theme: findTheme(id), byAgent: false }
+}
+
+interface Shown {
+  /** All there are to choose from. */
+  themes: readonly AddedTheme[]
+  /** What is painted. */
+  chosen: ReturnType<typeof onScreen>
+}
+const shown: Partial<Record<Mode, Shown>> = {}
+const isSame = (one: unknown, other: unknown) =>
+  one === other || JSON.stringify(one) === JSON.stringify(other)
+
+/** The same object until something in it changes. */
+function readShown(mode: Mode): Shown {
+  const next = {
+    themes: themesFor(mode, addedThemes()),
+    chosen: onScreen(mode, readAppearance()),
+  }
+  const last = shown[mode]
+  if (
+    last &&
+    last.themes.length === next.themes.length &&
+    last.themes.every((theme, at) => isSame(theme, next.themes[at])) &&
+    isSame(last.chosen, next.chosen)
+  )
+    return last
+  shown[mode] = next
+  return next
+}
+function subscribeShown(listener: () => void): () => void {
+  const offs = [subscribeColors, subscribeAppearance, subscribeThemes].map(
+    (subscribe) => subscribe(listener),
+  )
+  return () => {
+    for (const off of offs) off()
+  }
+}
+
+/** The themes for `mode` and the one on the page. They live in three stores,
+ *  and a component that read them on its own wouldn't be drawn again. */
+export function useShownThemes(mode: Mode): Shown {
+  const read = () => readShown(mode)
+  return useSyncExternalStore(subscribeShown, read, read)
 }
 
 /** Counts what the person does in this tab for each mode. A choice may wait

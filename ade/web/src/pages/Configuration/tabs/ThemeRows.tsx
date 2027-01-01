@@ -10,18 +10,11 @@ import {
 import {
   chooseOffered,
   choose as chooseTheme,
-  onScreen,
+  useShownThemes,
 } from '@/lib/theme/chosen'
-import { useColors } from '@/lib/theme/colors'
 import type { Draft } from '@/lib/theme/draft'
 import { guardPalette } from '@/lib/theme/guard'
-import {
-  type AddedTheme,
-  isBuiltIn,
-  type NotKept,
-  themesFor,
-  useAddedThemes,
-} from '@/lib/theme/library'
+import { type AddedTheme, isBuiltIn, type NotKept } from '@/lib/theme/library'
 import { type Mode, OWN_LOOK_COLORS } from '@/lib/theme/palette'
 import { OWN_LOOK, type Theme } from '@/lib/theme/themes'
 import { WHY } from '@/lib/theme/why'
@@ -87,7 +80,6 @@ function ThemeChoice({
   label: string
   still: boolean
 }) {
-  const [prefs] = useAppearance()
   const [pageMode] = useTheme()
   const [failed, setFailed] = useState<NotKept | null>(null)
   const clicks = useRef(0)
@@ -96,10 +88,8 @@ function ThemeChoice({
   useEffect(() => {
     if (points) return () => showTheme(null)
   }, [points])
-  useColors()
-  const added = themesFor(mode, useAddedThemes())
+  const { themes: added, chosen } = useShownThemes(mode)
   const themes = [OWN[mode], ...added]
-  const chosen = onScreen(mode, prefs)
   const found = themes.findIndex((theme) => theme.id === chosen.id)
   // A theme that is gone shows as iii's own look, which is what is painted. An
   // agent's look is painted all the same: then none of these is chosen.

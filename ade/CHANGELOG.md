@@ -43,7 +43,7 @@
   stays the default. "Calm" has fewer frames and lines: space makes the groups, and the chosen one is
   bold. "T3 Code" has that app's lower rows and soft fill. A style counts in every page, a worker's
   too, and your colours stay as you chose them. Whoever asks for more contrast keeps every line and
-  every mark. Ctrl+Cmd+S (Alt+Shift+S) goes to iii's own look and back.
+  every mark. Ctrl+Cmd+Y (Alt+Shift+Y) goes to iii's own look and back.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.

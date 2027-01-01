@@ -1,4 +1,3 @@
-import { useSyncExternalStore } from 'react'
 import { partEntries, readPartChoice } from '../part-entries'
 import { createPartKind, type PartOffer } from '../parts/part-kind'
 import type { Mode } from './palette'
@@ -106,16 +105,6 @@ export function subscribeColors(listener: () => void): () => void {
     for (const off of offs) off()
   }
 }
-
-const bothViews = () =>
-  MODES.map((mode) => {
-    const { asked, offers } = colorKinds[mode].view()
-    return [asked, ...offers.map((offer) => `${offer.key} ${offer.revision}`)]
-  }).join('\n')
-
-/** Draws again when a theme is chosen, or a worker brings or takes one. */
-export const useColors = (): string =>
-  useSyncExternalStore(subscribeColors, bothViews, bothViews)
 
 /** The copy of a worker's colours that are chosen here: they are there before
  *  its script is, and stay while the worker is away. */
