@@ -1106,6 +1106,9 @@ async fn an_answer_in_another_chat_starts_the_ones_that_wait() {
 async fn an_answer_of_another_model_ends_the_limit_of_five_hours() {
     let stack = one_at_its_limit_and_one_idle().await;
     set_carry_on(&stack.deps, true).await;
+    crate::limit_wait::setting_changed(&stack.deps, true)
+        .await
+        .unwrap();
     assert!(round(&stack).await.is_some());
     assert_eq!(stack.calls(TURN).len(), 1);
     let mut other = stack.record("s2").await;

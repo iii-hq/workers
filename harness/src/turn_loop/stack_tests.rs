@@ -2924,10 +2924,6 @@ async fn every_end_of_a_turn_reaches_the_wait_for_a_usage_limit() {
                 .await
                 .unwrap();
             let mut record = running.clone();
-            Box::pin(finalize_completed(&deps, &session, &mut record, None))
-                .await
-                .unwrap();
-            let mut record = running;
             Box::pin(finalize_cancelled(
                 &deps,
                 &session,
@@ -2936,6 +2932,11 @@ async fn every_end_of_a_turn_reaches_the_wait_for_a_usage_limit() {
             ))
             .await
             .unwrap();
+            // Last: it reads all records, and then knows that this store keeps none.
+            let mut record = running;
+            Box::pin(finalize_completed(&deps, &session, &mut record, None))
+                .await
+                .unwrap();
         })
         .await;
     let of_wait = |function: &str| -> Vec<Value> {
