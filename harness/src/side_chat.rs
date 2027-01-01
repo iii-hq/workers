@@ -1179,12 +1179,14 @@ pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepRespo
     // sub-agent); the side chat holds only a copy from when it was forked. Held
     // until it has its own: a link or unlink meanwhile would be lost for it.
     let (_held, links) = match crate::linked_items::hold(deps, &req.session_id).await {
-        Ok((guard, _, links)) => (Some(guard), links),
+        Ok((guard, _, links)) => (guard, links),
         // The chat above is gone, and with it what it was linked to: the
-        // old copy must not pass for it.
+        // old copy must not pass for it. Its own links are held then, which
+        // another keep and the first link after it wait for.
         Err(HarnessError::InvalidRequest(why)) => {
             tracing::warn!(session_id = %req.session_id, %why, "a kept side chat has no links to take over");
-            (None, Map::new())
+            let own = crate::linked_items::hold_own(deps, &req.session_id).await;
+            (own, Map::new())
         }
         Err(error) => return Err(error),
     };
