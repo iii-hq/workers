@@ -4,9 +4,19 @@
  */
 
 import type { QueuedMessagePreview, SentNow } from '@/lib/backend/types'
+import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { parseFileMentions } from '@/lib/file-mentions'
 import { isClearCommand } from '@/lib/slash-commands'
-import type { Attachment, Message, UserMessage } from '@/types/chat'
+import type {
+  Attachment,
+  Message,
+  ModelOption,
+  UserMessage,
+} from '@/types/chat'
+import {
+  formatEffortLabel,
+  getModelPresentation,
+} from './model-picker-presentation'
 import type { QueuedStripRow } from './QueuedStrip'
 import { isPersonQueuedRow } from './queued-strip'
 
@@ -162,6 +172,28 @@ export function canGoNow(
   if (!row) return false
   if (running && harness !== 'iii') return harness === 'steers' && !row.aloud
   return !!row.held || !!row.afterTurn
+}
+
+/**
+ * What the turn of a waiting message runs on, as the picker writes it, with an effort that
+ * is not the default. Nothing for one that has no turn of its own. A model that is not
+ * among `options` goes by its id.
+ */
+export function runsOn(
+  row: Pick<QueuedMessagePreview, 'model' | 'effort'> | undefined,
+  options: readonly ModelOption[],
+): string | undefined {
+  const model = row?.model
+  if (!model) return undefined
+  const known =
+    options.find((option) => option.id === model) ??
+    // Sent without its provider.
+    options.find((option) => parseCatalogModelKey(option.id)?.id === model)
+  const name = known
+    ? getModelPresentation(known.id, options).label
+    : (parseCatalogModelKey(model)?.id ?? model)
+  const effort = formatEffortLabel(row.effort ?? '')
+  return effort ? `${name} · ${effort}` : name
 }
 
 /** What the person is told after "Send now"; nothing when it did what it says. */

@@ -6,6 +6,7 @@ mod agent_functions_policy;
 mod agent_identity;
 mod agent_preloaded_functions;
 mod agent_preloaded_skills;
+mod agent_send_names_its_chat;
 mod agent_shared_prompt_prefix;
 mod ask_bypasses_approval_hook;
 mod ask_ends_turn;
@@ -92,6 +93,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         agent_identity::scenario(),
         agent_preloaded_functions::scenario(),
         agent_preloaded_skills::scenario(),
+        agent_send_names_its_chat::scenario(),
         agent_shared_prompt_prefix::scenario(),
         ask_bypasses_approval_hook::scenario(),
         ask_ends_turn::scenario(),

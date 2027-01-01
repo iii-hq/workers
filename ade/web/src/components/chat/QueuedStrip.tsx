@@ -34,6 +34,8 @@ export interface QueuedStripRow {
   editing?: boolean
   /** The running turn reads it, between two steps. */
   joins?: boolean
+  /** What its own turn runs on, as the model picker writes it. */
+  model?: string
 }
 
 export interface QueuedStripProps {
@@ -260,6 +262,16 @@ export function QueuedStrip({
                     >
                       <ChevronDown aria-hidden className="size-4" />
                     </IconButton>
+                  </span>
+                ) : null}
+                {row.model ? (
+                  <span
+                    data-queued-model=""
+                    title={row.model}
+                    className="max-w-48 truncate px-1"
+                  >
+                    <span className="sr-only">Runs on </span>
+                    {row.model}
                   </span>
                 ) : null}
                 {row.held && !row.editing ? (

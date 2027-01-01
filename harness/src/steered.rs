@@ -50,6 +50,8 @@ pub(crate) struct Given {
     pub message: AgentMessage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<crate::calling_chat::Sender>,
 }
 
 /// A message sent into a running turn, as `harness::status` tells it.

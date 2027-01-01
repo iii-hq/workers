@@ -25,6 +25,7 @@ async fn delivered(stack: &Stack, session: &str, id: &str, text: &str) -> TurnRe
             message: &message,
             entry_id: Some(id),
             origin: None,
+            sender: None,
             channel: DeliveryChannel::Direct,
             continuation_entry_id: None,
             lineage: &crate::functions::send::TurnLineage::default(),
@@ -38,6 +39,7 @@ async fn delivered(stack: &Stack, session: &str, id: &str, text: &str) -> TurnRe
             spoken: false,
             hold_on_restart: false,
             after_turn: false,
+            model_follows: false,
         },
     )
     .await
@@ -95,6 +97,7 @@ async fn failed_preassistant_on_off_bank_changes_and_restart_retain_actual_ack()
             message: &original,
             entry_id: Some("opaque-a"),
             origin: None,
+            sender: None,
             channel: DeliveryChannel::Direct,
             continuation_entry_id: None,
             lineage: &crate::functions::send::TurnLineage::default(),
@@ -108,6 +111,7 @@ async fn failed_preassistant_on_off_bank_changes_and_restart_retain_actual_ack()
             spoken: false,
             hold_on_restart: false,
             after_turn: false,
+            model_follows: false,
         },
     )
     .await
@@ -350,6 +354,7 @@ async fn full_digest_edit_fork_active_path_and_retention_fail_closed() {
                 message: &message,
                 entry_id: Some(&id),
                 origin: None,
+                sender: None,
                 channel: DeliveryChannel::Direct,
                 continuation_entry_id: None,
                 lineage: &crate::functions::send::TurnLineage::default(),
@@ -363,6 +368,7 @@ async fn full_digest_edit_fork_active_path_and_retention_fail_closed() {
                 spoken: false,
                 hold_on_restart: false,
                 after_turn: false,
+                model_follows: false,
             },
         )
         .await

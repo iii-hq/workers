@@ -9,6 +9,8 @@ use tokio::sync::{RwLock, mpsc, oneshot};
 
 mod agent_validator;
 mod gate_away;
+mod outside;
+mod outside_feed;
 
 #[test]
 fn completion_future_keeps_finalization_out_of_its_inline_state() {
@@ -1408,6 +1410,38 @@ async fn only_a_step_calling_memory_reads_the_recall_ledger() {
     assert_eq!(turn["recall_sent"], true, "{turn}");
 }
 
+/// A whole step on a message another chat's agent sent: the request says so
+/// from assembly to the provider; a pre-generate hook, which looks for the
+/// user's words, gets the message as it was sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_provider_is_told_who_sent_a_message_and_the_hooks_are_not() {
+    let line = "[Sent by the agent in chat s_2, titled \"Fix login bug\", not by the user.]";
+    let text = |text: &str| json!({"type": "text", "text": text});
+    let user = |content: Value| json!({"role": "user", "timestamp": 1, "content": content});
+    let sender = json!({"kind": "session", "session_id": "s_2", "title": "Fix login bug"});
+    let stored = json!([{"entry_id": "e_u2", "sender": sender,
+        "message": user(json!([text("do it")]))}]);
+    let noted = user(json!([text(line), text("do it")]));
+    let hooks = json!({
+        "context::assemble": {"messages": [user(json!([text("hold")])), noted],
+            "token_count": 10, "usable": 1000, "effective_max_output_tokens": 100},
+        "harness::hook::on-pre-generate": {"decision": "continue"},
+    });
+    let reply = Some(text_reply(0.25)["message"].clone());
+    let (result, calls, _) = run_on_fake_engine(json!({}), stored, reply, hooks, step_one).await;
+    result.unwrap();
+    let last = |function: &str, at: &str| {
+        let (_, data) = calls.iter().find(|(f, _)| f == function).expect(function);
+        let messages = data.pointer(at).and_then(Value::as_array).unwrap();
+        messages.last().unwrap()["content"].clone()
+    };
+    let told = json!([text(line), text("do it")]);
+    assert_eq!(last("context::assemble", "/messages"), told);
+    assert_eq!(last("router::chat", "/messages"), told);
+    let seen = last("harness::hook::on-pre-generate", "/generate/messages");
+    assert_eq!(seen, json!([text("do it")]));
+}
+
 /// A compaction that summarized the `harness::todo` call away tells an open
 /// list back once; the state read happens only when the window lacks it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1574,6 +1608,24 @@ async fn a_step_parked_on_a_held_call_stops_claiming_to_run_tools() {
             "waiting for pending calls"
         ]
     );
+}
+
+/// Nobody is asked about a call that would be refused after their yes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_queues_what_is_refused_is_held_by_no_hook() {
+    const HOOK: &str = "harness::hook::on-pre-call";
+    for (function, waits) in [("shop::refund", false), ("shop::ship", true)] {
+        let mut reply = hold_reply()["message"].clone();
+        reply["content"][0]["arguments"] = json!({"function": "queue::enqueue",
+            "payload": {"queue": "later", "function_id": function, "data": {}}});
+        let hooks = json!({HOOK: {"decision": "hold", "held_by": "test::gate"},
+            "approval::evaluate": {"verdict": "needs_approval"},
+            "turn_functions": {"allow": ["*"], "deny": ["shop::refund"]}});
+        let (result, calls, _) = generate_observed(reply, hooks).await;
+        let parked = result.unwrap().status == TurnStatus::AwaitingFunctions;
+        let asked = calls.iter().any(|(called, _)| called == HOOK);
+        assert_eq!((asked, parked), (waits, waits), "{function}: {calls:?}");
+    }
 }
 
 /// A conversation's limits judge what the hooks let through: what a hook
@@ -2658,6 +2710,7 @@ async fn the_turn_after_the_last_one_knows_who_asks_for_it() {
                         message: AgentMessage::user_text("[notification] fired"),
                         entry_id: format!("e_{n}"),
                         origin: None,
+                        sender: None,
                         channel: Some(channel),
                         written_at,
                         turn_opts: None,
@@ -2670,6 +2723,7 @@ async fn the_turn_after_the_last_one_knows_who_asks_for_it() {
                         editors: Vec::new(),
                         alone: None,
                         after_turn: false,
+                        model_follows: false,
                         picks: None,
                     };
                     crate::state::enqueue_message(&deps.iii, &row, timeout)
@@ -2705,6 +2759,7 @@ async fn a_message_after_a_stop_is_carried_on_by_its_own_word() {
                     message: AgentMessage::user_text("every morning"),
                     entry_id: "e_next".into(),
                     origin: None,
+                    sender: None,
                     channel: None,
                     written_at: Some(9),
                     turn_opts: None,
@@ -2717,6 +2772,7 @@ async fn a_message_after_a_stop_is_carried_on_by_its_own_word() {
                     editors: Vec::new(),
                     alone: None,
                     after_turn: false,
+                    model_follows: false,
                     picks: None,
                 };
                 crate::state::enqueue_message(&deps.iii, &row, timeout)
@@ -2749,12 +2805,14 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
             let notice = crate::state::QueuedMessage {
                 alone: None,
                 after_turn: false,
+                model_follows: false,
                 picks: None,
                 id: "q_notice".into(),
                 session_id: "s".into(),
                 message: AgentMessage::user_text("[notification] fired"),
                 entry_id: "e_fire_sub_1".into(),
                 origin: None,
+                sender: None,
                 channel: None,
                 written_at: None,
                 turn_opts: None,
@@ -3360,12 +3418,14 @@ async fn queue_three_messages(deps: &Deps) {
         let row = crate::state::QueuedMessage {
             alone: None,
             after_turn: false,
+            model_follows: false,
             picks: None,
             id: format!("q_{queued_at}"),
             session_id: "s".into(),
             message: AgentMessage::user_text("hi"),
             entry_id: format!("e_{queued_at}"),
             origin: None,
+            sender: None,
             channel: None,
             written_at: None,
             turn_opts: None,
@@ -3459,12 +3519,14 @@ async fn queue_notification_then_message(deps: &Deps) {
         let row = crate::state::QueuedMessage {
             alone: None,
             after_turn: false,
+            model_follows: false,
             picks: None,
             id: id.into(),
             session_id: "s".into(),
             message: AgentMessage::user_text(entry_id),
             entry_id: entry_id.into(),
             origin,
+            sender: None,
             channel: None,
             written_at: None,
             turn_opts: None,
@@ -3967,7 +4029,7 @@ async fn a_second_stop_while_the_first_turn_ends_takes_its_promise_back() {
                     .await
                     .unwrap();
                 if let Some(asked_at) = second_stop {
-                    deps.cancels.stop("t1", asked_at);
+                    deps.cancels.stop("t1", asked_at, None);
                 }
                 answer_after_stop(&deps, &mut record, cfg.session_timeout_ms).await;
             })
@@ -4360,12 +4422,14 @@ async fn finalize_t1_after_queueing_a_notification(
     let notice = crate::state::QueuedMessage {
         alone: None,
         after_turn: false,
+        model_follows: false,
         picks: None,
         id: "q_notice".into(),
         session_id: "s".into(),
         message: AgentMessage::user_text("[notification] fired"),
         entry_id: "e_fire_sub_1".into(),
         origin: Some(json!({ "notification": true, "binding": "sub" })),
+        sender: None,
         voice: None,
         carry_on: false,
         queued_at: 1,
@@ -5380,6 +5444,27 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 }
                 continue;
             }
+            // `observes`: the state of what is observed (`true`: active), at once. It is
+            // recorded with what is said of an observer.
+            let kind = message["type"].as_str().unwrap_or_default().to_string();
+            if !hooks["observes"].is_null()
+                && matches!(kind.as_str(), "observe" | "unobserve" | "observerack")
+            {
+                let state = match kind.as_str() {
+                    "observe" => json!({"type": "observeresult", "id": message["id"],
+                        "state": hooks["observes"].as_str().unwrap_or("active")}),
+                    "unobserve" => json!({"type": "observerstatechanged", "id": message["id"],
+                        "state": "disposed", "fires": 0}),
+                    _ => Value::Null,
+                };
+                observed.lock().unwrap().push((kind, message));
+                if !state.is_null() {
+                    let frame =
+                        tokio_tungstenite::tungstenite::Message::Text(state.to_string().into());
+                    socket.send(frame).await.unwrap();
+                }
+                continue;
+            }
             if message["type"] != "invokefunction" {
                 continue;
             }
@@ -5422,7 +5507,12 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
             if hooks["never_answers"] == function {
                 continue;
             }
-            Box::pin(send_frames(&mut socket, &hooks["frames_before"][&function])).await;
+            // A test calls `test::frames` for what the engine sends now.
+            let frames = match function.as_str() {
+                "test::frames" => &data["frames"],
+                function => &hooks["frames_before"][function],
+            };
+            Box::pin(send_frames(&mut socket, frames)).await;
             if refuse(&function, &data) {
                 if lands(&function, &data) {
                     *stored_turn.lock().unwrap() = data["value"].clone();

@@ -89,6 +89,20 @@ describe('harness::send asks for a hold after a restart', () => {
     },
   )
 
+  it('its model is the conversation’s, unless a lock holds it', async () => {
+    await realBackend.queueMessage?.('hi', model, ids)
+    expect(sent().options.model_follows).toBe(true)
+    call.mockClear()
+    await realBackend.queueMessage?.('hi', model, {
+      ...ids,
+      sideChatLocked: true,
+    })
+    expect(sent().options.model_follows).toBeUndefined()
+    call.mockClear()
+    await realBackend.sendCompactCommand?.('s-1', model, '/compact', 'm-1')
+    expect(sent().options.model_follows).toBe(true)
+  })
+
   it('for a message that opens a stream', async () => {
     call.mockRejectedValue(new Error('refused'))
     for await (const _ of realBackend.stream('hi', model, {

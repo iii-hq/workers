@@ -185,7 +185,10 @@ async fn into_running(
             record,
             &row.message,
             entry_id,
-            row.origin.as_ref(),
+            ext_turn::Marks {
+                origin: row.origin.as_ref(),
+                sender: row.sender.as_ref(),
+            },
             row.turn_opts.as_ref().is_some_and(|opts| opts.person),
             Some(asked_at),
         )

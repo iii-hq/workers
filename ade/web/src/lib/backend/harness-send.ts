@@ -69,6 +69,9 @@ export interface HarnessSendOptions {
   /** While a turn runs, wait for its end instead of joining it. Older harnesses
    * ignore it. */
   after_turn?: boolean
+  /** Model, effort and speed are the conversation's: while the message waits,
+   * `harness::repick_queued` changes them. Older harnesses ignore it. */
+  model_follows?: boolean
   /** Tracing passthrough (session_id / message_id propagate as baggage). */
   metadata?: Record<string, unknown>
 }
@@ -220,6 +223,17 @@ export interface HarnessQueuedMessage {
   hold_on_restart?: boolean
   /** It waits for the end of the turn, and gets one of its own. */
   after_turn?: boolean
+  /** Its model and effort are the conversation's (`options.model_follows`). */
+  model_follows?: boolean
+  /** What its own turn runs on, in iii's loop. */
+  picks?: {
+    model: string
+    provider?: string
+    thinking_level?: string
+    provider_options?: Record<string, unknown>
+  }
+  /** The same in another harness. */
+  turn_opts?: { model?: string; provider?: string; thinking_level?: string }
   /** It is a command, or starts a fresh session: nothing joins a turn past it. */
   alone?: { compact?: boolean }
   /** Set on words said aloud. */

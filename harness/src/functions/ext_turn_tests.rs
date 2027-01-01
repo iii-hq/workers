@@ -21,8 +21,11 @@ pub(crate) struct Data {
     /// The stored `harness` `session::ensure` answers; unset, `harness`.
     pub(crate) ensured_harness: Value,
     /// `acp-fake::harness::turn`, and the turn of a harness a test
-    /// describes, answer an error.
+    /// describes, answer the engine's error for a worker that is away.
     pub(crate) fail_turn: bool,
+    /// The turn of a harness a test describes answers this, `Err` for an error
+    /// of the worker's own.
+    pub(crate) refuse_turn: Option<Result<Value, String>>,
     /// `session::get` answers an error.
     pub(crate) fail_session_get: bool,
     /// The ids `engine::functions::list` answers.
@@ -342,7 +345,11 @@ impl Data {
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
                 let entries = self.messages.entry(session.into()).or_default();
                 if !entries.iter().any(|e| e["entry_id"] == id) {
-                    entries.push(json!({"entry_id":id,"message":p["message"],"custom":p["custom"],"origin":p["origin"]}));
+                    let mut entry = json!({"entry_id":id,"message":p["message"],"custom":p["custom"],"origin":p["origin"]});
+                    if !p["sender"].is_null() {
+                        entry["sender"] = p["sender"].clone();
+                    }
+                    entries.push(entry);
                 }
                 Ok(json!({"entry_id":id}))
             }
@@ -413,7 +420,8 @@ impl Data {
                 if self.fail_turn {
                     Err("no agent here".into())
                 } else {
-                    Ok(json!({"accepted":true}))
+                    let refused = self.refuse_turn.clone();
+                    refused.unwrap_or_else(|| Ok(json!({"accepted":true})))
                 }
             }
             _ => Err(format!("unexpected isolated foreign-turn RPC {function}")),
@@ -510,10 +518,10 @@ impl Stack {
                     match result {
                         Ok(value) => reply["result"] = value,
                         Err(error) => {
-                            let code = if error == "not_found" {
-                                "not_found"
-                            } else {
-                                "offline_denied"
+                            let code = match error.as_str() {
+                                "not_found" => "not_found",
+                                "no agent here" => "function_not_found",
+                                _ => "offline_denied",
                             };
                             reply["error"] = json!({"code":code,"message":error})
                         }
@@ -786,13 +794,13 @@ async fn a_repeated_send_its_agent_never_answered_is_new() {
         match ended {
             // Its agent is told, and has not ended yet.
             "stopping" => {
-                stop_with_deadline(&stack.deps, &stop_req(None), 60_000)
+                stop_with_deadline(&stack.deps, &stop_req(None), None, 60_000)
                     .await
                     .unwrap();
                 assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
             }
             "stopped" => {
-                stop_with_deadline(&stack.deps, &stop_req(None), 50)
+                stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
                     .await
                     .unwrap();
                 tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1127,6 +1135,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         worker: "fake".into(),
         status: TurnStatus::Completed,
         stopping: false,
+        stopped_by: None,
         started_at: 1,
         last_report_at: None,
         context: None,
@@ -1155,6 +1164,8 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         person: false,
         unheld_since: None,
         carry_on: false,
+        news: false,
+        refused: false,
     };
     assert!(
         swap_record(&stack.deps, None, Some(&finished))
@@ -1218,6 +1229,7 @@ async fn a_finished_turn_starts_each_queued_message_until_one_runs() {
         phase: None,
         detail: None,
         undelivered: false,
+        refused: false,
     };
     let _guard = stack.deps.locks.guard("s1").await;
     assert!(
@@ -1266,6 +1278,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         worker: "fake".into(),
         status: TurnStatus::Running,
         stopping: false,
+        stopped_by: None,
         started_at: 1,
         last_report_at: Some(7),
         context: Some(ReportedContext {
@@ -1297,6 +1310,8 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         person: false,
         unheld_since: None,
         carry_on: false,
+        news: false,
+        refused: false,
     };
     let snapshot = foreign_snapshot(&record).unwrap();
     assert_eq!(
@@ -1639,9 +1654,10 @@ pub(crate) fn stop_req(turn_id: Option<&str>) -> StopRequest {
 pub(super) async fn stop_with_deadline(
     deps: &Deps,
     req: &StopRequest,
+    by: Option<&crate::calling_chat::Sender>,
     deadline_ms: i64,
 ) -> Result<Option<StopResponse>, HarnessError> {
-    stop_within(deps, req, deps.cancels.tick(None), deadline_ms).await
+    stop_within(deps, req, deps.cancels.tick(None), by, deadline_ms).await
 }
 
 fn stopped_notices(stack: &Stack, turn: &str) -> usize {
@@ -1660,7 +1676,7 @@ async fn stop_cancels_then_finalizes_after_the_deadline() {
     foreign_session(&stack);
     let turn = start(&stack, "hello").await;
 
-    let answer = stop_with_deadline(&stack.deps, &stop_req(None), 50)
+    let answer = stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
         .await
         .unwrap();
 
@@ -1689,7 +1705,7 @@ async fn a_report_before_the_deadline_wins() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     let turn = start(&stack, "hello").await;
-    stop_with_deadline(&stack.deps, &stop_req(None), 50)
+    stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1725,7 +1741,7 @@ async fn stop_naming_another_turn_is_not_stopping() {
     foreign_session(&stack);
     let turn = start(&stack, "hello").await;
 
-    let other = stop_with_deadline(&stack.deps, &stop_req(Some("t_other")), 50)
+    let other = stop_with_deadline(&stack.deps, &stop_req(Some("t_other")), None, 50)
         .await
         .unwrap();
 
@@ -1737,7 +1753,7 @@ async fn stop_naming_another_turn_is_not_stopping() {
     )
     .await
     .unwrap();
-    let ended = stop_with_deadline(&stack.deps, &stop_req(None), 50)
+    let ended = stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
         .await
         .unwrap();
     assert!(!ended.unwrap().stopping, "a finished turn is not stopping");
@@ -2111,6 +2127,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         worker: "fake".into(),
         status: TurnStatus::Running,
         stopping: false,
+        stopped_by: None,
         started_at: 1,
         last_report_at: None,
         context: None,
@@ -2139,6 +2156,8 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         person: false,
         unheld_since: None,
         carry_on: false,
+        news: false,
+        refused: false,
     }
 }
 
@@ -2628,6 +2647,7 @@ fn only_a_gone_worker_withdraws_with_hook_gone() {
         phase: None,
         detail: None,
         undelivered: false,
+        refused: false,
     };
     assert_eq!(
         withdraw_reason(&end(TurnStatus::Failed, Some("harness_worker_gone"))),
@@ -2708,7 +2728,7 @@ async fn a_turn_the_harness_ends_withdraws_its_open_card() {
     foreign_session(&stack);
     let turn = start(&stack, "hello").await;
     ask_open(&stack.deps, open(&turn)).await.unwrap();
-    stop_with_deadline(&stack.deps, &stop_req(None), 50)
+    stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -4746,6 +4766,34 @@ async fn only_the_verbose_status_shows_skip_permissions() {
     );
 }
 
+// Prevents: iii's Auto-compact size stopping short of a Claude Code chat, or
+// Claude Code's own size over one that somebody chose for the chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_code_turn_carries_where_it_compacts() {
+    let own = json!({ "tokens": 400_000, "default": true });
+    let limit = json!({ "tokens": null });
+    let cases = [
+        (json!({}), "off", own),
+        (json!({}), "tokens", json!({ "tokens": 300_000 })),
+        (
+            json!({ "autocompact": { "mode": "tokens", "tokens": 160_000 } }),
+            "tokens",
+            json!({ "tokens": 160_000 }),
+        ),
+        (json!({ "autocompact": { "mode": "off" } }), "tokens", limit),
+    ];
+    for (metadata, global, expected) in cases {
+        let (stack, _dir) = claude_code_harness(false).await;
+        let mut cfg = (*stack.deps.cfg().await).clone();
+        cfg.autocompact =
+            serde_json::from_value(json!({ "mode": global, "tokens": 300_000 })).unwrap();
+        crate::configuration::apply_config(&stack.deps.config, cfg).await;
+        stack.data.lock().unwrap().metadata = metadata.clone();
+        let turn = claude_code_turn(&stack).await;
+        assert_eq!(turn["auto_compact"], expected, "{metadata} {global}");
+    }
+}
+
 // Prevents: another harness (even one that runs Claude Code accounts) told
 // to skip prompts it knows nothing about.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4763,6 +4811,7 @@ async fn other_harnesses_get_no_skip_permissions() {
     let turns = stack.calls("cc-fake::harness::turn");
     assert_eq!(turns.len(), 1);
     assert!(turns[0].get("skip_permissions").is_none(), "{}", turns[0]);
+    assert!(turns[0].get("auto_compact").is_none(), "{}", turns[0]);
     assert!(stack.record("s1").await.skip_permissions.is_none());
     assert!(
         verbose_status(&stack)
@@ -5318,3 +5367,6 @@ mod held_queue;
 mod limits;
 #[path = "ext_turn_steer_tests.rs"]
 mod steer;
+
+#[path = "ext_turn_sender_tests.rs"]
+mod sender;

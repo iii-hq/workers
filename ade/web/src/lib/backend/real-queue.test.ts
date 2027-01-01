@@ -153,3 +153,68 @@ it('sends one queued message at once, and says what became of it', async () => {
     expect.anything(),
   )
 })
+
+it('says what the turn of a waiting message runs on', async () => {
+  const picks = {
+    model: 'gpt-6-astra',
+    provider: 'openai',
+    thinking_level: 'high',
+    provider_options: { openai: { reasoning_effort: 'max' } },
+  }
+  const turn_opts = { model: 'opus', provider: 'acp', thinking_level: 'low' }
+  const run = async (more: object) => {
+    const message = { role: 'user', content: [{ type: 'text', text: 'hi' }] }
+    const row = { entry_id: 'e', message, queued_at: 1, ...more }
+    call.mockResolvedValue({ status: 'running', queued: [row] })
+    const [read] = (await realBackend.listQueued?.('s')) ?? []
+    return [read.model, read.effort, read.follows]
+  }
+  const own = 'openai::gpt-6-astra'
+  expect(await run({ after_turn: true, picks, model_follows: true })).toEqual([
+    own,
+    'max',
+    true,
+  ])
+  expect(await run({ after_turn: true, picks })).toEqual([
+    own,
+    'max',
+    undefined,
+  ])
+  expect(await run({ alone: { compact: true }, picks })).toEqual([
+    own,
+    null,
+    undefined,
+  ])
+  expect(await run({ turn_opts, model_follows: true })).toEqual([
+    'acp::opus',
+    'low',
+    true,
+  ])
+  // It joins the running turn, also after it was to wait for the end of it.
+  const none = [undefined, undefined, undefined]
+  expect(await run({ model_follows: true })).toEqual(none)
+  expect(await run({ picks, model_follows: true })).toEqual(none)
+})
+
+it('puts what was picked since into what waits', async () => {
+  call.mockResolvedValue({ changed: 2 })
+  const picked = {
+    model: 'openai::gpt-6-astra',
+    thinkingLevel: 'high',
+    speed: 'fast',
+    harness: 'iii',
+  } as const
+  await expect(realBackend.repickQueued?.('s', picked)).resolves.toBe(2)
+  expect(call).toHaveBeenCalledWith(
+    'harness::repick_queued',
+    {
+      session_id: 's',
+      harness: 'iii',
+      provider: 'openai',
+      model: 'gpt-6-astra',
+      thinking_level: 'high',
+      provider_options: { openai: { reasoning_effort: 'high', speed: 'fast' } },
+    },
+    expect.anything(),
+  )
+})

@@ -96,17 +96,21 @@ impl Picks {
         }
     }
 
+    /// The model of the turn that starts with the message, and its effort.
+    pub(crate) fn put_model(&self, options: &mut TurnOptions) {
+        options.model = self.model.clone();
+        options.provider = self.provider.clone();
+        options.thinking_level = self.thinking_level;
+        options.provider_options = self.provider_options.clone();
+    }
+
     /// The turn that starts with the message takes them, `options` being those of the turn
     /// before it: its folder, and what holds the session, are not theirs to undo.
     pub(crate) fn apply(&self, options: &mut TurnOptions) {
         let prior = options.clone();
-        let picks = self.clone();
-        options.model = picks.model;
-        options.provider = picks.provider;
-        options.thinking_level = picks.thinking_level;
-        options.provider_options = picks.provider_options;
-        options.functions = picks.functions;
-        options.metadata = picks.metadata;
+        self.put_model(options);
+        options.functions = self.functions.clone();
+        options.metadata = self.metadata.clone();
         // Sent before the chat was held to another folder: that one stays.
         if let Some(hold) = prior.hold()
             && options

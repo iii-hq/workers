@@ -626,3 +626,6 @@ async fn what_waits_behind_an_edited_one_goes_on_without_it() {
     soon(&stack, "clear").await;
     assert_eq!(transcript(&stack).last().unwrap(), "clear");
 }
+
+#[path = "own_turn_repick_tests.rs"]
+mod repick;

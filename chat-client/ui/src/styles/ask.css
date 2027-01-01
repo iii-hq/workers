@@ -1,0 +1,759 @@
+/* a question that is answered by pressing: in the field while it is made, and in a conversation */
+
+[data-iii-ui="chat-client"] .tc-plate {
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-tc-field);
+  background: var(--color-panel-raised);
+  color: var(--color-ink);
+  overflow: hidden;
+}
+[data-iii-ui="chat-client"] .tc-message .tc-plate {
+  width: 100%;
+  max-width: 560px;
+}
+
+/* a small figure: a head on a body */
+
+[data-iii-ui="chat-client"] .tc-figure {
+  --tc-wide: 12px;
+  --tc-body: var(--color-tc-on-hue);
+  --tc-eyes: var(--tc-hue);
+  display: inline-flex;
+  flex: none;
+  flex-direction: column;
+  gap: 3px;
+  width: var(--tc-wide);
+}
+[data-iii-ui="chat-client"] .tc-figure > b {
+  position: relative;
+  display: block;
+  height: var(--tc-wide);
+  background: var(--tc-body);
+}
+[data-iii-ui="chat-client"] .tc-figure > b::before,
+[data-iii-ui="chat-client"] .tc-figure > b::after {
+  position: absolute;
+  top: 32%;
+  left: 24%;
+  width: 14%;
+  height: 32%;
+  background: var(--tc-eyes);
+  content: "";
+}
+[data-iii-ui="chat-client"] .tc-figure > b::after {
+  left: 62%;
+}
+[data-iii-ui="chat-client"] .tc-figure > i {
+  display: block;
+  height: var(--tc-tall);
+  background: var(--tc-body);
+}
+[data-iii-ui="chat-client"] .tc-figure[data-hollow] :is(b, i) {
+  border: 1.5px solid var(--tc-body);
+  background: none;
+  opacity: 0.5;
+}
+[data-iii-ui="chat-client"] .tc-figure[data-hollow] > b::before,
+[data-iii-ui="chat-client"] .tc-figure[data-hollow] > b::after {
+  display: none;
+}
+
+/* offered under what is written */
+
+[data-iii-ui="chat-client"] .tc-offer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: calc(100% - 20px);
+  height: 42px;
+  margin: 0 10px 8px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-tc-bar);
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
+  font-size: 14px;
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-offer:hover {
+  background: var(--color-surface-active);
+}
+[data-iii-ui="chat-client"] :is(.tc-offer, .tc-more__ask) .tc-figure {
+  --tc-wide: 9px;
+  --tc-body: var(--color-ink);
+  --tc-eyes: var(--color-surface-selected);
+  gap: 2px;
+}
+[data-iii-ui="chat-client"] .tc-offer b {
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+[data-iii-ui="chat-client"] .tc-offer__of {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-ink-faint);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui="chat-client"] .tc-offer kbd {
+  padding: 0 7px;
+  border: 1px solid var(--color-tc-field-edge);
+  border-radius: var(--radius-sm);
+  color: var(--color-ink-faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 20px;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-offer {
+  height: 44px;
+}
+[data-iii-ui="chat-client"] :is(.tc-body[data-narrow], .tc-beside) .tc-offer :is(.tc-offer__of, kbd) {
+  display: none;
+}
+
+/* the moment in which it is made */
+
+[data-iii-ui="chat-client"] .tc-making {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  height: 200px;
+  margin: 10px 10px 0;
+  padding-bottom: 16px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-tc-field);
+  background: var(--tc-card-in-field);
+  font-size: 14px;
+  line-height: 20px;
+}
+[data-iii-ui="chat-client"] .tc-making > b {
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui="chat-client"] .tc-making__options {
+  position: absolute;
+  inset: 12px 12px 48px;
+  display: flex;
+  gap: 6px;
+}
+[data-iii-ui="chat-client"] .tc-making__options > span {
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+  justify-content: center;
+  border-radius: var(--radius-tc-card);
+  background: var(--tc-hue);
+}
+[data-iii-ui="chat-client"] .tc-making .tc-figure {
+  --tc-wide: 18px;
+}
+
+/* the card */
+
+[data-iii-ui="chat-client"] .tc-composer__box {
+  /* In the light it is as white as the field, in the dark a step deeper. */
+  --tc-card-in-field: light-dark(var(--color-tc-field), var(--color-panel-raised));
+}
+[data-iii-ui="chat-client"] .tc-field-card {
+  position: relative;
+  margin: 10px 10px 0;
+}
+[data-iii-ui="chat-client"] .tc-field-card > .tc-plate {
+  background: var(--tc-card-in-field);
+}
+[data-iii-ui="chat-client"] .tc-field-card > .tc-field-card__out {
+  position: absolute;
+  top: 9px;
+  right: 8px;
+  z-index: 4;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-tc-row);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="chat-client"] .tc-field-card > .tc-field-card__out:hover {
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-field-card > .tc-field-card__out {
+  top: 9px;
+  right: 8px;
+  width: 44px;
+  height: 44px;
+}
+[data-iii-ui="chat-client"] .tc-poll__question {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 14px 16px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--color-ink);
+  font-family: inherit;
+  font-size: 17px;
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: -0.015em;
+  line-height: 23px;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+[data-iii-ui="chat-client"] textarea.tc-poll__question {
+  padding-right: 48px;
+  outline: none;
+  overflow: hidden;
+  resize: none;
+}
+[data-iii-ui="chat-client"] textarea.tc-poll__question::placeholder {
+  color: var(--color-ink-ghost);
+}
+/* The size of the question: where a finger points, the console gives a field the size of what it stands in. */
+[data-iii-ui="chat-client"] .tc-poll {
+  container-type: inline-size;
+  font-size: 17px;
+}
+[data-iii-ui="chat-client"] .tc-options {
+  --tc-beside: 12px;
+  /* How wide a choice is, for the number on it. */
+  --tc-room: calc((100cqw - 2 * var(--tc-beside) + 6px) / var(--tc-columns) - 6px);
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 var(--tc-beside);
+  border: 0;
+}
+/* Words that would be cut to pieces in a narrow one stand in as many rows as they need. */
+[data-iii-ui="chat-client"] .tc-options[data-long] {
+  --tc-room: 90px;
+  grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+  grid-auto-flow: row;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-options {
+  --tc-beside: 10px;
+}
+[data-iii-ui="chat-client"] .tc-option-cell {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  min-width: 0;
+}
+[data-iii-ui="chat-client"] .tc-option {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  width: 100%;
+  min-width: 0;
+  min-height: 148px;
+  padding: 14px 0 0;
+  border: 0;
+  border-radius: var(--radius-tc-card);
+  background: var(--tc-hue);
+  color: var(--color-tc-on-hue);
+  font-size: 14px;
+  line-height: 19px;
+  text-align: left;
+  overflow: hidden;
+}
+[data-iii-ui="chat-client"] .tc-options[data-many] .tc-option {
+  min-height: 128px;
+}
+[data-iii-ui="chat-client"] button.tc-option {
+  cursor: pointer;
+  transition: box-shadow var(--motion-duration-panel) var(--motion-ease-standard);
+}
+[data-iii-ui="chat-client"] button.tc-option:disabled {
+  color: var(--color-tc-on-hue);
+  cursor: default;
+  opacity: 1;
+}
+[data-iii-ui="chat-client"] button.tc-option:enabled:hover {
+  background: color-mix(in oklab, var(--tc-hue) 88%, var(--color-tc-on-hue));
+}
+/* The one that the person chose. */
+[data-iii-ui="chat-client"] button.tc-option[aria-pressed="true"] {
+  box-shadow: var(--shadow-tc-chosen);
+}
+/* As large as there is room for its letters. */
+[data-iii-ui="chat-client"] .tc-option__big {
+  flex: 1;
+  margin: 0 0 6px 14px;
+  font-size: min(54px, calc((var(--tc-room) - 18px) / (var(--tc-letters) * 0.55)));
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: -0.05em;
+  line-height: 0.926;
+  white-space: nowrap;
+}
+[data-iii-ui="chat-client"] .tc-options[data-many] .tc-option__big {
+  font-size: min(42px, calc((var(--tc-room) - 18px) / (var(--tc-letters) * 0.55)));
+  line-height: 0.952;
+}
+[data-iii-ui="chat-client"] .tc-option__label {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 12px 10px;
+}
+[data-iii-ui="chat-client"] .tc-option__label > span:first-child {
+  flex: 1;
+  min-width: 0;
+  font-weight: var(--font-weight-semibold);
+  hyphens: auto;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+[data-iii-ui="chat-client"] .tc-option[data-words] {
+  justify-content: flex-start;
+  padding-top: 0;
+}
+[data-iii-ui="chat-client"] .tc-option[data-words] .tc-option__label {
+  padding-top: 12px;
+  padding-bottom: 46px;
+}
+[data-iii-ui="chat-client"] .tc-option[data-words] .tc-option__label > span:first-child {
+  font-size: 18px;
+  letter-spacing: -0.02em;
+  line-height: 23px;
+}
+[data-iii-ui="chat-client"] .tc-option__sum {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: var(--font-weight-semibold);
+}
+/* Over the words, however many lines they take. */
+[data-iii-ui="chat-client"] .tc-option__label {
+  position: relative;
+}
+[data-iii-ui="chat-client"] .tc-crew {
+  position: absolute;
+  right: 12px;
+  bottom: calc(100% + 9px);
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+}
+[data-iii-ui="chat-client"] .tc-option[data-words] .tc-option__label {
+  position: static;
+}
+[data-iii-ui="chat-client"] .tc-option[data-words] .tc-crew {
+  bottom: 12px;
+}
+[data-iii-ui="chat-client"] .tc-option-cell__names {
+  overflow: hidden;
+  min-height: 23px;
+  padding: 7px 1px 0;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-option {
+  min-height: 132px;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-options[data-many] .tc-option {
+  min-height: 128px;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-option__big {
+  margin-left: 12px;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-option__label {
+  padding-inline: 7px;
+}
+/* On a phone and in a thread: many stand in two rows or three, and words that stand large are a little smaller. */
+@container (max-width: 460px) {
+  [data-iii-ui="chat-client"] .tc-option__label {
+    padding-inline: 7px;
+  }
+  [data-iii-ui="chat-client"] .tc-options[data-rows] {
+    --tc-room: calc((100cqw - 2 * var(--tc-beside) + 6px) / var(--tc-in-row) - 6px);
+    grid-template-columns: repeat(var(--tc-in-row), minmax(0, 1fr));
+    grid-auto-flow: row;
+  }
+  [data-iii-ui="chat-client"] .tc-options:has(> :nth-child(3)) .tc-option[data-words] .tc-option__label > span:first-child {
+    font-size: 15px;
+    letter-spacing: -0.01em;
+    line-height: 20px;
+  }
+}
+/* What is typed on a choice stands on a line of its own. */
+[data-iii-ui="chat-client"] .tc-option input {
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-bottom: 1.5px dashed color-mix(in srgb, var(--color-tc-on-hue) 45%, transparent);
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  color: var(--color-tc-on-hue);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 19px;
+}
+[data-iii-ui="chat-client"] .tc-option input:focus {
+  border-bottom: 1.5px solid var(--color-tc-on-hue);
+}
+[data-iii-ui="chat-client"] .tc-option input[aria-invalid] {
+  text-decoration: line-through;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-option input {
+  font-size: 13px;
+}
+/* A phone comes nearer to a field with small letters, so the console makes them 16px. Here they are drawn smaller. */
+@media (pointer: coarse) {
+  [data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-option input {
+    --tc-drawn: calc(13 / 16);
+    flex: none;
+    width: calc(100% / var(--tc-drawn));
+    height: calc(24px / var(--tc-drawn));
+    margin: calc(24px - 24px / var(--tc-drawn)) calc(100% - 100% / var(--tc-drawn)) 0 0;
+    padding-top: 2px;
+    border-bottom-width: calc(1.5px / var(--tc-drawn));
+    transform: scale(var(--tc-drawn));
+    transform-origin: 0 100%;
+  }
+}
+[data-iii-ui="chat-client"] .tc-option__out {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-tc-on-hue);
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-option__out:hover {
+  background: color-mix(in srgb, var(--color-tc-on-hue) 16%, transparent);
+}
+/* Inside of it: a ring around it says that it was chosen. */
+[data-iii-ui="chat-client"] button.tc-option:focus-visible {
+  outline: 2px solid var(--color-tc-on-hue);
+  outline-offset: -5px;
+}
+[data-iii-ui="chat-client"] .tc-option__out:focus-visible {
+  outline-color: var(--color-tc-on-hue);
+  outline-offset: -2px;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-option__out {
+  top: auto;
+  right: 0;
+  bottom: 34px;
+  width: 40px;
+  height: 40px;
+}
+[data-iii-ui="chat-client"] .tc-field-card svg:is(.tc-field-card__out *, .tc-option__out *) {
+  width: 14px;
+  height: 14px;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-field-card > .tc-field-card__out svg {
+  width: 16px;
+  height: 16px;
+}
+[data-iii-ui="chat-client"] .tc-option-add {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 60px;
+  padding: 0;
+  border: 1.5px dashed var(--color-tc-field-edge);
+  border-radius: var(--radius-tc-card);
+  background: transparent;
+  color: var(--color-ink-faint);
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-option-add:hover {
+  border-color: var(--color-ink);
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-poll__set {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 56px;
+  padding: 8px 10px 8px 16px;
+}
+[data-iii-ui="chat-client"] .tc-switches {
+  display: inline-flex;
+  min-width: 0;
+  margin: 0;
+  padding: 3px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-selected);
+}
+[data-iii-ui="chat-client"] :is(.tc-switches > button, .tc-poll__count) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-ink-faint);
+  font-size: 13px;
+  font-weight: var(--font-weight-medium);
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] :is(.tc-switches > button, .tc-poll__count):hover {
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-poll__set > .tc-poll__count {
+  height: 34px;
+  border: 1px solid var(--color-control-edge);
+  border-radius: var(--radius-lg);
+}
+[data-iii-ui="chat-client"] .tc-poll__count svg {
+  width: 14px;
+  height: 14px;
+}
+[data-iii-ui="chat-client"] :is(.tc-switches > button, .tc-poll__count)[aria-pressed="true"] {
+  border-color: var(--color-ink);
+  background: var(--color-ink);
+  color: var(--color-accent-fg);
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-switches > button {
+  height: 38px;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-poll__count {
+  height: 44px;
+}
+
+/* the same in words */
+
+
+[data-iii-ui="chat-client"] .tc-change {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px 0;
+}
+[data-iii-ui="chat-client"] .tc-change__field {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 150px;
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--color-tc-field-edge);
+  border-radius: var(--radius-lg);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="chat-client"] .tc-change__field:focus-within {
+  border-color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-change__field > svg {
+  flex: none;
+}
+[data-iii-ui="chat-client"] .tc-change__field > input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--color-ink);
+  font-family: inherit;
+  font-size: 14px;
+}
+@media (pointer: coarse) {
+  [data-iii-ui="chat-client"] .tc-change__field > input {
+    --tc-drawn: calc(14 / 16);
+    flex: none;
+    width: calc((100% - 24px) / var(--tc-drawn));
+    margin-right: calc((100% - 24px) - (100% - 24px) / var(--tc-drawn));
+    padding-top: 2px;
+    transform: scale(var(--tc-drawn));
+    transform-origin: 0 50%;
+  }
+}
+[data-iii-ui="chat-client"] .tc-change__field > input::placeholder {
+  color: var(--color-ink-ghost);
+}
+[data-iii-ui="chat-client"] .tc-change > button {
+  flex: none;
+  height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
+  font-size: 13px;
+  font-weight: var(--font-weight-medium);
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-change > button:hover {
+  background: var(--color-surface-active);
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] :is(.tc-change__field, .tc-change > button) {
+  height: 44px;
+}
+[data-iii-ui="chat-client"] .tc-change__why {
+  width: 100%;
+  margin: 0;
+  padding: 0 2px;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  line-height: 16px;
+}
+[data-iii-ui="chat-client"] .tc-change__why:empty {
+  position: absolute;
+}
+
+/* how many, and how it stands */
+
+[data-iii-ui="chat-client"] .tc-poll__many {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px 0;
+  font-size: 14px;
+  font-weight: var(--font-weight-medium);
+  line-height: 20px;
+}
+[data-iii-ui="chat-client"] .tc-poll__many > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="chat-client"] .tc-stepper {
+  display: flex;
+  flex: none;
+  align-items: center;
+  margin-left: auto;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-selected);
+}
+[data-iii-ui="chat-client"] .tc-stepper > button {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: var(--color-ink);
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-stepper > button:enabled:hover {
+  background: var(--color-surface-active);
+}
+[data-iii-ui="chat-client"] .tc-stepper > button:disabled {
+  color: var(--color-ink-disabled);
+  cursor: default;
+}
+[data-iii-ui="chat-client"] .tc-stepper > input {
+  width: 34px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: var(--font-weight-semibold);
+  text-align: center;
+}
+[data-iii-ui="chat-client"] .tc-stepper > input:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: -2px;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-stepper > :is(button, input) {
+  height: 44px;
+}
+[data-iii-ui="chat-client"] .tc-poll__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin: 0;
+  padding: 8px 10px 8px 16px;
+  font-size: 13px;
+  font-weight: var(--font-weight-medium);
+  line-height: 18px;
+}
+[data-iii-ui="chat-client"] .tc-poll__foot > svg {
+  flex: none;
+  color: var(--color-ok);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-iii-ui="chat-client"] .tc-offer {
+    animation: chat-client-offered calc(var(--tc-drop) * 0.55) var(--motion-ease-enter) both;
+  }
+  [data-iii-ui="chat-client"] .tc-option {
+    animation: chat-client-option calc(var(--tc-drop) * 0.73) var(--motion-ease-enter) both;
+  }
+  [data-iii-ui="chat-client"] .tc-crew .tc-figure {
+    animation: chat-client-drops var(--tc-drop) var(--tc-spring) both;
+  }
+  [data-iii-ui="chat-client"] .tc-making__options > span {
+    transform-origin: 50% 100%;
+    animation: chat-client-grows var(--tc-grow) calc(var(--tc-late) * var(--tc-step)) var(--motion-ease-enter) both;
+  }
+  [data-iii-ui="chat-client"] .tc-making .tc-figure {
+    animation: chat-client-drops var(--tc-drop) calc((var(--tc-late) + 2.2) * var(--tc-step)) var(--tc-spring) both;
+  }
+  [data-iii-ui="chat-client"] .tc-making .tc-figure > b {
+    animation: chat-client-hops var(--tc-hop) calc((var(--tc-late) + 5.6) * var(--tc-step)) infinite;
+  }
+}
+@keyframes chat-client-offered {
+  from {
+    opacity: 0;
+    translate: 0 16px;
+  }
+}
+@keyframes chat-client-option {
+  from {
+    opacity: 0;
+    scale: 0.86;
+  }
+}
+@keyframes chat-client-drops {
+  from {
+    opacity: 0;
+    translate: 0 -46px;
+  }
+}
+@keyframes chat-client-grows {
+  from {
+    scale: 1 0;
+  }
+}
+@keyframes chat-client-hops {
+  0%,
+  60%,
+  100% {
+    translate: 0 0;
+  }
+  30% {
+    translate: 0 -10px;
+  }
+}

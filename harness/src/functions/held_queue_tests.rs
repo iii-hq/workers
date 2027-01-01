@@ -3,7 +3,8 @@
 //! has of it.
 use super::*;
 use crate::held_queue::{
-    HeldFor, Release, ResumeQueuedRequest, hold_at_boot, hold_session, release, resume,
+    HeldFor, Release, ResumeQueuedRequest, after_restart, hold_at_boot, hold_session, release,
+    resume,
 };
 use crate::state::{QueuedMessage, list_queued};
 
@@ -677,7 +678,8 @@ async fn a_plain_stop_leaves_it_there_too() {
     let mut late = request("s", "late", Some("k4"), None);
     late.options.as_mut().unwrap().hold_on_restart = true;
     let direct = DeliveryChannel::Direct;
-    let late = handle_with_delivery_lock(&stack.deps, late, false, direct, false, Some(before));
+    let late =
+        handle_with_delivery_lock(&stack.deps, late, false, direct, false, Some(before), None);
     Box::pin(late).await.unwrap();
     after_a_stop::step(&stack, after_a_stop::FIRST).await;
 
@@ -702,7 +704,7 @@ async fn a_turn_that_fails_after_a_stop_leaves_it_there_too() {
     assert!(held(&stack).await.is_empty(), "nobody stopped it");
 
     let asked_at = stack.deps.cancels.tick(None);
-    stack.deps.cancels.stop(after_a_stop::FIRST, asked_at);
+    stack.deps.cancels.stop(after_a_stop::FIRST, asked_at, None);
     crate::held_queue::hold_at_end(&stack.deps, &running).await;
 
     assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
@@ -944,7 +946,7 @@ async fn a_stop_during_a_release_leaves_them_held() {
     ] {
         let stack = restarted(after).await;
         let clock = stack.deps.cancels.clone();
-        let stop: Meanwhile = Box::new(move |_| clock.note_stop("s", clock.tick(None)));
+        let stop: Meanwhile = Box::new(move |_| clock.note_stop("s", clock.tick(None), None));
         stack.data.lock().unwrap().meanwhile = Some(("state::set", stop));
 
         if writes {
@@ -1040,7 +1042,7 @@ async fn a_stop_after_the_click_wins() {
     let picked = Default::default();
     let asked_at = stack.deps.cancels.tick(None);
     let stopped_at = stack.deps.cancels.tick(None);
-    stack.deps.cancels.note_stop("s", stopped_at);
+    stack.deps.cancels.note_stop("s", stopped_at, None);
 
     let late = crate::accounts::go_on(&stack.deps, "s", "t-s", &picked, asked_at).await;
     assert_eq!(late.unwrap(), None);
@@ -1352,6 +1354,7 @@ async fn a_task_that_meets_the_limit_is_refused() {
             message: &task,
             entry_id: None,
             origin: None,
+            sender: None,
             lineage: &lineage,
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -1363,6 +1366,7 @@ async fn a_task_that_meets_the_limit_is_refused() {
             spoken: false,
             hold_on_restart: false,
             after_turn: false,
+            model_follows: false,
         },
     )
     .await;
@@ -1382,4 +1386,115 @@ async fn what_is_left_held_for_no_limit_goes_with_the_persons_next_message() {
     write(&stack, "third", "k3").await;
 
     assert!(held(&stack).await.is_empty());
+}
+
+/// `first` and `second` wait in a chat whose turn ended as `after`, and the harness starts
+/// again with the setting `on` or not.
+async fn restarted_with(on: bool, after: TurnStatus) -> Stack {
+    let stack = Stack::new().await;
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.queue.go_on_after_restart = on;
+    *stack.deps.config.write().await = std::sync::Arc::new(cfg);
+    stack.reset("s", TurnStatus::Running).await;
+    write(&stack, "first", "k1").await;
+    write(&stack, "second", "k2").await;
+    stack.reset("s", after).await;
+    hold_at_boot(&stack.deps).await.unwrap();
+    stack
+}
+
+fn router_is_there(stack: &Stack, provider: &Option<String>) {
+    let there = json!([{ "id": provider, "available": true }]);
+    stack.data.lock().unwrap().providers = there;
+}
+
+// Prevents: a queue that stands still after an update though the setting says it goes on,
+// or that goes on though it does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_setting_says_whether_the_queue_goes_on_after_a_restart() {
+    let stack = restarted_with(true, TurnStatus::Completed).await;
+    let ended = turn(&stack).await.turn_id;
+    let provider = turn(&stack).await.options.provider;
+    // Nor before its model can answer.
+    for away in [Value::Null, json!([{ "id": provider, "available": false }])] {
+        stack.data.lock().unwrap().providers = away;
+        after_restart::pass(&stack.deps).await;
+        assert_eq!(reasons(&stack).await, [Some(HeldFor::GoesOn); 2]);
+    }
+    router_is_there(&stack, &provider);
+    after_restart::pass(&stack.deps).await;
+    assert_ne!(turn(&stack).await.turn_id, ended, "a turn reads them");
+    assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"]);
+
+    let stack = restarted_with(false, TurnStatus::Completed).await;
+    after_restart::pass(&stack.deps).await;
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::Restart); 2]);
+    assert_eq!(turn(&stack).await.turn_id, ended);
+}
+
+// Prevents: a message that is gone from the queue when somebody goes back to a harness that
+// does not know that it goes on by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_harness_reads_that_it_waits_since_a_restart() {
+    let stack = restarted_with(true, TurnStatus::Completed).await;
+    let row = rows(&stack).await.remove(0);
+    assert_eq!(row.held_for, Some(HeldFor::GoesOn));
+
+    let mut stored = serde_json::to_value(&row).unwrap();
+
+    assert_eq!(stored["held_for"], "restart");
+    assert_eq!(stored["goes_on"], true);
+    // It writes back what it knows.
+    stored.as_object_mut().unwrap().remove("goes_on");
+    let back: QueuedMessage = serde_json::from_value(stored).unwrap();
+    assert_eq!(back.held_for, Some(HeldFor::Restart));
+    let free = QueuedMessage {
+        held_for: None,
+        ..row
+    };
+    let stored = serde_json::to_value(&free).unwrap();
+    assert!(stored.get("held_for").is_none() && stored.get("goes_on").is_none());
+    assert_eq!(
+        serde_json::from_value::<QueuedMessage>(stored).unwrap(),
+        free
+    );
+}
+
+// Prevents: a chat that had failed before the restart starting because of it, and one that
+// runs on losing its queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_starts_nothing_that_stood_still_before_it() {
+    let stack = restarted_with(true, TurnStatus::Failed).await;
+    router_is_there(&stack, &turn(&stack).await.options.provider);
+    after_restart::pass(&stack.deps).await;
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::Restart); 2]);
+
+    let stack = restarted_with(true, TurnStatus::Running).await;
+    assert!(held(&stack).await.is_empty());
+    assert_eq!(stack.drain("s").await, 2);
+}
+
+// Prevents: a message going out from under the person's hands, or half changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_open_to_edit_does_not_go_on() {
+    use crate::functions::hold_queued::{HoldQueuedRequest, handle};
+    let edit = |entry_id: &str| HoldQueuedRequest {
+        session_id: "s".into(),
+        entry_id: entry_id.into(),
+        held: true,
+        editor: None,
+    };
+    let stack = restarted_with(true, TurnStatus::Completed).await;
+    handle(&stack.deps, edit("e_idem_k1")).await.unwrap();
+    assert_eq!(
+        reasons(&stack).await,
+        [Some(HeldFor::Edit), Some(HeldFor::GoesOn)]
+    );
+
+    hold_at_boot(&stack.deps).await.unwrap();
+    router_is_there(&stack, &turn(&stack).await.options.provider);
+    after_restart::pass(&stack.deps).await;
+
+    assert_eq!(held(&stack).await, ["e_idem_k1"]);
+    assert_eq!(reasons(&stack).await, [Some(HeldFor::Restart)]);
 }

@@ -22,7 +22,10 @@ import type {
 import { readMarks, readsMarks, writeMarks } from '@/lib/attachments/marks'
 import { type PlacedFileBlock, placeBlocks } from '@/lib/attachments/placement'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
-import { parseCatalogModelKey } from '@/lib/catalog-model-key'
+import {
+  makeCatalogModelKey,
+  parseCatalogModelKey,
+} from '@/lib/catalog-model-key'
 import { errText } from '@/lib/errors'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
@@ -85,6 +88,7 @@ import type {
   CompactResult,
   ContextUsageReport,
   HarnessSwitchResult,
+  PickedModel,
   QueuedMessagePreview,
   ResumeOptions,
   ResumeState,
@@ -323,6 +327,7 @@ async function buildSendRequest(
       ...(reasoning ? { reasoning } : {}),
       hold_on_restart: true,
       ...(opts?.afterTurn ? { after_turn: true } : {}),
+      model_follows: true,
       metadata: buildTurnMetadata(sessionId, messageId, opts?.workingDir),
     },
   }
@@ -635,10 +640,29 @@ async function realListQueued(
     unconfirmed: row.held && row.held_for === 'unconfirmed',
     forEdit: row.held && row.held_for === 'edit' ? true : undefined,
     forLimit: row.held && row.held_for === 'limit' ? true : undefined,
+    ...ownRun(row),
     plain:
       row.message.content?.length === 1 &&
       typeof row.message.content[0].text === 'string',
   }))
+}
+
+/** What the row's own turn runs on; nothing for one that joins the running turn. */
+function ownRun(
+  row: HarnessQueuedMessage,
+): Pick<QueuedMessagePreview, 'model' | 'effort' | 'follows'> {
+  const own = row.after_turn || row.alone ? row.picks : undefined
+  const { model, provider, thinking_level } = own ?? row.turn_opts ?? {}
+  if (!model) return {}
+  const native = provider ? own?.provider_options?.[provider] : undefined
+  const named = (native as { reasoning_effort?: unknown } | undefined)
+    ?.reasoning_effort
+  const effort = typeof named === 'string' ? named : thinking_level
+  return {
+    model: provider ? makeCatalogModelKey(provider, model) : model,
+    ...(row.alone ? { effort: null } : effort ? { effort } : {}),
+    ...(row.model_follows ? { follows: true } : {}),
+  }
 }
 
 const STEERED: ReadonlySet<string> = new Set<SteeredState>([
@@ -688,23 +712,30 @@ async function realResumeState(sessionId: string): Promise<ResumeState> {
   }
 }
 
-async function realResumeTurn(
-  sessionId: string,
-  { turnId, model, thinkingLevel, speed }: ResumeOptions,
-): Promise<void> {
-  const client = await getIiiClient()
-  const asked = Date.now()
+/** What was picked, as `harness::resume` and `harness::repick_queued` take it. */
+function pickedParams({ model, thinkingLevel, speed }: PickedModel) {
   const level = toThinkingLevel(thinkingLevel)
   const run = model ? resolveRunParams(model) : undefined
   const native = run && toProviderOptions(run.provider, thinkingLevel, speed)
+  return {
+    ...run,
+    ...(level ? { thinking_level: level } : {}),
+    ...(native ? { provider_options: native } : {}),
+  }
+}
+
+async function realResumeTurn(
+  sessionId: string,
+  { turnId, ...picked }: ResumeOptions,
+): Promise<void> {
+  const client = await getIiiClient()
+  const asked = Date.now()
   const res = await client.call<{ turn_id?: string } | null>(
     'harness::resume',
     {
       session_id: sessionId,
       ...(turnId ? { turn_id: turnId } : {}),
-      ...run,
-      ...(level ? { thinking_level: level } : {}),
-      ...(native ? { provider_options: native } : {}),
+      ...pickedParams(picked),
     },
     { timeoutMs: 30_000 },
   )
@@ -940,6 +971,24 @@ async function realHoldQueued(
     { timeoutMs: 30_000 },
   )
   return res?.held === true
+}
+
+/** `harness::repick_queued` — what waits runs on what was picked since. */
+async function realRepickQueued(
+  sessionId: string,
+  { harness, ...picked }: PickedModel & { harness?: string },
+): Promise<number> {
+  const client = await getIiiClient()
+  const res = await client.call<{ changed?: number } | null>(
+    'harness::repick_queued',
+    {
+      session_id: sessionId,
+      ...(harness ? { harness } : {}),
+      ...pickedParams(picked),
+    },
+    { timeoutMs: 10_000 },
+  )
+  return res?.changed ?? 0
 }
 
 /**
@@ -1495,7 +1544,7 @@ async function realSendCompactCommand(
     model: modelId,
     provider,
     idempotency_key: messageId,
-    options: { hold_on_restart: true },
+    options: { hold_on_restart: true, model_follows: true },
   })
   // Its turn may have come before this answer.
   const waits =
@@ -1546,6 +1595,7 @@ export const realBackend: ChatBackend = {
   moveQueued: realMoveQueued,
   sendQueued: realSendQueued,
   holdQueued: realHoldQueued,
+  repickQueued: realRepickQueued,
   editQueued: realEditQueued,
   onQueuedMessage: realOnQueuedMessage,
   onTurnAutocompact,

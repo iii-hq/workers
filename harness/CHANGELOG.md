@@ -4,6 +4,21 @@
 
 ### Added
 
+- **A call made for a conversation while no turn makes it** (internal):
+  `harness::outside::call|judge|asked|answer`, for the `widgets` worker, whose widgets are
+  written by agents. The call is held to what the conversation itself may do: its policy
+  and limits, the approval gate and the other hooks. What the person has to allow answers
+  `asks` with an id, good for five minutes, once, and for that very call; their app reads
+  the question from the harness and gives the answer to it, never through the worker that
+  asked. What a widget observes, the harness observes for it (`harness::outside::feed`), by
+  the rules of the agent's own `harness::observe`, asked again while it goes on; what
+  another conversation was answered isn't passed on. No agent calls or observes any of them.
+
+- **An agent knows when to show a widget.** iii's own prompt, and iii's own profiles as they
+  came, end with a few words on it in a conversation that can write one: `widgets::write` is
+  on the engine and the policy offers it. The conversation's first prompt decides, for good.
+  A prompt or a profile that a person wrote or edited stays as it is.
+
 - **The Chat shows what an iii agent left running** (chat-activity D8). iii's
   row of `harness::harnesses::list` says `capabilities.background: true`, and
   `iii::background::list|read|stop|on-changed` (internal) give the commands of
@@ -15,11 +30,56 @@
   A job that a `fp::pipe` or `fp::batch` step or an observer's delivery started is
   its conversation's too: the person sees it, and `harness::stop` ends it.
 
+- **Workers' widgets beside a conversation.** `harness::context-widgets { session_id }`
+  (internal, agents are refused it) asks each worker whose native UI declares a widget
+  for the Context what it knows of the conversation, and
+  `harness::on-context-widgets-changed` says when to ask again. A worker that is slow,
+  fails or knows nothing holds nobody up, and none takes the place of the others: three
+  widgets of a worker at most, 32 in all.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **What a person queued doesn't start by itself after a worker's restart.** When
+  the worker of another harness restarts or stays away in the middle of a turn,
+  messages sent with `options.hold_on_restart` are held, as when the harness
+  itself starts again, and go out with Resume or the person's next message.
+  Before, the next one started at once, or was written into the chat as failed
+  while the worker was away. Other queued messages still do.
+- **A stopped or failed chat can go on, in every harness.** `harness::resume
+  { session_id, turn_id? }`, internal, starts a turn that goes on where the last
+  one stopped, after a Stop, any error or the step limit, and then releases the
+  held messages. The person's last message is handed over again only when the
+  agent never got it. `harness::resume::get` says beforehand whether it can and
+  how. `harness::retry` stays, for a failed turn only.
+- **The harness says when another harness came or went.**
+  `harness::harnesses::on-changed { connected }` follows once the harness itself
+  has the change, so nobody has to ask it again on a timer.
+- **What a person queued no longer sends itself after a restart.** A message
+  sent with `options.hold_on_restart` that still waits in the queue when the
+  harness starts again is held (`harness::status` → `queued[].held`): no turn
+  reads it until `harness::resume_queued { session_id }`, new and internal, or
+  the person's next message (one that only answers an open card does not).
+  Without the option nothing changes.
+- **A Stop can leave the queue where it is.** `harness::stop_and_hold
+  {session_id, on_their_way?}`, internal, holds those messages the same way and
+  then stops the turn. `harness::stop` and a parent's stop of its sub-agent hold
+  those messages too, instead of writing them into the chat unanswered. In a chat
+  another harness runs, every stop holds all that waits: its end used to start the
+  next message, so the agent went on. An agent that somebody stops in its own
+  terminal counts when its worker says so (`harness::turn::report` →
+  `stopped_by: "person"`); with a worker that does not say it the queue goes on, as
+  before. Words said aloud that can be given back (`options.voice.returnable`) are
+  (`harness::on-message-returned`), not held. What the other harness's own worker
+  queued goes on. An older harness does not know held messages: after going back to
+  one it sends them like any other.
+  A client without a Resume needs no change if it sends the person's
+  messages with an `idempotency_key`: the next one sends what is held. A parent that
+  stopped its sub-agent sends a task again that is still wanted; what a caller wants
+  to run after a stop, it sends after the stop.
+- **Taking a message out of the queue rings `harness::on-message-queued`**, as editing
+  or moving one does, so that every view of a chat stops showing it.
 - **`harness::harnesses::list` says which agents read a file's name in the
   sentence** (`capabilities.attachment_mentions`): an app writes
   `@attachment(id="…")` into a message only for those. iii's own does.
@@ -40,6 +100,7 @@
   of its own, or a send with `options.carry_on`, waits for the time this chat or another
   one on the same model and account was told, without asking the provider, and starts then by
   itself, also with `limits.carry_on` off. What a person writes or retries goes at once.
+  A limit of five hours counts for every model of the account, a weekly one for its model.
 - **A chat at its usage limit follows your account rule.** When the rule switches to an
   account with room, the chat carries on there within a minute instead of waiting for the
   old one, and says so in one line. A pin keeps its account.
@@ -64,7 +125,7 @@
   consults another harness's conversation only says when the limit is back.
   The queue waits along, with what observers and other agents send meanwhile, and goes on
   after the answer; it stays held when the wait ends without one. While a schedule's message
-  or news is in it, the chat tries for up to a day.
+  is in it, the chat tries for up to a day.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
@@ -103,9 +164,41 @@
   `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
   conversation with limits iii is told that a card, not words, takes the yes. No agent
   calls `voice::talk::*`.
+- **A message remembers which chat sent it.** When a chat's agent calls
+  `harness::send`, the message carries `sender { kind: "session", session_id,
+  title }`: in the transcript entry, on `harness::status` as
+  `queued[].sender`, and on a send to the agent's own chat. The harness fills
+  it in from the call and drops what the request says; it counts only on a call
+  the agent made itself, from the harness's own connection as the engine names
+  it, so another client cannot pass for a chat, not through
+  `harness::function::call` either. A person who edits a queued message makes it
+  theirs. `title` is the title at that moment, for a chat that
+  is gone. It is not part of `origin`: memory, search, titles, hand-off and
+  question cards treat the message as before. A message without a `sender` is
+  not proof that a person wrote it. Needs a session-manager that keeps the
+  field; an older one drops it.
+- **What another chat sent is not listed as yours.** Pictures and files of a
+  message with a `sender` are `received` in `harness::context-items`, not `sent`.
+- **A run remembers which chat stopped it.** `stopped_by`, the same shape and
+  known in the same way, on `harness::status`, on
+  `harness::on-turn-completed` and on every turn of the tree that was stopped
+  with it, in iii and in other harnesses. The first stop decides. The
+  transcript gets one `turn_stopped` entry (`{ turn_id, stopped_by }`); a
+  person's stop writes none.
+- **An agent is told that another chat wrote to it, not the user.** A message
+  with a `sender` opens with one line in the model's request that says so and
+  names the chat. The transcript and pre-generate hooks do not get it. Other
+  harnesses' workers get it in the message they are handed, except before a
+  command or skill. Where a side chat is told who said what, such a message is
+  `another chat`'s, not the person's.
 - **Agents link the chats they name.** The default prompt says to write
   `@session(id="…")` for a chat, never a bare id, also without the `judge`
   worker, whose `<mention_providers>` block was the only thing that named it.
+- **The Auto-compact size reaches Claude Code conversations.** A `claude-code` turn
+  carries `auto_compact`: the size of the conversation, its project or the global
+  setting, as iii's own conversations follow it. Where none applies,
+  `claude_code.auto_compact` of the Chat settings decides: `"default"`, Claude Code's
+  own 400,000 tokens on models with a 1M window, or `"model_limit"`.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
@@ -155,6 +248,45 @@
 - **A sign-in's link and code go to the app that asked.** `harness::accounts::sign_in::start`,
   `status`, `input` and `cancel` can no longer be observed (`NOT_OBSERVABLE`), and their input,
   answer and error text are not kept in the harness's traces.
+- **An agent queues only what it may call itself.** `engine::queue::enqueue` is refused, in
+  every conversation of iii's own agent, when a call that it would have made is one that the
+  conversation's policy refuses or that approval-gate denies, and so is an observer or a
+  validator that queues one. A policy with an allow list has to name what may be queued too,
+  not only the queue. `harness::*`, `workflow::start` and `workflow-result::submit` are
+  refused to a queue whatever the policy says, as they are to an observer: they go by the
+  conversation that calls them, so the agent calls them from its own turn. So is a call
+  whose function can't be read: a schedule that starts an agent, or a message that takes the
+  function's name from another step's result. Its other data may come from one.
+- **The steps of `fp::pipe` and `fp::batch` are held to the conversation's policy, with `ask`
+  lists or without.** The call is refused when the policy refuses a function that one of its
+  steps names, and `harness::*`, `workflow::start` and `workflow-result::submit` are refused
+  as steps whatever it says. The same holds for a pipe or a batch that an observer or a
+  validator calls, one that was made before the update included. **An allow list that names
+  only `fp::pipe` is not enough any more: name its steps too**, `fp::get` and the other
+  transforms included. One with `fp::pipe` and `session::read-attachment` needs
+  `session::get-attachment` and `fp::get` as well: the pipe that `how_to_read` gives for a file
+  starts with them, and goes on with what reads it (`pdf::to-markdown`, `shell::exec`). A policy
+  that allows `*` and denies some functions needs no change.
+- **A `coder::scaffold-worker` inside another call counts as `compose::add` too**, as it does when
+  the agent calls it itself: it starts the worker it writes. Where the conversation may not call
+  `compose::add`, the pipe or the batch is refused, and the refusal says to write `start: false`
+  in the step, which has it write the files only. In another namespace, where it never starts a
+  worker, it isn't an observer's target any more either.
+- **An observer whose pipe, batch or command calls what the person would be asked about is refused
+  when the agent makes it**, as a validator is: it could never run. One that is there already
+  doesn't call it either after the conversation's policy allows it: like its target, what it
+  calls goes by the policy it was set up with.
+- **What a policy denies by name is denied to a plain `iii call` too.** A command of
+  `shell::exec` or `shell::exec_bg` that is one `iii call` of a function that `deny` names is
+  refused, and the refusal says which. An allow list alone changes nothing there. A plain call
+  counts as one of this engine wherever it is typed: name a project's own engine with `--engine`.
+  The rule reads a direct `iii call` and nothing that a script does, so a conversation that must
+  not reach a function should not have a shell.
+- **`--engine` with this engine's own address is this engine.** Such an `iii call`, or one with
+  `III_URL=` in front, is read like a plain one, in every rule that reads the agent's commands.
+  With another address it is a call elsewhere, as before.
+- **No agent calls `mcp-server::handler`.** It is where MCP clients from outside call in. fp
+  refuses it as a step too.
 - **An agent's validator and the conditions of its observers say whose conversation they
   are for.** The harness called both without the mark every other call of a conversation
   carries, so a worker that keeps conversations apart couldn't tell whose they were.
@@ -168,6 +300,9 @@
   begin an exchange. A last exchange too large to keep whole is cut as before. A forced
   `/compact` of a conversation with one exchange answers that there is nothing to compact,
   notices or not. An older context-manager ignores the list and cuts as before.
+- **What you asked for last goes along when a chat moves to another agent.** A long chat is
+  shortened for the new agent, to your first message and the newest items. Several long
+  results after your last message pushed that message out. It is kept now, before what is newest.
 - **`compose::validate` no longer answers about another file than the one
   named.** Every `compose::*` call of a turn is pinned to the project's compose
   file, so a `compose::validate` that named a file the agent had written got the
@@ -192,6 +327,8 @@
   that already ended can, the agent was told that observing failed, and got the
   event all the same. It now gets the observer's id. An observer that is refused
   still fails with the reason.
+- **A skipped question is dimmed once.** Its boxes were fainter than the words beside them, and so was
+  the field of a question that has nothing but a field.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
@@ -206,6 +343,8 @@
   `fs_scope` on a call that `approval::gate` holds answers `resolved: false`, and the call keeps
   waiting for the answer to its own card. Other holders send `fs_scope` as before.
 - **`harness::ask::settle` is not for agents**, like `harness::ask::answer` and `::dismiss`.
+- **An agent doesn't install Claude Code.** `provider::claude-code::install` and its `::status`
+  are refused to agents, whatever a policy says: the person starts it, from the apps.
 - **A message that comes out of a queue answers no question card.** A queued `harness::send`
   doesn't say who queued it, so it is no person's answer; the message itself arrives as before.
 - **Agents' calls wait for the project's approval gate while it is away.** In a project that has
@@ -402,12 +541,6 @@
   (`{ turn_id?, entry_id?, summary?, items? }`), kept in the side chat's
   `side_chat_summary_items`. A side chat in which the person sent nothing answers
   `{ items: [] }` and asks no model. Without them both answer as before.
-- **What a person queued no longer sends itself after a restart.** A message
-  sent with `options.hold_on_restart` that still waits in the queue when the
-  harness starts again is held (`harness::status` → `queued[].held`): no turn
-  reads it until `harness::resume_queued { session_id }`, new and internal, or
-  the person's next message (one that only answers an open card does not).
-  Without the option nothing changes.
 - **A worker's question card takes a free-text question, a longer list and a choice with no
   free text.** In the `request` of `harness::ask::open`, a question with no `options` is one
   the person types the answer to, a question may have up to 12 options (it was 4), and
@@ -447,6 +580,12 @@
   run on it. Errors are one JSON object with a `code`. The event is a hint to read again, carries no link or code, and has the
   harness observe `tmux::on-changed` only while something observes it. A row of
   `harness::harnesses::list` names its family in `account_family`.
+- **The queue can go on by itself after a restart.** The Chat setting
+  `queue.go_on_after_restart` (`harness::chat-settings::set`, off by default) lets the messages
+  of `options.hold_on_restart` go on instead of being held: behind a turn that still runs as if
+  nothing had happened, else as soon as the chat's agent is there, after the turn that its
+  worker's restart cut. Tried once; a Stop, and a turn that is cut again right away, leave them
+  to the person.
 - `harness::accounts::*` serves every family a worker holds (harness-hub F3, F4): a worker with
   `<prefix>::accounts::describe` is found by it, and its families are listed, signed in, changed
   and removed through its own functions. Today those are `codex` (provider-openai-codex) and
@@ -462,12 +601,6 @@
   family id; `harness::projects::update` takes `accounts` for it.
 - A `client_ref` answers its sign-in while `sign_in::status` does, also one that ended; with
   another account or shape it is `invalid_input`.
-- **A stopped or failed chat can go on, in every harness.** `harness::resume
-  { session_id, turn_id? }`, internal, starts a turn that goes on where the last
-  one stopped, after a Stop, any error or the step limit, and then releases the
-  held messages. The person's last message is handed over again only when the
-  agent never got it. `harness::resume::get` says beforehand whether it can and
-  how. `harness::retry` stays, for a failed turn only.
 - A sign-in with `make_default` whose account didn't become the default ends `done` with the
   problem `default_unchanged` and why; `result.default` is what tmux says, or said last.
 - `harness::accounts::resolve` answers the default account for a pin whose account is gone.
@@ -571,10 +704,6 @@
   that its sub-agent ended, and the worker's resend was answered as stale, so nothing announced
   it later. The end now goes out as `terminal: true`, and the queued messages, which could not be
   read, start when the session's next turn ends.
-- **A message can wait for the running turn to end.** `harness::send` with
-  `options.after_turn` keeps a person's message out of the turn that runs: it gets
-  one of its own afterwards, on the model it was sent with. Without the option a
-  message joins the running turn, as before.
 - **A turn in another harness that ended on a question is not announced with none open.** The end
   of such a turn counts the session's open questions for `harness::on-turn-completed`, and a count
   that could not be read went out as `open_asks: 0`: the board moved the card on while its agent
@@ -623,12 +752,6 @@
   the record runs the record's step at once instead of waiting about two minutes for the orphan
   redrive. A request never carries a function result without an earlier call, so a session
   already broken this way continues.
-- **What a person queued doesn't start by itself after a worker's restart.** When
-  the worker of another harness restarts or stays away in the middle of a turn,
-  messages sent with `options.hold_on_restart` are held, as when the harness
-  itself starts again, and go out with Resume or the person's next message.
-  Before, the next one started at once, or was written into the chat as failed
-  while the worker was away. Other queued messages still do.
 - A message with only a picture or a file no longer breaks the conversation. The clients send
   it with an empty text block, the harness stored that block, and Anthropic refused every
   later turn of the session ("text content blocks must be non-empty"). The harness now drops
@@ -731,26 +854,6 @@
   longer open with `ask.question_closed`. A turn the harness ends withdraws all of its open
   cards, however many earlier turns' open cards the session holds (one page of 200 could hide
   them).
-- **A Stop can leave the queue where it is.** `harness::stop_and_hold
-  {session_id, on_their_way?}`, internal, holds those messages the same way and
-  then stops the turn. `harness::stop` and a parent's stop of its sub-agent hold
-  those messages too, instead of writing them into the chat unanswered. In a chat
-  another harness runs, every stop holds all that waits: its end used to start the
-  next message, so the agent went on. An agent that somebody stops in its own
-  terminal counts when its worker says so (`harness::turn::report` →
-  `stopped_by: "person"`); with a worker that does not say it the queue goes on, as
-  before. Words said aloud that can be given back (`options.voice.returnable`) are
-  (`harness::on-message-returned`), not held. What the other harness's own worker
-  queued goes on. An older harness does not know held messages: after going back to
-  one it sends them like any other.
-  A client without a Resume needs no change if it sends the person's
-  messages with an `idempotency_key`: the next one sends what is held. A parent that
-  stopped its sub-agent sends a task again that is still wanted; what a caller wants
-  to run after a stop, it sends after the stop.
-- **A queued message can stay in the queue while it is edited.** `harness::hold_queued
-  { session_id, entry_id, held, editor? }`, internal, holds it at its place (`held_for:
-  "edit"`) until the person is done, in every tab in which it is open (`editor`), so
-  nothing reads it half-written and a client that goes away doesn't lose it.
 - A Needs-you permission item offered `quick` answers that could not work: a scalar `choice` on
   a multi-select question (refused by `harness::ask::answer`), and answers while the card's
   answer was already reserved (`answering`). `quick` is now only on an open card whose one
@@ -809,8 +912,6 @@
     (a Claude Code usage limit is `llm.usage_limit` with its window, reset and account),
     which `harness::status` answers as the turn's `failure`, and `undelivered: true` when
     the worker failed before it handed the message to its agent (the retry hands it over).
-- **Taking a message out of the queue rings `harness::on-message-queued`**, as editing
-  or moving one does, so that every view of a chat stops showing it.
 - A message sent while another harness works goes into its running turn
   (tech-specs/2026-12-chat-harnesses H24). A harness can declare `capabilities.steer`
   (iii declares it); the turn record keeps it from the turn's start. A `harness::send` for
@@ -824,9 +925,6 @@
 - Agents cannot call `claude-code::*` (provider-claude-code's Chat harness: the observer
   that ends a conversation's background session, the list of its terminals), whatever a
   policy says, as for `acp-client::*`; fp and code-runner refuse them too.
-- **The harness says when another harness came or went.**
-  `harness::harnesses::on-changed { connected }` follows once the harness itself
-  has the change, so nobody has to ask it again on a timer.
 - A harness names its icon in `<namespace>::harness::describe`: `mark`, the id of a
   provider mark the apps carry (`claude-code`), and `icon_svg`, its own monochrome `<svg>`
   (at most 32 KiB, llm-router's rule for a provider's). `harness::harnesses::list` passes
@@ -877,45 +975,60 @@
   there for the directory worker, to find a stored default prompt, and waited for
   the answer: a second on a busy engine. The harness's own copy of the registry
   is enough now when it lists the worker.
-- **`/clear` waits its turn.** While the chat works or messages wait, it takes its
-  place in the queue (`harness::status` → `queued[].alone`): what stands before
-  it runs in the old session, what stands behind it in the new one. It can be
-  moved, edited and removed, and an edit to `/clear` makes a queued message the
-  command. A Stop holds it with all behind it, and so does a refusal, which the
-  chat explains. Before, `/clear` was refused then.
-- **A message sent into another agent's running turn says whether the agent has read it.**
-  `harness::status` lists it in `steered[]`: not read yet, read, or never confirmed before the
-  turn ended. A worker takes part with `confirms_read: true` in its answer to
-  `<namespace>::harness::steer` and `read` in `harness::turn::report`.
-  Messages that joined one of iii's own turns are listed too, and so are the notices of
-  observers with a `rule`.
 - A turn that names only a model (`claude-code/…`, `codex/…`, a bare id the router
   resolves) no longer stores its replies with an empty `provider`. The final write records
   the provider that served the reply, so `harness::metrics` `by_model` and the
   `harness_model_calls` usage telemetry name it instead of `""`. Needs session-manager's
   `session::update-message` `provider` field; an older session-manager ignores it and the
   provider stays empty as before.
-- **`/compact` waits its turn.** Sent while the agent works, it takes its place in the
-  queue and runs when the turn has ended; what was sent after it is read when the compaction
-  is over. `harness::send` answers `queued: true` then, without `compaction`. "Send now"
-  runs it at once beside the turn, as every `/compact` did before, and a queued message can
-  be edited into one. A Stop ends a `/compact` that runs in a chat without a turn, and holds
-  what waits behind it.
+- **`/clear` waits its turn.** While the chat works or messages wait, it takes its
+  place in the queue (`harness::status` → `queued[].alone`): what stands before
+  it runs in the old session, what stands behind it in the new one. It can be
+  moved, edited and removed, and an edit to `/clear` makes a queued message the
+  command. A Stop holds it with all behind it, and so does a refusal, which the
+  chat explains. Before, `/clear` was refused then.
 - **A finished answer is kept while the session store is away.** The last write of
   an answer was tried once. When `session-manager` was restarting or slow at that
   moment, the step ran again: the model answered a second time, billed again, and
   the first answer was overwritten. When its storage failed, the turn ended as
   failed. The write is tried again for about a minute now. It and the write of a
   function's result are also tried again when the store went away during the call.
+- **One queued message can be sent at once.** `harness::send_queued { session_id,
+  entry_id }`, internal, puts it into the running turn or starts one with it, and
+  leaves the rest of the queue as it is. When the agent doesn't confirm that it took
+  the message, it is held (`held_for: "unconfirmed"`) instead of being sent twice.
+- **A queued message can run on the model picked since.** With `options.model_follows` on
+  `harness::send` its model and effort are the conversation's, and `harness::repick_queued
+  { session_id, model?, provider?, thinking_level?, provider_options? }`, internal, changes them
+  while it waits, paused or not, in iii's loop and in every other harness. Without the option a
+  message keeps the model it was sent with, as before.
+- **What waits is held after the person's no.** Some agents end their turn as completed when the
+  person refuses what they asked for. When the worker reports `stopped_by: "person"` then, the
+  next waiting message no longer goes out right after the no, also when the queue can't be held
+  just then, and a message from before the no that arrives after it lets nothing go.
+- **A message can wait for the running turn to end.** `harness::send` with
+  `options.after_turn` keeps a person's message out of the turn that runs: it gets
+  one of its own afterwards, on the model it was sent with. Without the option a
+  message joins the running turn, as before.
+- **A queued message moved while another one is edited ends where it was asked for.**
+  `harness::move_queued` could answer `moved: true` with the message one place off. And one moved
+  while the queue is written into the chat no longer lets those behind it go first.
+- **A local model's path no longer goes into the anonymous usage reports.** A
+  model named by a path or a model file is reported as `local`. A relative folder
+  with no file ending looks like any other model id and stays.
 - **`/clear` starts a fresh session in the same chat.** The history stays on
   screen, and the agent starts with nothing from before. It works from every
   client, in iii's own loop and in the harnesses that declare `clear`. Before,
   the model got the word as a sentence, and Claude Code started a session the
   chat didn't follow. Only a person's own message clears a chat.
-- **What waits is held after the person's no.** Some agents end their turn as completed when the
-  person refuses what they asked for. When the worker reports `stopped_by: "person"` then, the
-  next waiting message no longer goes out right after the no, also when the queue can't be held
-  just then, and a message from before the no that arrives after it lets nothing go.
+- **A message the agent may already have isn't sent twice.** When another agent's worker
+  doesn't confirm a message sent into its turn, the chat can't write it down, or the harness
+  dies while the worker gets it, the message is held as `unconfirmed`. Before, it went out
+  again after the turn, or came back to the person as not sent.
+- **After a restart in the middle of a reply, the answer to a waiting message stands below it.**
+  The interrupted step runs again and writes where its half-finished reply stood. It took the
+  messages that waited along, so its answer to them stood above them and the chat looked
+  unanswered. They are now read by the next step, or by a turn of their own.
 - A reply cut at the model's output limit before it made a call or wrote any text (only
   reasoning, or nothing) no longer ends the turn with the task undone: the turn goes on
   with an `output-limit` `model_notice` that asks the model to continue with less
@@ -926,21 +1039,12 @@
   reply cut after it wrote text still ends the turn on that text. After a reply kept beside
   `harness::set-description`, a next step cut this way also goes on instead of ending on
   the kept reply, which is still the result if the turn then ends with no text.
-- **A queued message moved while another one is edited ends where it was asked for.**
-  `harness::move_queued` could answer `moved: true` with the message one place off. And one moved
-  while the queue is written into the chat no longer lets those behind it go first.
-- **After a restart in the middle of a reply, the answer to a waiting message stands below it.**
-  The interrupted step runs again and writes where its half-finished reply stood. It took the
-  messages that waited along, so its answer to them stood above them and the chat looked
-  unanswered. They are now read by the next step, or by a turn of their own.
-- **A message the agent may already have isn't sent twice.** When another agent's worker
-  doesn't confirm a message sent into its turn, the chat can't write it down, or the harness
-  dies while the worker gets it, the message is held as `unconfirmed`. Before, it went out
-  again after the turn, or came back to the person as not sent.
-- **One queued message can be sent at once.** `harness::send_queued { session_id,
-  entry_id }`, internal, puts it into the running turn or starts one with it, and
-  leaves the rest of the queue as it is. When the agent doesn't confirm that it took
-  the message, it is held (`held_for: "unconfirmed"`) instead of being sent twice.
+- **`/compact` waits its turn.** Sent while the agent works, it takes its place in the
+  queue and runs when the turn has ended; what was sent after it is read when the compaction
+  is over. `harness::send` answers `queued: true` then, without `compaction`. "Send now"
+  runs it at once beside the turn, as every `/compact` did before, and a queued message can
+  be edited into one. A Stop ends a `/compact` that runs in a chat without a turn, and holds
+  what waits behind it.
 - **A new worker's functions are there at once.** The harness reads the engine's
   functions again when a worker announces itself, with every schema, and when
   functions change. When the first was slow and ended last, it put the older
@@ -949,6 +1053,16 @@
   and changes that come during one are read together after it. A call the engine
   doesn't answer keeps what there is, and what was missing is read again. At its
   start the harness listens for changes before it reads, for functions and skills.
+- **A queued message can stay in the queue while it is edited.** `harness::hold_queued
+  { session_id, entry_id, held, editor? }`, internal, holds it at its place (`held_for:
+  "edit"`) until the person is done, in every tab in which it is open (`editor`), so
+  nothing reads it half-written and a client that goes away doesn't lose it.
+- **A message sent into another agent's running turn says whether the agent has read it.**
+  `harness::status` lists it in `steered[]`: not read yet, read, or never confirmed before the
+  turn ended. A worker takes part with `confirms_read: true` in its answer to
+  `<namespace>::harness::steer` and `read` in `harness::turn::report`.
+  Messages that joined one of iii's own turns are listed too, and so are the notices of
+  observers with a `rule`.
 - A call an `agent_call` model made under its target's own name (`coder::read-file` with
   `{description, payload}`, which provider-claude-code models send now and then) ran as the
   wrapper would, but stayed in the transcript as the model wrote it: the Chat cards named the

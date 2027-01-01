@@ -1004,6 +1004,8 @@ pub async fn on_router_changed(
     {
         crate::limit_wait::sign_in_changed(deps, provider, op).await;
     }
+    // iii's own chats go on after a restart once their provider is there.
+    deps.kicks.held.notify_one();
     let event = ModelsChangedEvent {
         harness: III.into(),
         provider,

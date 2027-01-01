@@ -43,6 +43,16 @@ type Story = StoryObj<typeof meta>
 
 export const Queued: Story = {}
 
+/** Each with a turn of its own, and what that runs on. */
+export const Models: Story = {
+  args: {
+    rows: [
+      { ...ROWS[0], model: 'Opus 5.6 · High' },
+      { ...ROWS[1], model: 'GPT-6 Astra', held: true },
+    ],
+  },
+}
+
 export const Editing: Story = {
   args: { rows: [{ ...ROWS[0], editing: true }, ROWS[1]] },
 }

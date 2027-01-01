@@ -136,6 +136,7 @@ const HARNESS_PERSONS: &[&str] = &[
     "harness::resume_queued",
     "harness::send_queued",
     "harness::hold_queued",
+    "harness::repick_queued",
     // Goes on in any chat, also one the person stopped.
     "harness::resume",
     "harness::resume::get",
@@ -320,6 +321,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || HOME_PERSONS.contains(&function_id)
         // What the person picked leads the next palette they open.
         || function_id == "palette::picked"
+        // What the Chat draws of a file, for the iii app alone: a guest has `getObject`.
+        || function_id == "storage::readForMessage"
         || [
             // What waits for the person, their decision about it, how much is
             // asked at all, and the events that carry the waiting calls.
@@ -362,6 +365,14 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "harness::limits::",
             // What a chat does at its usage limit is the person's call.
             "harness::usage-limits::",
+            // Calls made for a conversation outside its turns, and the
+            // person's yes to them.
+            "harness::outside::",
+            // What the widgets that agents write reach, by their own name, and
+            // the widgets themselves: a guest's call doesn't say whose it is,
+            // so another conversation's would be open to it.
+            "widget::",
+            "widgets::",
             "home::chat::",
             "home::state::",
             // A call that is charged by the minute, and the person's yes to it.
@@ -376,6 +387,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             // provider-claude-code's Chat harness: the observer that ends a
             // conversation's background session, the list of its terminals.
             "claude-code::",
+            // It runs Anthropic's installer on the person's computer.
+            "provider::claude-code::install",
             // An import with `continue_in`, and an attach, make the ADE call
             // `<ns>::harness::adopt` one hop later.
             "ade::conversations::",

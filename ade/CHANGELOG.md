@@ -12,6 +12,13 @@
   stories before, clear the browser's cache once after the update: files it kept can leave a preview
   empty. Behind a proxy that signs people in with a cookie or HTTP login a preview can stay empty,
   and clearing the cache does not help there.
+- **Claude Code installs from the ADE.** Ticking Claude Code in setup on a computer where it is
+  neither installed nor signed in installs its CLI, with no terminal and no Node.js, and signing in
+  to a Claude account installs it first when it is missing. The Claude Code provider's own screen
+  (the model picker's Claude Code page) has an "Install Claude Code" button in its Sign-in card, and
+  once the CLI is there it shows the command that signs in, by the CLI's path. All three need a
+  `provider-claude-code` that can install it; with an older one, or when the install fails, the ADE
+  shows the command, now Anthropic's own installer instead of npm.
 - **Sub-agents no longer push your chats off the list.** The sidebar lists the 200 newest
   conversations, and the sub-agents and side chats beside them no longer count, a workflow's
   included. Older ones come with "Load more" at the end of the list, and the number on a group counts
@@ -22,6 +29,9 @@
   screen, and in the ADE it lets the person choose.
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **Update `ide` together with the ADE.** The chat's side panel asks the `ide` worker which repository
+  on GitHub a folder belongs to (`shell::scm::repository`) and no longer reads the remote's address
+  itself. Beside an `ide` up to 0.13.24 it shows no repository and no pull requests for the folder.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
@@ -55,6 +65,10 @@
   permission mode", its default. In a narrow composer the permission mode keeps its word; it folded
   to a shield before. An older acp-client with no `auto_allow` set still allows every
   request, though the form then shows the new default: update acp-client with the ADE.
+- **Settings › Chat › Auto-compact: where Claude Code chats compact** while no size
+  applies to all: at 400k, Claude Code's own size on models with a 1M window, or only
+  at the model's limit. A size for all chats, a project or one chat now holds for
+  Claude Code chats too.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -87,15 +101,25 @@
 
 ### Added
 
+- **A Claude Code session that starts in a terminal can go on in the chat.** Above the usage at the
+  end of the chat list, the ADE says that Claude Code is open in a terminal, with what the session is
+  about, and asks once: **Continue here** opens it as a chat, **Not now** leaves it. With the list
+  hidden, a marked button under New chat has the same question. The notice's menu stops the
+  question, and Settings › Chat › New Claude Code sessions brings it back. Needs a
+  `provider-claude-code` with `claude-code::terminals::list`.
+- **A Claude Code history continues in Claude Code.** Import conversations offers **Continue in
+  Claude Code**, on by default, when `provider-claude-code` can take a session over. The chat opens
+  with the history, reasoning and sub-agents included (not its pictures, nor what `/rewind` took
+  back), and works as one that began in the console. A session still open in a terminal shows in the
+  chat as it goes; type `/bg` there to go on with that same session from the chat. Turn the box off
+  to import a copy, as before.
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
-- **Choose whether a message joins the running turn or waits for its end.** Settings › Chat ›
-  Follow-up behavior: Steer (the default, as before) or Queue, per browser. Mod+Enter does the
-  opposite for one message (Mod+Shift+Enter if you send with Mod+Enter). A waiting message has
-  **Send now**, which sends that one alone, also into the running turn, and leaves the others as
-  they are. When the agent doesn't say whether it took it, the message stays in the list and says so.
-  Needs a harness with `harness::send_queued`.
+- **The send button goes on where a chat stopped.** After Stop, an error or the step limit, and
+  with nothing written, it shows a play sign: one click and the agent goes on, in every harness,
+  and paused messages follow. Write something and it is Send again. It stays away while a question
+  or an approval waits, and until a usage limit has ended. Needs a harness with `harness::resume`.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
@@ -136,16 +160,18 @@
   `/btw` of its own keeps it. `/model` takes the place of an agent's own, such
   as Claude Code's, which the console doesn't follow; an agent that chooses its model itself keeps its
   own.
+- **A draft you wrote in another browser is there when you open its chat,** come back to the window,
+  or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
+  next key saved that over the newer text.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
-- **A reload no longer loses what you were sending or changing.** A message whose files still
-  upload comes back into the message box, files and all, when the page goes away before it
-  was sent. One that did arrive is not offered again, and when nobody can tell, the chat says
-  so. The unsaved words of an edit in the queue open again at their message.
-- **"Steer" above a message shows that it joined the running turn.** A message that started a
-  turn has no mark. In iii's own chats, too, and there also while it still waits in the queue.
+- **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
+  words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
+  The X on its row discards it, with five seconds to undo.
+- **A chat with something unsent in its composer says so in the list,** with a pen and a light
+  yellow tint. The open chat isn't marked.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -156,13 +182,6 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
-- **`/compact` waits its turn.** Sent while the agent works, it stands in the queue and runs
-  when the answer is done; what you send after it is read when the conversation is compacted.
-  **Send now** compacts at once, beside the running turn, as before. Stop ends a compaction.
-- **The send button goes on where a chat stopped.** After Stop, an error or the step limit, and
-  with nothing written, it shows a play sign: one click and the agent goes on, in every harness,
-  and paused messages follow. Write something and it is Send again. It stays away while a question
-  or an approval waits, and until a usage limit has ended. Needs a harness with `harness::resume`.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -181,15 +200,13 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
+  for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **Queued messages wait for you after a restart or a Stop.** They stay in the queue, in their
   order, marked Paused, and go out with Resume or your next message. With a harness that cannot
   hold them, a restart sends them and a Stop puts them back into the composer, as before.
-- **A message sent while another agent works says whether the agent has read it.**
-  Agents read such a message between two steps. Until then it says "waiting to be read";
-  when the turn ends first, that it may not have arrived. Claude Code confirms what it
-  read; on a message to an agent that can't tell, it only says that it joined the turn.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -201,9 +218,47 @@
   four functions; `on-changed` is observed filtered on the session (`input.transcript_session_id` in
   a sub-agent's transcript), as before. Any other harness, an older engine, a draft or a side chat
   shows nothing. Claude Code's ACP continuation, also removed by #2216, stays removed.
+- **Choose whether a message joins the running turn or waits for its end.** Settings › Chat ›
+  Follow-up behavior: Steer (the default, as before) or Queue, per browser. Mod+Enter does the
+  opposite for one message (Mod+Shift+Enter if you send with Mod+Enter). A waiting message has
+  **Send now**, which sends that one alone, also into the running turn, and leaves the others as
+  they are. When the agent doesn't say whether it took it, the message stays in the list and says so.
+  Needs a harness with `harness::send_queued`.
+- **What waits runs on the model you picked since.** Pick another model, effort or speed, and the
+  messages that wait for a turn of their own take it too, paused or not; Resume and Send now come after
+  that. While such a message waits, the model can be changed also while the agent works. Each says under
+  it what it runs on ("Opus 5.6 · High"); one that joins the running turn says nothing. Needs a
+  harness with `harness::repick_queued`; with an older one a message keeps the model it was sent with.
+- **A reload no longer loses what you were sending or changing.** A message whose files still
+  upload comes back into the message box, files and all, when the page goes away before it
+  was sent. One that did arrive is not offered again, and when nobody can tell, the chat says
+  so. The unsaved words of an edit in the queue open again at their message.
+- **"Steer" above a message shows that it joined the running turn.** A message that started a
+  turn has no mark. In iii's own chats, too, and there also while it still waits in the queue.
+- **`/compact` waits its turn.** Sent while the agent works, it stands in the queue and runs
+  when the answer is done; what you send after it is read when the conversation is compacted.
+  **Send now** compacts at once, beside the running turn, as before. Stop ends a compaction.
+- **Choose what your queue does after a restart.** Settings › Chat › Queue after a restart: Wait for
+  me (the default) or Go on, for every device. With Go on, an answer that the restart cut is
+  finished first and the queued messages follow, once the agent is back. What you stopped still
+  waits for you. Needs a harness whose chat settings have `queue`.
+- **A message sent while another agent works says whether the agent has read it.**
+  Agents read such a message between two steps. Until then it says "waiting to be read";
+  when the turn ends first, that it may not have arrived. Claude Code confirms what it
+  read; on a message to an agent that can't tell, it only says that it joined the turn.
 
 ### Fixed
 
+- **Importing a Claude Code session that was compacted brings all of it.** The preview, the number of
+  messages and a plain import had only what came after the last compaction, and a session compacted
+  at its very end was refused with "No supported Claude Code messages found".
+- **One broken line no longer hides a history from the import.** A Codex or Claude Code history with
+  a line cut in the middle of a write was left out of the list and refused with "Invalid history at
+  line N". The line is left out now, and the preview says so. The same goes for a Claude Code history
+  in which a message follows one that is not in the file.
+- **The import says why it leaves a history out.** The count under the list names the reasons, and
+  the search finds a history by its id. Continuing in an agent whose worker cannot do it says to check
+  that the worker is running and up to date, instead of "Function not found".
 - **The engine's address is shown without its credentials, query and fragment** in the ADE's own log
   lines, in `ade::status` and in `/runtime`, which the engine indicator shows. The ADE still connects
   with the whole address. An address that can't be read, or has an `@` after its host, is shown as
@@ -213,12 +268,12 @@
 - **What a page of the console observes goes to that page alone.** The functions a page registers
   for its own updates, such as the output of a terminal, a file watch or a chat, can no longer be
   observed by another worker, a script or an agent (`NOT_OBSERVABLE`). The page receives them as
-  before. The ADE sees to it for every page, on this computer's engine and on a saved one.
+  before. The ADE sees to it for every page, on this computer's engine and on a saved one. A saved
+  engine needs iii 0.26 or later: an older one does not register these functions, so the page's
+  updates do not arrive there.
 - **The auto-mode allowlist in Settings lists only functions allowed whatever their arguments.** An
   approval rule with argument limits stays a rule: it isn't ticked there or added to new chats as
   trust, and saving the default mode or the allowlist leaves it as it was written.
-- **What a page sends no longer overtakes a message whose files still upload.** Both waited until
-  the chat could send, and then went at the same moment.
 - **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
   page's texts were. The console then went white on the next change, for example when a turn ended.
   It now asks them not to translate it. An agent still answers in the language you write in.
@@ -257,24 +312,18 @@
   storage link is one too.
 - **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
   applied to it, so it looked like one that can be used.
-- **One Escape does one thing.** With text marked in a running chat, Escape hid the Copy and Ask in
-  side chat bar and stopped the agent too. Now it only hides the bar, and the next one stops the
-  agent. Escape while a tab is dragged only ends the drag, and in Safari the Escape that ends an input
-  method's composition no longer stops the agent.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
-- **An Enter right after a reply is no longer ignored.** After each turn the chat looks whether its
-  folder is still there, and cannot send meanwhile: 50 ms, or a second on a busy machine. An Enter in
-  that time, or a click on Send, did nothing and the message stayed in the box. It now goes as soon as
-  it can, as it does while a chat is still loading. It stays in the box if the folder is gone or
-  another one by then, or after a Stop.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
+- **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
+  after a save whose answer got lost, a message stayed in the session as an unsent draft and was
+  back in the composer after a reload.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
   pane the group of controls on the left shrank under its own buttons, and the harness picker
   and the model sat on top of them. That group now keeps the width of its buttons, the harness
@@ -303,10 +352,6 @@
   movement was cut off right at the start.
 - A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
   above the composer, on its card and on its task. They kept the name it was spawned with.
-- **An open hint no longer uses up the Escape.** With the mouse on a button whose tooltip showed, the
-  first Escape only closed the tooltip, and the agent went on until the second. It now closes the
-  tooltip and does what Escape does there. So do a picture's previews, in the message box and in a
-  reply.
 - **No empty space above a reply that was fed no memory.** The memory worker notes the bank also when
   it recalled nothing, and the reply got a header line with nothing in it.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
@@ -333,6 +378,10 @@
   host name (a reverse proxy, a MagicDNS or `.local` name, an `/etc/hosts` alias) answers `403`
   until that page's origin, such as `https://console.example`, is in `allowed_origins`. That
   includes a `tailscale::share` link: list its `https://<node>.ts.net` origin.
+- **A pinned chat stays in the list, however old it is.** Pinned was built from the sessions the list
+  had read, so a pinned chat left it once 200 newer ones were there.
+- **Your chats stay in the list beside many workflow runs.** Runs of automations took the newest 200
+  places also while the Type filter hid them. The two are read apart now, and "Load more" goes on in both.
 - **Search finds a chat however old it is.** The palette asked session-manager, which reads every
   conversation, and then dropped each answer that was not among the 200 sessions the sidebar had
   loaded: "No results" for a chat that is there. An older chat now shows with its matched line and
@@ -371,3 +420,18 @@
   `attached-file` tag, iii's source code for example, reaches the agent whole. The tag is written with a
   backslash there (`<\/attached-file>`), and a `<` in a file's name no longer reads as a tag. The chip
   and the stored original are as before.
+- **What a page sends no longer overtakes a message whose files still upload.** Both waited until
+  the chat could send, and then went at the same moment.
+- **One Escape does one thing.** With text marked in a running chat, Escape hid the Copy and Ask in
+  side chat bar and stopped the agent too. Now it only hides the bar, and the next one stops the
+  agent. Escape while a tab is dragged only ends the drag, and in Safari the Escape that ends an input
+  method's composition no longer stops the agent.
+- **An Enter right after a reply is no longer ignored.** After each turn the chat looks whether its
+  folder is still there, and cannot send meanwhile: 50 ms, or a second on a busy machine. An Enter in
+  that time, or a click on Send, did nothing and the message stayed in the box. It now goes as soon as
+  it can, as it does while a chat is still loading. It stays in the box if the folder is gone or
+  another one by then, or after a Stop.
+- **An open hint no longer uses up the Escape.** With the mouse on a button whose tooltip showed, the
+  first Escape only closed the tooltip, and the agent went on until the second. It now closes the
+  tooltip and does what Escape does there. So do a picture's previews, in the message box and in a
+  reply.

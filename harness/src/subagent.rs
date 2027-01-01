@@ -236,7 +236,7 @@ pub async fn spawn_child(
         return Err(crate::delegation::outside_turn(harness));
     }
     let cfg = deps.cfg().await;
-    seed_child(deps, &cfg, req, parent, None, false).await
+    boxed(|| seed_child(deps, &cfg, req, parent, None, false)).await
 }
 
 /// Resolve a child's dispatch policy. An in-turn child starts from the
@@ -815,6 +815,7 @@ async fn seed_child(
         // inherited, so a child's runtime context has no Composer line.
         composer_args: None,
         carry_on: false,
+        news: false,
         max_validation_retries: req
             .options
             .as_ref()
@@ -1107,30 +1108,35 @@ async fn seed_child(
         _ => None,
     };
     let mut report = added.as_ref().map_or(Report::Off, AddedReport::report);
-    let delivered = send::deliver(
-        deps,
-        cfg,
-        &child_session_id,
-        options,
-        send::Delivery {
-            channel: send::DeliveryChannel::InvokedAgent,
-            continuation_entry_id: None,
-            message: &task,
-            entry_id: entry_id.as_deref(),
-            origin: origin.as_ref(),
-            lineage: &lineage,
-            caller_holds_session_lock: false,
-            skills_explicit: requested_skills.is_some(),
-            written_at: None,
-            keyed: false,
-            inherits_prompt: false,
-            budget_ledger: None,
-            voice: None,
-            spoken: false,
-            hold_on_restart: false,
-            after_turn: false,
-        },
-    )
+    // Boxed: what seeds a child is deep enough by itself.
+    let delivered = boxed(|| {
+        send::deliver(
+            deps,
+            cfg,
+            &child_session_id,
+            options,
+            send::Delivery {
+                channel: send::DeliveryChannel::InvokedAgent,
+                continuation_entry_id: None,
+                message: &task,
+                entry_id: entry_id.as_deref(),
+                origin: origin.as_ref(),
+                sender: None,
+                lineage: &lineage,
+                caller_holds_session_lock: false,
+                skills_explicit: requested_skills.is_some(),
+                written_at: None,
+                keyed: false,
+                hold_on_restart: false,
+                after_turn: false,
+                model_follows: false,
+                inherits_prompt: false,
+                budget_ledger: None,
+                voice: None,
+                spoken: false,
+            },
+        )
+    })
     .await;
     let (outcome, _) = match delivered {
         Ok(delivered) => delivered,
@@ -1652,6 +1658,7 @@ mod tests {
                 response_language: None,
                 composer_args: None,
                 carry_on: false,
+                news: false,
             },
             calls: Default::default(),
             parent: None,
@@ -1672,6 +1679,7 @@ mod tests {
             compacting: None,
             compaction_stopped: false,
             stopped_at: None,
+            stopped_by: None,
             written_at: None,
             opened_at: None,
             asked_now: false,
@@ -2899,6 +2907,7 @@ mod tests {
 
     fn resolved_agent(name: &str, icon: Option<SubagentIcon>) -> crate::agents::ResolvedAgent {
         crate::agents::ResolvedAgent {
+            iiis_words: false,
             identity: crate::types::turn::AgentIdentity {
                 id: name.to_lowercase(),
                 name: Some(name.to_string()),

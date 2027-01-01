@@ -15,6 +15,8 @@ interface Options {
   models: ModelOption[]
   draft: boolean
   disabled: boolean
+  /** The agent works, and what is picked is for the messages that wait. */
+  running?: boolean
   revision: number
   transcript: Message[]
   onSwitch: (model: ModelId) => void
@@ -110,7 +112,9 @@ export function useModelSwitch(options: Options) {
             )
           : null
       if (!activeRequest()) return false
-      if (current.current.revision !== start.revision)
+      // It changes with each word the agent writes. What still fits is seen to again
+      // when the turn of a waiting message starts.
+      if (!start.running && current.current.revision !== start.revision)
         throw new Error(
           'The conversation changed while checking. Select the model again.',
         )
@@ -122,6 +126,11 @@ export function useModelSwitch(options: Options) {
         const label = formatModelLabel(
           start.models.find((option) => option.id === model)?.label ?? model,
         )
+        // Nothing can be compacted under a running turn.
+        if (start.running)
+          throw new Error(
+            `This conversation is too long for ${label} until it is compacted. Select it again once the agent is done.`,
+          )
         setPhase('confirming')
         const accepted = await confirm({
           title: 'Compact this conversation to switch models?',

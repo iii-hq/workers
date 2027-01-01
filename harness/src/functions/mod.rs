@@ -24,7 +24,9 @@ pub mod observe;
 pub mod observer_deliver;
 pub mod observers_list;
 pub mod on_session_deleted;
+pub mod outside;
 pub mod projects;
+pub mod repick_queued;
 pub mod resume;
 pub mod send;
 pub mod send_queued;
@@ -138,6 +140,8 @@ pub const MOVE_QUEUED_DESC: &str = "Internal control-plane: move a still-parked 
 
 pub const HOLD_QUEUED_ID: &str = "harness::hold_queued";
 pub const HOLD_QUEUED_DESC: &str = "Internal control-plane: `held: true` holds one still-parked queued message by entry_id at its place while the person edits it, `held: false` lets it go on.";
+pub const REPICK_QUEUED_ID: &str = "harness::repick_queued";
+pub const REPICK_QUEUED_DESC: &str = "Internal control-plane: the person picked another model, effort or speed for the conversation: puts it into the still-parked queued messages that follow the conversation's (`options.model_follows` of their send), held or not. Nothing else of them changes. `changed` says how many.";
 pub const SEND_QUEUED_ID: &str = "harness::send_queued";
 pub const SEND_QUEUED_DESC: &str = "Internal control-plane: send one still-parked queued message now by entry_id (the console's Send now): a running turn takes it in, an idle session starts a turn with it. `sent` says what became of it.";
 
@@ -496,7 +500,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { function_resolve::handle(&d, r).await },
     );
     register_internal(iii, deps, STOP_ID, STOP_DESC, |d, r| async move {
-        stop::handle(&d, r).await
+        stop::handle_call(&d, r).await
     });
     register(iii, deps, STATUS_ID, STATUS_DESC, |d, r| async move {
         status::handle(&d, r).await
@@ -604,6 +608,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         HOLD_QUEUED_ID,
         HOLD_QUEUED_DESC,
         |d, r| async move { hold_queued::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        REPICK_QUEUED_ID,
+        REPICK_QUEUED_DESC,
+        |d, r| async move { repick_queued::handle(&d, r).await },
     );
     register_internal(
         iii,
@@ -784,6 +795,44 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::side_chat::SUMMARIZE_DESC,
         |d, r| async move { crate::side_chat::summarize(&d, r).await },
     );
+
+    // Calls made for a conversation outside its turns. Who calls is read in the
+    // handler, from the invocation the engine stamped.
+    register_internal(
+        iii,
+        deps,
+        outside::CALL_ID,
+        outside::CALL_DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            outside::call(&d, r, caller).await
+        },
+    );
+    register_internal(
+        iii,
+        deps,
+        outside::JUDGE_ID,
+        outside::JUDGE_DESC,
+        |d, r| async move { outside::judge(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        outside::ASKED_ID,
+        outside::ASKED_DESC,
+        |d, r| async move { outside::asked(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        outside::ANSWER_ID,
+        outside::ANSWER_DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            outside::answer(&d, r, caller).await
+        },
+    );
+    outside::feed::register(deps);
 
     // A conversation's limits (chat-harnesses Part 9).
     {
@@ -1038,6 +1087,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
 
     // harness-hub W1: the accounts of every agent harness.
     crate::accounts_facade::register(iii, deps);
+    crate::context_widgets::register_event(iii, deps);
+    crate::context_widgets::register(iii, deps);
     // Internal llm-router change observer — registered, kept off the catalog.
     register_internal(
         iii,
@@ -1187,6 +1238,8 @@ mod tests {
             "harness::folders::upsert",
             "harness::folders::delete",
             "harness::context-items",
+            "harness::context-widgets",
+            "harness::on-context-widget-of-changed",
             "harness::chat-settings::get",
             "harness::chat-settings::set",
             "harness::projects::on-changed",

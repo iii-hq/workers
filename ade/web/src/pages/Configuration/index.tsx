@@ -38,6 +38,7 @@ import {
 import { MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useMemo } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import {
   hashForWorkersConfiguration,
@@ -54,6 +55,7 @@ import {
 } from '@/lib/configuration-family'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { useTerminalSessions } from '@/lib/terminal-sessions'
 import {
   useExtConfigForms,
   useUiAssetsStatus,
@@ -333,14 +335,19 @@ export function Configuration({
   const skipPermissions = useSkipPermissions(
     getDefaultBackend().id === 'real',
   ).visible
+  const afterRestart =
+    useChatSettings(getDefaultBackend().id === 'real').goOnAfterRestart !== null
+  const terminalSessions = useTerminalSessions().ask !== null
   const chatSearch = useMemo(
     () => ({
       projects: chatCaps.projects,
       descriptions: chatCaps.chatSettings && chatCaps.setDescription,
       claudeAccounts: chatCaps.harnessRetry,
       skipPermissions,
+      afterRestart,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
+      terminalSessions,
     }),
     [
       chatCaps.projects,
@@ -348,8 +355,10 @@ export function Configuration({
       chatCaps.setDescription,
       chatCaps.harnessRetry,
       skipPermissions,
+      afterRestart,
       chatCaps.autocompact,
       chatCaps.harnesses,
+      terminalSessions,
     ],
   )
   const searchIndex = useMemo(() => {

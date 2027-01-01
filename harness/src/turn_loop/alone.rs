@@ -83,6 +83,7 @@ pub(super) fn go_on<'a>(
                 record.owes_completion = false;
                 record.exchange_finished = false;
                 record.options.carry_on = row.carry_on;
+                record.options.news = false;
                 if let Some(picks) = &row.picks {
                     picks.apply(&mut record.options);
                 }

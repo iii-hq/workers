@@ -56,6 +56,7 @@ function setup(needsCompaction = true, harness?: string) {
   let api!: ReturnType<typeof useModelSwitch>
   let revision = 1
   let disabled = false
+  let running = false
   let currentModel: 'large' | 'other' = 'large'
   let transcript: Message[] = []
   const root = createRoot(
@@ -70,6 +71,7 @@ function setup(needsCompaction = true, harness?: string) {
       models: [{ id: 'small', label: 'Small model' }],
       draft: false,
       disabled,
+      running,
       revision,
       transcript,
       onSwitch,
@@ -101,6 +103,11 @@ function setup(needsCompaction = true, harness?: string) {
     changeHistory: () =>
       act(() => {
         revision++
+        root.render(<Probe />)
+      }),
+    setRunning: (value: boolean) =>
+      act(() => {
+        running = value
         root.render(<Probe />)
       }),
     setDisabled: (value: boolean) =>
@@ -187,6 +194,31 @@ describe('model switch confirmation', () => {
     await expect(pending).resolves.toBe(true)
     expect(s.preview).toHaveBeenCalledWith('s', 'small', 'low')
     expect(s.onStayed).not.toHaveBeenCalled()
+  })
+  it('while the agent works, its words do not stop a switch', async () => {
+    const s = setup(false)
+    s.setRunning(true)
+    let answer!: (value: unknown) => void
+    s.preview.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    const { pending } = await s.request()
+    s.changeHistory()
+    await act(async () => answer({ needsCompaction: false }))
+    await expect(pending).resolves.toBe(true)
+    expect(s.onSwitch).toHaveBeenCalledWith('small')
+  })
+  it('while the agent works, a model that needs a compaction first is refused', async () => {
+    const s = setup(true)
+    s.setRunning(true)
+    const { pending } = await s.request()
+    await expect(pending).resolves.toBe(false)
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(s.compact).not.toHaveBeenCalled()
+    expect(s.onSwitch).not.toHaveBeenCalled()
+    expect(s.api.error).toContain('once the agent is done')
   })
   it('Escape cancels and preserves the old model', async () => {
     const s = setup()

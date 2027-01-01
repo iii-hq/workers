@@ -161,6 +161,21 @@ fn a_model_named_with_its_provider_is_the_same_one() {
     assert!(answer(&[wait(together)], asked(other), NOW).ready);
 }
 
+// Prevents: a chat started into its account's limit, because it changed the model.
+#[test]
+fn another_model_does_not_leave_the_limit_of_five_hours() {
+    let ready = |window: Value, id: &str| {
+        let waits = [wait(json!({ "window": window }))];
+        let req = json!({ "session_id": id, "model": "gpt-6-luna" });
+        answer(&waits, asked(req), NOW).ready
+    };
+    for id in ["s1", "s2"] {
+        assert!(!ready(json!("five_hour"), id), "{id}");
+        assert!(ready(json!("week"), id), "{id}");
+        assert!(ready(json!(null), id), "{id}: nobody named the limit");
+    }
+}
+
 // Prevents: a chat held back by the limit of a model it has left.
 #[test]
 fn a_chat_on_another_model_goes_by_that_model() {
@@ -298,12 +313,21 @@ async fn only_a_limit_that_holds_is_known() {
     assert_eq!(limit.resets_at_ms.map(|at| at as i64), resets);
     assert!(known("s1", json!({})).await.is_some(), "its own counts too");
     for other in [
-        json!({ "model": "m2" }),
+        json!({ "model": null }),
+        json!({ "model": "m2", "provider": "p2" }),
         json!({ "provider": "p2" }),
         json!({ "harness": "another" }),
         json!({ "account": "work" }),
     ] {
         assert!(known("s2", other.clone()).await.is_none(), "{other}");
+    }
+    // Five hours are the whole account's, a week can be one model's.
+    let another = json!({ "model": "m2" });
+    for (window, holds) in [("week", false), ("five_hour", true)] {
+        change(json!({ "window": window })).await;
+        assert!(known("s2", json!({})).await.is_some());
+        let known = known("s2", another.clone()).await;
+        assert_eq!(known.is_some(), holds, "{window}");
     }
 
     // What the chat itself does about it: news, and the end of its wait.

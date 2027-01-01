@@ -28,7 +28,7 @@ mod store;
 mod tell;
 mod turns;
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -190,6 +190,9 @@ struct Wait {
     /// The person said not to wait: switching the setting on leaves it so.
     #[serde(default)]
     person_said_no: bool,
+    /// They said so while a turn was trying the limit: it holds for that turn too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    said_no_meanwhile: bool,
     /// The person asked it to wait while a turn was trying the limit: they mean
     /// the limit that turn meets, however long it ran before.
     #[serde(default)]
@@ -250,6 +253,15 @@ impl Wait {
         self.met_at_ms.unwrap_or(self.shown.since_ms)
     }
 
+    /// Until when other chats have to know of it (epoch ms).
+    fn matters_until(&self) -> i64 {
+        let waits = self.shown.state == WaitState::Waiting || self.shown.trying.is_some();
+        match self.shown.resets_at_ms {
+            _ if waits => i64::MAX,
+            resets => resets.unwrap_or(0),
+        }
+    }
+
     /// Whether an answer has got through there since the limit was met.
     fn has_room(&self) -> bool {
         self.room_at_ms.is_some_and(|at| at > self.met_at_ms())
@@ -294,6 +306,8 @@ struct Ended {
     can_carry_on: bool,
     /// The send of the message it answers asked for it (`options.carry_on`).
     asked_by_send: bool,
+    /// `asked_by_send` holds only because news started the turn: no send asked.
+    by_news: bool,
     /// The conversation that started the chat as a sub-agent.
     parent: Option<String>,
     /// What it said of its failure, which an agent also writes into its answer.
@@ -312,11 +326,12 @@ struct Ended {
 /// [`crate::deps::Deps`].
 #[derive(Clone, Default)]
 pub struct LimitWaits {
-    /// The chats with a record, read at boot and kept by every write, so the
+    /// The chats with a record, and until when it matters to others
+    /// ([`Wait::matters_until`]), read at boot and kept by every write, so the
     /// turns of every other chat cost no read. A record it misses (a turn
     /// that ends while the harness boots) is met by the write's
     /// compare-and-set, or when it is due.
-    known: Arc<Mutex<HashSet<String>>>,
+    known: Arc<Mutex<HashMap<String, i64>>>,
     /// They could not be read at boot: any chat may have one until they are.
     unread: Arc<AtomicBool>,
     changed: Arc<tokio::sync::Notify>,
@@ -334,13 +349,15 @@ impl LimitWaits {
             return true;
         }
         let known = self.known.lock().unwrap_or_else(|p| p.into_inner());
-        known.contains(session_id)
+        known.contains_key(session_id)
     }
 
-    /// Whether any chat may have a record.
+    /// Whether any chat may wait, or know of a limit that still holds. One that stands
+    /// there for good, its limit long over, costs the turns of the others no read.
     fn any(&self) -> bool {
         let known = self.known.lock().unwrap_or_else(|p| p.into_inner());
-        self.unread.load(Ordering::SeqCst) || !known.is_empty()
+        let now = crate::types::message::AgentMessage::now_ms();
+        self.unread.load(Ordering::SeqCst) || known.values().any(|until| *until > now)
     }
 
     /// Something that may hold a chat back is gone: a card was answered, or a
@@ -359,13 +376,18 @@ impl LimitWaits {
         }
     }
 
-    fn note(&self, session_id: &str, exists: bool) {
+    fn note(&self, session_id: &str, wait: Option<&Wait>) {
         let mut known = self.known.lock().unwrap_or_else(|p| p.into_inner());
-        if exists {
-            known.insert(session_id.to_string());
-        } else {
-            known.remove(session_id);
-        }
+        match wait {
+            Some(wait) => known.insert(session_id.to_string(), wait.matters_until()),
+            None => known.remove(session_id),
+        };
+    }
+
+    /// A write whose answer never came: there may be a record now, or none.
+    fn note_unsure(&self, session_id: &str) {
+        let mut known = self.known.lock().unwrap_or_else(|p| p.into_inner());
+        known.insert(session_id.to_string(), i64::MAX);
     }
 }
 

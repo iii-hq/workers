@@ -63,7 +63,10 @@ import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
 import { useWorktreeEvents } from '@/hooks/use-worktree-events'
 import { expandAttachments } from '@/lib/attachments'
-import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
+import {
+  type DraftAttachmentChange,
+  withLateFiles,
+} from '@/lib/attachments/draft-attachments'
 import {
   hydrateDraftAttachments,
   needsHydration,
@@ -112,6 +115,8 @@ import type {
   ApprovalStreamEvent,
   CompactResult,
   ContextUsageReport,
+  PickedModel,
+  ResumeOptions,
 } from '@/lib/backend/types'
 import { isWaitingOnAnswer, WAITING_ON_ANSWER_LABEL } from '@/lib/chat-activity'
 import {
@@ -184,6 +189,7 @@ import {
   limitDismissed,
 } from '@/lib/limit-card'
 import { linkedExtra, linkedItems, linkHolder } from '@/lib/linked-items'
+import { onDraftReplaced } from '@/lib/live-drafts'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
   type ProviderListEntry,
@@ -238,6 +244,7 @@ import {
   useExtSessionChips,
   useExtSessionTurnSummaries,
 } from '@/lib/ui-slots'
+import { isNameOnly, withBytes } from '@/lib/unsent-files'
 import { cn } from '@/lib/utils'
 import { VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
@@ -341,6 +348,7 @@ import {
   editsInPlace,
   orderAfterMove,
   queuedStripRows,
+  runsOn,
   sentNowNotice,
 } from './held-queue'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
@@ -406,6 +414,7 @@ import {
   type QueuedEditPayload,
   useQueuedEdits,
 } from './use-queued-edits'
+import { rowOn, useRepickQueued } from './use-repick-queued'
 import { useResume } from './use-resume'
 import { stopPutsTextBack } from './use-stop-landed'
 import { VoiceSetupMic } from './VoiceSetupMic'
@@ -721,15 +730,23 @@ export function ChatView({
      (ChatSettingsSheet passes `modelDisabled` to the panel that carries the
  effort control, not only to the model list). */
   const modelLocked = Boolean(conversation.agentProfile?.model)
+  // What the person picked in this view; what waits in the queue follows it.
+  const [picks, setPicks] = useState(0)
   const handleThinkingLevelChange = useCallback(
-    (next: ThinkingLevel) => onUpdateThinkingLevel(conversation.id, next),
+    (next: ThinkingLevel) => {
+      onUpdateThinkingLevel(conversation.id, next)
+      setPicks((count) => count + 1)
+    },
     [conversation.id, onUpdateThinkingLevel],
   )
   const speed = conversation.speed ?? DEFAULT_SPEED
   const handleSpeedChange = useMemo(
     () =>
       onUpdateSpeed
-        ? (next: SpeedLevel) => onUpdateSpeed(conversation.id, next)
+        ? (next: SpeedLevel) => {
+            onUpdateSpeed(conversation.id, next)
+            setPicks((count) => count + 1)
+          }
         : undefined,
     [conversation.id, onUpdateSpeed],
   )
@@ -1422,7 +1439,9 @@ export function ChatView({
     }
     const refills = composerRefills.get(conversation.id) ?? new Set()
     composerRefills.set(conversation.id, refills.add(refill))
+    const off = onDraftReplaced(conversation.id, refill)
     return () => {
+      off()
       refills.delete(refill)
       if (refills.size === 0) composerRefills.delete(conversation.id)
     }
@@ -1517,6 +1536,28 @@ export function ChatView({
     [conversationsCtx, putBack, onAppendMessage],
   )
   const stopAndHold = chatCaps.stopAndHold ? backend.stopAndHold : undefined
+  // What lets waiting messages go comes after a pick that is still on its way to them.
+  const repickSettledRef = useRef<() => Promise<void> | null>(() => null)
+  const resumeQueued = useMemo(() => {
+    const { resumeQueued } = backend
+    return (
+      resumeQueued &&
+      (async (id: string) => {
+        await repickSettledRef.current()
+        return resumeQueued(id)
+      })
+    )
+  }, [backend])
+  const resumeTurn = useMemo(() => {
+    const { resumeTurn } = backend
+    return (
+      resumeTurn &&
+      (async (id: string, options: ResumeOptions) => {
+        await repickSettledRef.current()
+        await resumeTurn(id, options)
+      })
+    )
+  }, [backend])
   // Which way the last Stop went: the harness can come and go since.
   const [stopHolds, setStopHolds] = useState(false)
   const heldQueue = useHeldQueue({
@@ -1526,7 +1567,7 @@ export function ChatView({
     holding: stopGoingOut && stopHolds,
     pending: pendingQueueIds,
     readable: !!backend.listQueued && !conversation.draft && !readOnly,
-    resumeQueued: backend.resumeQueued,
+    resumeQueued,
     removeQueued: backend.removeQueued,
     warn: (text) =>
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
@@ -1541,6 +1582,14 @@ export function ChatView({
       ? effectiveSpeed(match, speed)
       : undefined
   }, [modelOptions, effectiveModel, speed])
+  const picked = useMemo(
+    () =>
+      // A side chat is locked to its conversation's model.
+      side || !effectiveModel
+        ? {}
+        : { model: effectiveModel, thinkingLevel, speed: sendSpeed },
+    [side, effectiveModel, thinkingLevel, sendSpeed],
+  )
   const resume = useResume({
     conversationId: conversation.id,
     idle:
@@ -1554,15 +1603,8 @@ export function ChatView({
     revision: conversation.updatedAt,
     resumeState: backend.resumeState,
     onResumeChanged: backend.onResumeChanged,
-    resumeTurn: backend.resumeTurn,
-    picked: useMemo(
-      () =>
-        // A side chat is locked to its conversation's model.
-        side || !effectiveModel
-          ? {}
-          : { model: effectiveModel, thinkingLevel, speed: sendSpeed },
-      [side, effectiveModel, thinkingLevel, sendSpeed],
-    ),
+    resumeTurn,
+    picked,
     releasing: heldQueue.releasing,
   })
   const queuedStripRef = useRef<ReturnType<typeof queuedStripRows>>([])
@@ -1574,6 +1616,33 @@ export function ChatView({
     setRows: setServerQueued,
     drop: dropQueued,
   } = heldQueue
+  // Only where the harness can change what waits; elsewhere a message keeps what it was
+  // sent with. The model is named for the agent the chat runs in, never for another.
+  const sentHarness = harnessUi ? harnessId : undefined
+  const repickQueued = useMemo(() => {
+    const { repickQueued } = backend
+    if (!repickQueued || !chatCaps.repickQueued || side || readOnly) return
+    return (id: string, picked: PickedModel) =>
+      repickQueued(id, {
+        ...picked,
+        ...(sentHarness ? { harness: sentHarness } : {}),
+      })
+  }, [backend, chatCaps.repickQueued, side, readOnly, sentHarness])
+  const { onItsWay: pickOnItsWay, settled: repickSettled } = useRepickQueued({
+    conversationId: conversation.id,
+    harnessId,
+    picked,
+    picks,
+    rows: serverQueued,
+    setRows: setServerQueued,
+    pending: pendingQueueIds,
+    repickQueued,
+    warn: (text) =>
+      onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
+  })
+  repickSettledRef.current = repickSettled
+  const picksForQueued =
+    repickQueued !== undefined && serverQueued.some((row) => row.follows)
   const serverQueuedRef = useRef(serverQueued)
   serverQueuedRef.current = serverQueued
   // Messages that wait for the end of the turn. One leaves the queue before an edit of
@@ -2110,6 +2179,7 @@ export function ChatView({
       const conversationId = conversation.id
       setSendingNow((current) => new Set(current).add(id))
       let refused: string | null = null
+      await repickSettledRef.current()
       const sent = await sendQueued(conversationId, id).catch((error) => {
         // A chat whose limits the agent can't be held to: the harness says why.
         if (errorCode(error) === 'limits_not_held') refused = errText(error)
@@ -2490,11 +2560,15 @@ export function ChatView({
     disabled:
       executionBlocked ||
       checkingImportedTurn ||
-      streamingIndicator ||
+      (streamingIndicator && !picksForQueued) ||
       modelLocked,
     transcript: conversation.messages,
     revision: conversation.updatedAt,
-    onSwitch: (model) => onUpdateModel(conversation.id, model),
+    running: streamingIndicator,
+    onSwitch: (model) => {
+      onUpdateModel(conversation.id, model)
+      setPicks((count) => count + 1)
+    },
     onStayed: markStayed,
     onCompacted: (switchApplied) => {
       announcer.announce(
@@ -3222,14 +3296,25 @@ export function ChatView({
   )
   const handleComposerAttachmentsChange = useCallback(
     (attachments: Attachment[], change: DraftAttachmentChange) => {
-      conversationsCtx?.setDraftAttachments(
-        conversation.id,
+      if (composerGeneration === composerGenerationRef.current) {
+        conversationsCtx?.setDraftAttachments(
+          conversation.id,
+          attachments,
+          change,
+        )
+        onDraftChange()
+        return
+      }
+      const all = withLateFiles(
+        conversationsCtx?.getDraftAttachments(conversation.id) ?? [],
         attachments,
-        change,
       )
+      if (!all) return
+      conversationsCtx?.setDraftAttachments(conversation.id, all, change)
       onDraftChange()
+      for (const refill of composerRefills.get(conversation.id) ?? []) refill()
     },
-    [conversationsCtx, conversation.id, onDraftChange],
+    [conversationsCtx, conversation.id, composerGeneration, onDraftChange],
   )
   // Chips restored from a parked draft arrive as name/type/size only. Fetch
   // their bytes in the background and rebuild the `File` (and thumbnail) so a
@@ -3239,37 +3324,42 @@ export function ChatView({
   // render, and re-running on each would start duplicate fetches.
   const getDraftAttachments = conversationsCtx?.getDraftAttachments
   const setDraftAttachments = conversationsCtx?.setDraftAttachments
-  const hydratingRef = useRef(new Set<string>())
+  // By which chips lack theirs: one can get its stored copy long after the chat
+  // was opened, when its session takes over what was written before.
+  const unfetched = getDraftAttachments?.(conversation.id)
+    ?.filter(needsHydration)
+    .map((a) => a.id)
+    .join(' ')
   useEffect(() => {
     if (backend.id !== 'real' || !getDraftAttachments || !setDraftAttachments)
       return
     const conversationId = conversation.id
     const chips = getDraftAttachments(conversationId)
-    if (!chips?.some(needsHydration)) return
-    if (hydratingRef.current.has(conversationId)) return
-    hydratingRef.current.add(conversationId)
+    if (!unfetched || !chips) return
     let cancelled = false
-    void hydrateDraftAttachments(conversationId, chips)
-      .then((patches) => {
-        if (cancelled || patches.size === 0) return
-        // Re-read: the user may have attached or removed chips meanwhile.
-        const live = getDraftAttachments(conversationId) ?? []
-        setDraftAttachments(
-          conversationId,
-          live.map((a) => {
-            const patch = patches.get(a.id)
-            return patch && !a.file ? { ...a, ...patch } : a
-          }),
-          { reason: 'hydrate' },
-        )
-      })
-      .finally(() => {
-        hydratingRef.current.delete(conversationId)
-      })
+    void hydrateDraftAttachments(conversationId, chips).then((patches) => {
+      if (cancelled || patches.size === 0) return
+      // Re-read: the user may have attached or removed chips meanwhile.
+      const live = getDraftAttachments(conversationId) ?? []
+      setDraftAttachments(
+        conversationId,
+        live.map((a) => {
+          const patch = patches.get(a.id)
+          return patch && !a.file ? { ...a, ...patch } : a
+        }),
+        { reason: 'hydrate' },
+      )
+    })
     return () => {
       cancelled = true
     }
-  }, [backend.id, conversation.id, getDraftAttachments, setDraftAttachments])
+  }, [
+    backend.id,
+    conversation.id,
+    unfetched,
+    getDraftAttachments,
+    setDraftAttachments,
+  ])
 
   const importStatusPendingRef = useRef(false)
   // The side chat quote riding on the submit in flight. It is reported sent
@@ -3299,6 +3389,7 @@ export function ChatView({
       // A send the composer still has to make clears the draft: that comes
       // first, or it would clear this one.
       flushSync(() => {})
+      conversationsCtx.endFirstSend?.(conversation.id)
       // Added to what is there: the composer may hold newer text, and a
       // message the side panel sends never was its draft.
       const copy = { id: 'not-sent', ...asTyped(payload) }
@@ -3404,9 +3495,10 @@ export function ChatView({
   const isNewChat = conversation.draft === true
   /** Tells the composer that the send being prepared is with the harness. */
   const handedOverRef = useRef<() => void>(() => {})
+  const beginFirstSend = conversationsCtx?.beginFirstSend
   const sendKept = useCallback(
     async (
-      payload: ComposerSubmitPayload,
+      submitted: ComposerSubmitPayload,
       messageId: string,
       kept: Kept,
       isBack: () => void,
@@ -3419,7 +3511,12 @@ export function ChatView({
       }
       const handedOver = handedOverRef.current
       handedOverRef.current = () => {}
-      if (submitBlockedRef.current || isStopGoingOut(conversation.id)) {
+      const conversationId = conversation.id
+      let payload = submitted
+      // Before anything waits: the composer empties itself next, which is not
+      // the person throwing the unsent chat and its files away.
+      if (conversation.draft) beginFirstSend?.(conversationId)
+      if (submitBlockedRef.current || isStopGoingOut(conversationId)) {
         await composerCleared()
         restoreDraft(payload)
         onAppendMessage(
@@ -3431,7 +3528,23 @@ export function ChatView({
         )
         return
       }
-      const conversationId = conversation.id
+      // Also right after it got its session: the bytes are the browser's until
+      // the session has them.
+      if (payload.attachments.some(isNameOnly)) {
+        const read = await withBytes(conversationId, payload.attachments)
+        if (read.lost.length > 0) {
+          restoreDraft(payload)
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(
+              `${read.lost.join(', ')} could not be read back, so nothing was sent. Remove it and attach it again.`,
+              'warn',
+            ),
+          )
+          return
+        }
+        payload = { ...payload, attachments: read.attachments }
+      }
       // A message never runs in a mode other than the one just picked.
       const harnessBefore = harnessSendRef.current.harness
       const stopsBefore = stops.get(conversationId) ?? 0
@@ -3759,6 +3872,9 @@ export function ChatView({
         try {
           const noted = kept.out()
           if (noted) await noted
+          // What is held goes on with it.
+          const picking = repickSettledRef.current()
+          if (picking) await picking
           // A Stop pressed meanwhile did not find it in the queue.
           if (stopped()) {
             // An older harness's Stop would take it for delivered.
@@ -4157,6 +4273,8 @@ export function ChatView({
       try {
         const noted = kept.out()
         if (noted) await noted
+        const picking = repickSettledRef.current()
+        if (picking) await picking
         if (controller.signal.aborted) {
           conversationsCtx?.settleUnsentMessage(conversationId, userMsg.id, {
             keepRow: false,
@@ -4569,6 +4687,8 @@ export function ChatView({
       keepPlace,
       setServerQueued,
       stopAndHold,
+      beginFirstSend,
+      conversation.draft,
     ],
   )
   const submitOne = useCallback(
@@ -6057,6 +6177,13 @@ export function ChatView({
   const joinsTurn = (id: string) =>
     harnessId === DEFAULT_HARNESS_ID &&
     serverQueued.some((row) => row.id === id && row.joins)
+  const modelOf = (id: string) => {
+    const row = serverQueued.find((each) => each.id === id)
+    return runsOn(
+      row && pickOnItsWay ? rowOn(row, pickOnItsWay, harnessId) : row,
+      modelOptions,
+    )
+  }
   const queue =
     !readOnly && visibleQueued.length > 0 ? (
       <QueuedStrip
@@ -6066,6 +6193,7 @@ export function ChatView({
             ?.attachments,
           editing: row.id === browsedQueuedId,
           joins: joinsTurn(row.id),
+          model: modelOf(row.id),
         }))}
         onCancelEdit={() => setCancelEditRequest((count) => count + 1)}
         // No edits while they are being delivered: the person would lose.
@@ -6721,6 +6849,7 @@ export function ChatView({
                   harnessSwitch.pending ||
                   (!importedAwaitingSetup && (modelLocked || sessionHydrating))
                 }
+                picksForQueued={picksForQueued}
                 functionEntries={functionEntries}
                 searchFiles={searchFiles}
                 mentionContext={mentionContext}

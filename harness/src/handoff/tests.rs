@@ -634,6 +634,81 @@ fn the_first_message_is_kept_and_one_range_in_the_middle_is_left_out() {
     );
 }
 
+// Prevents: the new agent not knowing what the person asked for last, as long
+// results after it filled the budget. 140 holds the first message (19), the
+// last one (18) and two replies (49 each).
+#[test]
+fn the_persons_last_message_is_kept_before_what_is_newest() {
+    let x = "x".repeat(30);
+    let reply = |id: &str| assistant(id, "p", json!([{"type": "text", "text": x}]));
+    let entries = |asked: usize| {
+        let mut entries = vec![person("e1", "first")];
+        entries.extend(["e2", "e3", "e4", "e5"].map(reply));
+        entries.insert(asked, person("e9", "then"));
+        entries.push(person("e6", "now"));
+        entries
+    };
+    let render = |asked: usize, budget: usize| {
+        render_entries(&entries(asked), "e6", &HashMap::new(), budget).unwrap()
+    };
+    let replies = |ids: &[&str]| {
+        let one = |id: &&str| format!("[assistant p] {id}\n{x}");
+        ids.iter().map(one).collect::<Vec<_>>().join("\n\n")
+    };
+    // Items before it and after it are left out.
+    let rendered = render(2, 140);
+    assert_eq!(
+        rendered.text,
+        format!(
+            "{FRAMING}\n{OPEN_TAG}\n[person] e1\nfirst\n\n[person] e9\nthen\n\n{}\n{CLOSE_TAG}\nItems left out for size: 2 (entries e2 to e3, except e9, which is above).",
+            replies(&["e4", "e5"])
+        )
+    );
+    let omitted = rendered.omitted.unwrap();
+    assert_eq!(omitted.count, 2);
+    assert_eq!(
+        (omitted.from_entry_id, omitted.to_entry_id),
+        ("e2".into(), "e3".into())
+    );
+    // A message whose entry has an origin isn't known to be the person's: the
+    // line doesn't call the one before it their last.
+    let mut newer = entries(2);
+    newer.insert(4, with_origin("e7", "no, this", json!({"turn_id": "t2"})));
+    let rendered = render_entries(&newer, "e6", &HashMap::new(), 140).unwrap();
+    assert!(!rendered.text.contains("no, this"), "{}", rendered.text);
+    assert!(
+        rendered
+            .text
+            .ends_with("(entries e2 to e7, except e9, which is above)."),
+        "{}",
+        rendered.text
+    );
+    // Right after the first one, it is not between those left out.
+    let rendered = render(1, 140);
+    assert!(
+        rendered
+            .text
+            .contains("first\n\n[person] e9\nthen\n\n[assistant p] e4")
+    );
+    assert!(
+        rendered
+            .text
+            .ends_with("left out for size: 2 (entries e2 to e3).")
+    );
+    // Among the newest, it is there once and counts once.
+    let rendered = render(4, 140);
+    assert_eq!(rendered.text.matches("then").count(), 1);
+    assert!(
+        rendered
+            .text
+            .ends_with("left out for size: 2 (entries e2 to e3).")
+    );
+    // Too long even for itself, it goes with the rest.
+    let rendered = render(2, 30);
+    assert!(!rendered.text.contains("then"), "{}", rendered.text);
+    assert_eq!(rendered.omitted.unwrap().count, 5);
+}
+
 // The head is every item up to and including the person's first message:
 // a notification (24) and a teammate message (27) before it stay with it
 // (19). Budget 120 then holds one reply (49). A teammate message is never the
@@ -696,4 +771,20 @@ fn a_budget_too_small_for_the_first_message_renders_the_framing_and_the_omitted_
 #[test]
 fn the_render_id_is_under_the_handoff_prefix() {
     assert!(RENDER_ID.starts_with(HANDOFF_PREFIX), "{RENDER_ID}");
+}
+
+// Prevents: a hand-off that tells another agent less, or something else, for
+// a message another chat sent.
+#[test]
+fn a_sender_changes_no_hand_off() {
+    let mut entries = [
+        person("e1", "Fix the login bug."),
+        person("e2", "And the cap."),
+    ];
+    let before = text(&entries, "none", &HashMap::new());
+    entries[0].sender = Some(crate::calling_chat::Sender::session(
+        "s_2",
+        Some("Other".into()),
+    ));
+    assert_eq!(text(&entries, "none", &HashMap::new()), before);
 }

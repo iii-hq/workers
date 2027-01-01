@@ -227,6 +227,11 @@ pub struct WorkerConfig {
     /// entry, as `default_model`.
     #[serde(skip)]
     pub limits: LimitsConfig,
+
+    /// [`ChatEntry::queue`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub queue: QueueConfig,
 }
 
 /// The harness's second configuration entry, `<id>-chat`
@@ -278,6 +283,12 @@ pub struct ChatEntry {
     /// while it is the default.
     #[serde(default, skip_serializing_if = "LimitsConfig::is_default")]
     pub limits: LimitsConfig,
+
+    /// What a conversation's queued messages do after a restart. Read and
+    /// written by devices through `harness::chat-settings::get|set`. Left out
+    /// while it is the default.
+    #[serde(default, skip_serializing_if = "QueueConfig::is_default")]
+    pub queue: QueueConfig,
 }
 
 /// The keys a pre-release build kept in the harness entry, which live in the
@@ -292,6 +303,7 @@ impl Default for ChatEntry {
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
             limits: LimitsConfig::default(),
+            queue: QueueConfig::default(),
         }
     }
 }
@@ -351,6 +363,15 @@ impl ChatEntry {
                 }
             },
         }
+        match map.get("queue") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<QueueConfig>(stored.clone()) {
+                Ok(queue) => entry.queue = queue,
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable queue in the harness chat entry; using the default");
+                }
+            },
+        }
         entry
     }
 
@@ -361,6 +382,7 @@ impl ChatEntry {
             handoff_budget_bytes: cfg.handoff_budget_bytes,
             claude_code: cfg.claude_code.clone(),
             limits: cfg.limits.clone(),
+            queue: cfg.queue.clone(),
         }
     }
 
@@ -371,6 +393,7 @@ impl ChatEntry {
         cfg.handoff_budget_bytes = self.handoff_budget_bytes;
         cfg.claude_code = self.claude_code;
         cfg.limits = self.limits;
+        cfg.queue = self.queue;
     }
 
     pub fn to_json(&self) -> Value {
@@ -438,6 +461,21 @@ pub struct ClaudeCodeConfig {
     /// project's `skip_permissions` overrides it.
     #[serde(default)]
     pub skip_permissions: bool,
+    /// Where a conversation compacts when no Auto-compact size applies to it.
+    #[serde(default)]
+    pub auto_compact: ClaudeAutoCompact,
+}
+
+/// [`ClaudeCodeConfig::auto_compact`].
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaudeAutoCompact {
+    /// At 400,000 tokens on a model with a 1M window, Claude Code's own default
+    /// there, unless the person's Claude Code settings name another size.
+    #[default]
+    Default,
+    /// Only near the model's limit.
+    ModelLimit,
 }
 
 impl ClaudeCodeConfig {
@@ -457,6 +495,23 @@ pub struct LimitsConfig {
 }
 
 impl LimitsConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// [`ChatEntry::queue`]: what a conversation's queued messages do. Read
+/// leniently, as [`ClaudeCodeConfig`] is.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+pub struct QueueConfig {
+    /// What waited behind a turn when the harness or the worker of its agent
+    /// started again goes on by itself, instead of waiting for the person. Off
+    /// by default.
+    #[serde(default)]
+    pub go_on_after_restart: bool,
+}
+
+impl QueueConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -789,6 +844,7 @@ impl Default for WorkerConfig {
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
             limits: LimitsConfig::default(),
+            queue: QueueConfig::default(),
         }
     }
 }
@@ -987,7 +1043,7 @@ mod tests {
         assert!(on.claude_code.skip_permissions);
         assert_eq!(
             on.to_json(),
-            serde_json::json!({ "claude_code": { "skip_permissions": true } })
+            serde_json::json!({ "claude_code": { "skip_permissions": true, "auto_compact": "default" } })
         );
         let mut applied = WorkerConfig::default();
         on.apply(&mut applied);
@@ -1041,6 +1097,25 @@ mod tests {
             serde_json::json!({ "limits": { "carry_on": "yes" } }),
             serde_json::json!({ "limits": true }),
             serde_json::json!({ "limits": null }),
+        ] {
+            assert_eq!(ChatEntry::from_stored(&off), ChatEntry::default(), "{off}");
+        }
+    }
+
+    #[test]
+    fn the_queue_settings_live_in_the_chat_entry() {
+        assert!(!WorkerConfig::default().queue.go_on_after_restart);
+        let stored = serde_json::json!({ "queue": { "go_on_after_restart": true } });
+        let on = ChatEntry::from_stored(&stored);
+        assert_eq!(on.to_json(), stored);
+        let mut applied = WorkerConfig::default();
+        on.apply(&mut applied);
+        assert!(ChatEntry::of(&applied).queue.go_on_after_restart);
+        assert!(applied.to_json().get("queue").is_none());
+        for off in [
+            serde_json::json!({ "queue": { "go_on_after_restart": false } }),
+            serde_json::json!({ "queue": { "go_on_after_restart": "yes" } }),
+            serde_json::json!({ "queue": null }),
         ] {
             assert_eq!(ChatEntry::from_stored(&off), ChatEntry::default(), "{off}");
         }

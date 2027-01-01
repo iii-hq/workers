@@ -95,6 +95,7 @@ async fn main() -> Result<()> {
             ..InitOptions::default()
         },
     ));
+    harness::limits::shell::speaks_to(iii.address());
     debug_assert_eq!(
         iii.namespace().unwrap_or_else(|| "default".into()),
         harness::clients::engine::own_namespace()
@@ -285,6 +286,8 @@ async fn main() -> Result<()> {
     // Chats that wait for their usage limit carry on when it is back, those
     // whose time came while the harness was down now.
     tokio::spawn(harness::limit_wait::run(deps.clone()));
+    // What a person queued before the restart, where the setting lets it go on.
+    tokio::spawn(harness::held_queue::after_restart::run(deps.clone()));
     // Compose observers whose operation finished inside their activation window.
     harness::bindings::compose::observe_terminal_operations(&deps);
     // The engine's worker connect/disconnect/announce events: kick the

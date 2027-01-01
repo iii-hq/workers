@@ -24,6 +24,7 @@ import {
   applyConversationMetadataPatch,
   applyConversationStatusEvent,
   archiveReadBegins,
+  blankDraft,
   bumpSessionWatchEpoch,
   CONSOLE_METADATA_KEYS,
   cancelHydrationRunsForSessions,
@@ -62,7 +63,6 @@ import {
   shouldQueueCompletionBell,
   shouldReplayQueuedCompletion,
   startingModel,
-  unsentDraft,
   visibleConversations,
   withoutUnsentMessage,
   withServerUpdatedAt,
@@ -2641,7 +2641,7 @@ describe('resolveActiveConversationId', () => {
   })
 })
 
-describe('unsentDraft', () => {
+describe('blankDraft', () => {
   const sent = conversation({
     id: 'sent',
     draft: true,
@@ -2658,39 +2658,43 @@ describe('unsentDraft', () => {
     draftText: 'half a thought',
   })
 
-  it('reuses a hidden draft, typed text and all, over making another', () => {
-    expect(unsentDraft([real, typed, older], 'real')?.id).toBe('typed')
+  const isWritten = (c: Conversation) => Boolean(c.draftText)
+
+  it('reuses an empty draft and leaves a written one alone', () => {
+    expect(blankDraft([real, typed, older], 'typed', isWritten)?.id).toBe(
+      'older',
+    )
+    expect(blankDraft([real, typed], 'typed', isWritten)).toBeUndefined()
+  })
+
+  it("never takes a page's own column for the new chat", () => {
+    const placed = conversation({
+      id: 'placed',
+      draft: true,
+      messages: [],
+      placedDraft: true,
+    })
+    expect(blankDraft([placed], 'placed', () => false)).toBeUndefined()
   })
 
   it('prefers the draft in front of you', () => {
-    expect(unsentDraft([typed, older], 'older')?.id).toBe('older')
+    const other = conversation({ id: 'other', draft: true, messages: [] })
+    expect(blankDraft([other, older], 'older', isWritten)?.id).toBe('older')
   })
 
   it('hands back one that only says its message was not sent', () => {
     const told = conversation({
-      ...typed,
       id: 'told',
+      draft: true,
       messages: [
         { id: 'n1', role: 'system', content: 'not sent', createdAt: 1 },
       ] as Conversation['messages'],
     })
-    expect(unsentDraft([real, told, older], 'real')?.id).toBe('told')
+    expect(blankDraft([real, told, older], 'real', isWritten)?.id).toBe('told')
   })
 
   it('never hands back a real session or a draft mid-send', () => {
-    expect(unsentDraft([sent, real], 'real')).toBeUndefined()
-  })
-
-  // Prevents: words that came back into a new chat out of reach, because a notice stood
-  // there and "New chat" made another one.
-  it('counts a chat with nothing but a notice as unsent', () => {
-    const notice = {
-      id: 'n',
-      role: 'system',
-      content: 'Attach again.',
-    } as never
-    const failed = { ...typed, messages: [notice] }
-    expect(unsentDraft([failed, real], 'real')?.id).toBe('typed')
+    expect(blankDraft([sent, real], 'real', isWritten)).toBeUndefined()
   })
 })
 

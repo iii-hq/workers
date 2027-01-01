@@ -402,6 +402,7 @@ async fn a_stop_that_comes_while_the_turn_ends_at_the_limit_counts() {
         phase: None,
         detail: None,
         undelivered: false,
+        refused: false,
     };
     finalize_locked(&stack.deps, "s1", &turn, end, false)
         .await
@@ -415,7 +416,7 @@ async fn a_stop_that_comes_while_the_turn_ends_at_the_limit_counts() {
     let stack = Stack::new().await;
     set_carry_on(&stack.deps, true).await;
     let cancels = &stack.deps.cancels;
-    cancels.note_stop("s1", cancels.tick(None));
+    cancels.note_stop("s1", cancels.tick(None), None);
     turn_ended(&stack.deps, &failed_at_limit("s1", "t1")).await;
     assert_eq!(state(&stack).await, Some(WaitState::Off));
 }

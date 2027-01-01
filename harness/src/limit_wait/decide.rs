@@ -19,6 +19,8 @@ const SEND_WAITS_MS: i64 = 24 * 60 * MINUTE_MS;
 /// A time the provider names counts only from this far ahead: one that is
 /// past, or as good as past, would send the chat round in circles.
 const MIN_AHEAD_MS: i64 = 2 * MINUTE_MS;
+/// And only up to this far: no plan's limit lasts longer than a month.
+const MAX_AHEAD_MS: i64 = 32 * 24 * 60 * MINUTE_MS;
 /// How late a chat may still start by itself.
 const MAX_LATE_MS: i64 = 24 * 60 * MINUTE_MS;
 /// Tries refused in a row before the chat gives up, whatever times the
@@ -47,14 +49,22 @@ pub(super) fn next(
 ) -> Option<Wait> {
     let waits_for_send =
         |wait: &&Wait| wait.shown.state == WaitState::Waiting && wait.shown.by == AskedBy::Send;
-    // Somebody ended the wait while the harness was trying: that holds for this try.
-    let ended_meanwhile = previous
-        .is_some_and(|wait| wait.person_said_no && wait.shown.trying == Some(Trier::Harness));
+    // Somebody ended the wait while a turn was trying: that holds for this try.
+    let ended_meanwhile = previous.is_some_and(|wait| {
+        wait.said_no_meanwhile || (wait.person_said_no && wait.shown.trying == Some(Trier::Harness))
+    });
+    let waited_already = previous.filter(|wait| ended.by_news && waits_without_a_send(wait, ended));
     let ended = &Ended {
-        asked_by_send: ended.asked_by_send && !ended_meanwhile,
+        asked_by_send: ended.asked_by_send && !ended_meanwhile && waited_already.is_none(),
+        by_news: waited_already.is_some(),
+        // Its limit is that of the chat, however long the news took before it.
+        worked: ended.worked && waited_already.is_none(),
         ..ended.clone()
     };
     if let Some(wait) = previous.and_then(|wait| too_early(wait, ended, now)) {
+        return Some(wait);
+    }
+    if let Some(wait) = waited_already.and_then(|wait| news_in_vain(wait, ended, now)) {
         return Some(wait);
     }
     let told = previous.and_then(|wait| told_of(wait, ended));
@@ -92,6 +102,30 @@ pub(super) fn next(
     }
 }
 
+/// Whether the chat waits already, and no send asked for it: news that meets the same
+/// limit then changes nothing of why it waits, and so of what ends it. Not where the
+/// harness tried and a sign-in is missing: the limit is over, and the news waits for that.
+fn waits_without_a_send(wait: &Wait, ended: &Ended) -> bool {
+    let by_harness = wait.shown.trying == Some(Trier::Harness);
+    wait.shown.state == WaitState::Waiting
+        && wait.shown.by != AskedBy::Send
+        && !(by_harness && ended.how == How::SignedOut)
+}
+
+/// News came into a chat that waits for its limit, and failed for a reason that may pass:
+/// it goes on waiting as it did. `None` where that is not what happened.
+fn news_in_vain(wait: &Wait, ended: &Ended, now: i64) -> Option<Wait> {
+    let passes = away(&ended.how).is_some() || ended.how == How::Unexplained;
+    if !passes || wait.shown.trying == Some(Trier::Harness) || wait.early.is_some() {
+        return None;
+    }
+    let mut wait = wait.clone();
+    wait.shown.turn_id = ended.turn_id.clone();
+    wait.shown.trying = None;
+    wait.shown.last_tried_at_ms = Some(now);
+    Some(wait)
+}
+
 /// The limit still holds for a chat that looked before its time: it goes back to
 /// that, as if it had not looked. `None` where that is not what happened, or the time
 /// has come meanwhile.
@@ -106,7 +140,11 @@ fn too_early(wait: &Wait, ended: &Ended, now: i64) -> Option<Wait> {
     }
     let limit = match &ended.how {
         How::Limit(limit) if !ended.worked && ended.can_carry_on => Some(limit),
-        How::Unreached | How::Unclear | How::Unexplained if by_harness || by_send => None,
+        How::Unreached | How::Unclear | How::Unexplained
+            if by_harness || by_send || ended.by_news =>
+        {
+            None
+        }
         _ => return None,
     };
     let mut wait = wait.clone();
@@ -201,6 +239,7 @@ fn new_wait(ended: &Ended, now: i64) -> Wait {
         refused: 0,
         person_said_no: false,
         asked_meanwhile: false,
+        said_no_meanwhile: false,
         picked: None,
         met_at_ms: None,
         untimed_since_ms: None,
@@ -337,7 +376,7 @@ fn describe(wait: &mut Wait, ended: &Ended, limit: &Limit, now: i64) {
         shown.window = limit.window.clone();
     }
     // The limit holds now, so a time that is past was wrong.
-    let ahead = |at: &i64| *at > now;
+    let ahead = |at: &i64| (1..=MAX_AHEAD_MS).contains(&(at - now));
     shown.resets_at_ms = limit
         .resets_at_ms
         .filter(ahead)
@@ -349,14 +388,17 @@ fn describe(wait: &mut Wait, ended: &Ended, limit: &Limit, now: i64) {
 }
 
 fn named(limit: &Limit, now: i64) -> Option<i64> {
-    limit.resets_at_ms.filter(|at| at - now >= MIN_AHEAD_MS)
+    let ahead = MIN_AHEAD_MS..=MAX_AHEAD_MS;
+    limit.resets_at_ms.filter(|at| ahead.contains(&(at - now)))
 }
 
 /// [`named`], and how near it may be: no provider has refused a turn that asked none,
 /// so its time still holds.
 fn waits_until(ended: &Ended, limit: &Limit, now: i64) -> Option<i64> {
     match ended.known_since {
-        Some(_) => limit.resets_at_ms.filter(|at| *at > now),
+        Some(_) => limit
+            .resets_at_ms
+            .filter(|at| (1..=MAX_AHEAD_MS).contains(&(at - now))),
         None => named(limit, now),
     }
 }

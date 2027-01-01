@@ -16,6 +16,9 @@ pub const SCOPE: &str = "harness_limit_wait";
 /// Writers of one record are few: a turn's end, a press or two.
 const ATTEMPTS: usize = 8;
 
+/// How long the loop rests after a write that failed.
+const FAILED_REST: Duration = Duration::from_secs(1);
+
 /// `None` for no record, and for one a later harness wrote that does not
 /// parse here: nothing starts by it.
 fn parse(raw: &Value) -> Option<Wait> {
@@ -50,7 +53,7 @@ pub(super) async fn all(deps: &Deps) -> Result<Vec<Wait>, HarnessError> {
         (a.since_ms, &a.session_id).cmp(&(b.since_ms, &b.session_id))
     });
     for wait in &waits {
-        deps.limit_waits.note(&wait.shown.session_id, true);
+        deps.limit_waits.note(&wait.shown.session_id, Some(wait));
     }
     deps.limit_waits.unread.store(false, Ordering::SeqCst);
     Ok(waits)
@@ -99,8 +102,8 @@ async fn write(
             crate::state::cas_value(&deps.iii, SCOPE, session_id, expected, value, timeout).await;
         if swapped.is_err() {
             // It may be written all the same: the loop reads what is there.
-            deps.limit_waits.note(session_id, true);
-            deps.limit_waits.changed.notify_one();
+            deps.limit_waits.note_unsure(session_id);
+            look_in_a_moment(deps);
             *unanswered = Some(after.clone());
         }
         match swapped? {
@@ -114,6 +117,16 @@ async fn write(
     Err(HarnessError::State(format!(
         "concurrent writes of {SCOPE}/{session_id}"
     )))
+}
+
+/// Wake the loop, but not at once: the write that failed may be its own, and it would go
+/// round without a rest for as long as the store is away.
+fn look_in_a_moment(deps: &Deps) {
+    let changed = deps.limit_waits.changed.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(FAILED_REST).await;
+        changed.notify_one();
+    });
 }
 
 /// The new tries of what a turn's end, or a Stop, needs from the store: they come once.
@@ -165,7 +178,7 @@ pub(super) async fn update_for_sure(
 }
 
 async fn written(deps: &Deps, session_id: &str, wait: Option<&Wait>) {
-    deps.limit_waits.note(session_id, wait.is_some());
+    deps.limit_waits.note(session_id, wait);
     deps.limit_waits.changed.notify_one();
     let shown = wait.map(|wait| wait.shown.clone());
     let (wait, provider_wait) = match shown {

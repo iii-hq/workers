@@ -21,6 +21,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::held_queue;
 use crate::needs_you::{self, ItemKind};
+use crate::stack::boxed;
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
 use crate::types::turn::{TurnFailure, TurnRecord, TurnStatus};
@@ -141,7 +142,7 @@ pub struct ResumeResponse {
 
 /// How a turn ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum End {
+pub(crate) enum End {
     /// It runs, or another one follows by itself.
     Running,
     /// It failed, was stopped or reached its step limit: there is more to do.
@@ -357,11 +358,89 @@ pub async fn resume(deps: &Deps, req: ResumeRequest) -> Result<ResumeResponse, H
     // Before anything is awaited, as a send's: a stop that comes later is about the
     // turn this starts.
     let asked_at = deps.cancels.tick(None);
-    let session_id = req.session_id.as_str();
-    let (facts, route) = look(deps, session_id).await?;
+    let (facts, route) = look(deps, &req.session_id).await?;
     // The person asked, so a limit that would still hold is tried: another model or
     // account may have been picked since.
     let state = answer(&facts, i64::MAX);
+    boxed(|| go(deps, &req, state, route, None, asked_at)).await
+}
+
+/// How the last turn of a chat stands, for what waits behind it when the harness starts:
+/// read from the harness's own records, as nothing else may be there yet. `None`: it had
+/// none, or nobody can tell.
+pub(crate) async fn last_end(deps: &Deps, session_id: &str) -> Option<End> {
+    let read = async {
+        if let Some(record) = ext_turn::get_record(deps, session_id).await? {
+            return Ok(Some(Last::from(&record).end));
+        }
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
+        Ok::<_, HarnessError>(turn.map(|turn| Last::from(&turn).end))
+    };
+    read.await.unwrap_or_else(|error| {
+        tracing::warn!(session_id, %error, "could not read how a chat's last turn stands");
+        None
+    })
+}
+
+/// What became of a chat that was to go on by itself ([`after_restart`]).
+pub(crate) enum Tried {
+    /// Its agent is not there yet, a turn runs, or a card waits for the person.
+    NotYet,
+    WentOn,
+    /// It could not, for this reason if there is one.
+    Refused(Option<HarnessError>),
+}
+
+/// Whether iii's own loop would reach its model. Another harness asks its own.
+async fn model_is_there(deps: &Deps, session_id: &str, route: &Route) -> bool {
+    if !matches!(route, Route::Iii) {
+        return true;
+    }
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await;
+    let provider = turn.ok().flatten().and_then(|turn| turn.options.provider);
+    deps.router().await.is_there(provider.as_deref()).await
+}
+
+/// [`resume`] without the person, of what [`held_queue::after_restart`] held.
+pub(crate) async fn after_restart(deps: &Deps, session_id: &str) -> Tried {
+    let asked_at = deps.cancels.tick(None);
+    let (facts, route) = match look(deps, session_id).await {
+        Ok(seen) => seen,
+        Err(error) => {
+            tracing::warn!(session_id, %error, "could not see whether a chat can go on after a restart");
+            return Tried::NotYet;
+        }
+    };
+    let state = answer(&facts, AgentMessage::now_ms());
+    if state.how.is_none() || !model_is_there(deps, session_id, &route).await {
+        return Tried::NotYet;
+    }
+    let req = ResumeRequest {
+        session_id: session_id.to_string(),
+        turn_id: None,
+        picked: Picked::default(),
+    };
+    let by = Some(held_queue::Release::AfterRestart);
+    match boxed(|| go(deps, &req, state, route, by, asked_at)).await {
+        Ok(went) if went.already || went.released > 0 => Tried::WentOn,
+        Ok(_) => Tried::Refused(None),
+        Err(error) => Tried::Refused(Some(error)),
+    }
+}
+
+/// The chat goes on as `state` says. `by`: what of its queue is released, when that is not
+/// for the chat to say.
+async fn go(
+    deps: &Deps,
+    req: &ResumeRequest,
+    state: GetResponse,
+    route: Route,
+    by: Option<held_queue::Release<'_>>,
+    asked_at: i64,
+) -> Result<ResumeResponse, HarnessError> {
+    let session_id = req.session_id.as_str();
     let is_another = |turn: &String| state.turn_id.as_ref() != Some(turn);
     if state.why_not == Some(WhyNot::Running) || req.turn_id.as_ref().is_some_and(is_another) {
         return Ok(ResumeResponse {
@@ -375,9 +454,12 @@ pub async fn resume(deps: &Deps, req: ResumeRequest) -> Result<ResumeResponse, H
     };
     // What waits along for a usage limit is not sent into it: the answer that gets
     // through lets it go. Read before the turn starts, which can end the wait.
-    let release = match crate::limit_wait::queue::still_waits(deps, session_id).await {
-        true => held_queue::Release::Message,
-        false => held_queue::Release::GoOn,
+    let release = match by {
+        Some(by) => by,
+        None if crate::limit_wait::queue::still_waits(deps, session_id).await => {
+            held_queue::Release::Message
+        }
+        None => held_queue::Release::GoOn,
     };
     // The turn goes on first, then what waited behind it, as it was written.
     let turn_id = if how == How::Release {

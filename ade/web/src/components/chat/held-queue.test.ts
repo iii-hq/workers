@@ -9,6 +9,7 @@ import {
   orderAfterMove,
   orderAfterRead,
   queuedStripRows,
+  runsOn,
   sentNowNotice,
 } from './held-queue'
 
@@ -149,4 +150,19 @@ it('says what Send now did only when it is not what the button says', () => {
   expect(sentNowNotice('unconfirmed')).toContain('stays paused')
   // A lost answer claims neither.
   expect(sentNowNotice(null)).toContain('could not tell')
+})
+
+it('names the model of a waiting message as the picker does', () => {
+  const options = [
+    { id: 'openai::gpt-6-astra', label: 'gpt-6-astra (preview)' },
+  ]
+  const name = (model?: string, effort?: string | null) =>
+    runsOn({ model, effort }, options)
+  expect(name('openai::gpt-6-astra')).toBe('GPT-6 Astra')
+  expect(name('openai::gpt-6-astra', 'high')).toBe('GPT-6 Astra · High')
+  expect(name('openai::gpt-6-astra', null)).toBe('GPT-6 Astra')
+  expect(name('gpt-6-astra')).toBe('GPT-6 Astra')
+  expect(name('acp::some-model', 'low')).toBe('some-model · Low')
+  expect(name()).toBeUndefined()
+  expect(runsOn(undefined, options)).toBeUndefined()
 })

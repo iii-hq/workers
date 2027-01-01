@@ -86,8 +86,8 @@ async fn hold(
         }
         return Ok(true);
     }
-    // A limit that ends would send it from under the person's hands.
-    if row.held && row.held_for != Some(HeldFor::Limit) {
+    // Those go on by themselves, which would send it from under the person's hands.
+    if row.held && !matches!(row.held_for, Some(HeldFor::Limit | HeldFor::GoesOn)) {
         return Ok(true);
     }
     // Words said aloud are never held: they are taken out and written anew.

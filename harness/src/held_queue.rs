@@ -5,7 +5,8 @@
 //! whose send asked for it (`options.hold_on_restart`) is held instead of
 //! sent: it keeps its place in the queue ([`QueuedMessage::held`]) and no turn
 //! takes it in. A turn the restart cut goes on by itself, and the held ones
-//! still wait after it.
+//! still wait after it. With the setting `queue.go_on_after_restart` they go on by
+//! themselves ([`after_restart`]).
 //!
 //! A Stop holds them the same way, whoever asks for it: a person in the console
 //! ([`crate::functions::stop_and_hold`]), `harness::stop`, or a parent that stops its
@@ -33,6 +34,8 @@
 //! What a send calls here hands out a box made in its own frame. A send runs deep
 //! in a turn's stack, and a debug build makes room in the caller's frame for a
 //! future it only boxes, also when nothing is held.
+
+pub mod after_restart;
 
 use futures_util::future::BoxFuture;
 use schemars::JsonSchema;
@@ -68,8 +71,12 @@ pub struct ResumeQueuedResponse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum HeldFor {
-    /// The harness started again.
+    /// The harness, or the worker of the chat's agent, started again.
     Restart,
+    /// As `Restart`, and the setting lets it go on by itself ([`after_restart`]), once the
+    /// agent is there. Stored and told as `restart` with `goes_on` ([`stored`]).
+    #[serde(skip)]
+    GoesOn,
     /// The person stopped the session.
     Stop,
     /// The answer before it ended at a usage limit: it goes on by itself once
@@ -96,6 +103,8 @@ pub(crate) enum Release<'a> {
     GoOn,
     /// An answer got through again after a usage limit: what waited for that.
     Limit,
+    /// [`after_restart`]: what waited for that.
+    AfterRestart,
     /// The person's "Send now" ([`crate::functions::send_queued`]): the message with this
     /// entry id, also when it waits for the turn to end.
     One(&'a str),
@@ -110,6 +119,11 @@ pub(crate) fn holds_up(row: &QueuedMessage) -> bool {
 }
 
 impl Release<'_> {
+    /// Whether somebody just asked for it, and is there for the answer.
+    pub(crate) fn is_a_persons(self) -> bool {
+        !matches!(self, Self::Limit | Self::AfterRestart)
+    }
+
     fn takes(self, row: &QueuedMessage) -> bool {
         if let Self::One(entry_id) = self {
             return row.entry_id == entry_id && (row.held || row.after_turn);
@@ -127,6 +141,7 @@ impl Release<'_> {
                 Self::Resume => true,
                 Self::GoOn => !unconfirmed,
                 Self::Limit => for_limit,
+                Self::AfterRestart => row.held_for == Some(HeldFor::GoesOn),
                 Self::One(_) => false,
             }
     }
@@ -140,7 +155,7 @@ pub async fn hold_at_boot(deps: &Deps) -> Result<Vec<QueuedMessage>, HarnessErro
         let timeout = deps.cfg().await.session_timeout_ms;
         let mut rows = list_all_queued(&deps.iii, timeout).await?;
         rows.retain(|row| row.hold_on_restart);
-        hold(deps, rows, HeldFor::Restart).await
+        after_restart::hold_at_boot(deps, rows).await
     })
     .await
 }
@@ -407,16 +422,17 @@ pub async fn announce(deps: &Deps, rows: &[QueuedMessage]) {
 }
 
 /// Whether `reason` leaves `row` as it is: held already, and not only for a
-/// limit or an edit, which a Stop and a restart replace. What the person stopped must not
+/// limit, an edit or a moment after a restart, which a Stop and a restart replace. What the person stopped must not
 /// go on by itself. That nobody knows whether the agent has it replaces them all.
 fn is_held_for(row: &QueuedMessage, reason: HeldFor) -> bool {
     row.held
         && match reason {
-            HeldFor::Limit | HeldFor::Edit => true,
+            HeldFor::Limit | HeldFor::Edit | HeldFor::GoesOn => true,
             HeldFor::Unconfirmed => row.held_for == Some(HeldFor::Unconfirmed),
-            HeldFor::Restart | HeldFor::Stop => {
-                !matches!(row.held_for, Some(HeldFor::Limit | HeldFor::Edit))
-            }
+            HeldFor::Restart | HeldFor::Stop => !matches!(
+                row.held_for,
+                Some(HeldFor::Limit | HeldFor::Edit | HeldFor::GoesOn)
+            ),
         }
 }
 
@@ -505,6 +521,48 @@ pub(crate) fn going_along<'a>(
     })
 }
 
+/// How [`QueuedMessage::held_for`] is stored. A harness from before [`HeldFor::GoesOn`] would
+/// not find a message whose reason it does not know: it reads `restart` and holds it.
+pub(crate) mod stored {
+    use super::HeldFor;
+    use schemars::JsonSchema;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize, JsonSchema)]
+    pub(crate) struct Stored {
+        /// What it is held for, or was before it was released. Absent on a message
+        /// that never was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held_for: Option<HeldFor>,
+        /// With `held_for: "restart"`: it goes on by itself once its agent is there
+        /// (`queue.go_on_after_restart`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        goes_on: bool,
+    }
+
+    pub(crate) fn serialize<S: Serializer>(
+        held_for: &Option<HeldFor>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let goes_on = *held_for == Some(HeldFor::GoesOn);
+        let held_for = match goes_on {
+            true => Some(HeldFor::Restart),
+            false => *held_for,
+        };
+        Stored { held_for, goes_on }.serialize(serializer)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<HeldFor>, D::Error> {
+        let Stored { held_for, goes_on } = Stored::deserialize(deserializer)?;
+        Ok(match held_for {
+            Some(HeldFor::Restart) if goes_on => Some(HeldFor::GoesOn),
+            held_for => held_for,
+        })
+    }
+}
+
 /// Let the turns of `session_id` read its held messages again. The caller
 /// makes sure that a turn does. `at` is when the person said so: a stop from
 /// before is not about them, so the turn it ends is followed by theirs
@@ -532,9 +590,9 @@ pub(crate) fn release<'a>(
                     continue;
                 }
                 let written_at = match by {
-                    // The person said nothing new when a limit is over: a stop since they
-                    // wrote it is still about it.
-                    Release::Limit => row.written_at,
+                    // The person said nothing new when a limit or a restart is over: a stop
+                    // since they wrote it is still about it.
+                    Release::Limit | Release::AfterRestart => row.written_at,
                     // What stands alone gives the stamp to what follows it, whoever sent it.
                     Release::Message
                     | Release::Resume
@@ -807,6 +865,7 @@ pub(crate) fn answer_without<'a>(
             let lineage = TurnLineage::continuing(&last);
             let mut options = last.options.clone();
             options.carry_on = rows.iter().any(|row| row.carry_on);
+            options.news = false;
             seed_new(
                 deps,
                 &cfg,
@@ -1053,11 +1112,11 @@ async fn answer(
     if released.is_empty() {
         // What was held had been carried out when the last run died. Something that came
         // since can still wait behind it.
-        crate::turn_loop::alone::start_waiting(deps, session_id, true).await?;
+        crate::turn_loop::alone::start_waiting(deps, session_id, by.is_a_persons()).await?;
         return Ok(0);
     }
     if crate::stands_alone::is_next(deps, session_id).await? {
-        crate::turn_loop::alone::start_waiting(deps, session_id, true).await?;
+        crate::turn_loop::alone::start_waiting(deps, session_id, by.is_a_persons()).await?;
         return Ok(released.len());
     }
     // All that waits, in the order of the queue: another Resume can be releasing the
@@ -1078,17 +1137,20 @@ async fn answer(
     if let Some(picks) = rows.first().and_then(|row| row.picks.as_ref()) {
         picks.apply(&mut promise.options);
     }
+    // As at the end of any turn, when nobody just asked for it.
+    let wants_an_answer_now = |row: &QueuedMessage| row.written_at.is_some() && !row.carry_on;
     // One that could not be written still waits: the turn's first step reads
     // the queue.
     let opening = Opening {
         written_at: Some(at),
-        asked_now: true,
+        asked_now: by.is_a_persons() || rows.iter().any(wants_an_answer_now),
         ..Default::default()
     };
     let lineage = TurnLineage::continuing(&promise);
     let mut options = promise.options.clone();
     // Not what the turn before them was asked, but they.
     options.carry_on = rows.iter().any(|row| row.carry_on);
+    options.news = false;
     seed_new(
         deps,
         &cfg,

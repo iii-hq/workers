@@ -247,6 +247,9 @@ pub struct TurnOptions {
     /// inherit it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub carry_on: bool,
+    /// `carry_on` is there only because news started the turn: no send asked for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub news: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -365,7 +368,15 @@ impl TurnOptions {
     pub(crate) fn carry_on_with(&mut self, asks: bool) -> bool {
         let new = asks && !self.carry_on;
         self.carry_on |= asks;
+        self.news &= !asks;
         new
+    }
+
+    /// Nobody sits in front of the turn, which news starts: where no send asked for it,
+    /// it is carried on all the same.
+    pub(crate) fn carry_on_news(&mut self) {
+        self.news |= !self.carry_on;
+        self.carry_on = true;
     }
 
     /// The filesystem root this turn is scoped to:
@@ -677,6 +688,11 @@ pub struct TurnRecord {
     /// taken when the stop or the message came.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<i64>,
+    /// The chat whose agent stopped it. The first stop decides: a later one,
+    /// a person's included, changes nothing. Absent on a turn a person
+    /// stopped, and when nobody knows who did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<crate::calling_chat::Sender>,
     /// When the last message of a person that this turn took in came. See
     /// [`Self::written_after_stop`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1084,6 +1100,7 @@ pub(crate) mod tests {
                 response_language: None,
                 composer_args: None,
                 carry_on: false,
+                news: false,
             },
             calls: Default::default(),
             parent: None,
@@ -1104,6 +1121,7 @@ pub(crate) mod tests {
             compacting: None,
             compaction_stopped: false,
             stopped_at: None,
+            stopped_by: None,
             written_at: None,
             opened_at: None,
             asked_now: false,

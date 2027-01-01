@@ -1711,6 +1711,7 @@ mod tests {
             message,
             custom: None,
             origin: None,
+            sender: None,
         }
     }
 

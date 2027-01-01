@@ -12,6 +12,8 @@
 //! bookkeeping keeps the public `state::*` compatibility surface.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 use iii_sdk::IIIClient;
 use iii_sdk::protocol::CallRequest;
@@ -651,6 +653,29 @@ fn mark_turn_changed(key: &str) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(key.to_owned());
+    let watched = WATCHED_TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(changes) = watched.get(key).and_then(Weak::upgrade) {
+        changes.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// The changes of the turn records that something here goes by for a while
+/// ([`turn_changes`]).
+static WATCHED_TURNS: std::sync::Mutex<BTreeMap<String, Weak<AtomicU64>>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// Counts the times this process wrote or deleted the turn record of
+/// `session_id`, for as long as it is held: what was read of it before the count
+/// went on may not be true any more. A write from outside the harness isn't counted.
+pub(crate) fn turn_changes(session_id: &str) -> Arc<AtomicU64> {
+    let mut watched = WATCHED_TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(changes) = watched.get(session_id).and_then(Weak::upgrade) {
+        return changes;
+    }
+    watched.retain(|_, changes| changes.strong_count() > 0);
+    let changes = Arc::new(AtomicU64::new(0));
+    watched.insert(session_id.to_owned(), Arc::downgrade(&changes));
+    changes
 }
 
 /// List every turn record (the pending-call sweep scans these). Keys first,
@@ -1149,6 +1174,9 @@ pub struct QueuedMessage {
     pub entry_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Value>,
+    /// The chat whose agent sent it; absent when none is known to have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<crate::calling_chat::Sender>,
     /// How the message reached the session: `direct` is a person (or a
     /// client acting as one), `notification` an observer or system notice,
     /// `invoked-agent` a sub-agent's opening task. Absent on rows parked by
@@ -1180,7 +1208,8 @@ pub struct QueuedMessage {
     pub held: bool,
     /// What it is held for, or was before it was released. Absent on a message
     /// that never was.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(flatten, with = "crate::held_queue::stored")]
+    #[schemars(with = "crate::held_queue::stored::Stored")]
     pub held_for: Option<crate::held_queue::HeldFor>,
     /// Who has it open to edit ([`crate::functions::hold_queued`]), while it is held for
     /// that.
@@ -1194,6 +1223,11 @@ pub struct QueuedMessage {
     /// its own (`options.after_turn`). `harness::send_queued` takes the mark off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub after_turn: bool,
+    /// The model and the effort in `picks` or `turn_opts` are what the conversation was
+    /// set to (`options.model_follows` of its send), so `harness::repick_queued` changes
+    /// them. Without the mark they are the message's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_follows: bool,
     /// What its send picked for that turn, in iii's own loop: any other queued message
     /// runs on the session's turn options.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1946,12 +1980,14 @@ mod tests {
             QueuedMessage {
                 alone: None,
                 after_turn: false,
+                model_follows: false,
                 picks: None,
                 id: id.into(),
                 session_id: "s_1".into(),
                 message: AgentMessage::user_text("hi"),
                 entry_id: format!("e_{id}"),
                 origin: None,
+                sender: None,
                 channel: None,
                 written_at: None,
                 turn_opts: None,

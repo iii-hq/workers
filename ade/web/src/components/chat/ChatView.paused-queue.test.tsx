@@ -63,6 +63,7 @@ type Row = {
   canHold?: boolean
   channel?: string
   afterTurn?: boolean
+  follows?: boolean
 }
 
 let root: Root
@@ -1133,6 +1134,20 @@ describe('a message that waits for the end of the turn', () => {
     expect(queueMessage).not.toHaveBeenCalled()
     expect(words('user')).toEqual([])
   })
+})
+
+it('unlocks the model under a running turn only for a message that follows it', async () => {
+  const picker = () =>
+    host.querySelector<HTMLButtonElement>('button[data-model-trigger]')
+  setChatCapabilitiesForTests({ repickQueued: true })
+  can = { repickQueued: async () => 1 }
+  queue = [plums({ afterTurn: true })]
+  await show('working')
+  expect(picker()?.disabled).toBe(true)
+  queue = [plums({ afterTurn: true, follows: true })]
+  await act(async () => ring())
+  await pass()
+  expect(picker()?.disabled).toBe(false)
 })
 
 describe("the queue's keys", () => {

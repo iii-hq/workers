@@ -63,6 +63,9 @@ pub struct RecoveryKicks {
     /// The comparison of background jobs with the shells that run them; see
     /// [`crate::background`].
     pub background: Arc<Notify>,
+    /// What goes on by itself after a restart; see
+    /// [`crate::held_queue::after_restart`].
+    pub held: Arc<Notify>,
 }
 
 /// Process-wide engine change generation, bumped on every
@@ -190,15 +193,18 @@ pub async fn run_catalog(deps: Arc<Deps>) {
         deps.kicks.catalog.notified().await;
         let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
         let read = crate::discovery::refresh(&deps.iii, &deps.functions, timeout_ms).await;
-        tracing::debug!(
-            count = read.count,
-            "function-registry cache refreshed on worker announce"
-        );
+        if read.listed {
+            tracing::debug!(
+                count = read.count,
+                "function-registry cache refreshed on worker announce"
+            );
+        }
         // A shell back from a restart is only known to answer from here on.
         deps.kicks.background.notify_one();
         crate::skills::refresh(&deps.iii, &deps.skills, timeout_ms).await;
         // Only now does the registry know what the worker brought.
         deps.limit_waits.look_again();
+        deps.kicks.held.notify_one();
         // A contract that changed under an unchanged id is read only here.
         if !read.whole {
             tokio::time::sleep(crate::discovery::READ_AGAIN_AFTER).await;
