@@ -180,14 +180,43 @@ it('tries again when the engine could not be told', async () => {
 it('does not try again once the reply was marked unread', async () => {
   vi.useFakeTimers()
   const woken = chat({ snoozed: { at: 1, until: 300 } })
-  read.mockResolvedValueOnce({ error: new Error('not there yet') })
-  marks = { a: 50 }
+  read.mockResolvedValueOnce({ error: new Error('not there yet'), kept: 290 })
+  marks = { a: 99 }
   await show(at('a'), woken)
   marks = { a: 99 }
   await act(async () => vi.advanceTimersByTimeAsync(600_000))
   await show(at('a'), { ...woken })
   expect(read.mock.calls).toEqual([['a', 300]])
   expect([...unseen]).toEqual(['a'])
+  vi.useRealTimers()
+})
+
+// Prevents: the same for a reply another device read and marked unread.
+it('does not try again once another device moved the mark', async () => {
+  vi.useFakeTimers()
+  read.mockResolvedValueOnce({ error: new Error('offline') })
+  marks = { a: 50 }
+  await show(at('a'), chat())
+  marks = { a: 99 }
+  await show(at('a'), chat())
+  await act(async () => vi.advanceTimersByTimeAsync(600_000))
+  expect(read).toHaveBeenCalledTimes(1)
+  vi.useRealTimers()
+})
+
+it('tries again when the engine took an earlier time', async () => {
+  vi.useFakeTimers()
+  const woken = chat({ snoozed: { at: 1, until: 300 } })
+  read.mockResolvedValueOnce({ error: new Error('not there yet'), kept: 290 })
+  marks = { a: 50 }
+  await show(at('a'), woken)
+  marks = { a: 290 }
+  await show(at('a'), woken)
+  await act(async () => vi.advanceTimersByTimeAsync(30_000))
+  expect(read.mock.calls).toEqual([
+    ['a', 300],
+    ['a', 300],
+  ])
   vi.useRealTimers()
 })
 
@@ -227,6 +256,13 @@ it('leaves a chat unread that was marked so before its text was there', async ()
   await show(at('a'), chat({ hydrated: true }))
   expect(read).not.toHaveBeenCalled()
   expect([...unseen]).toEqual(['a'])
+  // The same with a wake nobody has seen yet.
+  const snoozed = { at: 1, until: 300 }
+  marks = { a: 99, b: 100 }
+  await show(at('b'), chat({ id: 'b', snoozed, hydrated: false }))
+  marks = { a: 99, b: 99 }
+  await show(at('b'), chat({ id: 'b', snoozed, hydrated: true }))
+  expect(read).not.toHaveBeenCalled()
 })
 
 // Prevents: a first reply staying unread although the person looks at it. The

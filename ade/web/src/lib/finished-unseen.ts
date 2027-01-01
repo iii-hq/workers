@@ -7,7 +7,13 @@ import {
   useSyncExternalStore,
 } from 'react'
 import type { ChatReading } from '@/hooks/use-chat-reading'
-import { endedAt, isUnread, newsAt, type ReadableChat } from '@/lib/read-marks'
+import {
+  endedAt,
+  hasResult,
+  isUnread,
+  newsAt,
+  type ReadableChat,
+} from '@/lib/read-marks'
 import type { Conversation } from '@/types/chat'
 
 /**
@@ -127,8 +133,9 @@ export function useFinishedUnseen(
   /** The time each chat in sight was read at: one marked unread since stays
    *  unread until it is opened again. */
   const seen = useRef(new Map<string, number>())
-  /** Those in sight the engine could not be told about: once more. */
-  const again = useRef(new Set<string>())
+  /** Those in sight the engine could not be told about: once more, if the mark
+   *  still stands as that read left it. */
+  const again = useRef(new Map<string, number | undefined>())
   const [tries, setTries] = useState(0)
   // Before the paint, or a chat in sight would be unread for a moment.
   // biome-ignore lint/correctness/useExhaustiveDependencies: another try looks again.
@@ -146,31 +153,33 @@ export function useFinishedUnseen(
       const seenAt = seen.current.get(chat.id) ?? 0
       const retry = again.current.has(chat.id)
       if (seenAt >= since && !retry) continue
-      // Its reply was marked unread and the chat woke, before this or since the
-      // last try: the reply stays so. To try again, the mark has to stand where
-      // the engine puts it for that, right before the reply; any other can be
-      // from before the reply was read.
       const at = readAt(chat.id)
       const ended = endedAt(chat)
+      // Its reply was marked unread meanwhile, here or on another device: it
+      // stays so, also when the chat wakes.
       const later = retry
-        ? since > ended && at === ended - 1
+        ? at !== again.current.get(chat.id)
         : seenAt >= ended && isUnread(chat, at)
       if (later) {
         again.current.delete(chat.id)
         continue
       }
       const told = (at ?? 0) >= since
-      // Nobody has seen what isn't there yet.
-      if (!told && (chat.hydrated === false || chat.id === failed)) continue
+      // Nobody has seen what isn't there yet, but for a reply read before.
+      if (!told && (chat.hydrated === false || chat.id === failed)) {
+        if (hasResult(chat) && !isUnread(chat, at))
+          seen.current.set(chat.id, ended)
+        continue
+      }
       again.current.delete(chat.id)
       seen.current.set(chat.id, since)
       if (told) continue
-      void read(chat.id, since).then(({ error }) => {
+      void read(chat.id, since).then(({ error, kept }) => {
         if (error === undefined) return
         // Refused or offline: it is still unread, and still on screen.
         setTimeout(() => {
           if (seen.current.get(chat.id) !== since) return
-          again.current.add(chat.id)
+          again.current.set(chat.id, kept ?? at)
           setTries((n) => n + 1)
         }, RETRY_MS)
       })

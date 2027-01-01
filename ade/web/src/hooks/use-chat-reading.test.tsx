@@ -34,6 +34,7 @@ it('says so when the engine is behind the time that was read', async () => {
   api.getSession.mockResolvedValueOnce(at(290))
   const early = await act(async () => reading.read('a', 300))
   expect(early.error).toBeDefined()
+  expect(early.kept).toBe(290)
   expect(reading.readAt('a')).toBe(290)
 
   api.markSessionRead.mockResolvedValueOnce(at(300))

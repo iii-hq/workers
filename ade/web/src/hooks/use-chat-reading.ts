@@ -24,8 +24,9 @@ export interface ChatReading {
   asking: boolean
   /** How far the person has seen a chat (epoch ms). */
   readAt: (id: string) => number | undefined
-  /** They have seen what the chat had to say at `upTo`. */
-  read: (id: string, upTo: number) => Promise<MarkResult>
+  /** They have seen what the chat had to say at `upTo`. With an error, `kept`
+   *  is the earlier time the engine took, if it took one. */
+  read: (id: string, upTo: number) => Promise<MarkResult & { kept?: number }>
   /** Its last result, of `since`, is for later. */
   unread: (id: string, since: number) => Promise<MarkResult>
 }
@@ -90,19 +91,23 @@ export function useChatReading({
     [reads, onMarked],
   )
   const read = useCallback(
-    (id: string, upTo: number) =>
-      mark(
+    async (id: string, upTo: number) => {
+      let kept: number | undefined
+      const result = await mark(
         id,
         upTo,
         async () => {
           const meta = await markSessionRead(id, upTo)
           // The engine takes no time that is still ahead of its own clock.
-          if ((readAtIn(meta.metadata) ?? upTo) < upTo)
+          kept = readAtIn(meta.metadata)
+          if ((kept ?? upTo) < upTo)
             throw new Error('the engine is not there yet')
           return meta
         },
         (readAt) => readAt >= upTo,
-      ),
+      )
+      return { ...result, kept }
+    },
     [mark],
   )
   const unread = useCallback(
