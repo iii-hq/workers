@@ -24,6 +24,7 @@ pub mod observer_deliver;
 pub mod observers_list;
 pub mod on_session_deleted;
 pub mod projects;
+pub mod repositories;
 pub mod send;
 pub mod session_tree;
 pub mod spawn;
@@ -695,6 +696,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         chat_settings::SET_DESC,
         |d, r| async move { chat_settings::set(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        repositories::ID,
+        repositories::DESC,
+        |d, r| async move { repositories::handle(&d, r).await },
+    );
 
     // Sidechats (chat-projects phase 2, D14-D16) — console and app
     // control-plane like the rest (D37), off the default catalog.
@@ -1102,6 +1110,7 @@ mod tests {
             "harness::context-items",
             "harness::chat-settings::get",
             "harness::chat-settings::set",
+            "harness::repositories::settings",
             "harness::projects::on-changed",
             "harness::chat-settings::on-changed",
             "harness::side-chat::open",

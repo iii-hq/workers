@@ -468,7 +468,10 @@
   "squash" | "rebase" | null}`
   (`harness::chat-settings::get|set`) and the same object on a project
   (`harness::projects::create|update`), where a field that is missing follows
-  the Chat setting. The harness only keeps them: the console merges.
+  the Chat setting.
+- **`harness::repositories::settings`** gives workers the merge settings for
+  a host and repository. A matching project's settings override Chat field by
+  field. Where projects disagree, the Chat setting applies.
 - A `client_ref` answers its sign-in while `sign_in::status` does, also one that ended; with
   another account or shape it is `invalid_input`.
 - A sign-in with `make_default` whose account didn't become the default ends `done` with the

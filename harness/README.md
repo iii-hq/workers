@@ -1458,6 +1458,7 @@ it does not know.
 | `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, repositories?, bring_existing? }` | `{ project, moved }` |
 | `harness::projects::delete` | `{ id }` | `{ released }` |
 | `harness::projects::assign` | `{ session_ids, project: <id> \| "none" }` | `{ updated }` |
+| `harness::repositories::settings` | `{ host, repository }` | `{ remove_agent_credits, merge_method, project?: { id, name } }` |
 
 Like every harness control-plane function these are internal: they stay
 off the default `engine::functions::list` (list them with
@@ -1633,6 +1634,19 @@ chosen on the device. `repositories.remove_agent_credits` (`true` by default)
 has the console take the lines agents put about themselves out of the message a
 merge writes. Both are stored in `harness-chat` and always in the
 answer, like `claude_code`. The harness merges nothing itself.
+
+`harness::repositories::settings` takes a host and the full repository path
+(for example, `git.example.com:8443` and `team/sub/engine`). It asks
+`shell::scm::repository` about the configured folders of projects with their
+own settings. It asks for `below: true` so a folder outside a repository
+also counts its checkouts. A deleted folder (`FOLDER_GONE`) has no remotes.
+With no direct remote and no match below, an incomplete search (`more: true`)
+or a missing `below` field leaves the folder unresolved. Older `ide` workers
+may report only `origin`. A field follows Chat unless
+every matching project agrees on an override. The answer names the project
+only when there is a single unambiguous match. If an unread folder could
+change either setting, the call fails with `repository_settings_unavailable`.
+The whole lookup has four seconds.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from
