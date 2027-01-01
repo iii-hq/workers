@@ -872,10 +872,13 @@ impl SessionIndex {
         }
         for item in items {
             self.pending_before_last = self.pending.clone();
-            let scanned = scan_entry(item, &mut self.pending);
             if let Some(id) = item.get("entry_id").and_then(Value::as_str) {
                 self.last_entry_id = Some(id.to_string());
             }
+            if crate::clients::session::is_person_only(item) {
+                continue;
+            }
+            let scanned = scan_entry(item, &mut self.pending);
             if !scanned.is_empty() {
                 self.weight += scanned.weight();
                 self.entries.push(scanned);

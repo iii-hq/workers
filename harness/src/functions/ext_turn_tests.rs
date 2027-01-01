@@ -33,8 +33,12 @@ pub(crate) struct Data {
     pub(crate) metadata: Value,
     /// A compare-and-set of the foreign turn record answers an error.
     pub(crate) fail_record_swap: bool,
+    /// Every read of a row of the scope, and every write, answers an error.
+    pub(crate) fail_scope: Option<&'static str>,
     /// `session::append` answers an error.
     pub(crate) fail_append: bool,
+    /// Nothing can be put on a queue.
+    pub(crate) fail_enqueue: bool,
     /// `session::messages` answers an error.
     pub(crate) fail_messages: bool,
     /// A state row written when `session::messages` answers: what changed
@@ -85,6 +89,9 @@ pub(crate) struct Data {
     /// The connected workers `engine::workers::info` knows, by name: the
     /// connection's id and the functions it registered.
     pub(crate) workers: BTreeMap<String, (String, Vec<String>)>,
+    /// What `secrets` keeps, and whether it fails to cut it.
+    pub(crate) private: Option<&'static str>,
+    pub(crate) fail_scrub: bool,
 }
 
 /// What the mock engine's `rpc` answers to leave a call without a reply.
@@ -104,6 +111,9 @@ impl Data {
             cancels.fire(turn);
         }
         if action["type"] == "enqueue" {
+            if self.fail_enqueue {
+                return Err("queue unavailable".into());
+            }
             return Ok(json!({"message_receipt_id":"inert"}));
         }
         let scope = p["scope"].as_str().unwrap_or_default();
@@ -142,6 +152,9 @@ impl Data {
             ),
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
+            "harness::state::get" if self.fail_scope == Some(scope) => {
+                Err("state unavailable".into())
+            }
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
             // The state worker keeps a claimed scope from its public functions.
             "state::set" | "state::delete" if crate::state::is_binding_scope(scope) => Err(
@@ -178,7 +191,9 @@ impl Data {
                 .filter(|(s, _)| s == scope)
                 .map(|(_, key)| key)
                 .collect::<Vec<_>>() })),
-            "harness::state::compare-and-set" if self.fail_record_swap && scope == SCOPE => {
+            "harness::state::compare-and-set"
+                if (self.fail_record_swap && scope == SCOPE) || self.fail_scope == Some(scope) =>
+            {
                 Err("state unavailable".into())
             }
             "harness::state::compare-and-set" => {
@@ -209,6 +224,9 @@ impl Data {
             "session::list" if self.working => Ok(
                 json!({"sessions":[{"session_id":"s1","status":"working","harness":self.harness}]}),
             ),
+            "session::list" if p["roots"] == true => {
+                Ok(json!({"sessions": self.sessions.values().collect::<Vec<_>>()}))
+            }
             "session::list" => Ok(json!({"sessions":[]})),
             "session::ensure" if self.sessions.contains_key(session) => {
                 Ok(json!({"created":false,"meta": self.sessions[session]}))
@@ -265,7 +283,12 @@ impl Data {
                 if let Some((key, value)) = self.during_messages.take() {
                     self.state.insert(key, value);
                 }
-                Ok(json!({"messages": self.messages.get(session).cloned().unwrap_or_default()}))
+                let mut path = self.messages.get(session).cloned().unwrap_or_default();
+                if let Some(after) = p["after_entry_id"].as_str() {
+                    let at = path.iter().position(|e| e["entry_id"] == after);
+                    path.drain(..=at.ok_or("session/invalid_cursor")?);
+                }
+                Ok(json!({ "messages": path }))
             }
             "session::get-message" => Ok(self
                 .messages
@@ -273,6 +296,8 @@ impl Data {
                 .and_then(|entries| entries.iter().find(|e| e["entry_id"] == p["entry_id"]))
                 .map_or(json!({"entry": null}), |entry| json!({ "entry": entry }))),
             "session::append" if self.fail_append => Err("store unavailable".into()),
+            "secrets::form::scrub" if self.fail_scrub => Err("the vault is locked".into()),
+            "secrets::form::scrub" => Ok(crate::private_form::tests::scrubbed(p, self.private)),
             "session::append" => {
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
                 let entries = self.messages.entry(session.into()).or_default();
@@ -1020,6 +1045,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
             target.clone(),
             Some(read_before.clone()),
             true,
+            None,
             None,
         )
     };

@@ -1355,12 +1355,16 @@ impl FsBackend for HostFsBackend {
         // A single session scope_root scopes BOTH operands.
         let base = self.confine_scope_root(crate::fs::scope_anchor(req.fs_scope.as_ref()))?;
         let extra = self.confine_scope_grants(crate::fs::scope_grants(req.fs_scope.as_ref()));
-        self.validate_path_scoped(
+        let src = self.validate_path_scoped(
             &req.src,
             base.as_deref(),
             &extra,
             crate::fs::scope_boundary(req.fs_scope.as_ref()),
         )?;
+        // A denied path inside it would be open where it goes.
+        if self.denylist_canon.iter().any(|d| d.starts_with(&src)) {
+            return Err(FsError::not_found_or_denied(&req.src));
+        }
         self.validate_path_scoped(
             &req.dst,
             base.as_deref(),
@@ -1481,6 +1485,7 @@ impl FsBackend for HostFsBackend {
         let host_roots_canon = self.host_roots_canon.clone();
         let access_roots = access_roots(&host_roots_canon, base.as_deref(), &extra);
         let non_accessible = self.non_accessible.clone();
+        let denylist_canon = self.denylist_canon.clone();
 
         let join = tokio::task::spawn_blocking(move || -> Result<_, FsError> {
             let md =
@@ -1607,6 +1612,8 @@ impl FsBackend for HostFsBackend {
                 for entry in walkdir::WalkDir::new(&root)
                     .follow_links(false)
                     .into_iter()
+                    // A search from above does not enter a denied folder.
+                    .filter_entry(|e| !denylist_canon.iter().any(|d| e.path().starts_with(d)))
                     .filter_map(|e| e.ok())
                     .filter(|e| e.file_type().is_file())
                 {
