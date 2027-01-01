@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::functions::ext_turn::tests::{Data, NO_REPLY, Stack, foreign_session, start};
+use crate::private_form::tests::KEY;
 
 const RULES: &str = "rules::check";
 
@@ -28,6 +29,16 @@ async fn stack_with(observers: Value, answer: Value) -> Stack {
 }
 
 async fn stack_on(hook: &'static str, observers: Value, answer: Value) -> Stack {
+    stack_that_keeps(None, hook, observers, answer).await
+}
+
+/// The same while `secrets` keeps `private`.
+async fn stack_that_keeps(
+    private: Option<&'static str>,
+    hook: &'static str,
+    observers: Value,
+    answer: Value,
+) -> Stack {
     let stack = Stack::with_hooks(hook, observers)
         .await
         .with_fake_worker()
@@ -36,6 +47,7 @@ async fn stack_on(hook: &'static str, observers: Value, answer: Value) -> Stack 
     {
         let mut data = stack.data.lock().unwrap();
         data.hooks.insert(RULES.into(), answer);
+        data.private = private;
         data.worker_info = json!({
             "worker": { "name": "fake", "id": "conn-fake", "namespace": "default" },
             "functions": [{ "function_id": "acp-fake::harness::describe", "namespace": "default" }],
@@ -328,14 +340,18 @@ async fn a_hook_for_another_harness_is_none_of_iiis_own() {
     }
 }
 
+/// A hook with `args` that refuses, and quotes a key a person gave.
+async fn quoting_a_key(args: Value) -> Stack {
+    let observers = json!([{ "id": "rules", "target": RULES, "args": args }]);
+    let says = json!({ "decision": "deny", "reason": format!("{KEY} is no branch") });
+    stack_that_keeps(Some(KEY), crate::hooks::ON_PRE_CALL_FN, observers, says).await
+}
+
 // Prevents: a private value a person gave reaching another harness's agent in
 // the words of a hook that quotes what it read, or that nobody could check.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refusal_has_no_private_value_in_it() {
-    use crate::private_form::tests::KEY;
-    let says = json!({ "decision": "deny", "reason": format!("{KEY} is no branch") });
-    let stack = stack(json!({ "harnesses": ["*"] }), says).await;
-    stack.data.lock().unwrap().private = Some(KEY);
+    let stack = quoting_a_key(json!({ "harnesses": ["*"] })).await;
     let said = answer(&stack).await;
     assert_eq!(said["reason"], "[private] is no branch");
     stack.data.lock().unwrap().fail_scrub = true;
@@ -348,15 +364,11 @@ async fn a_refusal_has_no_private_value_in_it() {
 // `secrets` took longer over the reason than the worker waits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refusal_does_not_wait_for_its_reason_to_be_checked() {
-    use crate::private_form::{Reader, clean_text, tests::KEY};
     // What the worker keeps for the way back (`ANSWER_MARGIN`).
     const MARGIN: Duration = Duration::from_millis(400);
-    let says = json!({ "decision": "deny", "reason": format!("{KEY} is no branch") });
     // No hook has to agree: without an answer the call would go on.
     let args = json!({ "harnesses": ["*"], "on_error": "fail_open" });
-    let stack = stack(args, says).await;
-    stack.data.lock().unwrap().private = Some(KEY);
-    clean_text(&stack.deps, Reader::agent("s1"), KEY.into()).await;
+    let stack = quoting_a_key(args).await;
     stack.data.lock().unwrap().silent_scrub = true;
     let mut request = asked();
     request.wait_ms = Some(600);
