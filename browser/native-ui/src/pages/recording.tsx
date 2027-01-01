@@ -33,7 +33,7 @@ import { displayUrl } from '../address'
 import { browser, EVENT, listen, type Recording, type Step } from '../api'
 import { asking, talkOf, tell, wordsFor } from '../chat'
 import { day, long, readable, size } from '../format'
-import { fileOf, keep, madeIn, momentsOf, SHARE_MOST, toShow } from '../keep'
+import { FETCH_MOST, fileOf, isLarge, keep, MESSAGE_MOST, madeIn, momentsOf, toShow, videoOf } from '../keep'
 import {
   byWhom,
   filmOf,
@@ -49,8 +49,10 @@ import { desk, inOrder, sessionOf, since } from '../state'
 import { When } from './dock'
 import { Clock } from './recorder'
 
-/** The most of a video that the iii app fetches (limits.maxFileBytes), and marks on one (maxVideoMarks). */
-const PLAY_MOST = 100 * 1024 * 1024
+/** Whether the iii app can give it on at all. */
+const canLeave = (r: Recording): boolean => r.bytes <= (since(7) ? FETCH_MOST : MESSAGE_MOST)
+
+/** The most marks on a video (limits.maxVideoMarks). */
 const MOST_MARKS = 64
 /** How tall the video is at most, in dp, so that what is done with it stays in sight, and how wide all of it is. */
 const TALL = 380
@@ -168,8 +170,15 @@ export function RecordingPage(props: { params: JsonObject }) {
     run('share', async () => {
       const file = await fileOf(r, () => here)
       if (!file) return
-      if (!desk()) await iii.share(file)
-      else iii.ui.toast(`Saved to ${(await iii.saveFile(file)).path}`, 'success')
+      try {
+        if (!desk()) await iii.share(file)
+        else iii.ui.toast(`Saved to ${(await iii.saveFile(file)).path}`, 'success')
+      } catch (err) {
+        // Some iii apps take a worker's file only from a screen made for catalogue 7, which this one isn't.
+        if (!isLarge(r) || !(err instanceof IiiError) || err.code !== 'unsupported') throw err
+        const or = r.kept ? '' : ', or save the video to Storage'
+        throw new Error(`This iii app can't ${desk() ? 'download' : 'share'} a video this large: update the app${or}`)
+      }
     })
   const remove = async (r: Recording) => {
     let deleted = false
@@ -313,14 +322,14 @@ export function RecordingPage(props: { params: JsonObject }) {
                           testTag="recording-share"
                           icon={desk() ? 'download' : 'share-2'}
                           weight={1}
-                          enabled={online() && r().bytes <= SHARE_MOST}
+                          enabled={online() && canLeave(r())}
                           loading={busy() === 'share'}
                           onPress={() => void share(r())}
                         >
                           {desk() ? 'Download' : 'Share'}
                         </Button>
                       </Row>
-                      <Show when={r().bytes > SHARE_MOST}>
+                      <Show when={!canLeave(r())}>
                         <Text
                           testTag="recording-large"
                           role="small"
@@ -412,7 +421,7 @@ function Player(props: { rec: Recording; still?: string; moments: { at: number; 
     if (r().missing) return 'This video is gone: its file was moved, replaced or deleted.'
     if (r().state === 'unfinished')
       return 'There is no video yet: it broke off. The worker tries again when a recording is added or deleted, and when it starts.'
-    if (r().bytes > PLAY_MOST) return `Too large to play here.${r().kept ? '' : ' Save it to Storage.'}`
+    if (r().bytes > FETCH_MOST) return `Too large to play here.${r().kept ? '' : ' Save it to Storage.'}`
     return since(6) ? null : "This iii app doesn't play videos."
   }
   return (
@@ -430,7 +439,7 @@ function Player(props: { rec: Recording; still?: string; moments: { at: number; 
               testTag="recording-video"
               width={width()}
               label={nameOf(r())}
-              src={{ fn: 'browser::recording::read', payload: { recording_id: r().id } }}
+              src={videoOf(r())}
               poster={props.still}
               // Whole ones: some iii apps round it and others don't, and the title has it too.
               seconds={Math.floor(r().ms / 1000)}

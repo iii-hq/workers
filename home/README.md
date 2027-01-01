@@ -90,6 +90,15 @@ They come from its native UI for the iii app
 soon as the worker connects, by the words of their title and blurb: write the blurb with the words somebody would look
 for.
 
+## The Context of a conversation
+
+The iii app shows, beside a conversation, what the workers know of it, each in a widget of its own
+(`harness::context-widgets`). What the person chooses there is kept here, once for every conversation and device:
+`home::context::get` answers `{ rev, widgets: { "kanban/project": { "shown": false } }, order: ["github/pr"] }`, by
+`<ns>/<widget>`. A widget that isn't in it was never touched, and the app decides whether it shows. `home::context::set`
+takes `{ widget, shown?, open? }` or `{ order }`, keeps what is left out and takes a choice back with null; only the
+person's apps may call it. `home::context::on-changed` has all of it after each change.
+
 ## Home's chat
 
 Home has a chat of its own: one conversation on every device, run by iii or by any other harness of the engine. It is an

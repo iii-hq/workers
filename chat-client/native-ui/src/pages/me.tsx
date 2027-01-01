@@ -18,8 +18,10 @@ import {
 import { SERVER_SEES } from '../../../ui/src/people'
 import { type AboutPerson, act, call, type Moment } from '../api'
 import { EmojiChoice } from '../emoji-sheet'
-import { dot, known, mine, prefs, setPrefs } from '../own'
-import { online } from '../state'
+import { listOptions, setListOptions } from '../list-options'
+import { known, mine, prefs, setPrefs } from '../own'
+import { dots } from '../parts'
+import { online, outside } from '../state'
 import { pickTime, place, usualMoments, WhenChips } from '../when'
 
 const NEVER = "Don't clear"
@@ -108,50 +110,84 @@ function standing(): string | undefined {
   return me.paused ? 'Paused' : me.active_now ? 'Active' : 'Away'
 }
 
-export function OwnFace(props: { visible: boolean }) {
-  let face: NodeRef | undefined
-  const open = async () => {
-    const away = !!prefs()?.away
-    const me = mine()
-    const until = me?.paused
-      ? await call<AboutPerson>('person::get', { person: me.name, ...place() }).then(
-          (about) => about.paused_until,
-          () => null,
-        )
-      : null
-    const entries: [string, IconName, () => unknown][] = []
-    if (known()) entries.push(['Set a status…', 'message-circle', setAStatus])
-    entries.push(
-      mine()?.paused
-        ? ['Resume notifications', 'bell', () => setPrefs({ paused_until: 0 })]
-        : ['Pause notifications…', 'moon', () => setSheet('pause')],
-    )
-    if (known())
-      entries.push([away ? 'Show me as active' : 'Show me as away', 'eye-off', () => setPrefs({ away: !away })])
-    entries.push(['Preferences', 'settings', () => iii.nav.push('preferences')])
-    entries.push(['Your machines', 'laptop', () => iii.nav.push('machines')])
-    const which = await iii.ui.actionMenu(face ?? null, {
-      title: mine()?.display_name,
-      subtitle: [standing(), until && `No notices until ${until}`].filter(Boolean).join(' · ') || undefined,
-      actions: entries.map(([label, icon]) => ({ label, icon })),
-    })
-    void entries[which]?.[2]()
-  }
-  return (
-    <Avatar
-      testTag="me"
-      ref={(node) => {
-        face = node
-      }}
-      visible={props.visible}
-      name={mine()?.display_name ?? ''}
-      status={dot(mine())}
-      size={28}
-      alignSelf="center"
-      onPress={() => void open()}
-    />
-  )
+type Entry = { label: string; icon: IconName; checked?: boolean; run: () => unknown }
+
+/** What the person sets of themselves. Not on a machine that was not let in: nothing is written from it. */
+function ofThemselves(): Entry[] {
+  const away = !!prefs()?.away
+  return [
+    ...(known() ? [{ label: 'Set a status…', icon: 'message-circle' as const, run: setAStatus }] : []),
+    mine()?.paused
+      ? { label: 'Resume notifications', icon: 'bell', run: () => setPrefs({ paused_until: 0 }) }
+      : { label: 'Pause notifications…', icon: 'moon', run: () => setSheet('pause') },
+    ...(known()
+      ? [
+          {
+            label: away ? 'Show me as active' : 'Show me as away',
+            icon: 'eye-off' as const,
+            run: () => setPrefs({ away: !away }),
+          },
+        ]
+      : []),
+    { label: 'Preferences', icon: 'settings', run: () => iii.nav.push('preferences') },
+    { label: 'Your machines', icon: 'laptop', run: () => iii.nav.push('machines') },
+  ]
 }
+
+/** What the list shows, and in which order. It holds on this device. */
+function ofTheList(): Entry[] {
+  const { show, sort } = listOptions()
+  return [
+    {
+      label: 'Unread only',
+      icon: 'inbox',
+      checked: show === 'unread',
+      run: () => setListOptions({ show: show === 'unread' ? 'all' : 'unread' }),
+    },
+    { label: 'Recent first', icon: 'clock', checked: sort === 'recent', run: () => setListOptions({ sort: 'recent' }) },
+    { label: 'By name', icon: 'case-sensitive', checked: sort === 'name', run: () => setListOptions({ sort: 'name' }) },
+  ]
+}
+
+/** Behind the name of the chat: what others see of the person, what they want to be told of, and how their list is. */
+async function openOwn(anchor: NodeRef | undefined) {
+  const me = mine()
+  const until = me?.paused
+    ? await call<AboutPerson>('person::get', { person: me.name, ...place() }).then(
+        (about) => about.paused_until,
+        () => null,
+      )
+    : null
+  const entries = [...(outside() ? [] : ofThemselves()), ...ofTheList()]
+  const which = await iii.ui.actionMenu(anchor ?? null, {
+    title: me?.display_name,
+    subtitle: dots(standing(), until && `No notices until ${until}`) || undefined,
+    actions: entries.map(({ run: _, ...entry }) => entry),
+  })
+  void entries[which]?.run()
+}
+
+let tile: NodeRef | undefined
+export const own = () => void openOwn(tile)
+
+/** The chat's own tile: a press opens what the person sets, as does one on the title beside it where that takes one. */
+export const OwnTile = (props: { visible: boolean }) => (
+  <Avatar
+    testTag="me"
+    ref={(node) => {
+      tile = node
+    }}
+    visible={props.visible}
+    name=""
+    a11yLabel="You, and your list"
+    icon="message-square"
+    hue="teal"
+    shape="rounded"
+    size={28}
+    alignSelf="center"
+    onPress={own}
+  />
+)
 
 export const OwnSheets = () => (
   <>
