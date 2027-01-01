@@ -23,6 +23,7 @@ import {
   List,
   ListRow,
   Markdown,
+  onCleanup,
   Row,
   Sheet,
   Show,
@@ -40,7 +41,7 @@ import { useHand } from '../hand'
 import { askLinks, openLink, openTo } from '../links'
 import { type Entry, menuOf, type OnMessage, takesReactions, wordsOf } from '../message-actions'
 import { named, showPerson } from '../names'
-import { Bot, CARD, Face, FILE, hasHeads, isWide, Loading, NotRead, Tile } from '../parts'
+import { Bot, CARD, edge, Face, FILE, isComputer, isOpened, isWide, Loading, NotRead, Tile } from '../parts'
 import { answerTo } from '../question'
 import { ofMessage, useRemind } from '../remind'
 import {
@@ -135,7 +136,18 @@ export function Messages(props: {
       found: props.talk.found(),
     }),
   )
-  createEffect(() => list.set(withEnd(all(), props.under)))
+  /**
+   * As a phone bends the list has less room, and stays at its end only where its last row is another one: once as its
+   * lines get shorter, and once as it has become lower.
+   */
+  const bent = createMemo(() => (isOpened() ? `${props.column} ${edge()?.at}` : ''))
+  const [settled, setSettled] = createSignal('')
+  createEffect(() => {
+    const now = bent()
+    const wait = setTimeout(() => setSettled(now), 300)
+    onCleanup(() => clearTimeout(wait))
+  })
+  createEffect(() => list.set(withEnd(all(), props.under + bent() + settled())))
   const find = (row: MessageRow) => props.talk.messages().find((m) => m.id === row.key)
   /** Who wrote it, also when a program did it for them. */
   const author = (row: MessageRow) => {
@@ -224,7 +236,7 @@ export function Messages(props: {
       remind: () => remind(ofMessage(m), `${m.person.display_name}: ${named(wordsOf(m)) || (m.files[0]?.name ?? '')}`),
     }
     // With a mouse the menu opens at the message; on a phone it comes from below.
-    if (hasHeads()) void showMenu(on)
+    if (isComputer()) void showMenu(on)
     else setChosen(on)
   }
   const showMenu = async (on: OnMessage) => {

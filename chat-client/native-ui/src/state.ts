@@ -32,6 +32,8 @@ export const [due, setDue] = createSignal(0)
 export const [recovery, setRecovery] = createSignal<string | null>(null)
 /** The conversation beside or over the list. */
 export const [open, setOpen] = createSignal<string | null>(null)
+/** A thread stands beside the open conversation. */
+export const [aside, setAside] = createSignal(false)
 /** The message that the conversation is opened at. The conversation takes it, once. */
 export const [shown, setShown] = createSignal<{ conversation: string; message: string } | null>(null)
 

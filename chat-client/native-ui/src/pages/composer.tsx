@@ -42,7 +42,7 @@ import { discards, type Field } from '../half-done'
 import { useHeld } from '../held'
 import { closed, goesOn, isOn, lastWord, MARKS, withLink, withMark } from '../marks'
 import { used } from '../own'
-import { hasHeads, isWide, joined } from '../parts'
+import { isComputer, isWide, joined } from '../parts'
 import { Paused } from '../paused'
 import { namesOf, withoutQuestion } from '../question'
 import { quoted, setQuoted } from '../quote'
@@ -513,7 +513,7 @@ export function Composer(props: {
         )}
       </Show>
       {/* On a computer it stands over the button; the app has nothing that floats. On a phone it comes from below. */}
-      <Show when={isAdding() && hasHeads()}>
+      <Show when={isAdding() && isComputer()}>
         <Card testTag="adding" width={394} padding={7} alignSelf="start">
           <Add />
         </Card>
@@ -722,8 +722,13 @@ export function Composer(props: {
         }}
         onDismiss={() => setSheet(null)}
       />
-      <Sheet testTag="add" open={isAdding() && !hasHeads()} title="Add to the message" onDismiss={() => setSheet(null)}>
-        <Show when={isAdding() && !hasHeads()}>
+      <Sheet
+        testTag="add"
+        open={isAdding() && !isComputer()}
+        title="Add to the message"
+        onDismiss={() => setSheet(null)}
+      >
+        <Show when={isAdding() && !isComputer()}>
           <Add />
         </Show>
       </Sheet>
