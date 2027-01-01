@@ -1,0 +1,117 @@
+{
+  "name": "catalog10-pieces",
+  "description": "Catalogue 10, the pieces of a message beside Band: a Head (8) with no title (the host puts the worker's name), its code (18) and a Button in slot 0; Places (9) with three titles (16) and at (17) 0, the second Text on it with other words for the last picture (still, 24); a Crew (91) whose items (17) have labels, one active and one pending. The Head's press asks openUrl for an address of the worker's own. select [2] of Places calls demo::move, and its answer moves at to 2, changes the second Text in place, and gives the Crew another label (16) and other items.",
+  "catalog": 1,
+  "encoding": "json-v0",
+  "app": "conformance/apps/catalog10-pieces.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":12,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"ticket\",{\"calls\":[{\"fn\":\"demo::move\",\"input\":{\"key\":\"ACME-23\"},\"output\":{\"key\":\"ACME-23\",\"title\":\"Gift cards at checkout\",\"status\":\"todo\"},\"state\":\"done\"}]},{\"kind\":\"message\",\"w\":660,\"h\":480,\"session\":\"s1\"}]]",
+    "[[2,2,1,[]]]",
+    "[[8,1,1,{\"opened\":true}]]",
+    "[[2,4,5,[2]]]",
+    "[[8,2,1,{}]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":1,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}],\"messages\":[{\"id\":\"ticket\",\"of\":[\"demo::move\"],\"when\":\"done\",\"catalog\":10}]}]]",
+    "[[1,8,43],[2,8,16,\"ACME-23 Gift cards at checkout\"],[2,8,18,1],[1,1,1],[1,2,8],[2,2,18,\"ACME-23\"],[2,2,2,2],[2,2,3,\"head\"],[1,3,20],[2,3,16,\"Follow\"],[2,3,20,true],[3,2,0,0,3],[3,1,0,0,2],[1,4,9],[2,4,16,[\"To do\",\"In progress\",\"Done\"]],[2,4,17,0],[2,4,2,32],[2,4,3,\"places\"],[1,5,10],[2,5,16,\"Gift cards at checkout\"],[3,4,0,0,5],[1,6,10],[2,6,16,\"Mira is on it\"],[2,6,17,3],[2,6,24,\"Somebody is on it\"],[3,4,0,1,6],[3,1,0,1,4],[1,7,91],[2,7,16,\"1 of 3 checks passed\"],[2,7,17,[{\"label\":\"Build\"},{\"label\":\"Lint\",\"state\":\"active\"},{\"label\":\"Preview\",\"state\":\"pending\"}]],[2,7,3,\"crew\"],[3,1,0,2,7],[3,8,0,0,1],[7,1,8]]",
+    "[[20,1,31,{\"url\":\"iii://demo/ACME-23\"}]]",
+    "[[20,2,1,{\"fn\":\"demo::move\",\"payload\":{\"key\":\"ACME-23\",\"status\":\"done\"}}]]",
+    "[[2,4,17,2],[2,6,16,\"Finished\"],[2,7,16,\"All 3 checks passed\"],[2,7,17,[{\"label\":\"Build\"},{\"label\":\"Lint\",\"state\":\"done\"},{\"label\":\"Preview\",\"state\":\"done\"}]]]"
+  ],
+  "order": ["fromVm", "toVm", "fromVm", "toVm", "fromVm", "toVm", "toVm", "fromVm", "toVm", "fromVm"],
+  "tree": {
+    "1": {
+      "type": "Message",
+      "id": 8,
+      "props": {
+        "text": "ACME-23 Gift cards at checkout",
+        "calls": 1
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "Column",
+            "id": 1,
+            "slots": {
+              "children": [
+                {
+                  "type": "Head",
+                  "id": 2,
+                  "props": {
+                    "events": ["press"],
+                    "testTag": "head",
+                    "code": "ACME-23"
+                  },
+                  "slots": {
+                    "children": [
+                      {
+                        "type": "Button",
+                        "id": 3,
+                        "props": {
+                          "text": "Follow",
+                          "small": true
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "Places",
+                  "id": 4,
+                  "props": {
+                    "events": ["select"],
+                    "testTag": "places",
+                    "titles": ["To do", "In progress", "Done"],
+                    "at": 2
+                  },
+                  "slots": {
+                    "children": [
+                      {
+                        "type": "Text",
+                        "id": 5,
+                        "props": {
+                          "text": "Gift cards at checkout"
+                        }
+                      },
+                      {
+                        "type": "Text",
+                        "id": 6,
+                        "props": {
+                          "text": "Finished",
+                          "role": "small",
+                          "still": "Somebody is on it"
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "Crew",
+                  "id": 7,
+                  "props": {
+                    "testTag": "crew",
+                    "label": "All 3 checks passed",
+                    "items": [
+                      {
+                        "label": "Build"
+                      },
+                      {
+                        "label": "Lint",
+                        "state": "done"
+                      },
+                      {
+                        "label": "Preview",
+                        "state": "done"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

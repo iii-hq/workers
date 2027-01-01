@@ -1455,6 +1455,7 @@ mod tests {
             own_settings: true,
             options: Default::default(),
             limited: false,
+            auto_compact: None,
         }
     }
 
@@ -1493,6 +1494,7 @@ mod tests {
                 effort: None,
                 skip_permissions: None,
                 options: None,
+                auto_compact: None,
             };
             let limit = std::time::Duration::from_secs(20);
             let started = tokio::time::timeout(limit, w.ensure_claude("c1", &want)).await;
@@ -1521,6 +1523,7 @@ mod tests {
             effort: None,
             skip_permissions: None,
             options: None,
+            auto_compact: None,
         };
         assert!(matches!(w.ensure_claude("c1", &want).await, Ok(false)));
         let calls = calls(root);

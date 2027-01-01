@@ -5,7 +5,8 @@ Feature: session::set-meta — update title, description and metadata
   title/description/metadata (e.g. once a titling worker generates them
   from the first exchange). Does not change status or messages. Calls
   session::on-meta-updated so consumers render new titles live instead of
-  polling. A supplied metadata object REPLACES the stored one.
+  polling. A supplied metadata object REPLACES the stored one, all but the
+  keys that stay as stored (src/stored_keys.rs).
 
   Background:
     Given a session created with:
@@ -41,6 +42,21 @@ Feature: session::set-meta — update title, description and metadata
       """
     Then the response field "meta.metadata.owner" is "u_2"
     And the response has no field "meta.metadata.tag"
+
+  # Prevents: a client holding an old copy of the metadata, or older than the
+  # key, emptying what another device keeps in the conversation's Context.
+  Scenario: what is kept in the Context stays as stored
+    Given I call "session::patch-meta" with:
+      """
+      { "session_id": "s_001", "set": { "context_kept": [{ "id": "n_1" }] } }
+      """
+    When I call "session::set-meta" with:
+      """
+      { "session_id": "s_001", "metadata": { "owner": "u_2" } }
+      """
+    Then the response field "meta.metadata.owner" is "u_2"
+    And the response has no field "meta.metadata.tag"
+    And the response field "meta.metadata.context_kept.0.id" is "n_1"
 
   # Prevents: partial updates clobbering fields that were not supplied.
   Scenario: omitted fields keep their current values
