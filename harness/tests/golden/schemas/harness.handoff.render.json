@@ -4,14 +4,17 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "before_entry_id": {
-        "type": "string"
+        "description": "Omit for the whole chat: what an agent that takes it over now would get.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "session_id": {
         "type": "string"
       }
     },
     "required": [
-      "before_entry_id",
       "session_id"
     ],
     "title": "HandoffRequest",

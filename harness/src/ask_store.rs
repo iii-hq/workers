@@ -1982,6 +1982,14 @@ pub(crate) async fn open_cards(deps: &Deps, session_id: &str) -> Result<Vec<Entr
     Ok(entries)
 }
 
+/// Whether an open question of the session takes its answer from the person's
+/// next message ([`answered_by_next_message`]).
+pub(crate) async fn waits_for_message(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
+    let cards = open_cards(deps, session_id).await?;
+    let waits = |card: &Entry| card.is_open() && answered_by_next_message(card);
+    Ok(cards.iter().any(waits))
+}
+
 /// Whether a card the worker of `namespace` opened in the session waits for
 /// the person (or its answer is on its way to that worker).
 pub(crate) async fn waits_on_worker(

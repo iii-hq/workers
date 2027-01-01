@@ -97,7 +97,8 @@ async fn render_as(
     stack: &Stack,
     caller: &crate::ask_store::RelayCaller,
 ) -> crate::handoff::Handoff {
-    let before_entry_id = stack.record("s1").await.user_entry_id.unwrap();
+    let before_entry_id = stack.record("s1").await.user_entry_id;
+    assert!(before_entry_id.is_some());
     let req = crate::handoff::HandoffRequest {
         session_id: "s1".into(),
         before_entry_id,
@@ -148,7 +149,7 @@ pub(crate) async fn switch_stack() -> Stack {
     foreign_session(&stack);
     stack
 }
-async fn finished_turn(stack: &Stack) -> String {
+pub(crate) async fn finished_turn(stack: &Stack) -> String {
     let turn = start(stack, "hello").await;
     ext_turn::report(
         &stack.deps,
@@ -648,7 +649,9 @@ async fn a_switch_releases_forgets_moves_and_marks_the_chat() {
         SwitchResponse {
             session_id: "s1".into(),
             from: "acp-fake".into(),
-            to: "acp-two".into()
+            to: "acp-two".into(),
+            pending: None,
+            earlier: None,
         }
     );
     assert_eq!(
@@ -664,7 +667,7 @@ async fn a_switch_releases_forgets_moves_and_marks_the_chat() {
     assert_eq!(
         stack.calls("session::set-harness"),
         vec![json!({"session_id":"s1","harness":"acp-two",
-        "unset":["model","thinking_level","speed","account_in_use"]})]
+        "unset":["model","thinking_level","speed","model_options","account_in_use","pending_handover"]})]
     );
     let said = "Handing over from Fake to Two.";
     assert_eq!(
@@ -1398,7 +1401,7 @@ async fn the_earlier_part_of_an_entry_the_chat_never_had_is_an_error() {
     finished_turn(&stack).await;
     let req = crate::handoff::HandoffRequest {
         session_id: "s1".into(),
-        before_entry_id: "e_elsewhere".into(),
+        before_entry_id: Some("e_elsewhere".into()),
     };
     let error = crate::handoff::render(&stack.deps, req, &two())
         .await
@@ -1408,11 +1411,11 @@ async fn the_earlier_part_of_an_entry_the_chat_never_had_is_an_error() {
 }
 
 /// The gate's settings of a chat in which the person approved one function.
-fn approved_always() -> Value {
+pub(crate) fn approved_always() -> Value {
     json!({"mode": "manual", "always_allow": [], "mode_set_at": 1, "approved_always":
         [{"function_id": "shell::run", "granted_at": 1, "granted_by": "user_click"}]})
 }
-async fn switch_stack_with_gate(clears: bool) -> Stack {
+pub(crate) async fn switch_stack_with_gate(clears: bool) -> Stack {
     let mut ids = SWITCH_REGISTRY.to_vec();
     ids.push("approval::get-settings");
     if clears {
@@ -1686,6 +1689,27 @@ async fn a_chat_of_iiis_own_moves_and_says_what_stays() {
     tell(&stack, &turn, json!({"earlier": "taken"})).await;
     assert_eq!(moved_line(&stack)["state"], "done");
     assert_eq!(stack.calls("acp-two::harness::turn").len(), 1);
+}
+
+// Prevents: a person told that "claude-opus-5-6" had the chat, a name only
+// iii's model list knows better.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_leaves_iii_names_its_model_as_the_list_does() {
+    let options = options_with(json!({"provider": "anthropic"}));
+    let stack = iii_stack(options).await;
+    stack.data.lock().unwrap().router_model = json!({"id": "opus-5", "provider": "anthropic",
+        "display_name": "Opus 5", "context_window": 1000, "max_output_tokens": 100});
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    assert_eq!(
+        stack.calls("router::models::get"),
+        vec![json!({"id": "opus-5", "provider": "anthropic"})]
+    );
+    let line = moved_line(&stack);
+    assert_eq!(
+        line["old_agent"]["model"],
+        json!({"id": "opus-5", "name": "Opus 5"})
+    );
+    assert_eq!(line["message"], "Handing over from iii (Opus 5) to Two.");
 }
 
 // Prevents: a chat from before sessions named their harness held back, and a
@@ -1978,7 +2002,7 @@ async fn no_compaction_starts_while_a_chat_moves() {
     let (tell, seen) = std::sync::mpsc::channel();
     let compactions = stack.deps.compactions.clone();
     let look = move || tell.send(compactions.begin("s1", "c1").is_none()).unwrap();
-    stack.data.lock().unwrap().during_set_harness = Some(Box::new(look));
+    stack.data.lock().unwrap().during = Some(("session::set-harness", Box::new(look)));
     handle(&stack.deps, req("acp-two")).await.unwrap();
     assert!(seen.try_recv().unwrap(), "claimed until the chat has moved");
     assert!(!stack.deps.compactions.is_running("s1"), "and not after");

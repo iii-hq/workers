@@ -148,7 +148,7 @@ ancestor (followed through `parent_session_id`, else `side_chat_of`, each a
 non-empty string; a cycle or a missing parent ends the walk) has the key.
 Only these two functions write it: `session::patch-meta` (`set` or `unset`),
 `session::create`, `session::ensure` (when it creates) and
-`session::set-harness` (`unset`) refuse `archived_at` with
+`session::set-harness` (`set` or `unset`) refuse `archived_at` with
 `session/invalid_request`; `session::set-meta` keeps the stored value
 whatever map it is given, and `session::fork` drops it.
 
@@ -189,18 +189,22 @@ In a fork, the entry that a `harness_switch` line names (`details.earlier.before
 is the copy's own, or absent when it was not copied, and a line that still says
 `handing_over` or `failed` only says that the chat moved: nobody finishes that move
 in the copy.
+`metadata.pending_handover`, the agent a person picked for the chat's next
+message (harness::switch), stays with that chat: `fork` does not copy it, and
+`session::archive` drops it.
 A session created without one (every session written before the field, and
 those an older caller creates) runs in the harness its `metadata.agent`
 names (`claude-code`, `pi` and `devin` write it), else in `iii`.
 `session::list { harnesses: [...] }` matches on that same reading, so
 `harnesses: ["iii"]` finds the old chats too; `[]` matches nothing.
 
-`session::set-harness { session_id, harness, unset? }` moves a session to
+`session::set-harness { session_id, harness, unset?, set? }` moves a session to
 another harness. It is internal (harness::switch calls it) and denied to
 agents. It validates `harness` as `session::create` does
 (`session/invalid_request`; an unknown session is `session/not_found`),
 removes the `unset` metadata keys as `patch-meta` does (a switch removes
-`model`, `thinking_level` and `speed`), bumps `updated_at`, calls
+`model`, `thinking_level` and `speed`), then writes the `set` ones (what was
+picked for the new harness), bumps `updated_at`, calls
 `session::on-meta-updated` (which carries `harness` on every meta write) and
 answers `{ meta }`. A call that changes nothing writes nothing.
 

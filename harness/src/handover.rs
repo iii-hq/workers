@@ -472,6 +472,12 @@ pub(crate) async fn heard(
     show(deps, session_id, row).await;
 }
 
+/// Whether the chat's last move, as far as it is still told, was to `harness`.
+pub(crate) async fn went_to(deps: &Deps, session_id: &str, harness: &str) -> bool {
+    let row = load(deps, session_id).await;
+    row.is_some_and(|row| row.details.to == harness)
+}
+
 /// The chat is deleted.
 pub(crate) async fn forget(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     let before = read(deps, session_id).await?;

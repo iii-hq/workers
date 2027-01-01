@@ -10,6 +10,14 @@
       "session_id": {
         "type": "string"
       },
+      "set": {
+        "additionalProperties": true,
+        "description": "Top-level metadata keys to write in the same write, after `unset`: a key named in both is written. `archived_at` is refused here too.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
       "unset": {
         "description": "Top-level metadata keys to remove in the same write (a switch removes `model`, `thinking_level`, `speed`); `archived_at` is refused (`session/invalid_request`): only `session::unarchive` removes it.",
         "items": {

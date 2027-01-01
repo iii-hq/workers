@@ -28,6 +28,12 @@ use crate::types::{JsonMap, SessionMeta, SessionSize};
 /// `session::fork` drops it.
 pub const ARCHIVED_AT_KEY: &str = "archived_at";
 
+/// The metadata key of the agent a person picked to go on with a chat, which
+/// the chat's next message hands it over to (the harness's `harness::switch`
+/// with `when: "next_message"`). It is about a chat somebody is writing in, so
+/// `session::archive` and `session::fork` drop it.
+pub const PENDING_HANDOVER_KEY: &str = "pending_handover";
+
 /// The session's own archive mark: `metadata.archived_at` as epoch ms, when
 /// it is a JSON number.
 pub fn archived_at(meta: &SessionMeta) -> Option<i64> {
@@ -75,7 +81,7 @@ fn parent_id(meta: &SessionMeta) -> Option<&str> {
 
 /// `session/invalid_request` when a write other than `session::archive` /
 /// `session::unarchive` names `archived_at` (D16): `create` / `ensure`
-/// metadata, `patch-meta` `set` / `unset`, `set-harness` `unset`.
+/// metadata, `patch-meta` and `set-harness` `set` / `unset`.
 pub fn refuse_archived_at_write<'k>(
     mut keys: impl Iterator<Item = &'k str>,
 ) -> Result<(), SessionError> {

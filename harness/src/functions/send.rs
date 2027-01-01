@@ -13,6 +13,7 @@ use crate::clients::session::MetaPatch;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::pending_handover::{self, Met};
 use crate::ids;
 use crate::policy;
 use crate::prompt::{self, SystemPromptStrategy};
@@ -205,7 +206,9 @@ pub struct SendRequest {
     /// another harness. Another described harness runs in its worker, which
     /// writes the replies. Refused with `unsupported_harness` when nobody
     /// describes the id, `harness_unavailable` when its worker is not running,
-    /// `harness_mismatch` when the session runs in another harness, and
+    /// `harness_mismatch` when the session runs in another harness, or another
+    /// one is picked for its next message (`harness::switch` with `when`: a
+    /// person's message then hands the chat over and goes there), and
     /// `unsupported_by_harness` for `/compact` on a harness whose
     /// capabilities do not name `compact` (one that does gets the command as
     /// its turn's message).
@@ -486,7 +489,7 @@ fn written_by_a_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) 
 /// The text of a person's message that may answer a card, `None` when it has
 /// none (attachments only) or was said aloud (`options.voice`): a card takes a
 /// tap, never a voice.
-fn person_text(person: bool, req: &SendRequest) -> Option<String> {
+pub(super) fn person_text(person: bool, req: &SendRequest) -> Option<String> {
     let text = (person && !spoken(req)).then(|| message_text(&req.message))?;
     (!text.is_empty()).then_some(text)
 }
@@ -575,24 +578,35 @@ async fn handle_with_delivery_lock(
             Value::Null,
         ));
     }
-    let (route, stored) =
-        super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
-            .await?;
+    // Only a person's own message (it alone has a `written_at`, and no chat's
+    // agent sent it) hands a chat over: anything else is for the agent that
+    // has it.
+    let by_person = written_at.is_some() && sender.is_none();
+    let mut req = req;
+    let stored = match req.session_id.clone() {
+        Some(id) if by_person => {
+            match Box::pin(pending_handover::send(deps, req, &id, written_at)).await? {
+                Met::Sent(sent) => return Ok(sent),
+                Met::Goes(back, chat) => {
+                    req = *back;
+                    chat
+                }
+            }
+        }
+        Some(id) => deps.session().await.stored(&id).await?,
+        None => None,
+    };
+    let (route, stored) = super::harnesses::route_of(
+        deps,
+        req.harness.as_deref(),
+        req.session_id.as_deref(),
+        stored,
+    )
+    .await?;
     if let super::harnesses::Route::Foreign(target) = route {
         // A harness that takes `/compact` gets it as its turn's message: its
         // agent compacts its own conversation.
-        if spoken(&req)
-            && message_text(&req.message).starts_with(crate::delegation::COMMAND_PREFIXES)
-        {
-            return Err(HarnessError::rejected(
-                "spoken_command",
-                format!(
-                    "Words said aloud are never a command, and {} would read these as one.",
-                    target.name
-                ),
-                serde_json::json!({ "harness": target.harness }),
-            ));
-        }
+        refuse_spoken_command(&req, &target.harness, &target.name)?;
         if !target.compact && compact_command(&req.message).is_some() {
             return Err(HarnessError::rejected(
                 "unsupported_by_harness",
@@ -604,7 +618,8 @@ async fn handle_with_delivery_lock(
         let person = channel == DeliveryChannel::Direct
             && !spoken(&req)
             && written_by_a_person(iii_sdk::current_invocation().as_ref(), &req);
-        return boxed(|| super::ext_turn::send(deps, req, target, stored, person, sender)).await;
+        return boxed(|| super::ext_turn::send(deps, req, target, stored, person, sender, None))
+            .await;
     }
     if let Some(command) = command_of(&req) {
         return boxed(|| start_compaction(deps, req, command)).await;
@@ -695,8 +710,25 @@ fn compact_command(message: &MessageInput) -> Option<crate::compaction::Command>
 }
 
 /// The message was said aloud (`options.voice`).
-fn spoken(req: &SendRequest) -> bool {
+pub(super) fn spoken(req: &SendRequest) -> bool {
     req.options.as_ref().is_some_and(|o| o.voice.is_some())
+}
+
+/// Refuse words said aloud that the agent of `harness` would read as a command.
+pub(super) fn refuse_spoken_command(
+    req: &SendRequest,
+    harness: &str,
+    name: &str,
+) -> Result<(), HarnessError> {
+    if !spoken(req) || !message_text(&req.message).starts_with(crate::delegation::COMMAND_PREFIXES)
+    {
+        return Ok(());
+    }
+    Err(HarnessError::rejected(
+        "spoken_command",
+        format!("Words said aloud are never a command, and {name} would read these as one."),
+        json!({ "harness": harness }),
+    ))
 }
 
 /// The command a send is. Words said aloud are none: nobody says a command on
@@ -2867,7 +2899,7 @@ fn resolve_send_gate(
 
 /// The earlier send with this key: as it was noted, else as the session's
 /// turn took it in, when the harness died before noting it.
-async fn known_send(
+pub(super) async fn known_send(
     deps: &Deps,
     key: &str,
     turn: Option<&TurnRecord>,

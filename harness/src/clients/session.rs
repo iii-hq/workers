@@ -814,19 +814,20 @@ impl SessionClient {
         self.call("session::set-status", payload).await.map(|_| ())
     }
 
-    /// Store the harness a session runs in, dropping the `unset` metadata keys.
+    /// Store the harness a session runs in, dropping the `unset` metadata keys
+    /// and then writing the `set` ones. An older session-manager ignores `set`.
     pub async fn set_harness(
         &self,
         session_id: &str,
         harness: &str,
         unset: &[&str],
+        set: serde_json::Map<String, Value>,
     ) -> Result<(), HarnessError> {
-        self.call(
-            SET_HARNESS_FN,
-            json!({"session_id": session_id, "harness": harness, "unset": unset}),
-        )
-        .await
-        .map(|_| ())
+        let mut payload = json!({"session_id": session_id, "harness": harness, "unset": unset});
+        if !set.is_empty() {
+            payload["set"] = Value::Object(set);
+        }
+        self.call(SET_HARNESS_FN, payload).await.map(|_| ())
     }
 
     /// Append a message entry (idempotent on `entry_id`). Returns the entry id.

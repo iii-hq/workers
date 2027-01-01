@@ -3,6 +3,7 @@ Feature: session::set-harness — move a session to another harness
 
   Contract (harness-switch design §3): stores `harness` (a worker name),
   removes the metadata keys named in `unset` as session::patch-meta does,
+  writes those in `set`,
   bumps updated_at and calls session::on-meta-updated once, carrying the new
   harness. The harness it replaces goes into `earlier_harnesses` when it ran:
   messages were added since the last recorded move. A call that changes
@@ -34,6 +35,28 @@ Feature: session::set-harness — move a session to another harness
       """
     Then the response field "meta.harness" is "claude-code"
     And the response has no field "meta.metadata.model"
+
+  # Prevents: a reader that sees the new harness without what was picked for it.
+  Scenario: set-harness writes the set keys in the same write, over the unset ones
+    Given an observer "b1" of "session::on-meta-updated" delivering to "ui::meta"
+    When I call "session::set-harness" with:
+      """
+      { "session_id": "s_001", "harness": "claude-code", "unset": ["model", "speed"], "set": { "model": "opus" } }
+      """
+    Then the call succeeds
+    And the response field "meta.metadata.model" is "opus"
+    And the response field "meta.metadata.thinking_level" is "high"
+    And the response has no field "meta.metadata.speed"
+    And function "ui::meta" received 1 "session::on-meta-updated" delivery
+    And delivery 0 to "ui::meta" has "metadata.model" = "opus"
+
+  # Prevents: a chat archived behind the back of session::archive.
+  Scenario: set-harness refuses to write archived_at
+    When I call "session::set-harness" with:
+      """
+      { "session_id": "s_001", "harness": "claude-code", "set": { "archived_at": 5 } }
+      """
+    Then the call fails with code "session/invalid_request"
 
   # Prevents: other tabs staying on the old harness after a switch.
   Scenario: set-harness calls session::on-meta-updated once with the new harness

@@ -9,6 +9,9 @@ use futures_util::{SinkExt, StreamExt};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
 
+/// What happens in the harness meanwhile.
+type Meanwhile = Box<dyn FnOnce() + Send>;
+
 #[derive(Default)]
 pub(crate) struct Data {
     pub(crate) state: BTreeMap<(String, String), Value>,
@@ -68,10 +71,12 @@ pub(crate) struct Data {
     pub(crate) side_chats: Vec<Value>,
     /// The body of the directory's `default` system prompt; unset, it has none.
     pub(crate) stored_prompt: Option<&'static str>,
-    /// Looks at the harness while `session::set-harness` is on its way.
-    pub(crate) during_set_harness: Option<Box<dyn FnOnce() + Send>>,
+    /// What happens in the harness while the call named here is on its way.
+    pub(crate) during: Option<(&'static str, Meanwhile)>,
     /// Removing iii's record of a chat's last turn answers an error.
     pub(crate) fail_turn_delete: bool,
+    /// The row `router::models::get` answers; unset, there is no router.
+    pub(crate) router_model: Value,
     /// What `approval::list-pending` answers as `pending`; unset, there is no
     /// gate.
     pub(crate) held_calls: Value,
@@ -82,6 +87,11 @@ pub(crate) struct Data {
     /// A read or a removal of the chat's folder grants answers an error.
     pub(crate) fail_folder_reads: bool,
     pub(crate) fail_folder_purge: bool,
+    /// The folder `shell::fs::stat` does not find; it finds every other one.
+    pub(crate) missing_folder: Option<String>,
+    /// The harness dies at the first call this names: it gets no answer.
+    pub(crate) dies_at: Option<Death>,
+    pub(crate) died: bool,
     /// Nobody registers `*::harness::release` any more.
     pub(crate) release_gone: bool,
     pub(crate) fail_set_harness: bool,
@@ -125,14 +135,36 @@ pub(crate) struct Data {
     pub(crate) workers: BTreeMap<String, (String, Vec<String>)>,
 }
 
+pub(crate) struct Death {
+    pub(crate) at: fn(&str, &Value) -> bool,
+    /// The call still did its work.
+    pub(crate) after: bool,
+}
+
 const FOLDER_GRANTS: &str = crate::filesystem_grants::FILESYSTEM_GRANTS_SCOPE;
 /// What the mock engine's `rpc` answers for a function nobody registers.
 const NOT_FOUND: &str = "__not_found__";
+/// What the mock engine's `rpc` answers for a path that is not there.
+const NO_PATH: &str = "__no_path__";
 /// What the mock engine's `rpc` answers for a configuration nobody stored.
 const NO_ENTRY: &str = "__no_entry__";
 /// What the mock engine's `rpc` answers to leave a call without a reply.
 pub(crate) const NO_REPLY: &str = "__no_reply__";
 impl Data {
+    /// [`Self::rpc`], unless the harness dies at this call ([`Death`]).
+    fn answer(&mut self, function: &str, p: &Value, action: &Value) -> Result<Value, String> {
+        if let Some((_, happens)) = self.during.take_if(|(call, _)| *call == function) {
+            happens();
+        }
+        let Some(death) = self.dies_at.take_if(|death| (death.at)(function, p)) else {
+            return self.rpc(function, p, action);
+        };
+        self.died = true;
+        if death.after {
+            let _ = self.rpc(function, p, action);
+        }
+        Err(NO_REPLY.into())
+    }
     fn get(&self, scope: &str, key: &str) -> Value {
         self.state
             .get(&(scope.into(), key.into()))
@@ -173,11 +205,14 @@ impl Data {
             }),
             "session::set-harness" if self.fail_set_harness => Err("store unavailable".into()),
             "session::set-harness" => {
-                if let Some(look) = self.during_set_harness.take() {
-                    look();
-                }
                 self.fail_session_get |= self.lose_session_at_set_harness;
                 self.harness = p["harness"].clone();
+                if let Some(metadata) = self.metadata.as_object_mut() {
+                    for key in p["unset"].as_array().into_iter().flatten() {
+                        metadata.remove(key.as_str().unwrap_or_default());
+                    }
+                    metadata.extend(p["set"].as_object().cloned().unwrap_or_default());
+                }
                 if self.lose_set_harness_answer || self.lose_session_at_set_harness {
                     return Err("invocation timed out".into());
                 }
@@ -406,6 +441,13 @@ impl Data {
             {
                 Ok(json!({"id": "gate-1", "value": {"rules": self.gate_rules}}))
             }
+            "shell::fs::stat" if p["path"].as_str() == self.missing_folder.as_deref() => {
+                Err(NO_PATH.into())
+            }
+            "shell::fs::stat" => Ok(json!({"name": "work", "is_dir": true})),
+            "router::models::get" if !self.router_model.is_null() => {
+                Ok(json!({"model": self.router_model}))
+            }
             "approval::list-pending" if self.held_calls.is_null() => Err(NOT_FOUND.into()),
             "approval::list-pending" => Ok(json!({"pending": self.held_calls})),
             "approval::clear-grants" if self.fail_clear_grants => Err("gate stopped".into()),
@@ -594,11 +636,11 @@ impl Stack {
                     json!({"type":"functionregistered","id":request["id"],"namespace":"default","revision":revision,"local_dispatch":!settled,"observers":observers})
                 } else if request["type"] == "invokefunction" {
                     let function = request["function_id"].as_str().unwrap();
-                    let result =
-                        shared
-                            .lock()
-                            .unwrap()
-                            .rpc(function, &request["data"], &request["action"]);
+                    let result = shared.lock().unwrap().answer(
+                        function,
+                        &request["data"],
+                        &request["action"],
+                    );
                     if matches!(&result, Err(error) if error == NO_REPLY) {
                         continue;
                     }
@@ -607,6 +649,10 @@ impl Stack {
                         Ok(value) => reply["result"] = value,
                         Err(error) if error == NOT_FOUND => {
                             reply["error"] = json!({"code":"function_not_found","message":format!("Function {function} not found")})
+                        }
+                        Err(error) if error == NO_PATH => {
+                            reply["error"] =
+                                json!({"code":"S211","message":"not found or not accessible"})
                         }
                         Err(error) if error == NO_ENTRY => {
                             reply["error"] = json!({"code":"NOT_FOUND","message":"no such entry"})
@@ -1188,6 +1234,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
             target.clone(),
             Some(read_before.clone()),
             true,
+            None,
             None,
         )
     };
@@ -3369,7 +3416,7 @@ async fn handoff_render(
 ) -> Result<Option<crate::handoff::Handoff>, HarnessError> {
     let req = crate::handoff::HandoffRequest {
         session_id: "s1".into(),
-        before_entry_id: before.into(),
+        before_entry_id: Some(before.into()),
     };
     let nobody = crate::ask_store::RelayCaller::default();
     crate::handoff::render(&stack.deps, req, &nobody).await

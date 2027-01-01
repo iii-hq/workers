@@ -183,7 +183,7 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // session::archive / session::unarchive — set or remove a ROOT conversation's
 // metadata.archived_at (epoch ms; archive's `at`, at most now, dates an import; default now)
 // under the session's write lock, keeping updated_at. The only writers of archived_at:
-// patch-meta (set/unset), create, ensure (creating) and set-harness (unset) refuse the key
+// patch-meta (set/unset), create, ensure (creating) and set-harness (set/unset) refuse the key
 // with session/invalid_request.
 // A sub-agent or side chat (spawned_by, parent_session_id or side_chat_of) is
 // session/invalid_request; unknown is session/not_found. Archive keeps the first date.
@@ -197,10 +197,10 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 { session_ids: string[] } -> { sizes: { [session_id]: SessionSize } }
 
 // session::set-harness — internal (harness::switch). Validates harness like create, removes the
-// `unset` metadata keys, bumps updated_at, calls session::on-meta-updated; a no-op writes nothing.
+// `unset` metadata keys, writes the `set` ones, bumps updated_at, calls session::on-meta-updated; a no-op writes nothing.
 // Records the harness it replaces in earlier_harnesses when messages were added since the last
 // recorded move.
-{ session_id, harness, unset? } -> { meta }
+{ session_id, harness, unset?, set? } -> { meta }
 
 // session::set-draft — text and attachment ids; park (or clear) the session's unsent composer input,
 // read back as SessionMeta.draft on get/list. Written at keystroke cadence,

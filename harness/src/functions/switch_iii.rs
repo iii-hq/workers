@@ -7,7 +7,9 @@
 use iii_sdk::protocol::CallRequest;
 use serde_json::{Map, Value, json};
 
+use super::ext_turn::RanModel;
 use super::switch::{Ids, is_gone, not_switchable, refused};
+use crate::clients::router::ModelLookup;
 use crate::compaction::Running;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -190,10 +192,14 @@ async fn waits_for_permission(deps: &Deps, session_id: &str, timeout_ms: u64) ->
 
 /// iii as the agent that had the chat: with its model and, when it ran as one,
 /// its profile.
-pub(super) fn old_agent(mut agent: Agent, turn: Option<&TurnRecord>) -> Agent {
+pub(super) async fn old_agent(deps: &Deps, mut agent: Agent, turn: Option<&TurnRecord>) -> Agent {
     let Some(turn) = turn else { return agent };
-    if !turn.options.model.is_empty() {
-        agent.model = Some(super::ext_turn::RanModel::named(&turn.options.model));
+    let id = &turn.options.model;
+    if !id.is_empty() {
+        agent.model = Some(RanModel {
+            name: model_name(deps, turn.options.provider.as_deref(), id).await,
+            id: id.clone(),
+        });
     }
     agent.profile = turn
         .options
@@ -201,6 +207,18 @@ pub(super) fn old_agent(mut agent: Agent, turn: Option<&TurnRecord>) -> Agent {
         .as_ref()
         .map(|profile| profile.name.as_ref().unwrap_or(&profile.id).clone());
     agent
+}
+
+/// What the router's list calls a model; `None` when it lists none by that id,
+/// gives it no name, or does not answer.
+async fn model_name(deps: &Deps, provider: Option<&str>, id: &str) -> Option<String> {
+    let model = match deps.router().await.model_lookup(provider, id).await {
+        ModelLookup::Found(model) => *model,
+        // Several providers serve it: one model, whoever ran it.
+        ModelLookup::Shared(rows) => rows.into_iter().next()?,
+        ModelLookup::Unlisted | ModelLookup::Failed(_) => return None,
+    };
+    model.display_name.filter(|name| !name.trim().is_empty())
 }
 
 /// What was chosen for the chat in iii and no other agent takes over, by kind.

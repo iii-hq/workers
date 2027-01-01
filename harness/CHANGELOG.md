@@ -100,6 +100,24 @@
   setting, as iii's own conversations follow it. Where none applies,
   `claude_code.auto_compact` of the Chat settings decides: `"default"`, Claude Code's
   own 400,000 tokens on models with a 1M window, or `"model_limit"`.
+- **A handover can wait for the next message.** `harness::switch` takes `when:
+  "next_message"` with the model, effort, speed and options picked for the new
+  agent. It checks everything a switch does and moves nothing: every client sees
+  the pick as `metadata.pending_handover`, and picking the chat's own harness
+  takes it back. The harness keeps the pick in its own state; the metadata alone
+  hands nothing over. The person's next message then hands the chat over and goes
+  to that agent. If the handover is refused, no message is written and the pick
+  stays; a Stop on the way refuses the message with `send_stopped`.
+  Notifications, other agents' messages and schedules still go to the agent that
+  has the chat, and so does the answer to a question of iii's. The answer to a
+  pick says how much of the chat would go along, and so does
+  `harness::handoff::render` without a `before_entry_id`. Needs a session-manager
+  whose `session::set-harness` takes `set`.
+- **A client can tell whether a handover can wait.** `harness::harnesses::list`
+  answers `switch_when: ["next_message"]`. An older harness ignores `when` and
+  moves the chat at once.
+- **A chat whose folder is gone stays with its agent.** `harness::switch` is
+  refused with `folder_gone` and names the folder, before anything is let go.
 - **A chat of iii's own agent can go on with another agent.** `harness::switch`
   moves it to a harness that takes chats over, under the same conditions as
   between two other agents. Its messages, calls with their results and answered
@@ -108,6 +126,8 @@
   own on what it may call, or on its tokens or cost, stays, as that limit holds
   in iii alone. A message that was still on its way when the chat moved is
   refused as a whole (`harness_mismatch`), and can be sent again.
+  The line names iii's model as the model list does, and by its id when that
+  has no name for it.
 - **A chat of iii's own that asks first leaves with the person's yes.** What a
   chat asks before it acts is set by its permission mode in the approval gate,
   and the new agent goes by its own settings. So on Manual, also by default, on
@@ -115,8 +135,10 @@
   `needs_yes { id, sentence }` until `confirmed` carries that `id`. It counts for
   that sentence alone, and only from one of the person's apps
   (`yes_not_from_person`). On Full, and on an engine without an approval gate,
-  nothing is asked. The mode is read once more right before the chat moves;
-  `mode_unread`: the gate did not say it.
+  nothing is asked. A pick for the next message is stored with `needs_yes` and
+  refuses the message until the pick was made once more with that `confirmed`;
+  `pending.permissions` says what changes. The mode is read once more right before
+  the chat moves; `mode_unread`: the gate did not say it.
   - **If a script switches chats,** it now may be refused with `needs_yes`, and
     the chat stays until the person agreed to its sentence.
 - **Standing approvals end when a chat goes to another agent.** What a person

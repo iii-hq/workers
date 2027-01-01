@@ -3,7 +3,9 @@
 use super::*;
 use crate::calling_chat::tests::call_by;
 use crate::error::HarnessError;
-use crate::functions::ext_turn::tests::Stack;
+use crate::functions::ext_turn::tests::{Stack, request};
+use crate::functions::pending_handover::PENDING_KEY;
+use crate::functions::send::handle_call as send_call;
 use crate::functions::switch::tests::{iii_stack, lines, moved_line};
 use crate::functions::switch::{SwitchRequest, handle as switch, handle_call};
 
@@ -254,5 +256,192 @@ async fn only_the_persons_apps_say_yes() {
     untouched(&stack);
     assert!(lines(&stack, "harness_switch_failed").is_empty());
     by("browser:387093df", &yes).await.unwrap();
+    moved(&stack);
+}
+
+/// Picks `acp-two` for the next message; `Err` is the refusal's body.
+async fn pick(stack: &Stack, more: Value) -> Result<(), Value> {
+    let picked = switch(&stack.deps, pick_of(more)).await;
+    picked.map(drop).map_err(body)
+}
+fn pick_of(more: Value) -> SwitchRequest {
+    let mut req = json!({"session_id": "s1", "harness": "acp-two", "when": "next_message"});
+    for (key, value) in more.as_object().unwrap() {
+        req[key] = value.clone();
+    }
+    serde_json::from_value(req).unwrap()
+}
+/// The pick as every client sees it.
+fn shown(stack: &Stack) -> Value {
+    stack.data.lock().unwrap().metadata[PENDING_KEY].clone()
+}
+/// The id of the question the pick shows.
+#[track_caller]
+fn asked(stack: &Stack, sentence: &str) -> Value {
+    let pick = shown(stack);
+    assert_eq!(pick["permissions"], sentence);
+    assert_eq!(pick["needs_yes"]["sentence"], sentence);
+    pick["needs_yes"]["id"].clone()
+}
+/// The person's next message.
+async fn send(stack: &Stack) -> Result<(), Value> {
+    let req = json!({"session_id": "s1", "message": "go on", "idempotency_key": "k"});
+    let sent = send_call(&stack.deps, request(req)).await;
+    sent.map(drop).map_err(body)
+}
+/// iii has the chat, the message is nowhere, and only the pick was written.
+#[track_caller]
+fn waits(stack: &Stack) {
+    let data = stack.data.lock().unwrap();
+    assert_eq!(data.harness, "iii");
+    assert_eq!(data.metadata[PENDING_KEY]["harness"], "acp-two");
+    for (call, input) in &data.calls {
+        let own = input["scope"] == crate::functions::pending_handover::SCOPE;
+        let changes = ["::set", "::delete", "::compare-and-set"];
+        let wrote = changes.iter().any(|end| call.ends_with(end));
+        assert!(!wrote || own, "{call} {input}");
+        for never in [
+            "session::append",
+            "session::set-harness",
+            "approval::clear-grants",
+            "acp-two::harness::turn",
+        ] {
+            assert_ne!(call, never);
+        }
+    }
+}
+
+// Prevents: a chat that goes with a message whose writer was never asked, and a
+// yes that counts for a later pick.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pick_needs_the_yes_before_the_message_goes() {
+    let not_auto = NOT_MANUAL.replace("Manual", "Auto");
+    let stopped = json!({"stopped": true});
+    for (approvals, sentence) in [
+        (on_mode("manual"), NOT_MANUAL),
+        (on_mode("auto"), not_auto.as_str()),
+        (stopped.clone(), GATE_STOPPED),
+    ] {
+        let stack = with(Value::Null).await;
+        {
+            let mut data = stack.data.lock().unwrap();
+            if approvals == stopped {
+                (data.gate_rules, data.gate_stopped) = (json!([]), true);
+            } else {
+                data.approvals = approvals;
+            }
+        }
+        pick(&stack, json!({})).await.unwrap();
+        let first = shown(&stack);
+        let id = asked(&stack, sentence);
+        assert_eq!(needs_yes(send(&stack).await, sentence), id);
+        assert_eq!(shown(&stack), first, "the pick stays");
+        waits(&stack);
+
+        pick(&stack, json!({"confirmed": id})).await.unwrap();
+        assert!(shown(&stack)["needs_yes"].is_null());
+        assert_eq!(shown(&stack)["permissions"], sentence);
+        // The next pick is not the one the person said yes to.
+        pick(&stack, json!({"speed": "fast"})).await.unwrap();
+        assert_eq!(needs_yes(send(&stack).await, sentence), id);
+        waits(&stack);
+
+        let again = json!({"speed": "fast", "confirmed": id});
+        pick(&stack, again).await.unwrap();
+        send(&stack).await.unwrap();
+        moved(&stack);
+    }
+    for approvals in [on_mode("full"), Value::Null] {
+        let stack = with(approvals).await;
+        pick(&stack, json!({})).await.unwrap();
+        let pick = shown(&stack);
+        assert!(pick["needs_yes"].is_null() && pick["permissions"].is_null());
+        send(&stack).await.unwrap();
+        moved(&stack);
+    }
+}
+
+// Prevents: a yes to one mode, or none that was needed, taken for one to the
+// stricter mode the chat has by the time the message comes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_mode_is_read_again_when_the_message_comes() {
+    let not_auto = NOT_MANUAL.replace("Manual", "Auto");
+    for before in ["full", "auto"] {
+        // Changed before the message, and while the chat is looked at for it.
+        for meanwhile in [false, true] {
+            let stack = on(before).await;
+            pick(&stack, json!({})).await.unwrap();
+            if before == "auto" {
+                let yes = asked(&stack, &not_auto);
+                pick(&stack, json!({"confirmed": yes})).await.unwrap();
+            }
+            let picked = shown(&stack);
+            assert!(picked["needs_yes"].is_null());
+            set_mode(&stack, "manual");
+            if meanwhile {
+                stack.data.lock().unwrap().earlier_approvals =
+                    [on_mode(before), on_mode(before)].into();
+            }
+            let id = needs_yes(send(&stack).await, NOT_MANUAL);
+            waits(&stack);
+            // Every client sees what there is to say yes to; the pick is the same.
+            assert_eq!(asked(&stack, NOT_MANUAL), id);
+            assert_eq!(shown(&stack)["picked_at"], picked["picked_at"]);
+            pick(&stack, json!({"confirmed": id})).await.unwrap();
+            send(&stack).await.unwrap();
+            moved(&stack);
+        }
+    }
+    // Freer is the person's own word.
+    let stack = on("manual").await;
+    pick(&stack, json!({})).await.unwrap();
+    set_mode(&stack, "full");
+    send(&stack).await.unwrap();
+    moved(&stack);
+}
+
+// Prevents: a mode nobody could read taken for Full, at the pick or later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mode_that_is_not_said_stops_the_pick_and_the_message() {
+    let stack = on("paranoid").await;
+    let refused = pick(&stack, json!({})).await.unwrap_err();
+    assert_eq!(refused["reason"], "mode_unread");
+    assert!(shown(&stack).is_null());
+    untouched(&stack);
+
+    for looks in [0, 1, 2] {
+        let stack = on("full").await;
+        pick(&stack, json!({})).await.unwrap();
+        let picked = shown(&stack);
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.earlier_approvals = vec![on_mode("full"); looks].into();
+            data.approvals = json!("down");
+        }
+        let refused = send(&stack).await.unwrap_err();
+        let reason = ["approvals_unread", "mode_unread", "mode_unread"][looks];
+        assert_eq!(refused["reason"], reason);
+        assert_eq!(shown(&stack), picked);
+        waits(&stack);
+    }
+}
+
+// Prevents: an agent that says yes with a pick, for the person's next message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_persons_apps_say_yes_with_a_pick() {
+    let stack = on("manual").await;
+    pick(&stack, json!({})).await.unwrap();
+    let yes = json!({"confirmed": asked(&stack, NOT_MANUAL)});
+    let by = async |worker: &str| {
+        let call = handle_call(&stack.deps, pick_of(yes.clone()));
+        let answer = iii_sdk::scope(call_by(worker), call).await;
+        answer.map(drop).map_err(body)
+    };
+    let refused = by("iii-cli:call").await.unwrap_err();
+    assert_eq!(refused["code"], "yes_not_from_person");
+    needs_yes(send(&stack).await, NOT_MANUAL);
+    waits(&stack);
+    by("browser:387093df").await.unwrap();
+    send(&stack).await.unwrap();
     moved(&stack);
 }

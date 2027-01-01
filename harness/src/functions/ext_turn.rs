@@ -29,6 +29,7 @@ use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::ids;
+use crate::locks::LockGuard;
 use crate::state::QueuedMessage;
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
@@ -528,7 +529,7 @@ async fn not_held(deps: &Deps, target: &ForeignTarget) -> String {
 
 /// Refuses what would start a turn, or join one, that nothing holds to
 /// `limits`.
-async fn refuse_unheld(
+pub(super) async fn refuse_unheld(
     deps: &Deps,
     target: &ForeignTarget,
     limits: Option<&FunctionPolicy>,
@@ -686,6 +687,7 @@ pub(crate) async fn swap_record(
 /// `metadata.fs_scope.root`, `system_prompt` where the harness declares
 /// `instructions`, and a `functions` that asks the person apply; the rest
 /// belong to iii's loop. `person`: a person wrote it.
+/// `held` is the session's lock, from a caller that already has it.
 pub async fn send(
     deps: &Deps,
     req: SendRequest,
@@ -693,6 +695,7 @@ pub async fn send(
     stored: Option<StoredSession>,
     person: bool,
     sender: Option<Sender>,
+    held: Option<LockGuard>,
 ) -> Result<SendResponse, HarnessError> {
     let options = req.options.clone().unwrap_or_default();
     if options.require_existing_session && (req.session_id.is_none() || stored.is_none()) {
@@ -706,17 +709,16 @@ pub async fn send(
     let cfg = deps.cfg().await;
     // Taken before the idempotency read, so a retried send waits for the
     // first one's answer instead of racing it.
-    let mut guard = match req.session_id.as_deref() {
-        Some(id) => Some(deps.locks.guard(id).await),
-        None => None,
+    let mut guard = match (held, req.session_id.as_deref()) {
+        (Some(held), _) => Some(held),
+        (None, Some(id)) => Some(deps.locks.guard(id).await),
+        (None, None) => None,
     };
     if let Some(key) = &req.idempotency_key
         && let Some(first) = known_send(deps, key, req.session_id.as_deref()).await?
     {
         super::send::validate_idempotency_session(&first, req.session_id.as_deref())?;
-        let mut response = accepted(first.session_id, first.turn_id);
-        response.deduplicated = Some(true);
-        return Ok(response);
+        return Ok(deduplicated(first));
     }
     let voice = options.voice.as_ref();
     let voice = voice.and_then(|voice| voice.outside_side_chats());
@@ -1285,7 +1287,7 @@ async fn queue_notification(
 
 /// The earlier send with this key: as it was noted, else as the session's
 /// turn runs it, when the harness died before noting it.
-async fn known_send(
+pub(super) async fn known_send(
     deps: &Deps,
     key: &str,
     session_id: Option<&str>,
@@ -1329,6 +1331,14 @@ pub(crate) async fn mark_launched(deps: &Deps, session_id: &str, entry_id: &str,
     let key = launched_key(session_id, entry_id);
     let timeout = deps.cfg().await.session_timeout_ms;
     let _ = crate::state::put_idem(&deps.iii, &key, &record, timeout).await;
+}
+
+/// The answer to a send that was already taken in.
+pub(super) fn deduplicated(first: IdemRecord) -> SendResponse {
+    SendResponse {
+        deduplicated: Some(true),
+        ..accepted(first.session_id, first.turn_id)
+    }
 }
 
 fn accepted(session_id: String, turn_id: String) -> SendResponse {
@@ -1607,10 +1617,7 @@ async fn launch(
     if refused.is_none() && !opts.already_runs {
         refused = unheld_end(deps, target, opts.limits.as_ref()).await;
     }
-    if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
-        let timeout = deps.cfg().await.session_timeout_ms;
-        crate::state::note_sends(&deps.iii, &[send], timeout).await;
-    }
+    note_taken(deps, previous.as_ref()).await;
     if !swap_record(deps, previous.as_ref(), Some(&record)).await? {
         return Err(HarnessError::State(format!(
             "the turn record of session {session_id} changed while a turn started"
@@ -2348,7 +2355,7 @@ async fn wait_behind(
 /// would be typed into a busy agent and the Chat would show the two out of
 /// the agent's order. The held message then stays in the transcript with its
 /// error, not handed over again by itself.
-fn from_own_worker(target: &ForeignTarget) -> bool {
+pub(super) fn from_own_worker(target: &ForeignTarget) -> bool {
     iii_sdk::current_invocation()
         .and_then(|ctx| ctx.caller)
         .and_then(|caller| caller.worker_name)
@@ -2792,6 +2799,15 @@ pub async fn run_liveness(deps: Arc<Deps>) {
             _ = deps.kicks.ext_turns.notified() => {}
             _ = tokio::time::sleep(Duration::from_millis(pass.next_check_ms)) => {}
         }
+    }
+}
+
+/// Keep the send a turn took in, before its record goes: repeated after the
+/// chat moved, it is still known and does not reach the new agent as well.
+pub(super) async fn note_taken(deps: &Deps, record: Option<&ExtTurnRecord>) {
+    if let Some(send) = record.and_then(ExtTurnRecord::taken) {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        crate::state::note_sends(&deps.iii, &[send], timeout).await;
     }
 }
 

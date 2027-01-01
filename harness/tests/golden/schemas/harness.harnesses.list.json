@@ -213,6 +213,13 @@
             "type": "string"
           }
         ]
+      },
+      "SwitchWhen": {
+        "description": "When a switch happens.",
+        "enum": [
+          "next_message"
+        ],
+        "type": "string"
       }
     },
     "properties": {
@@ -226,11 +233,19 @@
           "$ref": "#/definitions/HarnessEntry"
         },
         "type": "array"
+      },
+      "switch_when": {
+        "description": "What `harness::switch` takes as `when`. A harness that does not say so ignores `when` and moves the chat at once.",
+        "items": {
+          "$ref": "#/definitions/SwitchWhen"
+        },
+        "type": "array"
       }
     },
     "required": [
       "default",
-      "harnesses"
+      "harnesses",
+      "switch_when"
     ],
     "title": "HarnessesListResponse",
     "type": "object"

@@ -41,6 +41,7 @@ use crate::clients::session::StoredSession;
 use crate::deps::Deps;
 use crate::discovery::FunctionsSnapshot;
 use crate::error::HarnessError;
+use crate::functions::switch::SwitchWhen;
 use crate::observed::{Delivered, delivered_event};
 
 pub const LIST_ID: &str = "harness::harnesses::list";
@@ -48,7 +49,7 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
      icon_svg?, account_family, limits_detail?, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
-     switch_to, accounts, retry, steer, background, permissions, delegation, side_chats, instructions, limits } }] }. iii (this worker's own loop) comes first, \
+     switch_to, accounts, retry, steer, background, permissions, delegation, side_chats, instructions, limits } }], switch_when: [\"next_message\"] }. iii (this worker's own loop) comes first, \
      then every \
      harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
      can start a conversation; one with `model` lists its models in harness::harnesses::models. One \
@@ -361,6 +362,9 @@ pub struct HarnessesListResponse {
     /// `iii` first, then the described harnesses: `ready` ones, then
     /// `sign_in`, `install` and `soon`, each by name.
     pub harnesses: Vec<HarnessEntry>,
+    /// What `harness::switch` takes as `when`. A harness that does not say so
+    /// ignores `when` and moves the chat at once.
+    pub switch_when: Vec<SwitchWhen>,
 }
 
 /// The answer of `<namespace>::harness::describe`: an entry whose `worker`
@@ -546,6 +550,7 @@ pub fn catalogue<'a>(
     HarnessesListResponse {
         default: III.into(),
         harnesses,
+        switch_when: vec![SwitchWhen::NextMessage],
     }
 }
 
@@ -1280,6 +1285,16 @@ pub async fn resolve_route(
         Some(id) => deps.session().await.stored(id).await?,
         None => None,
     };
+    route_of(deps, requested, session_id, stored).await
+}
+
+/// [`resolve_route`] with the session already read.
+pub(super) async fn route_of(
+    deps: &Deps,
+    requested: Option<&str>,
+    session_id: Option<&str>,
+    stored: Option<StoredSession>,
+) -> Result<(Route, Option<StoredSession>), HarnessError> {
     let harness = wanted_harness(requested, session_id, stored.as_ref())?;
     if harness == III {
         return Ok((Route::Iii, stored));

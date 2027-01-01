@@ -10,7 +10,8 @@
 //! What nobody can say counts as unknown, never as a no.
 
 use iii_sdk::protocol::CallRequest;
-use serde::Serialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -45,7 +46,7 @@ impl Mode {
 }
 
 /// What the person has to say yes to before the chat moves.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NeedsYes {
     /// The yes is this id, sent as `confirmed`. Another chat, harness,
     /// permission mode or sentence has another one.
@@ -78,9 +79,14 @@ impl Rights {
         })
     }
 
+    /// The harness the chat goes to.
+    pub(super) fn to(&self) -> &str {
+        &self.to
+    }
+
     /// Why the chat may ask less with the new agent, for the person to read;
     /// none when it asked nothing by itself.
-    fn sentence(&self) -> Option<String> {
+    pub(super) fn sentence(&self) -> Option<String> {
         let to = &self.to_name;
         let why = match self.mode {
             Mode::Full | Mode::NoGate => return None,
@@ -96,7 +102,7 @@ impl Rights {
     }
 
     /// The question the person has to answer before the chat moves.
-    fn question(&self) -> Option<NeedsYes> {
+    pub(super) fn question(&self) -> Option<NeedsYes> {
         let sentence = self.sentence()?;
         let mode = format!("{:?}", self.mode);
         let asked = [self.session_id.as_str(), III, &self.to, &mode, &sentence];
