@@ -5,6 +5,11 @@
 acp-client no longer runs Claude Code. Claude Code is now the `claude-code`
 Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tree/main/provider-claude-code) worker.
 
+### Added
+
+- **Agents are told how to write to another conversation's agent**
+  (`harness::tell`, `harness::peers`). Needs a harness that has them.
+
 ### Changed
 
 - **Agents ask by default: a permission request follows the chat's permission

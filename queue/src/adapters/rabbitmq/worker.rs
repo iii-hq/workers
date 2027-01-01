@@ -249,7 +249,10 @@ impl Worker {
         let invoker = Arc::clone(&self.invoker);
         let data = job.data.clone();
 
-        match subscriber.deliver(invoker.as_ref(), data).await {
+        match subscriber
+            .deliver(invoker.as_ref(), data, job.stamp.as_ref())
+            .await
+        {
             Ok(_) => {
                 tracing::debug!(job_id = %job.id, "Job processed successfully");
                 Ok(())

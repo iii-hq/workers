@@ -36,9 +36,11 @@ export async function describeChanges(
   const bases = [[], ...info.base_paths.map((base) => [base])]
   const isProtected = (path: string) => bases.some((base) => isProtectedPath(path, globs, here, base))
   const open = entries.filter(({ path, renameFrom }) => !isProtected(path) && !(renameFrom && isProtected(renameFrom)))
-  const hidden = entries.filter((entry) => !open.includes(entry)).map(({ path }) => path)
-  const shown = open.length === 0 ? '' : await gitDescribeChanges(host, root, open, budget, hidden)
-  const list = hidden.map((path) => `- ${path}\n`).join('')
+  const hidden = entries.filter((entry) => !open.includes(entry))
+  // Git shows the old name as a deleted file where it can't pair the two.
+  const without = hidden.flatMap(({ path, renameFrom }) => (renameFrom ? [path, renameFrom] : [path]))
+  const shown = open.length === 0 ? '' : await gitDescribeChanges(host, root, open, budget, without)
+  const list = hidden.map(({ path }) => `- ${path}\n`).join('')
   const names = hidden.length === 0 ? '' : `\n\nChanged too, but not shown here:\n${list}`
   const text = `${shown}${names}`.trim()
   // Such as an edit that was staged and then taken back.
