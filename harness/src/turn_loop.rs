@@ -895,7 +895,7 @@ async fn generate_step(
                         deny.reason
                     ),
                     FailureInfo {
-                        code: "harness.output_contract_invalid",
+                        code: OUTPUT_CONTRACT_INVALID,
                         phase: "output_validation",
                         retryable: false,
                         kind: None,
@@ -2504,7 +2504,7 @@ async fn finish_step(
                     &record.session_id,
                     &record.turn_id,
                     entry,
-                    &reason,
+                    RESUME_NUDGE,
                 )
                 .await?;
             }
@@ -4078,6 +4078,14 @@ async fn retry_or_giveup(
     retry_or_giveup_with(deps, session, record, error, fallback_result, None).await
 }
 
+/// A result that broke its output contract: why is the model's to know.
+fn rejected_result_nudge(error: &str) -> String {
+    format!(
+        "Your previous result was not accepted: {error}. Please provide a corrected \
+         result that satisfies the required output contract."
+    )
+}
+
 /// `nudge_override`: a custom corrective prompt (a post-turn binding's
 /// `retry_prompt`) sent verbatim instead of the generic wrapper. `error`
 /// still names the real reason for logs and the giveup failure record.
@@ -4091,12 +4099,8 @@ async fn retry_or_giveup_with(
 ) -> Result<TurnStepResult, HarnessError> {
     if record.validation_retries < record.options.max_validation_retries {
         let attempt = record.validation_retries + 1;
-        let nudge = AgentMessage::user_text(nudge_override.unwrap_or_else(|| {
-            format!(
-                "Your previous result was not accepted: {error}. Please provide a corrected \
-                 result that satisfies the required output contract."
-            )
-        }));
+        let nudge =
+            AgentMessage::user_text(nudge_override.unwrap_or_else(|| rejected_result_nudge(error)));
         // `validation: true` marks the entry as a validation nudge so the
         // console renders it as machine-authored (like notification/spawn
         // origins) instead of a human-typed message.
@@ -4119,7 +4123,7 @@ async fn retry_or_giveup_with(
             record,
             error,
             FailureInfo {
-                code: "harness.output_contract_invalid",
+                code: OUTPUT_CONTRACT_INVALID,
                 phase: "output_validation",
                 retryable: false,
                 kind: None,
@@ -4775,22 +4779,39 @@ fn llm_failure_info<'a>(
     }
 }
 
-/// The message that resumes a generation cut after streaming part of its
-/// answer: the transient resume's, and `harness::retry`'s when the failed
-/// turn left partial output.
+/// What the model has to know to go on. Not why it was cut off: that is the
+/// person's (the `recovery` and `error` entries say it), and would stay in
+/// every later request.
+const RESUME_NUDGE: &str = "Your previous response was cut off before it was complete. Resume from \
+     the transcript and return the complete deliverable, incorporating the previous partial even \
+     if it was already nearly complete. Do not repeat function calls that already have successful \
+     results.";
+
+/// The code of a turn whose result was refused.
+const OUTPUT_CONTRACT_INVALID: &str = "harness.output_contract_invalid";
+
+/// What `harness::retry` tells the model of a failed turn that left a result.
+pub(crate) fn retry_nudge(failed: &TurnRecord) -> String {
+    let refused = failed
+        .failure
+        .as_ref()
+        .is_some_and(|failure| failure.code == OUTPUT_CONTRACT_INVALID);
+    match &failed.result_error {
+        Some(error) if refused => rejected_result_nudge(error),
+        _ => RESUME_NUDGE.to_string(),
+    }
+}
+
+/// The message a turn goes on from without a new one of the person: the
+/// transient resume's, and `harness::retry`'s ([`retry_nudge`]).
 pub(crate) async fn append_resume_nudge(
     session: &SessionClient,
     session_id: &str,
     turn_id: &str,
     attempt: u32,
-    reason: &str,
+    text: &str,
 ) -> Result<(), HarnessError> {
-    let nudge = AgentMessage::user_text(format!(
-        "The provider/router ended transiently after streaming the previous partial \
-         response: {reason}. Resume from the transcript and return the complete deliverable, \
-         incorporating the previous partial even if it was already nearly complete. Do not \
-         repeat function calls that already have successful results."
-    ));
+    let nudge = AgentMessage::user_text(text);
     session
         .append(
             session_id,

@@ -485,6 +485,7 @@ impl Worker {
                                 message: crate::cli::accounts::own_folder_refused(
                                     &self.config.config_dir,
                                 ),
+                                code: crate::cli::accounts::SIGN_IN_CODE,
                             },
                         ));
                     }
@@ -1642,7 +1643,7 @@ impl Worker {
                 tracing::info!(turn = %turn_id, "turn follows {}", if wake { "output that started by itself" } else { "a prompt typed in the terminal" });
                 let failed = self
                     .with(&session_id, |s| {
-                        matches!(&s.failure, Some(crate::cli::accounts::Failure::Api { message }) if crate::cli::accounts::sign_in_error(message).is_some())
+                        matches!(&s.failure, Some(crate::cli::accounts::Failure::Api { message, .. }) if crate::cli::accounts::sign_in_error(message).is_some())
                     })
                     .unwrap_or(false);
                 if wake && failed {
@@ -2455,6 +2456,7 @@ impl Worker {
             message: crate::cli::accounts::replaced_before_running_again(
                 turn.sign_in_label.as_deref(),
             ),
+            code: crate::cli::accounts::API_ERROR_CODE,
         };
         let model = self
             .with(id, |s| s.launch.as_ref().and_then(|l| l.model.clone()))
@@ -2496,7 +2498,10 @@ impl Worker {
             Held::Late => crate::cli::accounts::restart_late(&label),
             Held::Relocated => crate::cli::accounts::restart_relocated(&label),
         };
-        let failure = crate::cli::accounts::Failure::Written { message };
+        let failure = crate::cli::accounts::Failure::Written {
+            message,
+            code: crate::cli::accounts::API_ERROR_CODE,
+        };
         self.end_sign_in(id, turn_id, failure).await;
     }
 
@@ -2650,8 +2655,8 @@ impl Worker {
         // Its words are the worker's (where to sign in, why it held): they
         // are never read again as Claude Code's own sign-in error.
         let failure = match failure {
-            crate::cli::accounts::Failure::Api { message } => {
-                crate::cli::accounts::Failure::Written { message }
+            crate::cli::accounts::Failure::Api { message, code } => {
+                crate::cli::accounts::Failure::Written { message, code }
             }
             other => other,
         };
@@ -2707,7 +2712,7 @@ impl Worker {
         let claimed = self
             .with(id, |s| {
                 let failed = match &s.failure {
-                    Some(Failure::Api { message }) => sign_in_error(message).is_some(),
+                    Some(Failure::Api { message, .. }) => sign_in_error(message).is_some(),
                     None => start_failed,
                     Some(_) => false,
                 };

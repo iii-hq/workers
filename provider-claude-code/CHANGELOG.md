@@ -69,6 +69,10 @@
   chosen in iii, at the model's limit, or at 400,000 tokens when nobody chose one and
   the person's Claude Code settings name none. It goes into the settings file each
   conversation has; the person's files stay as they are, and the meter shows the size.
+- **A failed turn says which kind of API error it met.** The turn's failure code is
+  `llm.transient` when Anthropic is down, overloaded or cut the answer off, `llm.rate_limited`, or
+  `llm.auth_expired` when somebody has to sign in, by what Claude Code calls the error.
+  Anything else stays `llm.generation_failed`, as all of them were.
 - **Files in a reply open on a click.** The note sessions get about iii asks
   for each file a reply names as a link to its absolute path, with the line,
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
@@ -217,6 +221,9 @@
   failed. It is now opened with `IS_DEMO=1`, which Claude Code documents as
   skipping those screens. The person still sees them the first time they open it in
   a terminal: nothing is chosen for them.
+- **A message Claude refuses fails and says so.** In iii's own conversations on a
+  Claude account the answer looked finished, empty or broken off, and a workflow step
+  counted as done with it.
 - **A turn that fails for a reason of the worker's own says so in the Chat.** A
   folder Claude Code does not trust, a session that did not start or that exited:
   the turn stopped with no word in the conversation. The reason is now an error row
@@ -682,7 +689,7 @@
   it never got), and the turn ends once. The Chat shows one notice ("The Claude
   Code account Work's sign-in is in another folder now: Claude Code restarts
   there, and the turn goes on."), and an agent's sub-agent gets the same. Once per turn: a second sign-in error, or an account
-  with no sign-in, fails the turn (`llm.generation_failed`, retryable) with
+  with no sign-in, fails the turn (`llm.auth_expired`, retryable) with
   words that say where to sign it in ("The Claude Code account Work is
   signed out. Sign it in from Claude Code accounts in the iii app or the
   ADE, then retry this conversation.", the global account's own words, or,

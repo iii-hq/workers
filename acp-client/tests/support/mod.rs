@@ -69,6 +69,9 @@ struct StateFault {
     /// Waits this long first; then fails when `fail`.
     delay: Duration,
     fail: bool,
+    /// The write lands after `delay` also when its caller is gone, as one the engine
+    /// already has.
+    lands: bool,
 }
 
 type AnswerFn = Arc<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>;
@@ -184,6 +187,9 @@ impl FakeHost {
                         message["stop_reason"] = reason.clone();
                         message.as_object_mut().unwrap().remove("streaming");
                     }
+                    if let Some(why) = payload.get("error_message") {
+                        message["error_message"] = why.clone();
+                    }
                 }
                 _ => {}
             }
@@ -228,6 +234,7 @@ impl FakeHost {
             times,
             delay: Duration::ZERO,
             fail: true,
+            lands: false,
         });
     }
 
@@ -269,6 +276,13 @@ impl FakeHost {
         self.state().faults.clear();
     }
 
+    /// The next `state::set` on `scope` is sent, and stored only after `delay`, whether
+    /// or not its caller still waits for that.
+    pub fn send_slowly(&self, scope: &str, delay: Duration) {
+        self.delay_state("state::set", scope, delay, 1);
+        self.state().faults.last_mut().unwrap().lands = true;
+    }
+
     /// The next `times` calls of `function` on `scope` wait `delay` first.
     pub fn delay_state(&self, function: &str, scope: &str, delay: Duration, times: u32) {
         self.state().faults.push(StateFault {
@@ -279,6 +293,7 @@ impl FakeHost {
             times,
             delay,
             fail: false,
+            lands: false,
         });
     }
 }
@@ -349,10 +364,21 @@ impl Host for FakeHost {
                         return None;
                     }
                     f.times -= 1;
-                    Some((f.delay, f.fail))
+                    Some((f.delay, f.fail, f.lands))
                 })
         };
-        if let Some((delay, fail)) = fault {
+        if let Some((delay, _, true)) = fault {
+            let text = |key: &str| payload[key].as_str().unwrap_or_default().to_string();
+            let (at, value) = ((text("scope"), text("key")), payload["value"].clone());
+            let state = self.state.clone();
+            let landed = tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                state.lock().unwrap().store.insert(at, value);
+            });
+            landed.await.unwrap();
+            return Ok(json!({}));
+        }
+        if let Some((delay, fail, _)) = fault {
             tokio::time::sleep(delay).await;
             if fail {
                 return Err(format!("{function_id} failed (injected)"));

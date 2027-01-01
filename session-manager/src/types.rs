@@ -545,6 +545,16 @@ impl AgentMessage {
         true
     }
 
+    /// Record why an assistant message failed. Returns false for roles that
+    /// answer nothing.
+    pub fn set_error_message(&mut self, why: String) -> bool {
+        let AgentMessage::Assistant { error_message, .. } = self else {
+            return false;
+        };
+        *error_message = Some(why);
+        true
+    }
+
     /// Mark an assistant message as streaming again (a regeneration over a
     /// finished reply). Returns false for roles that never stream.
     pub fn mark_streaming(&mut self) -> bool {

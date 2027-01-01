@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, watch};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use crate::allow::{ChatFolder, Named};
@@ -35,7 +35,7 @@ use crate::report::{self, ErrorKind, REPORT_BACKOFF, Report, TurnOutcome};
 use crate::rpc::Inbound;
 use crate::subagents::Subagents;
 use crate::task::Task;
-use crate::transcript::{StopReason, Write};
+use crate::transcript::{End, StopReason, Write};
 use crate::turn;
 use crate::uploads;
 use crate::writer::{STREAM_BATCH, TranscriptWriter, WRITE_TIMEOUT_MS};
@@ -108,6 +108,18 @@ pub struct SessionRow {
     /// The folder whose own Codex settings the conversation was told stay out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<String>,
+    /// For a retry of the last turn. Absent in a row from before retries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message: Option<LastMessage>,
+}
+
+/// The last message a turn started with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LastMessage {
+    pub entry_id: String,
+    /// The agent wrote something after it, or took in another one behind it:
+    /// it has the message.
+    pub taken: bool,
 }
 
 impl SessionRow {
@@ -126,6 +138,7 @@ impl SessionRow {
             adopted: false,
             note_in_system: false,
             home: None,
+            last_message: None,
             ..self
         }
     }
@@ -178,10 +191,14 @@ pub struct TurnRequest {
     pub turn_id: String,
     /// The harness the session runs in, `acp-<key>`.
     pub harness: String,
-    /// The user message, as the transcript holds it.
+    /// The user message, as the transcript holds it; none with `retry`.
+    #[serde(default)]
     pub message: Value,
     #[serde(default)]
     pub user_entry_id: String,
+    /// Runs the conversation's failed last turn again.
+    #[serde(default)]
+    pub retry: bool,
     pub model: Option<String>,
     pub provider: Option<String>,
     pub thinking_level: Option<String>,
@@ -500,7 +517,12 @@ pub(crate) struct TurnHandle {
     task: JoinHandle<()>,
     /// The turn's process, which outlives the task when it is aborted.
     live: Arc<tokio::sync::Mutex<Option<Live>>>,
+    saves: Saves,
 }
+
+/// Held while a turn saves its row; true once another turn's row took over, and
+/// from then on the turn saves none.
+pub(crate) type Saves = Arc<tokio::sync::Mutex<bool>>;
 
 /// The way into a running turn. A stop is also flagged as it is sent, for a
 /// wait inside the turn that reads no events.
@@ -559,16 +581,41 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A turn another one took the place of.
+struct Replaced {
+    turn_id: String,
+    saves: Saves,
+    /// Of one that is only reporting its end: that report is stale.
+    reporting: Option<AbortHandle>,
+}
+
+impl Replaced {
+    /// Its row's save that is under way lands first, and none comes after. Aborted only
+    /// then: a write it has sent would still land.
+    async fn over(&self) {
+        *self.saves.lock().await = true;
+        if let Some(task) = &self.reporting {
+            task.abort();
+        }
+    }
+}
+
 /// Ends a turn the harness has moved past: a running one stops and writes
-/// nothing more; a reporting one's report is stale.
-fn superseded(h: TurnHandle) -> JoinHandle<()> {
-    match h.phase {
+/// nothing more.
+fn superseded(h: TurnHandle) -> (JoinHandle<()>, Replaced) {
+    let reporting = match h.phase {
         Phase::Running => {
             h.events.send(TurnEvent::Stale);
+            None
         }
-        Phase::Reporting => h.task.abort(),
-    }
-    h.task
+        Phase::Reporting => Some(h.task.abort_handle()),
+    };
+    let replaced = Replaced {
+        turn_id: h.turn_id,
+        saves: h.saves,
+        reporting,
+    };
+    (h.task, replaced)
 }
 
 impl Manager {
@@ -611,7 +658,11 @@ impl Manager {
                 entry.harness_id()
             ));
         }
+        if req.message.is_null() && !req.retry {
+            return Err("This turn has no message.".to_string());
+        }
         let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
+        let message = (!req.retry).then(|| req.user_entry_id.clone());
         let (conv, replaced) = self.runs.conversation(&session_id, key)?;
         let (events, events_rx) = TurnSender::channel();
         // The task waits for its row, so the slot is claimed before the
@@ -621,7 +672,12 @@ impl Manager {
             .as_ref()
             .and_then(|old| lock(&old.turn).take())
             .map(superseded);
-        {
+        let saves = Saves::default();
+        // Held until this turn's row is in, and from before anybody can see this turn:
+        // the one after it waits for that.
+        let first = saves.clone().try_lock_owned();
+        let first = first.expect("nobody else has the lock yet");
+        let old_turn = {
             let mut slot = lock(&conv.turn);
             // The harness starts a turn only once it ended the last one, so a
             // turn still running here outlived the harness's Stop deadline,
@@ -635,11 +691,13 @@ impl Manager {
                 // A replaced conversation leaves this slot empty.
                 None => old_turn,
             };
+            let (previous, old_turn) = previous.unzip();
             let timings = &self.options.run;
             let wait = timings.cancel_grace + timings.stop_grace;
             let (manager, conv, sender) = (self.clone(), conv.clone(), events.clone());
             let live = Arc::new(tokio::sync::Mutex::new(None));
             let held = live.clone();
+            let own_saves = saves.clone();
             let task = tokio::spawn(async move {
                 let row = row_rx.await;
                 // The last turn hands its process back as it ends.
@@ -651,7 +709,16 @@ impl Manager {
                     stop_idle(&[old]).await;
                 }
                 let Ok(row) = row else { return };
-                turn::run(manager, conv, entry, req, row, held, (sender, events_rx)).await;
+                turn::run(
+                    manager,
+                    conv,
+                    entry,
+                    req,
+                    row,
+                    (held, own_saves),
+                    (sender, events_rx),
+                )
+                .await;
             });
             *slot = Some(TurnHandle {
                 turn_id: turn_id.clone(),
@@ -659,13 +726,34 @@ impl Manager {
                 events,
                 task,
                 live,
+                saves: saves.clone(),
             });
-        }
+            old_turn
+        };
         let host = self.host().as_ref();
+        // The old turn no longer takes itself off the row, so a start that fails does.
+        let clear_old = || async {
+            if let Some(old) = &old_turn {
+                clear_turn(host, &session_id, &old.turn_id).await;
+            }
+        };
         let saved = async {
+            let _first = first;
+            // What the old turn noted is in the row first, and nothing after it: a
+            // retry goes by that.
+            if let Some(old) = &old_turn {
+                old.over().await;
+            }
             // Read before the turn runs, so its first request knows whether the chat asks.
-            let (row, ()) =
-                tokio::try_join!(load_row(host, &session_id), self.load_options(&session_id))?;
+            let read =
+                tokio::try_join!(load_row(host, &session_id), self.load_options(&session_id));
+            let (row, ()) = match read {
+                Ok(read) => read,
+                Err(error) => {
+                    clear_old().await;
+                    return Err(error);
+                }
+            };
             let row = row.unwrap_or_default();
             let row = if row.agent == key {
                 row
@@ -679,9 +767,21 @@ impl Manager {
                 assistant_entry_id: None,
                 question_id: None,
                 report: None,
+                last_message: match message {
+                    Some(entry_id) => Some(LastMessage {
+                        entry_id,
+                        taken: false,
+                    })
+                    .filter(|last| !last.entry_id.is_empty()),
+                    None => row.last_message,
+                },
                 ..row
             };
-            save_row(host, &row).await.map(|()| row)
+            let saved = save_row(host, &row).await;
+            if saved.is_err() {
+                clear_old().await;
+            }
+            saved.map(|()| row)
         };
         match saved.await {
             Ok(row) => {
@@ -1085,7 +1185,8 @@ impl Manager {
         clear_turn(host.as_ref(), session_id, &turn_id).await;
     }
 
-    /// Ends the reply the worker was streaming with `RESTARTED`.
+    /// Ends the reply the worker was streaming with `RESTARTED`. One that says why
+    /// it failed had ended before, and only its report was not through.
     async fn close_reply(&self, row: &SessionRow, turn_id: &str, entry_id: &str) {
         let host = self.host();
         let session_id = &row.session_id;
@@ -1094,6 +1195,7 @@ impl Manager {
             .call("session::get-message", payload, WRITE_TIMEOUT_MS)
             .await
         {
+            Ok(answer) if answer["entry"]["message"]["error_message"].is_string() => return,
             Ok(answer) => answer["entry"]["message"]["content"].as_array().cloned(),
             Err(error) => {
                 tracing::warn!(%session_id, %entry_id, %error, "could not read the reply to close it");
@@ -1111,6 +1213,7 @@ impl Manager {
             content,
             stop_reason: StopReason::Error,
         };
+        writer.ending_as(&End::Error(RESTARTED.into()));
         writer.apply(vec![close]).await;
     }
 }

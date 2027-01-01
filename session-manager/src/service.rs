@@ -1656,6 +1656,15 @@ impl SessionService {
                 message.role()
             )));
         }
+        if let Some(why) = req.error_message
+            && !message.set_error_message(why)
+        {
+            return Err(SessionError::InvalidEntryKind(format!(
+                "entry {} has role {:?}; `error_message` applies only to assistant messages",
+                req.entry_id,
+                message.role()
+            )));
+        }
         if (req.provider.is_some() || req.model.is_some())
             && !message.set_served_by(req.provider, req.model)
         {
@@ -3559,6 +3568,7 @@ mod tests {
                     details: None,
                     usage: None,
                     stop_reason: None,
+                    error_message: None,
                     streaming: false,
                     timestamp: None,
                     provider: None,
@@ -3668,6 +3678,7 @@ mod tests {
             details: None,
             usage: None,
             stop_reason,
+            error_message: None,
             streaming,
             timestamp: None,
             provider: None,
@@ -3717,6 +3728,60 @@ mod tests {
                 .expect_err("a user entry has no stream");
             assert!(matches!(err, SessionError::InvalidEntryKind(_)), "{err}");
         }
+    }
+
+    /// The last write of a reply that failed says why, and a later write
+    /// without it keeps that; a user entry has no reply to fail.
+    #[tokio::test]
+    async fn update_message_records_why_a_reply_failed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let service = SessionService::new(store, &WorkerConfig::default());
+        let request = serde_json::from_value(serde_json::json!({})).unwrap();
+        let (created, _) = service.create(request).await.expect("create");
+        let id = created.session_id;
+        let reply: AgentMessage = serde_json::from_value(serde_json::json!({
+            "role": "assistant", "content": [], "stop_reason": "end",
+            "streaming": true, "model": "m", "provider": "p", "timestamp": 1
+        }))
+        .unwrap();
+        let mut entry_ids = vec![];
+        for message in [reply, user_text("hi")] {
+            let request = AppendRequest {
+                session_id: id.clone(),
+                message: Some(message),
+                custom: None,
+                parent_id: None,
+                entry_id: None,
+                origin: None,
+                sender: None,
+            };
+            let (appended, _) = service.append(request, false).await.expect("append");
+            entry_ids.push(appended.entry_id);
+        }
+        let update = |entry_id: &str, more: serde_json::Value| {
+            let mut request = serde_json::json!({ "session_id": id, "entry_id": entry_id,
+                "content": [{ "type": "text", "text": "Half" }] });
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            serde_json::from_value::<UpdateMessageRequest>(request).unwrap()
+        };
+        let failed = serde_json::json!({ "stop_reason": "error", "error_message": "It exited." });
+        for more in [failed.clone(), serde_json::json!({})] {
+            let (updated, events) = service
+                .update_message(update(&entry_ids[0], more), true)
+                .await
+                .expect("update");
+            assert!(updated.updated);
+            let told = events[0].payload().to_string();
+            assert!(told.contains("It exited."), "{told}");
+        }
+        let refused = service
+            .update_message(update(&entry_ids[1], failed), false)
+            .await;
+        assert!(matches!(refused, Err(SessionError::InvalidEntryKind(_))));
     }
 
     /// A reply appended before the router resolved its provider gets the
@@ -3770,6 +3835,7 @@ mod tests {
             details: None,
             usage: None,
             stop_reason: Some(crate::types::StopReason::End),
+            error_message: None,
             streaming: false,
             timestamp: None,
             provider: Some(provider.into()),

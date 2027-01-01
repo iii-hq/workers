@@ -273,8 +273,10 @@ impl Worker {
             } else {
                 text
             };
+            let kind = entry["error"].as_str();
             let failure = crate::cli::accounts::Failure::Api {
                 message: message.clone(),
+                code: crate::cli::accounts::api_error_code(kind, &message),
             };
             // Noted as Claude Code said it: a sign-in error ("Not logged
             // in", a refused token) has the turn run again, or gets words

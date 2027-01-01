@@ -408,6 +408,10 @@
   already has such messages is read anew once, on its first turn after the update: its cached
   prefix changes, and a model whose reasoning is bound to that prefix loses the earlier
   reasoning.
+- **Why an answer failed stays out of the next request.** An answer cut off halfway is
+  resumed without the provider's error in the message, and the text a new agent gets of an earlier
+  conversation (`harness::handoff::render`) leaves out the `error` entries and what an ACP agent says
+  it failed on, and marks the answers that are only half there. The person sees the errors as before.
 
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was

@@ -791,7 +791,11 @@ fn stop_notice(entry_id: &str, message: &Value) -> Option<Item> {
     let (text, tone) = match str_of(message, "stop_reason") {
         "error" => {
             let why = str_of(message, "error_message");
-            let text = if why.is_empty() {
+            // Some agents end the answer on the same words: said once.
+            let said = blocks(message)
+                .iter()
+                .any(|block| str_of(block, "type") == "text" && str_of(block, "text") == why);
+            let text = if why.is_empty() || said {
                 "generation failed".to_string()
             } else {
                 format!("generation failed: {why}")
@@ -1192,6 +1196,24 @@ mod tests {
             notice.map(|n| (n.key(), n.entry_id())),
             Some(("e1#stop", "e1"))
         );
+    }
+
+    #[test]
+    fn why_an_answer_failed_is_said_once() {
+        let says = |why: &str| {
+            let failed = entry(
+                "e1",
+                json!({"role":"assistant","stop_reason":"error","error_message":why,
+                    "content":[{"type":"text","text":"It exited."}]}),
+            );
+            let items = build_items(&[failed], false);
+            items.iter().find_map(|item| match item {
+                Item::Notice { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!(says("It exited.").as_deref(), Some("generation failed"));
+        assert_eq!(says("Busy.").as_deref(), Some("generation failed: Busy."));
     }
 
     #[test]

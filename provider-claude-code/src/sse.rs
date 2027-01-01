@@ -233,10 +233,16 @@ pub fn build_partial(state: &PartialState, model: &str) -> AssistantMessage {
     }
 }
 
+/// What a person reads when the model's safeguards ended the answer. Asking the
+/// same again gets the same, so nothing repeats it.
+const REFUSED: &str = "Claude refused to answer this message. Write it differently, or start a \
+                       new chat if Claude refuses the next one too.";
+
 pub fn map_stop_reason(s: &str) -> StopReason {
     match s {
         "max_tokens" => StopReason::Length,
         "tool_use" => StopReason::FunctionCall,
+        "refusal" => StopReason::Error,
         // end_turn, stop_sequence, anything unknown
         _ => StopReason::End,
     }
@@ -500,6 +506,15 @@ pub fn handle_sse_event(
         }
         "message_stop" => {
             state.saw_message_stop = true;
+            // Without this an empty or broken-off answer looks finished, and
+            // whoever waits for it goes on as if it were.
+            if state.native_stop_reason.as_deref() == Some("refusal") {
+                state.error_message = Some(REFUSED.to_string());
+                let mut error = build_partial(state, model);
+                error.error_kind = Some(ErrorKind::Permanent);
+                events.push(AssistantMessageEvent::Error { error });
+                return events;
+            }
             events.push(AssistantMessageEvent::Stop {
                 stop_reason: state.stop_reason,
                 error_message: state.error_message.clone(),
@@ -699,6 +714,32 @@ mod tests {
             other => panic!("want thinking first, got {other:?}"),
         }
         assert!(matches!(&final_msg.content[1], ContentBlock::Text { text } if text == "answer"));
+    }
+
+    // Prevents: a workflow step that counts as done with an answer Claude
+    // refused to give.
+    #[test]
+    fn a_refusal_is_an_error_that_is_not_tried_again() {
+        let (_, events) = run(&[
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"par\"}}",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"},\"usage\":{\"output_tokens\":3}}",
+            "data: {\"type\":\"message_stop\"}",
+        ]);
+        let Some(AssistantMessageEvent::Error { error }) = events.last() else {
+            panic!("want error frame, got {events:?}");
+        };
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, AssistantMessageEvent::Stop { .. }))
+        );
+        assert_eq!(error.stop_reason, StopReason::Error);
+        assert_eq!(error.native_stop_reason.as_deref(), Some("refusal"));
+        assert_eq!(error.error_message.as_deref(), Some(REFUSED));
+        assert_eq!(error.error_kind, Some(ErrorKind::Permanent));
+        assert_eq!(error.usage.as_ref().and_then(|u| u.output), Some(3));
+        assert!(matches!(&error.content[0], ContentBlock::Text { text } if text == "par"));
     }
 
     #[test]

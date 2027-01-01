@@ -203,6 +203,16 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **Why a turn ended early.** A turn the agent ended because it refused the
   request, hit the token limit or hit its limit of model requests ends with a
   notice line that says which. Before, it looked like any other end.
+- **A used-up usage limit.** A turn the agent ended because its account's
+  limit is used up fails with `llm.usage_limit` and the time the limit resets.
+  Read are ACP's "Quota exceeded" error (`-32003`), Codex's
+  `usageLimitExceeded` with the time in its sentence, and Qwen Code's field
+  for used-up subscription credits. Without a reset, as for a missing plan or
+  an empty balance, the turn fails with the agent's sentence alone.
+- **A failed turn can be tried again.** `describe` says `retry: true`. The
+  agent gets the failed turn's message again when it had written nothing
+  after it, else "continue", and nothing is added to the transcript. A chat
+  that waits for its usage limit carries on the same way.
 - **The probe deletes its session.** After it closes the empty session it
   opened to learn the agent's options, the probe deletes it when the agent
   can delete sessions, so it no longer stays in the agent's history. A
@@ -305,6 +315,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   messages as text. With an older adapter installed, no session opens in a folder
   that has a `.codex` and that you have not trusted, and the chat says how to
   update it.
+- **An answer that failed says which of its texts is the reason.** The reason stays the
+  answer's last text, for the person to read, and the message now has it as
+  `error_message` too. So whoever hands the conversation on can leave it out without
+  guessing (`harness::handoff::render` does).
 - **A picture's file is the one that was attached.** The app also sends an image
   to show, which may be a smaller copy, and that one was saved under the
   picture's name. The agent's file is now the original. The image's own bytes are

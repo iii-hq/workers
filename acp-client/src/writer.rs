@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::host::Host;
-use crate::transcript::{StopReason, Write};
+use crate::transcript::{End, StopReason, Write};
 
 pub const STREAM_BATCH: Duration = Duration::from_millis(100);
 pub const WRITE_TIMEOUT_MS: u64 = 10_000;
@@ -34,6 +34,8 @@ pub struct TranscriptWriter {
     /// The latest content of a result entry not written yet.
     pending_result: Option<(String, Vec<Value>)>,
     last_stream: Option<Instant>,
+    /// Why the turn failed, for the answer it closes with `error`.
+    failure: Option<String>,
     muted: bool,
 }
 
@@ -55,12 +57,23 @@ impl TranscriptWriter {
             pending: None,
             pending_result: None,
             last_stream: None,
+            failure: None,
             muted: false,
         }
     }
 
     pub fn set_model(&mut self, model: &str) {
         self.model = model.to_string();
+    }
+
+    /// The answer closed with `error` from here on failed because of `end`: its
+    /// last text says why, and `error_message` that this text is no answer. One
+    /// that ends otherwise says nothing.
+    pub fn ending_as(&mut self, end: &End) {
+        self.failure = match end {
+            End::Error(why) => Some(why.clone()),
+            End::Stop(_) => None,
+        };
     }
 
     pub async fn apply(&mut self, writes: Vec<Write>) {
@@ -194,11 +207,16 @@ impl TranscriptWriter {
                 entry_id,
                 content,
                 stop_reason,
-            } => (
-                UPDATE,
-                entry_id,
-                json!({"content": content, "stop_reason": stop_reason, "timestamp": now_ms()}),
-            ),
+            } => {
+                let mut update =
+                    json!({"content": content, "stop_reason": stop_reason, "timestamp": now_ms()});
+                if stop_reason == StopReason::Error
+                    && let Some(why) = &self.failure
+                {
+                    update["error_message"] = json!(why);
+                }
+                (UPDATE, entry_id, update)
+            }
             Write::AppendResult {
                 entry_id,
                 call_id,

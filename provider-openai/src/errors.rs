@@ -1,7 +1,7 @@
 //! Upstream failure → shared ErrorKind taxonomy (spec § provider protocol
 //! rule 5: five providers MUST NOT invent five taxonomies).
 use iii_sdk::errors::Error;
-use llm_router::types::events::{ErrorDetails, ErrorKind};
+use llm_router::types::events::{ErrorDetails, ErrorKind, UsageWindow};
 use serde_json::Value;
 
 /// Map an OpenAI HTTP status + error body to the shared taxonomy.
@@ -26,34 +26,60 @@ pub fn classify(status: Option<u16>, message: &str) -> ErrorKind {
 /// The message of a usage-limit error frame (see [`usage_limit_details`]).
 pub const USAGE_LIMIT_REACHED: &str = "This OpenAI account has reached its usage limit.";
 
-/// The details of a ChatGPT subscription's usage limit, or nothing for any
-/// other error body; the caller reads it on a 429 only. The ChatGPT backend
+/// A 429 that asks to wait this long is no busy moment: retries within one
+/// answer cannot outlast it.
+const LONG_PAUSE_MS: u64 = 120_000;
+
+/// The details of a 429 that waiting solves, or nothing for any other error
+/// body; the caller reads it on a 429 only. The ChatGPT backend
 /// (the one Codex signs in to) answers a used-up plan with a 429 whose body
 /// is `{"error":{"type":"usage_limit_reached","resets_at":<unix s>,"resets_in_seconds":<s>,…}}`;
 /// this provider sees it when its `api_url` points at a gateway that forwards
 /// a subscription account's answer. The reset is `resets_at`, else
-/// `resets_in_seconds` from `now_ms`. The body names no window.
-pub fn usage_limit_details(body: &str, now_ms: i64) -> Option<ErrorDetails> {
-    let v = serde_json::from_str::<Value>(body).ok()?;
-    let err = v.get("error")?;
-    if err.get("type").and_then(Value::as_str) != Some("usage_limit_reached") {
+/// `resets_in_seconds` from `now_ms`, and `limit_window_minutes` the window.
+///
+/// A gateway that shares several accounts and has none left answers a 429 of
+/// its own (`{"error":{"code":"model_cooldown","reset_seconds":<s>,…}}`). Its
+/// `Retry-After`, `retry_after` here, is when the first account is back, so it
+/// counts before any other time, and a 429 that asks for [`LONG_PAUSE_MS`] or
+/// more is a limit too. An empty balance or a spend cap is none, whatever it
+/// asks for.
+pub fn usage_limit_details(
+    body: &str,
+    retry_after: Option<&str>,
+    now_ms: i64,
+) -> Option<ErrorDetails> {
+    if classify(Some(429), body) != ErrorKind::RateLimited {
         return None;
     }
+    let v = serde_json::from_str::<Value>(body).unwrap_or_default();
+    let err = &v["error"];
     let positive_ms = |seconds: f64| {
         (seconds.is_finite() && seconds > 0.0).then(|| (seconds * 1000.0).round() as u64)
     };
-    let resets_at_ms = err
-        .get("resets_at")
-        .and_then(Value::as_f64)
-        .and_then(positive_ms)
-        .or_else(|| {
-            let after = err
-                .get("resets_in_seconds")
-                .and_then(Value::as_f64)
-                .and_then(positive_ms)?;
-            u64::try_from(now_ms).ok()?.checked_add(after)
-        });
-    Some(ErrorDetails::usage_limit(None, resets_at_ms))
+    let named = |key: &str| err[key].as_f64().and_then(positive_ms);
+    let back_in = |pause: u64| u64::try_from(now_ms).ok()?.checked_add(pause);
+    // In seconds: no known gateway sends the date form.
+    let pause = retry_after
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .and_then(positive_ms);
+    if err["type"] == "usage_limit_reached" {
+        let resets_at_ms = pause
+            .and_then(back_in)
+            .or_else(|| named("resets_at"))
+            .or_else(|| named("resets_in_seconds").and_then(back_in));
+        let window = match err["limit_window_minutes"].as_u64() {
+            Some(300) => Some(UsageWindow::FiveHour),
+            Some(10_080) => Some(UsageWindow::Week),
+            _ => None,
+        };
+        return Some(ErrorDetails::usage_limit(window, resets_at_ms));
+    }
+    let cooldown = err["code"] == "model_cooldown";
+    let pause = pause
+        .or_else(|| named("reset_seconds").filter(|_| cooldown))
+        .filter(|pause| *pause >= LONG_PAUSE_MS)?;
+    Some(ErrorDetails::usage_limit(None, back_in(pause)))
 }
 
 /// Map router bus errors surfaced through `router::provider::resolve`.
@@ -80,6 +106,11 @@ fn classify_openai_value(v: &Value, status: Option<u16>) -> Option<ErrorKind> {
         "insufficient_quota" | "credit_balance_exhausted" => {
             return Some(ErrorKind::Permanent);
         }
+        // Nor what a workspace, an organization or a project may spend.
+        "spend_limit_reached"
+        | "organization_spend_limit_exceeded"
+        | "project_spend_limit_exceeded"
+        | "organization_usage_limit_exceeded" => return Some(ErrorKind::Permanent),
         "invalid_api_key" | "account_deactivated" => return Some(ErrorKind::AuthExpired),
         _ => {}
     }
@@ -173,20 +204,20 @@ mod tests {
     #[test]
     fn a_usage_limit_body_has_its_reset() {
         assert_eq!(
-            usage_limit_details(USAGE_LIMIT_BODY, 0),
+            usage_limit_details(USAGE_LIMIT_BODY, None, 0),
             Some(ErrorDetails::usage_limit(None, Some(1_788_773_623_000)))
         );
         let body =
             r#"{"error":{"type":"usage_limit_reached","message":"x","resets_in_seconds":60}}"#;
         assert_eq!(
-            usage_limit_details(body, 1_000),
+            usage_limit_details(body, None, 1_000),
             Some(ErrorDetails::usage_limit(None, Some(61_000)))
         );
         // No readable reset still reports the limit.
         let body =
             r#"{"error":{"type":"usage_limit_reached","resets_at":"soon","resets_in_seconds":-5}}"#;
         assert_eq!(
-            usage_limit_details(body, 1_000),
+            usage_limit_details(body, None, 1_000),
             Some(ErrorDetails::usage_limit(None, None))
         );
     }
@@ -198,11 +229,57 @@ mod tests {
             "not json",
             r#"{"error":{"message":"Rate limit reached","type":"rate_limit_error"}}"#,
             r#"{"error":{"message":"You exceeded your current quota.","type":"insufficient_quota","code":"insufficient_quota"}}"#,
-            // A gateway's own cooldown answer, not OpenAI's.
+            // A gateway's cooldown that the router's own retries outlast.
             r#"{"error":{"code":"model_cooldown","message":"All credentials are cooling down","reset_seconds":60}}"#,
         ] {
-            assert_eq!(usage_limit_details(body, 0), None, "{body}");
+            for retry_after in [None, Some("60"), Some("soon"), Some("-600")] {
+                assert_eq!(usage_limit_details(body, retry_after, 0), None, "{body}");
+            }
         }
+        // Waiting fills no balance.
+        for body in [
+            r#"{"error":{"message":"You exceeded your current quota.","type":"insufficient_quota","code":"insufficient_quota"}}"#,
+            r#"{"error":{"type":"usage_limit_reached","code":"spend_limit_reached","resets_at":1788773623}}"#,
+            r#"{"error":{"code":"project_spend_limit_exceeded"}}"#,
+        ] {
+            assert_eq!(usage_limit_details(body, Some("3600"), 0), None, "{body}");
+            assert_eq!(classify(Some(429), body), ErrorKind::Permanent, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_usage_limit_names_the_windows_it_knows() {
+        for (minutes, window) in [
+            ("300", Some(UsageWindow::FiveHour)),
+            ("10080", Some(UsageWindow::Week)),
+            ("43200", None),
+            ("null", None),
+        ] {
+            let body = format!(
+                r#"{{"error":{{"type":"usage_limit_reached","limit_window_minutes":{minutes}}}}}"#
+            );
+            let limit = Some(ErrorDetails::usage_limit(window, None));
+            assert_eq!(usage_limit_details(&body, None, 0), limit, "{minutes}");
+        }
+    }
+
+    #[test]
+    fn a_gateway_with_no_account_left_is_a_limit_until_the_first_is_back() {
+        let cooldown = r#"{"error":{"code":"model_cooldown","message":"All credentials are cooling down","reset_seconds":600}}"#;
+        let until = |body, retry_after| {
+            let details = usage_limit_details(body, retry_after, 1_000)?;
+            assert!(details.usage_limit);
+            details.resets_at_ms
+        };
+        assert_eq!(until(cooldown, None), Some(601_000));
+        assert_eq!(until(cooldown, Some("120")), Some(121_000));
+        assert_eq!(until("busy", Some("120")), Some(121_000));
+        assert_eq!(until("busy", Some("119")), None);
+        // The body names another reason.
+        let broken = r#"{"error":{"type":"server_error","message":"x"}}"#;
+        assert_eq!(until(broken, Some("3600")), None);
+        // Not the account's own reset, which is one of several.
+        assert_eq!(until(USAGE_LIMIT_BODY, Some("30")), Some(31_000));
     }
 
     #[test]

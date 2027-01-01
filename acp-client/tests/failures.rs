@@ -84,6 +84,11 @@ async fn an_agent_that_exits_mid_prompt_fails_with_its_stderr() {
             {"type": "text", "text": "Fake exited (code 1).\n\nboom"},
         ])
     );
+    // So that whoever reads the answer can tell the two apart.
+    assert_eq!(
+        assistant["message"]["error_message"],
+        "Fake exited (code 1).\n\nboom"
+    );
 
     s.agent.rewrite(says("ok"));
     s.turn("s1", "t2", json!({})).await.unwrap();
@@ -307,6 +312,27 @@ async fn row_cleared(host: &FakeHost) {
     assert_eq!(row["acp_session_id"], "fake-1");
 }
 
+// Prevents: why an answer failed replaced by the restart after it, and then read as the
+// agent's own words.
+#[tokio::test]
+async fn the_boot_sweep_leaves_an_answer_that_says_why_it_failed() {
+    let (host, manager) = swept();
+    let preloaded = row(json!({"assistant_entry_id": "e_t9_1_assistant"}));
+    host.set_state_value(SESSION_SCOPE, "s9", preloaded);
+    host.answer(
+        "session::get-message",
+        json!({"entry": {"kind": "message", "message": {"role": "assistant",
+            "stop_reason": "error", "error_message": "boom",
+            "content": [{"type": "text", "text": "partial"}, {"type": "text", "text": "boom"}]}}}),
+    );
+
+    manager.boot_sweep().await;
+    row_cleared(&host).await;
+
+    assert!(calls_to(&host, "session::update-message").is_empty());
+    assert_eq!(host.reports("s9").len(), 1);
+}
+
 #[tokio::test]
 async fn the_boot_sweep_fails_a_turn_the_worker_was_running() {
     let (host, manager) = swept();
@@ -337,6 +363,7 @@ async fn the_boot_sweep_fails_a_turn_the_worker_was_running() {
         json!([{"type": "text", "text": "partial"}, {"type": "text", "text": RESTARTED}])
     );
     assert_eq!(updates[0]["stop_reason"], "error");
+    assert_eq!(updates[0]["error_message"], RESTARTED);
     assert_eq!(
         calls_to(&host, "harness::ask::withdraw"),
         [json!({"session_id": "s9", "question_id": "q_t9_1"})]

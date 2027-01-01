@@ -1513,7 +1513,7 @@ mod tests {
         assert_eq!(
             path_page_payload("s_1", true, true, Some("c_1")),
             json!({"session_id": "s_1", "include_custom": true, "include_image_data": false,
-                "custom_types": ["notice", "error", "harness_switch"], "limit": 500, "cursor": "c_1"})
+                "custom_types": ["notice", "harness_switch"], "limit": 500, "cursor": "c_1"})
         );
         // `messages` keeps sending what it sends today.
         assert_eq!(

@@ -256,6 +256,14 @@
       "entry_id": {
         "type": "string"
       },
+      "error_message": {
+        "default": null,
+        "description": "Why the reply failed — only for `assistant` messages, beside `stop_reason: \"error\"`. When `content` ends on the same words as a text block, those are the reason and not the model's. Omit to keep the stored value.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "expected_revision": {
         "description": "Optimistic concurrency: when supplied and it does not match the entry's current revision, nothing is written and `{ updated: false, revision }` returns the current revision.",
         "format": "uint64",

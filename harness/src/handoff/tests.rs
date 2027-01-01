@@ -162,7 +162,6 @@ fn an_acp_transcript_renders_kept_kinds_and_drops_the_rest() {
 [card acp-codex] e4\nquestion: Patch or rewrite?\nanswer: Fix: Patch\n\n\
 [call acp-codex] e6\nfunction: agent::plan\ntitle: Plan\nresult:\n[x] Read the code\n[ ] Fix the bug\n\n\
 [notice] e10: stopped by user.\n\n\
-[error] e11: agent crashed\n\n\
 [switch] e13: acp-codex -> acp-opencode\n\n\
 [notification] e14\n[notification] timer fired\n\n\
 [teammate message] e15\nCheck the parser too.\n\n\
@@ -218,9 +217,9 @@ fn a_file_goes_by_its_name_and_is_listed_with_its_id() {
 }
 
 // Prevents: the new agent reading, inside the block, that it does not
-// remember the conversation the block gives it.
+// remember the conversation the block gives it, or why another agent failed.
 #[test]
-fn notices_about_the_agent_session_itself_are_left_out() {
+fn notices_about_the_agent_session_itself_and_errors_are_left_out() {
     let entries = [
         person("e1", "go"),
         custom(
@@ -255,10 +254,119 @@ fn notices_about_the_agent_session_itself_are_left_out() {
     assert!(!t.contains("e2") && !t.contains("e3"), "{t}");
     assert!(
         t.contains(
-            "[person] e1\ngo\n\n[notice] e4: stopped by user.\n\n[error] e5: agent crashed\n\n[switch] e6: acp-codex -> acp-opencode\n"
+            "[person] e1\ngo\n\n[notice] e4: stopped by user.\n\n[switch] e6: acp-codex -> acp-opencode\n"
         ),
         "{t}"
     );
+}
+
+// Prevents: half an answer taken for a whole one, now that nothing else says so.
+#[test]
+fn an_answer_that_broke_off_says_so_without_the_error() {
+    let mut half = assistant("e2", "p", json!([{"type": "text", "text": "The first ha"}]));
+    let Some(AgentMessage::Assistant(message)) = &mut half.message else {
+        panic!("an answer");
+    };
+    message.stop_reason = StopReason::Error;
+    message.error_message = Some("529 overloaded".into());
+    let t = text(
+        &[person("e1", "go"), half, person("e3", "next")],
+        "e3",
+        &HashMap::new(),
+    );
+    let said = "[assistant p] e2 (cut off before it was complete)\nThe first ha";
+    assert!(t.contains(said) && !t.contains("529"), "{t}");
+}
+
+// Prevents: a sign-in error or a crash of one agent read by the next as its words.
+#[test]
+fn what_an_acp_agent_failed_on_is_no_part_of_its_answer() {
+    let failed = |id: &str, said: &[&str]| {
+        let blocks: Vec<Value> = said
+            .iter()
+            .map(|text| json!({"type": "text", "text": text}))
+            .collect();
+        let mut answer = assistant(id, "acp-codex", json!(blocks));
+        let Some(AgentMessage::Assistant(message)) = &mut answer.message else {
+            panic!("an answer");
+        };
+        message.stop_reason = StopReason::Error;
+        answer
+    };
+    // As session-manager answers it: without an origin.
+    let refusal = custom(
+        "e6",
+        "notice",
+        json!({"reason": "refusal", "message": "Refused."}),
+    );
+    let entries = [
+        person("e1", "go"),
+        failed("e2", &["Codex isn't signed in."]),
+        failed("e3", &["The first ha", "codex exited (code 1)."]),
+        failed("e5", &["I can't help with that."]),
+        refusal,
+        person("e7", "next"),
+    ];
+    let t = text(&entries, "e7", &HashMap::new());
+    assert!(!t.contains("signed in") && !t.contains("exited"), "{t}");
+    assert!(!t.contains("e2"), "an answer that only failed: {t}");
+    let half = "[assistant acp-codex] e3 (cut off before it was complete)\nThe first ha";
+    assert!(t.contains(half), "{t}");
+    let whole = "[assistant acp-codex] e5\nI can't help with that.";
+    assert!(t.contains(whole), "{t}");
+}
+
+// Prevents: the last words of an answer taken for its error, or an error read as an
+// answer, because the agent's worker lays it out in another way one day.
+#[test]
+fn an_answer_that_names_its_error_loses_that_and_nothing_else() {
+    let failed = |provider: &str, said: &[&str], why: &str| {
+        let blocks = said
+            .iter()
+            .map(|text| json!({"type": "text", "text": text}));
+        let mut answer = assistant("e2", provider, json!(blocks.collect::<Vec<_>>()));
+        let Some(AgentMessage::Assistant(message)) = &mut answer.message else {
+            panic!("an answer");
+        };
+        message.stop_reason = StopReason::Error;
+        message.error_message = Some(why.into());
+        let entries = [person("e1", "go"), answer, person("e3", "next")];
+        text(&entries, "e3", &HashMap::new())
+    };
+    let half = "e2 (cut off before it was complete)\nThe first ha";
+    // Wherever it stands, and whoever the agent is.
+    for said in [
+        ["The first ha", "It exited."],
+        ["It exited.", "The first ha"],
+    ] {
+        for provider in ["acp-codex", "other"] {
+            let t = failed(provider, &said, "It exited.");
+            assert!(t.contains(half) && !t.contains("exited"), "{t}");
+        }
+    }
+    // Not in the answer's words at all: they stay whole.
+    let t = failed("acp-codex", &["The first ha"], "It exited.");
+    assert!(t.contains(half), "{t}");
+}
+
+#[test]
+fn an_answer_that_ended_early_says_so_and_a_refusal_is_whole() {
+    let ended = |stop_reason| {
+        let mut answer = assistant("e2", "p", json!([{"type": "text", "text": "No"}]));
+        let Some(AgentMessage::Assistant(message)) = &mut answer.message else {
+            panic!("an answer");
+        };
+        message.stop_reason = stop_reason;
+        let entries = [person("e1", "go"), answer, person("e3", "next")];
+        text(&entries, "e3", &HashMap::new())
+    };
+    for early in [StopReason::Length, StopReason::Aborted] {
+        let half = ended(early);
+        let said = "e2 (cut off before it was complete)\nNo";
+        assert!(half.contains(said), "{half}");
+    }
+    let refusal = ended(StopReason::Error);
+    assert!(refusal.contains("[assistant p] e2\nNo"), "{refusal}");
 }
 
 #[test]

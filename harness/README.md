@@ -2989,11 +2989,17 @@ These internal functions serve the owning worker:
   from_entry_id, to_entry_id } | null }`, or `null` when nothing comes
   before it; `count` is rendered items, the ids are entry ids. It keeps
   messages, notifications, replies and calls with their harness, card
-  answers, notices (not acp-client's `no_resume` and `context_deferred`),
-  errors and harness switches; it drops thinking, images and progress. Long
-  items keep their head and tail; the items up to the person's first
-  message, their last message and the newest that fit `handoff_budget_bytes`
-  (`harness-chat`) are kept. It fails only when the transcript cannot be read.
+  answers, notices (not acp-client's `no_resume` and `context_deferred`) and
+  harness switches; it drops thinking, images, progress and the `error`
+  entries, iii's record of why an answer failed. An answer that ended before
+  it was complete says so behind its id. A failed answer's text that its
+  `error_message` repeats is dropped as well: an agent worker that writes why
+  it failed into the answer marks it so. Answers of an ACP agent from before
+  that mark lose their last text instead, unless the notice of a refusal
+  stands behind them. Long items keep their head and tail; the items up to
+  the person's first message, their last message and the newest that fit
+  `handoff_budget_bytes` (`harness-chat`) are kept. It fails only when the
+  transcript cannot be read.
 
 An answer's harness is the one that wrote it: the assistant message's
 `agent` names the agent worker that produced it, and is absent on this

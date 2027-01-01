@@ -1,7 +1,7 @@
 //! The earlier part of a session's transcript rendered as plain text, for
 //! the next agent session to read as data (`harness::handoff::render`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,8 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::attachment_names::{FileNames, Reader, listed};
 use crate::types::content::ContentBlock;
-use crate::types::message::{AgentMessage, FunctionResultMessage};
+use crate::types::event::StopReason;
+use crate::types::message::{AgentMessage, AssistantMessage, FunctionResultMessage};
 
 pub const RENDER_ID: &str = "harness::handoff::render";
 pub const HANDOFF_PREFIX: &str = "harness::handoff::";
@@ -23,7 +24,13 @@ pub const CLOSE_TAG: &str = "</earlier_conversation>";
 /// The custom kind of a switch entry.
 pub const SWITCH_ENTRY: &str = "harness_switch";
 /// The custom kinds the renderer keeps; every other custom entry is dropped.
-pub const KEPT_CUSTOM_TYPES: [&str; 3] = ["notice", "error", SWITCH_ENTRY];
+/// `error` too, iii's record of why an answer failed (a usage limit, a sign-in, a
+/// provider that was away): it is the person's to know, and says nothing about the
+/// agent that reads this. An ACP agent has its error in its answer: [`failure_of`].
+pub const KEPT_CUSTOM_TYPES: [&str; 2] = ["notice", SWITCH_ENTRY];
+
+/// Behind the header of an answer that is only half there.
+const CUT_OFF: &str = " (cut off before it was complete)";
 
 const ESCAPED_CLOSE_TAG: &str = "<\\/earlier_conversation>";
 const ASK_FUNCTION: &str = "harness::ask";
@@ -231,6 +238,27 @@ pub fn render_entries(
     Some(Handoff { text, omitted })
 }
 
+/// Where an answer says why it failed: the text that `error_message` repeats. An ACP
+/// agent's answer that ends with `error` and has none is a refusal, or from an
+/// `acp-client` before that mark, which only added the reason as the last text. So
+/// that text is taken for the reason, unless the notice of a refusal stands behind the
+/// answer; acp-client 0.2.1 and before wrote none, nor does a sub-agent's chat have one.
+fn failure_of(assistant: &AssistantMessage) -> Option<usize> {
+    if assistant.stop_reason != StopReason::Error {
+        return None;
+    }
+    let mut blocks = assistant.content.iter();
+    match &assistant.error_message {
+        Some(why) => {
+            blocks.rposition(|block| matches!(block, ContentBlock::Text { text } if text == why))
+        }
+        None if assistant.provider.starts_with("acp-") => {
+            blocks.rposition(|block| matches!(block, ContentBlock::Text { .. }))
+        }
+        None => None,
+    }
+}
+
 fn items(
     entries: &[LoadedEntry],
     before_entry_id: &str,
@@ -247,6 +275,19 @@ fn items(
             _ => None,
         })
         .collect();
+    // The answers a notice behind them calls a refusal. By their place:
+    // session-manager gives no origin for a notice, and a fork new ids.
+    let mut refusals = HashSet::new();
+    let mut answer = None;
+    for entry in entries {
+        if let Some(AgentMessage::Assistant(_)) = &entry.message {
+            answer = Some(entry.entry_id.as_str());
+        }
+        let notice = entry.custom.as_ref();
+        if notice.is_some_and(|custom| custom.data["reason"] == "refusal") {
+            refusals.extend(answer);
+        }
+    }
     let mut items = Vec::new();
     let mut files = FileNames::default();
     for entry in entries
@@ -285,10 +326,27 @@ fn items(
             }
             (Some(AgentMessage::Assistant(assistant)), _) if !assistant.streaming => {
                 let provider = &assistant.provider;
-                let body = ContentBlock::join_text(&assistant.content);
+                let failure = failure_of(assistant).filter(|_| !refusals.contains(id.as_str()));
+                let body = match failure {
+                    Some(at) => ContentBlock::join_text(
+                        &[&assistant.content[..at], &assistant.content[at + 1..]].concat(),
+                    ),
+                    None => ContentBlock::join_text(&assistant.content),
+                };
                 if !body.trim().is_empty() {
                     let body = cut(&body, limits.text);
-                    push(format!("[assistant {provider}] {id}\n{body}"), false);
+                    // Without why: that is the person's to know. A refusal ends on
+                    // `Error` too, and is whole: it has no message.
+                    let broke_off = failure.is_some() || assistant.error_message.is_some();
+                    let cut_off = match assistant.stop_reason {
+                        StopReason::Length | StopReason::Aborted => CUT_OFF,
+                        StopReason::Error if broke_off => CUT_OFF,
+                        _ => "",
+                    };
+                    push(
+                        format!("[assistant {provider}] {id}{cut_off}\n{body}"),
+                        false,
+                    );
                 }
                 for block in &assistant.content {
                     let ContentBlock::FunctionCall {
@@ -328,8 +386,7 @@ fn items(
                 } else {
                     let message = field("message").or_else(|| field("reason"));
                     format!(
-                        "[{}] {id}: {}",
-                        custom.custom_type,
+                        "[notice] {id}: {}",
                         cut(&message.unwrap_or_default(), limits.text)
                     )
                 };

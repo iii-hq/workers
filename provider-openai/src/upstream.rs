@@ -127,11 +127,12 @@ async fn run_upstream(
     };
 
     // A rejected priority tier runs once more at standard. Reading the body
-    // consumes the response, so a failure is held as (status, text).
+    // consumes the response, so a failure is held as (status, retry-after, text).
     let settled = if resp.status().is_success() {
         Ok(resp)
     } else {
         let status = resp.status();
+        let retry_after = asked_pause(&resp);
         let text = resp.text().await.unwrap_or_default();
         let reason = refused_fast(status.as_u16(), &text).filter(|_| status.as_u16() != 429);
         match (args.standard_fallback.take(), reason) {
@@ -148,8 +149,8 @@ async fn run_upstream(
                 match post(&fallback.body).await {
                     Ok(r) if r.status().is_success() => Ok(r),
                     Ok(r) => {
-                        let status = r.status();
-                        Err((status, r.text().await.unwrap_or_default()))
+                        let (status, retry_after) = (r.status(), asked_pause(&r));
+                        Err((status, retry_after, r.text().await.unwrap_or_default()))
                     }
                     Err(e) => {
                         let _ = tx.send(fetch_failed(e)).await;
@@ -157,15 +158,15 @@ async fn run_upstream(
                     }
                 }
             }
-            _ => Err((status, text)),
+            _ => Err((status, retry_after, text)),
         }
     };
     let resp = match settled {
         Ok(resp) => resp,
-        Err((status, text)) => {
-            // The ChatGPT backend sends its usage limit as a 429.
+        Err((status, retry_after, text)) => {
+            // The ChatGPT backend and gateways send their usage limits as a 429.
             let details = (status.as_u16() == 429)
-                .then(|| usage_limit_details(&text, crate::now_ms()))
+                .then(|| usage_limit_details(&text, retry_after.as_deref(), crate::now_ms()))
                 .flatten();
             let event = failure_event(status, details, text, &args.model);
             let _ = tx.send(event).await;
@@ -253,6 +254,12 @@ async fn run_upstream(
         }
     };
     let _ = tx.send(event).await;
+}
+
+/// The response's `Retry-After`, read before its body consumes it.
+fn asked_pause(resp: &reqwest::Response) -> Option<String> {
+    let value = resp.headers().get(reqwest::header::RETRY_AFTER)?;
+    value.to_str().ok().map(str::to_owned)
 }
 
 /// The upstream's own words for a refused fast request, for the log line:
@@ -456,6 +463,23 @@ mod tests {
             let error = the_error(&events);
             assert_eq!(error.error_kind, Some(kind), "{response}");
             assert_eq!(error.error_details, None, "{response}");
+        }
+    }
+
+    /// A gateway with no account left.
+    const NONE_LEFT: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nretry-after: 3600\r\nconnection: close\r\n\r\n{\"error\":{\"code\":\"model_cooldown\",\"message\":\"All credentials are cooling down\",\"reset_seconds\":7200}}";
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_gateway_with_no_account_left_is_a_usage_limit_with_its_time() {
+        let before = crate::now_ms() as u64;
+        for responses in [vec![NONE_LEFT], vec![TIER_REJECTED, NONE_LEFT]] {
+            let (url, _) = stub_seq(responses).await;
+            let events = collect(spawn_upstream(reqwest::Client::new(), fast_args(url))).await;
+            let error = the_error(&events);
+            assert_eq!(error.error_kind, Some(ErrorKind::RateLimited));
+            let back_at = error.error_details.as_ref().unwrap().resets_at_ms.unwrap();
+            let hour = before + 3_600_000..before + 3_660_000;
+            assert!(hour.contains(&back_at), "{back_at}");
         }
     }
 

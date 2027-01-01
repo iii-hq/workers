@@ -1580,6 +1580,24 @@ async fn retry_resumes_from_partial_output_with_the_nudge() {
     });
     let sent = crate::window::build(S, &entries, 0, &Default::default(), None, None).candidate;
     assert_eq!(crate::window::notice_indices(&entries, &sent), [1]);
+
+    // Prevents: the provider's error staying in every later request of the chat.
+    let error = failed_turn(true).result_error.unwrap();
+    assert!(!text.contains(&error), "{text}");
+}
+
+// Prevents: a whole answer that was refused for its form being called cut off.
+#[test]
+fn a_refused_result_is_told_why() {
+    let mut failed = failed_turn(true);
+    failed.result_error = Some("missing `title`".into());
+    failed.failure = Some(crate::types::turn::TurnFailure {
+        code: "harness.output_contract_invalid".into(),
+        retryable: false,
+        details: None,
+    });
+    let nudge = crate::turn_loop::retry_nudge(&failed);
+    assert!(nudge.contains("not accepted: missing `title`"), "{nudge}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

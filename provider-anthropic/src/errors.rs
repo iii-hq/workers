@@ -48,6 +48,7 @@ fn classify_anthropic_value(v: &Value, status: Option<u16>) -> Option<ErrorKind>
     match err_type {
         "authentication_error" | "permission_error" => Some(ErrorKind::AuthExpired),
         "rate_limit_error" => Some(ErrorKind::RateLimited),
+        "billing_error" => Some(ErrorKind::Permanent),
         "invalid_request_error" => {
             if status == Some(413) || is_context_overflow_message(msg) {
                 Some(ErrorKind::ContextOverflow)
