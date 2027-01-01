@@ -1,0 +1,27 @@
+/* A chat with something unsent wears the warning tone: a faint wash and a
+   pen. The open one doesn't, its words are on screen already. */
+.conversation-tree
+.iii-ui-tree-item:is([data-unsent-chat], [data-unsent-text]):not(
+  [aria-current],
+  [data-menu-open],
+  [data-dragging]
+) {
+  background: color-mix(in oklab, var(--color-warn) 6%, transparent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .conversation-tree
+    .iii-ui-tree-item:is([data-unsent-chat], [data-unsent-text]):not(
+      [aria-current],
+      [data-menu-open],
+      [data-dragging]
+    ):hover {
+    background: color-mix(in oklab, var(--color-warn) 12%, transparent);
+  }
+}
+
+.conversation-tree .unsent-chat-row__pen {
+  width: 14px;
+  height: 14px;
+  color: var(--color-warn-strong);
+}

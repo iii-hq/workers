@@ -86,6 +86,7 @@ describe('changeRows', () => {
     const groups = [{ id: 'changes' as const, label: 'Changes', entries: [entry('a/b/c.ts'), entry('a/d.ts')] }]
     expect(expandableKeys(groups)).toEqual(['changes', 'changes:a/', 'changes:a/b/'])
     expect(defaultOpen('folder', 'unversioned')).toBe(false)
+    expect(defaultOpen('folder', 'conflicts')).toBe(true)
     expect(defaultOpen('group', 'unversioned')).toBe(true)
   })
 
