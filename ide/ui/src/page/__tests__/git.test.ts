@@ -7,6 +7,7 @@ import {
   gitRecentCommits,
   gitRefs,
   gitUncommittedFrom,
+  IN_ENGLISH,
   parseBranchHeader,
 } from '../git'
 
@@ -118,6 +119,7 @@ describe('gitComparison', () => {
       ],
       cwd: '/repo/packages/app',
       timeout_ms: 15_000,
+      env: IN_ENGLISH,
     })
   })
 
@@ -512,6 +514,7 @@ describe('gitReadSource', () => {
       args: ['--no-optional-locks', 'show', 'HEAD:./src/app.ts'],
       cwd: '/repo',
       timeout_ms: 15_000,
+      env: IN_ENGLISH,
     })
 
     const index = mockedHost(reply({ stdout: 'staged\n' }))
@@ -523,6 +526,7 @@ describe('gitReadSource', () => {
       args: ['--no-optional-locks', 'show', ':./src/app.ts'],
       cwd: '/repo',
       timeout_ms: 15_000,
+      env: IN_ENGLISH,
     })
 
     const revision = mockedHost(reply({ stdout: 'historical\n' }))
@@ -538,6 +542,7 @@ describe('gitReadSource', () => {
       args: ['--no-optional-locks', 'show', 'abc123:./src/app.ts'],
       cwd: '/repo',
       timeout_ms: 15_000,
+      env: IN_ENGLISH,
     })
 
     const worktree = mockedHost({ content: 'working\n', is_utf8: true, more_lines: false })
@@ -608,6 +613,7 @@ describe('git metadata', () => {
       args: ['--no-optional-locks', 'log', '--max-count=100', '--format=%H%x00%s'],
       cwd: '/repo',
       timeout_ms: 15_000,
+      env: IN_ENGLISH,
     })
   })
 
@@ -669,6 +675,7 @@ describe('git metadata', () => {
       ],
       cwd: '/repo',
       timeout_ms: 15_000,
+      env: IN_ENGLISH,
     })
   })
 
@@ -706,6 +713,7 @@ describe('gitHeadBaseline', () => {
       args: ['--no-optional-locks', 'show', 'HEAD:./app.ts'],
       cwd: '/root/nested/src',
       timeout_ms: 15_000,
+      env: IN_ENGLISH,
     })
   })
 

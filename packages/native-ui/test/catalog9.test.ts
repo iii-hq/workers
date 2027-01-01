@@ -18,7 +18,7 @@ const warned = (h: TestHost) =>
 
 describe('what catalogue 9 adds to the schema', () => {
   it('props at the end of two types and an event, whose defaults ask for nothing new', () => {
-    expect(catalog.catalogVersion).toBe(9)
+    expect(catalog.catalogVersion).toBeGreaterThanOrEqual(9)
     expect(tags('RemoteScreen')).toMatchObject({ foot: 27, mark: 28 })
     expect(tags('Image')).toMatchObject({ mark: 25 })
     for (const name of ['RemoteScreen', 'Image']) {
@@ -41,7 +41,7 @@ describe('what catalogue 9 adds to the schema', () => {
 })
 
 describe('iii.env.catalog', () => {
-  it.each([1, 5, 8, 9])('is what the app draws: %i, once it said so', async (draws) => {
+  it.each([1, 5, 8, 9, 11])('is what the app draws: %i, once it said so', async (draws) => {
     const h = await mounted('screen9', { catalog: draws })
     expect(h.prop('draws', 'text')).toBe(`1 then ${draws}`)
   })
@@ -50,8 +50,8 @@ describe('iii.env.catalog', () => {
     const h = await mounted('screen9')
     expect(log(h)).toBe('')
     await h.env({ windowClass: 'wide' })
-    expect(log(h)).toBe('windowClass on 9')
-    expect(h.prop('draws', 'text')).toBe('1 then 9')
+    expect(log(h)).toBe('windowClass on 11')
+    expect(h.prop('draws', 'text')).toBe('1 then 11')
   })
 })
 

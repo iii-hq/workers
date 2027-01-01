@@ -19,7 +19,9 @@ export function globToRegExp(glob: string): RegExp {
       source += `[${set[1] ? '^' : ''}${set[2].replace(/[\\\][^]/g, '\\$&')}]`
       i += set[0].length - 1
     } else if (char === '*') {
-      const isFolders = (i === 0 || glob[i - 1] === '/') && glob.startsWith('**/', i)
+      const before = i === 0 ? '/' : glob[i - 1]
+      const isFirst = before === '/' || (depth > 0 && '{,'.includes(before))
+      const isFolders = isFirst && glob.startsWith('**/', i)
       source += isFolders ? '(?:.*/)?' : '.*'
       if (isFolders) i += 2
       else while (glob[i + 1] === '*') i += 1
