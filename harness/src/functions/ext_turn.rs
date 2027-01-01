@@ -1599,7 +1599,7 @@ async fn launch(
     if said && failed.is_none() {
         crate::said::told(deps, session_id).await;
     }
-    if let (Some(note), Some((_, entry_id))) = (note.filter(|_| noted), message) {
+    if let (Some(note), Some((_, entry_id, _))) = (note.filter(|_| noted), message) {
         let session = deps.session().await;
         note.keep(&session, session_id, &turn_id, entry_id).await;
     }
