@@ -457,7 +457,7 @@ async fn an_agent_never_sets_what_the_person_is_asked() {
             let request = json!({ "session_id": to, "message": "Go on.",
                 "options": { "functions": functions } });
             let request = serde_json::from_value(request).unwrap();
-            let sent = send::handle_from_invoke(&fake.deps, request, MAIN, false).await;
+            let sent = send::handle_from_invoke(&fake.deps, request, MAIN, false, None).await;
             let error = sent.expect_err("refused");
             assert_eq!(code(&error).as_deref(), Some("limits_not_yours"));
         }
@@ -492,6 +492,7 @@ async fn a_turn_nobody_sent_keeps_the_limits() {
                 message: &message,
                 entry_id: Some("e_fired"),
                 origin: None,
+                sender: None,
                 lineage: &send::TurnLineage::default(),
                 caller_holds_session_lock: false,
                 skills_explicit: false,
@@ -2158,7 +2159,7 @@ async fn no_widget_rides_another_call() {
     assert_eq!(persons_only("widgets::write", &write), None);
     for id in [
         "widgets::open",
-        "widgets::keep",
+        "widgets::kept",
         "widgets::report",
         "widgets::on-event",
         "widgets::on-conversation-deleted",

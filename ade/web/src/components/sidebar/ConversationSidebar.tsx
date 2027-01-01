@@ -881,10 +881,14 @@ export function ConversationSidebar({
     archivedIds,
     archive: undoable.archive,
   }
-  const toggleArchive = (id: string) => {
-    if (holds.get(id) === 'asks' && !archivedIds.has(id)) {
+  const toggleArchive = (id: string, to?: boolean) => {
+    const archived = archivedIds.has(id)
+    if (archived === to) return
+    const hold = holds.get(id)
+    if (hold && !archived) {
       const chats = [{ id, title: byId.get(id)?.title ?? '' }]
-      setAskArchive({ chats, waiting: chats })
+      if (hold === 'work') archiveSeveral(chats, howToArchive)
+      else setAskArchive({ chats, waiting: chats })
     } else undoable.archive(id)
   }
   /* Filed in this browser before the engine's archive was used here. */
@@ -1625,11 +1629,7 @@ export function ConversationSidebar({
             canPin: !awayWithProject(opened.id),
           }
         : null,
-    // The key answers for a chat at work too, whose row has no button.
-    toggleArchive: (id) =>
-      holds.get(id) === 'work' && !archivedIds.has(id) && opened
-        ? archiveSeveral([opened], howToArchive)
-        : toggleArchive(id),
+    toggleArchive,
     togglePin: undoable.pin,
   })
 

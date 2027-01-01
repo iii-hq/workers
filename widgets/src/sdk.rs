@@ -17,7 +17,8 @@ pub struct Table {
     pub values: Vec<String>,
     /// Its types.
     pub types: HashSet<String>,
-    /// What it has and a widget doesn't, with what to do instead.
+    /// What it has and a widget doesn't, with what to do instead: what it exports,
+    /// and props, as `Band.ground` or by the name alone where no component has it.
     pub left_out: HashMap<String, String>,
     pub components: BTreeMap<String, Component>,
     /// Its own types, as its source writes them.

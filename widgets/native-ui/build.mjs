@@ -8,7 +8,7 @@ import { nativeUiPlugin } from '@iii-dev/native-ui/build'
 import catalog from '@iii-dev/native-ui/catalog.json' with { type: 'json' }
 import esbuild from 'esbuild'
 import ts from 'typescript'
-import { LEFT_OUT, PROPS_LEFT_OUT, WORDS_LEFT_OUT } from './src/left-out.mjs'
+import { propsNotHad, WORDS_LEFT_OUT, whyNot } from './src/left-out.mjs'
 import { LEAST, laterOf } from './src/since.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
@@ -98,14 +98,14 @@ function readTypes(SINCE) {
 
   const names = { values: [], types: [] }
   const components = {}
-  /** What the SDK itself exports besides them. */
-  const others = []
+  const propsLeftOut = propsNotHad(catalog)
+  /** What a widget doesn't have, with what the agent does instead: what the SDK exports, and props. */
+  const leftOut = { ...propsLeftOut }
   /** The SDK's own types that a prop names, as its source writes them. */
   const shapes = {}
   const index = checker.getSymbolAtLocation(program.getSourceFile(INDEX))
   for (const exported of checker.getExportsOfModule(index)) {
     const { name } = exported
-    if (name in LEFT_OUT) continue
     const symbol = exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported
     // Solid's `JSX` is a namespace of types, which counts as a value there.
     if (!(symbol.flags & ts.SymbolFlags.Value & ~ts.SymbolFlags.ValueModule)) {
@@ -120,23 +120,24 @@ function readTypes(SINCE) {
         shapes[name] = declared.getText().replace(/^export /, '')
       continue
     }
-    names.values.push(name)
     const [declared] = symbol.declarations ?? []
+    const why = isOfSdk(declared) && whyNot(name)
+    if (why) {
+      leftOut[name] = why
+      continue
+    }
+    names.values.push(name)
     if (!/^[A-Z][A-Za-z]*[a-z]/.test(name)) {
-      if (isOfSdk(declared)) others.push(name)
       if (isOwn(declared)) shapes[name] = signed(name, symbol)
       continue
     }
     const [signature] = checker.getSignaturesOfType(checker.getTypeOfSymbol(symbol), ts.SignatureKind.Call)
     const taken = signature?.getParameters()[0]
-    if (!taken) {
-      if (isOfSdk(declared)) others.push(name)
-      continue
-    }
+    if (!taken) continue
     const type = checker.getTypeOfSymbol(taken)
     const props = {}
     for (const prop of type.getProperties()) {
-      if (PROPS_LEFT_OUT[name]?.includes(prop.name)) continue
+      if (prop.name in propsLeftOut || `${name}.${prop.name}` in propsLeftOut) continue
       const needed = prop.flags & ts.SymbolFlags.Optional ? '' : '!'
       props[prop.name] = [
         needed + kindOf(checker.getTypeOfSymbol(prop), WORDS_LEFT_OUT[name]?.[prop.name]),
@@ -148,10 +149,10 @@ function readTypes(SINCE) {
     components[name] = { about, props }
   }
   return {
-    since: { least: LEAST, later: laterOf({ SINCE, version: catalog.catalogVersion, components, others }) },
+    since: { least: LEAST, later: laterOf({ SINCE, components }) },
     values: names.values.sort(),
     types: names.types.sort(),
-    left_out: LEFT_OUT,
+    left_out: leftOut,
     components,
     shapes,
     icons: catalog.icons.names,

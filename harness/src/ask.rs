@@ -66,6 +66,14 @@ pub struct CardObjects {
     /// labels are its choices' labels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_message: Option<serde_json::Map<String, Value>>,
+    /// Private form card: `{v: 1, form_id, title, for, name, state}`, for a
+    /// form the harness's own agent asked a person to fill in. The rest of
+    /// it, never a value, is `secrets::form::get`'s; `state` is `waiting`,
+    /// then what became of it (`filled`, `refused`, `not_now`, `withdrawn`,
+    /// `gone`). Only the harness itself opens one
+    /// ([`crate::private_form`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<serde_json::Map<String, Value>>,
 }
 
 impl CardObjects {
@@ -74,12 +82,13 @@ impl CardObjects {
     }
 
     /// The objects by name, in a fixed order.
-    fn named(&self) -> [(&'static str, Option<&serde_json::Map<String, Value>>); 4] {
+    fn named(&self) -> [(&'static str, Option<&serde_json::Map<String, Value>>); 5] {
         [
             ("permission", self.permission.as_ref()),
             ("trust", self.trust.as_ref()),
             ("terminal", self.terminal.as_ref()),
             ("held_message", self.held_message.as_ref()),
+            ("form", self.form.as_ref()),
         ]
     }
 
@@ -122,8 +131,12 @@ pub struct CardRequest {
 
 impl CardRequest {
     /// [`validate`] on the question, with a worker's card's own limits on a
-    /// question's options, then [`CardObjects::validate`].
+    /// question's options, then [`CardObjects::validate`]. A worker opens no
+    /// private form: one drawn from its words could ask for a key.
     pub fn validate(&self) -> Result<(), String> {
+        if self.card.form.is_some() {
+            return Err("form is a card of the harness's own; ask with secrets::form::ask".into());
+        }
         validate_as(&self.ask, Asker::Worker)?;
         self.card.validate()
     }

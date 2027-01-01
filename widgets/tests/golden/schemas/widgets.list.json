@@ -63,7 +63,7 @@
             "type": "array"
           },
           "kept": {
-            "description": "The person keeps it somewhere: it stays when the conversation goes.",
+            "description": "The person keeps it on the Dashboard: only they remove it. It goes with its conversation all the same.",
             "type": "boolean"
           },
           "observes": {
