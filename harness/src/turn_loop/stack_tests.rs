@@ -1503,7 +1503,13 @@ async fn the_provider_is_told_who_sent_a_message_and_the_hooks_are_not() {
     let last = |function: &str, at: &str| {
         let (_, data) = calls.iter().find(|(f, _)| f == function).expect(function);
         let messages = data.pointer(at).and_then(Value::as_array).unwrap();
-        messages.last().unwrap()["content"].clone()
+        // The day's note stands behind it.
+        let is_note = |content: &Value| {
+            let text = content[0]["text"].as_str();
+            text.is_some_and(|text| text.starts_with("NOTE: today is "))
+        };
+        let mut contents = messages.iter().rev().map(|message| &message["content"]);
+        contents.find(|content| !is_note(content)).unwrap().clone()
     };
     let told = json!([text(line), text("do it")]);
     assert_eq!(last("context::assemble", "/messages"), told);
