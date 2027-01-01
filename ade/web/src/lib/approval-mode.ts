@@ -11,6 +11,7 @@ import { loadApprovalGateDefaults } from '@/lib/backend/approval-gate-config'
 import {
   type ApprovalSettings,
   addAlwaysAllow,
+  approvalGateListed,
   DEFAULT_APPROVAL_SETTINGS,
   GATE_GIVES_UP_MS,
   getApprovalSettings,
@@ -22,12 +23,24 @@ import { isFunctionNotFound } from '@/lib/errors'
 /** A message waits this long for the gate at most. */
 export const GATE_ANSWERS_MS = 10_000
 
+/** Nobody can say any more which mode holds: a message that waits for it is not
+    sent. */
+export class ApprovalGateGone extends Error {
+  name = 'ApprovalGateGone'
+  constructor() {
+    super(
+      'the approval gate or the harness went away before the mode was confirmed',
+    )
+  }
+}
+
 export interface ApprovalState {
   settings: ApprovalSettings
   /**
    * - `known`: the mode is the gate's, or was just picked and is on its way.
    * - `unread`: it could not be read, or the gate takes too long.
-   * - `none`: the gate has no such function: it is too old, or just starting.
+   * - `none`: the gate is there and has no such function: it is too old, or
+   *   just starting.
    */
   status: 'reading' | 'known' | 'unread' | 'none'
 }
@@ -53,6 +66,8 @@ const UNREAD: ApprovalState = {
   status: 'reading',
 }
 const chats = new Map<string, Chat>()
+/** The gate has answered for some chat: it is not one that keeps no modes. */
+let keepsModes = false
 
 function chatOf(sessionId: string): Chat {
   let chat = chats.get(sessionId)
@@ -96,6 +111,7 @@ function enqueue(
   const run = chat.queue.then(work).then(
     (settings) => {
       chat.out--
+      keepsModes = true
       if (chat.last === mine) show(chat, { settings, status: 'known' })
     },
     (err) => {
@@ -135,6 +151,14 @@ async function readSettings(sessionId: string): Promise<ApprovalSettings> {
   return next
 }
 
+/** A gate without the function keeps no modes. One that is gone has none either,
+    nor one that starts again, but then there is a mode, and nobody knows it. */
+async function whyNotRead(err: unknown): Promise<unknown> {
+  if (!isFunctionNotFound(err)) return err
+  const old = !keepsModes && (await approvalGateListed().catch(() => false))
+  return old ? err : new ApprovalGateGone()
+}
+
 /** Read it afresh. Undefined from a gate that keeps none per chat; rejects
     when it can't be read. */
 export async function readApprovalMode(
@@ -151,7 +175,9 @@ export async function readApprovalMode(
   try {
     let mode: PermissionMode | undefined
     await enqueue(sessionId, async () => {
-      const settings = await readSettings(sessionId)
+      const settings = await readSettings(sessionId).catch(async (err) => {
+        throw await whyNotRead(err)
+      })
       mode = settings.mode
       return settings
     })
@@ -292,4 +318,5 @@ export function approvalStateOf(sessionId: string): ApprovalState {
 
 export function resetApprovalModesForTests(): void {
   chats.clear()
+  keepsModes = false
 }

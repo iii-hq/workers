@@ -6,6 +6,7 @@ import {
   useSyncExternalStore,
 } from 'react'
 import {
+  ApprovalGateGone,
   approvalModeSettled,
   approvalStateOf,
   changeAllowlist,
@@ -71,15 +72,16 @@ export function useApprovalSettings(
   const read = () => approvalStateOf(sessionId)
   const { settings, status } = useSyncExternalStore(watch, read, read)
 
-  // Whoever waits when the gate goes away sends as on an engine without one.
-  const waiting = useRef(new Set<() => void>())
+  // Whoever waits when the gate goes away does not send: the mode was never
+  // confirmed. Only what is sent after that goes as on an engine without one.
+  const waiting = useRef(new Set<(why: Error) => void>())
   // Not before it was there: a message sent as the view opens waits already.
   const was = useRef(false)
   useEffect(() => {
     const left = was.current && !enabled
     was.current = enabled
     if (!left) return
-    for (const go of waiting.current) go()
+    for (const refuse of waiting.current) refuse(new ApprovalGateGone())
     waiting.current.clear()
   }, [enabled])
   // A send that began before the gate was known may ask only after.
@@ -90,10 +92,8 @@ export function useApprovalSettings(
       const held = approvalModeSettled(sessionId)
       if (!held) return null
       return new Promise((resolve, reject) => {
-        waiting.current.add(resolve)
-        held
-          .then(resolve, reject)
-          .finally(() => waiting.current.delete(resolve))
+        waiting.current.add(reject)
+        held.then(resolve, reject).finally(() => waiting.current.delete(reject))
       })
     }
     const there = enabledNow.current || (gateThere?.() ?? false)

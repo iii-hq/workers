@@ -5,6 +5,7 @@
  * (the gate hard-denies approval::* function ids).
  */
 
+import { workerListed } from '@/hooks/use-worker-presence'
 import { getIiiClient } from '@/lib/iii-client'
 
 export type PermissionMode = 'manual' | 'auto' | 'full'
@@ -75,6 +76,13 @@ function coerceSettings(raw: unknown): ApprovalSettings {
     gets its turn. The connection drops one that was still to be sent. */
 export const GATE_GIVES_UP_MS = 30_000
 const LIMIT = { timeoutMs: GATE_GIVES_UP_MS }
+
+/** Whether the engine has the gate connected right now. */
+export async function approvalGateListed(): Promise<boolean> {
+  const client = await getIiiClient()
+  const workers = await client.call('engine::workers::list', {}, LIMIT)
+  return workerListed(workers, 'approval-gate')
+}
 
 export async function getApprovalSettings(
   sessionId: string,

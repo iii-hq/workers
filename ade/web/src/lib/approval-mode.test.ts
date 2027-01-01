@@ -3,6 +3,7 @@ import { loadApprovalGateDefaults } from '@/lib/backend/approval-gate-config'
 import {
   type ApprovalSettings,
   addAlwaysAllow,
+  approvalGateListed,
   getApprovalSettings,
   type PermissionMode,
   setApprovalMode,
@@ -26,6 +27,7 @@ vi.mock('@/lib/backend/approval-settings', async (original) => ({
   getApprovalSettings: vi.fn(),
   setApprovalMode: vi.fn(),
   addAlwaysAllow: vi.fn(),
+  approvalGateListed: vi.fn(),
 }))
 
 /** The gate: one record, and answers that can be held back. */
@@ -80,6 +82,7 @@ beforeEach(() => {
   vi.mocked(addAlwaysAllow).mockImplementation((_id, id) =>
     gate(`allow ${id}`, () => set({})),
   )
+  vi.mocked(approvalGateListed).mockResolvedValue(true)
   vi.mocked(loadApprovalGateDefaults).mockResolvedValue({
     defaultMode: 'full',
     allowlist: ['shell::ls'],
@@ -190,6 +193,37 @@ describe('what is shown, and what a message waits for', () => {
     expect(await outcome(approvalModeSettled('s'))).toBe('goes')
     expect(shown()).toBe('full')
     expect(approvalModeSettled('s')).toBeNull()
+  })
+
+  it('sends nothing when the gate is gone before it was asked', async () => {
+    const gone = 'went away before the mode was confirmed'
+    vi.mocked(getApprovalSettings).mockRejectedValue({
+      code: 'function_not_found',
+      message: 'no such function',
+    })
+    for (const listed of [
+      async () => false,
+      async () => Promise.reject(new Error('no answer')),
+    ]) {
+      resetApprovalModesForTests()
+      vi.mocked(approvalGateListed).mockImplementation(listed)
+      expect(await outcome(approvalModeSettled('s'))).toContain(gone)
+    }
+  })
+
+  it('sends nothing when a gate that kept a mode starts again', async () => {
+    watchApprovalState('s', () => {})
+    await answers()
+    expect(shown()).toBe('manual')
+    vi.mocked(getApprovalSettings).mockRejectedValue({
+      code: 'function_not_found',
+      message: 'no such function',
+    })
+    void readApprovalMode('s').catch(() => {})
+    expect(await outcome(approvalModeSettled('s'))).toContain('went away')
+    expect(shown()).toBe('unread')
+    // Nor in a chat that was not open before.
+    expect(await outcome(approvalModeSettled('new'))).toContain('went away')
   })
 
   it('ends the wait for a silent gate, once for all that is under way', async () => {

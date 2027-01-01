@@ -4,12 +4,14 @@ import { act, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  ApprovalGateGone,
   GATE_ANSWERS_MS,
   resetApprovalModesForTests,
 } from '@/lib/approval-mode'
 import {
   type ApprovalSettings,
   getApprovalSettings,
+  setApprovalMode,
 } from '@/lib/backend/approval-settings'
 import { useGateThere } from './use-approval-gate-status'
 import { useApprovalSettings } from './use-approval-settings'
@@ -93,7 +95,7 @@ describe('an engine without the approval gate', () => {
     expect(settled()).not.toBeNull()
   })
 
-  it('lets a message go that waits when the gate goes away, and names no old mode when it is back', async () => {
+  it('refuses a message that waits when the gate goes away, and names no old mode when it is back', async () => {
     let answer = (_: ApprovalSettings) => {}
     vi.mocked(getApprovalSettings).mockReturnValueOnce(
       new Promise((resolve) => (answer = resolve)),
@@ -101,10 +103,16 @@ describe('an engine without the approval gate', () => {
     const get = await mount()
     expect(get()).toMatchObject({ mode: undefined, loading: true })
     const sent = vi.fn()
-    void get().settled()?.then(sent)
+    const refused = vi.fn()
+    get().settled()?.then(sent, refused)
     await get.show(false)
-    expect(sent).toHaveBeenCalledOnce()
+    expect(refused).toHaveBeenCalledExactlyOnceWith(
+      expect.any(ApprovalGateGone),
+    )
     await act(async () => answer({ ...base, mode: 'full' }))
+    expect(sent).not.toHaveBeenCalled()
+    // What is sent now starts on an engine that is known to have no gate.
+    expect(get().settled()).toBeNull()
     let back = (_: ApprovalSettings) => {}
     vi.mocked(getApprovalSettings).mockReturnValueOnce(
       new Promise((resolve) => (back = resolve)),
@@ -114,6 +122,24 @@ describe('an engine without the approval gate', () => {
     await act(async () => back({ ...base, mode: 'auto' }))
     expect(get().mode).toBe('auto')
   })
+})
+
+it('does not send under a mode that was picked and never confirmed', async () => {
+  let taken = (_: ApprovalSettings) => {}
+  vi.mocked(setApprovalMode).mockReturnValueOnce(
+    new Promise((resolve) => (taken = resolve)),
+  )
+  const get = await mount()
+  await act(async () => void get().setMode('full'))
+  const sent = vi.fn()
+  const refused = vi.fn()
+  get().settled()?.then(sent, refused)
+  await get.show(false)
+  expect(refused).toHaveBeenCalledExactlyOnceWith(expect.any(ApprovalGateGone))
+  // Nor by itself once the gate is back and has it.
+  await get.show(true)
+  await act(async () => taken({ ...base, mode: 'full' }))
+  expect(sent).not.toHaveBeenCalled()
 })
 
 describe('while nobody knows whether there is a gate', () => {

@@ -123,9 +123,9 @@
   until it knows it; it showed "Manual" until the mode was read, and also when it could not be. A
   message also waits for a mode you just picked, and the last one picked is the one that holds. Right
   after the page loads it waits to hear whether there is an approval gate at all. When the mode can't
-  be read or set, or no answer comes within 10 seconds, nothing is sent, the
-  text goes back into the composer and the chat says why; the next message asks again. Without the
-  approval gate nothing changes.
+  be read or set, the gate goes away meanwhile, or no answer comes within 10 seconds, nothing is
+  sent, the text goes back into the composer and the chat says why; the next message asks again.
+  Without the approval gate nothing changes.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
   `Host` is not an IP address, `localhost`, a name under `localhost`, or the host of an origin in
   the new `allowed_origins` setting (seed file or stored `console.allowed_origins`, which applies
