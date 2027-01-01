@@ -93,6 +93,8 @@ provider::openai-codex::login::future-operation
 provider::openai-codex::login::poll
 provider::openai-codex::login::start
 security-scan::state::compare-and-set
+session::reopen
+session::settle
 shell::background::list
 shell::background::on-changed
 shell::background::read
