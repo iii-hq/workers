@@ -513,8 +513,7 @@ pub fn messages_echo(host: &Arc<FakeHost>) {
     });
 }
 
-/// The `entry_extra` that makes the `fake` entry want ACP v2, as the Codex
-/// built-in does; only a test build reads its `protocol` key.
+/// Ask for ACP v2 in the fake agent's entry.
 pub fn wants_v2() -> Value {
     json!({"protocol": 2})
 }

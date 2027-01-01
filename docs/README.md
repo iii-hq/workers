@@ -9,6 +9,7 @@ workers in this monorepo. Per-worker deep docs stay inside each worker folder
 | Goal | Read |
 |---|---|
 | Add a new worker to the repo | [`sops/new-worker.md`](sops/new-worker.md) |
+| Let another coding agent run iii's chats | [`sops/add-an-agent.md`](sops/add-an-agent.md) |
 | Scaffold a Rust `deploy: binary` worker | [`sops/binary-worker.md`](sops/binary-worker.md) |
 | Wire a Rust worker's console UI into its binary (authoring the UI itself is [`ade/skills/`](../ade/skills/)) | [`sops/injectable-console-ui.md`](sops/injectable-console-ui.md) |
 | Ship a version to the registry | [`sops/release.md`](sops/release.md) |
@@ -29,6 +30,7 @@ docs/
 ├── README.md                 # this file
 ├── sops/                     # step-by-step procedures
 │   ├── new-worker.md         # cross-cutting onboarding
+│   ├── add-an-agent.md       # what a chat's agent needs, and what is optional
 │   ├── binary-worker.md      # Rust binary scaffold
 │   ├── screenshots.md        # store screenshots per version
 │   └── release.md            # cut, monitor, verify releases

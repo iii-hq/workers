@@ -57,6 +57,25 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
               text('cwd', 'Working folder', 'Used when a chat has no folder. Absolute path; `~` isn’t expanded.', {
                 optional: true,
               }),
+              select(
+                'protocol',
+                'ACP version',
+                [
+                  {
+                    value: '1',
+                    label: 'Version 1',
+                    description: 'A message sent while the agent works waits for the next turn.',
+                  },
+                  {
+                    value: '2',
+                    label: 'Version 2',
+                    description:
+                      'A text message can reach the agent while it works. An agent that refuses version 2 runs on version 1.',
+                  },
+                ],
+                'The version the agent speaks. Its documentation names it.',
+                { json: true, defaultValue: '1' },
+              ),
               toggle('disabled', 'Disabled', 'Keeps the entry but turns the agent off.', { defaultValue: false }),
             ],
             'Lowercase letters, digits and dashes, starting with a letter. Up to 60 characters. `client` is reserved.',
@@ -116,8 +135,8 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           ),
           toggle(
             'protocol_v2',
-            'Speak ACP version 2 with Codex',
-            'On: the built-in Codex speaks version 2 of ACP, so a text message sent while it works joins the running turn and command output shows in the call card. Every other agent, and an agent you add, speaks version 1 either way. Off: Codex speaks version 1 too. A change reaches agents started after it.',
+            'Speak ACP version 2',
+            'On: the built-in Codex, and an agent you add with ACP version 2, take a text message while they work. Off: every agent speaks version 1. A change reaches agents started after it.',
             { defaultValue: true },
           ),
         ],
@@ -147,6 +166,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'agents.*.env.*',
       'agents.*.mode',
       'agents.*.cwd',
+      'agents.*.protocol',
       'agents.*.disabled',
       'idle_timeout_s',
       'turn_idle_timeout_s',

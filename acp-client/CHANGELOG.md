@@ -9,6 +9,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 - **Agents are told how to write to another conversation's agent**
   (`harness::tell`, `harness::peers`). Needs a harness that has them.
+- For an agent that speaks ACP v2, set `"protocol": 2` in its entry so
+  plain text messages can reach it while it works.
 
 ### Changed
 

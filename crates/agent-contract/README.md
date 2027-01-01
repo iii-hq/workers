@@ -1,0 +1,121 @@
+# Agent contract
+
+Run your chat worker against a real iii engine and a scripted agent. You supply
+the worker and put a stand-in behind it. The worker can use any language. No
+account, router or model provider is needed.
+
+## Run Pine
+
+From this folder, put the engine and workers in one folder on disk.
+
+```bash
+export III_WORKERS_DIR=/path/to/bin
+cargo build --bins
+target/debug/agent-contract --worker "$PWD/target/debug/pine" --id pine \
+  --script examples/pine.json --json results.json
+```
+
+The runner looks for `iii`, `state`, `queue`, `cron`, `session-manager`,
+`context-manager`, `approval-gate` and `harness`. Override any path with
+`III_ENGINE_BIN`, `III_STATE_BIN`, `III_QUEUE_BIN`, `III_CRON_BIN`,
+`III_SESSION_MANAGER_BIN`, `III_CONTEXT_MANAGER_BIN`,
+`III_APPROVAL_GATE_BIN` or `III_HARNESS_BIN`. The engine hosts configuration.
+
+Each run gets a free loopback port and a temporary home, working directory,
+configuration, state, sessions and logs. The runner starts one trusted command
+with `sh -c 'exec …'`. Use absolute paths or names on PATH. It passes PATH,
+temporary directories, `III_URL`, `III_ENGINE_WS_URL` and `AGENT_CONTRACT_DIR`.
+It drops other inherited variables. Only use offline fixtures. The runner
+doesn't block outbound connections. Keep the worker in the foreground and have
+its stand-in exit on EOF.
+
+## Write a script
+
+Start with these two required cases. Use the words that make your stand-in
+answer. The expected text is exact.
+
+```json
+{"discovery": {}, "reply": {"say": "Say hello", "expect": "hello"}}
+```
+
+```bash
+target/debug/agent-contract --worker "/path/to/worker --fixture" --id pine --script contract.json
+```
+
+Each case starts a fresh chat. See [Pine's full script](examples/pine.json).
+For workers with settings, supply a top-level `settings` object with the
+registered entry's `id` and `value`. The runner waits for registration and
+calls `configuration::set` on its temporary engine.
+
+| Case | What to arrange |
+|---|---|
+| discovery | Use `{}`. The id matches the namespace, the picker shows Ready, promised functions exist and advertised models load. |
+| reply | Send `say`. Save one reply with `expect`, agent, turn id and stop reason. Report one end. |
+| late | Like reply. Send extra output from the stand-in after the end. Use receipts below. |
+| queue | Keep the first turn busy and decline steering. Expect `expect` first, then one new turn for `next` with reply `then`. |
+| failed_start | Refuse `say` at startup. The chat should show a start error. |
+| slow | Keep working until Stop. Report cancelled before the harness's 15-second deadline. The runner sends the reply case again in the same chat. |
+| early_stop | Pause before startup. Use receipts to show one cancellation report and no delivery. |
+| steer | Take `next` in the running turn and reply with `expect`. Use receipts for delivery. Without steering, give `then` for the queued reply. |
+| race | End as `next` arrives. Use receipts. Supply `expect` for the first turn and `then` if queued. |
+| ask | Open a card. Receive `answer` and reply with `expect`. |
+| dismiss | Open a card. Continue after dismissal and reply with `expect`. |
+| ask_stop | Leave a card open until Stop. Close it. |
+| ask_end | Leave the card visible long enough to read. Close it as the turn ends. The runner sends a late `answer` directly to the worker, which should return `delivered:false`. |
+| ask_two | Open two cards together. Receive `answer` and `second` in question id order and reply with `expect`. |
+| allow, deny | Open a card with `permission` for each case. Give each its own `answer`. Only delivery and successful completion count. |
+
+Use one question per card. Give the option label or free text. The runner
+compares saved messages and counts end events again after 600 ms. Set
+`quiet_ms` on a case to cover a longer delay. This checks a finite window.
+
+### Prove delivery
+
+Set `"receipts":true` on cases that need the stand-in's view. Append one
+JSON line per event to `$AGENT_CONTRACT_DIR/receipts.jsonl`. Use the real chat
+and turn ids. For example, when the agent takes a message, write
+
+```json
+{"session":"s1","turn":"t1","event":"received","text":"More"}
+```
+
+- For queue, steer and race, log every delivery, including repeats. The runner
+  matches the second message to the turn that took it. Use distinct messages.
+  Write `closed` once the first turn can no longer take a message.
+  For race, write `finishing` and wait for the file `$AGENT_CONTRACT_DIR/finish`.
+  The runner creates it as it sends the second message.
+- For early_stop, write `starting` before handing over the message. Record
+  every `received` and every completion attempt (`event` of `report` with
+  `status`). Write `closed` once no more deliveries or reports are possible.
+- For late, wait for `$AGENT_CONTRACT_DIR/emit-late` after reporting the end.
+  Emit the extra output and write `late`.
+
+## Read the result
+
+PASS means the check ran and passed. MISS explains the fallback for a feature
+the worker doesn't offer. FAIL means a required or advertised behavior broke.
+OPEN means the script or evidence is missing. An omitted case always reads
+`OPEN … no script for it`. The last line points to
+[Add an agent](../../docs/sops/add-an-agent.md). The JSON report contains
+`cases` and `first`. Exit 1 means a FAIL or an OPEN for discovery or reply.
+Setup and usage errors exit 2. Otherwise the runner exits 0.
+
+## Try the examples
+
+The real-engine tests are ignored by default. They check Pine and its
+`wrong-namespace`, `late-accept`, `no-report`, `writes-after-end` and
+`stop-ignored` arguments.
+
+```bash
+cargo test -- --include-ignored --test-threads=1
+```
+
+[The ACP example](examples/acp.py) uses the existing scripted ACP program.
+It exercises discovery, reply and two messages. Its custom ACP v1 entry
+queues a second message, so expect MISS for steering and OPEN for unscripted cases.
+
+```bash
+cargo build --manifest-path ../../acp-client/Cargo.toml --features test-fixtures --bins
+python3 examples/acp.py target/debug/agent-contract \
+  ../../acp-client/target/debug/acp-client ../../acp-client/target/debug/fake-acp-agent
+```

@@ -843,8 +843,8 @@ impl Turn {
         offer: Wire,
     ) -> Result<(String, AgentCache, bool), Failure> {
         let key = self.entry.key.clone();
-        let fingerprint = self.entry.fingerprint();
-        let mut values = AgentCache::new(&fingerprint);
+        let fingerprint = self.entry.session_fingerprint();
+        let mut values = AgentCache::new(&self.entry.fingerprint());
         let params = wire::initialize_params(offer);
         let init = self.call(process, "initialize", params).await?;
         values.absorb_initialize(&init);

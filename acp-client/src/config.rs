@@ -64,8 +64,7 @@ pub struct AgentEntry {
     pub disabled: bool,
     /// Made from a row of the table of known agent CLIs, not written by the person.
     pub builtin: bool,
-    /// The ACP version wanted: its row's for a built-in, else 1. Not in the
-    /// fingerprint, so a conversation started on the other version resumes.
+    /// ACP version to offer, after applying the worker-wide switch.
     pub protocol: u8,
 }
 
@@ -74,11 +73,23 @@ impl AgentEntry {
         format!("{HARNESS_PREFIX}{}", self.key)
     }
 
-    /// Covers only what changes the process a probe starts, so a new name,
-    /// mode or folder keeps the cached probe.
+    /// A different offer needs a fresh probe and process, even after a refusal.
     pub fn fingerprint(&self) -> String {
-        let launch = json!({ "command": self.command, "args": self.args, "env": self.env });
+        let mut launch = self.launch();
+        if self.protocol != 1 {
+            launch["protocol"] = json!(self.protocol);
+        }
         format!("{:x}", Sha256::digest(launch.to_string()))
+    }
+
+    /// An agent can resume its own sessions across ACP versions. Keep the
+    /// original command, arguments and environment key for saved chats.
+    pub(crate) fn session_fingerprint(&self) -> String {
+        format!("{:x}", Sha256::digest(self.launch().to_string()))
+    }
+
+    fn launch(&self) -> Value {
+        json!({ "command": self.command, "args": self.args, "env": self.env })
     }
 }
 
@@ -337,6 +348,16 @@ pub fn check_agent(key: &str, raw: &Value) -> Result<AgentEntry, Vec<Issue>> {
         }
     };
 
+    let protocol = match present(o, "protocol") {
+        None => 1,
+        Some(value) if value.as_u64() == Some(1) => 1,
+        Some(value) if value.as_u64() == Some(2) => 2,
+        Some(_) => {
+            issues.push(issue(at("protocol"), "The ACP version must be 1 or 2."));
+            1
+        }
+    };
+
     // `{"disabled": true}` alone turns a built-in off.
     let command = match present(o, "command") {
         Some(Value::String(c)) if is_command(c) => c.clone(),
@@ -420,22 +441,8 @@ pub fn check_agent(key: &str, raw: &Value) -> Result<AgentEntry, Vec<Issue>> {
         cwd,
         disabled,
         builtin: false,
-        protocol: wanted_protocol(o),
+        protocol,
     })
-}
-
-/// A person's entry speaks ACP v1; the tests' fake agent may ask for v2.
-#[cfg(feature = "test-fixtures")]
-fn wanted_protocol(o: &Map<String, Value>) -> u8 {
-    match o.get("protocol").and_then(Value::as_u64) {
-        Some(2) => 2,
-        _ => 1,
-    }
-}
-
-#[cfg(not(feature = "test-fixtures"))]
-fn wanted_protocol(_: &Map<String, Value>) -> u8 {
-    1
 }
 
 /// How the raw entry `o`, enabled or not, runs Claude Code's ACP adapter, if
@@ -692,7 +699,7 @@ mod tests {
     }
 
     #[test]
-    fn fingerprint_covers_command_args_env_only() {
+    fn fingerprint_covers_command_args_env_and_protocol() {
         let base = check_agent(
             "k",
             &json!({"command": "agy", "args": ["acp"], "env": {"A": "1"}}),
@@ -708,6 +715,7 @@ mod tests {
             e.fingerprint()
         };
         assert_ne!(changed(|e| e.command = "other".into()), fp);
+        assert_ne!(changed(|e| e.protocol = 2), fp);
         assert_ne!(changed(|e| e.args.push("--x".into())), fp);
         assert_ne!(
             changed(|e| {
@@ -852,12 +860,14 @@ mod tests {
     }
 
     #[test]
-    fn a_persons_entry_wants_v1_and_protocol_is_not_in_the_fingerprint() {
+    fn changing_protocol_replaces_the_process_but_keeps_the_session() {
         let s = settings(json!({"agents": {"k": {"command": "agy"}}}));
-        assert_eq!(s.agents["k"].protocol, 1);
-        let mut v2 = s.agents["k"].clone();
-        v2.protocol = 2;
-        assert_eq!(v2.fingerprint(), s.agents["k"].fingerprint());
+        let v1 = &s.agents["k"];
+        assert_eq!(v1.protocol, 1);
+        let v2 = check_agent("k", &json!({"command": "agy", "protocol": 2})).unwrap();
+        assert_eq!(v2.protocol, 2);
+        assert_ne!(v2.fingerprint(), v1.fingerprint());
+        assert_eq!(v2.session_fingerprint(), v1.fingerprint());
     }
 
     #[test]
