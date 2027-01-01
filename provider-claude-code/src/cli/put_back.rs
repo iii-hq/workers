@@ -457,7 +457,7 @@ impl Worker {
         pane: &Pane,
         given_up: impl Fn() -> bool,
     ) {
-        if !matches!(pane.dialog_gone(&given_up).await, Ok(true)) {
+        if !matches!(pane.dialog_gone(&given_up).await, Ok(Some(_))) {
             return;
         }
         while !self.take_back(id, pane, false).await {

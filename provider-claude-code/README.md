@@ -364,7 +364,8 @@ What the Chat gets:
   message, then presses Enter. When a dialog, such as a permission's, has the
   keys by then, because somebody at the terminal sent the text or cleared it,
   the Enter waits until the person answered the dialog. What they write in the
-  prompt meanwhile is theirs to send.
+  prompt meanwhile is theirs to send. When they cleared the message for it, and
+  it was no command, the Chat says that it did not reach Claude Code.
 - **Stop** presses Escape. A message stopped before Claude answered anything
   is put back in the prompt by Claude Code, and so is a `!` command that was not
   over. The Chat keeps it as sent, so the worker erases it there, and the next
@@ -377,7 +378,9 @@ What the Chat gets:
   than the prompt, which shows only its end, stays then too. A message typed in
   the terminal is never erased.
 - **Slash commands** Claude Code runs from a prompt work from the Chat; a command
-  that only opens a screen (such as `/status`) comes back as that screen's text.
+  that only opens a screen (such as `/status`) comes back as that screen's text,
+  unless somebody at the terminal sent it or cleared it before the worker's Enter
+  and wrote on.
 - **A message that starts with `!`** runs in the shell, with no question asked,
   and what it printed comes before Claude's reply, in a block of code. It comes
   once the command is over, errors with the rest, with colours left out. A very

@@ -319,7 +319,7 @@ attach)
     text=${{text//$'\n'/$'\r\n  '}}
     printf '%s' "$box" > box.new; mv box.new box
     asks && over=1 || over=
-    [ -z "$over" ] || {{ printf '\033[2J\033[H'; cat dialog; return; }}
+    [ -z "$over" ] || {{ printf '%s' $'\033[2J\033[H'"$(<dialog)"; return; }}
     printf '%s' $'\033[2J\033[H● done\r\n'"$rule"$'\r\n'"$mark $text"$'\r\n'"$rule"$'\r\n'"  $foot"
   }}
   printf '\033[?2004h'; draw
@@ -456,7 +456,13 @@ impl Rig {
         let screens =
             include_str!("../../../tests/fixtures/permission/claude-2.1.358-over-the-prompt.txt");
         let (_, screen) = screens.split_once("=== the keys\n").unwrap();
-        let screen = screen.split("=== ").next().unwrap().replace('\n', "\r\n");
+        self.show(screen.split("=== ").next().unwrap());
+    }
+
+    /// Claude Code draws `screen` over its prompt, or at the next key when
+    /// another is there.
+    fn show(&self, screen: &str) {
+        let screen = screen.trim_end().replace('\n', "\r\n");
         std::fs::write(self.root.join("dialog.new"), screen).unwrap();
         std::fs::rename(self.root.join("dialog.new"), self.root.join("dialog")).unwrap();
     }
@@ -599,7 +605,7 @@ async fn a_command_stopped_before_its_enter_goes_with_its_name() {
                 .await;
         }
         let entered = pane.paste_command_and_enter(&command, || true).await;
-        assert!(!entered.unwrap());
+        assert_eq!(entered.unwrap(), crate::cli::pane::Entered::Stopped);
         rig.until("not erased", |rig| rig.read("box") == theirs)
             .await;
         sleep_ms(300).await;
@@ -644,6 +650,109 @@ async fn the_enter_of_a_message_answers_no_dialog() {
     assert_eq!(rig.read("box"), "and th");
     assert_eq!(rig.sent().len(), 3);
     assert_eq!(rig.read("answered"), "");
+}
+
+// Prevents: what the person writes while the Enter waits sent by it, when the
+// dialog they answer came after a held message's, which has the text under it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dialog_after_a_held_message_keeps_the_enter_from_their_words() {
+    let mut rig = Rig::new();
+    rig.sent_by_hand("").await;
+    let pane = rig.w.pane("c1").unwrap();
+    rig.show(include_str!(
+        "../../../tests/fixtures/held/claude-2.1.357-short.txt"
+    ));
+    pane.write(b"\x7f").unwrap();
+    rig.until("not held", |_| crate::cli::held::shows(&pane.screen()))
+        .await;
+    sleep_ms(2_000).await;
+    assert!(rig.untyped());
+    rig.ask();
+    pane.write(b"\x7f").unwrap();
+    rig.until("not asked", |_| pane.screen().contains("tab to amend"))
+        .await;
+    sleep_ms(1_000).await;
+    std::fs::write(rig.root.join("type"), "and th").unwrap();
+    rig.until("still waits", |rig| !rig.untyped()).await;
+    sleep_ms(300).await;
+    assert_eq!(rig.read("box"), "and th");
+    assert_eq!(rig.sent().len(), 1);
+    assert_eq!(rig.read("answered"), "");
+}
+
+// Prevents: a dialog, or a screen they opened, closed as the command's, when
+// the person sent or cleared it themselves and wrote on; or its turn that never
+// ends then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_without_our_enter_has_no_screen_to_close() {
+    let mut rig = Rig::new();
+    rig.sent_by_hand("/plain ").await;
+    sleep_ms(1_500).await;
+    std::fs::write(rig.root.join("type"), "and th").unwrap();
+    rig.until("still waits", |rig| !rig.untyped()).await;
+    let pane = rig.w.pane("c1").unwrap();
+    pane.write(&[0x7f; 6]).unwrap();
+    rig.until("not asked", |_| pane.screen().contains("tab to amend"))
+        .await;
+    sleep_ms(2_000).await;
+    assert_eq!(rig.read("answered"), "", "the permission's");
+    rig.show("● done\n▔▔▔▔▔▔▔▔▔▔▔▔\n  Status   Config\n\n  Model: Opus\n\n  esc to close");
+    pane.write(b"\x7f").unwrap();
+    rig.until("not opened", |_| pane.screen().contains("esc to close"))
+        .await;
+    sleep_ms(2_000).await;
+    assert_eq!(rig.read("answered"), "", "their screen");
+    assert!(!rig.untyped() && rig.w.with("c1", |s| s.turn.is_some()) == Some(true));
+    rig.answered();
+    rig.stopped().await;
+}
+
+// Prevents: the turn of a message the person cleared before its Enter, to write
+// their own, running for good with nothing said in the Chat; or one that Claude
+// Code took said to be lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_cleared_before_its_enter_ends_its_turn() {
+    let cleared = async |taken: bool| {
+        let mut rig = Rig::new();
+        crate::cli::worker::tests_support::record_calls(&rig.w);
+        rig.start(&long()).await;
+        rig.until("not pasted", |rig| rig.read("box").ends_with("lines]"))
+            .await;
+        rig.ask();
+        let pane = rig.w.pane("c1").unwrap();
+        pane.write(b"\x7f").unwrap();
+        rig.until("not asked", |_| pane.screen().contains("tab to amend"))
+            .await;
+        sleep_ms(2_000).await;
+        std::fs::write(rig.root.join("type"), "and th").unwrap();
+        rig.until("still waits", |rig| !rig.untyped()).await;
+        rig.w
+            .with("c1", |s| s.turn.as_mut().unwrap().prompt_seen = taken);
+        sleep_ms(9_000).await;
+        assert_eq!((rig.read("box").as_str(), rig.sent().len()), ("and th", 0));
+        assert_eq!(rig.read("answered"), "");
+        let said = crate::cli::worker::tests_support::notices(&rig.w);
+        (
+            rig.w.with("c1", |s| s.turn.is_some()) == Some(true),
+            said.iter().any(|said| said == crate::cli::steer::LOST),
+        )
+    };
+    let (lost, taken) = tokio::join!(cleared(false), cleared(true));
+    assert_eq!(lost, (false, true), "runs, said lost");
+    assert_eq!(taken, (true, false), "runs, said lost");
+}
+
+// Prevents: a permission that other work asks for right after a command's Enter
+// declined as the command's screen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_permission_is_no_screen_of_a_command() {
+    let mut rig = Rig::new();
+    rig.send("/plain").await;
+    rig.ask();
+    sleep_ms(2_500).await;
+    assert_eq!(rig.read("answered"), "");
+    rig.answered();
+    rig.stopped().await;
 }
 
 // Prevents: a message typed into a dialog that opened just before it, where a

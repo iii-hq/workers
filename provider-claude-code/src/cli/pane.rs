@@ -24,6 +24,17 @@ use crate::cli::util::now_ms;
 pub const ROWS: u16 = 50;
 pub const COLS: u16 = 200;
 
+/// What became of the Enter of a text typed into the prompt.
+#[derive(Debug, PartialEq)]
+pub enum Entered {
+    Pressed,
+    /// Not pressed: somebody at the terminal sent the text, or cleared it, and
+    /// their own words stand there.
+    Theirs,
+    /// Not pressed: the turn was stopped before it.
+    Stopped,
+}
+
 pub struct Pane {
     pub id: String,
     writer: Mutex<Box<dyn Write + Send>>,
@@ -168,18 +179,18 @@ impl Pane {
     /// keys ([`Self::dialog_gone`]). Answers whether the text went.
     pub async fn paste_and_enter(&self, text: &str, stopped: impl Fn() -> bool) -> Result<bool> {
         let text = typed_text(text);
-        self.enter([&text], stopped).await
+        Ok(self.enter([&text], stopped).await? != Entered::Stopped)
     }
 
     /// [`Self::paste_and_enter`] of a `/name` with its arguments in a paste of
     /// their own, or it may not run: Claude Code takes one paste of four lines
     /// or more, or of some 800 characters, for words, a `/name` in it too
-    /// (2.1.339 to 2.1.358).
+    /// (2.1.339 to 2.1.358). Answers what became of its Enter.
     pub async fn paste_command_and_enter(
         &self,
         text: &str,
         stopped: impl Fn() -> bool,
-    ) -> Result<bool> {
+    ) -> Result<Entered> {
         let text = typed_text(text);
         let (name, arguments) = text.split_at(arguments_at(&text).unwrap_or(0));
         self.enter([name, arguments], stopped).await
@@ -189,11 +200,11 @@ impl Pane {
         &self,
         pastes: [&str; N],
         stopped: impl Fn() -> bool,
-    ) -> Result<bool> {
+    ) -> Result<Entered> {
         let text = pastes.concat();
         let _typing = self.typing.lock().await;
-        if !self.dialog_gone(&stopped).await? {
-            return Ok(false);
+        if self.dialog_gone(&stopped).await?.is_none() {
+            return Ok(Entered::Stopped);
         }
         self.erase_left()?;
         let pastes = pastes.iter().filter(|paste| !paste.is_empty());
@@ -203,19 +214,17 @@ impl Pane {
         self.write(pastes.as_bytes())?;
         let settle = 200 + (text.len() as u64 / 20).min(1500);
         tokio::time::sleep(Duration::from_millis(settle)).await;
-        // Not a held message's: the text stands under it, whatever it is drawn as.
-        let waited = self.dialog_has_keys() && !crate::cli::held::shows(&self.screen());
-        if !self.dialog_gone(&stopped).await? {
+        let Some(waited) = self.dialog_gone(&stopped).await? else {
             // The keys that erase it would go to the dialog over it.
             self.leave(text);
-            return Ok(false);
-        }
+            return Ok(Entered::Stopped);
+        };
         let draft = self.draft();
         self.set_pasted(draft.as_ref().and_then(|draft| draft.number_of(&text)));
         // The dialog had the keys because somebody at the terminal sent the
         // text, or cleared it: what they write there since is not sent.
         if waited && draft.as_ref().is_some_and(|draft| draft.is_others(&text)) {
-            return Ok(true);
+            return Ok(Entered::Theirs);
         }
         if stopped() {
             // The Stop's single Escape leaves a draft in place, and the next
@@ -224,10 +233,10 @@ impl Pane {
             // it stays.
             let keys = draft.map(|draft| draft.keys_behind(&text));
             self.write(&vec![0x7f; keys.unwrap_or_else(|| backspaces(&text))])?;
-            return Ok(false);
+            return Ok(Entered::Stopped);
         }
         self.write(b"\r")?;
-        Ok(true)
+        Ok(Entered::Pressed)
     }
 
     fn set_pasted(&self, number: Option<u32>) {
@@ -244,25 +253,30 @@ impl Pane {
         }
     }
 
-    fn dialog_has_keys(&self) -> bool {
-        self.with_screen(dialog_has_keys).unwrap_or_default()
+    /// The screen, while a dialog there has the keys ([`dialog_has_keys`]).
+    fn dialog_with_keys(&self) -> Option<String> {
+        self.with_screen(|screen| dialog_has_keys(screen).then(|| screen_text(screen)))
+            .flatten()
     }
 
     /// Waits while a dialog has the keys ([`dialog_has_keys`]): Claude Code
     /// draws one at any time, and an Enter there chooses in it, which only the
-    /// person does. The draft may stay under it. False once `stopped`, with
-    /// the dialog still up.
-    pub(crate) async fn dialog_gone(&self, stopped: impl Fn() -> bool) -> Result<bool> {
-        while self.dialog_has_keys() {
+    /// person does. The draft may stay under it. Answers whether it waited,
+    /// but for a held message's: the text stands under that one, whatever it
+    /// is drawn as. None once `stopped`, with the dialog still up.
+    pub(crate) async fn dialog_gone(&self, stopped: impl Fn() -> bool) -> Result<Option<bool>> {
+        let mut waited = false;
+        while let Some(screen) = self.dialog_with_keys() {
+            waited |= !crate::cli::held::shows(&screen);
             if !self.alive() {
                 anyhow::bail!("the terminal closed");
             }
             if stopped() {
-                return Ok(false);
+                return Ok(None);
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        Ok(true)
+        Ok(Some(waited))
     }
 
     /// `text` stands in the prompt under a dialog, and goes before anything
@@ -1502,8 +1516,11 @@ pub fn screen_of(capture: &str) -> Option<String> {
     });
     static RULE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*▔{8,}\s*$").unwrap());
-    // Another session's words are no screen of Claude Code's.
-    if crate::cli::held::shows(capture) {
+    // Another session's words are no screen of Claude Code's, and a permission
+    // is the person's to give: one that is open, not quoted above a screen.
+    if crate::cli::held::shows(capture)
+        || open_dialog(capture).is_some_and(|dialog| permission_dialog(&dialog).is_some())
+    {
         return None;
     }
     let lines: Vec<&str> = capture.split('\n').map(|l| l.trim_end()).collect();
@@ -1729,6 +1746,9 @@ pub(crate) mod tests {
             Some("Status   Config\n\nVersion: 2.1.346\nModel: Opus")
         );
         assert_eq!(screen_of("❯ hello\n? for shortcuts"), None);
+        // Under an answer that quotes a permission dialog.
+        let quoted = "● Do you want to proceed?\n  Do you want to proceed?\n  ❯ 1. Yes\n    2. No\n▔▔▔▔▔▔▔▔▔▔▔▔\n  Select model\n  Opus\n\n  Enter to confirm · Esc to cancel";
+        assert_eq!(screen_of(quoted).as_deref(), Some("Select model\nOpus"));
     }
 
     // Prevents: a pasted text that ends its own paste, whose rest is typed as

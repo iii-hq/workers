@@ -13,7 +13,7 @@ use crate::cli::accounts::SessAccount;
 use crate::cli::bg::{self, Started, Trusting};
 use crate::cli::config::{Config, NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
-use crate::cli::pane::{self, Pane};
+use crate::cli::pane::{self, Entered, Pane};
 use crate::cli::put_back::Typed;
 use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Sess, Turn, Want};
 use crate::cli::util::{now_ms, sleep_ms};
@@ -1879,7 +1879,7 @@ impl Worker {
                 let stopped = || !self.turn_runs(id, &turn_id);
                 self.clear_prompt(id, &pane, stopped).await;
                 if stopped() {
-                    Ok(false)
+                    Ok(Entered::Stopped)
                 } else {
                     // Known before the Enter: a short command is over at once.
                     let message = Typed::new(&prompt);
@@ -1889,7 +1889,7 @@ impl Worker {
                     let entered = pane.paste_command_and_enter(&prompt, stopped).await;
                     self.with(id, |s| {
                         pane.note_paste(&prompt, &mut s.pasted);
-                        if !matches!(entered, Ok(true)) {
+                        if matches!(entered, Ok(Entered::Stopped) | Err(_)) {
                             s.typed.take_if(|typed| typed.id == paste);
                         }
                     });
@@ -1900,7 +1900,7 @@ impl Worker {
             None => Err("no terminal attached".to_string()),
         };
         match typed {
-            Ok(true) => {
+            Ok(entered @ (Entered::Pressed | Entered::Theirs)) => {
                 // Handed over: a retry of this turn continues the conversation,
                 // and so does the same message handed over again.
                 self.with(id, |s| {
@@ -1924,8 +1924,8 @@ impl Worker {
                 self.save_state();
                 // From its Enter on: a dialog that held it back is not the
                 // command's to copy and close.
-                if slash {
-                    self.watch_slash(id, &turn_id);
+                if slash || entered == Entered::Theirs {
+                    self.watch_slash(id, &turn_id, entered == Entered::Pressed);
                 }
                 // A session resumed as another account asks about it once it
                 // takes the message (`owner.rs`).
@@ -1933,7 +1933,9 @@ impl Worker {
                 let (id, turn_id) = (id.to_string(), turn_id.clone());
                 tokio::spawn(async move { me.watch_account_question(&id, &turn_id).await });
             }
-            Ok(false) => tracing::info!(turn = %turn_id, "turn stopped before its prompt was sent"),
+            Ok(Entered::Stopped) => {
+                tracing::info!(turn = %turn_id, "turn stopped before its prompt was sent")
+            }
             Err(error) => {
                 tracing::warn!(%error, "typing the prompt failed");
                 self.end_turn_of(
@@ -3235,21 +3237,25 @@ impl Worker {
     /// transcript (handled there) or runs it as a prompt (a turn like any
     /// other); a command that opens a screen in the terminal gets the screen
     /// copied into the Chat, and closed. One that shows nothing ends once the
-    /// session sits idle.
-    fn watch_slash(self: &Arc<Self>, id: &str, turn_id: &str) {
+    /// session sits idle, and so does one the worker did not press Enter for
+    /// (`entered`): a screen that opens then is the person's at the terminal.
+    /// A message that is no command is followed only then: when the transcript
+    /// does not show it, the person cleared it, and the Chat says it is lost.
+    fn watch_slash(self: &Arc<Self>, id: &str, turn_id: &str, entered: bool) {
         let (me, id, turn_id) = (self.clone(), id.to_string(), turn_id.to_string());
         tokio::spawn(async move {
             let started = now_ms();
+            let mut idle = false;
             sleep_ms(1_200).await;
             loop {
                 let open = me.with(&id, |s| {
-                    s.turn
-                        .as_ref()
-                        .is_some_and(|t| t.id == turn_id && !t.command_seen)
+                    let turn = s.turn.as_ref().filter(|t| t.id == turn_id)?;
+                    let seen = turn.command_seen || !turn.slash && turn.prompt_seen;
+                    (!seen).then_some(turn.slash)
                 });
-                if open != Some(true) {
+                let Some(slash) = open.flatten() else {
                     return;
-                }
+                };
                 let capture = me.pane(&id).map(|p| p.screen()).unwrap_or_default();
                 // Claude Code's account question is answered (`owner.rs`),
                 // not copied into the Chat and closed.
@@ -3257,7 +3263,7 @@ impl Worker {
                     sleep_ms(700).await;
                     continue;
                 }
-                if let Some(screen) = pane::screen_of(&capture) {
+                if let Some(screen) = pane::screen_of(&capture).filter(|_| entered) {
                     me.with(&id, |s| {
                         if let Some(t) = &mut s.turn {
                             t.command_seen = true;
@@ -3273,8 +3279,14 @@ impl Worker {
                     }
                     return;
                 }
-                if now_ms() - started > SLASH_GRACE_MS && pane::idle_screen(&capture) {
-                    me.end_turn(&id, "completed", json!({}), false).await;
+                // On two looks in a row: one may catch a dialog that just closed.
+                let was_idle = std::mem::replace(&mut idle, pane::idle_screen(&capture));
+                if now_ms() - started > SLASH_GRACE_MS && was_idle && idle {
+                    if !slash {
+                        me.notice(&id, crate::cli::steer::LOST).await;
+                    }
+                    me.end_turn_of(&id, Some(&turn_id), "completed", json!({}), false)
+                        .await;
                     return;
                 }
                 sleep_ms(700).await;
