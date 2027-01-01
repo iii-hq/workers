@@ -1,0 +1,97 @@
+{
+  "description": "Put an open pull request in a GitHub stack with the open pull requests below it. Follow their base branches and extend the stack below or create one. Nothing is merged.",
+  "function_id": "github::pr::stack",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "number": {
+        "description": "Pull request number.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      }
+    },
+    "required": [
+      "number",
+      "repo"
+    ],
+    "title": "StackRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Stack": {
+        "properties": {
+          "base": {
+            "description": "The branch the bottom pull request goes into.",
+            "type": "string"
+          },
+          "number": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "pull_requests": {
+            "description": "Pull request numbers, bottom to top.",
+            "items": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "url": {
+            "description": "The stack's page on GitHub.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "base",
+          "number",
+          "pull_requests",
+          "url"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "added": {
+        "description": "Numbers added by this call, bottom to top.",
+        "items": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "type": "array"
+      },
+      "reason": {
+        "description": "`nothing_below` or `stacks_unavailable` when there is no stack.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "stack": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Stack"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The existing or new stack, or null when there is none."
+      }
+    },
+    "required": [
+      "added"
+    ],
+    "title": "StackResponse",
+    "type": "object"
+  }
+}

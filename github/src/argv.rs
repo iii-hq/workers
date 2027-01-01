@@ -121,6 +121,29 @@ mod tests {
     }
 
     #[test]
+    fn a_stack_write_has_one_path_and_a_body_on_stdin() {
+        let args = [
+            "api",
+            "repos/o/r/stacks/7/add",
+            "--hostname",
+            "ghe.example",
+            "-X",
+            "POST",
+            "--input",
+            "-",
+        ]
+        .map(str::to_string);
+        let words: Vec<_> = parts(&args, of_api)
+            .into_iter()
+            .filter_map(|part| match part {
+                Part::Word(word) => Some(word),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(words, ["api", "repos/o/r/stacks/7/add"]);
+    }
+
+    #[test]
     fn after_two_dashes_everything_is_a_word() {
         let args = ["-X", "GET", "--", "-f", "x"].map(str::to_string);
         assert_eq!(

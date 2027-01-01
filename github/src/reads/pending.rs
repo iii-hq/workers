@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 
 use super::facts::{self, Card, Kind, Person, Reason, Ref, nodes, some};
 use super::gh::{Answer, Problem, Rate, Repo, failure, graphql};
-use super::kept::{Kept, passing};
+use super::kept::{FRESH_EVERY, Kept, passing};
 use super::who::answered_or;
 use crate::config::Config;
 use crate::repo;
@@ -753,7 +753,8 @@ pub(crate) async fn pending(cfg: &Config, r: &PendingRequest) -> Result<PendingR
     // missing: that one is only for when there is no other.
     let partial = Mutex::new(None);
     let fresh = r.fresh == Some(true);
-    let got = answered_or(&partial, &KEPT, cfg, host, &of, fresh, || async {
+    let within = fresh.then_some(FRESH_EVERY);
+    let got = answered_or(&partial, &KEPT, cfg, host, &of, within, || async {
         let read_at = moment(Utc::now());
         let (mut answer, failed) = read(cfg, host, &repos, before).await?;
         if failed.is_some() {
@@ -863,6 +864,8 @@ mod tests {
             data,
             problems: Vec::new(),
             missing: Vec::new(),
+            kept_back: Vec::new(),
+            rules_failed: None,
         }
     }
 

@@ -11,6 +11,7 @@ fn policy() -> NotificationPolicy {
 fn subscriber() -> Subscriber {
     Subscriber {
         id: "consumer".into(),
+        topic: Default::default(),
         filter: EventFilter::default(),
     }
 }
@@ -18,6 +19,7 @@ fn event(kind: &str, category: Category) -> PrEvent {
     PrEvent {
         event_id: "original-event".into(),
         watch_id: "watch".into(),
+        topic: Default::default(),
         repo: "owner/repo".into(),
         number: 1,
         category,
@@ -29,6 +31,7 @@ fn event(kind: &str, category: Category) -> PrEvent {
             ..Default::default()
         },
         final_event: false,
+        changed_at: None,
         detail: EventDetail::default(),
     }
 }
@@ -45,6 +48,8 @@ fn ci(kind: &str, state: &str, conclusion: Option<&str>, name: &str) -> PrEvent 
             conclusion: conclusion.map(str::to_owned),
             attempt: 1,
             updated_at: "2026-09-24T12:00:00Z".into(),
+            trigger: None,
+            source: None,
         },
     );
     event
@@ -169,6 +174,44 @@ fn newest_check_attempt_wins_over_old_failed_run_and_future_pending_run_blocks()
     latest.updated_at = "2026-09-24T12:02:00Z".into();
     event.snapshot.ci.insert("check_run:44".into(), latest);
     assert!(!selected_passed(&event.snapshot, &p));
+}
+
+// Prevents: "passed" for a selected name because the check of another app, or the job
+// of another workflow, that has it passed later.
+#[test]
+fn a_selected_name_has_passed_when_every_check_of_it_has() {
+    let mut p = policy();
+    p.success_checks.insert("check_run:tests".into());
+    let mut snapshot = ci("check_run", "completed", Some("failure"), "tests").snapshot;
+    let mut later = snapshot.ci["check_run:42"].clone();
+    later.conclusion = Some("success".into());
+    later.updated_at = "2026-09-24T12:01:00Z".into();
+    snapshot.ci.insert("check_run:43".into(), later);
+    let with = |first: Option<u64>, second: Option<u64>| {
+        let mut snapshot = snapshot.clone();
+        snapshot.ci.get_mut("check_run:42").unwrap().source = first;
+        snapshot.ci.get_mut("check_run:43").unwrap().source = second;
+        selected_passed(&snapshot, &p)
+    };
+    assert!(!with(Some(5), Some(6)));
+    assert!(with(Some(5), Some(5)));
+    assert!(with(None, Some(5)), "stored by an older version");
+    // The jobs of Actions have one app: the workflow of their run tells them apart.
+    let of_workflows = |first: u64, second: u64| {
+        let mut snapshot = snapshot.clone();
+        for (job, run, workflow) in [(42, 9, first), (43, 10, second)] {
+            let url = format!("https://github.com/owner/repo/actions/runs/{run}");
+            let job = snapshot.ci.get_mut(&format!("check_run:{job}")).unwrap();
+            job.html_url = Some(format!("{url}/job/1"));
+            job.source = Some(1);
+            let mut of_run = job.clone();
+            (of_run.html_url, of_run.source) = (Some(url), Some(workflow));
+            snapshot.ci.insert(format!("workflow_run:{run}"), of_run);
+        }
+        selected_passed(&snapshot, &p)
+    };
+    assert!(!of_workflows(1, 2));
+    assert!(of_workflows(1, 1));
 }
 
 #[test]
@@ -521,6 +564,32 @@ fn actionable_delivery_drops_failures_of_a_superseded_head_but_keeps_comments() 
 }
 
 #[test]
+fn in_a_full_digest_failures_of_an_older_commit_make_room_for_a_new_one() {
+    let mut data = Data::default();
+    let sub = subscriber();
+    let p = NotificationPolicy {
+        max_items: 2,
+        ..actionable()
+    };
+    let mut failed = ci("check_run", "completed", Some("failure"), "clippy");
+    for attempt in 1..=4 {
+        if attempt == 4 {
+            let (payload, _) = digest(&data);
+            assert_eq!((payload.items.len(), payload.omitted_items), (2, 1));
+            failed.snapshot.head_sha = Some("new-head".into());
+        }
+        let run = failed.snapshot.ci.get_mut("check_run:42").unwrap();
+        run.attempt = attempt;
+        route(&mut data, &failed, &sub, &p, 1_000);
+    }
+    let mut payload = digest(&data).0.clone();
+    assert_eq!((payload.items.len(), payload.omitted_items), (2, 2));
+    assert!(prune_digest(&mut payload, Some("new-head")));
+    assert_eq!(payload.items.len(), 1);
+    assert_eq!(payload.items[0].failure.as_ref().unwrap().attempt, 4);
+}
+
+#[test]
 fn actionable_policy_validates_windows_and_rejects_runtime_fields() {
     assert!(actionable().validate().is_ok());
     assert!(
@@ -544,4 +613,113 @@ fn actionable_policy_validates_windows_and_rejects_runtime_fields() {
         serde_json::from_value(json!({"profile":"agent_actionable","ignore_self":true})).unwrap();
     assert_eq!(parsed.profile, NotificationProfile::AgentActionable);
     assert!(serde_json::from_value::<NotificationPolicy>(json!({"resolved_self":"x"})).is_err());
+}
+
+#[test]
+fn all_passed_with_a_profile_that_never_tells_it_is_refused_and_says_what_to_set() {
+    let parsed = |policy| serde_json::from_value::<NotificationPolicy>(policy).unwrap();
+    for policy in [
+        json!({"notify_all_passed": true}),
+        json!({"profile": "all", "notify_all_passed": true}),
+        json!({"profile": "review_assistant", "notify_all_passed": true}),
+    ] {
+        let refused = parsed(policy.clone()).validate().unwrap_err().to_string();
+        assert!(refused.contains("profile: agent_actionable"), "{refused}");
+        // The same words for a configuration.
+        let config = json!({"webhooks": {"notifications": policy}});
+        let error = github::config::Config::from_json(&config).unwrap_err();
+        assert_eq!(error.to_string(), refused);
+    }
+    let asked = json!({"profile": "agent_actionable", "notify_all_passed": true});
+    assert!(parsed(asked).validate().is_ok());
+    // The other profiles tell what a bot edits anyway: nothing to refuse.
+    let mut edit = comment("some[bot]", "issue_comment:edited", "done", "7");
+    for profile in ["all", "review_assistant"] {
+        let policy = parsed(json!({"profile": profile, "notify_bot_edits": true}));
+        assert!(policy.validate().is_ok());
+        let mut data = Data::default();
+        edit.event_id = profile.into();
+        route(&mut data, &edit, &subscriber(), &policy, 0);
+        assert_eq!(data.jobs.len(), 1, "{profile}");
+    }
+}
+
+#[test]
+fn a_run_that_waits_for_approval_says_so_and_its_jobs_replace_it() {
+    let (sub, p) = (subscriber(), actionable());
+    let mut data = Data::default();
+    let run = ci("workflow_run", "completed", Some("action_required"), "CI");
+    route(&mut data, &run, &sub, &p, 1_000);
+    let item = &digest(&data).0.items[0];
+    // The kind it always had, and what is new beside it.
+    assert_eq!(item.kind, "ci.failed");
+    assert!(item.failure.as_ref().unwrap().needs_approval);
+    // A deployment that waits for somebody; a run that waits only repeats it.
+    let mut data = Data::default();
+    route(
+        &mut data,
+        &ci("workflow_run", "waiting", None, "CI"),
+        &sub,
+        &p,
+        1_000,
+    );
+    assert!(data.jobs.is_empty());
+    route(
+        &mut data,
+        &ci("check_run", "waiting", None, "deploy"),
+        &sub,
+        &p,
+        1_000,
+    );
+    assert!(
+        digest(&data).0.items[0]
+            .failure
+            .as_ref()
+            .unwrap()
+            .needs_approval
+    );
+}
+
+#[test]
+fn standing_news_goes_to_the_digest_and_success_only_to_who_asked() {
+    let sub = subscriber();
+    let told = |kind: &str, policy: &NotificationPolicy| {
+        let mut data = Data::default();
+        route(&mut data, &event(kind, Category::Pr), &sub, policy, 1_000);
+        data.jobs.len()
+    };
+    let asked = NotificationPolicy {
+        notify_all_passed: true,
+        ..actionable()
+    };
+    for kind in ["pull_request:conflicting", "pull_request:needs_rebase"] {
+        assert_eq!(told(kind, &actionable()), 1, "{kind}");
+        // The older profiles keep the stream they had.
+        assert_eq!(told(kind, &policy()), 0);
+        assert_eq!(told(kind, &NotificationPolicy::default()), 0);
+    }
+    for kind in ["ci:all_passed", "ci:required_passed", "ci:not_reported"] {
+        assert_eq!(told(kind, &actionable()), 0, "{kind}");
+        assert_eq!(told(kind, &NotificationPolicy::default()), 0);
+        assert_eq!(told(kind, &asked), 1, "{kind}");
+    }
+}
+
+#[test]
+fn a_conflict_of_a_superseded_head_is_not_delivered() {
+    let mut data = Data::default();
+    let conflict = event("pull_request:conflicting", Category::Pr);
+    route(&mut data, &conflict, &subscriber(), &actionable(), 1_000);
+    let mut payload = digest(&data).0.clone();
+    assert!(!prune_digest(&mut payload, Some("new-head")));
+}
+
+#[test]
+fn a_new_watch_gets_what_needs_action_and_an_explicit_policy_stays_as_it_was() {
+    let default = WebhookConfig::default().notifications;
+    assert_eq!(default.profile, NotificationProfile::AgentActionable);
+    assert!(default.ignore_self && default.notify_bot_edits && !default.notify_all_passed);
+    let explicit: NotificationPolicy = serde_json::from_value(json!({"max_items": 5})).unwrap();
+    assert_eq!(explicit.profile, NotificationProfile::All);
+    assert!(!explicit.ignore_self);
 }

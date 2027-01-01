@@ -1083,8 +1083,8 @@ rules:
   - fp::countBy
   # github: read-only GitHub queries (list/view/diff/checks/attention/search,
   # and gist revisions/comments) are safe reads. Mutations (create/
-  # edit/merge/comment/reply/review/close/rerun/cancel/workflow run/release
-  # create/branch create/commit create, and every gist write) and the escape
+  # edit/merge/stack/comment/reply/review/close/rerun/cancel/workflow run/
+  # release create/branch create/commit create, and every gist write) and the escape
   # hatches (github::exec — arbitrary gh commands; github::api — any REST
   # endpoint including writes) stay at the needs_approval default. So do
   # github::gist::list, which returns the links of secret gists (they open

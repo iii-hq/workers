@@ -1,15 +1,19 @@
-# Opt in only after reading docs/architecture/github-webhooks.md. Parameters below require restart.
+# Watching pull requests. It works as it is: the worker looks at GitHub itself.
+# Parameters below require restart.
 webhooks:
+  # Let GitHub call the worker instead, within seconds. Opt in only after reading
+  # docs/architecture/github-webhooks.md.
   enabled: false
   storage_path: ./data/github-webhooks/store.sqlite3
   tunnel_id: webhooks
   queue: github-webhooks
   max_body_bytes: 1048576
   max_pending: 10000
-  # Longest watch lifetime in days (1..=30). Never above 30: each watch holds a
-  # tunnel lease, and tunnel leases last at most 30 days.
-  max_watch_days: 30
-  # A watch left without any listening observer is stopped (freeing its tunnel
+  # Longest watch lifetime in days (1..=90). With webhooks a pull request is never
+  # watched for more than 30: the watch holds a tunnel lease, and those last at most
+  # 30 days.
+  max_watch_days: 90
+  # A watch left without an observer that names it is stopped (freeing its tunnel
   # lease and, when it was the last one, the repository hook) only after this
   # many minutes. A one-shot agent observer is disposed when it fires and the
   # agent observes again at the end of its turn, so keep it longer than a turn. 0 stops immediately.
@@ -18,12 +22,15 @@ webhooks:
   # github::pr::on-event can override it with its own `notifications` arg;
   # profile=all restores the full per-entity stream.
   notifications:
-    # Only CI failures on the current head, new comments/reviews from others and
-    # merge/close, coalesced into one digest per watch. CI success, progress,
+    # Only CI failures on the current head, new comments/reviews from others,
+    # conflicts, a needed rebase and merge/close, coalesced into one digest per watch. CI success, progress,
     # cancellations, pushes and edits never notify the agent.
     profile: agent_actionable
     # Ignore the agent's own comments; its gh login is discovered automatically.
     ignore_self: true
+    # Bots that keep one comment and report by editing it: the last text, once it
+    # stands still.
+    notify_bot_edits: true
     # Send after 15s without new events; never hold a digest longer than 2min.
     quiet_ms: 15000
     max_wait_ms: 120000
@@ -60,6 +67,12 @@ token: "${GH_TOKEN}"
 # only, on the host gh itself uses (github.com, or GH_HOST of this worker's
 # environment). gh sends GH_ENTERPRISE_TOKEN to every host listed here.
 allowed_hosts: []
+
+# The most of a login's GraphQL points an hour (GitHub gives it 5,000) that the
+# worker's own looks may use together: at what is watched without webhooks, and
+# at what a page has open. Then they wait until the hour is over. A call never
+# counts and never waits for this.
+max_look_points_per_hour: 1000
 
 # Timeout for a gh invocation when the caller omits timeout_ms, in ms.
 default_timeout_ms: 30000

@@ -263,7 +263,13 @@ eval::step  asks
 eval::sweep  asks
 github::api  each time
 github::branch::create  each time
+github::comment::delete  each time
+github::comment::edit  each time
+github::comment::react  each time
+github::comment::reactions  asks
+github::comment::read  asks
 github::commit::create  each time
+github::commit::files  asks
 github::exec  each time
 github::gist::comment  each time
 github::gist::comment::delete  each time
@@ -282,14 +288,26 @@ github::issue::create  each time
 github::issue::edit  each time
 github::issue::list  read
 github::issue::reopen  each time
+github::issue::unwatch  asks
 github::issue::view  read
+github::issue::watch  asks
+github::issue::watch-status  asks
 github::item  read
+github::items::choices  asks
+github::items::file  asks
+github::items::files  asks
+github::items::list  asks
+github::items::read  asks
+github::items::report  asks
+github::items::reports  asks
+github::items::sources  asks
 github::pending  read
 github::pr::artifact  read
 github::pr::artifact-media  asks
 github::pr::artifacts  read
 github::pr::attention  read
 github::pr::checks  read
+github::pr::close  each time
 github::pr::comment  each time
 github::pr::create  each time
 github::pr::diff  read
@@ -298,14 +316,20 @@ github::pr::dismiss-review  each time
 github::pr::edit  each time
 github::pr::event-detail  asks
 github::pr::files  read
+github::pr::leave-queue  each time
 github::pr::list  read
 github::pr::merge  each time
 github::pr::ready  each time
 github::pr::recover  asks
+github::pr::reopen  each time
 github::pr::reply  each time
+github::pr::resolve  each time
 github::pr::revert  each time
 github::pr::review  each time
+github::pr::reviewers  each time
+github::pr::stack  each time
 github::pr::unwatch  each time
+github::pr::update-branch  each time
 github::pr::view  read
 github::pr::viewed  act
 github::pr::watch  each time
@@ -314,10 +338,12 @@ github::release::create  each time
 github::release::list  read
 github::release::view  read
 github::repo::choices  read
+github::repo::file  asks
 github::repo::list  read
 github::repo::options  asks
 github::repo::overview  read
 github::repo::recent  read
+github::repo::templates  asks
 github::repo::view  read
 github::run::cancel  act
 github::run::failed-log  read

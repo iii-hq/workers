@@ -494,6 +494,8 @@ export function failureText(code: string, message: string): { title: string; det
       return { title: 'Somebody pushed since you looked', detail: 'Nothing was sent.' }
     case 'base_moved':
       return { title: 'It goes into another branch now', detail: 'Nothing was merged.' }
+    case 'merge_unknown':
+      return { title: 'GitHub isn’t ready for that yet', detail: 'Nothing was merged. Try again in a moment.' }
     case 'too_big':
       return {
         title: 'It is too big to show here',
@@ -520,6 +522,8 @@ export function failureText(code: string, message: string): { title: string; det
       return { title: 'This needs a newer github worker', detail: 'Update it on the engine.' }
     case 'timeout':
       return { title: 'It took too long', detail: message }
+    case 'unavailable':
+      return { title: 'GitHub gave no answer', detail: 'See whether it is there before you do it again.' }
     default:
       if (/HTTP 50[0234]/.test(message))
         return {

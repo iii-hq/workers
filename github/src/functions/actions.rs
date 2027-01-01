@@ -3,10 +3,12 @@
 
 use std::collections::BTreeMap;
 
+use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::{argv, push_bool, push_opt};
+use crate::reads::gh::failure;
 use crate::repo::{Repo, Word};
 
 pub const RUN_LIST_ID: &str = "github::run::list";
@@ -17,7 +19,7 @@ pub const RUN_VIEW_ID: &str = "github::run::view";
 pub const RUN_VIEW_DESC: &str = "View one workflow run with its jobs and their steps.";
 
 pub const RUN_RERUN_ID: &str = "github::run::rerun";
-pub const RUN_RERUN_DESC: &str = "Rerun a workflow run. failed reruns only the failed jobs.";
+pub const RUN_RERUN_DESC: &str = "Rerun a workflow run. failed reruns only the failed jobs, job_id only that one and the jobs that need it.";
 
 pub const RUN_CANCEL_ID: &str = "github::run::cancel";
 pub const RUN_CANCEL_DESC: &str = "Cancel a workflow run that is still in progress.";
@@ -77,22 +79,50 @@ pub fn run_view_args(r: &RunViewRequest) -> Vec<String> {
 pub struct RunRerunRequest {
     /// Target repository, "owner/name".
     pub repo: Repo,
-    /// Workflow run id.
-    pub run_id: u64,
-    /// Rerun only the failed jobs.
+    /// Workflow run id. Not with `job_id`.
+    pub run_id: Option<u64>,
+    /// Rerun only the failed jobs. Not with `job_id`.
     pub failed: Option<bool>,
+    /// Rerun one job, and the jobs that need it: the `databaseId` that
+    /// github::run::view gives it, which is also the number of its check.
+    pub job_id: Option<u64>,
 }
 
 pub fn run_rerun_args(r: &RunRerunRequest) -> Vec<String> {
-    let mut a = argv([
-        "run",
-        "rerun",
-        r.run_id.to_string().as_str(),
-        "-R",
-        r.repo.as_str(),
-    ]);
+    let mut a = argv(["run", "rerun"]);
+    a.extend(r.run_id.map(|id| id.to_string()));
+    push_opt(&mut a, "--job", r.job_id);
+    push_opt(&mut a, "-R", Some(r.repo.as_str()));
     push_bool(&mut a, "--failed", r.failed);
     a
+}
+
+/// What of Actions a call is about, by its number.
+pub(crate) enum Asked {
+    Run(u64),
+    Job(u64),
+}
+
+/// The one of the two that was given. A job says itself of which run it is, and gh
+/// passes over a run beside it without a word.
+pub(crate) fn run_or_job(run_id: Option<u64>, job_id: Option<u64>) -> Result<Asked, Error> {
+    let why = match (run_id, job_id) {
+        (Some(run), None) => return Ok(Asked::Run(run)),
+        (None, Some(job)) => return Ok(Asked::Job(job)),
+        (Some(_), Some(_)) => "give `run_id` or `job_id`, not both: a job is of one run",
+        (None, None) => "give `run_id`, or `job_id` for one job",
+    };
+    Err(failure("invalid_request", why))
+}
+
+/// Refuses what gh would do in part.
+pub(crate) fn may_rerun(r: &RunRerunRequest) -> Result<(), Error> {
+    let asked = run_or_job(r.run_id, r.job_id)?;
+    if matches!(asked, Asked::Job(_)) && r.failed == Some(true) {
+        let why = "`failed` is for a whole run, and `job_id` names one job";
+        return Err(failure("invalid_request", why));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -177,6 +207,39 @@ mod tests {
         let a = run_view_args(&r);
         assert_eq!(a[..6], ["run", "view", "42", "-R", "o/r", "--json"]);
         assert!(a[6].ends_with(",jobs"));
+    }
+
+    // Prevents: a job run again with all of its run, or a run that is passed over.
+    #[test]
+    fn a_rerun_names_a_run_or_one_job() {
+        let read = |mut r: serde_json::Value| -> RunRerunRequest {
+            r["repo"] = json!("o/r");
+            serde_json::from_value(r).unwrap()
+        };
+        for (r, line) in [
+            (json!({ "run_id": 9 }), "run rerun 9 -R o/r"),
+            (
+                json!({ "run_id": 9, "failed": true }),
+                "run rerun 9 -R o/r --failed",
+            ),
+            (json!({ "job_id": 71 }), "run rerun --job 71 -R o/r"),
+        ] {
+            let r = read(r);
+            assert!(may_rerun(&r).is_ok(), "{line}");
+            assert_eq!(run_rerun_args(&r).join(" "), line);
+        }
+        for r in [
+            json!({}),
+            json!({ "run_id": 9, "job_id": 71 }),
+            json!({ "job_id": 71, "failed": true }),
+        ] {
+            assert!(may_rerun(&read(r.clone())).is_err(), "{r}");
+        }
+        // No name, and nothing that gh could take for a flag.
+        for job in [json!("e2e phone"), json!("--failed"), json!(-7)] {
+            let r = json!({ "repo": "o/r", "job_id": job });
+            assert!(serde_json::from_value::<RunRerunRequest>(r).is_err());
+        }
     }
 
     #[test]

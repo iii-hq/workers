@@ -96,6 +96,29 @@ pub async fn run_with(
     stdin: Option<String>,
     timeout_ms: Option<u64>,
 ) -> Result<GhOutcome, GhError> {
+    capture(cfg, tokens, args, stdin, timeout_ms, Keep::Start).await
+}
+
+/// [`run`] for an output whose end counts: over the limit its start is dropped.
+pub(crate) async fn run_for_end(cfg: &Config, args: &[String]) -> Result<GhOutcome, GhError> {
+    capture(cfg, &token::installed(), args, None, None, Keep::End).await
+}
+
+/// What stays of a stdout that is over the limit.
+#[derive(Clone, Copy)]
+enum Keep {
+    Start,
+    End,
+}
+
+async fn capture(
+    cfg: &Config,
+    tokens: &Tokens,
+    args: &[String],
+    stdin: Option<String>,
+    timeout_ms: Option<u64>,
+    keep: Keep,
+) -> Result<GhOutcome, GhError> {
     let token = tokens.token(&cfg.token).await?;
     let started = std::time::Instant::now();
     let mut cmd = build_command(cfg, &token, args, stdin.is_some());
@@ -114,7 +137,12 @@ pub async fn run_with(
     let limit = cfg.max_output_bytes;
     let timeout = Duration::from_millis(cfg.resolve_timeout(timeout_ms));
 
-    let stdout_task = tokio::spawn(async move { read_bounded(&mut stdout_reader, limit).await });
+    let stdout_task = tokio::spawn(async move {
+        match keep {
+            Keep::Start => read_bounded(&mut stdout_reader, limit).await,
+            Keep::End => read_end(&mut stdout_reader, limit).await,
+        }
+    });
     let stderr_task = tokio::spawn(async move { read_bounded(&mut stderr_reader, limit).await });
 
     let wait_res = tokio::time::timeout(timeout, child.wait()).await;
@@ -267,6 +295,26 @@ async fn read_bounded<R: AsyncReadExt + Unpin>(reader: &mut R, limit: usize) -> 
     (buf, truncated)
 }
 
+/// The last `limit` bytes, and whether there were more.
+async fn read_end<R: AsyncReadExt + Unpin>(reader: &mut R, limit: usize) -> (Vec<u8>, bool) {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut truncated = false;
+    while let Ok(n @ 1..) = reader.read(&mut chunk).await {
+        buf.extend_from_slice(&chunk[..n]);
+        // Up to twice as much is held, so that it is seldom moved.
+        if buf.len() > 2 * limit {
+            buf.drain(..buf.len() - limit);
+            truncated = true;
+        }
+    }
+    if buf.len() > limit {
+        buf.drain(..buf.len() - limit);
+        truncated = true;
+    }
+    (buf, truncated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,6 +373,21 @@ mod tests {
         assert_eq!(out.stdout.len(), 16);
         // drain-after-cap: the child still exits cleanly (no SIGPIPE kill)
         assert_eq!(out.exit_code, Some(0));
+    }
+
+    // Prevents: the end of a long log lost, which says why it failed.
+    #[tokio::test]
+    async fn the_end_of_a_long_output_can_be_kept() {
+        let mut cfg = cfg_for("sh");
+        cfg.max_output_bytes = 16;
+        for (many, cut) in [(100_000, true), (20, true), (3, false)] {
+            let print = format!("printf 'x%.0s' $(seq 1 {many}); printf 'the end'");
+            let out = run_for_end(&cfg, &["-c".into(), print]).await.unwrap();
+            assert!(out.stdout.ends_with("the end"), "{}", out.stdout);
+            assert_eq!(out.stdout_truncated, cut);
+            assert_eq!(out.stdout.len(), if cut { 16 } else { 10 });
+            assert_eq!(out.exit_code, Some(0));
+        }
     }
 
     #[tokio::test]

@@ -18,7 +18,7 @@ use crate::repo;
 const READ_BYTES: usize = 24 * 1024 * 1024;
 
 /// The parts of a repository that a read was asked about. It is only made
-/// from a [`repo::Repo`], which was checked.
+/// from a [`repo::Repo`] or a [`repo::Place`], which were checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Repo {
     pub host: Option<String>,
@@ -28,22 +28,40 @@ pub(crate) struct Repo {
 
 impl From<&repo::Repo> for Repo {
     fn from(checked: &repo::Repo) -> Self {
-        let (host, owner, name) = checked.parts();
+        Self::of_parts(checked.parts())
+    }
+}
+
+impl Repo {
+    /// Its host may be gh's own, which gh is not to be told: `chosen` of the
+    /// lists takes it out.
+    pub fn of_place(checked: &repo::Place) -> Self {
+        Self::of_parts(checked.parts())
+    }
+
+    fn of_parts((host, owner, name): (Option<&str>, &str, &str)) -> Self {
         Self {
             host: host.map(str::to_string),
             owner: owner.to_string(),
             name: name.to_string(),
         }
     }
-}
 
-impl Repo {
     /// `owner/name`, as the answers write it, with the host of an Enterprise
     /// one so that the name can be sent back.
     pub fn full(&self) -> String {
         match &self.host {
             Some(host) => format!("{host}/{}/{}", self.owner, self.name),
             None => format!("{}/{}", self.owner, self.name),
+        }
+    }
+
+    /// It in lower case, to compare: GitHub takes a name in any.
+    pub fn lower(&self) -> Self {
+        Self {
+            host: self.host.as_deref().map(str::to_ascii_lowercase),
+            owner: self.owner.to_ascii_lowercase(),
+            name: self.name.to_ascii_lowercase(),
         }
     }
 
@@ -55,6 +73,24 @@ impl Repo {
 
 pub(crate) fn failure(code: &'static str, message: impl Into<String>) -> Error {
     GhError::new(code, message).into()
+}
+
+/// The same error, with its code at the beginning of its words. The SDK that
+/// pages use passes the words on and not the code. Functions that were released
+/// without it keep the words they have.
+pub(crate) fn coded(error: Error) -> Error {
+    match error {
+        Error::Remote {
+            code,
+            message,
+            stacktrace,
+        } => Error::Remote {
+            message: format!("{code}: {message}"),
+            code,
+            stacktrace,
+        },
+        other => other,
+    }
 }
 
 /// Something GitHub kept from an answer that still came.
@@ -90,8 +126,15 @@ pub(crate) struct Answer {
     /// What was kept from it: `data` has a null in that place.
     pub problems: Vec<Problem>,
     /// The same for one of several repositories asked for by name (the fields
-    /// `r0`, `r1`…), by its place: one of them may not be there at all.
+    /// `r0`, `r1`…), by its place: one of them, or what was asked of it, may
+    /// not be there at all.
     pub missing: Vec<(usize, Problem)>,
+    /// `problems` again, each with the place of the repository it is about,
+    /// where GitHub names one of several.
+    pub kept_back: Vec<(Option<usize>, Problem)>,
+    /// GitHub failed to say what the base branch requires, which is more than
+    /// keeping it back: asked again, it may. All else is there.
+    pub rules_failed: Option<Problem>,
 }
 
 /// Run `gh api graphql` with the query and its variables on stdin, so that no
@@ -105,18 +148,39 @@ pub(crate) async fn graphql(
     let mut args = args(["api", "graphql", "--input", "-"]);
     push_host(&mut args, host);
     let body = json!({ "query": query, "variables": variables }).to_string();
-    let mut out = run(cfg, &args, Some(body.clone())).await?;
+    // One that ran out of time went out, and may have been charged.
+    let timed_out = |error: &Error| {
+        if matches!(error, Error::Remote { code, .. } if code == "timeout") {
+            super::budget::count(cfg, host, &Value::Null);
+        }
+    };
+    let out = run(cfg, &args, Some(body.clone())).await;
+    let mut out = out.inspect_err(timed_out)?;
     // What only reads can be asked twice; what writes may have written.
     if gave_up(&out) && !query.trim_start().starts_with("mutation") {
+        super::budget::count(cfg, host, &Value::Null);
         tokio::time::sleep(AGAIN_AFTER).await;
-        out = run(cfg, &args, Some(body)).await?;
+        let again = run(cfg, &args, Some(body)).await;
+        out = again.inspect_err(timed_out)?;
     }
     // gh exits 1 when the answer carries `errors`; the body is on stdout.
     let body: Option<Value> = serde_json::from_str(out.stdout.trim()).ok();
-    match body {
-        Some(body) => read_answer(body),
-        None => Err(classify(&out)),
+    // Not without a connection: that would use up points nobody was charged.
+    if let Some(body) = &body {
+        super::budget::count(cfg, host, &body["data"]);
     }
+    let answer = match body {
+        // Its body has the words and not the status, and that says whether a
+        // write may have happened.
+        Some(body) if body["data"].is_null() && out.stderr.contains("HTTP 50") => {
+            return Err(classify(&out));
+        }
+        Some(body) => read_answer(body)?,
+        None => return Err(classify(&out)),
+    };
+    // Whoever asked, a screen, a page or a watch: all of them share the hour.
+    super::limit::saw(cfg, host, &answer.data);
+    Ok(answer)
 }
 
 /// Before a read that GitHub gave up on is asked again.
@@ -136,6 +200,8 @@ fn gave_up(out: &GhOutcome) -> bool {
 pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
     let mut problems: Vec<Problem> = Vec::new();
     let mut missing: Vec<(usize, Problem)> = Vec::new();
+    let mut kept_back: Vec<(Option<usize>, Problem)> = Vec::new();
+    let mut rules_failed = None;
     for error in body["errors"].as_array().into_iter().flatten() {
         let message = error["message"]
             .as_str()
@@ -153,17 +219,36 @@ pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
             matches!(code, "not_found" | "missing_scope" | "saml" | "forbidden")
                 && body["data"]
                     .get(format!("r{n}"))
-                    .is_some_and(Value::is_null)
+                    .is_some_and(|field| field.is_null() || code == "not_found")
         }) {
             missing.push((n, problem()));
             continue;
         }
+        // One of several by their ids that is deleted: it is null there, and the
+        // others are as good as ever.
+        if code == "not_found" && error["path"][0] == "nodes" && body["data"]["nodes"].is_array() {
+            continue;
+        }
         let partial = matches!(code, "missing_scope" | "saml" | "forbidden");
+        // Which checks its branch requires is a word beside them. Without it, it is
+        // not said, and nothing else of the answer is missing.
+        let mut path = error["path"].as_array().into_iter().flatten();
+        if !body["data"].is_null() && path.any(|part| part == "baseRef") {
+            if !partial {
+                rules_failed = Some(problem());
+            }
+            continue;
+        }
         if !partial || body["data"].is_null() {
             return Err(failure(code, message));
         }
         if !problems.iter().any(|p| p.message == message) {
             problems.push(problem());
+        }
+        // One message for each of a hundred checks is said once.
+        let kept = (one_of, problem());
+        if !kept_back.contains(&kept) {
+            kept_back.push(kept);
         }
     }
     let data = body["data"].take();
@@ -175,6 +260,8 @@ pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
         data,
         problems,
         missing,
+        kept_back,
+        rules_failed,
     })
 }
 
@@ -220,6 +307,18 @@ pub(crate) async fn run(
     }
     if out.stdout_truncated {
         return Err(failure(TOO_BIG, "GitHub's answer is over 24 MB"));
+    }
+    Ok(out)
+}
+
+/// The same for a log, whose end counts: over the limit its start is missing, and
+/// `stdout_truncated` says so.
+pub(crate) async fn run_for_end(cfg: &Config, args: &[String]) -> Result<GhOutcome, Error> {
+    let mut cfg = cfg.clone();
+    cfg.max_output_bytes = cfg.max_output_bytes.max(READ_BYTES);
+    let out = gh::run_for_end(&cfg, args).await.map_err(Error::from)?;
+    if out.timed_out {
+        return Err(GhError::timeout(out.duration_ms).into());
     }
     Ok(out)
 }
@@ -482,6 +581,79 @@ mod tests {
         assert_eq!(answer.data["viewer"]["login"], "ana");
         let codes: Vec<_> = answer.problems.iter().map(|p| p.code.as_str()).collect();
         assert_eq!(codes, ["missing_scope", "saml"]);
+    }
+
+    // Prevents: an item that is not shown, or whose checks seem kept back, because
+    // GitHub did not say the rules of its branch.
+    #[test]
+    fn rules_that_cannot_be_read_are_no_problem() {
+        let path = ["repository", "issueOrPullRequest", "baseRef", "rules"];
+        for (error, failed) in [
+            (
+                json!({ "type": "FORBIDDEN", "message": "Resource not accessible by personal access token", "path": path }),
+                false,
+            ),
+            // Without a type: it went wrong on GitHub's side.
+            (
+                json!({ "message": "Something went wrong while executing your query.", "path": path }),
+                true,
+            ),
+        ] {
+            let data = json!({ "repository": { "issueOrPullRequest": { "number": 482, "baseRef": null } } });
+            let answer = read_answer(json!({ "data": data, "errors": [error] })).unwrap();
+            assert_eq!(answer.data, data);
+            assert!(answer.problems.is_empty() && answer.kept_back.is_empty());
+            assert_eq!(answer.rules_failed.is_some(), failed);
+            // With nothing else there it is a failure as any other.
+            assert!(read_answer(json!({ "data": null, "errors": [error] })).is_err());
+        }
+    }
+
+    #[test]
+    fn what_was_kept_back_says_of_which_repository() {
+        let refused =
+            |path: Value| json!({ "type": "FORBIDDEN", "path": path, "message": "not accessible" });
+        let answer = read_answer(json!({
+            "data": { "r0": { "pullRequest": {} }, "r1": { "pullRequest": {} }, "viewer": null },
+            "errors": [
+                refused(json!(["r1", "pullRequest", "checks", 0])),
+                refused(json!(["r1", "pullRequest", "checks", 1])),
+                refused(json!(["viewer"])),
+            ]
+        }))
+        .unwrap();
+        let places: Vec<_> = answer.kept_back.iter().map(|(at, _)| *at).collect();
+        assert_eq!(places, [Some(1), None]);
+        assert_eq!(answer.problems.len(), 1);
+    }
+
+    /// Asked for several by their ids, and one is deleted.
+    #[test]
+    fn one_that_is_gone_keeps_back_none_of_the_others() {
+        let gone = json!({ "type": "NOT_FOUND", "path": ["nodes", 1], "message": "Could not resolve to a node" });
+        let answer = read_answer(
+            json!({ "data": { "nodes": [{ "id": "a" }, null] }, "errors": [gone.clone()] }),
+        );
+        let answer = answer.unwrap();
+        assert_eq!(answer.data["nodes"][0]["id"], "a");
+        assert!(answer.problems.is_empty());
+        let nothing = read_answer(json!({ "data": { "nodes": null }, "errors": [gone] }));
+        assert_eq!(code(nothing.unwrap_err()), "not_found");
+    }
+
+    #[test]
+    fn one_thing_that_is_gone_does_not_take_the_others_along() {
+        let answer = read_answer(json!({
+            "data": { "r0": { "pullRequest": null }, "r1": { "pullRequest": { "number": 2 } } },
+            "errors": [{ "type": "NOT_FOUND", "path": ["r0", "pullRequest"], "message": "Could not resolve to a PullRequest" }]
+        }))
+        .unwrap();
+        assert_eq!(answer.missing.len(), 1);
+        assert_eq!(
+            (answer.missing[0].0, answer.missing[0].1.code.as_str()),
+            (0, "not_found")
+        );
+        assert_eq!(answer.data["r1"]["pullRequest"]["number"], 2);
     }
 
     #[test]

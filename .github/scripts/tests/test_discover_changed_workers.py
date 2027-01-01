@@ -129,6 +129,18 @@ def test_a_shared_case_table_runs_the_worker_that_reads_it(
     assert reader not in payload["source_changed"]
 
 
+def test_the_vectors_of_the_format_for_pages_run_github(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: ["docs/sops/items-for-pages/vectors.json"])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert "github" in payload["by_language"]["rust"]
+    assert payload["source_changed"] == []
+
+
 @pytest.mark.parametrize(
     "path", ["iii-permissions.yaml", "approval-gate/Cargo.toml", "approval-gate/src/decision.rs"]
 )

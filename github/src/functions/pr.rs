@@ -2,11 +2,12 @@
 //! (request → argv) so tests assert them without spawning anything.
 
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use super::writes::LineComment;
-use super::{argv, push_bool, push_each, push_opt};
+use super::lines::LineComment;
+use super::{TextResponse, argv, push_bool, push_each, push_opt};
 use crate::repo::{Head, Repo};
+use crate::webhooks::merged::EndedWatch;
 
 pub const LIST_ID: &str = "github::pr::list";
 pub const LIST_DESC: &str = "List pull requests in a repository. Filter by state, author, labels, base branch, or a search query.";
@@ -22,16 +23,16 @@ pub const CREATE_ID: &str = "github::pr::create";
 pub const CREATE_DESC: &str = "Open a pull request from a head branch. head is required: the worker runs outside any checkout, so gh cannot infer a current branch.";
 
 pub const EDIT_ID: &str = "github::pr::edit";
-pub const EDIT_DESC: &str = "Edit a pull request's title, body, base branch, or labels.";
+pub const EDIT_DESC: &str = "Edit a pull request's title, body, base branch, labels, assignees, or milestone. Labels and people are added and taken off one by one, so nobody else's change is lost.";
 
 pub const MERGE_ID: &str = "github::pr::merge";
-pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass. head_sha is the commit that was read: with a newer one the call fails with head_moved, and with another branch than base with base_moved, and nothing is merged.";
+pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. head_sha is required: the commit you have read, card.pr.head_sha of github::item. With a newer one the call fails with head_moved, with another branch than base with base_moved, and nothing is merged; while GitHub is still working out whether it can go in, and without auto, with merge_unknown: call again in a moment. auto merges now when nothing is missing, or later by itself once requirements pass, with whatever people with write access push until then; github::pr::disable-auto-merge stops it. On a branch with a merge queue it goes into the queue, or, while required checks are missing, auto-merge is turned on, also without auto. commit_title and commit_body are the message of the commit it becomes. Give the watch_id of your own watch of it (github::pr::watch): the watch then ends with the merge and tells no event about it, and `watch` in the answer has what it had found and nobody was told. Without `watch` it goes on, as when the merge waits for a queue or for auto. Whether a person is asked first depends on the chat's permissions.";
 
 pub const COMMENT_ID: &str = "github::pr::comment";
 pub const COMMENT_DESC: &str = "Comment on a pull request. Returns the URL of the new comment.";
 
 pub const REVIEW_ID: &str = "github::pr::review";
-pub const REVIEW_DESC: &str = "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews. comments puts comments on lines of the diff and sends them with the review as one; with them a comment review needs no body. commit_sha is the commit that was read: an approval or a request for changes then fails with head_moved when a newer one arrived, and nothing is sent.";
+pub const REVIEW_DESC: &str = "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews. comments puts comments on lines of the diff and sends them with the review as one; with them a comment review needs no body. Each has path and line, or on: the line as github::items::files or github::items::read gave it, with its head_sha and version. Every review with on fails with head_moved when a newer commit arrived, and with base_moved when the pull request goes into another branch by now, since the line may be another one then. commit_sha is the commit that was read: an approval or a request for changes then fails with head_moved when a newer one arrived, and nothing is sent. With auto-merge on, an approval can be the last thing it waits for: GitHub merges it then.";
 
 pub const DIFF_ID: &str = "github::pr::diff";
 pub const DIFF_DESC: &str = "Read the code changes of a pull request as a unified diff. truncated is true when the diff exceeded the capture cap.";
@@ -201,17 +202,37 @@ pub struct EditRequest {
     pub number: u64,
     /// New title.
     pub title: Option<String>,
-    /// New body (markdown).
+    /// New body (markdown). It replaces all of the old one.
     pub body: Option<String>,
+    /// The whole body that was read. When it says something else by now, the
+    /// call fails with the code `changed` and nothing is written.
+    pub was: Option<String>,
     /// New base branch.
     pub base: Option<String>,
     /// Labels to add.
     pub add_labels: Option<Vec<String>>,
     /// Labels to remove.
     pub remove_labels: Option<Vec<String>>,
+    /// Logins to assign, 10 at most. `@me` is the signed-in person.
+    pub add_assignees: Option<Vec<String>>,
+    /// Logins to take off. `@me` is the signed-in person.
+    pub remove_assignees: Option<Vec<String>>,
+    /// Title of the milestone to put it in, in place of the one it has.
+    pub milestone: Option<String>,
+    /// Take it out of its milestone.
+    pub remove_milestone: Option<bool>,
 }
 
+/// All that is asked for, in gh's words.
 pub fn edit_args(r: &EditRequest) -> Vec<String> {
+    let mut a = edit_but_people(r);
+    push_each(&mut a, "--add-assignee", &r.add_assignees);
+    push_each(&mut a, "--remove-assignee", &r.remove_assignees);
+    a
+}
+
+/// What gh does of it: the people go another way (`people::edit`).
+pub(crate) fn edit_but_people(r: &EditRequest) -> Vec<String> {
     let mut a = argv([
         "pr",
         "edit",
@@ -224,6 +245,8 @@ pub fn edit_args(r: &EditRequest) -> Vec<String> {
     push_opt(&mut a, "--base", r.base.as_deref());
     push_each(&mut a, "--add-label", &r.add_labels);
     push_each(&mut a, "--remove-label", &r.remove_labels);
+    push_opt(&mut a, "--milestone", r.milestone.as_deref());
+    push_bool(&mut a, "--remove-milestone", r.remove_milestone);
     a
 }
 
@@ -236,16 +259,43 @@ pub struct MergeRequest {
     /// Merge method.
     pub method: MergeMethod,
     /// Delete the head branch after merging. Not for a branch with a merge
-    /// queue, where gh refuses it, and nothing with `auto`.
+    /// queue, where gh refuses it, and nothing with `auto`. An error can then be
+    /// about the branch alone, with the pull request merged.
     pub delete_branch: Option<bool>,
-    /// Enable auto-merge: merge automatically once requirements pass.
+    /// Merge now when nothing is missing, or later by itself once requirements
+    /// pass, with whatever people with write access push until then.
     pub auto: Option<bool>,
-    /// The newest commit the caller saw, by its whole id: with a newer one the
-    /// call fails with the code `head_moved` and nothing is merged.
+    /// Required: the newest commit the caller has read, by its whole id. With a
+    /// newer one the call fails with the code `head_moved`, without it with
+    /// `head_needed`, and nothing is merged.
+    #[schemars(required)]
     pub head_sha: Option<String>,
     /// The branch the caller saw it go into: when it goes into another one by
     /// now, the call fails with the code `base_moved` and nothing is merged.
     pub base: Option<String>,
+    /// First line of the merge or squash commit (default: the repository's
+    /// way). A rebase keeps the messages there are, and a merge queue writes
+    /// its own.
+    pub commit_title: Option<String>,
+    /// The rest of that message.
+    pub commit_body: Option<String>,
+    /// The caller's own watch of this pull request (github::pr::watch), which
+    /// ends with the merge: nobody who observes that watch is told of it. It goes
+    /// on while the merge waits for a queue or for `auto`. One that is not there
+    /// is refused with `watch_not_found`, one of another pull request with
+    /// `other_watch`, and nothing is merged.
+    pub watch_id: Option<String>,
+}
+
+/// What gh printed, and the caller's watch when the merge ended it.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MergeResponse {
+    #[serde(flatten)]
+    pub text: TextResponse,
+    /// The watch of `watch_id`, when it ended with this merge. Absent while it
+    /// goes on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watch: Option<EndedWatch>,
 }
 
 pub fn merge_args(r: &MergeRequest) -> Vec<String> {
@@ -260,6 +310,8 @@ pub fn merge_args(r: &MergeRequest) -> Vec<String> {
     push_bool(&mut a, "--delete-branch", r.delete_branch);
     push_bool(&mut a, "--auto", r.auto);
     push_opt(&mut a, "--match-head-commit", r.head_sha.as_deref());
+    push_opt(&mut a, "--subject", r.commit_title.as_deref());
+    push_opt(&mut a, "--body", r.commit_body.as_deref());
     a
 }
 
@@ -299,7 +351,8 @@ pub struct ReviewRequest {
     pub comments: Option<Vec<LineComment>>,
     /// The commit that was read, by its whole id (default: the newest one). `approve` and
     /// `request-changes` fail with the code `head_moved` when a newer one
-    /// arrived, and nothing is sent. A `comment` stays on this one.
+    /// arrived, and nothing is sent. A `comment` stays on this one, unless one
+    /// of `comments` has `on`.
     pub commit_sha: Option<String>,
 }
 

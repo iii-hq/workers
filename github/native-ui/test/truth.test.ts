@@ -134,6 +134,18 @@ describe('an issue', () => {
     expect(said()).toEqual(['GitHub took too long to comment on #478. See whether it is there before you do it again'])
     expect(host.prop('comment', 'value')).toBe('Seen.')
   })
+
+  it('so may one that GitHub gave no answer to', async () => {
+    const lost = new HostError('unavailable', 'unavailable: gh: HTTP 502. It may have happened or not')
+    const w = world({ broken: { 'github::issue::comment': lost } })
+    await open('item', { repo: SHOP, number: 478 }, w)
+    await host.type('comment', 'Seen.')
+    await press('comment-send')
+    expect(said()).toEqual([
+      'GitHub gave no answer when it was to comment on #478. See whether it is there before you do it again',
+    ])
+    expect(host.prop('comment', 'value')).toBe('Seen.')
+  })
 })
 
 describe('a run asked for again', () => {

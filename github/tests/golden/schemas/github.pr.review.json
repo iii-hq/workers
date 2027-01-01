@@ -1,25 +1,42 @@
 {
-  "description": "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews. comments puts comments on lines of the diff and sends them with the review as one; with them a comment review needs no body. commit_sha is the commit that was read: an approval or a request for changes then fails with head_moved when a newer one arrived, and nothing is sent.",
+  "description": "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews. comments puts comments on lines of the diff and sends them with the review as one; with them a comment review needs no body. Each has path and line, or on: the line as github::items::files or github::items::read gave it, with its head_sha and version. Every review with on fails with head_moved when a newer commit arrived, and with base_moved when the pull request goes into another branch by now, since the line may be another one then. commit_sha is the commit that was read: an approval or a request for changes then fails with head_moved when a newer one arrived, and nothing is sent. With auto-merge on, an approval can be the last thing it waits for: GitHub merges it then.",
   "function_id": "github::pr::review",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
       "LineComment": {
-        "description": "A comment on lines of a pull request's diff.",
+        "description": "A comment on lines of a pull request's diff: `path` and `line`, or `on`.",
         "properties": {
           "body": {
             "description": "Comment body (markdown).",
             "type": "string"
           },
           "line": {
-            "description": "Its line, in the new file (or in the old one, with `side: LEFT`). It has to be in the diff.",
+            "description": "Its line, in the new file (or in the old one, with `side: LEFT`). It has to be in the diff. Required without `on`.",
             "format": "uint64",
             "minimum": 0.0,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "on": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/On"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "In place of the four above: the line as `github::items::files` or `github::items::read` gave it, with its `head_sha` and `version`. The review fails with `version_needed` without a `version`, with `head_moved` when there is a newer commit, and with `base_moved` when the pull request goes into another branch by now."
           },
           "path": {
-            "description": "File the comment is on.",
-            "type": "string"
+            "description": "File the comment is on. Required without `on`.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "side": {
             "anyOf": [
@@ -43,8 +60,80 @@
           }
         },
         "required": [
-          "body",
-          "line",
+          "body"
+        ],
+        "type": "object"
+      },
+      "On": {
+        "description": "A line of a diff, or several. An added one has `new_line`, a removed one `old_line`, one that is only shown for context both.",
+        "properties": {
+          "head_sha": {
+            "description": "The newest commit when this was read.",
+            "type": "string"
+          },
+          "new_line": {
+            "description": "The line in the file after it.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "old_line": {
+            "description": "The line in the file before the change.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "old_path": {
+            "description": "Its name before, when it moved.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outdated": {
+            "description": "True of a thread whose lines are gone: these are then the ones it was written on, and nothing new can be written there.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "The file, by the name it has now.",
+            "type": "string"
+          },
+          "start_new_line": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "start_old_line": {
+            "description": "The first line, when there are several: `old_line` or `new_line` is then the last one.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "Which diff these lines are of, where the commit alone does not say it: a pull request that goes into another branch has other old lines. Opaque: it goes back as it came.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "head_sha",
           "path"
         ],
         "type": "object"
@@ -86,7 +175,7 @@
         ]
       },
       "commit_sha": {
-        "description": "The commit that was read, by its whole id (default: the newest one). `approve` and `request-changes` fail with the code `head_moved` when a newer one arrived, and nothing is sent. A `comment` stays on this one.",
+        "description": "The commit that was read, by its whole id (default: the newest one). `approve` and `request-changes` fail with the code `head_moved` when a newer one arrived, and nothing is sent. A `comment` stays on this one, unless one of `comments` has `on`.",
         "type": [
           "string",
           "null"

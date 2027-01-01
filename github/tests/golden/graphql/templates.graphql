@@ -1,0 +1,13 @@
+query($owner: String!, $name: String!) {
+  r0: repository(owner: $owner, name: $name) {
+    isBlankIssuesEnabled
+    contactLinks { name about url }
+    pullRequestTemplates { filename body }
+    folder: object(expression: "HEAD:.github/ISSUE_TEMPLATE") { ...Folder }
+  }
+  r1: repository(owner: $owner, name: ".github") {
+    isPrivate
+    folder: object(expression: "HEAD:.github/ISSUE_TEMPLATE") { ...Folder }
+  }
+}
+fragment Folder on Tree { entries { name object { ... on Blob { text isTruncated } } } }

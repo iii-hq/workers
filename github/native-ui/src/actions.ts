@@ -26,15 +26,22 @@ async function send(fn: string, payload: JsonObject, repo: string): Promise<Answ
     changed(repo)
   }
 }
+/** GitHub never said how the write ended: it may be there. */
+const isUnknown = (failed: Problem): boolean => ['timeout', 'unavailable'].includes(failed.code)
+
 const whyNot = ({ code, message }: Problem): string => {
   const { title, detail } = failureText(code, message)
   return ['github_error', 'not_connected', ''].includes(code) ? message : `${title}. ${detail}`
 }
 
-const notDone = (what: string, failed: Problem): void =>
-  failed.code === 'timeout'
-    ? toast(`GitHub took too long to ${what}. See whether it is there before you do it again`)
-    : toast(`Couldn’t ${what}: ${whyNot(failed)}`, 'error')
+const notDone = (what: string, failed: Problem): void => {
+  if (!isUnknown(failed)) {
+    toast(`Couldn’t ${what}: ${whyNot(failed)}`, 'error')
+    return
+  }
+  const why = failed.code === 'timeout' ? 'GitHub took too long to' : 'GitHub gave no answer when it was to'
+  toast(`${why} ${what}. See whether it is there before you do it again`)
+}
 
 /**
  * Calls a write; a failure is a toast that begins with `what`. So is an answer
@@ -209,12 +216,12 @@ export async function merge(r: Ref, way: Way): Promise<Went | null> {
   const item = slot.error() || slot.value()?.late ? null : slot.value()
   const n = `#${r.number}`
   if (item?.card.state === 'MERGED') {
-    if (failed && failed.code !== 'timeout') toast(`${n} is in, but not all of it was done: ${whyNot(failed)}`, 'error')
+    if (failed && !isUnknown(failed)) toast(`${n} is in, but not all of it was done: ${whyNot(failed)}`, 'error')
     else if (said?.unchanged) toast(`${n} was in already`)
     else toast(`${n} is in`, 'success')
     return 'in'
   }
-  if (failed && failed.code !== 'timeout') {
+  if (failed && !isUnknown(failed)) {
     toast(`Couldn’t merge ${n}: ${whyNot(failed)}`, 'error')
     return null
   }
@@ -230,7 +237,7 @@ export async function merge(r: Ref, way: Way): Promise<Went | null> {
   }
   toast(
     item
-      ? `${failed ? 'It took too long, and' : 'GitHub took it, but'} ${n} is not in yet`
+      ? `${failed ? 'GitHub gave no answer, and' : 'GitHub took it, but'} ${n} is not in yet`
       : `Sent, but whether ${n} is in could not be read`,
   )
   return 'unknown'

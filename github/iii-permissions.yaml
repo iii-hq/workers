@@ -3,35 +3,39 @@
 #
 # Read-only queries (list/view/diff/checks/attention/search, and gist
 # revisions/comments) are safe reads and allowed without approval.
-# Mutations (create/edit/merge/comment/reply/review/close/rerun/cancel/workflow
-# run/release create/branch create/commit create, and every gist write) and
-# both escape hatches (github::exec runs arbitrary gh commands; github::api
+# Mutations (create/edit/merge/stack/comment/reply/review/close/reopen/ready/
+# update-branch/reviewers/leave-queue/resolve/comment edit/delete/react/rerun/
+# cancel/workflow run/release create/branch create/commit create, and every gist
+# write) and both escape hatches (github::exec runs any gh command; github::api
 # reaches any REST endpoint including writes) deliberately stay at the
 # needs_approval default. So do github::gist::list and github::gist::view:
 # list returns the links of secret gists, which open without a login, and view
 # their contents.
 # github::on-config-change and github::on-secret-change are internal hooks
 # (configuration reload, a rotated token secret) and are denied.
-# github::on-called and github::pr::on-event are private (only this worker
-# calls them) and observed, never called by agents.
+# github::on-called, github::on-notification, github::pr::on-event,
+# github::issue::on-event and github::items::on-change have no rule: the console
+# gives each chat these denies as its own, and a chat cannot observe what it may
+# not call. All five are private, so no agent can call them.
 #
 # NOTE: the policy the checked-in harness actually loads is the repo-root
-# iii-permissions.yaml, which carries these same rules. This per-worker copy
-# documents the worker's intended posture for other deployments.
+# iii-permissions.yaml. It has no rule for those five events either, so a chat
+# can observe them there. A read that is only here is still asked about there.
+# This per-worker copy documents the worker's intended posture for other
+# deployments.
 version: 1
 
 rules:
   - '!github::webhooks::*'
   - github::pr::event-detail
   - github::pr::watch-status
+  - github::issue::watch-status
   # Read-only webhook prerequisite checklist; enable-http-listener and
   # enable-webhooks change configuration and keep needs_approval.
   - github::setup::webhooks-status
-  # watch, unwatch and recover intentionally retain needs_approval.
+  # watch and unwatch (of both kinds) and recover intentionally retain needs_approval.
   - '!github::on-config-change'
   - '!github::on-secret-change'
-  - '!github::on-called'
-  - '!github::pr::on-event'
   # The iii app's plumbing: the bundle of the native UI, and the names a
   # widget's form offers.
   - '!github::native-ui'
@@ -70,3 +74,17 @@ rules:
   - github::pr::artifact
   - github::pr::artifact-media
   - github::run::failed-log
+  - github::comment::read
+  - github::comment::reactions
+  - github::repo::templates
+  - github::repo::file
+  - github::commit::files
+  # What a page for pull requests or issues reads (src/items).
+  - github::items::sources
+  - github::items::list
+  - github::items::read
+  - github::items::files
+  - github::items::file
+  - github::items::choices
+  - github::items::reports
+  - github::items::report

@@ -5,6 +5,7 @@
 //! the page installs the tunnel worker only after the operator confirms.
 
 use super::*;
+use crate::reads::budget;
 
 pub const TUNNEL_WORKER: &str = "tunnel";
 /// tunnel's default `webhooks` target is http://127.0.0.1:3112.
@@ -56,7 +57,7 @@ pub struct SetupCheck {
 pub struct SetupStatus {
     /// `webhooks.enabled` in the live configuration.
     pub enabled: bool,
-    /// Webhook storage is open in this process (it opens at startup only).
+    /// This process started with webhooks enabled and its storage opened.
     pub active: bool,
     /// Every prerequisite is satisfied.
     pub ready: bool,
@@ -64,10 +65,25 @@ pub struct SetupStatus {
     /// github worker to apply it.
     pub restart_required: bool,
     pub checks: Vec<SetupCheck>,
-    /// Why webhook storage failed to open at startup while enabled; restarting
-    /// will not help until this is fixed.
+    /// Why the stored watches cannot be opened, with or without webhooks;
+    /// restarting will not help until this is fixed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_error: Option<String>,
+    /// What the worker's own looks at GitHub take of the login's hour.
+    #[serde(default)]
+    pub looks: LookPoints,
+}
+
+/// GitHub's points, on the host gh itself uses.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LookPoints {
+    /// Those that the looks have used in this hour.
+    pub used: u64,
+    /// The most they may use: `max_look_points_per_hour`.
+    pub most: u64,
+    /// Why no look is made now, and until when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<String>,
 }
 
 /// How `tunnel::status` failed.
@@ -465,7 +481,8 @@ impl Service {
     }
 
     pub(super) async fn setup_status(&self, _req: SetupStatusRequest) -> Result<SetupStatus> {
-        let live = self.cell.read().await.webhooks.clone();
+        let cfg = self.cell.read().await.clone();
+        let live = &cfg.webhooks;
         let tunnel = match self
             .invoke("tunnel::status", json!({"tunnel_id": live.tunnel_id}))
             .await
@@ -496,16 +513,21 @@ impl Service {
             Err(error) => Err(HttpProbeFailure::NotResponding(error.to_string())),
         };
         let checks = evaluate(&tunnel, &listener);
-        let active = self.store.is_some();
+        let active = self.config.enabled && self.store.get().is_some();
         Ok(SetupStatus {
             enabled: live.enabled,
             active,
             ready: checks.iter().all(|c| c.state == CheckState::Ok),
             restart_required: live.enabled != active,
             checks,
-            storage_error: (live.enabled && !active)
-                .then(|| self.storage_error.clone())
+            storage_error: (self.store.get().is_none() && (live.enabled || self.polls()))
+                .then(|| self.storage_error())
                 .flatten(),
+            looks: LookPoints {
+                used: budget::used(&cfg, None),
+                most: cfg.max_look_points_per_hour,
+                waits: budget::waits(&cfg, None),
+            },
         })
     }
 

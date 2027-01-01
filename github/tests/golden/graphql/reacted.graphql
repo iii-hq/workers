@@ -1,0 +1,11 @@
+query($owner: String!, $name: String!, $id: ID!) {
+  repository(owner: $owner, name: $name) { nameWithOwner }
+  node(id: $id) {
+    ... on Reactable { reactionGroups { content viewerHasReacted } }
+    ... on IssueComment { url repository { nameWithOwner } }
+    ... on PullRequestReview { url repository { nameWithOwner } }
+    ... on PullRequestReviewComment { url repository { nameWithOwner } }
+    ... on Issue { url repository { nameWithOwner } }
+    ... on PullRequest { url repository { nameWithOwner } }
+  }
+}

@@ -1,0 +1,5 @@
+query($i0: ID!, $i1: ID!) {
+  r0: node(id: $i0) { ...Reacted }
+  r1: node(id: $i1) { ...Reacted }
+}
+fragment Reacted on Reactable { reactionGroups { content viewerHasReacted reactors(first: 1) { totalCount } } }

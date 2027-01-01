@@ -46,6 +46,11 @@ async fn what_a_repository_holds_is_in_the_answers_and_nowhere_else() {
             REPORT,
         ),
         (
+            "github::items::report",
+            json!({ "id": "pull_request:github.com/acme/shop#482", "report": "1" }),
+            REPORT,
+        ),
+        (
             "github::run::failed-log",
             json!({ "repo": "acme/shop", "run_id": 482001 }),
             LOG,

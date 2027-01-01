@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,13 +23,27 @@ const STANDS_IN: Duration = Duration::from_secs(6 * 60 * 60);
 const AFTER_FAILURE: Duration = Duration::from_secs(10);
 const AFTER_LIMIT: Duration = Duration::from_secs(60);
 /// The least a read asked to be fresh waits after another one.
-const FRESH_EVERY: Duration = Duration::from_secs(2);
+pub(crate) const FRESH_EVERY: Duration = Duration::from_secs(2);
+
+/// What was asked, and what was written, one after another. It is no time: a
+/// clock can be set back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Order(u64);
+
+impl Order {
+    pub fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::SeqCst))
+    }
+}
 
 /// An answer and when it was read.
 #[derive(Debug)]
 pub(crate) struct Got<T> {
     pub value: Arc<T>,
     pub read_at: DateTime<Utc>,
+    /// What was written before this is in it.
+    pub asked: Order,
     /// Why this is not a new answer, when GitHub did not give one.
     pub late: Option<Problem>,
 }
@@ -39,6 +54,7 @@ impl<T> Clone for Got<T> {
         Self {
             value: self.value.clone(),
             read_at: self.read_at,
+            asked: self.asked,
             late: self.late.clone(),
         }
     }
@@ -48,10 +64,17 @@ impl<T> Got<T> {
     pub fn read_at(&self) -> String {
         self.read_at.to_rfc3339_opts(SecondsFormat::Secs, true)
     }
+
+    /// This older answer for a read that failed, if that passes by itself.
+    pub fn instead_of(&self, error: &Error) -> Option<Self> {
+        passing(error).map(|problem| late(self, &problem))
+    }
 }
 
 struct Slot<T> {
     answer: Option<(Got<T>, Instant, Duration)>,
+    /// When it arrived. It is as old as when it was asked for.
+    came: Option<Instant>,
     /// The last failure, and until when it is not tried again.
     failed: Option<(Problem, Instant)>,
 }
@@ -61,8 +84,8 @@ type Slots<T> = HashMap<String, (Arc<tokio::sync::Mutex<Slot<T>>>, Instant)>;
 /// The answers of one read, by question.
 pub(crate) struct Kept<T> {
     slots: Mutex<Slots<T>>,
-    /// Answers read before this one are no longer new: something was written.
-    since: Mutex<Option<Instant>>,
+    /// Answers asked for before this are no longer new: something was written.
+    since: Mutex<Option<Order>>,
 }
 
 impl<T> Kept<T> {
@@ -76,7 +99,34 @@ impl<T> Kept<T> {
     /// Every next question asks GitHub again. The answers stay for when it
     /// does not answer.
     pub fn forget(&self) {
-        *self.since.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        self.forget_before(Order::next());
+    }
+
+    /// The same for what was asked for before this.
+    pub fn forget_before(&self, order: Order) {
+        let mut since = self.since.lock().unwrap_or_else(|e| e.into_inner());
+        *since = Some(since.map_or(order, |since| since.max(order)));
+    }
+
+    /// The answer to `question` and how old it is, if it may still stand in and
+    /// nothing was written since.
+    pub async fn last(&self, question: &str) -> Option<(Got<T>, Duration)> {
+        let (got, age, written) = self.before(question).await?;
+        (!written).then_some((got, age))
+    }
+
+    /// The same, also when something was written since: that it was, is the last.
+    pub async fn before(&self, question: &str) -> Option<(Got<T>, Duration, bool)> {
+        let slot = {
+            let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            slots.get(question).map(|(slot, _)| slot.clone())
+        }?;
+        let slot = slot.lock().await;
+        let (got, at, _) = slot.answer.as_ref()?;
+        let since = *self.since.lock().unwrap_or_else(|e| e.into_inner());
+        let written = since.is_some_and(|since| since > got.asked);
+        let age = at.elapsed();
+        (age < STANDS_IN).then(|| (got.clone(), age, written))
     }
 
     fn slot(&self, question: &str) -> Arc<tokio::sync::Mutex<Slot<T>>> {
@@ -90,6 +140,7 @@ impl<T> Kept<T> {
         let empty = || {
             let slot = Slot {
                 answer: None,
+                came: None,
                 failed: None,
             };
             (Arc::new(tokio::sync::Mutex::new(slot)), Instant::now())
@@ -103,7 +154,24 @@ impl<T> Kept<T> {
     /// `read` gives with how long that is new. Callers with one question wait
     /// for one read. An answer is as old as the moment it was asked for: what
     /// was written while GitHub answered may not be in it.
+    #[cfg(test)]
     pub async fn get<F, Fut>(&self, question: &str, fresh: bool, read: F) -> Result<Got<T>, Error>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<(T, Duration), Error>>,
+    {
+        self.get_within(question, fresh.then_some(FRESH_EVERY), read)
+            .await
+    }
+
+    /// The same for a caller who says how old a kept answer may be: without
+    /// `within`, as long as the one who read it said that it is new.
+    pub async fn get_within<F, Fut>(
+        &self,
+        question: &str,
+        within: Option<Duration>,
+        read: F,
+    ) -> Result<Got<T>, Error>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<(T, Duration), Error>>,
@@ -114,9 +182,13 @@ impl<T> Kept<T> {
         let now = Instant::now();
         let since = *self.since.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((got, at, new_for)) = &slot.answer {
-            let written = since.is_some_and(|since| since >= *at);
-            let new_for = if fresh { FRESH_EVERY } else { *new_for };
-            if !written && asked.saturating_duration_since(*at) < new_for {
+            let written = since.is_some_and(|since| since > got.asked);
+            let is_new = asked.saturating_duration_since(*at) < within.unwrap_or(*new_for);
+            // GitHub can take longer to answer than a page to ask again because
+            // of what the answer brought.
+            let came = slot.came.map(|came| asked.saturating_duration_since(came));
+            let just_came = within.is_some() && came.is_some_and(|ago| ago < FRESH_EVERY);
+            if !written && (is_new || just_came) {
                 return Ok(got.clone());
             }
         }
@@ -126,15 +198,17 @@ impl<T> Kept<T> {
         {
             return Ok(late(got, problem));
         }
-        let read_at = Utc::now();
+        let (read_at, order) = (Utc::now(), Order::next());
         match read().await {
             Ok((value, new_for)) => {
                 let got = Got {
                     value: Arc::new(value),
                     read_at,
+                    asked: order,
                     late: None,
                 };
                 slot.answer = Some((got.clone(), now, new_for));
+                slot.came = Some(Instant::now());
                 slot.failed = None;
                 Ok(got)
             }
@@ -166,6 +240,7 @@ fn late<T>(got: &Got<T>, problem: &Problem) -> Got<T> {
     Got {
         value: got.value.clone(),
         read_at: got.read_at,
+        asked: got.asked,
         late: Some(problem.clone()),
     }
 }
@@ -211,6 +286,26 @@ mod tests {
         tokio::time::advance(Duration::from_millis(5)).await;
         kept.forget();
         assert_eq!(*kept.get("q", false, read).await.unwrap().value, 4);
+    }
+
+    /// A page hears of a change and asks to be sure, and GitHub takes two seconds
+    /// for each answer: it is the one that brought the change.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_that_took_long_is_shared_when_it_has_just_come() {
+        let kept = Kept::new();
+        let reads = AtomicU32::new(0);
+        let slow = || async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            Ok((reads.fetch_add(1, Ordering::SeqCst), NEW))
+        };
+        kept.get("q", true, slow).await.unwrap();
+        tokio::time::advance(Duration::from_millis(300)).await;
+        assert_eq!(*kept.get("q", true, slow).await.unwrap().value, 0);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(*kept.get("q", true, slow).await.unwrap().value, 1);
+        // Something was written since.
+        kept.forget();
+        assert_eq!(*kept.get("q", true, slow).await.unwrap().value, 2);
     }
 
     /// GitHub had answered before the write, and the answer arrived after it.
@@ -269,5 +364,25 @@ mod tests {
         let out = || async { Err(failure("not_signed_in", "gh auth login")) };
         assert!(kept.get("q", false, out).await.is_err());
         assert!(kept.get("q", false, down).await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_last_answer_says_how_old_it_is() {
+        let kept = Kept::new();
+        let read = || async { Ok((7, NEW)) };
+        kept.get("q", false, read).await.unwrap();
+        tokio::time::advance(NEW).await;
+        let (old, age) = kept.last("q").await.unwrap();
+        assert_eq!(age, NEW);
+        let limit = failure("rate_limited", "x");
+        let old = old.instead_of(&limit).unwrap();
+        assert_eq!((*old.value, old.late.is_some()), (7, true));
+        assert!(old.instead_of(&failure("not_found", "x")).is_none());
+        assert!(kept.last("another").await.is_none());
+        kept.forget();
+        assert!(kept.last("q").await.is_none(), "it was written to");
+        kept.get("q", false, read).await.unwrap();
+        tokio::time::advance(STANDS_IN).await;
+        assert!(kept.last("q").await.is_none(), "it is too old");
     }
 }

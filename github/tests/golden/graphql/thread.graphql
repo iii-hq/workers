@@ -1,0 +1,7 @@
+query($owner: String!, $name: String!, $id: ID!) {
+  repository(owner: $owner, name: $name) { nameWithOwner }
+  node(id: $id) {
+    __typename
+    ... on PullRequestReviewThread { isResolved path line pullRequest { number repository { nameWithOwner } } }
+  }
+}

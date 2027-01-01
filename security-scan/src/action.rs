@@ -24,7 +24,7 @@ pub const FIX_ACTION_FUNCTIONS: [&str; 11] = [
     "github::pr::create",
 ];
 
-pub const ACTION_DENIED_FUNCTIONS: [&str; 15] = [
+pub const ACTION_DENIED_FUNCTIONS: [&str; 16] = [
     "state::*",
     "queue::*",
     "worktree::*",
@@ -34,6 +34,7 @@ pub const ACTION_DENIED_FUNCTIONS: [&str; 15] = [
     "storage::*",
     "database::*",
     "github::pr::merge",
+    "github::pr::stack",
     "github::pr::review",
     "github::pr::edit",
     "github::issue::edit",

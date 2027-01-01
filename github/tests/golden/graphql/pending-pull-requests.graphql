@@ -13,7 +13,7 @@ fragment Checks on StatusCheckRollup {
       __typename
       ... on CheckRun {
         name status conclusion startedAt
-        checkSuite { workflowRun { databaseId event workflow { name } } }
+        checkSuite { app { databaseId } workflowRun { databaseId event workflow { databaseId name } } }
       }
       ... on StatusContext { context state createdAt }
     }

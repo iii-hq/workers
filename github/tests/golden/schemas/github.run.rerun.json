@@ -1,13 +1,22 @@
 {
-  "description": "Rerun a workflow run. failed reruns only the failed jobs.",
+  "description": "Rerun a workflow run. failed reruns only the failed jobs, job_id only that one and the jobs that need it.",
   "function_id": "github::run::rerun",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "failed": {
-        "description": "Rerun only the failed jobs.",
+        "description": "Rerun only the failed jobs. Not with `job_id`.",
         "type": [
           "boolean",
+          "null"
+        ]
+      },
+      "job_id": {
+        "description": "Rerun one job, and the jobs that need it: the `databaseId` that github::run::view gives it, which is also the number of its check.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
           "null"
         ]
       },
@@ -16,15 +25,17 @@
         "type": "string"
       },
       "run_id": {
-        "description": "Workflow run id.",
+        "description": "Workflow run id. Not with `job_id`.",
         "format": "uint64",
         "minimum": 0.0,
-        "type": "integer"
+        "type": [
+          "integer",
+          "null"
+        ]
       }
     },
     "required": [
-      "repo",
-      "run_id"
+      "repo"
     ],
     "title": "RunRerunRequest",
     "type": "object"

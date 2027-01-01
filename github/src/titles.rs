@@ -3,9 +3,29 @@
 
 use serde_json::{Value, json};
 
-const TITLES: [(&str, &str); 77] = [
+const TITLES: [(&str, &str); 106] = [
     ("github::pending", "See what waits for you"),
     ("github::item", "Read one pull request or issue"),
+    ("github::items::sources", "See which accounts can be listed"),
+    (
+        "github::items::list",
+        "List pull requests or issues everywhere",
+    ),
+    ("github::items::read", "Read one item and what can be done"),
+    ("github::items::files", "Read which files an item changes"),
+    (
+        "github::items::file",
+        "Read a file before or after a change",
+    ),
+    (
+        "github::items::choices",
+        "Find people, labels and milestones",
+    ),
+    (
+        "github::items::reports",
+        "List what is attached to a pull request",
+    ),
+    ("github::items::report", "Read one attached report"),
     ("github::info", "See which version runs here"),
     ("github::exec", "Run any gh command"),
     ("github::api", "Call any part of GitHub's API"),
@@ -21,6 +41,12 @@ const TITLES: [(&str, &str); 77] = [
         "github::repo::choices",
         "List a repository's labels and people",
     ),
+    (
+        "github::repo::templates",
+        "See how a new issue should begin",
+    ),
+    ("github::repo::file", "Read a file as it was at a commit"),
+    ("github::commit::files", "See what a commit changes"),
     ("github::pr::list", "List pull requests"),
     ("github::pr::view", "See one pull request"),
     ("github::pr::checks", "See if the checks passed"),
@@ -38,6 +64,7 @@ const TITLES: [(&str, &str); 77] = [
     ("github::pr::review", "Approve, or ask for changes"),
     ("github::pr::dismiss-review", "Take back a review"),
     ("github::pr::ready", "Take a pull request out of draft"),
+    ("github::pr::stack", "Stack a pull request"),
     ("github::pr::merge", "Merge a pull request"),
     (
         "github::pr::disable-auto-merge",
@@ -47,6 +74,15 @@ const TITLES: [(&str, &str); 77] = [
         "github::pr::revert",
         "Open a pull request that undoes another",
     ),
+    ("github::pr::close", "Close a pull request"),
+    ("github::pr::reopen", "Open a pull request again"),
+    (
+        "github::pr::update-branch",
+        "Bring a pull request's branch up to date",
+    ),
+    ("github::pr::reviewers", "Choose who is asked for a review"),
+    ("github::pr::leave-queue", "Leave the merge queue"),
+    ("github::pr::resolve", "Resolve a thread on the code"),
     ("github::pr::artifacts", "List a pull request's artifacts"),
     ("github::pr::artifact", "See one artifact"),
     (
@@ -70,6 +106,18 @@ const TITLES: [(&str, &str); 77] = [
     ("github::issue::close", "Close an issue"),
     ("github::issue::reopen", "Open an issue again"),
     ("github::issue::comment", "Comment on an issue"),
+    ("github::issue::watch", "Watch an issue until it is closed"),
+    ("github::issue::unwatch", "Stop watching an issue"),
+    (
+        "github::issue::watch-status",
+        "See how watching an issue is going",
+    ),
+    ("github::issue::on-event", "Something happened to an issue"),
+    ("github::comment::read", "Read one comment whole"),
+    ("github::comment::edit", "Change what you said"),
+    ("github::comment::delete", "Delete a comment of yours"),
+    ("github::comment::react", "React with an emoji"),
+    ("github::comment::reactions", "See who reacted how"),
     ("github::run::list", "List the latest workflow runs"),
     ("github::run::view", "See one run, step by step"),
     ("github::run::rerun", "Run a workflow again"),
@@ -115,7 +163,12 @@ const TITLES: [(&str, &str); 77] = [
         "github::webhooks::maintain",
         "Clean up old watches and events",
     ),
+    ("github::items::on-change", "Items in a list changed"),
     ("github::on-called", "A GitHub function ran"),
+    (
+        "github::on-notification",
+        "Something new on GitHub concerns you",
+    ),
     (
         "github::pr::on-event",
         "Something happened in a pull request",

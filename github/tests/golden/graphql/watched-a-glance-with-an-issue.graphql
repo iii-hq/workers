@@ -1,0 +1,20 @@
+query($o0: String!, $n0: String!, $p0: Int!, $o1: String!, $n1: String!, $p1: Int!) {
+  rateLimit { cost limit remaining resetAt }
+  r0: repository(owner: $o0, name: $n0) { pullRequest(number: $p0) { ...Glanced } }
+  r1: repository(owner: $o1, name: $n1) { issue(number: $p1) { ...GlancedIssue } }
+}
+fragment Glanced on PullRequest {
+  state isDraft merged updatedAt headRefOid baseRefName mergeable mergeStateStatus
+  autoMergeRequest { mergeMethod } isInMergeQueue mergeQueueEntry { position state }
+  commits(last: 1) { nodes { commit { oid
+    statusCheckRollup { state contexts { ...Counts } }
+    checkSuites(last: 50) { nodes { status conclusion updatedAt } }
+  } } }
+}
+fragment Counts on StatusCheckRollupContextConnection {
+  totalCount checkRunCountsByState { state count } statusContextCountsByState { state count }
+}
+fragment GlancedIssue on Issue {
+  state stateReason updatedAt
+  closers: closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { merged } }
+}

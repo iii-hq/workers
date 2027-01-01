@@ -1,0 +1,11 @@
+query($owner: String!, $name: String!, $commit: GitObjectID!, $path: String!) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $commit) {
+      __typename
+      ... on Commit { file(path: $path) {
+        type mode submodule { gitUrl subprojectCommitOid }
+        object { ... on Blob { oid byteSize isBinary isTruncated text } }
+      } }
+    }
+  }
+}

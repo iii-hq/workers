@@ -1,0 +1,54 @@
+{
+  "description": "Delete one of the signed-in person's own comments, on an issue, a pull request or the code, for good. `was` is the text it has: with another one it is refused with `changed`. Returns the whole text that is gone. A review that was sent can't be deleted.",
+  "function_id": "github::comment::delete",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "node_id": {
+        "description": "The comment, by the `node_id` that github::item gives it.",
+        "type": "string"
+      },
+      "number": {
+        "description": "Number of the issue or pull request it is in.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      },
+      "was": {
+        "description": "The text it has, as github::item gave it, also when that was `cut`.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "node_id",
+      "number",
+      "repo",
+      "was"
+    ],
+    "title": "DeleteRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "body": {
+        "description": "All of its text (markdown).",
+        "type": "string"
+      },
+      "url": {
+        "description": "Where it was.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "body",
+      "url"
+    ],
+    "title": "DeleteResponse",
+    "type": "object"
+  }
+}

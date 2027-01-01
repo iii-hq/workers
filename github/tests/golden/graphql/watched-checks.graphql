@@ -1,0 +1,31 @@
+query($o0: String!, $n0: String!, $p0: Int!) {
+  rateLimit { cost limit remaining resetAt }
+  r0: repository(owner: $o0, name: $n0) { pullRequest(number: $p0) { ...Watched } }
+}
+fragment Watched on PullRequest {
+  number title url state isDraft merged updatedAt headRefOid baseRefName mergeable mergeStateStatus
+  autoMergeRequest { mergeMethod } isInMergeQueue mergeQueueEntry { position state }
+  author { ...By }
+  commits(last: 1) { nodes { commit { oid
+    statusCheckRollup { state contexts(first: 100) { ...Counts ...Contexts } }
+    checkSuites(last: 50) { nodes {
+      status conclusion createdAt updatedAt workflowRun { databaseId runAttempt url event workflow { databaseId name } }
+    } }
+  } } }
+}
+fragment Contexts on StatusCheckRollupContextConnection {
+  pageInfo { hasNextPage endCursor }
+  nodes {
+    __typename
+    ... on CheckRun {
+      databaseId name status conclusion startedAt completedAt url detailsUrl
+      pendingDeploymentRequest { waitTimer currentUserCanApprove }
+      checkSuite { app { databaseId } }
+    }
+    ... on StatusContext { context state targetUrl createdAt updatedAt }
+  }
+}
+fragment Counts on StatusCheckRollupContextConnection {
+  totalCount checkRunCountsByState { state count } statusContextCountsByState { state count }
+}
+fragment By on Actor { __typename login }

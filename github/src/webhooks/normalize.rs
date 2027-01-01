@@ -27,6 +27,8 @@ pub fn snapshot(pr: &Value, previous: &Snapshot) -> Result<Snapshot> {
     let mut next = previous.clone();
     if next.head_sha.as_deref() != Some(head) {
         next.ci.clear();
+        next.conflicting = None;
+        next.needs_rebase = None;
     }
     next.head_sha = Some(head.into());
     next.state = Some(state.into());
@@ -35,6 +37,16 @@ pub fn snapshot(pr: &Value, previous: &Snapshot) -> Result<Snapshot> {
         .get("updated_at")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    // GitHub works both out after it was asked: until then the last answer holds.
+    let merge = pr.get("mergeable_state").and_then(Value::as_str);
+    if merge == Some("dirty") {
+        next.conflicting = Some(true);
+    } else if let Some(mergeable) = pr.get("mergeable").and_then(Value::as_bool) {
+        next.conflicting = Some(!mergeable);
+    }
+    if let Some(merge) = merge.filter(|merge| *merge != "unknown") {
+        next.needs_rebase = Some(merge == "behind");
+    }
     Ok(next)
 }
 
@@ -63,7 +75,7 @@ pub fn number(body: &Value) -> Option<u64> {
         .and_then(Value::as_u64)
 }
 pub fn relevant(watch: &Watch, inbox: &Inbox) -> bool {
-    if !watch.live() || watch.spec.repo != inbox.repo {
+    if !watch.hooked() || watch.spec.repo != inbox.repo {
         return false;
     }
     match inbox.event.as_str() {
@@ -79,13 +91,30 @@ pub fn relevant(watch: &Watch, inbox: &Inbox) -> bool {
     }
 }
 
+/// Whether what `stop_on` waits for has happened. One that is closed without a
+/// merge can be opened again.
+pub(super) fn done(now: &Snapshot, stop_on: StopOn) -> bool {
+    now.merged || (stop_on == StopOn::Closed && now.state.as_deref() == Some("closed"))
+}
 pub fn finish_if_needed(w: &mut Watch) -> bool {
-    let done = w.snapshot.merged
-        || (w.spec.stop_on == StopOn::Closed && w.snapshot.state.as_deref() == Some("closed"));
+    let done = done(&w.snapshot, w.spec.stop_on);
     if done {
-        w.status = WatchState::Completed;
+        w.end(super::ends::StoppedBecause::Done);
     }
     done
+}
+
+/// The state of the pull request as an event: the last one when it is over.
+pub fn state_event(w: &mut Watch) -> PrEvent {
+    let final_event = finish_if_needed(w);
+    let kind = if w.snapshot.merged {
+        "merged"
+    } else if final_event {
+        "closed"
+    } else {
+        "snapshot"
+    };
+    make_event(w, w.spec.topic.category(), kind, "snapshot", 0, final_event)
 }
 
 pub fn normalize(w: &mut Watch, inbox: &Inbox, current: Snapshot) -> Option<PrEvent> {
@@ -153,7 +182,7 @@ pub fn normalize(w: &mut Watch, inbox: &Inbox, current: Snapshot) -> Option<PrEv
             .unwrap_or("")
             .to_owned();
         let key = format!("{}:{entity}", inbox.event);
-        let ci = CiEntity {
+        let mut ci = CiEntity {
             name: text(item, "name").or_else(|| text(item, "context")),
             html_url: text(item, "html_url")
                 .or_else(|| text(item, "details_url"))
@@ -163,15 +192,21 @@ pub fn normalize(w: &mut Watch, inbox: &Inbox, current: Snapshot) -> Option<PrEv
             conclusion: item["conclusion"].as_str().map(str::to_owned),
             attempt,
             updated_at,
+            trigger: (inbox.event == "workflow_run")
+                .then(|| text(item, "event"))
+                .flatten(),
+            source: source(item),
         };
-        if let Some(old) = w.snapshot.ci.get(&key)
-            && (old.attempt > ci.attempt
+        if let Some(old) = w.snapshot.ci.get_mut(&key) {
+            share_source(old, &mut ci);
+            if old.attempt > ci.attempt
                 || (old.attempt == ci.attempt
                     && (old.updated_at > ci.updated_at
                         || (old.status == "completed" && ci.status != "completed")))
-                || old == &ci)
-        {
-            return None;
+                || *old == ci
+            {
+                return None;
+            }
         }
         w.snapshot.ci.insert(key, ci);
     } else if cat == Category::Comments || cat == Category::Reviews {
@@ -204,7 +239,22 @@ pub fn normalize(w: &mut Watch, inbox: &Inbox, current: Snapshot) -> Option<PrEv
         false,
     );
     event.detail = event_detail(inbox);
+    event.changed_at = text(&body["comment"], "updated_at");
     Some(event)
+}
+/// A comment or a review that a look found beside the state. It never ends the
+/// watch, also not one whose pull request or issue was closed at the look before
+/// and that is asked for again with `stop_on: closed`: what this look says of the
+/// state does.
+pub fn written(w: &mut Watch, inbox: &Inbox) -> Option<PrEvent> {
+    let state = w.snapshot.state.take();
+    let current = w.snapshot.clone();
+    let mut event = normalize(w, inbox, current);
+    if let Some(event) = &mut event {
+        event.snapshot.state.clone_from(&state);
+    }
+    w.snapshot.state = state;
+    event
 }
 pub fn make_event(
     w: &Watch,
@@ -231,6 +281,7 @@ pub fn make_event(
     PrEvent {
         event_id: hex::encode(Sha256::digest(&key)),
         watch_id: w.spec.watch_id.clone(),
+        topic: w.spec.topic,
         repo: w.spec.repo.clone(),
         number: w.spec.number,
         category,
@@ -239,8 +290,20 @@ pub fn make_event(
         attempt,
         snapshot: w.snapshot.clone(),
         final_event,
+        changed_at: None,
         detail: EventDetail::default(),
     }
+}
+/// Gives both the source that one of them has: an older version did not store it,
+/// and GitHub can keep it back. That alone is no news.
+pub(super) fn share_source(old: &mut CiEntity, now: &mut CiEntity) {
+    now.source = now.source.or(old.source);
+    old.source = now.source;
+}
+/// The app of a check, or the workflow of a run.
+fn source(item: &Value) -> Option<u64> {
+    let id = item["app"]["id"].as_u64();
+    id.or_else(|| item["workflow_id"].as_u64())
 }
 fn text(item: &Value, field: &str) -> Option<String> {
     item.get(field).and_then(Value::as_str).map(str::to_owned)
@@ -286,12 +349,13 @@ pub fn persist_event(data: &mut Data, event: PrEvent, source: &str) {
     );
 }
 
+/// Answers the event's final id.
 pub fn persist_event_with_policy(
     data: &mut Data,
     mut event: PrEvent,
     source: &str,
     policy: &super::notifications::NotificationPolicy,
-) {
+) -> String {
     event.event_id = hex::encode(Sha256::digest(format!("{}:{source}", event.event_id)));
     let now = chrono::Utc::now().timestamp_millis();
     data.event_history
@@ -309,5 +373,25 @@ pub fn persist_event_with_policy(
             &super::notifications::effective(&sub, policy),
             now,
         );
+    }
+    // The state is what `watch` answers; it is nobody's news later.
+    if event.kind != "snapshot" {
+        super::held::keep(data, &event.watch_id, &event.event_id);
+    }
+    event.event_id
+}
+/// Stores what the pull request as a whole came to: what `standing::news` just
+/// said of its watch.
+pub(crate) fn persist_standing(
+    data: &mut Data,
+    events: Vec<PrEvent>,
+    policy: &super::notifications::NotificationPolicy,
+) {
+    for event in events {
+        let Some(w) = data.watches.get(&event.watch_id) else {
+            continue;
+        };
+        let source = w.standing.source();
+        persist_event_with_policy(data, event, &source, policy);
     }
 }

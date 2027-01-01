@@ -11,8 +11,9 @@ use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
 use super::gh::{args, classify, failure, push_host, run};
-use super::kept::{Got, Kept};
+use super::kept::{FRESH_EVERY, Got, Kept};
 use crate::config::Config;
+use crate::functions::steps::KILLED;
 use crate::token::{self, Token};
 
 /// How long the token of a login stands before gh is asked again: a video
@@ -64,7 +65,7 @@ fn remember<T>(known: &mut HashMap<String, (T, Instant)>, key: String, value: T)
     known.insert(key, (value, Instant::now()));
 }
 
-fn digest(parts: &[&str]) -> String {
+pub(crate) fn digest(parts: &[&str]) -> String {
     let mut hash = Sha256::new();
     for part in parts {
         hash.update((part.len() as u64).to_le_bytes());
@@ -113,6 +114,10 @@ async fn find(cfg: &Config, host: Option<&str>, now: bool) -> Result<Account, Er
     let mut args = args(["auth", "token"]);
     push_host(&mut args, host);
     let out = run(cfg, &args, None).await?;
+    if out.exit_code.is_none() {
+        // Something killed it. That says nothing about who is signed in.
+        return Err(failure("github_error", KILLED));
+    }
     let token = out.stdout.trim();
     let token = (out.exit_code == Some(0) && !token.is_empty()).then(|| token.to_string());
     let account = Account {
@@ -155,6 +160,11 @@ pub(crate) fn changed() -> Error {
     )
 }
 
+/// What `kept` has the answer to `of` under, for this account.
+pub(crate) fn question(account: &Account, of: &Value) -> String {
+    format!("{}\n{of}", account.key)
+}
+
 /// The answer to `of` that `kept` has for the account gh runs as now, or what
 /// `read` gives. An answer is only kept for the account it was read with.
 pub(crate) async fn answered<T, F, Fut>(
@@ -169,7 +179,24 @@ where
     F: Fn() -> Fut,
     Fut: Future<Output = Result<(T, Duration), Error>>,
 {
-    answered_or(&Mutex::new(None), kept, cfg, host, of, fresh, read).await
+    let within = fresh.then_some(FRESH_EVERY);
+    answered_within(kept, cfg, host, of, within, read).await
+}
+
+/// [`answered`] for a caller who says how old a kept answer may be.
+pub(crate) async fn answered_within<T, F, Fut>(
+    kept: &Kept<T>,
+    cfg: &Config,
+    host: Option<&str>,
+    of: &Value,
+    within: Option<Duration>,
+    read: F,
+) -> Result<Got<T>, Error>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<(T, Duration), Error>>,
+{
+    answered_or(&Mutex::new(None), kept, cfg, host, of, within, read).await
 }
 
 /// The same for a `read` that, when it fails, leaves in `part` what it has of
@@ -181,7 +208,7 @@ pub(crate) async fn answered_or<T, F, Fut>(
     cfg: &Config,
     host: Option<&str>,
     of: &Value,
-    fresh: bool,
+    within: Option<Duration>,
     read: F,
 ) -> Result<Got<T>, Error>
 where
@@ -192,9 +219,9 @@ where
     let mut account = account(cfg, host).await?;
     let mut tries = 0;
     loop {
-        let question = format!("{}\n{of}", account.key);
+        let question = question(&account, of);
         let got = kept
-            .get(&question, fresh, || async {
+            .get_within(&question, within, || async {
                 let answer = read().await;
                 let same = find(cfg, host, true).await.map(|a| a.key == account.key);
                 if !matches!(same, Ok(true)) {
@@ -216,6 +243,8 @@ where
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::functions::steps::unsent;
+    use crate::items::format::ProblemCode;
     use std::os::unix::fs::PermissionsExt;
 
     /// On an enterprise host too, where gh passes GH_TOKEN over.
@@ -248,6 +277,31 @@ mod tests {
         }
     }
 
+    /// Such as by a computer that runs out of memory. Nobody is signed out by it,
+    /// and the next one who asks gets the answer.
+    #[tokio::test]
+    async fn a_gh_that_was_killed_signs_nobody_out() {
+        let folder = tempfile::tempdir().unwrap();
+        let gh = folder.path().join("gh");
+        let killed = r#"[ -e "$0.up" ] && echo gho_ana || kill -9 $$"#;
+        std::fs::write(&gh, format!("#!/bin/sh\n{killed}\n")).unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cfg = Config {
+            gh_executable: gh.to_str().unwrap().into(),
+            token: String::new(),
+            ..Config::default()
+        };
+        let got = crate::items::sources::sources(&cfg).await.unwrap();
+        let problem = got.sources[0].problem.as_ref().unwrap();
+        assert_eq!(problem.code, ProblemCode::Unavailable, "{problem:?}");
+        // A write that looked first never went out.
+        let unsent = account_now(&cfg, None).await.map_err(unsent);
+        assert!(unsent.is_err_and(|e| e.to_string().contains("Nothing was sent")));
+        std::fs::write(folder.path().join("gh.up"), "").unwrap();
+        let account = account(&cfg, None).await.unwrap();
+        assert_eq!(account.token.as_deref(), Some("gho_ana"));
+    }
+
     /// Whose the answer is could not be asked: neither it nor a part of it is
     /// anybody's.
     #[tokio::test]
@@ -271,7 +325,7 @@ mod tests {
                 Err::<(i32, Duration), _>(failure("offline", "error connecting to api.github.com"))
             };
             let of = Value::from(gone);
-            let got = answered_or(&part, &kept, &cfg, None, &of, false, read).await;
+            let got = answered_or(&part, &kept, &cfg, None, &of, None, read).await;
             let Err(Error::Remote { code, .. }) = got else {
                 panic!("it was answered");
             };
