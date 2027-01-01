@@ -46,26 +46,35 @@ describe('a key pasted into the draft', () => {
     expect(strip()?.textContent).toContain('NPM_TOKEN')
   })
 
-  it('only passes through where no agent could ask for it', async () => {
+  it('is text where no agent could ask for it', async () => {
     await render({ keepsKeysOut: false })
     await paste(NPM)
     expect(strip()).toBeNull()
     expect(editor().textContent).toBe(NPM)
-    await render()
-    await act(async () => {
-      editor().dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'V',
-          shiftKey: true,
-          metaKey: true,
-          bubbles: true,
-        }),
-      )
-    })
-    await paste(OTHER)
-    expect(strip()?.textContent).toContain('NPM_TOKEN')
-    expect(editor().textContent).not.toContain(OTHER)
   })
+
+  it.each(['metaKey', 'ctrlKey'])(
+    'pastes as text once with %s + Shift + V',
+    async (modifier) => {
+      await render()
+      await act(async () => {
+        editor().dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'V',
+            shiftKey: true,
+            [modifier]: true,
+            bubbles: true,
+          }),
+        )
+      })
+      await paste(OTHER)
+      expect(strip()).toBeNull()
+      expect(editor().textContent).toContain(OTHER)
+      await paste(NPM)
+      expect(strip()?.textContent).toContain('NPM_TOKEN')
+      expect(editor().textContent).not.toContain(NPM)
+    },
+  )
 
   it('holds the send until it is decided, and says so', async () => {
     await render({ initialText: 'publish it' })
@@ -73,7 +82,9 @@ describe('a key pasted into the draft', () => {
     expect(strip()?.querySelector('[role=alert]')).toBeNull()
     await press('send message')
     expect(onSubmit).not.toHaveBeenCalled()
-    expect(strip()?.querySelector('[role=alert]')?.textContent).toMatch(/^Keep/)
+    expect(strip()?.querySelector('[role=alert]')?.textContent).toBe(
+      'Keep the key out of the chat, paste it as it is or remove it, then send.',
+    )
     await press('Keep out of the chat')
     await press('send message')
     expect(onSubmit).toHaveBeenCalledOnce()
@@ -114,6 +125,17 @@ describe('a key pasted into the draft', () => {
     mountPane()
     await render()
     expect(strip()?.textContent).toContain('NPM_TOKEN')
+  })
+
+  it('goes into the draft only after a second yes', async () => {
+    await render()
+    await paste(NPM)
+    await press('NPM_TOKEN')
+    await press('Paste as is')
+    expect(editor().textContent).toBe('')
+    await press('Paste as is')
+    expect(editor().textContent).toContain(NPM)
+    expect(strip()).toBeNull()
   })
 
   it('keeps keys out of the editor history and saved text', async () => {
@@ -175,7 +197,9 @@ it('offers no keeping once the agent is one that cannot ask', async () => {
   expect(strip()?.textContent).toContain("This agent can't ask for a secret")
   expect(() => button('Keep out of the chat')).toThrow()
   await press('send message')
-  expect(strip()?.textContent).toContain('Remove the key, then send.')
+  expect(strip()?.querySelector('[role=alert]')?.textContent).toBe(
+    'Paste the key as it is or remove it, then send.',
+  )
 })
 
 it('is caught before it is known whether the agent can ask', async () => {
@@ -218,15 +242,17 @@ it('knows a key it has: pasted twice, and pasted again after it was kept', async
   expect(strip()?.textContent).toContain('already called NPM_TOKEN')
 })
 
-it('forgets both pending and kept keys after an hour', async () => {
+it('starts the hour only when the key is kept', async () => {
   vi.useFakeTimers()
   await render()
   await paste(NPM)
+  act(() => vi.advanceTimersByTime(KEPT_MS))
+  expect(strip()?.textContent).toContain('NPM_TOKEN')
   await press('Keep out of the chat')
   await paste(OTHER)
   act(() => vi.advanceTimersByTime(KEPT_MS - 1000))
   expectKept('NPM_TOKEN', NPM)
   act(() => vi.advanceTimersByTime(1000))
-  expect(strip()).toBeNull()
+  expect(strip()?.textContent).toContain('NPM_TOKEN')
   expect(document.querySelector('[data-kept-key]')).toBeNull()
 })

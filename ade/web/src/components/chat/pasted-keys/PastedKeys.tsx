@@ -45,6 +45,7 @@ interface PastedKeysProps {
   readonly note: string | null
   readonly onKeep: () => void
   readonly onRemove: (id: number) => void
+  readonly onPlain: (id: number) => void
   readonly onRename: (id: number, name: string) => void
   readonly onReplace: (id: number) => void
 }
@@ -107,7 +108,8 @@ export function PastedKeys(props: PastedKeysProps) {
       </div>
       {canKeep === false ? (
         <p className="text-ink-faint">
-          This agent can't ask for a secret. Remove the key to send.
+          This agent can't ask for a secret. Paste the key as it is or remove
+          it.
         </p>
       ) : doubled.size > 0 ? (
         <p className="text-ink-faint">
@@ -131,11 +133,39 @@ function KeyDetails(
   },
 ) {
   const { item, doubled } = props
+  const [confirming, setConfirming] = useState(false)
   const [name, setName] = useState(item.name)
   const wanted = name.trim().toUpperCase()
   const problem =
     wanted === item.name ? null : pastedNameProblem(wanted, props.takenNames)
   const canRename = wanted !== item.name && problem === null
+  if (confirming) {
+    return (
+      <>
+        <p>
+          The whole key goes into your draft, and into the chat if you send it.
+        </p>
+        <div className="flex flex-wrap justify-end gap-1">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => setConfirming(false)}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="destructive"
+            onClick={() => props.onPlain(item.id)}
+          >
+            Paste as is
+          </Button>
+        </div>
+      </>
+    )
+  }
   return (
     <>
       <div className="flex items-center gap-1">
@@ -187,8 +217,8 @@ function KeyDetails(
       ) : null}
       {props.canKeep !== false ? (
         <p className="text-ink-faint">
-          Only the name goes into the message. The key stays in this tab for up
-          to an hour.
+          Keep the key out of the chat to put only its name in the message.
+          Kept keys stay in this tab for up to an hour.
         </p>
       ) : null}
       <div className="flex flex-wrap justify-between gap-1">
@@ -199,6 +229,14 @@ function KeyDetails(
           onClick={() => props.onRemove(item.id)}
         >
           Remove
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          onClick={() => setConfirming(true)}
+        >
+          Paste as is
         </Button>
       </div>
     </>

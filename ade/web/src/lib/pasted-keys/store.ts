@@ -19,7 +19,8 @@ export const KEPT_MS = 60 * 60 * 1000
 const EMPTY: Chat = { pending: [], kept: [] }
 const chats = new Map<string, Chat>()
 // Only the chips go into React snapshots. Removing a chip releases its value.
-const values = new Map<number, { value: string; until: number }>()
+type StoredKey = { value: string } & ({ text: string } | { until: number })
+const values = new Map<number, StoredKey>()
 const listeners = new Set<() => void>()
 let lastId = 0
 let sweep: ReturnType<typeof setTimeout> | undefined
@@ -41,9 +42,9 @@ export function usePastedKeys(sessionId: string): Chat {
   )
 }
 
-function remember(name: string, value: string): KeyChip {
+function remember(name: string, key: StoredKey): KeyChip {
   const id = ++lastId
-  values.set(id, { value, until: Date.now() + KEPT_MS })
+  values.set(id, key)
   return { id, name }
 }
 
@@ -64,20 +65,14 @@ function sweepKeys() {
   const now = Date.now()
   let next = Number.POSITIVE_INFINITY
   function current({ id }: KeyChip) {
-    const until = values.get(id)?.until ?? 0
-    if (until <= now) return false
-    next = Math.min(next, until)
+    const key = values.get(id)
+    if (!key || !('until' in key) || key.until <= now) return false
+    next = Math.min(next, key.until)
     return true
   }
   for (const [sessionId, chat] of chats) {
-    const pending = chat.pending.filter(current)
     const kept = chat.kept.filter(current)
-    if (
-      pending.length !== chat.pending.length ||
-      kept.length !== chat.kept.length
-    ) {
-      change(sessionId, { pending, kept })
-    }
+    if (kept.length !== chat.kept.length) change(sessionId, { kept })
   }
   if (Number.isFinite(next)) sweep = setTimeout(sweepKeys, next - now)
 }
@@ -92,12 +87,19 @@ export function addPastedKeys(sessionId: string, keys: readonly PastedLine[]) {
     )
     if (twice) continue
     pending.push({
-      ...remember(key.name, key.value),
+      ...remember(key.name, { value: key.value, text: key.text }),
       ending: key.value.slice(-4),
     })
   }
   change(sessionId, { pending })
-  sweepKeys()
+}
+
+export function takePastedText(sessionId: string, id: number) {
+  if (!chatOf(sessionId).pending.some((key) => key.id === id)) return
+  const key = values.get(id)
+  if (!key || !('text' in key)) return
+  removePastedKey(sessionId, id)
+  return key.text
 }
 
 export function removePastedKey(sessionId: string, id: number) {
@@ -142,14 +144,22 @@ export function keepPastedKeys(sessionId: string): string[] {
   const chat = chatOf(sessionId)
   if (doubledNames(chat).size > 0) return []
   const kept = new Map(chat.kept.map((key) => [key.name, key]))
-  for (const { name, id } of chat.pending) kept.set(name, { name, id })
+  const until = Date.now() + KEPT_MS
+  for (const { name, id } of chat.pending) {
+    const key = values.get(id)
+    if (!key) continue
+    values.set(id, { value: key.value, until })
+    kept.set(name, { name, id })
+  }
   change(sessionId, { pending: [], kept: [...kept.values()] })
+  sweepKeys()
   return chat.pending.map(({ name }) => name)
 }
 
 export function keepSecret(sessionId: string, name: string, value: string) {
   const kept = chatOf(sessionId).kept.filter((key) => key.name !== name)
-  change(sessionId, { kept: [...kept, remember(name, value)] })
+  const key = remember(name, { value, until: Date.now() + KEPT_MS })
+  change(sessionId, { kept: [...kept, key] })
   sweepKeys()
 }
 

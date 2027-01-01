@@ -5,8 +5,10 @@
 
 import {
   type ClipboardEvent as ReactClipboardEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
+  useRef,
   useState,
 } from 'react'
 import {
@@ -23,13 +25,18 @@ import {
   removePastedKey,
   renamePastedKey,
   replaceWithPastedKey,
+  takePastedText,
   usePastedKeys,
 } from '@/lib/pasted-keys/store'
 import { AddSecretDialog } from './AddSecretDialog'
 import { KeptKeys } from './KeptKeys'
 import { PastedKeys } from './PastedKeys'
 
-const SEND_NOTE = 'Keep the key out of the chat or remove it, then send.'
+/** How long after its keys a "paste as text" may arrive. */
+const PASTE_AS_TEXT_MS = 1000
+
+const SEND_NOTE =
+  'Keep the key out of the chat, paste it as it is or remove it, then send.'
 
 interface Options {
   /** The composer's root, inside its chat's pane. */
@@ -85,6 +92,7 @@ export function usePastedKeysInDraft({
   /** Goes on the shell, so it is heard before the editor is. */
   capture: {
     onPasteCapture: (event: ReactClipboardEvent) => void
+    onKeyDownCapture: (event: ReactKeyboardEvent) => void
   }
   /** True when a key is still undecided: nothing is sent, and the strip says why. */
   holdsSend: () => boolean
@@ -97,10 +105,24 @@ export function usePastedKeysInDraft({
   const [adding, setAdding] = useState<string | null>(null)
   // It doesn't come back by itself when the agent changes again.
   if (adding !== null && (!enabled || adding !== sessionId)) setAdding(null)
+  const asTextUntil = useRef(0)
+
+  const onKeyDownCapture = (event: ReactKeyboardEvent) => {
+    if (
+      event.shiftKey &&
+      (event.metaKey || event.ctrlKey) &&
+      (event.code === 'KeyV' || event.key?.toLowerCase() === 'v')
+    ) {
+      asTextUntil.current = Date.now() + PASTE_AS_TEXT_MS
+    }
+  }
+
   const onPasteCapture = (event: ReactClipboardEvent) => {
+    const asText = Date.now() < asTextUntil.current
+    asTextUntil.current = 0
     const { target } = event
     // Not known yet counts as yes: once in the draft, the key is saved with it.
-    if (enabled === false || sessionId === '') return
+    if (enabled === false || sessionId === '' || asText) return
     // Also hears what is pasted into its menus, which are drawn elsewhere.
     if (!(target instanceof Element) || !shell.current?.contains(target)) return
     const editor = target.closest('[contenteditable="true"]')
@@ -143,10 +165,14 @@ export function usePastedKeysInDraft({
             ? null
             : enabled !== false
               ? SEND_NOTE
-              : 'Remove the key, then send.'
+              : 'Paste the key as it is or remove it, then send.'
         }
         onKeep={() => refer(keepPastedKeys(sessionId))}
         onRemove={(id) => removePastedKey(sessionId, id)}
+        onPlain={(id) => {
+          const text = takePastedText(sessionId, id)
+          if (text !== undefined) append(text)
+        }}
         onRename={(id, name) => renamePastedKey(sessionId, id, name)}
         onReplace={(id) => replaceWithPastedKey(sessionId, id)}
       />
@@ -181,7 +207,7 @@ export function usePastedKeysInDraft({
     strip,
     addSecret:
       enabled && sessionId !== '' ? () => setAdding(sessionId) : undefined,
-    capture: { onPasteCapture },
+    capture: { onPasteCapture, onKeyDownCapture },
     holdsSend: () => {
       if (pending.length === 0) return false
       setRefusedWith(pending)
