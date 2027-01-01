@@ -51,6 +51,7 @@ pub mod stream;
 pub mod subagents;
 pub mod surface;
 pub mod switch;
+pub mod tell;
 pub mod terminals;
 pub mod turns;
 pub mod util;

@@ -78,8 +78,13 @@ pub struct Deps {
     /// Timers and registry-absence marks of turns other harnesses run; see
     /// [`crate::functions::ext_turn`].
     pub ext_turns: crate::functions::ext_turn::ExtTurns,
+    /// This harness's own connection, once proven; see [`crate::calling_chat`].
+    pub own_connection: crate::calling_chat::OwnConnection,
     /// What waits on a person, across sessions; see [`crate::needs_you`].
     pub needs_you: crate::needs_you::NeedsYou,
+    /// The private forms agents asked a person to fill in; see
+    /// [`crate::private_form`].
+    pub private_forms: crate::private_form::Forms,
     /// The jobs `shell::exec_bg` left running, by conversation; see
     /// [`crate::background`].
     pub background: crate::background::Background,
@@ -138,7 +143,9 @@ impl Deps {
             compactions: crate::compaction::Compactions::default(),
             routes: crate::functions::harnesses::Routes::default(),
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
+            own_connection: crate::calling_chat::OwnConnection::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
+            private_forms: crate::private_form::Forms::default(),
             background: crate::background::Background::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),
             consults: crate::side_chat::consult::Consults::default(),
@@ -192,7 +199,7 @@ impl Deps {
 
     pub async fn session(&self) -> SessionClient {
         let cfg = self.cfg().await;
-        SessionClient::new(self.iii.clone(), cfg.session_timeout_ms)
+        SessionClient::of(self, cfg.session_timeout_ms)
     }
 
     pub async fn context(&self) -> ContextClient {
