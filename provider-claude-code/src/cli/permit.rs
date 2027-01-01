@@ -2287,6 +2287,52 @@ esac
         }
     }
 
+    // Prevents: a second card for the same question, about a file in a linked
+    // folder: Claude Code (2.1.358) writes where it really is under its path.
+    #[tokio::test]
+    async fn a_file_in_a_linked_folder_gets_no_second_card() {
+        let rule = "\u{254C}".repeat(40);
+        let outside =
+            "This will modify /srv/shared/billing.ts (outside working directory) via a symlink";
+        for (note, path, second) in [
+            (
+                "Symlink target: /w/shared/billing.ts",
+                "/w/src/billing.ts",
+                false,
+            ),
+            (outside, "/w/src/billing.ts", false),
+            (outside, "/w/src/retry.ts", true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let w = worker(root);
+            let shown = format!(
+                "Edit file\r\n src/billing.ts\r\n {note}\r\n{rule}\r\n 1 +const A = 5;\r\n{rule}"
+            );
+            std::fs::write(root.join("held"), shown).unwrap();
+            attached(&w).await;
+            let call = json!({ "file_path": path });
+            w.note_asked("c1", "cc_p_1", "Edit", &call, "Edit the file");
+            w.with("c1", |s| {
+                s.hooks_in_flight += 1;
+                s.asks.push((
+                    "cc_p_1".into(),
+                    crate::cli::sess::Pending {
+                        request: json!({}),
+                        tx: None,
+                    },
+                ))
+            });
+            for _ in 0..8 {
+                w.terminal_tick().await;
+                tokio::time::sleep(Duration::from_millis(TERM_AFTER_MS / 4)).await;
+            }
+            let opened = w.with("c1", |s| s.term_card.is_some());
+            assert_eq!(opened, Some(second), "{path}, {note}");
+            w.stop();
+        }
+    }
+
     // Prevents: a harness that opens no card beside one that waits asked for
     // one every few seconds, and the dialog left without its options once the
     // other card is answered.

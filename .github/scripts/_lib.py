@@ -422,6 +422,11 @@ def sync_lock_self_version(lock_path: Path, name: str, new_version: str) -> bool
     return lock_path.read_text() != before
 
 
+# Not published yet, and linted and tested like the workers that are. Every other
+# unpublished one is deprecated, and no longer tested.
+UNRELEASED_WORKERS = frozenset({"widgets"})
+
+
 @dataclass(frozen=True)
 class WorkerSpec:
     """One entry from the private release catalog.

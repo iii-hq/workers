@@ -31,6 +31,8 @@ mod page_ratio;
 mod previews;
 #[path = "support/private_home.rs"]
 mod private_home;
+#[path = "native_viewer/recording.rs"]
+mod recording;
 #[path = "support/required.rs"]
 mod required;
 #[path = "native_viewer/steps.rs"]
@@ -1872,6 +1874,63 @@ const VIEWER: &str = r#"(async (sdp, codec) => {
     })
     return pc.localDescription.sdp
 })"#;
+
+/// A picture asked for before a page that turns got there is cut out of the page as
+/// it was, at the size of the new one. Where the page's own picture is then lost and
+/// the page rests, nothing else would come: it is asked for until it did.
+#[tokio::test]
+async fn a_page_at_rest_that_turned_is_not_shown_as_it_was() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let watcher = open(&client, &serve_html(STATIC_PAGE)).await;
+    let id = open(&client, &serve_html(STATIC_PAGE)).await;
+    let resize = |width: u32, height: u32| json!({ "session_id": id, "width": width, "height": height, "fit": true });
+    call(&client, "browser::resize", resize(996, 500)).await;
+    let viewer = json!({
+        "session_id": id, "viewer_id": "v", "scale": 1,
+        "screen_width": 1600, "screen_height": 1000,
+    });
+    let offer = call(&client, "browser::stream::start", viewer).await;
+    let sdp = evaluate(&client, &watcher, &format!("{VIEWER}({})", offer["sdp"])).await;
+    let answer = json!({ "session_id": id, "viewer_id": "v", "sdp": sdp });
+    call(&client, "browser::stream::answer", answer).await;
+    wait_for(&client, &watcher, "window.wide === 996").await;
+
+    // The capture gets there first, and what the page paints as it turns is lost: its
+    // pictures of the first 200 ms (`more` is the time of one sent again).
+    let ahead = "(async () => { const [{ tabId }] = captures.values(), named = trulyNamed;\
+        let turned = null;\
+        globalThis.trulyNamed = async (frame, ...more) => {\
+            if (more.length || frame.codedWidth > frame.codedHeight) return named(frame, ...more);\
+            turned ??= performance.now();\
+            return performance.now() - turned < 200 ? null : named(frame) };\
+        await onTab(tabId, () => resizeCapture(tabId, { width: 376, height: 756 })) })()";
+    in_host(&h, ahead).await;
+    wait_for(
+        &client,
+        &watcher,
+        "window.wide === 376 && window.high === 756",
+    )
+    .await;
+    call(&client, "browser::resize", resize(376, 756)).await;
+    // 400 down is in the second stripe, a blue one, and in the first of the page as it
+    // was, a red one: 400 of 756 are 264 of 500.
+    let blue = "(async () => {
+        const track = pc.getReceivers()[0].track.clone()
+        const reader = new MediaStreamTrackProcessor({ track }).readable.getReader()
+        const { value: frame } = await reader.read()
+        const canvas = new OffscreenCanvas(376, 756).getContext('2d')
+        canvas.drawImage(frame, 0, 0)
+        frame.close()
+        track.stop()
+        const [red, , blue] = canvas.getImageData(8, 400, 1, 1).data
+        return blue > 150 && red < 90 })()";
+    wait_for(&client, &watcher, blue).await;
+    client.shutdown_async().await;
+}
 
 /// `expression` of a tab until it is true.
 async fn wait_for(client: &IIIClient, session_id: &str, expression: &str) {
@@ -4168,11 +4227,19 @@ async fn a_video_has_the_size_of_its_page_whenever_that_changes() {
             size(&id, to).await;
         }
         shown(PHONE).await;
-        // Whatever cuts its frames, a stream finds out and has them whole.
-        let cut = "(async () => { const [{ track }] = captures.values();\
-            await track.applyConstraints({ width: 300, height: 700 }); await askFrame(track) })()";
+        // Whatever cuts its frames, a stream finds out and has them whole. That may be a
+        // moment later, before anybody saw them: it has its turn once the viewer did (a
+        // tab with a job isn't looked after). A picture asked for right after another
+        // isn't made, so until one was.
+        let cut = "(async () => { const [{ tabId, track }] = captures.values();\
+            await onTab(tabId, async () => {\
+                await track.applyConstraints({ width: 300, height: 700 });\
+                while (!(await askFrame(track)));\
+                tabJobs.set(tabId, new Promise((seen) => {\
+                    globalThis.goOn = () => { tabJobs.delete(tabId); seen() } })) }) })()";
         in_host(&h, cut).await;
         wait_for(&client, &watcher, "window.wide === 300").await;
+        in_host(&h, "goOn()").await;
         shown(PHONE).await;
         // And over another page.
         call(

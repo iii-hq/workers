@@ -178,7 +178,7 @@ async fn a_message_handed_over_again_has_the_note_it_had() {
     let Route::Foreign(target) = route else {
         panic!("acp-fake runs the chat");
     };
-    let again = Some((&message, entry_id.as_str()));
+    let again = Some((&message, entry_id.as_str(), None));
     launch(&stack.deps, &target, "s1", again, previous.opts())
         .await
         .unwrap();
