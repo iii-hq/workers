@@ -2,18 +2,20 @@
 
 import { copyText } from '@iii-dev/console-ui/format'
 import {
-  Bookmark,
-  BookmarkPlus,
+  Bot,
   Clock,
   Copy,
-  CornerDownRight,
-  EyeOff,
+  Flag,
+  Inbox,
   Link,
   MessageSquareQuote,
   MessageSquareText,
   PenLine,
   Pin,
   PinOff,
+  Reply,
+  Send,
+  SquareKanban,
   Trash2,
 } from '@iii-workers/icons'
 import type { ComponentType } from 'react'
@@ -32,6 +34,10 @@ export interface MessageActions {
   quote(message: Message): void
   forward(message: Message): void
   unread?(message: Message): void
+  /** To one of the person's agents. Absent where none can run. */
+  give?(message: Message): void
+  /** Absent without a board to put it on. */
+  ticket?(message: Message): void
   /** Absent inside a thread. */
   reply?(message: Message): void
 }
@@ -40,8 +46,6 @@ export interface MessageActions {
 export interface OnMessage {
   message: Message
   canWrite: boolean
-  /** The buttons over the message are out of reach: what they do is in the menu, too. */
-  touch: boolean
   actions: MessageActions
   /** Opens the emoji to choose from. */
   pick(): void
@@ -49,7 +53,7 @@ export interface OnMessage {
 }
 
 /** In the order they are listed, with a line between them. */
-const GROUPS = ['answer', 'change', 'pass', 'keep', 'delete'] as const
+const GROUPS = ['answer', 'keep', 'hand', 'change'] as const
 
 export interface MessageAction {
   id: string
@@ -57,10 +61,8 @@ export interface MessageAction {
   /** Of the message: a pinned one shows how to unpin it. */
   icon(message: Message): ComponentType<{ size?: number }>
   group: (typeof GROUPS)[number]
-  /** A button that shows over the message. In the menu only where that is out of reach. */
-  bar?: boolean
-  /** In the bar: it is on. */
-  on?(message: Message): boolean
+  /** A button over the message, too, with this icon. */
+  bar?: ComponentType<{ size?: number }>
   /** It is the submenu of moments to be reminded at, which does the rest. */
   reminds?: boolean
   when(on: OnMessage): boolean
@@ -74,70 +76,35 @@ const writes = (on: OnMessage) => !on.screen.outside
 
 export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   {
-    id: 'react',
-    label: 'More reactions',
-    icon: () => Smile,
-    group: 'answer',
-    when: (on) => on.canWrite && on.touch,
-    run: (on) => on.pick(),
-  },
-  {
     id: 'reply',
     label: 'Reply in a thread',
     icon: () => MessageSquareText,
     group: 'answer',
-    bar: true,
+    bar: Reply,
     when: (on) => on.canWrite && !!on.actions.reply,
     run: (on) => on.actions.reply?.(on.message),
-  },
-  {
-    id: 'save',
-    label: (m) => (m.saved ? 'Remove from Later' : 'Save for later'),
-    icon: (m) => (m.saved ? Bookmark : BookmarkPlus),
-    group: 'answer',
-    bar: true,
-    on: (m) => m.saved,
-    when: writes,
-    run: ({ screen, message: m }) => screen.act(() => screen.model.call('saved::set', { message: m.id, on: !m.saved })),
-  },
-  {
-    id: 'edit',
-    label: 'Edit',
-    icon: () => PenLine,
-    group: 'change',
-    when: (on) => on.message.mine && on.canWrite,
-    run: (on) => on.actions.edit(on.message),
   },
   {
     id: 'quote',
     label: 'Quote',
     icon: () => MessageSquareQuote,
-    group: 'pass',
+    group: 'answer',
     when: (on) => on.canWrite,
     run: (on) => on.actions.quote(on.message),
   },
   {
     id: 'forward',
     label: 'Forward…',
-    icon: () => CornerDownRight,
-    group: 'pass',
+    icon: () => Send,
+    group: 'answer',
     when: writes,
     run: (on) => on.actions.forward(on.message),
-  },
-  {
-    id: 'copy',
-    label: 'Copy text',
-    icon: () => Copy,
-    group: 'pass',
-    when: (on) => wordsOf(on.message) !== '',
-    run: (on) => copyText(wordsOf(on.message)),
-    done: 'Copied',
   },
   {
     id: 'link',
     label: 'Copy link',
     icon: () => Link,
-    group: 'pass',
+    group: 'answer',
     when: () => true,
     run: async ({ screen, message }) => {
       let copied = false
@@ -150,13 +117,29 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     done: 'Copied',
   },
   {
-    id: 'pin',
-    label: (m) => (m.pinned ? 'Unpin' : 'Pin to channel'),
-    icon: (m) => (m.pinned ? PinOff : Pin),
+    id: 'copy',
+    label: 'Copy text',
+    icon: () => Copy,
+    group: 'answer',
+    when: (on) => wordsOf(on.message) !== '',
+    run: (on) => copyText(wordsOf(on.message)),
+    done: 'Copied',
+  },
+  {
+    id: 'react',
+    label: 'More reactions',
+    icon: () => Smile,
+    group: 'answer',
+    when: (on) => on.canWrite,
+    run: (on) => on.pick(),
+  },
+  {
+    id: 'save',
+    label: (m) => (m.saved ? 'Remove from Later' : 'Save for later'),
+    icon: () => Flag,
     group: 'keep',
-    when: (on) => on.canWrite && on.screen.status.can.pins,
-    run: ({ screen, message: m }) =>
-      screen.act(() => screen.model.call('message::pin', { message: m.id, on: !m.pinned })),
+    when: writes,
+    run: ({ screen, message: m }) => screen.act(() => screen.model.call('saved::set', { message: m.id, on: !m.saved })),
   },
   {
     id: 'remind',
@@ -168,22 +151,64 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     run: () => {},
   },
   {
+    id: 'pin',
+    label: (m) => (m.pinned ? 'Unpin' : 'Pin to channel'),
+    icon: (m) => (m.pinned ? PinOff : Pin),
+    group: 'keep',
+    when: (on) => on.canWrite && on.screen.status.can.pins,
+    run: ({ screen, message: m }) =>
+      screen.act(() => screen.model.call('message::pin', { message: m.id, on: !m.pinned })),
+  },
+  {
     id: 'unread',
     label: 'Mark unread from here',
-    icon: () => EyeOff,
+    icon: () => Inbox,
     group: 'keep',
     when: (on) => !!on.actions.unread && !on.message.mine,
     run: (on) => on.actions.unread?.(on.message),
   },
   {
+    id: 'agent',
+    label: 'Give it to an agent',
+    icon: () => Bot,
+    group: 'hand',
+    bar: Bot,
+    // It answers there.
+    when: (on) => on.canWrite && !!on.actions.give,
+    run: (on) => on.actions.give?.(on.message),
+  },
+  {
+    id: 'ticket',
+    label: 'Make a ticket of it',
+    icon: () => SquareKanban,
+    group: 'hand',
+    when: (on) => writes(on) && !!on.actions.ticket,
+    run: (on) => on.actions.ticket?.(on.message),
+  },
+  {
+    id: 'edit',
+    label: 'Edit',
+    icon: () => PenLine,
+    group: 'change',
+    when: (on) => on.message.mine && on.canWrite,
+    run: (on) => on.actions.edit(on.message),
+  },
+  {
     id: 'delete',
     label: 'Delete',
     icon: () => Trash2,
-    group: 'delete',
+    group: 'change',
     when: (on) => on.message.mine && on.canWrite,
     run: (on) => on.actions.remove(on.message),
   },
 ]
+
+/** It says something without words of the person, too. */
+export const hasMore = (m: Message): boolean =>
+  m.forward !== null || m.ask !== null || m.voice !== null || m.things.length > 0 || m.files.length > 0
+
+/** One that waits can go back into the field whole. A file and a voice can not: they would be lost on the way. */
+export const comesBack = (m: Message): boolean => m.files.length === 0 && m.voice === null
 
 /** What it says, or what the message it passed on says. */
 export const wordsOf = (m: Message) =>
@@ -196,8 +221,6 @@ const allowed = (a: MessageAction, on: OnMessage) => (!on.message.deleted || a.i
 
 /** The menu of a message, by group. */
 export const menuOf = (on: OnMessage): MessageAction[][] =>
-  GROUPS.map((group) =>
-    MESSAGE_ACTIONS.filter((a) => a.group === group && (!a.bar || on.touch) && allowed(a, on)),
-  ).filter((g) => g.length > 0)
+  GROUPS.map((group) => MESSAGE_ACTIONS.filter((a) => a.group === group && allowed(a, on))).filter((g) => g.length > 0)
 
 export const barOf = (on: OnMessage): MessageAction[] => MESSAGE_ACTIONS.filter((a) => a.bar && allowed(a, on))

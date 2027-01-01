@@ -33,7 +33,7 @@ export interface Names {
 
 const EVERYONE = new Set(['channel', 'here', 'everyone', 'all'])
 
-const INLINE = new RegExp(
+export const INLINE = new RegExp(
   [
     String.raw`(?<tick>\x60+)(?<code>[^\n]*?[^\x60\n])\k<tick>(?!\x60)`,
     String.raw`\*\*(?<strong>\S(?:[^\n]*?\S)??)\*\*`,
@@ -52,10 +52,21 @@ const INLINE = new RegExp(
 )
 
 /** `https://example.com/a).` without the marks that end the sentence, not the address. */
-function trimUrl(url: string): string {
-  let end = url.replace(/[.,;:!?'"*_~]+$/u, '')
-  while (end.endsWith(')') && end.split(')').length > end.split('(').length) end = end.slice(0, -1)
-  return end
+export function trimUrl(url: string): string {
+  let end = url.length
+  while (end > 0 && `.,;:!?'"*_~`.includes(url[end - 1])) end--
+  let unopened = 0
+  for (let i = 0; i < end; i++) unopened += url[i] === ')' ? 1 : url[i] === '(' ? -1 : 0
+  for (; unopened > 0 && url[end - 1] === ')'; unopened--) end--
+  return url.slice(0, end)
+}
+
+/** Whom the `@` before `from` names, and where that name ends: the person, everyone, or nobody. */
+export function whoAt(source: string, from: number, written: string, { people }: Names) {
+  const word = written.replace(/[.-]+$/u, '')
+  const person = namedAt(source, from, people)
+  const everyone = EVERYONE.has(word.toLowerCase()) && !(person && person.length > word.length)
+  return { person, everyone, end: from + (person && !everyone ? person.length : word.length) }
 }
 
 export function inline(source: string, names: Names): Inline[] {
@@ -90,12 +101,9 @@ export function inline(source: string, names: Names): Inline[] {
     } else if (g.mail) {
       out.push({ is: 'link', href: `mailto:${g.mail}`, children: [{ is: 'text', text: g.mail }] })
     } else if (g.person) {
-      const from = found.index + 1
-      const word = g.person.replace(/[.-]+$/u, '')
-      const person = namedAt(source, from, names.people)
-      const everyone = EVERYONE.has(word.toLowerCase()) && !(person && person.length > word.length)
-      at = from + (person && !everyone ? person.length : word.length)
-      const written = `@${source.slice(from, at)}`
+      const { person, everyone, end } = whoAt(source, found.index + 1, g.person, names)
+      at = end
+      const written = source.slice(found.index, at)
       if (everyone) out.push({ is: 'everyone', text: written })
       else if (person) out.push({ is: 'person', name: person.name, text: written })
       else text(written)
@@ -123,7 +131,7 @@ export function closeOf(lines: readonly string[], from: number, fence: string): 
 const ITEM = /^(\s*)(?:([-*•])|(\d{1,9})[.)])\s+(.*)$/
 
 /** Quotes inside quotes: deeper ones are read as words, or a line of a thousand `>` would end the page. */
-const DEEPEST = 6
+export const DEEPEST = 6
 
 export function parse(source: string, names: Names, depth = 0): Block[] {
   const lines = source.replace(/\r\n?/g, '\n').split('\n')

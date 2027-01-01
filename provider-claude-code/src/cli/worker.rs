@@ -90,6 +90,8 @@ pub struct Worker {
     /// The last self-check of Claude Code: (its resolved binary, what is missing).
     check: Mutex<Option<(String, Option<String>)>>,
     checking: AtomicBool,
+    /// The sessions in the person's terminals (`terminals.rs`).
+    pub(crate) terminals: Mutex<crate::cli::terminals::Terminals>,
     /// Where this worker's background item `rev`s start (its start, in ms
     /// since 1970): above every earlier worker's, so a `rev` never goes back
     /// for the same item across a restart (H26).
@@ -186,6 +188,7 @@ impl Worker {
             return changed;
         };
         self.world().deleted = saved.deleted;
+        *self.terminals() = saved.terminals;
         let mut restored = 0;
         for saved in saved.sessions {
             let mut s = Sess::new(&saved.session_id, &saved.cwd);
@@ -223,6 +226,8 @@ impl Worker {
             s.due = saved.due;
             s.away = saved.away;
             s.copies = saved.copies;
+            s.moved_to = saved.moved_to;
+            s.outside = saved.outside;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -238,6 +243,7 @@ impl Worker {
             if let Some(end) = self.transcript_end(&id) {
                 self.messages_while_away(&id, end);
                 self.peers_while_away(&id, end);
+                self.moved_while_away(&id, end);
                 for item in self.bg_catch_up(&id, end) {
                     changed.push((id.clone(), item));
                 }
@@ -379,6 +385,8 @@ impl Worker {
     }
 
     fn snapshot(&self) -> SavedState {
+        // Before the world: neither lock is ever taken inside the other.
+        let terminals = self.terminals().clone();
         let w = self.world();
         let mut sessions = Vec::new();
         for s in w.sessions.values().filter(|s| s.parent.is_none()) {
@@ -438,11 +446,14 @@ impl Worker {
                 due: s.due.clone(),
                 away: s.away.clone(),
                 copies: s.copies.clone(),
+                moved_to: s.moved_to.clone(),
+                outside: s.outside,
             });
         }
         SavedState {
             sessions,
             deleted: w.deleted.clone(),
+            terminals,
         }
     }
 
@@ -619,6 +630,18 @@ impl Worker {
                 me.in_use_tick();
             }
         });
+        // The sessions in the person's terminals that no conversation has.
+        // Looked for, not watched: a terminal that is killed leaves its record
+        // as it was, and a first message goes into a folder made for it.
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(2));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                me.terminals_tick().await;
+            }
+        });
         // The background shells' and monitors' files (H26).
         let me = self.clone();
         tokio::spawn(async move {
@@ -716,6 +739,7 @@ impl Worker {
             version_said: Mutex::new(None),
             check: Mutex::new(None),
             checking: AtomicBool::new(false),
+            terminals: Mutex::default(),
             bg_base: now_ms(),
             #[cfg(test)]
             calls: Mutex::new(None),
@@ -969,6 +993,26 @@ fn register(worker: &Arc<Worker>) {
 
     let w = worker.clone();
     iii.register_function(
+        surface::ADOPT_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::AdoptRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not an adopt request: {e}")))?;
+                    w.wait_resumed().await;
+                    w.adopt(request)
+                        .await
+                        .map_err(|e| Error::Handler(format!("{e:#}")))
+                }
+            }),
+            surface::ADOPT_ID,
+        )
+        .metadata(internal()),
+    );
+
+    let w = worker.clone();
+    iii.register_function(
         surface::MODELS_ID,
         typed(
             RegisterFunction::new_async(move |_: Value| {
@@ -1053,6 +1097,58 @@ fn register(worker: &Arc<Worker>) {
     register_background(worker);
     register_permissions(worker);
     register_accounts(worker);
+    register_terminals(worker);
+}
+
+/// `claude-code::terminals::*` (`terminals.rs`): the sessions in the person's
+/// terminals that no conversation has, for the ADE to ask about.
+fn register_terminals(worker: &Arc<Worker>) {
+    let iii = &worker.iii;
+    let w = worker.clone();
+    iii.register_function(
+        surface::TERMINALS_LIST_ID,
+        typed(
+            RegisterFunction::new_async(move |_: Value| {
+                let w = w.clone();
+                async move {
+                    w.wait_resumed().await;
+                    w.terminals_tell()
+                        .await
+                        .map_err(|e| Error::Handler(format!("{e:#}")))
+                }
+            }),
+            surface::TERMINALS_LIST_ID,
+        )
+        .metadata(internal()),
+    );
+    let w = worker.clone();
+    iii.register_function(
+        surface::TERMINALS_SET_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::TerminalsSetRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a set request: {e}")))?;
+                    w.wait_resumed().await;
+                    w.terminals_set(request)
+                        .await
+                        .map_err(|e| Error::Handler(format!("{e:#}")))
+                }
+            }),
+            surface::TERMINALS_SET_ID,
+        )
+        .metadata(internal()),
+    );
+    iii.register_function(
+        surface::TERMINALS_ON_CHANGED_ID,
+        typed(
+            RegisterFunction::new(|event: Value| Ok::<Value, Error>(event)),
+            surface::TERMINALS_ON_CHANGED_ID,
+        )
+        .private()
+        .metadata(internal()),
+    );
 }
 
 /// `claude-code::accounts::*` (harness-hub D393, D394): what the harness's
@@ -1883,6 +1979,7 @@ mod tests {
                 waits_ms: None,
                 own_settings: true,
                 limited: false,
+                auto_compact: None,
             });
         });
         w.save_state();

@@ -43,7 +43,8 @@ impl Session {
     }
 
     /// Writes the list down to be sent and answers the id it goes out with; none when it is so already. `before` is the
-    /// list as who changes it saw it: with another one there by now, nothing is done.
+    /// list as who changes it saw it: with another one there by now, nothing is done. One that the server refused is
+    /// forgotten, also when the list stays as it is.
     pub fn set_bookmarks(
         &self,
         conversation: &str,
@@ -58,28 +59,31 @@ impl Session {
             ));
         }
         let items: Vec<Bookmark> = items.iter().map(tidy).collect();
-        if items == now {
-            return Ok(None);
-        }
-        let content = Content::Bookmarks { items };
-        let id = self.queue(conversation, Item::Content { content })?;
-        // One the server refused is of no use any more: this one says it all again.
+        let id = match items == now {
+            true => None,
+            false => {
+                let content = Content::Bookmarks { items };
+                Some(self.queue(conversation, Item::Content { content })?)
+            }
+        };
         self.drop_refused(|out| out.conversation == conversation)?;
-        Ok(Some(id))
+        Ok(id)
     }
 
-    /// Why the server did not take a list. It is dropped then: no message shows it, to try again or to give up.
+    /// Why the server did not take a list, for who still waits for the answer. It is dropped then: they have it before
+    /// them. One that went out later stays, and is told over the conversation.
     pub fn bookmarks_refused(&self, id: &str) -> Res<Option<ChatError>> {
         let reason = self.drop_refused(|out| out.id == id)?;
         Ok(reason.map(|reason| ChatError::new("NOT_ALLOWED", reason)))
     }
 
     fn drop_refused(&self, which: impl Fn(&Outgoing) -> bool) -> Res<Option<String>> {
-        let core = self.core();
         let mut reason = None;
-        for out in core.store.outbox()? {
+        let outbox = self.core().store.outbox()?;
+        for out in outbox {
             if out.error.is_some() && is_list(&out) && which(&out) {
-                core.store.sent(&out.id)?;
+                self.core().store.sent(&out.id)?;
+                self.note_of(&out);
                 reason = out.error;
             }
         }

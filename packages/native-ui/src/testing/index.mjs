@@ -1040,7 +1040,7 @@ class TestHost {
       case 'filesPick':
         return this._pickFiles(reqId, args)
       case 'filesSend':
-        return this.files._send(reqId, args)
+        return this.files._send(reqId, args, BY_ITSELF)
       case 'filesDrop':
         return this.files._drop(reqId, args.id)
       case 'storageGet':

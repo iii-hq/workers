@@ -1,11 +1,12 @@
 /** Everything that is new, by conversation. Reading it here marks nothing: that is what its buttons do. */
 
-import { Badge, EmptyState, IconButton } from '@iii-dev/console-ui'
-import { ArrowLeft, ChevronDown, ChevronRight, Inbox, MailCheck } from '@iii-workers/icons'
+import { EmptyState } from '@iii-dev/console-ui'
+import { ChevronDown, ChevronRight, Inbox, MailCheck } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Unreads as Answer, Conversation, Mark } from '../api'
-import { ActButton, Avatar } from '../bits'
+import { ActButton, Avatar, Count, Tile } from '../bits'
 import { KindGlyph, useActions } from '../conversation'
+import { Head } from '../head'
 import { MessageRow } from '../message'
 import type { MessageActions } from '../message-actions'
 import { useChat } from '../model'
@@ -113,17 +114,17 @@ export function Unreads({ onClose }: { onClose: () => void }) {
   return (
     <section aria-label="Unreads" className="tc-talk">
       {dialog}
-      <header className="tc-bar">
-        {narrow ? (
-          <IconButton label="Back" onClick={onClose} size="md">
-            <ArrowLeft size={16} />
-          </IconButton>
-        ) : null}
-        <span className="tc-bar__title">
-          <Inbox size={16} />
-          <strong>Unreads</strong>
-          {open.length > 0 ? <span className="tc-bar__topic">{summary(messages, open.length + more)}</span> : null}
-        </span>
+      <Head
+        back={narrow ? { label: 'Back', onClick: onClose } : undefined}
+        glyph={
+          <Tile own>
+            <Inbox size={18} />
+          </Tile>
+        }
+        level="h1"
+        sub={open.length > 0 ? summary(messages, open.length + more) : undefined}
+        title="Unreads"
+      >
         {back ? (
           <ActButton onAct={() => undo(back)} size="sm" variant="secondary">
             Undo
@@ -133,7 +134,7 @@ export function Unreads({ onClose }: { onClose: () => void }) {
             <MailCheck size={16} /> Mark all as read
           </ActButton>
         ) : null}
-      </header>
+      </Head>
       <div className="tc-list tc-unreads" ref={list} {...rows.handlers}>
         {error && all ? <NotReadAgain error={error} onAgain={() => void read()} /> : null}
         {!all ? (
@@ -191,10 +192,14 @@ export function Unreads({ onClose }: { onClose: () => void }) {
 function Glyph({ conversation: c }: { conversation: Conversation }) {
   const { me } = useScreen()
   const others = c.people.filter((p) => p.name !== me?.name)
-  return c.kind === 'direct' && others.length <= 1 ? (
-    <Avatar person={others[0] ?? c.people[0]} size="sm" />
-  ) : (
-    <KindGlyph conversation={c} />
+  return (
+    <span className="tc-unread__what">
+      {c.kind === 'direct' && others.length <= 1 ? (
+        <Avatar person={others[0] ?? c.people[0]} size="sm" />
+      ) : (
+        <KindGlyph conversation={c} size={18} />
+      )}
+    </span>
   )
 }
 
@@ -220,10 +225,10 @@ function Part({
     <section aria-label={c.title} className="tc-unread">
       <header className="tc-unread__head">
         <button aria-expanded={!folded} className="tc-unread__fold" onClick={onFold} type="button">
-          {folded ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
           <Glyph conversation={c} />
           <strong>{c.title}</strong>
-          <Badge>{c.unread}</Badge>
+          <Count of={c.unread} />
+          {folded ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
         </button>
         <ActButton onAct={onMark} size="sm" variant="quiet">
           Mark as read
