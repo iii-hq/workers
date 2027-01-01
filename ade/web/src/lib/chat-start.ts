@@ -220,11 +220,13 @@ export async function startAhead(
   const how = await wanted(chat)
   if (!('from' in how)) return null
   const from = keyOf(how)
-  // Made ahead of a message that was stopped: it waits for this one now.
+  // Made ahead of a message that was stopped: it waits for this one now. While
+  // it is still being made, nobody has said so yet.
   const there = unused.get(chat.id)
-  if (there?.ahead && there.from === from && wantedStill()) {
-    const path = (await there.start).worktree?.path ?? null
-    if (path && there.ahead && unused.get(chat.id) === there) noteAhead(path)
+  if (there?.from === from && wantedStill()) {
+    const path = (await there.start).worktree?.path
+    if (!path || !there.ahead || unused.get(chat.id) !== there) return null
+    noteAhead(path)
     return path
   }
   const ide = await functions('shell::')
@@ -242,6 +244,11 @@ export async function startAhead(
     if (unused.get(chat.id) === made) unused.delete(chat.id)
     throw error
   }
+}
+
+/** Whether a worktree is there, or on its way, for this chat's next try. */
+export function hasUnused(chatId: string): boolean {
+  return unused.has(chatId)
 }
 
 /** Takes the worktree back that was made ahead for this chat, unless its
