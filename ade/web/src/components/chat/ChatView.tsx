@@ -110,6 +110,7 @@ import {
   type SessionObserverLoader,
   startSessionObserverLoader,
 } from '@/lib/backend/session-observer-loader'
+import { harnessHoldsTurn } from '@/lib/backend/turn-held'
 import type {
   ApprovalStreamEvent,
   CompactResult,
@@ -2862,6 +2863,20 @@ export function ChatView({
           return
         }
       }
+      // No row shows a turn, yet iii's harness can hold one: the first was
+      // stopped before its first word. It would refuse the agent, now and with
+      // every later message. While the chat works, the message is queued and
+      // carries none.
+      const asksForTurn =
+        backend.id === 'real' &&
+        harnessId === DEFAULT_HARNESS_ID &&
+        !isStreaming &&
+        !serverWorking &&
+        !imported &&
+        !conversation.draft &&
+        !turnEstablishedFrom(messagesRef.current)
+      const holdsTurn = asksForTurn && (await harnessHoldsTurn(conversationId))
+      if (asksForTurn && stopped()) return
       // Only the session's first send carries the prompt selection and the
       // agent; the harness inherits them afterwards and refuses a repeated
       // options.agent (see selectionForSend / agentIdForSend). Gate on a row
@@ -2870,7 +2885,8 @@ export function ChatView({
       // must carry the prompt again. Function-call rows count as well as
       // assistant text: a turn ran, and a first turn that ends on
       // harness::ask produces only calls (see turnEstablishedFrom).
-      let turnEstablished = turnEstablishedFrom(messagesRef.current)
+      let turnEstablished =
+        holdsTurn || turnEstablishedFrom(messagesRef.current)
       if (imported) {
         const preparing = !isStreaming && !serverWorking
         if (preparing && importStatusPendingRef.current) {
@@ -3775,8 +3791,10 @@ export function ChatView({
       restoreDraft,
       conversation.id,
       conversation.agentProfile,
+      conversation.draft,
       conversation.model,
       conversation.skills,
+      harnessId,
       conversation.workingDir,
       effectiveModel,
       thinkingLevel,
