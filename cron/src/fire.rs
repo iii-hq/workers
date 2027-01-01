@@ -771,6 +771,14 @@ async fn follow(
     let mut over = None;
     loop {
         let from = Instant::now();
+        // Leave time for each answer, without polling faster and faster
+        // in the last fraction of a second. A carried turn has no deadline.
+        if !held {
+            let left = time.up.duration_since(from);
+            wait = wait
+                .min((left / 2).max(Duration::from_millis(250)))
+                .min(left);
+        }
         let look = async {
             tokio::time::sleep(wait).await;
             look(bus, session_id, began, STATUS_TIMEOUT).await
@@ -1530,6 +1538,19 @@ mod tests {
         };
         let outcome = run(&harness, &schedule(None, None)).await;
         assert_eq!(outcome, Outcome::Failed("no credit".to_string()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_short_run_can_see_the_agent_finish_after_the_first_look() {
+        let harness = Harness::with(&[
+            json!({ "status": "running" }),
+            json!({ "status": "completed" }),
+        ]);
+        let mut saved = schedule(None, None);
+        saved.timeout_ms = 4000;
+        let started = Instant::now();
+        assert_eq!(run(&harness, &saved).await, Outcome::Ok);
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     /// Prevents: every run after a question nobody answered waiting out its
