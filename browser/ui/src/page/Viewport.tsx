@@ -484,7 +484,7 @@ export function Viewport({
         // A second finger makes it a gesture, not a tap.
         pressed.current = e.isPrimary ? { x: e.clientX, y: e.clientY, at: e.timeStamp } : null
         const point = touch.current ? mapToPage(e.clientX, e.clientY) : null
-        if (point) tapped.current = takesKeyboard(remote.current, point) ? null : point
+        if (point && !takesKeyboard(remote.current, point)) tapped.current = point
         if (fieldRef.current === document.activeElement) return
         const target = touch.current ? e.currentTarget : fieldRef.current ?? e.currentTarget
         target.focus({ preventScroll: true })
@@ -502,6 +502,7 @@ export function Viewport({
         // The page's field has the focus already, so it says nothing new, and
         // some phones open the keyboard only during the tap itself.
         if (!takesKeyboard(remote.current, mapToPage(e.clientX, e.clientY))) return
+        tapped.current = null
         field.inputMode = remote.current?.mode ?? 'text'
         // Focus that is there already opens no keyboard that was put away.
         if (field === document.activeElement) e.currentTarget.focus({ preventScroll: true })
