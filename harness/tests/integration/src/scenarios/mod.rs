@@ -24,7 +24,6 @@ mod compaction_anchor;
 mod compaction_keeps_question;
 mod condition_failure_notice;
 mod console_account_usage_limit;
-mod console_set_description;
 mod console_side_chat;
 mod console_streamed_text;
 mod cross_session_isolation;
@@ -50,7 +49,6 @@ mod queued_message_edit_unqueue;
 mod repeated_failed_call_breaker;
 mod reseed_parked_message;
 mod router_midstream_terminal_error;
-mod set_description_ends_turn;
 mod side_chat_same_prefix;
 mod spawn_reuse_guard;
 mod standing_observer_delivery;
@@ -101,7 +99,6 @@ pub fn all() -> Vec<ScenarioFixture> {
         compaction_anchor::scenario(),
         condition_failure_notice::scenario(),
         console_account_usage_limit::scenario(),
-        console_set_description::scenario(),
         console_side_chat::scenario(),
         console_streamed_text::scenario(),
         cross_session_isolation::scenario(),
@@ -125,7 +122,6 @@ pub fn all() -> Vec<ScenarioFixture> {
         repeated_failed_call_breaker::scenario(),
         reseed_parked_message::scenario(),
         router_midstream_terminal_error::scenario(),
-        set_description_ends_turn::scenario(),
         side_chat_same_prefix::scenario(),
         spawn_reuse_guard::scenario(),
         stop_cancel_cascade::scenario(),
@@ -159,7 +155,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 68);
+        assert_eq!(fixtures.len(), 66);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

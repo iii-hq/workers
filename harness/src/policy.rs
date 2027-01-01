@@ -628,13 +628,10 @@ pub fn plan_calls(message: &AssistantMessage, expose: ExposeMode) -> Vec<Planned
 /// JSON (`_invalid`).
 const DEGRADED_MARKERS: [&str; 3] = ["_partial", "_raw", "_invalid"];
 
-/// `harness::set-description`, `harness::todo` and the two that read a side
-/// chat's source are tools of their own in every mode: their arguments are never a wrapper's.
+/// `harness::todo` and the two that read a side chat's source are tools of
+/// their own in every mode: their arguments are never a wrapper's.
 fn is_own_tool(function_id: &str) -> bool {
-    matches!(
-        function_id,
-        crate::description::SET_DESCRIPTION_ID | crate::todo::TODO_ID
-    ) || crate::side_chat::consult::is_source(function_id)
+    function_id == crate::todo::TODO_ID || crate::side_chat::consult::is_source(function_id)
 }
 
 /// One function call block, planned (see [`plan_calls`]).
@@ -1858,11 +1855,6 @@ mod tests {
         let envelope = json!({ "description": "d", "payload": { "x": 1 } });
         for block in [
             // The harness's own tools and the output contract.
-            call(
-                "c",
-                crate::description::SET_DESCRIPTION_ID,
-                envelope.clone(),
-            ),
             call("c", crate::todo::TODO_ID, envelope.clone()),
             call("c", SUBMIT_RESULT_NAME, envelope.clone()),
             // Real wrappers, under both names.

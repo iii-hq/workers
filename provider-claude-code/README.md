@@ -268,10 +268,9 @@ iii call harness::harnesses::list
 `state` is `install` when the `claude` binary is missing or too old to have
 background sessions; `detail` says which.
 
-The conversation takes the name Claude Code gives its session, and Claude
-Code's one-line summary of the work as its description
-(`harness::agent-named`), as they change. A name or a description the person
-typed stays, and so does a sub-agent's name.
+The name Claude Code gives its session is passed on (`harness::agent-named`).
+The harness takes the first one, and only while nobody has named the
+conversation.
 
 ```bash
 # A conversation in a project folder.
@@ -360,19 +359,33 @@ What the Chat gets:
   their way are saved with the conversation, so a restart of the worker does
   not show them twice; one that cannot reach Claude Code any more (it started
   again, the worker stopped before typing it) is said in the Chat.
+- **The Enter of a message never chooses in a dialog.** The worker pastes a
+  message, then presses Enter. When a dialog, such as a permission's, has the
+  keys by then, because somebody at the terminal sent the text or cleared it,
+  the Enter waits until the person answered the dialog. What they write in the
+  prompt meanwhile is theirs to send. When they cleared the message for it, and
+  it was no command, the Chat says that it did not reach Claude Code. A message
+  that waits for a dialog before it is pasted is not typed behind what stands in
+  the prompt once the dialog is gone: its turn fails and says why, and so does a
+  later one's, or a retry's, while those words stand there. For one sent into a
+  turn, the Chat says why. With no such message before it, one that waited only
+  in the harness's queue is typed behind a draft of theirs.
 - **Stop** presses Escape. A message stopped before Claude answered anything
   is put back in the prompt by Claude Code, and so is a `!` command that was not
   over. The Chat keeps it as sent, so the worker erases it there, and the next
   message goes alone; the turn ends as it does. It goes only when it is all that
   stands in the prompt: with the person's words beside it, or once they moved the
   cursor in it, it stays, and the next message is typed behind it, as behind any
-  draft of theirs. A long one is there as `[Pasted text #2 +5 lines]`, and is told
-  from a paste of theirs by its number. An Escape pressed in the terminal leaves
-  the message for whoever pressed it, until the Chat sends another; one taller
-  than the prompt, which shows only its end, stays then too. A message typed in
-  the terminal is never erased.
+  draft of theirs, unless a message waited for a dialog, as above. A long one is
+  there as `[Pasted text #2 +5 lines]`, and is told from a paste of theirs by its
+  number. An Escape pressed in the terminal leaves the message for whoever
+  pressed it, until the Chat sends another; one taller than the prompt, which
+  shows only its end, stays then too. A message typed in the terminal is never
+  erased.
 - **Slash commands** Claude Code runs from a prompt work from the Chat; a command
-  that only opens a screen (such as `/status`) comes back as that screen's text.
+  that only opens a screen (such as `/status`) comes back as that screen's text,
+  unless somebody at the terminal sent it or cleared it before the worker's Enter
+  and wrote on.
 - **A message that starts with `!`** runs in the shell, with no question asked,
   and what it printed comes before Claude's reply, in a block of code. It comes
   once the command is over, errors with the rest, with colours left out. A very

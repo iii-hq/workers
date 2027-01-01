@@ -244,8 +244,6 @@ co_author: true                  # tell agents to end git commit messages with "
 call_reconciliation: judge       # repair malformed call arguments before dispatch: off | coerce (lossless parses) | judge (+ judge::evaluate when deployed)
 projects_file_path: ~/.iii/data/harness/projects.json  # chat projects store, harness::projects (default: data/harness-projects.json under III_COMPOSE_DIR / cwd)
 folders_file_path: ~/.iii/data/harness/folders.json    # saved-folder catalogue, harness::folders (default: data/harness-folders.json)
-descriptions:
-  agent_writes: true             # offer harness::set-description to agents (harness::chat-settings::set changes it)
 autocompact:                     # the global autocompact setting (harness::chat-settings::set changes it); absent: off
   mode: tokens                   # off | tokens
   tokens: 400000                 # 20,000-2,000,000
@@ -1598,16 +1596,17 @@ the verbose report, when the session has a list. The verbose report returns the
 stored row, with `finished` and possibly `items: []`. A parent agent reads its
 child's list there. A session another harness runs reports no `todo`.
 
-**Turn ending.** A `harness::todo` call is bookkeeping for the turn-ending
-rules of [`harness::set-description`](#chat-projects-saved-folders-and-descriptions).
-A call closes when its arguments are whole, the list would be accepted and
-no item is open (every item `completed`, or `items` empty). Reply text beside
-closing todo calls, alone or with descriptions that say `work_remains: false`,
-ends the turn on that text with no extra model step. A todo call with an
-open item beside reply text goes on like any call step, and the text is kept
-as the reply if the next step ends with no text. A todo-only step with no
-text goes on and leaves a kept reply as it is. Under a `submit_result`
-contract the step never ends there.
+**Turn ending.** A `harness::todo` call is bookkeeping: the model need not
+read its result. A call closes when its arguments are whole, the list would be
+accepted and no item is open (every item `completed`, or `items` empty). Reply
+text beside closing todo calls and no other call ends the turn on that text
+with no extra model step (a waiting user message still goes to the model). A
+todo call with an open item beside reply text goes on like any call step, and
+the text is kept: it is the turn's result if the next step ends with no text
+or the step cap ends the turn. A todo-only step with no text goes on and
+leaves a kept reply as it is, and so does a step cut at the output limit
+before any call or text. A user message read after that reply drops it. Under
+a `submit_result` contract the step never ends there.
 
 **After a compaction.** When a compaction is in effect, the log holds a
 successful `harness::todo` result, the window from the compaction holds
@@ -1623,7 +1622,7 @@ comes one step later, as every step notice does. The summary, the system
 prompt and context-manager are not touched. The ADE shows the notice as a
 collapsed info notice and the call as a generic function row.
 
-## Chat projects, saved folders and descriptions
+## Chat projects, saved folders and titles
 
 **Saved folders** (`harness::folders::list | upsert | delete`) are the
 folders the IDE's recent folders, the Chat's folder selector and the
@@ -1672,8 +1671,7 @@ its events, also as `<machine>::session::*`, `harness::compact`, `/compact` (or
 `/claude-compact`) sent with `harness::send` or by a schedule, and
 `harness::side-chat::*` but a side chat's reads of its source.
 `session::archive` and `session::unarchive` can be undone and are left to the
-chat's policy, and an agent describes its own chat with
-`harness::set-description`. State writes in the scopes where
+chat's policy. State writes in the scopes where
 workflow keeps its runs (`workflow_run`, `workflow_def`, `workflow_node_result`,
 `workflow_session_index`, `workflow_idem`) and a worker's private state
 (`<worker>::state::get`, `list` and `compare-and-set`, whichever the worker) are
@@ -1728,80 +1726,67 @@ or by a later harness) is kept as written until an update sets it, but counts
 as `off`, and `list` and the writes answer it as `{ mode: "off" }` (see
 [Skipping Claude Code's permission prompts](#claude-code-accounts)).
 
-**Descriptions.** `harness::set-description { description, title?, work_remains }` is a
-tool the model gets in every turn (with its own description, in the cached
-tools block) while `descriptions.agent_writes` is on and the dispatch policy
-allows it. The turn loop answers it for the turn's own session, next to
-`harness::ask`; a direct call fails. The description is trimmed, its
-whitespace collapsed and cut at 140 characters; one `session::patch-meta`
-writes `description`, `description_by: "agent"`, `description_at_ms` and
-`description_history` (the previous one pushed in, newest first, five kept).
-`title` is written once, while `title_manual` is not set and nobody but a
-client named the conversation (`title_by` absent or `"client"`), else the
-result carries `title_ignored: true`. A description the user wrote (`description_manual`)
-is refused with `The user wrote this description; leave it.`, an empty one
-with `empty`, and the same text is a no-op. A step whose only calls are
-`harness::set-description`, beside reply text, ends the turn on that text
-when every call says `work_remains: false` (a waiting user message still
-goes to the model; under a `submit_result` contract the step never ends
-there). A closing `harness::todo` list counts the same way (see
-[Execution list](#execution-list-harnesstodo)). Otherwise the model is asked
-again as after any call. If that next
-step ends with no text (or the step cap ends the turn), the earlier reply is
-the turn's result; a next step that is only descriptions with no text, or
-one cut at the output limit before any call or text, goes on like any call
-step (the reply stays kept for an empty end). A user
-message read after that reply drops it.
+**Titles.** A conversation is named once, from the person's first message,
+whichever harness runs it. After an accepted `harness::send`, in the
+background, `router::title { kind: "chat", text }` writes the title with a
+small model ([Titles and drafts](https://github.com/iii-hq/workers/tree/main/llm-router#titles-and-drafts)); the conversation's model is never asked.
+One `session::patch-meta` stores it (60 characters at most) with
+`title_by: "harness"`, and the conversation keeps its place in the list. It
+acts only while the title is empty or `title_by` is `"client"`, a client's
+provisional title: every client marks the opening words it shows that way.
+A name the person typed (`title_manual`), or one the harness wrote, is never
+replaced. Another harness's agent may name its conversation too
+(`harness::agent-named`); that name stays only when no title could be written.
 
-**Titles.** When a root conversation's first turn completes (not failed or
-cancelled; not a sub-agent, a side chat or a structured-output turn; not a
-conversation a person did not start: one with an `external_source`, imported
-or from a channel, or a `kind: "automation"` session), the harness names it
-once, in the background: one `router::complete` on the
-session's model (and its Claude Code account, no reasoning knobs) reads the
-first user message and the final reply, each cut to 4,000 characters, and
-answers `{ title, description }`. One `session::patch-meta` writes the title
-(60 characters at most) with `title_by: "harness"`, and the description (200
-at most, `description_by: "agent"`) when `descriptions.agent_writes` is on and
-the conversation has none. It acts only while the title is empty or
-`title_by` is `"client"` (a client's provisional title), never over
-`title_manual`, the agent's title or its own; the stored title is read again
-before the write. The call's cost goes into the conversation's daily usage row
-([Usage over a window](#usage-over-a-window)); a call that reports no usage
-adds none. An answer with no title is logged (its stop reason and length,
-never its text, which can echo what the person pasted) and asked once more; a
-failure after that is logged and leaves the title as it was. With the
-description it writes `harness_description_at_ms`, equal to
-`description_at_ms`.
+Not named: sub-agents, side chats, a send with structured output, `kind:
+"automation"` sessions, and imported conversations (`external_source` without
+the client's mark). `/compact`, and a message Claude Code delivered from
+another session (`origin.peer_message`), never give the name.
 
-Known limitation: `session::patch-meta` takes no precondition, so a rename
-that lands between that second read and the write (one RPC) is overwritten by
-the harness's title, with `title_manual` still set. The description refresh
-below has the same window.
+When nothing can write (`router/no_model`, or a router older than
+`router::title`), the provisional title stays and the next message tries
+again. A model that answers without a title (`router/bad_answer`) settles the
+opening words as the title.
+The cost goes into the conversation's daily usage row
+([Usage over a window](#usage-over-a-window)) when the router reports it.
 
-The description written after the first turn goes stale in a conversation whose
-sub-agents report later. So once, when a later turn of a root conversation
-ends terminal (no child report still due), it has sub-agents and none is
-`working`, and the description is still the one the title job wrote
-(`title_by: "harness"`, `description_by: "agent"`, not `description_manual`,
-`description_at_ms` equal to `harness_description_at_ms`), the harness asks
-again from the first message and that turn's reply and writes only the new
-description (`description_by: "agent"`, a new `description_at_ms`, the old one
-pushed into `description_history`). A description the person or the agent
-wrote since is never replaced.
+While a title is being written, `metadata.title_writing_at_ms` says since when,
+so that every client can show it. A client ignores a mark older than two
+minutes: the harness stopped meanwhile. A rename at any moment wins, because
+the title is written only over the one it was made for
+(`session::patch-meta { expected_title }`; a session-manager without it writes
+all the same, so the harness reads the title again right before). An older
+client's rename, which doesn't set `title_manual`, is kept too: the harness
+notes the provisional title at the first message (`title_left`), and a different
+one is a person's. A conversation from before this version can hold a real title
+under the client's mark, a heading or a typed name. It keeps it, unless the
+title is still how the first message begins.
+
+`harness::regenerate-title { session_id }` writes the title again on request,
+from the whole conversation: every request of the person as far as 8,000
+characters allow, then the latest replies. It replaces any title, a typed one
+too. Answers `{ status }`: `renamed`, `unchanged` (the title still fits) or
+`superseded` (somebody renamed the conversation meanwhile). It fails with
+the code `no_title`, `no_messages`, `title_running`, `not_found` or
+`unavailable`, each with a sentence for the person. The call can take 100 seconds.
+A project can have its own rules for titles: both calls send
+`scope: ["project:<id>"]`.
 
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
 claude_code: { skip_permissions, auto_compact } }`
 (`titles` is a constant, not settable: the probe that this harness names
-conversations after their first turn);
+conversations; `descriptions.agent_writes` is always
+`false`, for older apps that read it: agents no longer write descriptions);
 `harness::chat-settings::set { patch }` merges the patch into the stored
-configuration on the server, `descriptions` and `autocompact` into the
-`harness` entry and `default_model` and `claude_code` into `harness-chat` (an `autocompact` field set to `null`
+configuration on the server, `autocompact` into the `harness` entry and
+`default_model` and `claude_code` into `harness-chat` (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
-default, off with neither, is not stored). A harness older than 1.13 refuses
-a configuration that holds `autocompact`.
+default, off with neither, is not stored). A `descriptions: { agent_writes }`
+patch from an older app is accepted and changes nothing. A `descriptions` key
+already stored in the `harness` entry stays there, unread. A harness older
+than 1.13 refuses a configuration that holds `autocompact`.
 
 `claude_code.skip_permissions` (claude-code-skip-permissions) is the global
 default of whether the `claude-code` harness's Claude Code skips its
@@ -2019,7 +2004,7 @@ what would ask is refused, an observer when the agent makes it. One set up earli
 what runs by itself both in the policy it was set up with and in the one the conversation has
 when it fires, a step of its pipe too. If its turn can't be read then, an observer set up
 under such a policy calls nothing, and any other goes on as it always has. The harness's own tools about the turn
-(`harness::ask`, `secrets::form::ask`, `harness::todo`, `harness::set-description`, `harness::agent::extend`) are
+(`harness::ask`, `secrets::form::ask`, `harness::todo`, `harness::agent::extend`) are
 answered inside it and ask nothing: `deny` takes them away.
 
 **A call that a `pre_call` hook holds** is settled by the worker whose hook holds it, and by no
@@ -3121,7 +3106,8 @@ that agent has), `<namespace>::background::list`, `::read`, `::stop` or
 `::on-changed` (an agent's background processes, H26; iii's own too),
 `<namespace>::harness::options::get`, `::set`, `::reset` or `::on-changed`
 (the agent options the person picked for a chat),
-`harness::turn::report`, `harness::ask::open`, `harness::agent-named`, `harness::ask::relay`,
+`harness::turn::report`, `harness::ask::open`, `harness::agent-named`,
+`harness::regenerate-title`, `harness::ask::relay`,
 `harness::needs-you::list`,
 `harness::switch`, `session::set-harness`, `harness::handoff::*` or
 `ade::conversations::*` (an import that continues a session, and an attach,
@@ -3160,15 +3146,13 @@ These internal functions serve the owning worker:
   question id that is another card already is refused with
   `harness/rejected` code `ask.question_id_taken`, and the same card no longer
   open with `ask.question_closed`.
-- `harness::agent-named { session_id, title?, description? }`: the agent's
-  own name for its conversation, and its one-line summary of the work. The
-  title replaces only an empty one, a client's provisional one (`title_by:
-  "client"`) or the last one written here (`metadata.agent_title`), and is
-  marked `title_by: "agent"`; the description replaces only an empty one or
-  the last one written here (`metadata.agent_description`), with
-  `descriptions.agent_writes` on. A sub-agent's conversation and a side chat
-  keep theirs. The conversation keeps its place in the list. Answers
-  `{ title, description }`: what was written.
+- `harness::agent-named { session_id, title? }`: the agent's own name for its
+  conversation. It is taken once, only over an empty title or a client's
+  provisional one (`title_by: "client"`), and marked `title_by: "agent"`; a
+  title the harness is writing just then replaces it. A sub-agent's
+  conversation and a side chat keep theirs. The conversation keeps its place
+  in the list. Answers `{ title }`: whether it was written. A `description`
+  (an older worker sends one) is ignored.
 - `harness::ask::relay { session_id, question_id, state, choice?, attach?,
   detail? }`: says how an answered card's answer reached the agent:
   `applying` (the worker took it, typically from its answer handler, while

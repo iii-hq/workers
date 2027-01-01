@@ -721,7 +721,7 @@ async fn judge(
         return hooked;
     }
     // A tool of the turn, which reaches nothing but it.
-    if [crate::todo::TODO_ID, crate::description::SET_DESCRIPTION_ID].contains(&function_id)
+    if function_id == crate::todo::TODO_ID
         && call_card::is_here(function_id, namespace)
         && policy.permits_own(function_id)
     {
