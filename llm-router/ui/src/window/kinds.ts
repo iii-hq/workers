@@ -27,10 +27,7 @@ export interface Request {
   answering: string
 }
 
-export interface Revision {
-  previous: string
-  change: 'shorter' | 'again'
-}
+export type Revision = { previous: string; change: 'shorter' | 'again' | 'style' } | { change: 'style' }
 
 export interface Draft {
   text: string

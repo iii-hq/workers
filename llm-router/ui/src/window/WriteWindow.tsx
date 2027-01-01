@@ -37,6 +37,7 @@ export function WriteWindow({ host, conversationId }: { host: Host; conversation
       onOpenWindow((wanted) => {
         if (wanted) setKind(wanted)
         setFailure(null)
+        setFound(null)
         setIsOpen(true)
         const mine = ++lookup.current
         const last = (show: () => void) => {
@@ -51,6 +52,7 @@ export function WriteWindow({ host, conversationId }: { host: Host; conversation
   )
 
   const isKnown = found?.kinds.some(({ id }) => id === kind) ?? false
+  const hasStyle = scope ? found?.styleByScope?.[scope] : found?.hasStyle
   const canWrite = note.trim() !== '' && isKnown && !draft.isWriting
   const text = draft.text ?? ''
   const hasText = text.trim() !== ''
@@ -77,7 +79,7 @@ export function WriteWindow({ host, conversationId }: { host: Host; conversation
     <Dialog open={isOpen} onOpenChange={setIsOpen}>
       <DialogContent className="llmr-txt-window" initialFocus={noteField}>
         <DialogTitle>Write a text</DialogTitle>
-        <DialogDescription>Say in a few words what it should say. Nothing is sent.</DialogDescription>
+        <DialogDescription>Write a note or paste a finished text. You decide what to send.</DialogDescription>
         {failure ? (
           <StatusPanel variant="warn" headline="The kinds of text couldn't be loaded" detail={failure} />
         ) : null}
@@ -170,6 +172,15 @@ export function WriteWindow({ host, conversationId }: { host: Host; conversation
               Shorter
             </Button>
           ) : null}
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={!canWrite || !hasStyle}
+            aria-describedby={found && !hasStyle ? `${ids}-style` : undefined}
+            onClick={() => void draft.generate('style')}
+          >
+            In my style
+          </Button>
           {draft.canUndo || draft.canRedo ? (
             <>
               <Button type="button" variant="ghost" disabled={draft.isWriting || !draft.canUndo} onClick={draft.undo}>
@@ -184,6 +195,12 @@ export function WriteWindow({ host, conversationId }: { host: Host; conversation
             {draft.isWriting ? 'Writing…' : draft.said}
           </span>
         </div>
+        {found && !hasStyle ? (
+          <p id={`${ids}-style`} className="llmr-txt-quiet">
+            To use In my style, add your style, an example or a word you never write in Settings › LLM Router › Titles
+            and short texts.
+          </p>
+        ) : null}
         {draft.error ? (
           <p className="llmr-txt-window-error" role="alert">
             {draft.error}

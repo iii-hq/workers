@@ -394,8 +394,10 @@ with the same id, and that one counts while it runs.
 In the ADE, open the command palette (Ctrl K, or Cmd K on a Mac), type `write`
 and choose **Write a text**, or one of the everyday kinds such as **Write:
 Email**. Type what you want to say, and what it answers if it does. **Generate**
-writes it; **Shorter** and **Try again** write another version, and **Undo** and
-**Redo** step through all of them. After you change the note, the kind or whose
+writes it. **In my style** rewrites the current draft, including your edits.
+You can also paste a finished text and choose **In my style** right away.
+**Shorter** and **Try again** write another version. **Undo** and **Redo**
+step through all of them. After you change the note, the kind or whose
 settings count, **Generate** starts a new text. **Into the chat** puts it into
 the message box of the open chat without sending it, and **Copy** on the
 clipboard.

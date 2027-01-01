@@ -199,6 +199,66 @@ it('shows a name that nobody has as it is saved', async () => {
   expect(page.querySelector('[data-picker]')?.getAttribute('data-picker')).toBe('none')
 })
 
+it('saves only filled examples and words, including edits after a blank line', async () => {
+  const { page, click, type, saved } = await show(PROVIDER)
+  expect(page.textContent).toContain('go to the model provider')
+  await click('Add example')
+  expect(saved()).toEqual(PROVIDER)
+  await type('examples.0', 'Morning Ada\nCan we move the call?')
+  await click('Add example')
+  await type('examples.1', 'Hello')
+  await type('never', 'indeed\n')
+  expect(page.querySelector<HTMLTextAreaElement>('[id="never"]')?.value).toBe('indeed\n')
+  await type('never', 'indeed\n\n best wishes ')
+  expect(saved()).toEqual({
+    ...PROVIDER,
+    writing: { examples: ['Morning Ada\nCan we move the call?', 'Hello'], never: ['indeed', 'best wishes'] },
+  })
+  await click('Remove example 1')
+  expect(page.querySelector<HTMLTextAreaElement>('[id="examples.0"]')?.value).toBe('Hello')
+  await click('Remove example 1')
+  await type('never', ' \n')
+  expect(saved()).toEqual(PROVIDER)
+})
+
+it('shows the limits beside the lists and makes room when an example is removed', async () => {
+  const examples = Array.from({ length: 20 }, (_, i) => `Example ${i + 1}`)
+  const errors = new Map([
+    ['/writing/examples/0', 'Example too long'],
+    ['/writing/never/0', 'Phrase too long'],
+  ])
+  const { page, click } = await show({ writing: { examples, never: ['indeed'] } }, ANSWERS, { errors })
+  expect(page.textContent).toContain('Example too long')
+  expect(page.textContent).toContain('Phrase too long')
+  const add = page.querySelector<HTMLButtonElement>('[id="examples"]')
+  expect(add?.disabled).toBe(true)
+  await click('Remove example 1')
+  expect(add?.disabled).toBe(false)
+})
+
+it('warns about variables in both lists and keeps a place separate', async () => {
+  const usual = { examples: ['Hi'], never: ['indeed'] }
+  const scope = 'repo:ada/app'
+  const { page, click, type, saved } = await show({
+    writing: { ...usual, scopes: { [scope]: { examples: ['Hi ${NAME}'] } } },
+  })
+  await click('ada/appRepository')
+  expect(page.textContent).toContain('${NAME} stands for an environment variable.')
+  await click('Keep it as text')
+  await type(`scopes.${scope}.never`, 'use ${WORD}')
+  expect(page.textContent).toContain('${WORD} stands for an environment variable.')
+  await click('Keep it as text')
+  expect(saved()).toEqual({
+    writing: {
+      ...usual,
+      scopes: { [scope]: { examples: ['Hi ${-:$}{NAME}'], never: ['use ${-:$}{WORD}'] } },
+    },
+  })
+  await type(`scopes.${scope}.examples.0`, ' ')
+  await type(`scopes.${scope}.never`, '')
+  expect(saved()).toEqual({ writing: usual })
+})
+
 it('opens a kind with what its worker brings, and clears both title instructions at once', async () => {
   const { page, click, type, saved } = await show({ writing: { title_instructions: 'In English' } })
   expect(page.textContent).not.toContain('Your instructions')

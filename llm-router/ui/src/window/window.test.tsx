@@ -68,15 +68,27 @@ afterEach(() => {
 
 type Answer = (payload: Record<string, unknown>) => unknown
 
-async function show(answer: Answer, { places = [] as string[], compose = vi.fn(), chat = 'c1' as string | null } = {}) {
+async function show(
+  answer: Answer,
+  {
+    places = [] as string[],
+    hasStyle = false,
+    styleByScope = {} as Record<string, boolean>,
+    compose = vi.fn(),
+    chat = 'c1' as string | null,
+  } = {},
+) {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   const page = document.body.appendChild(document.createElement('div'))
   const asked: Record<string, unknown>[] = []
   const saved = { places }
   const call = async (id: string, payload: Record<string, unknown>) => {
     if (id === 'router::kinds') return { kinds: KINDS }
-    if (id === 'router::writing-places') return { scopes: saved.places }
+    if (id === 'router::writing-places') {
+      return { scopes: saved.places, has_style: hasStyle, scope_has_style: styleByScope }
+    }
     if (id === 'harness::projects::list') return { projects: [{ id: 'p1', name: 'Atlas' }] }
+    if (id !== 'router::draft') throw new Error(`Unexpected call to ${id}`)
     asked.push(payload)
     return answer(payload)
   }
@@ -124,6 +136,47 @@ it('writes, changes the text and steps through every version, and never touches 
   await click('Redo')
   expect(field('-text')?.value).toBe('Another mail')
   expect(field('-note')?.value).toBe('the meeting moves to 3 pm')
+})
+
+it('rewrites a pasted text, then the edited draft, and keeps every version', async () => {
+  const answers = ['Hello Ada', 'Morning Ada', 'Hi', 'Hello']
+  const { asked, button, click, set, field } = await show(() => ({ text: answers.shift(), model: 'a::tiny' }), {
+    hasStyle: true,
+  })
+  expect(button('In my style')?.disabled).toBe(true)
+  await set(field('-note'), 'Good morning Ada')
+  await click('In my style')
+  expect(asked[0]).toEqual({ kind: 'email', text: 'Good morning Ada', change: 'style' })
+  await set(field('-text'), 'Morning, Ada')
+  await click('In my style')
+  expect(asked[1]).toMatchObject({ previous: 'Morning, Ada', change: 'style' })
+  await click('Undo')
+  expect(field('-text')?.value).toBe('Morning, Ada')
+  await click('Redo')
+  expect(field('-text')?.value).toBe('Morning Ada')
+  await click('Shorter')
+  expect(asked[2]).toMatchObject({ previous: 'Morning Ada', change: 'shorter' })
+  await click('Try again')
+  expect(asked[3]).toMatchObject({ previous: 'Hi', change: 'again' })
+  expect(field('-note')?.value).toBe('Good morning Ada')
+})
+
+it('explains a missing style and sends no earlier draft to a different place', async () => {
+  const places = ['channel:app', 'repo:ada/app']
+  const styleByScope = { 'channel:app': true, 'repo:ada/app': false }
+  const answer = () => ({ text: 'Private', model: 'a::tiny' })
+  const { page, asked, button, click, set, field, choice } = await show(answer, { places, styleByScope })
+  await set(field('-note'), 'Hello')
+  expect(button('In my style')?.disabled).toBe(true)
+  expect(page.textContent).toContain('add your style, an example or a word')
+  await click('Generate')
+  await set(choice('Whose settings count'), 'channel:app')
+  expect(button('In my style')?.disabled).toBe(false)
+  expect(page.textContent).not.toContain('add your style')
+  await click('In my style')
+  expect(asked[1]).toEqual({ kind: 'email', text: 'Hello', scope: ['channel:app'], change: 'style' })
+  await set(choice('Whose settings count'), 'repo:ada/app')
+  expect(button('In my style')?.disabled).toBe(true)
 })
 
 it('sends no earlier text along for another kind, another place or another note', async () => {

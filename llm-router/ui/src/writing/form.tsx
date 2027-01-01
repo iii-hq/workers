@@ -16,6 +16,7 @@ import { useLive } from './live'
 import { allKinds, automaticLabel } from './names'
 import { ModelOrder, ORDER } from './order'
 import { Places } from './other-places'
+import { StyleLists } from './style-lists'
 import { at, defaultOf, errorsIn, exampleOf, put, schemaOf } from './value'
 
 /** Where the settings for texts are in the router's entry. */
@@ -101,6 +102,7 @@ export function WritingSections({
             description="How every text should sound."
             placeholder="Plain words, no exclamation marks"
           />
+          <StyleLists {...draft} base={[]} />
         </SettingsList>
       </SettingsSection>
       <SettingsSection
