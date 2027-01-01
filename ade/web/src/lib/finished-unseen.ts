@@ -136,6 +136,8 @@ export function useFinishedUnseen(
   /** Those in sight the engine could not be told about: once more, if the mark
    *  still stands as that read left it. */
   const again = useRef(new Map<string, number | undefined>())
+  /** The newest read of each: only that one is tried again. */
+  const newest = useRef(new Map<string, symbol>())
   const [tries, setTries] = useState(0)
   // Before the paint, or a chat in sight would be unread for a moment.
   // biome-ignore lint/correctness/useExhaustiveDependencies: another try looks again.
@@ -145,6 +147,7 @@ export function useFinishedUnseen(
       if (!visible.has(id)) {
         seen.current.delete(id)
         again.current.delete(id)
+        newest.current.delete(id)
       }
     for (const chat of conversations) {
       if (!inSight.has(chat.id)) continue
@@ -173,12 +176,14 @@ export function useFinishedUnseen(
       }
       again.current.delete(chat.id)
       seen.current.set(chat.id, since)
+      const turn = Symbol(chat.id)
+      newest.current.set(chat.id, turn)
       if (told) continue
       void read(chat.id, since).then(({ error, kept }) => {
         if (error === undefined) return
         // Refused or offline: it is still unread, and still on screen.
         setTimeout(() => {
-          if (seen.current.get(chat.id) !== since) return
+          if (newest.current.get(chat.id) !== turn) return
           again.current.set(chat.id, kept ?? at)
           setTries((n) => n + 1)
         }, RETRY_MS)

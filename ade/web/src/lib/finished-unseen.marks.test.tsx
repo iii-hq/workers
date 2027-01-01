@@ -204,6 +204,25 @@ it('does not try again once another device moved the mark', async () => {
   vi.useRealTimers()
 })
 
+// Prevents: the same by a try from before the chat was left and opened again.
+it('tries only the newest read again', async () => {
+  vi.useFakeTimers()
+  read.mockResolvedValueOnce({ error: new Error('offline') })
+  marks = { a: 99 }
+  await show(at('a'), chat())
+  await show(at(), chat())
+  await show(at('a'), chat())
+  expect(read).toHaveBeenCalledTimes(2)
+  marks = { a: 100 }
+  await show(at('a'), chat())
+  marks = { a: 99 }
+  await show(at('a'), chat())
+  await act(async () => vi.advanceTimersByTimeAsync(600_000))
+  expect(read).toHaveBeenCalledTimes(2)
+  expect([...unseen]).toEqual(['a'])
+  vi.useRealTimers()
+})
+
 it('tries again when the engine took an earlier time', async () => {
   vi.useFakeTimers()
   const woken = chat({ snoozed: { at: 1, until: 300 } })
