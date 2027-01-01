@@ -73,6 +73,8 @@ function useFollowed<T>(
       reread.current = null
       clearTimeout(settle)
       for (const off of offs) off()
+      // Nobody follows it any more, so it may be over when somebody looks again.
+      setAnswer(undefined)
     }
   }, [key])
   useEffect(() => {

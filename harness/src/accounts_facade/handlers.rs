@@ -26,6 +26,7 @@ use super::{
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::{register as register_public, register_internal};
+use crate::quiet_traces;
 
 /// Whether a request that names `harness` (or every family) wants `family`.
 fn wants(harness: Option<&str>, family: &str) -> bool {
@@ -647,28 +648,28 @@ pub(super) fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { pins::pins(&d, r).await },
     );
     // An agent's call to any of these waits for the person.
-    register_internal(
+    quiet_traces::register(
         iii,
         deps,
         super::SIGN_IN_START_ID,
         super::SIGN_IN_START_DESC,
         |d, r| async move { sign_in::start(&d, r).await },
     );
-    register_internal(
+    quiet_traces::register(
         iii,
         deps,
         super::SIGN_IN_STATUS_ID,
         super::SIGN_IN_STATUS_DESC,
         |d, r| async move { sign_in::status(&d, r).await },
     );
-    register_internal(
+    quiet_traces::register(
         iii,
         deps,
         super::SIGN_IN_INPUT_ID,
         super::SIGN_IN_INPUT_DESC,
         |d, r| async move { sign_in::input(&d, r).await },
     );
-    register_internal(
+    quiet_traces::register(
         iii,
         deps,
         super::SIGN_IN_CANCEL_ID,

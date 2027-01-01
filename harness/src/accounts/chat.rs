@@ -13,7 +13,7 @@ use crate::error::HarnessError;
 use crate::functions::ext_turn::family_of;
 use crate::functions::harnesses::{III, describe_all, session_harness, targets};
 use crate::functions::send::session_model_key;
-use crate::side_chat::{next_lock, side_chat_parent};
+use crate::side_chat::{consult, next_lock, side_chat_parent};
 use crate::types::turn::TurnRecord;
 
 /// The account `session_id` runs on, as `(family, account id)`. `None` when it
@@ -58,13 +58,27 @@ async fn resolve(deps: &Deps, session_id: &str) -> Result<Resolved, HarnessError
         Some(parent) => next_lock(deps, session_id, parent).await?,
         None => None,
     };
-    let locked = lock
-        .as_ref()
-        .map(|lock| (lock.provider.clone(), lock.model.clone()));
-    let Some((provider, model)) = locked.or_else(|| next_model(&metadata, record.as_ref())) else {
+    let consults = match side_chat_of {
+        Some(_) => consult::record(deps, session_id).await?,
+        None => None,
+    };
+    let next = match (consults, &lock) {
+        // One that consults has a model of its own, chosen before it is sent.
+        (Some(consults), _) => {
+            let chosen = consults.model();
+            Some((Some(chosen.provider), chosen.model))
+        }
+        (None, Some(lock)) => Some((lock.provider.clone(), lock.model.clone())),
+        (None, None) => next_model(&metadata, record.as_ref()),
+    };
+    let Some((provider, model)) = next else {
         return Ok(Resolved::None);
     };
     if !is_claude_code(provider.as_deref(), &model) {
+        let provider = match provider {
+            Some(provider) => Some(provider),
+            None => deps.router().await.route(&model).await,
+        };
         return Ok(match provider {
             Some(provider) => default_of(deps, &provider).await,
             None => Resolved::None,

@@ -1,0 +1,146 @@
+{
+  "description": "Write a draft of a short text, such as a commit message or an email, from its material with a small model, in the person's style. kind is an id from router::kinds; any other word needs instructions that say what to write. With previous and change, make a draft shorter or write it again. Sends and stores nothing. The error codes are those of router::title, and router/unknown_kind when no running worker brings the kind, or its writing_kind is invalid. Can take up to 105 seconds.",
+  "function_id": "router::draft",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Change": {
+        "enum": [
+          "shorter",
+          "again"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "change": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Change"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "What to do with `previous`, which it needs."
+      },
+      "instructions": {
+        "description": "Extra rules for this one text.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "kind": {
+        "description": "What to write, as the id of a kind from `router::kinds`, such as `commit`. A kind nobody brings needs `instructions`.",
+        "pattern": "^[a-z][a-z0-9-]{0,39}$",
+        "type": "string"
+      },
+      "previous": {
+        "description": "The draft to change. Without `change`, it is changed to follow `instructions`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "scope": {
+        "description": "Where the text belongs, from general to specific, such as `[\"project:prj_1\", \"repo:owner/name\"]`. The person can have settings for each.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "text": {
+        "description": "The material: a diff, notes, a conversation. A long one is shortened, never refused.",
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "kind",
+      "text"
+    ],
+    "title": "DraftRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Usage": {
+        "description": "What the router reported for a call, in its own field names, added up over every answer that was read, the unusable ones included.",
+        "properties": {
+          "cache_read": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cache_write": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cost_usd": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "input": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "output": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "properties": {
+      "model": {
+        "description": "The model that wrote it, as `provider::model`.",
+        "type": "string"
+      },
+      "text": {
+        "description": "The draft, never empty. Nothing was sent or saved.",
+        "type": "string"
+      },
+      "usage": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Usage"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Left out when the router reported nothing."
+      }
+    },
+    "required": [
+      "model",
+      "text"
+    ],
+    "title": "DraftResponse",
+    "type": "object"
+  }
+}

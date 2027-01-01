@@ -601,6 +601,14 @@ impl Team {
             .expect("there is always a next number")
     }
 
+    /// The member who came with this account before, also when they were removed since.
+    pub fn of_account(&self, provider: &str, subject: &str) -> Option<&Member> {
+        let id = format!("{provider}:{subject}");
+        self.members
+            .iter()
+            .find(|member| member.account.as_deref() == Some(id.as_str()))
+    }
+
     /// Take in who comes with an account `provider` vouches for: the member
     /// they are already, or a new one. `None` for one who was removed here.
     pub fn admit(&mut self, provider: &str, account: &Account, now: &str) -> Option<Person> {

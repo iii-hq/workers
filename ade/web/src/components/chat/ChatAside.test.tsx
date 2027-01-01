@@ -678,6 +678,20 @@ describe('ChatAside sections', () => {
     act(() => button('Sections')?.click())
     expect(list()).not.toBeNull()
   })
+
+  it("closes with the phone's drawer and stays closed when that opens again", () => {
+    mocks.ctx = makeCtx([main])
+    phone = true
+    render()
+    act(() => button('Sections')?.click())
+    expect(list()).not.toBeNull()
+    extra = { sheetOpen: false }
+    render()
+    extra = {}
+    render()
+    expect(button('Sections')).toBeDefined()
+    expect(list()).toBeNull()
+  })
 })
 
 describe('ChatAside auto-fix rounds', () => {

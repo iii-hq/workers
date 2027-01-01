@@ -457,7 +457,8 @@ with the hook input on each generation, and it may append:
 
 The harness persists both blocks and replays them in place, so the hook reads
 its own earlier blocks and never repeats one; a block is capped at about 600
-tokens. Each get call has 1.5 s.
+tokens. Inside both, a `</` in a value is written `<\/`. Each get call has
+1.5 s.
 
 `judge::mentions::resolve` does the same resolution for any caller:
 

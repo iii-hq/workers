@@ -2,12 +2,20 @@
 
 mod support;
 
-use iii_chat_client::session::{Note, Stage, offline, text};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use iii_chat_client::session::{Fut, Note, Remote, Session, Stage, offline, text};
 use iii_chat_client::store::Item;
-use iii_chat_protocol::codes;
+use iii_chat_client::view;
+use iii_chat_protocol::api::{FILE_DROP, STATE};
 use iii_chat_protocol::conversation::{Kind, Op};
 use iii_chat_protocol::entry::Content;
-use support::{Device, Hub, pair, people};
+use iii_chat_protocol::keys::MachineKeys;
+use iii_chat_protocol::{ChatError, Res, codes};
+use serde_json::Value;
+use support::{Device, Hub, Line, pair, people};
 
 #[tokio::test]
 async fn whoever_comes_first_finds_general_and_the_others_are_in_it() {
@@ -90,6 +98,178 @@ async fn a_machine_is_not_let_in_with_another_code() {
     assert_eq!(other.session.enter().await.unwrap(), Stage::Refused);
     let error = other.session.create(true).await.unwrap_err();
     assert_eq!(error.code, "MACHINE_REFUSED");
+}
+
+#[tokio::test]
+async fn a_new_machine_reads_the_open_channels_until_it_is_let_in() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    let general = ana.general();
+    ana.hear().await;
+    ana.say(&general, "bom dia").await;
+    let direct = ana.session.open_direct(&people(&["bia"])).await.unwrap();
+    ana.say(&direct, "só para você").await;
+    bia.hear().await;
+    bia.say(&general, "oi, @ana").await;
+
+    let new = hub.device("ana", "new");
+    assert_eq!(new.session.enter().await.unwrap(), Stage::NewMachine);
+    assert_eq!(new.said(&general), ["ana: bom dia", "bia: oi, @ana"]);
+    assert_eq!(new.session.locked(), Some(1));
+    // Not even with whom.
+    assert!(new.session.conversation(&direct).is_err());
+    assert_eq!(new.session.core().store.talks().unwrap().len(), 1);
+    assert_eq!(new.session.since(), i64::MAX, "it makes no notification");
+
+    // What comes meanwhile is heard as it comes, and only what everybody reads.
+    new.line.heard.lock().unwrap().clear();
+    bia.say(&direct, "segredo").await;
+    assert!(new.line.heard.lock().unwrap().is_empty());
+    bia.say(&general, "mais uma").await;
+    let events = std::mem::take(&mut *new.line.heard.lock().unwrap());
+    assert_eq!(events.len(), 1);
+    assert!(new.session.hear(events[0].clone()).unwrap());
+    assert_eq!(new.said(&general).len(), 3);
+    let words = text("eu", None, vec![], vec![], false);
+    let refused = new
+        .session
+        .queue(&general, Item::Content { content: words });
+    assert_eq!(refused.unwrap_err().code, "NOT_READY");
+    let shown = |device: &Device| view::conversations(&device.session.core()).unwrap();
+    let blocked = shown(&new)[0].blocked.clone();
+    assert!(blocked.unwrap().contains("Let this machine in"));
+
+    pair(&new, &ana).await;
+    assert!(shown(&new).iter().all(|c| c.blocked.is_none()));
+    assert_eq!(new.session.locked(), None);
+    assert_eq!(new.said(&direct), ["ana: só para você", "bia: segredo"]);
+    assert_eq!(new.said(&general).len(), 3);
+    new.say(&general, "daqui também").await;
+    assert_eq!(new.said(&general).len(), 4);
+}
+
+/// Something happens once, just before the machine reads the state.
+struct Before<F> {
+    line: Arc<Line>,
+    once: Mutex<Option<F>>,
+}
+
+impl<F: Future<Output = ()> + Send> Remote for Before<F> {
+    fn call<'a>(&'a self, function_id: &'a str, payload: Value) -> Fut<'a, Res<Value>> {
+        Box::pin(async move {
+            let first = (function_id == STATE).then(|| self.once.lock().unwrap().take());
+            if let Some(first) = first.flatten() {
+                first.await;
+            }
+            self.line.call(function_id, payload).await
+        })
+    }
+
+    fn prove<'a>(&'a self, keys: &'a MachineKeys) -> Fut<'a, Res<()>> {
+        self.line.prove(keys)
+    }
+}
+
+fn before(device: &Device, what: impl Future<Output = ()> + Send + 'static) {
+    device.session.set_remote(Some(Arc::new(Before {
+        line: device.line.clone(),
+        once: Mutex::new(Some(what)),
+    })));
+}
+
+async fn lets_in(session: Arc<Session>) {
+    session.sync().await.unwrap();
+    let (id, code) = {
+        let core = session.core();
+        let machine = &core.asks[0].machine;
+        let code = codes::pairing(&core.own().unwrap().genesis, machine);
+        (machine.id.clone(), code)
+    };
+    session.approve(&id, &code).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_machine_that_is_let_in_while_it_looks_opens_everything() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (_bia, _) = hub.person("bia").await;
+    ana.hear().await;
+    let direct = ana.session.open_direct(&people(&["bia"])).await.unwrap();
+    ana.say(&direct, "segredo").await;
+    let new = hub.device("ana", "new");
+    new.session.enter().await.unwrap();
+    // The look knows the version that let it in, and nothing newer comes to make it read the keys.
+    before(&new, lets_in(ana.session.clone()));
+    assert_eq!(new.session.enter().await.unwrap(), Stage::NewMachine);
+    assert_eq!(new.session.enter().await.unwrap(), Stage::Ready);
+    let shown = view::conversations(&new.session.core()).unwrap();
+    assert!(shown.iter().all(|c| c.blocked.is_none()));
+    assert_eq!(new.said(&direct), ["ana: segredo"]);
+}
+
+#[tokio::test]
+async fn the_code_shows_while_there_is_much_to_read() {
+    let hub = Hub::new();
+    let (_ana, _) = hub.person("ana").await;
+    let new = hub.device("ana", "new");
+    let go = Arc::new(tokio::sync::Notify::new());
+    let (wait, read) = (go.clone(), Arc::new(AtomicBool::new(false)));
+    before(&new, async move { wait.notified().await });
+    let (session, done) = (new.session.clone(), read.clone());
+    let entering = tokio::spawn(async move {
+        session.enter().await.unwrap();
+        done.store(true, Ordering::SeqCst);
+    });
+    for _ in 0..100 {
+        if new.session.stage() == Stage::NewMachine {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(new.session.pairing_code().is_some());
+    assert!(!read.load(Ordering::SeqCst), "it still reads");
+    go.notify_one();
+    entering.await.unwrap();
+    assert_eq!(new.session.locked(), Some(0));
+}
+
+#[tokio::test]
+async fn a_machine_that_was_taken_out_or_turned_away_does_not_look_in_as_a_new_one() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let old = hub.device("ana", "old");
+    pair(&old, &ana).await;
+    let general = ana.general();
+    ana.hear().await;
+    let id = old.session.core().keys.id();
+    ana.session.remove_machine(&id).await.unwrap();
+    ana.say(&general, "depois").await;
+    old.disconnect();
+    // The same place on the team, with keys that nobody saw.
+    let seed = MachineKeys::generate().to_text().to_string();
+    let again = Device::start(&hub, "ana", old.folder.join("again"), seed, false);
+    let line = Line {
+        hub: hub.clone(),
+        name: "ana".into(),
+        machine: Default::default(),
+        door: old.line.door.clone(),
+        heard: Default::default(),
+    };
+    again.session.set_remote(Some(Arc::new(line)));
+    assert_eq!(again.session.enter().await.unwrap(), Stage::NewMachine);
+    assert_eq!(again.session.locked(), None);
+    assert!(again.session.core().store.talks().unwrap().is_empty());
+
+    let stranger = hub.device("ana", "stranger");
+    assert_eq!(stranger.session.enter().await.unwrap(), Stage::NewMachine);
+    assert_eq!(stranger.said(&general), ["ana: depois"]);
+    let id = stranger.session.core().keys.id();
+    ana.hear().await;
+    ana.session.dismiss(&id).await.unwrap();
+    assert_eq!(stranger.session.enter().await.unwrap(), Stage::Refused);
+    let kept = stranger.session.core().store.talks().unwrap();
+    assert!(kept.is_empty(), "what it read is gone");
 }
 
 fn machines_told(device: &Device) -> Vec<(String, bool)> {
@@ -376,12 +556,14 @@ async fn threads_edits_reactions_and_what_counts_as_unread() {
         target: root.clone(),
         text: "Quem revisa o PR, @bia?".into(),
         mentions: people(&["bia"]),
+        previews: None,
     };
     ana.send(&general, edit).await;
     let edit = Content::Edit {
         target: reply.clone(),
         text: "Eu reviso hoje à tarde".into(),
         mentions: vec![],
+        previews: None,
     };
     bia.send(&general, edit).await;
     assert!(hub.holds("Eu reviso agora") && hub.holds("Eu reviso hoje"));
@@ -406,6 +588,7 @@ async fn threads_edits_reactions_and_what_counts_as_unread() {
         target: root.clone(),
         text: "mudei".into(),
         mentions: vec![],
+        previews: None,
     };
     caio.send(&general, edit).await;
     ana.hear().await;
@@ -653,4 +836,97 @@ async fn without_the_server_a_restarted_machine_still_knows_everybody() {
     ana.connect();
     ana.session.enter().await.unwrap();
     assert_eq!(ana.said(&direct), ["ana: oi", "ana: certo"]);
+}
+
+/// A connection to a server that does not know how to take a file away.
+struct Older(Arc<Line>);
+
+impl Remote for Older {
+    fn call<'a>(&'a self, function_id: &'a str, payload: Value) -> Fut<'a, Res<Value>> {
+        Box::pin(async move {
+            if function_id == FILE_DROP {
+                let what = format!("{function_id} is not a function for members.");
+                return Err(ChatError::new("NOT_ALLOWED", what));
+            }
+            self.0.call(function_id, payload).await
+        })
+    }
+
+    fn prove<'a>(&'a self, keys: &'a MachineKeys) -> Fut<'a, Res<()>> {
+        self.0.prove(keys)
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_sent_is_nowhere_any_more() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (_bia, _) = hub.person("bia").await;
+    ana.hear().await;
+    let direct = ana.session.open_direct(&people(&["bia"])).await.unwrap();
+    let general = ana.general();
+    let put = async |place: &str| {
+        let put = ana.session.put_file(place, "a", "a/b", None, b"abc", 10);
+        put.await.unwrap()
+    };
+    let there = || hub.service.counts().unwrap().3;
+    let here = || std::fs::read_dir(ana.folder.join("files")).unwrap().count() as u64;
+    let known = || ana.count("SELECT count(*) FROM uploads");
+    for place in [&general, &direct] {
+        let file = put(place).await;
+        assert_eq!((there(), here(), known()), (1, 1, 1));
+        // Again, as when the answer was lost.
+        for _ in 0..2 {
+            ana.session.drop_file(&file.id).await.unwrap();
+        }
+        assert_eq!((there(), here(), known()), (0, 0, 0));
+    }
+
+    // One that a message has, or that waits to go out with one.
+    let refused = async |id: &str| ana.session.drop_file(id).await.unwrap_err().code;
+    let file = put(&direct).await;
+    let sent = file.id.clone();
+    ana.send(&direct, text("", None, vec![file], vec![], false))
+        .await;
+    assert_eq!(refused(&sent).await, "FILE_IN_USE");
+    let file = put(&direct).await;
+    let waits = file.id.clone();
+    let content = text("", None, vec![file], vec![], false);
+    ana.session
+        .queue(&direct, Item::Content { content })
+        .unwrap();
+    assert_eq!(refused(&waits).await, "FILE_IN_USE");
+    ana.session.send_waiting().await.unwrap();
+    assert_eq!((there(), here()), (2, 2));
+
+    // The server is away: it goes from there later. So does what was forgotten a week ago, and nothing else.
+    let (away, old, new) = (
+        put(&direct).await.id,
+        put(&direct).await.id,
+        put(&direct).await.id,
+    );
+    ana.disconnect();
+    ana.session.drop_file(&away).await.unwrap();
+    assert_eq!((there(), here()), (5, 4));
+    ana.connect();
+    ana.session.enter().await.unwrap();
+    let db = rusqlite::Connection::open(ana.folder.join("chat.db")).unwrap();
+    let week = 7 * 24 * 60 * 60 * 1000 + 1;
+    db.execute(
+        "UPDATE uploads SET at = at - ?1 WHERE id <> ?2",
+        (week, &new),
+    )
+    .unwrap();
+    ana.session.sweep().await.unwrap();
+    assert_eq!((there(), here(), known()), (3, 3, 1));
+    for (file, kept) in [(&sent, true), (&waits, true), (&old, false), (&new, true)] {
+        let is_there = ana.folder.join("files").join(file).exists();
+        assert_eq!(is_there, kept);
+    }
+
+    // An older server keeps its copy.
+    ana.session
+        .set_remote(Some(Arc::new(Older(ana.line.clone()))));
+    ana.session.drop_file(&new).await.unwrap();
+    assert_eq!((there(), here(), known()), (3, 2, 0));
 }

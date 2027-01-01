@@ -1531,6 +1531,7 @@ export function applyEntryUpsert(
       sessionId: existing.sessionId ?? segment.sessionId,
       namespace: existing.namespace ?? segment.namespace,
       filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
+      pendingAt: existing.pendingAt,
       resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
       ...(stillUnloaded ? { unloaded: true } : {}),
       ...(existing.failed ? { failed: true } : {}),

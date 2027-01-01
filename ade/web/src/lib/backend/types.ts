@@ -45,6 +45,8 @@ export type StreamEvent =
         errorCode?: string
         onceOnly?: boolean
       }
+      /** The gate's `pending_at` of the hold: an answer names it. */
+      pendingAt?: number
     }
   | {
       kind: 'fcall-end'
@@ -330,6 +332,8 @@ export interface ContextUsageReport {
    * them. Absent from an older harness.
    */
   autocompact?: SnapshotAutocompact | null
+  /** When the harness counted. */
+  timestamp?: number
 }
 
 export interface ChatBackend {
@@ -349,9 +353,9 @@ export interface ChatBackend {
     onEvent: (event: ApprovalStreamEvent) => void,
   ): () => void
   /**
-   * Resolve a pending approval. Returns when the iii bus accepts the
-   * decision; the actual session resume happens asynchronously via
-   * approval-gate's `resume_session` poll.
+   * Resolve a pending approval. Returns when an allowed call is over, and
+   * rejects when the answer decided nothing: the request is not waiting any
+   * more.
    */
   resolveApproval?(
     sessionId: string,
@@ -360,11 +364,13 @@ export interface ChatBackend {
     /**
      * Filesystem access duration: sent only for filesystem_access
      * resolutions. Namespace: the held call's, which the gate requires to
-     * allow a call held in another namespace.
+     * allow a call held in another namespace. Pending at: the hold the person
+     * was shown, the only one the answer settles.
      */
     opts?: {
       accessDuration?: 'once' | 'session' | 'always'
       namespace?: string
+      pendingAt?: number
     },
   ): Promise<void>
   /**

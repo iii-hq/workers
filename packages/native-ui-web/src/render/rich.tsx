@@ -565,14 +565,14 @@ function Timestamp({ p, parent }: NodeProps): ReactNode {
   // biome-ignore lint/correctness/useExhaustiveDependencies: tick re-arms the timer after each redraw
   useEffect(() => {
     if (at === null || !visible) return
-    const delay = refreshDelay(at, style, Date.now())
+    const delay = refreshDelay(at, style, host.clock())
     if (delay === null) return
     const timer = setTimeout(() => setTick((t) => t + 1), delay)
     return () => clearTimeout(timer)
-  }, [at, style, visible, tick])
+  }, [at, style, visible, tick, host])
   // null, or a moment past what a Date holds: nothing.
   if (at === null || Number.isNaN(new Date(at).getTime())) return null
-  const text = formatTime(at, style, Date.now(), env.locale)
+  const text = formatTime(at, style, host.clock(), env.locale)
   const full = fullTime(at, env.locale)
   const attrs = common(p, parent, `nui-timestamp nui-t-${role} nui-tnum`, { color: toneColor(tone) })
   return (

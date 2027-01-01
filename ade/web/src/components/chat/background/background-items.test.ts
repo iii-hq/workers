@@ -10,6 +10,7 @@ import {
   formatSpan,
   itemMeta,
   itemOutcome,
+  itemSource,
   itemTitle,
   itemTone,
   MONITOR_EVENTS_KEPT,
@@ -310,6 +311,18 @@ describe('the tray', () => {
     expect(itemMeta(item({ kind: 'monitor', eventCount: 1 }), T0 + 5_000)).toBe(
       '1 event · 0:05',
     )
+  })
+
+  it('leaves the credentials of a command out of both lines of its row', () => {
+    const command = 'API_KEY=hunter2 make'
+    // The command stands under a description too.
+    const described = item({ command, description: 'Build it' })
+    expect(itemMeta(described, T0 + 5_000)).toBe('API_KEY=••• make · 0:05')
+    expect(itemTitle(item({ command }))).toBe('API_KEY=••• make')
+    const socket = { command: undefined, wsUrl: 'wss://x.dev/?token=hunter2' }
+    expect(itemTitle(item(socket))).toBe('wss://x.dev/?token=•••')
+    // What the opened item shows and copies.
+    expect(itemSource(described)).toBe(command)
   })
 })
 

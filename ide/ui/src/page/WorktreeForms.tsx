@@ -8,6 +8,8 @@ import { useState } from 'react'
 import { basename } from './paths'
 import type { BranchDeletion, CheckoutQuestion, ManyRemoval, MergeOptions, Removal } from './use-worktree-ops'
 import type { Worktree } from './worktrees'
+import { useWrittenText, WrittenTextRow } from './WrittenText'
+import type { Write } from './written-texts'
 
 const MOD_KEY = typeof navigator !== 'undefined' && navigator.platform.includes('Mac') ? '⌘' : 'Ctrl+'
 
@@ -72,7 +74,10 @@ export function NewWorktreeForm({
         value={branch}
         onChange={(event) => setBranch(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === 'Escape') onCancel()
+          if (event.key !== 'Escape') return
+          // Taken: a dictation, say, isn't ended by it too.
+          event.preventDefault()
+          onCancel()
         }}
         placeholder={`Branch (Enter to create${target ? ` from ${target}` : ''})`}
         aria-label="New worktree branch"
@@ -93,6 +98,7 @@ export function BranchNameForm({
   label,
   placeholder,
   busy,
+  write,
   onSubmit,
   onCancel,
 }: {
@@ -100,33 +106,39 @@ export function BranchNameForm({
   label: string
   placeholder: string
   busy: boolean
+  /** Writes a name for the person when they ask for one. */
+  write?: Write
   onSubmit: (name: string) => void
   onCancel: () => void
 }) {
-  const [name, setName] = useState(initial)
+  const { text: name, type: setName, isWriting, row } = useWrittenText(initial, write)
   return (
     <form
       className="shui-scm-commit"
       onSubmit={(event) => {
         event.preventDefault()
-        if (name.trim() !== '' && name.trim() !== initial && !busy) onSubmit(name)
+        if (name.trim() !== '' && name.trim() !== initial && !busy && !isWriting) onSubmit(name)
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return
+        // Taken: a dictation, say, isn't ended by it too.
+        event.preventDefault()
+        onCancel()
       }}
     >
       <input
         className="shui-scm-message shui-wt-input"
         value={name}
         onChange={(event) => setName(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') onCancel()
-        }}
         onFocus={(event) => event.currentTarget.select()}
         placeholder={placeholder}
         aria-label={label}
         spellCheck={false}
-        readOnly={busy}
+        readOnly={busy || isWriting}
         // biome-ignore lint/a11y/noAutofocus: opened by the user's own pick of New branch or Rename
         autoFocus
       />
+      {row ? <WrittenTextRow {...row} /> : null}
     </form>
   )
 }

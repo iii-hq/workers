@@ -136,15 +136,15 @@ pub async fn evaluate(deps: &Deps, binding: &Binding, event: Value) -> Result<Va
             ));
         }
         let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
-        let raw = deps
-            .iii
-            .call(iii_sdk::protocol::CallRequest {
-                function_id: condition.function_id.clone(),
-                payload,
-                action: None,
-                timeout_ms: Some(timeout_ms),
-            })
-            .await;
+        let request: iii_sdk::protocol::CallRequestWithMetadata = iii_sdk::protocol::CallRequest {
+            function_id: condition.function_id.clone(),
+            payload,
+            action: None,
+            timeout_ms: Some(timeout_ms),
+        }
+        .into();
+        let stamp = crate::clients::engine::check_stamp(&binding.owner.session_id);
+        let raw = deps.iii.call(request.metadata(stamp)).await;
 
         let decision = match raw {
             Ok(v) => parse_decision(&v),
@@ -192,7 +192,7 @@ fn condition_allowed(policy: &CompiledPolicy, target: &str) -> Result<(), String
     if !policy.allows(target) {
         return Err("outside the policy this binding was registered with".into());
     }
-    Ok(())
+    crate::limits::persons_only(target, &Value::Null).map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
@@ -259,5 +259,17 @@ mod tests {
         assert!(condition_allowed(&policy, "state::delete").is_err());
         assert!(condition_allowed(&policy, "shell::run").is_err());
         assert!(condition_allowed(&policy, "harness::state::set").is_err());
+    }
+
+    /// Also one that was stored before it was refused when it is made.
+    #[test]
+    fn a_stored_condition_changes_no_chat() {
+        let policy = CompiledPolicy::from(Some(&FunctionPolicy {
+            allow: vec!["*".into()],
+            ..Default::default()
+        }));
+        let reason = condition_allowed(&policy, "session::create").unwrap_err();
+        assert!(reason.contains("only a person"), "{reason}");
+        assert_eq!(condition_allowed(&policy, "session::get"), Ok(()));
     }
 }
