@@ -341,6 +341,7 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
 pub(crate) fn spawn_direct(
     spec: &SpawnSpec,
     direct: Option<&str>,
+    options: bridge::Options,
 ) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
     let Some(command) = direct else {
         return spawn(spec);
@@ -352,9 +353,6 @@ pub(crate) fn spawn_direct(
         // It is the adapter's; the app server gets it per thread.
         iii_env: &[],
         ..*spec
-    };
-    let options = bridge::Options {
-        iii_url: spec.engine_url.map(str::to_string),
     };
     start(&spec, |stdout, stdin| {
         bridge::connect(stdout, stdin, options)

@@ -143,6 +143,8 @@ pub struct Settings {
     pub protocol_v2: bool,
     /// The built-in Codex runs through its own app server, not its adapter.
     pub codex_app_server: bool,
+    /// That Codex also gets the skills of Claude Code's folder.
+    pub codex_claude_skills: bool,
     pub issues: Vec<Issue>,
 }
 
@@ -258,6 +260,17 @@ pub fn parse(raw: &RawConfig) -> Settings {
             false
         }
     };
+    let codex_claude_skills = match present(&raw.0, "codex_claude_skills") {
+        None => true,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            issues.push(issue(
+                "codex_claude_skills",
+                "Give Codex the skills of Claude Code must be true or false.",
+            ));
+            false
+        }
+    };
     Settings {
         agents,
         idle_timeout,
@@ -268,6 +281,7 @@ pub fn parse(raw: &RawConfig) -> Settings {
         auto_detect,
         protocol_v2,
         codex_app_server,
+        codex_claude_skills,
         issues,
     }
 }
@@ -873,6 +887,23 @@ mod tests {
         ] {
             let s = settings(raw.clone());
             assert_eq!((s.codex_app_server, s.issues.len()), (on, issues), "{raw}");
+        }
+    }
+
+    #[test]
+    fn codex_gets_claude_codes_skills_unless_somebody_says_no() {
+        for (raw, on, issues) in [
+            (json!({}), true, 0),
+            (json!({"codex_claude_skills": null}), true, 0),
+            (json!({"codex_claude_skills": false}), false, 0),
+            (json!({"codex_claude_skills": "no"}), false, 1),
+        ] {
+            let s = settings(raw.clone());
+            assert_eq!(
+                (s.codex_claude_skills, s.issues.len()),
+                (on, issues),
+                "{raw}"
+            );
         }
     }
 

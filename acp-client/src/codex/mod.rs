@@ -14,6 +14,8 @@
 //!   what a chat runs with.
 //! - [`children`] are its sub-agents, each a thread of its own, and
 //!   [`commands`] its slash commands.
+//! - [`skill`] finds the skills of a message that Codex has itself, and
+//!   [`off`] leaves out the skills and servers a person switched off.
 //! - [`bridge`] is the chat: ACP version 2 towards the rest of the worker,
 //!   the app server's protocol towards Codex.
 //! - [`login`] has the ways to sign in.
@@ -33,10 +35,12 @@ pub mod items;
 pub mod login;
 pub mod models;
 pub mod modes;
+pub mod off;
 pub mod peer;
 pub mod picks;
 pub mod question;
 pub mod route;
 pub mod server;
+pub mod skill;
 pub mod spent;
 pub mod stored;

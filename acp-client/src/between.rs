@@ -298,8 +298,9 @@ async fn read(
                 let Some(message) = message else { break (true, None) };
                 // What the agent sends between turns is activity; a v2 state
                 // snapshot is not, as an idle agent sends them too.
-                if !matches!(message, Inbound::State { .. }) {
-                    last = Instant::now();
+                match &message {
+                    Inbound::State { state, .. } => live.own_turn = state["state"] != "idle",
+                    _ => last = Instant::now(),
                 }
                 handle(&manager, &conv.key, &mut live, message, true).await;
                 working.store(live.subagents.working(), Ordering::Relaxed);

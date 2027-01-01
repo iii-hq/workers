@@ -66,6 +66,24 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   call` reads since iii 0.27, with the defaults in the entry's own `env`. A
   call that says another conversation still says that one. An entry with
   `"III_CALL_DEFAULTS": ""` in its `env` gets none.
+- **A skill or an MCP server that is off for a project is off in Codex too.**
+  With `codex_app_server` on, the worker goes by the turn's `tools_off`: Codex
+  isn't told of such a skill and doesn't load it by its name, and doesn't start
+  such a server of its own settings. A change counts from the next message.
+  Your own Codex files stay as they are. `describe` says which agent does this
+  with the new capability `tools_off`: every agent over ACP says `false`,
+  Codex through its adapter too.
+- **Codex has the skills you keep for Claude Code.** With `codex_app_server`
+  on, the worker hands Codex `~/.claude/skills` as one more folder when a
+  chat's Codex starts, for that process alone. A skill linked into both places
+  is there once, of two copies with one name Codex's own counts.
+  `codex_claude_skills: false` leaves them out.
+- **Codex loads a picked skill itself.** With `codex_app_server` on, a skill
+  picked in the chat goes to Codex as one of its own when Codex lists the same
+  file with the same text and has had it switched on since the chat's Codex
+  started, so it knows the skill's folder and its other files. Otherwise, and in a message sent into a running
+  turn, Codex gets the skill's text as before. Through the adapter nothing
+  changes.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;

@@ -6,12 +6,16 @@
 //! waits for Codex, what Codex says meanwhile waits in its queue, so nothing
 //! overtakes the answer it belongs to.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::pin::pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use tokio::io::{
-    AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream, WriteHalf,
+    AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream, Lines,
+    ReadHalf, WriteHalf,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep};
@@ -24,18 +28,24 @@ use super::items::Items;
 use super::login;
 use super::models::{self, Model};
 use super::modes::Modes;
+use super::off::ToolsOff;
 use super::peer::{Event, Peer, PeerError};
 use super::picks::Picks;
 use super::question::{self, Question};
 use super::server::{self, OpenError};
+use super::skill::{self, Enabled};
 use super::stored;
 use crate::elicitation;
 use crate::history::{MAX_REPLAY_BYTES, REPLAY_CUT};
+use crate::host::Host;
 use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
 
 /// Codex starts a thread's tools with it, and a turn may wait for a slot.
 const START: Duration = Duration::from_secs(120);
 const SHORT: Duration = Duration::from_secs(30);
+/// For Codex's skills when one of them is off: well within the time a new
+/// session has.
+const SKILLS: Duration = Duration::from_secs(10);
 /// How often an announced sleep is told again, so that nobody takes the
 /// silence for an agent that hangs.
 const STILL_ASLEEP: Duration = Duration::from_secs(60);
@@ -85,6 +95,11 @@ fn refusal(code: i64, message: impl Into<String>) -> Refusal {
     }
 }
 
+/// To a message that a Stop kept back.
+fn cancelled() -> Refusal {
+    refusal(CANCELLED, "Request cancelled")
+}
+
 impl From<PeerError> for Refusal {
     fn from(error: PeerError) -> Self {
         match error {
@@ -102,11 +117,19 @@ impl From<PeerError> for Refusal {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Default)]
 pub struct Options {
     /// The engine `iii` reaches from Codex's shell. That shell can be set to
     /// leave out what the process has.
     pub iii_url: Option<String>,
+    /// Who knows the file of a skill in a message. Without it a skill is
+    /// always sent as text.
+    pub host: Option<Arc<dyn Host>>,
+    /// What a person switched off for the chat.
+    pub off: ToolsOff,
+    /// A folder of skills Codex gets beside those it finds itself, for this
+    /// process: nothing is written.
+    pub more_skills: Option<PathBuf>,
 }
 
 /// An ACP client for the Codex behind `reader`, its output, and `writer`, its
@@ -137,20 +160,19 @@ fn serve(
 
 /// Serves one connection of the worker's (`agent`) with the Codex behind
 /// `peer`, until either side ends.
-async fn run(
-    peer: Peer,
-    mut events: UnboundedReceiver<Event>,
-    agent: DuplexStream,
-    options: Options,
-) {
+async fn run(peer: Peer, events: UnboundedReceiver<Event>, agent: DuplexStream, options: Options) {
     let (reader, writer) = tokio::io::split(agent);
-    let mut lines = BufReader::new(reader).lines();
     let mut bridge = Bridge {
         peer: peer.clone(),
+        events,
+        lines: BufReader::new(reader).lines(),
+        kept: VecDeque::new(),
         out: writer,
         options,
         modes: Modes::read(&Value::Null, &[], &Value::Null, ""),
         models: Vec::new(),
+        skills: Enabled::new(),
+        off: Map::new(),
         chat: None,
         asks: HashMap::new(),
         next_ask: 1,
@@ -164,12 +186,12 @@ async fn run(
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
-            line = lines.next_line() => match line {
-                Ok(Some(line)) => bridge.heard(&line).await,
+            line = next_line(&mut bridge.kept, &mut bridge.lines) => match line {
+                Some(line) => bridge.heard(&line).await,
                 // The worker is done with this Codex.
-                _ => break,
+                None => break,
             },
-            event = events.recv() => match event {
+            event = bridge.events.recv() => match event {
                 Some(event) => bridge.event(event).await,
                 None => break,
             },
@@ -179,12 +201,35 @@ async fn run(
     peer.close();
 }
 
+type FromWorker = Lines<BufReader<ReadHalf<DuplexStream>>>;
+
+/// The worker's next line, those `kept` first. `None` once it is gone.
+async fn next_line(kept: &mut VecDeque<String>, lines: &mut FromWorker) -> Option<String> {
+    match kept.pop_front() {
+        Some(line) => Some(line),
+        None => lines.next_line().await.ok().flatten(),
+    }
+}
+
+fn is_stop(line: &str) -> bool {
+    let frame = serde_json::from_str::<Value>(line);
+    frame.is_ok_and(|frame| frame["method"] == "session/cancel")
+}
+
 struct Bridge {
     peer: Peer,
+    events: UnboundedReceiver<Event>,
+    lines: FromWorker,
+    /// Lines of the worker's read too early, while a message waited.
+    kept: VecDeque<String>,
     out: WriteHalf<DuplexStream>,
     options: Options,
     modes: Modes,
     models: Vec<Model>,
+    /// The skills that were on as the thread was opened, without those off.
+    skills: Enabled,
+    /// What is off, as settings of the thread.
+    off: Map<String, Value>,
     chat: Option<Chat>,
     /// What Codex waits for, by the id of the request to the worker.
     asks: HashMap<u64, Waits>,
@@ -494,7 +539,7 @@ impl Bridge {
     }
 
     /// What is the same for a new and an old thread: the account, the modes
-    /// the folder's settings allow, and the models.
+    /// the folder's settings allow, the models and the skills.
     async fn look_around(&mut self, cwd: &Value) -> Result<(), Refusal> {
         let ask = |method: &'static str, params: Value| {
             let peer = self.peer.clone();
@@ -522,13 +567,39 @@ impl Bridge {
             cwd.as_str().unwrap_or_default(),
         );
         self.models = models::list(&self.peer).await?;
+        let folder = cwd.as_str().unwrap_or_default();
+        let some_off = !self.options.off.skills.is_empty();
+        let limit = if some_off { SKILLS } else { skill::LIMIT };
+        let mut own = None;
+        let more = self.options.more_skills.as_deref();
+        if let Some(more) = more.filter(|more| more.is_dir())
+            && let Some(before) = skill::listed(&self.peer, folder, limit).await
+        {
+            // An older Codex doesn't know it, and has its own skills alone.
+            match ask("skills/extraRoots/set", json!({"extraRoots": [more]})).await {
+                Ok(_) => own = Some(before),
+                Err(error) => tracing::debug!(%error, "Codex takes no other folder of skills"),
+            }
+        }
+        if some_off || own.is_some() || self.options.host.is_some() {
+            self.skills = skill::enabled(&self.peer, folder, limit).await;
+        }
+        let doubles = own.map(|own| skill::take_doubles(&mut self.skills, &own));
+        self.off = self.options.off.settings(&config, &mut self.skills);
+        if let Some(doubles) = doubles.filter(|doubles| !doubles.is_empty()) {
+            let rules = self.off.entry("skills.config").or_insert_with(|| json!([]));
+            if let Some(rules) = rules.as_array_mut() {
+                let off = doubles.into_iter();
+                rules.extend(off.map(|path| json!({"path": path, "enabled": false})));
+            }
+        }
         Ok(())
     }
 
     /// How a thread is opened, new or again.
     ///
     /// The sandbox and the approvals go with each turn, so the thread itself
-    /// is opened with the smallest. The switches are the same in every chat.
+    /// is opened with the smallest. The features are the same in every chat.
     /// The person's own `writable_roots` can only be taken out here: Codex adds
     /// them to what a turn is told (tried with 0.156.0, 0.179.0 and 0.180.0).
     fn thread(&self, params: &Value) -> Value {
@@ -540,6 +611,9 @@ impl Bridge {
         });
         if let Some(url) = &self.options.iii_url {
             config["shell_environment_policy.set.III_URL"] = json!(url);
+        }
+        for (name, off) in &self.off {
+            config[name.as_str()] = off.clone();
         }
         json!({"cwd": params["cwd"], "sandbox": "read-only", "config": config})
     }
@@ -703,6 +777,11 @@ impl Bridge {
 
     /// A message: a command, or one for Codex itself.
     async fn prompt(&mut self, params: &Value) -> Result<Value, Refusal> {
+        // A Stop read while an earlier message waited counts for this one
+        // too: the chat has told the person that neither went out.
+        if self.kept.iter().any(|line| is_stop(line)) {
+            return Err(cancelled());
+        }
         let chat = self.chat(params)?;
         chat.stopped = false;
         let works = chat.turn.is_some();
@@ -798,47 +877,37 @@ impl Bridge {
 
     /// Sends a message: into the turn that runs, else as a new one.
     async fn message(&mut self, params: &Value, prompt: &Value) -> Result<Value, Refusal> {
+        let mut words = input(prompt, &HashMap::new());
+        if self.steer(params, &words).await? {
+            return Ok(json!({}));
+        }
+        // Only now, as Codex loads a skill at the start of a turn and never
+        // in one that runs.
+        let skills = skill::picked(prompt);
+        let host = self.options.host.clone();
+        if let Some(host) = host.filter(|_| !skills.is_empty()) {
+            let items = self.items(host.as_ref(), &skills).await;
+            self.catch_up().await;
+            let items = items.ok_or_else(cancelled)?;
+            // Codex began one by itself meanwhile, or the last one isn't over
+            // after all, and it would add the message to it: again as text.
+            // One it begins from here on can't be told from the message's
+            // own, by its answer or its events.
+            if self.chat(params)?.turn.is_some() {
+                if self.steer(params, &words).await? {
+                    return Ok(json!({}));
+                }
+            } else {
+                words = input(prompt, &items);
+            }
+        }
         let peer = self.peer.clone();
         let (modes, models) = (self.modes.clone(), self.models.clone());
         let chat = self.chat(params)?;
         let picked = chat.runs_with(&modes, &models);
         let mut told = Map::new();
         told.insert("threadId".into(), json!(chat.thread));
-        told.insert("input".into(), input(prompt));
-        // `chat.turn` stays until another one has begun: when none does, its
-        // end is still to be told.
-        let changed = chat.told.as_ref() != Some(&picked);
-        if let Some(turn) = chat.turn.as_ref().filter(|_| changed) {
-            // One Codex started by itself, with what an earlier message was
-            // told: a mode picked since counts from this message on.
-            stop(&peer, &chat.thread, chat.begun.as_ref().unwrap_or(turn)).await?;
-        }
-        if let Some(turn) = chat.turn.as_ref().filter(|_| !changed) {
-            let mark = Uuid::new_v4().to_string();
-            told.insert("expectedTurnId".into(), json!(turn));
-            told.insert("clientUserMessageId".into(), json!(mark));
-            let steer = peer.request("turn/steer", Value::Object(told.clone()), SHORT);
-            match steer.await {
-                // It ended a moment before, which this bridge has yet to hear.
-                Err(PeerError::Refused { message, .. })
-                    if TURN_OVER.iter().any(|over| message.contains(over)) =>
-                {
-                    told.remove("expectedTurnId");
-                    told.remove("clientUserMessageId");
-                }
-                // Codex may read it all the same: its record or the turn's
-                // end tells.
-                Err(PeerError::Unanswered { .. }) => {
-                    self.joined = Some((mark, turn.clone()));
-                    return Ok(json!({}));
-                }
-                taken => {
-                    taken?;
-                    self.joined = Some((mark, turn.clone()));
-                    return Ok(json!({}));
-                }
-            }
-        }
+        told.insert("input".into(), words);
         told.extend(picked.clone());
         told.insert("summary".into(), json!("auto"));
         if let Some(note) = &chat.note {
@@ -854,6 +923,82 @@ impl Bridge {
         chat.note = None;
         chat.turn = begun["turn"]["id"].as_str().map(str::to_string);
         Ok(json!({}))
+    }
+
+    /// Sends a message into the turn that runs. `false` when none runs any
+    /// more, and the message needs one of its own.
+    ///
+    /// `chat.turn` stays until another one has begun: when none does, its
+    /// end is still to be told.
+    async fn steer(&mut self, params: &Value, input: &Value) -> Result<bool, Refusal> {
+        let peer = self.peer.clone();
+        let (modes, models) = (self.modes.clone(), self.models.clone());
+        let chat = self.chat(params)?;
+        let Some(turn) = &chat.turn else {
+            return Ok(false);
+        };
+        if chat.told.as_ref() != Some(&chat.runs_with(&modes, &models)) {
+            // One Codex started by itself, with what an earlier message was
+            // told: a mode picked since counts from this message on.
+            stop(&peer, &chat.thread, chat.begun.as_ref().unwrap_or(turn)).await?;
+            return Ok(false);
+        }
+        let mark = Uuid::new_v4().to_string();
+        let told = json!({"threadId": chat.thread, "input": input, "expectedTurnId": turn,
+            "clientUserMessageId": mark});
+        match peer.request("turn/steer", told, SHORT).await {
+            // It ended a moment before, which this bridge has yet to hear.
+            Err(PeerError::Refused { message, .. })
+                if TURN_OVER.iter().any(|over| message.contains(over)) =>
+            {
+                Ok(false)
+            }
+            // Codex may read it all the same: its record or the turn's end tells.
+            Err(PeerError::Unanswered { .. }) | Ok(_) => {
+                self.joined = Some((mark, turn.clone()));
+                Ok(true)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The `skills` of a message that Codex loads itself. `None` when a Stop
+    /// comes meanwhile: the message must not start a turn after it.
+    async fn items(
+        &mut self,
+        host: &dyn Host,
+        skills: &[skill::Picked<'_>],
+    ) -> Option<HashMap<usize, Value>> {
+        let folder = self.chat.as_ref()?.folder.as_str();
+        let mut items = pin!(skill::items(host, &self.peer, folder, &self.skills, skills));
+        loop {
+            tokio::select! {
+                biased;
+                line = self.lines.next_line() => {
+                    // Without one the worker is gone, which the loop sees too.
+                    let line = line.ok().flatten()?;
+                    let stop = is_stop(&line);
+                    // Its turn comes after this message's, a Stop's too: Codex
+                    // may have a turn of its own.
+                    self.kept.push_back(line);
+                    if stop {
+                        return None;
+                    }
+                }
+                items = &mut items => return Some(items),
+            }
+        }
+    }
+
+    /// Hears what Codex has said so far. Only while no request waits for its
+    /// answer, so that nothing overtakes one.
+    async fn catch_up(&mut self) {
+        for _ in 0..self.events.len() {
+            let Ok(event) = self.events.try_recv() else {
+                break;
+            };
+            self.event(event).await;
+        }
     }
 
     /// Stop: ends the turn, each sub-agent's, and every command they left
@@ -1224,11 +1369,13 @@ async fn stop(peer: &Peer, thread: &str, turn: &str) -> Result<(), PeerError> {
     Ok(())
 }
 
-/// A message's blocks as Codex takes them.
-fn input(prompt: &Value) -> Value {
-    let blocks = prompt.as_array().into_iter().flatten();
+/// A message's blocks as Codex takes them, those of `skills` as the item
+/// there, by their place.
+fn input(prompt: &Value, skills: &HashMap<usize, Value>) -> Value {
+    let blocks = prompt.as_array().into_iter().flatten().enumerate();
     let input: Vec<Value> = blocks
-        .filter_map(|block| match block["type"].as_str()? {
+        .filter_map(|(at, block)| match block["type"].as_str()? {
+            _ if skills.contains_key(&at) => skills.get(&at).cloned(),
             "text" => Some(json!({"type": "text", "text": block["text"], "text_elements": []})),
             "image" => {
                 let (mime, data) = (block["mimeType"].as_str()?, block["data"].as_str()?);
@@ -1286,6 +1433,7 @@ mod tests {
     use super::super::items::tests::turn;
     use super::super::peer::MAX_LINE_BYTES;
     use super::super::peer::tests::{Fake, SOON, connect};
+    use super::super::skill::tests::{Directory, as_item, block, listed, write};
     use super::*;
     use crate::rpc::RpcError;
     use crate::wire::{self, End, TurnTracker, Wire};
@@ -1301,10 +1449,20 @@ mod tests {
 
     impl Lab {
         fn new() -> Lab {
+            Lab::with(None)
+        }
+
+        fn with(host: Option<Arc<dyn Host>>) -> Lab {
+            Lab::set(|options| options.host = host)
+        }
+
+        fn set(set: impl FnOnce(&mut Options)) -> Lab {
             let (peer, events, codex) = connect(MAX_LINE_BYTES);
-            let options = Options {
+            let mut options = Options {
                 iii_url: Some("ws://localhost:49134".into()),
+                ..Options::default()
             };
+            set(&mut options);
             let (rpc, inbound) = serve(peer, events, options);
             Lab {
                 rpc,
@@ -1354,7 +1512,17 @@ mod tests {
 
         /// A chat with its thread open, and what `thread/start` was told.
         async fn open() -> (Lab, Value) {
-            let mut lab = Lab::new();
+            Lab::open_on(Lab::new(), None).await
+        }
+
+        /// A chat of a person with these skills, as iii has them and as Codex
+        /// lists them when the thread is opened.
+        async fn with_skills(iii: Directory, codex: Value) -> Lab {
+            let lab = Lab::with(Some(Arc::new(iii)));
+            Lab::open_on(lab, Some(codex)).await.0
+        }
+
+        async fn open_on(mut lab: Lab, skills: Option<Value>) -> (Lab, Value) {
             let agent = json!({"userAgent": "iii/0.179.0 (Linux)"});
             let hello = wire::initialize_params(Wire::V2);
             let (hello, _) = lab.ask("initialize", hello, &[("initialize", agent)]).await;
@@ -1363,6 +1531,7 @@ mod tests {
             let new = json!({"cwd": "/work/project", "mcpServers": [], "systemPrompt":
                 {"mode": "append", "content": [{"type": "text", "text": "About iii"}]}});
             let mut script = around(Value::Null);
+            script.extend(skills.map(|skills| ("skills/list", skills)));
             script.push(("thread/start", opened()));
             let (session, mut told) = lab.ask("session/new", new, &script).await;
             assert_eq!(session.unwrap()["sessionId"], THREAD);
@@ -1379,9 +1548,7 @@ mod tests {
             words: &str,
             script: &[(&str, Value)],
         ) -> (Result<Value, RpcError>, Vec<Value>) {
-            let prompt = json!([{"type": "text", "text": words}]);
-            let params = json!({"sessionId": THREAD, "prompt": prompt});
-            self.ask("session/prompt", params, script).await
+            self.ask("session/prompt", message(&[words]), script).await
         }
 
         /// Sends a message into the turn that runs; `then` is what Codex tells
@@ -1430,6 +1597,19 @@ mod tests {
                 self.codex.send(line).await;
             }
         }
+    }
+
+    /// The params of a message with these text blocks.
+    fn message(texts: &[&str]) -> Value {
+        let blocks = texts
+            .iter()
+            .map(|text| json!({"type": "text", "text": text}));
+        json!({"sessionId": THREAD, "prompt": blocks.collect::<Vec<_>>()})
+    }
+
+    /// `text` as Codex is told it.
+    fn as_text(text: &str) -> Value {
+        json!({"type": "text", "text": text, "text_elements": []})
     }
 
     /// What is asked before a thread is opened.
@@ -2420,6 +2600,291 @@ mod tests {
         ));
         let (held, _) = lab.ask("session/resume", resume, &script).await;
         assert!(held.unwrap_err().in_use().is_some());
+    }
+
+    /// Prevents: programs installed because a skill names them, in a new
+    /// chat or in one that is opened again.
+    #[tokio::test]
+    async fn no_thread_installs_what_a_skill_asks_for() {
+        let (mut lab, started) = Lab::open().await;
+        let archived = json!({"error": {"code": -32600, "message": "thread is archived"}});
+        let mut script = around(Value::Null);
+        let before = script.len();
+        script.push(("thread/resume", archived));
+        script.push(("thread/unarchive", json!({})));
+        script.push(("thread/resume", opened()));
+        let resume = json!({"sessionId": THREAD, "cwd": "/work/project"});
+        let (session, told) = lab.ask("session/resume", resume, &script).await;
+        session.unwrap();
+        for opened in [&started, &told[before], &told[before + 2]] {
+            let install = &opened["config"]["features.skill_mcp_dependency_install"];
+            assert_eq!(*install, false, "{opened}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_skill_codex_has_goes_as_its_own_and_the_others_as_text() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let known = vec![("one", write(root, "one")), ("two", write(root, "two"))];
+        let on = listed(root, &[("one", true)]);
+        let mut lab = Lab::with_skills(Directory(Some(known)), on.clone()).await;
+        let words = "/skill:one and /skill:two, please";
+        let (one, two) = (block(root, "one"), block(root, "two"));
+        let script = [
+            ("skills/list", on),
+            ("turn/start", json!({"turn": {"id": "a"}})),
+        ];
+        let sent = message(&[words, &one, &two]);
+        let (taken, told) = lab.ask("session/prompt", sent, &script).await;
+        taken.unwrap();
+        assert_eq!(told[0]["cwds"], json!(["/work/project"]));
+        // The words as they were, and each skill once.
+        let expected = json!([as_text(words), as_item(root, "one"), as_text(&two)]);
+        assert_eq!(told[1]["input"], expected);
+    }
+
+    impl Lab {
+        /// Codex's side of one request, which it answers with `answer` after
+        /// it said `first`.
+        async fn answer_after(
+            codex: &mut Fake,
+            first: &[Value],
+            method: &str,
+            answer: Value,
+        ) -> Value {
+            let asked = codex.next().await;
+            assert_eq!(asked["method"], method, "{asked}");
+            for line in first {
+                codex.send(line.clone()).await;
+            }
+            let mut answer = answer;
+            answer["id"] = asked["id"].clone();
+            codex.send(answer).await;
+            asked["params"].clone()
+        }
+    }
+
+    /// Prevents: a skill that is lost because Codex loads none in a turn that
+    /// runs already.
+    #[tokio::test]
+    async fn into_a_turn_that_runs_a_skill_goes_as_text() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let known = vec![("one", write(root, "one"))];
+        let on = listed(root, &[("one", true)]);
+        let mut lab = Lab::with_skills(Directory(Some(known)), on.clone()).await;
+        let mut tracker = TurnTracker::new(THREAD);
+        let turn = |id: &str, status: &str| json!({"id": id, "status": status});
+        let started = |id: &str| json!({"turn": turn(id, "inProgress")});
+        lab.prompt("go", &[("turn/start", started("a"))])
+            .await
+            .0
+            .unwrap();
+        tracker.sent();
+        assert_eq!(tracker.answered(true, true), None);
+        let one = block(root, "one");
+        let text = json!([as_text("and this"), as_text(&one)]);
+        let sent = message(&["and this", &one]);
+
+        let script = [("turn/steer", json!({}))];
+        let (taken, told) = lab.ask("session/prompt", sent.clone(), &script).await;
+        taken.unwrap();
+        assert_eq!(told[0]["input"], text);
+
+        // That turn is over: the message starts one, which loads it.
+        let over = json!({"error": {"code": -32600, "message": "no active turn to steer"}});
+        let end = json!({"threadId": THREAD, "turn": turn("a", "completed")});
+        let end = json!({"method": "turn/completed", "params": end});
+        tracker.sent();
+        let codex = &mut lab.codex;
+        let (taken, told) = tokio::join!(lab.rpc.request("session/prompt", sent.clone()), async {
+            let steered = Lab::answer_after(codex, &[end], "turn/steer", over).await;
+            assert_eq!(steered["input"], text);
+            let list = json!({"result": on});
+            Lab::answer_after(codex, &[], "skills/list", list).await;
+            let begun = json!({"result": started("b")});
+            Lab::answer_after(codex, &[], "turn/start", begun).await
+        });
+        taken.unwrap();
+        let expected = json!([as_text("and this"), as_item(root, "one")]);
+        assert_eq!(told["input"], expected);
+        // The first turn's end is told, and doesn't end the chat's.
+        let (_, idle) = lab.until_idle().await;
+        assert_eq!(tracker.state(THREAD, &idle), None);
+        assert_eq!(tracker.answered(false, true), None);
+        lab.codex_ends("b").await;
+        let (seen, idle) = lab.until_idle().await;
+        for message in &seen {
+            if let Inbound::State { state, .. } = message {
+                assert_eq!(tracker.state(THREAD, state), None);
+            }
+        }
+        assert!(matches!(tracker.state(THREAD, &idle), Some(End::Idle(_))));
+
+        // Codex begins one by itself while it is asked for its skills.
+        let own = json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": turn("own", "inProgress")}});
+        let codex = &mut lab.codex;
+        let (taken, told) = tokio::join!(lab.rpc.request("session/prompt", sent), async {
+            let list = json!({"result": on});
+            Lab::answer_after(codex, &[own], "skills/list", list).await;
+            Lab::answer_after(codex, &[], "turn/steer", json!({"result": {}})).await
+        });
+        taken.unwrap();
+        assert_eq!(told["expectedTurnId"], "own");
+        assert_eq!(told["input"], text);
+    }
+
+    /// Prevents: a skill that is lost because it was switched off since the
+    /// last message.
+    #[tokio::test]
+    async fn codexs_skills_are_asked_for_again_with_each_message() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let known = vec![("one", write(root, "one"))];
+        let on = listed(root, &[("one", true)]);
+        let mut lab = Lab::with_skills(Directory(Some(known)), on).await;
+        let one = block(root, "one");
+        for (id, on) in [("a", true), ("b", false), ("c", true)] {
+            let script = [
+                ("skills/list", listed(root, &[("one", on)])),
+                ("turn/start", json!({"turn": {"id": id}})),
+            ];
+            let (taken, told) = lab.ask("session/prompt", message(&[&one]), &script).await;
+            taken.unwrap();
+            let expected = match on {
+                true => as_item(root, "one"),
+                false => as_text(&one),
+            };
+            assert_eq!(told[1]["input"], json!([expected]), "{id}");
+            lab.codex_ends(id).await;
+            lab.until_idle().await;
+            lab.codex
+                .send(json!({"method": "skills/changed", "params": {}}))
+                .await;
+        }
+    }
+
+    /// Prevents: a skill the person keeps for Claude Code that Codex doesn't
+    /// have, or has twice; and a chat that an older Codex can't open.
+    #[tokio::test]
+    async fn codex_gets_the_skills_of_one_more_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let (claude, own) = (root.path().join("claude"), root.path().join("own"));
+        write(&claude, "both");
+        let double = json!([{"path": claude.join("both/SKILL.md"), "enabled": false}]);
+        let unknown = json!({"error": {"code": -32600, "message": "unknown variant"}});
+        for (answer, own_is_on, off) in [
+            (json!({}), true, double.clone()),
+            // The person switched Codex's own off: the copy doesn't bring it back.
+            (json!({}), false, double),
+            (unknown, true, Value::Null),
+        ] {
+            let before = listed(&own, &[("both", own_is_on)]);
+            let mut after = before.clone();
+            if off != Value::Null {
+                let more = listed(&claude, &[("alone", true), ("both", true)]);
+                let more = more["data"][0]["skills"].as_array().unwrap().clone();
+                after["data"][0]["skills"]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend(more);
+            }
+            let mut lab = Lab::set(|options| {
+                options.host = Some(Arc::new(Directory(Some(vec![]))));
+                options.more_skills = Some(claude.clone());
+            });
+            let agent = json!({"userAgent": "iii/0.179.0 (Linux)"});
+            let hello = wire::initialize_params(Wire::V2);
+            let (hello, _) = lab.ask("initialize", hello, &[("initialize", agent)]).await;
+            hello.unwrap();
+            assert_eq!(lab.codex.next().await["method"], "initialized");
+            let mut script = around(Value::Null);
+            script.push(("skills/list", before));
+            script.push(("skills/extraRoots/set", answer));
+            script.push(("skills/list", after));
+            script.push(("thread/start", opened()));
+            let new = json!({"cwd": "/work/project", "mcpServers": []});
+            let (session, told) = lab.ask("session/new", new, &script).await;
+            session.unwrap();
+            let set = &told[told.len() - 3];
+            assert_eq!(*set, json!({"extraRoots": [claude]}));
+            let opened = told.last().unwrap();
+            assert_eq!(opened["config"]["skills.config"], off, "{opened}");
+        }
+    }
+
+    /// Prevents: a skill that is lost because it was off when the thread was
+    /// opened, which Codex goes by until it is opened again.
+    #[tokio::test]
+    async fn a_skill_switched_on_later_goes_as_text_until_the_thread_is_reopened() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let known = vec![("one", write(root, "one")), ("two", write(root, "two"))];
+        let list = |one: bool| listed(root, &[("one", one), ("two", true)]);
+        let mut lab = Lab::with_skills(Directory(Some(known)), list(false)).await;
+        let one = block(root, "one");
+        for (id, expected) in [("a", as_text(&one)), ("b", as_item(root, "one"))] {
+            if id == "b" {
+                let mut script = around(Value::Null);
+                script.push(("skills/list", list(true)));
+                script.push(("thread/resume", opened()));
+                let resume = json!({"sessionId": THREAD, "cwd": "/work/project"});
+                lab.ask("session/resume", resume, &script).await.0.unwrap();
+            }
+            let script = [
+                ("skills/list", list(true)),
+                ("turn/start", json!({"turn": {"id": id}})),
+            ];
+            let (taken, told) = lab.ask("session/prompt", message(&[&one]), &script).await;
+            taken.unwrap();
+            assert_eq!(told[1]["input"], json!([expected]), "{id}");
+        }
+    }
+
+    /// Prevents: a turn that starts although the person pressed Stop while
+    /// the message still waited, and a Stop that waits as long.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_while_skills_are_looked_up_keeps_the_message_back() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        write(root, "one");
+        let on = listed(root, &[("one", true)]);
+        // iii never answers.
+        let mut lab = Lab::with_skills(Directory(None), on.clone()).await;
+        let sent = message(&["go", &block(root, "one")]);
+        let before = Instant::now();
+        let codex = &mut lab.codex;
+        let (stopped, behind, ()) = tokio::join!(
+            lab.rpc.request("session/prompt", sent),
+            lab.rpc.request("session/prompt", message(&["and this"])),
+            async {
+                Lab::answer_after(codex, &[], "skills/list", json!({"result": on})).await;
+                let stop = json!({"sessionId": THREAD});
+                lab.rpc.notify("session/cancel", stop).unwrap();
+            }
+        );
+        assert!(matches!(
+            stopped,
+            Err(RpcError::Remote {
+                code: CANCELLED,
+                ..
+            })
+        ));
+        assert!(before.elapsed() < Duration::from_secs(1));
+        // Nor does one start with a message sent between the two.
+        assert!(matches!(
+            behind,
+            Err(RpcError::Remote {
+                code: CANCELLED,
+                ..
+            })
+        ));
+        // The next one is the first Codex hears of.
+        let begun = json!({"turn": {"id": "a"}});
+        let (taken, told) = lab.prompt("next", &[("turn/start", begun)]).await;
+        taken.unwrap();
+        assert_eq!(told[0]["input"], json!([as_text("next")]));
     }
 
     /// Prevents: a new chat whose first call is missing, and one whose worker

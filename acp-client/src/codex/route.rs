@@ -4,6 +4,7 @@
 
 use tokio::sync::mpsc::UnboundedReceiver;
 
+use super::bridge;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::rpc::Inbound;
 use crate::wire::Wire;
@@ -27,7 +28,19 @@ impl Route {
         &self,
         spec: &SpawnSpec,
     ) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
-        let started = process::spawn_direct(spec, self.direct);
+        let options = bridge::Options {
+            iii_url: spec.engine_url.map(str::to_string),
+            ..Default::default()
+        };
+        self.spawn_with(spec, options)
+    }
+
+    pub(crate) fn spawn_with(
+        &self,
+        spec: &SpawnSpec,
+        options: bridge::Options,
+    ) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
+        let started = process::spawn_direct(spec, self.direct, options);
         if let (Some(program), Err(error)) = (self.direct, &started) {
             tracing::info!(%program, ?error, "Codex's app server did not start");
         }

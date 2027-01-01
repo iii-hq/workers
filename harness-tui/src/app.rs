@@ -2391,9 +2391,7 @@ impl App {
                 let body = skill.get("body").and_then(Value::as_str).unwrap_or("");
                 skill_blocks.push(json!({
                     "type": "text",
-                    "text": format!(
-                        "<skill id=\"{id}\">\nThis skill is already loaded. Follow it directly; do not search for or reload it.\n\n{body}\n</skill>"
-                    ),
+                    "text": skill_block(&id, body),
                 }));
             }
             // Images and skills go with the text in one structured message;
@@ -4073,9 +4071,31 @@ impl App {
     }
 }
 
+/// A picked skill as it goes with the message. acp-client recognizes it by its
+/// bytes (`acp-client/tests/fixtures/skill-blocks.json`).
+fn skill_block(id: &str, body: &str) -> String {
+    format!(
+        "<skill id=\"{id}\">\nThis skill is already loaded. Follow it directly; do not search for or reload it.\n\n{body}\n</skill>"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_skills_block_keeps_to_the_contract() {
+        let contract = include_str!("../../acp-client/tests/fixtures/skill-blocks.json");
+        let contract: Value = serde_json::from_str(contract).unwrap();
+        // This client names no file.
+        let cases = contract["blocks"].as_array().unwrap().iter();
+        let cases: Vec<&Value> = cases.filter(|case| case["path"].is_null()).collect();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let text = |key: &str| case[key].as_str().unwrap();
+            assert_eq!(skill_block(text("id"), text("body")), text("block"));
+        }
+    }
 
     fn approval(session_id: &str, function_call_id: &str) -> Approval {
         Approval {

@@ -24,6 +24,7 @@ use tokio::time::timeout;
 use crate::allow::{ChatFolder, Named};
 use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
+use crate::codex::off::ToolsOff;
 use crate::config::HARNESS_PREFIX;
 use crate::history::{HistoryAnswer, HistoryStatus, Loaded, write_history};
 use crate::host::{Host, state_get, state_list, state_set};
@@ -202,6 +203,10 @@ pub struct TurnRequest {
     /// as before.
     #[serde(default)]
     pub account: Option<TurnAccount>,
+    /// The skills and MCP servers a person switched off for the chat, with
+    /// nothing off too; absent: a harness from before the switches.
+    #[serde(default)]
+    pub tools_off: Option<ToolsOff>,
     /// What the conversation's client tells the agent about it
     /// (chat-harnesses Part 9, H47): the end of the iii note.
     #[serde(default)]
@@ -470,6 +475,11 @@ pub(crate) struct Live {
     pub(crate) builtin: bool,
     /// What was to run its turns in place of its command when it started.
     pub(crate) app_server: Option<&'static str>,
+    /// What was switched off when it started; `None` for an agent the worker
+    /// can't tell that.
+    pub(crate) tools_off: Option<ToolsOff>,
+    /// The agent said last that it works. Between turns: on one it began itself.
+    pub(crate) own_turn: bool,
     /// The agent's sign-in count when the process started.
     pub(crate) sign_ins: u64,
     pub(crate) cwd: String,

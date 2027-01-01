@@ -1,7 +1,7 @@
 //! The agents the worker runs: the configuration as loaded, each agent's
 //! cached probe, the probes themselves, and the per-agent functions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -121,6 +121,9 @@ struct Inner {
     /// turn's `initialize` and `session/new` found. A probe started before
     /// the latest one is older than it.
     outcomes: HashMap<String, u64>,
+    /// The agents whose app server could not run their last start, so their
+    /// command did.
+    no_app_server: HashSet<String>,
 }
 
 /// The login shell's PATH and its one read at a time.
@@ -194,6 +197,7 @@ impl Manager {
                 found_files: HashMap::new(),
                 failed_files: HashMap::new(),
                 outcomes: HashMap::new(),
+                no_app_server: HashSet::new(),
             }),
             applying: tokio::sync::Mutex::default(),
             writes: tokio::sync::Mutex::new(()),
@@ -720,6 +724,8 @@ impl Manager {
         let (entry, cache) = self.snapshot(key)?;
         let mut said = describe::describe(&entry, cache.as_ref());
         said["capabilities"]["instructions"] = json!(self.gets_note(&entry));
+        // Here, as it hangs on the settings and the last start too.
+        said["capabilities"]["tools_off"] = json!(self.leaves_out(&entry));
         // A command of its that calls iii is asked about (`limits.rs`), unless
         // a rule of the person's lets it past. Read in Codex's own folder: an
         // added account has a link to it, and one with other rules, or a
@@ -920,6 +926,27 @@ impl Manager {
             direct: self.app_server_of(entry),
             missing: missing_adapter(self.options.builtins, entry),
         }
+    }
+
+    /// Whether the app server of `key` ran its last start.
+    pub(crate) fn app_server_ran(&self, key: &str, ran: bool) {
+        let mut inner = self.lock();
+        match ran {
+            true => inner.no_app_server.remove(key),
+            false => inner.no_app_server.insert(key.to_string()),
+        };
+    }
+
+    /// Whether `entry`'s turns leave out the skills and servers a person
+    /// switched off: ACP has no way to say so, only Codex's app server has.
+    pub(crate) fn leaves_out(&self, entry: &AgentEntry) -> bool {
+        self.app_server_of(entry).is_some() && !self.lock().no_app_server.contains(&entry.key)
+    }
+
+    /// The folder of skills Codex gets beside its own: Claude Code's.
+    pub(crate) fn more_skills_for_codex(&self) -> Option<PathBuf> {
+        let on = self.lock().settings.codex_claude_skills;
+        self.options.codex.claude_skills.clone().filter(|_| on)
     }
 
     /// The `III_URL` agents get: the engine's, unless `iii_cli` is off.

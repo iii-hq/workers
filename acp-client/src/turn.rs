@@ -16,6 +16,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 use crate::allow::{self, ChatFolder, Named};
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
+use crate::codex;
 use crate::config::{AgentEntry, AutoAllow};
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
@@ -636,10 +637,26 @@ impl Turn {
                 && (!self.held() || left.limited && (!left.lifted || self.lifted(cwd).is_some()))
                 // A sign-in or sign-out since it started: its agent may hold the old account.
                 && left.sign_ins == self.manager.sign_in_count(&self.entry.key)
+                && !self.switched(left)
         });
         if !fits {
             Live::stop(slot, self.timings().stop_grace).await;
         }
+    }
+
+    /// True when another skill or server is off than when `left` started,
+    /// which reads that only then. An agent that still works by itself goes on;
+    /// the switch counts from a later turn.
+    fn switched(&self, left: &Live) -> bool {
+        let Some(now) = &self.req.tools_off else {
+            return false;
+        };
+        let changed = match &left.tools_off {
+            Some(then) => !then.same_as(now),
+            // Its app server could not run when it started, and can by now.
+            None => !now.is_empty() && self.manager.leaves_out(&self.entry),
+        };
+        changed && !left.own_turn && !left.subagents.working()
     }
 
     /// The sub-agents still working end as lost, their cards written in
@@ -734,10 +751,17 @@ impl Turn {
                 cwd: start,
                 also: &[],
             };
-            let (process, mut inbound) = match route.spawn(&spec) {
+            let options = codex::bridge::Options {
+                iii_url: engine_url.clone(),
+                host: Some(self.manager.host().clone()),
+                off: self.req.tools_off.clone().unwrap_or_default(),
+                more_skills: self.manager.more_skills_for_codex(),
+            };
+            let (process, mut inbound) = match route.spawn_with(&spec, options) {
                 Ok(spawned) => spawned,
                 // Not there, or not one this computer can run.
                 Err(_) if route.direct.is_some() => {
+                    self.manager.app_server_ran(&self.entry.key, false);
                     let missing = |missing: &str| Failure::Other(missing.to_string());
                     route.fall_back().map_err(missing)?;
                     continue;
@@ -764,6 +788,7 @@ impl Turn {
             };
             // It never got through the handshake: too old, or no app server at all.
             if opened.is_err() && route.is_no_app_server(&process) {
+                self.manager.app_server_ran(&self.entry.key, false);
                 // shortcut: it is asked again at the next start, which takes a
                 // moment; keep its version when that shows.
                 process.stop(self.timings().stop_grace).await;
@@ -781,6 +806,9 @@ impl Turn {
             }
             break (process, inbound, opened, folder);
         };
+        if route.direct.is_some() {
+            self.manager.app_server_ran(&self.entry.key, true);
+        }
         match opened {
             Ok((acp_session_id, values, new)) => {
                 // The note goes with the first prompt of a new agent session,
@@ -819,6 +847,10 @@ impl Turn {
                     fingerprint: self.entry.fingerprint(),
                     builtin: self.entry.builtin,
                     app_server,
+                    tools_off: route
+                        .direct
+                        .map(|_| self.req.tools_off.clone().unwrap_or_default()),
+                    own_turn: false,
                     sign_ins: self.sign_ins,
                     cwd: cwd.to_string(),
                     placed: self.placed.clone(),
@@ -1761,6 +1793,7 @@ impl Turn {
                             }
                         }
                         Inbound::State { session_id, state } => {
+                            live.own_turn = state["state"] != "idle";
                             tracker.state(&session_id, &state).map(|end| v2_end(end, failed.take()))
                         }
                         message => {
