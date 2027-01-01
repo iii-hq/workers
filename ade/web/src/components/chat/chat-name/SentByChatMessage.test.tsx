@@ -245,6 +245,33 @@ describe('a message another chat sent', () => {
     expect(row()?.querySelector(`[title="${heading}"]`)).not.toBeNull()
   })
 
+  it('claims no more than the sender says where iii has no proof', async () => {
+    const theirs = messages[1] as UserMessage
+    const sender = {
+      kind: 'session',
+      sessionId: 's_login',
+      unverified: true,
+    } as const
+    await render({ messages: [{ ...theirs, sender }] })
+    expect(row()?.querySelector('h3')?.textContent).toBe(
+      'Says it is from the chat “Fix login bug”',
+    )
+    expect(
+      row()?.querySelector('[title^="Says it is from"]')?.textContent,
+    ).toContain('Says it is from chat “')
+  })
+
+  it('claims no more where the title is gone either', async () => {
+    const theirs = messages[1] as UserMessage
+    const sender = {
+      kind: 'session',
+      sessionId: 's_unknown',
+      unverified: true,
+    } as const
+    await render({ messages: [{ ...theirs, sender }] })
+    expect(row()?.textContent).toContain('Says it is from another chat')
+  })
+
   it('sums up the words, not a block a worker draws', () => {
     const message = messages[1] as UserMessage
     const block = '<workflow_input>{"a":1}</workflow_input>'

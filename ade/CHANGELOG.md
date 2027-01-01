@@ -130,6 +130,8 @@
 - **What nobody typed is one quiet line.** A message from another chat, a schedule or a workflow
   shows who it is from in grey and what it is about behind it: "Schedule Morning check". The prompt
   is inside, with a way to the schedule.
+- **A message from another chat's agent reads as a message,** with the chat it came from
+  (`harness::tell`). Where iii can't prove who sent it, the line says "Says it is from".
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
   or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
   next key saved that over the newer text.

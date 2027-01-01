@@ -10,6 +10,8 @@ export interface ChatSender {
   sessionId: string
   /** The chat's title at that moment: only for a chat that is gone since. */
   title?: string
+  /** The sender named itself, and iii has no proof of it. */
+  unverified?: true
 }
 
 /** A worker that sent by itself: a schedule, a workflow, or any other. */
@@ -64,12 +66,19 @@ export const senderKind = (sender: MessageSender): string => {
 /** Null for a kind this console does not know, and for anything malformed. */
 export function parseChatSender(raw: unknown): ChatSender | null {
   if (!raw || typeof raw !== 'object') return null
-  const { kind, session_id, title } = raw as Record<string, unknown>
+  const { kind, session_id, title, message_id, verified } = raw as Record<
+    string,
+    unknown
+  >
   if (kind !== 'session') return null
   if (typeof session_id !== 'string' || !session_id) return null
   return {
     kind,
     sessionId: session_id,
     ...(typeof title === 'string' && title.trim() ? { title } : {}),
+    // One that `harness::tell` sent needs the harness's word for it.
+    ...(verified === false || (message_id && verified !== true)
+      ? { unverified: true }
+      : {}),
   }
 }

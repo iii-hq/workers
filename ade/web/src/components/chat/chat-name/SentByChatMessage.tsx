@@ -107,34 +107,40 @@ export function SentByChatMessage({
     <ChatName sessionId={sender.sessionId} fallbackTitle={sender.title} quiet />
   )
   if (self || !senderTitle) {
-    const label = self ? 'This chat wrote to itself' : 'Another chat'
+    const label = sender.unverified
+      ? `Says it is from ${self ? 'this' : 'another'} chat`
+      : self
+        ? 'This chat wrote to itself'
+        : 'Another chat'
     return (
       <SentMessage
         {...props}
         sentBy="chat"
         icon={MessagesSquare}
         label={label}
-        heading={self ? label : 'From another chat'}
+        heading={self || sender.unverified ? label : 'From another chat'}
         fitLabel
-        labelLink={self ? undefined : name}
+        labelLink={self || sender.unverified ? undefined : name}
       />
     )
   }
   // Said, not only drawn, as for a worker: a chat may be called anything.
-  const heading = `From the chat “${senderTitle}”`
+  const heading = `${sender.unverified ? 'Says it is from' : 'From'} the chat “${senderTitle}”`
+  // On the row too: a phone shows no title under the pointer.
+  const before = sender.unverified ? 'Says it is from chat' : 'Chat'
   return (
     <SentMessage
       {...props}
       sentBy="chat"
       icon={MessagesSquare}
-      label={`Chat “${senderTitle}”`}
+      label={`${before} “${senderTitle}”`}
       heading={heading}
       fitLabel={false}
       labelLink={
         // The word stays whole when a long name is cut.
         <>
           <span className="shrink-0 whitespace-pre" title={heading}>
-            Chat “
+            {before} “
           </span>
           {name}
           <span className="shrink-0">”</span>

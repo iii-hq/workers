@@ -22,7 +22,66 @@ const sender = {
 const senderOf = (messages: Message[]) =>
   messages[0].role === 'user' ? messages[0].sender : 'not a user row'
 
+// A message of `harness::tell`, as the harness stores it.
+const told = (text: string): Partial<TranscriptItem> => ({
+  entry_id: 'e_msg_1',
+  message: {
+    role: 'user',
+    content: [
+      {
+        type: 'text',
+        text: `[notification] Message from Fix login bug\n\n${text}`,
+      },
+    ],
+    timestamp: 5,
+  },
+  sender: { ...wire, message_id: 'msg_1', verified: false },
+  origin: { notification: true, peer_message: { v: 1, msg_id: 'msg_1' } },
+})
+
+describe('a message another agent sent with harness::tell', () => {
+  it('reads as its words, with the chat it came from', () => {
+    const [message] = transcriptToMessages([
+      item(told('Is total\n\nin cents?')),
+    ])
+    expect(message).toMatchObject({
+      role: 'user',
+      content: 'Is total\n\nin cents?',
+      sender: { ...sender, unverified: true },
+    })
+    expect(message).not.toHaveProperty('notification')
+  })
+
+  it('is told by its sender where a read carries no origin', () => {
+    const [message] = transcriptToMessages([
+      item({ ...told('Done'), origin: undefined }),
+    ])
+    expect(message).toMatchObject({ content: 'Done' })
+  })
+
+  it('leaves a notification as it is', () => {
+    const [message] = transcriptToMessages([
+      item({
+        ...told('Done'),
+        sender: undefined,
+        origin: { notification: true },
+      }),
+    ])
+    expect(message).toMatchObject({ notification: true })
+  })
+})
+
 describe('parseChatSender', () => {
+  it('has proof of a told message only where the harness says so', () => {
+    const told = { ...wire, message_id: 'msg_1' }
+    expect(parseChatSender(told)).toEqual({ ...sender, unverified: true })
+    expect(parseChatSender({ ...told, verified: 'yes' })).toEqual({
+      ...sender,
+      unverified: true,
+    })
+    expect(parseChatSender({ ...told, verified: true })).toEqual(sender)
+  })
+
   it('reads a chat, with or without its title then', () => {
     expect(parseChatSender(wire)).toEqual(sender)
     expect(parseChatSender({ kind: 'session', session_id: 's' })).toEqual({

@@ -57,6 +57,7 @@ import type {
   ThoughtMessage,
   UserMessage,
 } from '@/types/chat'
+import { peerMessageText } from './peer-message'
 import { parseMessageSender } from './sender'
 import {
   directCallEnvelope,
@@ -989,8 +990,12 @@ export function entrySegments(
               },
         ]
       }
+      const sender = parseMessageSender(item.sender)
+      // Another chat's agent wrote it: a message, though it comes as a notification.
+      const told = sender ? peerMessageText(text, item) : null
       const isNotif =
-        origin?.notification === true || isNotificationEntryId(item.entry_id)
+        told === null &&
+        (origin?.notification === true || isNotificationEntryId(item.entry_id))
       const observerId = isNotif
         ? notificationBindingId(item.entry_id, origin?.binding)
         : undefined
@@ -1008,8 +1013,9 @@ export function entrySegments(
       // entries are `e_<turn_id>_nudge_<attempt>`.
       const isValidation =
         origin?.validation === true || /_nudge_\d+$/.test(item.entry_id)
-      const split = isReaction ? splitReactionTask(text) : { task: text }
-      const sender = parseMessageSender(item.sender)
+      const split = isReaction
+        ? splitReactionTask(text)
+        : { task: told ?? text }
       const msg: UserMessage = {
         id: item.entry_id,
         role: 'user',
