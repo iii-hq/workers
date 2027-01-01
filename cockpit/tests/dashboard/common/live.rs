@@ -209,16 +209,18 @@ impl Live {
 
     /// A client that has not said its name yet.
     pub fn client(&self, name: &str) -> Arc<IIIClient> {
-        Arc::new(register_worker(
-            &self.url(),
-            InitOptions {
-                metadata: Some(WorkerMetadata {
-                    name: name.to_string(),
-                    ..WorkerMetadata::default()
-                }),
-                ..InitOptions::default()
-            },
-        ))
+        self.client_as(WorkerMetadata {
+            name: name.to_string(),
+            ..WorkerMetadata::default()
+        })
+    }
+
+    pub fn client_as(&self, metadata: WorkerMetadata) -> Arc<IIIClient> {
+        let options = InitOptions {
+            metadata: Some(metadata),
+            ..InitOptions::default()
+        };
+        Arc::new(register_worker(&self.url(), options))
     }
 
     pub async fn connect(&self, name: &str) -> Arc<IIIClient> {
