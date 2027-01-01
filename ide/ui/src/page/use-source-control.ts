@@ -1,17 +1,18 @@
 /* The Commit panel's data: every uncommitted change of the browsed root
    (HEAD → working copy, no staged/unstaged split), which of
    them are ticked for the next commit, the current branch, and the verbs
-   that act on them. Tracked changes start ticked and unversioned files
-   start unticked; a tick survives reloads for as long as the path stays
-   changed. Loaded only while the view is shown, from the page's own git
-   status. */
+   that act on them. Tracked changes start ticked. Unversioned files start
+   unticked, and so do files in conflict: a tick says they are resolved. A
+   tick survives reloads for as long as the path stays changed. Loaded only
+   while the view is shown, from the page's own git status. */
 
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { changeSummary, entryPaths } from './commit-tree'
-import { type GitComparisonEntry, type GitState, gitUncommittedFrom } from './git'
-import { gitCommitChanges, gitDiscard, gitIgnore, gitLocalPatch, gitPush, gitStage, gitStashPush } from './git-actions'
+import { type GitComparisonEntry, type GitState, gitUncommittedFrom, isConflicted } from './git'
+import { gitCommitChanges, gitDiscard, gitIgnore, gitLocalPatch, gitStage, gitStashPush } from './git-actions'
+import { gitPush } from './push'
 
 export type SourceControlPhase = 'idle' | 'loading' | 'ready' | 'not-a-repo' | 'error'
 
@@ -27,7 +28,7 @@ export interface CommitOptions {
 export interface SourceControlState {
   phase: SourceControlPhase
   branch: string | null
-  /** Tracked changes (modified, added, deleted, renamed). */
+  /** Tracked changes (modified, added, deleted, renamed), the ones in conflict first. */
   changes: readonly GitComparisonEntry[]
   /** Untracked files. */
   unversioned: readonly GitComparisonEntry[]
@@ -60,6 +61,9 @@ export interface SourceControlState {
       to is the status line. Nothing in the working tree moves. */
   patch: (entries: readonly GitComparisonEntry[], use: (patch: string) => Promise<string>) => Promise<void>
 }
+
+/** Neither goes into a commit unasked. */
+const startsUnticked = (entry: GitComparisonEntry) => entry.status === 'untracked' || isConflicted(entry)
 
 const files = (count: number) => `${count} ${count === 1 ? 'file' : 'files'}`
 
@@ -108,8 +112,9 @@ export function useSourceControl(
   const [phase, setPhase] = useState<SourceControlPhase>('idle')
   const [branch, setBranch] = useState<string | null>(null)
   const [all, setAll] = useState<readonly GitComparisonEntry[]>([])
-  // Tracked paths the user unticked, unversioned paths the user ticked:
-  // everything else follows the default, so a new change needs no bookkeeping.
+  // Tracked paths the user unticked, unversioned and conflicted paths the
+  // user ticked: everything else follows the default, so a new change needs
+  // no bookkeeping.
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(new Set())
   const [adopted, setAdopted] = useState<ReadonlySet<string>>(new Set())
   const [error, setError] = useState<string | null>(null)
@@ -182,10 +187,13 @@ export function useSourceControl(
     setNote(null)
   }, [root])
 
-  const changes = useMemo(() => all.filter((entry) => entry.status !== 'untracked'), [all])
+  const changes = useMemo(() => {
+    const tracked = all.filter((entry) => entry.status !== 'untracked')
+    return [...tracked.filter(isConflicted), ...tracked.filter((entry) => !isConflicted(entry))]
+  }, [all])
   const unversioned = useMemo(() => all.filter((entry) => entry.status === 'untracked'), [all])
   const isIncluded = useCallback(
-    (entry: GitComparisonEntry) => (entry.status === 'untracked' ? adopted.has(entry.path) : !excluded.has(entry.path)),
+    (entry: GitComparisonEntry) => (startsUnticked(entry) ? adopted.has(entry.path) : !excluded.has(entry.path)),
     [adopted, excluded],
   )
   const included = useMemo(
@@ -194,7 +202,7 @@ export function useSourceControl(
   )
   const setIncluded = useCallback((entries: readonly GitComparisonEntry[], on: boolean) => {
     const tracked = entries.filter((entry) => entry.status !== 'untracked').map((entry) => entry.path)
-    const untracked = entries.filter((entry) => entry.status === 'untracked').map((entry) => entry.path)
+    const untickedFirst = entries.filter(startsUnticked).map((entry) => entry.path)
     const apply = (set: ReadonlySet<string>, paths: string[], add: boolean) => {
       const next = new Set(set)
       for (const path of paths) {
@@ -203,8 +211,10 @@ export function useSourceControl(
       }
       return next
     }
+    // A file in conflict is in both: once git counts it as resolved, it
+    // keeps the tick it has here.
     if (tracked.length > 0) setExcluded((current) => apply(current, tracked, !on))
-    if (untracked.length > 0) setAdopted((current) => apply(current, untracked, on))
+    if (untickedFirst.length > 0) setAdopted((current) => apply(current, untickedFirst, on))
   }, [])
 
   const reload = useCallback(() => {
@@ -266,12 +276,12 @@ export function useSourceControl(
         const done = `${options.amend ? 'amended' : 'committed'} ${sha}${what ? ` · ${what}` : ''}`
         if (!options.push) return done
         try {
-          await gitPush(host, root ?? '')
+          const to = await gitPush(host, root ?? '')
+          return `${done} · pushed${to === null ? '' : ` to ${to}`}`
         } catch (err: unknown) {
           // The commit stands; only the push needs another go.
           throw new Error(`${done}, but the push failed: ${errorMessage(err)}`)
         }
-        return `${done} · pushed`
       }),
     [host, root, included, perform],
   )

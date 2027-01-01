@@ -18,4 +18,20 @@ export const Section = (props: { children: string }): JSX.Element => (
 /** A column to read in does not grow with a tablet. An older app does not say how wide it is: there it fills. */
 export const reading = () => (iii.env.width > 0 ? Math.min(480, iii.env.width) : -1)
 
+/** How wide a conversation is read and written in, as in the ADE, and how wide a card in it gets. */
+const COLUMN = 760
+const CARD = 440
+/** The list beside an open conversation, with its line: 360 on a tablet, a little less on a computer. */
+const LIST = 361
+/** The room at each side of a conversation, so that its lines stay as long as in the Chat and in the middle. */
+export const sides = (beside: boolean) => {
+  const { width, windowClass } = iii.env
+  return Math.max(12, Math.floor((width - (beside && windowClass === 'wide' ? LIST : 0) - COLUMN) / 2))
+}
+/** A link's page or a file is no wider than it is worth. On a phone, or where the app does not say, it takes the line. */
+export const cardWidth = () => {
+  const { width, windowClass } = iii.env
+  return windowClass === 'wide' && width > 0 ? Math.min(CARD, width - LIST - 80) : null
+}
+
 export const firstName = (name: string) => name.split(' ')[0] || name
