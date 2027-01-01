@@ -1,5 +1,6 @@
 // The SDK of a widget as its script uses it: `iii` with one way out, and the
 // component in each place where the app draws it.
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { createTestHost, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, beforeAll, expect, test } from 'vitest'
@@ -129,11 +130,11 @@ test('one that fails at a touch says so, and stays', async () => {
   expect(host.messageShows(inst).shows).toBe('view')
 })
 
-test('what a widget doesn’t have is not in its SDK', async () => {
+test('what a widget doesn’t have is not in its SDK', () => {
   // The names stay in this module's types; `build.mjs` takes them out of the
   // script, whose names are these.
-  const { default: sdk } = await import('../dist/sdk.json', { with: { type: 'json' } })
-  const given = new Set([...Object.keys(sdk.components), ...sdk.values])
+  const sdk = JSON.parse(readFileSync(new URL('../dist/sdk.json', import.meta.url), 'utf8'))
+  const given = new Set<string>([...Object.keys(sdk.components), ...sdk.values])
   for (const name of Object.keys(LEFT_OUT)) expect(given.has(name), name).toBe(false)
   for (const name of given) expect(name in widget, name).toBe(true)
 })
