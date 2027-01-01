@@ -1,0 +1,306 @@
+/// The Rust worker's own update tests (state/src/update_ops.rs), same names and values, with the
+/// operations written as the JSON a caller sends.
+namespace state_blood
+
+/// The new value, then " index:code" for each error. An empty old value means the key is missing.
+priv fn run(old: str, ops: str) -> str fails { canon.BadJson, input.BadInput } {
+    let r = applied(old, ops)?
+    let out = r.value.encode()
+    for e in r.errors { out.push(" ${e.op_index}:${e.code}") }
+    out
+}
+
+priv fn message(old: str, op: str) -> str fails { canon.BadJson, input.BadInput } {
+    applied(old, "[$op]")?.errors[0].message.clone()
+}
+
+priv fn applied(old: str, ops: str) -> update_ops.Applied fails { canon.BadJson, input.BadInput } {
+    let before: Option<std.json.Value> = .None
+    if old.len() > 0 { before = .Some(canon.parse(std.bytes.of_str(old))?) }
+    update_ops.apply(move before, update_ops.parse_ops(canon.parse(std.bytes.of_str(ops))?)?)
+}
+
+test "appends_to_array_field_as_single_element" {
+    assert run(r#"{"events":[{"kind":"start"}]}"#, r#"[{"type":"append","path":"events","value":{"kind":"chunk"}}]"#)? == r#"{"events":[{"kind":"start"},{"kind":"chunk"}]}"#
+}
+
+test "concatenates_string_fields" {
+    assert run(r#"{"transcript":"hello"}"#, r#"[{"type":"append","path":"transcript","value":" world"}]"#)? == r#"{"transcript":"hello world"}"#
+}
+
+test "initializes_missing_fields_by_value_kind" {
+    assert run(r#"{}"#, r#"[{"type":"append","path":"transcript","value":"hello"},{"type":"append","path":"events","value":{"kind":"chunk"}}]"#)? == r#"{"events":[{"kind":"chunk"}],"transcript":"hello"}"#
+}
+
+test "initializes_missing_root_by_value_kind" {
+    assert run("", r#"[{"type":"append","path":"","value":"hello"}]"#)? == r#""hello""#
+    assert run("", r#"[{"type":"append","path":"","value":{"kind":"chunk"}}]"#)? == r#"[{"kind":"chunk"}]"#
+}
+
+test "set_empty_path_replaces_root_even_with_null_value" {
+    assert run(r#"{"":"empty-field","keep":true}"#, r#"[{"type":"set","path":""}]"#)? == r#"null"#
+}
+
+test "skips_incompatible_string_append_value" {
+    assert run(r#"{"transcript":"hello"}"#, r#"[{"type":"append","path":"transcript","value":{"not":"string"}}]"#)? == r#"{"transcript":"hello"} 0:append.type_mismatch"#
+}
+
+test "skips_incompatible_object_append_target" {
+    assert run(r#"{"events":{}}"#, r#"[{"type":"append","path":"events","value":"chunk"}]"#)? == r#"{"events":{}} 0:append.type_mismatch"#
+}
+
+test "increments_existing_number_and_missing_fields" {
+    assert run(r#"{"count":2}"#, r#"[{"type":"increment","path":"count","by":3},{"type":"increment","path":"missing","by":3}]"#)? == r#"{"count":5,"missing":3}"#
+}
+
+test "increment_rejects_existing_non_number" {
+    assert run(r#"{"count":2,"bad":"value"}"#, r#"[{"type":"increment","path":"count","by":3},{"type":"increment","path":"bad","by":3},{"type":"increment","path":"missing","by":3}]"#)? == r#"{"bad":"value","count":5,"missing":3} 1:increment.not_number"#
+}
+
+test "decrements_existing_number_and_missing_fields" {
+    assert run(r#"{"count":5}"#, r#"[{"type":"decrement","path":"count","by":3},{"type":"decrement","path":"missing","by":3}]"#)? == r#"{"count":2,"missing":-3}"#
+}
+
+test "decrement_rejects_existing_non_number" {
+    assert run(r#"{"count":5,"bad":"value"}"#, r#"[{"type":"decrement","path":"count","by":3},{"type":"decrement","path":"bad","by":3},{"type":"decrement","path":"missing","by":3}]"#)? == r#"{"bad":"value","count":2,"missing":-3} 1:decrement.not_number"#
+}
+
+test "preserves_order_across_multiple_numeric_ops" {
+    assert run(r#"{"count":10}"#, r#"[{"type":"increment","path":"count","by":5},{"type":"decrement","path":"count","by":3}]"#)? == r#"{"count":12}"#
+}
+
+test "numeric_ops_accept_json_float_fields" {
+    assert run(r#"{"count":1.5}"#, r#"[{"type":"increment","path":"count","by":2},{"type":"decrement","path":"count","by":1}]"#)? == r#"{"count":2.5}"#
+}
+
+test "numeric_ops_reject_null_fields_instead_of_treating_them_as_missing" {
+    assert run(r#"{"inc":null,"dec":null}"#, r#"[{"type":"increment","path":"inc","by":1},{"type":"decrement","path":"dec","by":1}]"#)? == r#"{"dec":null,"inc":null} 0:increment.not_number 1:decrement.not_number"#
+}
+
+test "numeric_ops_with_zero_still_validate_existing_type" {
+    assert run(r#"{"bad":"value","count":2}"#, r#"[{"type":"increment","path":"bad","by":0},{"type":"decrement","path":"count","by":0}]"#)? == r#"{"bad":"value","count":2} 0:increment.not_number"#
+}
+
+test "numeric_overflow_promotes_to_exact_unsigned_integer" {
+    assert run(r#"{"count":9223372036854775807}"#, r#"[{"type":"increment","path":"count","by":1}]"#)? == r#"{"count":9223372036854775808}"#
+}
+
+test "numeric_ops_preserve_large_unsigned_integer_precision" {
+    assert run(r#"{"inc":9223372036854775817,"dec":9223372036854775817}"#, r#"[{"type":"increment","path":"inc","by":1},{"type":"decrement","path":"dec","by":1}]"#)? == r#"{"dec":9223372036854775816,"inc":9223372036854775818}"#
+}
+
+test "missing_decrement_by_i64_min_initializes_exact_unsigned_value" {
+    assert run(r#"{}"#, r#"[{"type":"decrement","path":"count","by":-9223372036854775808}]"#)? == r#"{"count":9223372036854775808}"#
+}
+
+test "empty_path_numeric_ops_target_root_value" {
+    assert run(r#"2"#, r#"[{"type":"increment","path":"","by":3}]"#)? == r#"5"#
+    assert run(r#"5"#, r#"[{"type":"decrement","path":"","by":3}]"#)? == r#"2"#
+}
+
+test "empty_path_remove_clears_root_value" {
+    assert run(r#"{"":"empty-field","keep":true}"#, r#"[{"type":"remove","path":""}]"#)? == r#"null"#
+}
+
+test "failed_ops_continue_and_preserve_error_indexes" {
+    assert run(r#"{"bad":"value","events":{}}"#, r#"[{"type":"increment","path":"bad","by":1},{"type":"set","path":"__proto__","value":true},{"type":"append","path":"events","value":"chunk"},{"type":"set","path":"ok","value":true}]"#)? == r#"{"bad":"value","events":{},"ok":true} 0:increment.not_number 1:set.path.proto_polluted 2:append.type_mismatch"#
+}
+
+test "dotted_paths_are_first_level_fields" {
+    assert run(r#"{"user.name":["A"],"user":{"name":["B"]}}"#, r#"[{"type":"append","path":"user.name","value":"C"}]"#)? == r#"{"user":{"name":["B"]},"user.name":["A","C"]}"#
+}
+
+test "preserves_order_across_multiple_append_ops" {
+    assert run(r#"{"events":[]}"#, r#"[{"type":"append","path":"events","value":"first"},{"type":"append","path":"events","value":"second"}]"#)? == r#"{"events":["first","second"]}"#
+}
+
+test "append_array_value_to_array_target_as_single_element" {
+    assert run(r#"{"events":[]}"#, r#"[{"type":"append","path":"events","value":["nested","array"]}]"#)? == r#"{"events":[["nested","array"]]}"#
+}
+
+test "append_to_null_field_initializes_by_value_kind" {
+    assert run(r#"{"string":null,"array":null}"#, r#"[{"type":"append","path":"string","value":"chunk"},{"type":"append","path":"array","value":{"kind":"chunk"}}]"#)? == r#"{"array":[{"kind":"chunk"}],"string":"chunk"}"#
+}
+
+test "merges_into_existing_first_level_object_field" {
+    assert run(r#"{"session-1":{"ts1":"a"}}"#, r#"[{"type":"merge","path":"session-1","value":{"ts2":"b"}}]"#)? == r#"{"session-1":{"ts1":"a","ts2":"b"}}"#
+}
+
+test "merges_into_missing_first_level_field_creates_object" {
+    assert run(r#"{}"#, r#"[{"type":"merge","path":"session-1","value":{"author":"alice"}}]"#)? == r#"{"session-1":{"author":"alice"}}"#
+}
+
+test "merges_at_nested_path_replacing_non_object_intermediate" {
+    assert run(r#"{"sessions":{"abc":"garbage"}}"#, r#"[{"type":"merge","path":["sessions","abc"],"value":{"author":"alice"}}]"#)? == r#"{"sessions":{"abc":{"author":"alice"}}}"#
+}
+
+test "merges_at_nested_path_creating_missing_intermediates" {
+    assert run(r#"{}"#, r#"[{"type":"merge","path":["a","b","c"],"value":{"x":1}}]"#)? == r#"{"a":{"b":{"c":{"x":1}}}}"#
+}
+
+test "merges_at_nested_target_shallowly_overwrites_keys" {
+    assert run(r#"{"sessions":{"abc":{"author":"old","topic":"preserved"}}}"#, r#"[{"type":"merge","path":["sessions","abc"],"value":{"author":"new"}}]"#)? == r#"{"sessions":{"abc":{"author":"new","topic":"preserved"}}}"#
+}
+
+test "merge_with_non_object_value_returns_error_and_no_ops" {
+    assert run(r#"{"a":1}"#, r#"[{"type":"merge","path":"foo","value":"not-an-object"}]"#)? == r#"{"a":1} 0:merge.value.not_an_object"#
+}
+
+test "root_level_merge_unchanged_for_none_empty_string_and_empty_array" {
+    assert run(r#"{"a":1}"#, r#"[{"type":"merge","value":{"b":2}}]"#)? == r#"{"a":1,"b":2}"#
+    assert run(r#"{"a":1}"#, r#"[{"type":"merge","path":"","value":{"b":2}}]"#)? == r#"{"a":1,"b":2}"#
+    assert run(r#"{"a":1}"#, r#"[{"type":"merge","path":[],"value":{"b":2}}]"#)? == r#"{"a":1,"b":2}"#
+}
+
+test "root_merge_on_non_object_current_value_remains_silent_noop" {
+    assert run(r#""leaf""#, r#"[{"type":"merge","value":{"a":1}}]"#)? == r#""leaf""#
+}
+
+test "single_string_path_equivalent_to_single_segment_array" {
+    assert run(r#"{}"#, r#"[{"type":"merge","path":"foo","value":{"x":1}}]"#)? == r#"{"foo":{"x":1}}"#
+    assert run(r#"{}"#, r#"[{"type":"merge","path":["foo"],"value":{"x":1}}]"#)? == r#"{"foo":{"x":1}}"#
+}
+
+test "literal_dotted_segment_treated_as_one_key" {
+    assert run(r#"{"a":{"b":{"preserved":true}}}"#, r#"[{"type":"merge","path":["a.b"],"value":{"x":1}}]"#)? == r#"{"a":{"b":{"preserved":true}},"a.b":{"x":1}}"#
+}
+
+test "rejects_path_too_deep" {
+    assert run(r#"{}"#, r#"[{"type":"merge","path":["k0","k1","k2","k3","k4","k5","k6","k7","k8","k9","k10","k11","k12","k13","k14","k15","k16","k17","k18","k19","k20","k21","k22","k23","k24","k25","k26","k27","k28","k29","k30","k31","k32"],"value":{"x":1}}]"#)? == r#"{} 0:merge.path.too_deep"#
+}
+
+test "rejects_oversized_segment" {
+    assert run(r#"{}"#, r#"[{"type":"merge","path":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"value":{"x":1}}]"#)? == r#"{} 0:merge.path.segment_too_long"#
+}
+
+test "rejects_empty_segment" {
+    assert run(r#"{}"#, r#"[{"type":"merge","path":["a",""],"value":{"x":1}}]"#)? == r#"{} 0:merge.path.empty_segment"#
+}
+
+test "rejects_proto_polluted_path_segment" {
+    assert run(r#"{}"#, r#"[{"type":"merge","path":["__proto__"],"value":{"x":1}}]"#)? == r#"{} 0:merge.path.proto_polluted"#
+    assert run(r#"{}"#, r#"[{"type":"merge","path":["constructor"],"value":{"x":1}}]"#)? == r#"{} 0:merge.path.proto_polluted"#
+    assert run(r#"{}"#, r#"[{"type":"merge","path":["prototype"],"value":{"x":1}}]"#)? == r#"{} 0:merge.path.proto_polluted"#
+}
+
+test "rejects_all_proto_pollution_sinks_for_each_non_merge_op" {
+    assert run(r#"{}"#, r#"[{"type":"set","path":"__proto__","value":true},{"type":"append","path":"__proto__","value":"chunk"},{"type":"increment","path":"__proto__","by":1},{"type":"decrement","path":"__proto__","by":1},{"type":"remove","path":"__proto__"}]"#)? == r#"{} 0:set.path.proto_polluted 1:append.path.proto_polluted 2:increment.path.proto_polluted 3:decrement.path.proto_polluted 4:remove.path.proto_polluted"#
+    assert run(r#"{}"#, r#"[{"type":"set","path":"constructor","value":true},{"type":"append","path":"constructor","value":"chunk"},{"type":"increment","path":"constructor","by":1},{"type":"decrement","path":"constructor","by":1},{"type":"remove","path":"constructor"}]"#)? == r#"{} 0:set.path.proto_polluted 1:append.path.proto_polluted 2:increment.path.proto_polluted 3:decrement.path.proto_polluted 4:remove.path.proto_polluted"#
+    assert run(r#"{}"#, r#"[{"type":"set","path":"prototype","value":true},{"type":"append","path":"prototype","value":"chunk"},{"type":"increment","path":"prototype","by":1},{"type":"decrement","path":"prototype","by":1},{"type":"remove","path":"prototype"}]"#)? == r#"{} 0:set.path.proto_polluted 1:append.path.proto_polluted 2:increment.path.proto_polluted 3:decrement.path.proto_polluted 4:remove.path.proto_polluted"#
+}
+
+test "validates_set_path_segments_with_op_specific_error_code" {
+    assert run(r#"{}"#, r#"[{"type":"set","path":"__proto__","value":true}]"#)? == r#"{} 0:set.path.proto_polluted"#
+}
+
+test "validates_append_path_segments_with_op_specific_error_code" {
+    assert run(r#"{}"#, r#"[{"type":"append","path":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","value":"x"}]"#)? == r#"{} 0:append.path.segment_too_long"#
+}
+
+test "rejects_proto_polluted_value_top_level_key" {
+    assert run(r#"{}"#, r#"[{"type":"merge","path":"foo","value":{"__proto__":{"polluted":true}}}]"#)? == r#"{} 0:merge.value.proto_polluted"#
+}
+
+test "rejects_value_too_deep" {
+    assert run(r#"{}"#, r#"[{"type":"merge","path":"foo","value":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{}}}}}}}}}}}}}}}}}}}]"#)? == r#"{} 0:merge.value.too_deep"#
+}
+
+test "append_segments_path_walks_and_pushes_to_existing_array" {
+    assert run(r#"{"entityId":{"buffer":["a"]}}"#, r#"[{"type":"append","path":["entityId","buffer"],"value":"b"}]"#)? == r#"{"entityId":{"buffer":["a","b"]}}"#
+}
+
+test "append_segments_path_creates_intermediate_object" {
+    assert run(r#"{}"#, r#"[{"type":"append","path":["entityId","buffer"],"value":"a"}]"#)? == r#"{"entityId":{"buffer":["a"]}}"#
+}
+
+test "append_segments_missing_leaf_string_value_becomes_array" {
+    assert run(r#"{"entityId":{}}"#, r#"[{"type":"append","path":["entityId","buffer"],"value":"x"}]"#)? == r#"{"entityId":{"buffer":["x"]}}"#
+    assert run(r#"{}"#, r#"[{"type":"append","path":"buffer","value":"x"}]"#)? == r#"{"buffer":"x"}"#
+}
+
+test "append_dotted_string_path_keeps_literal_segment_semantics" {
+    assert run(r#"{"entityId":{"buffer":["nested"]}}"#, r#"[{"type":"append","path":"entityId.buffer","value":"flat"}]"#)? == r#"{"entityId":{"buffer":["nested"]},"entityId.buffer":"flat"}"#
+}
+
+test "append_segments_path_object_leaf_returns_type_mismatch" {
+    assert run(r#"{"entityId":{"buffer":{"x":"y"}}}"#, r#"[{"type":"append","path":["entityId","buffer"],"value":"z"}]"#)? == r#"{"entityId":{"buffer":{"x":"y"}}} 0:append.type_mismatch"#
+}
+
+test "append_segments_path_non_object_root_returns_target_not_object" {
+    assert run(r#"[1,2,3]"#, r#"[{"type":"append","path":["a","b"],"value":"x"}]"#)? == r#"[1,2,3] 0:append.target_not_object"#
+}
+
+test "append_proto_polluted_at_root_segment_rejected" {
+    assert run(r#"{}"#, r#"[{"type":"append","path":["__proto__"],"value":"x"}]"#)? == r#"{} 0:append.path.proto_polluted"#
+}
+
+test "append_proto_polluted_at_intermediate_segment_rejected" {
+    assert run(r#"{}"#, r#"[{"type":"append","path":["a","constructor","b"],"value":"x"}]"#)? == r#"{} 0:append.path.proto_polluted"#
+}
+
+test "append_proto_polluted_at_leaf_segment_rejected" {
+    assert run(r#"{"safe":{}}"#, r#"[{"type":"append","path":["safe","prototype"],"value":"x"}]"#)? == r#"{"safe":{}} 0:append.path.proto_polluted"#
+}
+
+test "multi_op_partial_failure_retains_prior_successes" {
+    assert run(r#"{"buffer":[]}"#, r#"[{"type":"append","path":"buffer","value":"first"},{"type":"append","path":["__proto__","polluted"],"value":true},{"type":"append","path":"buffer","value":"third"}]"#)? == r#"{"buffer":["first","third"]} 1:append.path.proto_polluted"#
+}
+
+// Beyond the Rust suite.
+
+test "increment past the integer range does not trap" {
+    assert run("18446744073709551615", r#"[{"type":"increment","path":"","by":1}]"#)? == "18446744073709551615 0:increment.not_number"
+    assert run("-9223372036854775808", r#"[{"type":"decrement","path":"","by":1}]"#)? == "-9223372036854775808 0:decrement.not_number"
+}
+
+test "a float stays a float" {
+    assert run("1.5", r#"[{"type":"increment","path":"","by":1},{"type":"decrement","path":"","by":2}]"#)? == "0.5"
+    assert run("1.0", r#"[{"type":"increment","path":"","by":1}]"#)? == "2.0"
+}
+
+test "limits are inclusive" {
+    assert run("{}", r#"[{"type":"merge","path":"foo","value":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{}}}}}}}}}}}}}}}}}]"#)? == r#"{"foo":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{"n":{}}}}}}}}}}}}}}}}}"#
+    assert run("{}", r#"[{"type":"set","path":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","value":1}]"#)? == r#"{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":1}"#
+    assert !run("{}", r#"[{"type":"merge","path":["k0","k1","k2","k3","k4","k5","k6","k7","k8","k9","k10","k11","k12","k13","k14","k15","k16","k17","k18","k19","k20","k21","k22","k23","k24","k25","k26","k27","k28","k29","k30","k31"],"value":{}}]"#)?.contains("0:")
+}
+
+test "rejects a merge value with too many keys" {
+    let value: str = "{\"k0\":0"
+    for i in 1..1024 { value.push(",\"k$i\":0") }
+    let ok = "[{\"type\":\"merge\",\"value\":$value}}]"
+    let bad = "[{\"type\":\"merge\",\"value\":$value,\"z\":0}}]"
+    assert !run("{}", ok)?.contains("0:merge")
+    assert run("{}", bad)? == "{} 0:merge.value.too_many_keys"
+}
+
+test "messages match the Rust text" {
+    assert message(r#"{"a":1}"#, r#"{"type":"append","path":"a","value":"x"}"#)? == "Cannot append at path 'a': target is number, expected array, string, null, or missing field."
+    assert message(r#"{"a":"s"}"#, r#"{"type":"append","path":"a","value":1}"#)? == "Expected string append value at path 'a', got number."
+    assert message("[1]", r#"{"type":"append","path":["a","b"],"value":1}"#)? == "Cannot append at path '[a, b]': target is array, expected object."
+    assert message("true", r#"{"type":"increment","path":"","by":1}"#)? == "Expected number at path 'root', got boolean."
+    assert message("null", r#"{"type":"remove","path":"k"}"#)? == "Cannot remove at path 'k': target is null, expected object."
+    assert message("{}", r#"{"type":"merge","value":{"prototype":1}}"#)? == "Merge value top-level key \"prototype\" is a prototype-pollution sink"
+}
+
+test "refuses malformed ops" {
+    for ops in [
+        "{}",
+        r#"[1]"#,
+        r#"[{"path":"a"}]"#,
+        r#"[{"type":"push","path":"a"}]"#,
+        r#"[{"type":"set","value":1}]"#,
+        r#"[{"type":"set","path":["a"],"value":1}]"#,
+        r#"[{"type":"increment","path":"a","by":1.0}]"#,
+        r#"[{"type":"increment","path":"a","by":9223372036854775808}]"#,
+        r#"[{"type":"increment","path":"a"}]"#,
+        r#"[{"type":"append","path":"a"}]"#,
+        r#"[{"type":"merge","path":[1],"value":{}}]"#,
+    ] {
+        assert (try update_ops.parse_ops(canon.parse(std.bytes.of_str(ops))?)) is .Err(_)
+    }
+}
+
+test "reads an op from a list as from an object" {
+    let old = r#"{"a":1}"#
+    assert run(old, r#"[["increment","a",2],["merge",null,{"b":0}],["set","c",true]]"#)? == run(old, r#"[{"type":"increment","path":"a","by":2},{"type":"merge","value":{"b":0}},{"type":"set","path":"c","value":true}]"#)?
+}

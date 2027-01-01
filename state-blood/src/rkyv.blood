@@ -1,0 +1,55 @@
+/// The one rkyv 0.8 archive the state worker writes: a struct holding a single String.
+///
+/// The last 8 bytes are the root. Up to 8 bytes of text sit in the root itself, padded with 0xFF.
+/// Longer text comes first, zero padded to 4 bytes, and the root holds its length and the
+/// (negative) distance back to it, both 32-bit little endian.
+namespace state_blood.rkyv
+
+pub struct BadArchive { pub why: str }
+
+priv const ROOT: u64 = 8
+
+/// The root has 30 bits for the length.
+pub const MAX_TEXT: u64 = 0x3FFF_FFFF
+
+/// What the file has after a text of n bytes. The text itself comes first and as it is.
+pub fn tail(n: u64) -> Vec<u8>
+    requires n <= MAX_TEXT
+    ensures { r => n + r.len() >= ROOT && (n + r.len()) % 4 == 0 }
+{
+    let out: Vec<u8> = []
+    if n <= ROOT {
+        while n + out.len() < ROOT { out.push(0xFF) }
+        return out
+    }
+    while (n + out.len()) % 4 != 0 { out.push(0) }
+    let back = n + out.len()
+    // Bits 6 and 7 of the first byte are the out-of-line marker, so the length skips over them.
+    out.push_u32_le(((n & 0x3F) | 0x80 | ((n >> 6) << 8)).to_u32())
+    out.push_u32_le((0x1_0000_0000 - back).to_u32())
+    out
+}
+
+pub fn decode(archive: [u8]) -> Vec<u8> fails { BadArchive }
+    ensures { r => r.len() <= archive.len() }
+{
+    if archive.len() < ROOT { fail BadArchive { why: "shorter than the root" } }
+    let root = archive.len() - ROOT
+    let head = archive[root]
+    let out: Vec<u8> = []
+    if head & 0xC0 != 0x80 {
+        for b in archive[root..archive.len()] {
+            if b == 0xFF { break }
+            out.push(b)
+        }
+        return out
+    }
+    let raw = std.bytes.load_u32_le(archive, root).to_u64()
+    let n = (raw & 0x3F) | ((raw >> 8) << 6)
+    let offset = std.bytes.load_u32_le(archive, root + 4).to_u64()
+    if offset < 0x8000_0000 { fail BadArchive { why: "text does not come before the root" } }
+    let back = 0x1_0000_0000 - offset
+    if back > root || n > back { fail BadArchive { why: "text is outside the file" } }
+    out.push_bytes(archive[(root - back)..(root - back + n)])
+    out
+}

@@ -1,0 +1,18 @@
+/// Who watches state::on-changed on this connection.
+namespace state_blood.observers
+
+pub struct Watchers { priv ids: Set<str> }
+
+pub fn Watchers.new() -> Watchers { Watchers { ids: Set.new() } }
+
+/// The engine took the function, and these are all who observe it.
+pub fn Watchers.registered(mut w: Watchers, ids: [str]) {
+    w.ids.clear()
+    for id in ids { w.added(id) }
+}
+
+pub fn Watchers.added(mut w: Watchers, id: str) { let _ = w.ids.insert(id.clone()) }
+
+pub fn Watchers.removed(mut w: Watchers, id: str) { let _ = w.ids.remove(id) }
+
+pub fn Watchers.any(w: Watchers) -> bool { !w.ids.is_empty() }

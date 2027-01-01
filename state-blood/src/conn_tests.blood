@@ -1,0 +1,398 @@
+namespace state_blood
+
+test "talks to an engine" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "ws://localhost:${std.sys.Net.local_port(listener)?}/x"
+        scope {
+            let engine = fork { act_as_engine(listener, false) }
+            defer engine.join_ok()
+            let c = conn.Conn.open_with_roots(url, [], 5_000, tls.TrustStore.new())?
+            defer conn.Conn.close(move c, 1_000)
+            assert c.next_event(soon(5_000))? == .Some(http.WsEvent.Ping([1, 2]))
+            // The greeting comes in one piece.
+            assert c.has_more()
+            assert c.next_event(soon(5_000))? == .Some(text_event("welcome"))
+            assert !c.has_more()
+            // The end of the wait is not the end of the connection.
+            assert c.next_event(soon(1))? is .None
+            c.send_ping(5_000)?
+            c.send_text("olá", 5_000)?
+            assert c.next_event(soon(5_000))? == .Some(http.WsEvent.Pong([]))
+            assert c.next_event(soon(5_000))? == .Some(text_event("olá"))
+            let long = sample_text(conn.FRAME_MAX + 1)
+            c.send_text(long, 30_000)?
+            // Many short waits read a long message as well as one long wait.
+            let back = c.next_event(soon(1))?
+            while back is .None { back = c.next_event(soon(1))? }
+            assert back == .Some(text_event(long))
+        }
+    }
+}
+
+test "says that the connection ended" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "ws://localhost:${std.sys.Net.local_port(listener)?}/x"
+        scope {
+            let engine = fork { act_as_engine(listener, false) }
+            defer engine.join_ok()
+            let c = conn.Conn.open_with_roots(url, [], 5_000, tls.TrustStore.new())?
+            defer conn.Conn.close(move c, 1_000)
+            c.send_text("leave", 5_000)?
+            let last = c.next_event(soon(5_000))?
+            while last is .Some(.Ping(_)) || last is .Some(.Message(_)) { last = c.next_event(soon(5_000))? }
+            assert last is .Some(.Closed(_))
+            assert (try c.next_event(soon(5_000))) is .Err(_)
+            assert (try c.send_text("x", 5_000)) is .Err(_)
+        }
+    }
+}
+
+test "reports what the engine did wrong, after what it did right" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "ws://localhost:${std.sys.Net.local_port(listener)?}/x"
+        scope {
+            let engine = fork { act_as_engine(listener, false) }
+            defer engine.join_ok()
+            let c = conn.Conn.open_with_roots(url, [], 5_000, tls.TrustStore.new())?
+            defer conn.Conn.close(move c, 1_000)
+            c.send_text("babble", 5_000)?
+            let got = c.next_event(soon(5_000))?
+            while got is .Some(.Ping(_)) || got == .Some(text_event("welcome")) { got = c.next_event(soon(5_000))? }
+            assert got == .Some(text_event("last"))
+            match (try c.next_event(soon(5_000))) {
+                .Ok(_) => assert false,
+                .Err(e) => assert e.why.contains("MalformedFrame"),
+            }
+        }
+    }
+}
+
+test "a long message may take longer than one frame may" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "ws://localhost:${std.sys.Net.local_port(listener)?}/x"
+        scope {
+            let engine = fork { act_as_engine(listener, false) }
+            defer engine.join_ok()
+            let c = conn.Conn.open_with_roots(url, [], 5_000, tls.TrustStore.new())?
+            defer conn.Conn.close(move c, 1_000)
+            c.send_text("slow down", 5_000)?
+            let long = sample_text(conn.FRAME_MAX + 1)
+            let from = std.sys.Clock.now()
+            c.send_text(long, 1_000)?
+            assert std.sys.Clock.now() - from > 1_000_000_000
+            let got = c.next_event(soon(5_000))?
+            while got is .Some(_) && got != .Some(text_event(long)) { got = c.next_event(soon(5_000))? }
+            assert got is .Some(_)
+        }
+    }
+}
+
+test "a failed send is reported and ends the connection" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "ws://localhost:${std.sys.Net.local_port(listener)?}/x"
+        scope {
+            let engine = fork { act_as_engine(listener, false) }
+            defer engine.join_ok()
+            let c = conn.Conn.open_with_roots(url, [], 5_000, tls.TrustStore.new())?
+            defer conn.Conn.close(move c, 1_000)
+            c.send_text("sleep", 5_000)?
+            assert (try c.send_text(sample_text(conn.FRAME_MAX + 1), 200)) is .Err(_)
+            // Half a message is out, so nothing else can follow it.
+            assert (try c.send_text("x", 5_000)) is .Err(_)
+            assert (try c.send_ping(5_000)) is .Err(_)
+        }
+    }
+}
+
+test "a message that stops halfway ends the connection" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "ws://localhost:${std.sys.Net.local_port(listener)?}/x"
+        scope {
+            let engine = fork { act_as_engine(listener, false) }
+            defer engine.join_ok()
+            // Enough for the upgrade and the first masks.
+            provide { std.sys.Random = FewRandoms(2) } {
+                let c = conn.Conn.open_with_roots(url, [], 5_000, tls.TrustStore.new())?
+                defer conn.Conn.close(move c, 1_000)
+                assert c.next_event(soon(5_000))? == .Some(http.WsEvent.Ping([1, 2]))
+                // One call gives 256 masks. The pong took one, and one stays, for the first part.
+                for _ in 0..254 { c.send_ping(5_000)? }
+                assert (try c.send_text(sample_text(conn.FRAME_MAX + 1), 5_000)) is .Err(_)
+                assert c.next_event(soon(5_000))? == .Some(text_event("welcome"))
+                assert (try c.next_event(soon(5_000))) is .Err(_)
+            }
+        }
+    }
+}
+
+test "connects over wss" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "wss://localhost:${std.sys.Net.local_port(listener)?}/x"
+        scope {
+            let engine = fork { act_as_engine(listener, true) }
+            defer engine.join_ok()
+            let roots = tls.TrustStore.new()
+            roots.insert_der(root_cert()?)?
+            let c = conn.Conn.open_with_roots(url, [], 5_000, roots)?
+            defer conn.Conn.close(move c, 1_000)
+            assert c.next_event(soon(5_000))? == .Some(http.WsEvent.Ping([1, 2]))
+            assert c.next_event(soon(5_000))? == .Some(text_event("welcome"))
+            assert c.next_event(soon(1))? is .None
+            c.send_text("olá", 5_000)?
+            assert c.next_event(soon(5_000))? == .Some(text_event("olá"))
+        }
+    }
+}
+
+test "refuses a certificate from an unknown root" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "wss://localhost:${std.sys.Net.local_port(listener)?}/x"
+        scope {
+            let engine = fork { act_as_engine(listener, true) }
+            defer engine.join_ok()
+            match (try conn.Conn.open_with_roots(url, [], 5_000, tls.TrustStore.new())) {
+                .Ok(c) => {
+                    conn.Conn.close(move c, 1_000)
+                    assert false
+                },
+                .Err(e) => assert e.why.contains("certificate"),
+            }
+        }
+    }
+}
+
+/// Random bytes that work this many times.
+priv layer FewRandoms(times: u64): std.sys.Random {
+    let used: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        if used.fetch_add(1, .AcqRel) >= times { fail std.os.Errno { code: std.os.EINVAL } }
+        Vec.filled(n, 7u8)
+    }
+}
+
+priv fn soon(ms: u64) -> u64 needs { std.sys.Clock } { http.read_deadline(std.sys.Clock.now(), ms) }
+
+priv fn text_event(text: str) -> http.WsEvent { http.WsEvent.Message(http.WsMessage.Text(text.clone())) }
+
+priv fn listen() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+    // A client that never comes must not hold the test.
+    if (try std.sys.Net.set_nonblocking(fd, true)) is .Err(e) {
+        std.sys.Net.close_quiet(move fd)
+        fail e
+    }
+    fd
+}
+
+priv fn act_as_engine(listener: std.os.Fd, secure: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try { talk_as_engine(listener, secure)? } catch { _ => {} }
+}
+
+/// An engine for one connection. It greets with a ping and a text, then sends each text back.
+/// "leave" makes it go away without a goodbye, "babble" makes it break the protocol, "sleep" makes
+/// it read nothing for half a second, and "slow down" makes it rest after each frame.
+priv fn talk_as_engine(listener: std.os.Fd, secure: bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, tls.Error, tls.CertWriteError, tls.ServerConfigError, std.io.TooLong, std.Malformed }
+{
+    let end = soon(60_000)
+    let server = tls_server()?
+    defer server.close()
+    let .Some(fd) = next_client(listener) else { return }
+    let sock = if secure {
+        std.sys.Net.set_nonblocking(fd, true) ?? ()
+        http.Socket.handshake(tls.io.Handshake.server_manual(server, move fd, secret(3)), end)?
+    } else {
+        http.Socket.from_fd(move fd)?
+    }
+    defer sock.close_before(end)
+    let hello = upgrade(mut sock, end)?
+    http.ws_encode_frame_into(mut hello, true, http.WS_OPCODE_PING, [1, 2], .None)
+    http.ws_encode_frame_into(mut hello, true, http.WS_OPCODE_TEXT, b"welcome", .None)
+    sock.write_all(hello.view_of(), end)?
+    let input = std.bytes.Bytes.new()
+    let text = std.bytes.Bytes.new()
+    let slow = false
+    while sock.read(mut input, 65_536, end)? > 0 {
+        while http.ws_decode_frame(input.view_of(), conn.FRAME_MAX) is .Frame { frame, consumed } {
+            input.consume(consumed)
+            if slow { std.sys.Clock.sleep(std.time.millis(150)) }
+            let back = frame.opcode
+            if frame.opcode == http.WS_OPCODE_PING {
+                back = http.WS_OPCODE_PONG
+            } else if frame.opcode == http.WS_OPCODE_TEXT || frame.opcode == http.WS_OPCODE_CONTINUATION {
+                text.push_bytes(frame.payload)
+                if !frame.fin { continue }
+                back = http.WS_OPCODE_TEXT
+                if text.view_of() == b"leave" { return }
+                if text.view_of() == b"babble" {
+                    // A text, then a frame of a kind that does not exist.
+                    sock.write_all(b"\x81\x04last\x83\x00", end)?
+                }
+                if text.view_of() == b"sleep" { std.sys.Clock.sleep(std.time.millis(500)) }
+                if text.view_of() == b"slow down" { slow = true }
+            } else if frame.opcode != http.WS_OPCODE_CLOSE {
+                continue
+            }
+            let answer = if back == http.WS_OPCODE_TEXT { text.view_of() } else { frame.payload.view_of() }
+            sock.write_all(http.ws_encode_frame(true, back, answer, .None).view_of(), end)?
+            text.clear()
+        }
+    }
+}
+
+/// The next connection, or .None when none comes in 10 s.
+priv fn next_client(listener: std.os.Fd) -> Option<std.os.Fd> needs { std.sys.Net, std.sys.Clock } {
+    let give_up = soon(10_000)
+    loop {
+        if (try std.sys.Net.accept_nonblocking(listener)) is .Ok(fd) { return .Some(move fd) }
+        if std.sys.Clock.now() > give_up { return .None }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+
+/// Reads the upgrade request and returns the answer to it.
+priv fn upgrade(mut sock: http.Socket, end: u64) -> std.bytes.Bytes
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed }
+{
+    let hello = std.bytes.Bytes.new()
+    loop {
+        let .Some(line) = sock.read_line_str(4_096, end)? else { return hello }
+        if line.len() == 0 { return hello }
+        if line.starts_with("Sec-WebSocket-Key: ") {
+            hello.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")
+            hello.push_str(http.websocket_accept_key(line[19..line.len()]))
+            hello.push_str("\r\n\r\n")
+        }
+    }
+}
+
+priv fn tls_server() -> tls.TlsServer fails { tls.CertWriteError, tls.ServerConfigError } {
+    let chain = tls.cert_pem(tls.cert_leaf_p256("localhost", validity(), root_cert()?, secret(1), secret(2), serial(1))?)
+    let id = tls.ServerIdentity.from_pem(chain.view_of(), tls.p256_pkcs8_pem(secret(2))?, ["localhost"])?
+    tls.TlsServer.from_config(tls.ServerConfig { identities: [id] })?
+}
+
+priv fn root_cert() -> Vec<u8> fails { tls.CertWriteError } {
+    tls.cert_ca_p256(tls.CertAuthority { common_name: "test root", key: secret(1), serial: serial(0), validity: validity() })?
+}
+
+/// From 2020 to 2049.
+priv fn validity() -> tls.CertValidity {
+    tls.CertValidity {
+        not_before: std.time.Timestamp { ns: 1_577_836_800_000_000_000 },
+        not_after: std.time.Timestamp { ns: 2_493_072_000_000_000_000 },
+    }
+}
+
+priv fn secret(n: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    out[31] = n
+    out
+}
+
+priv fn serial(n: u8) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    out[0] = 0x80
+    out[15] = n
+    out
+}
+
+priv fn sample_text(len: u64) -> str { sample(len).into_str() ?? "" }
+
+priv fn sample(len: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(len)
+    for i in 0..len { out.push('a' + (i % 23).to_u8()) }
+    out
+}
+
+// Here, because put_frame is private.
+namespace state_blood.conn
+
+test "a message over 16 MiB leaves in parts of 1 MiB" {
+    // bytes in the text, frames, bytes in the first frame, bytes in the last frame
+    let cases: Vec<(u64, u64, u64, u64)> = [
+        (5, 1, 5, 5),
+        (16_777_216, 1, 16_777_216, 16_777_216),
+        (16_777_217, 17, 1_048_576, 1),
+    ]
+    for c in cases {
+        let text: Vec<u8> = ['a' + (i % 23).to_u8() for i in 0..c.0]
+        let wire = framed(text)
+        let whole: Vec<u8> = []
+        let sizes: Vec<u64> = []
+        let at: u64 = 0
+        while at < wire.len() {
+            let .Frame { frame, consumed } = http.ws_decode_frame(wire[at..wire.len()], FRAME_MAX) else { break }
+            at += consumed
+            assert frame.masked
+            assert frame.fin == (at == wire.len())
+            assert frame.opcode == (if sizes.len() == 0 { http.WS_OPCODE_TEXT } else { http.WS_OPCODE_CONTINUATION })
+            sizes.push(frame.payload.len())
+            whole.push_bytes(frame.payload)
+        }
+        assert at == wire.len()
+        assert sizes.len() == c.1 && sizes[0] == c.2 && sizes[sizes.len() - 1] == c.3
+        assert whole == text
+    }
+}
+
+test "an empty message is one frame" {
+    assert framed(b"") == [0x81, 0x80, 0, 7, 8, 9]
+}
+
+test "a mask is new, but not each one asks the system" {
+    provide { std.sys.Random = CountedRandoms(4) } {
+        let stock: Vec<u8> = []
+        let seen: Vec<u32> = []
+        for _ in 0..1_000 {
+            let m = take_mask(mut stock)?
+            seen.push(m[0].to_u32() | m[1].to_u32() << 8 | m[2].to_u32() << 16 | m[3].to_u32() << 24)
+        }
+        seen.sort()
+        for i in 1..seen.len() { assert seen[i - 1] < seen[i] }
+    }
+}
+
+/// Bytes that make another number of each four, as long as nobody asks more often than this.
+priv layer CountedRandoms(times: u32): std.sys.Random {
+    let used: std.sync.Atomic<u32> = std.sync.Atomic.new(0u32)
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let call = used.fetch_add(1, .AcqRel)
+        if call >= times { fail std.os.Errno { code: std.os.EINVAL } }
+        let out: Vec<u8> = []
+        for i in 0..n {
+            let number = call * 65_536 + (i / 4).to_u32()
+            out.push((number >> ((i % 4) * 8).to_u32() & 0xff).to_u8())
+        }
+        out
+    }
+}
+
+/// The frames that send_parts writes for a text, one after the other.
+priv fn framed(text: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    loop (i: u8 = 0, from: u64 = 0) {
+        let end = put_frame(mut out, text, from, [i, 7, 8, 9])
+        if end == text.len() { break }
+        continue(i + 1, end)
+    }
+    out.into_vec()
+}

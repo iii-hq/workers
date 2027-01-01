@@ -1,0 +1,71 @@
+namespace state_blood
+
+/// Trailers printed by rkyv 0.8.18 for a struct holding one String, after n bytes of JSON.
+priv struct Sample { n: u64, trailer: str }
+
+priv fn samples() -> Vec<Sample> {
+    [
+        Sample { n: 7, trailer: "ff" },
+        Sample { n: 8, trailer: "" },
+        Sample { n: 9, trailer: "00000089000000f4ffffff" },
+        Sample { n: 63, trailer: "00bf000000c0ffffff" },
+        Sample { n: 64, trailer: "80010000c0ffffff" },
+        Sample { n: 65, trailer: "00000081010000bcffffff" },
+        Sample { n: 300, trailer: "ac040000d4feffff" },
+        Sample { n: 70000, trailer: "b045040090eefeff" },
+    ]
+}
+
+/// A JSON object of exactly n bytes.
+priv fn json_of(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if n < 10 {
+        out.push_str("{\"")
+        for i in 0..(n - 6) { out.push(b"abc"[i]) }
+        out.push_str("\":1}")
+    } else {
+        out.push_str("{\"k\":\"")
+        for _ in 0..(n - 8) { out.push('x') }
+        out.push_str("\"}")
+    }
+    out
+}
+
+/// The file that holds this text.
+priv fn archive(json: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = json.to_vec()
+    out.append_move(rkyv.tail(json.len()))
+    out
+}
+
+test "matches the Rust archive bytes" {
+    provide { std.sys.MemFs } {
+        for s in samples() {
+            let want = json_of(s.n)
+            assert want.len() == s.n
+            disk.save("/d", "s", std.text.from_utf8(want)?)?
+            let _ = want.push_hex_decoded(s.trailer)?
+            assert archive(json_of(s.n)) == want
+            assert std.sys.Fs.read("/d/s.bin")? == want
+        }
+    }
+}
+
+test "decodes what it encodes" {
+    for s in samples() {
+        assert rkyv.decode(archive(json_of(s.n)))? == json_of(s.n)
+    }
+}
+
+test "refuses a damaged archive" {
+    let good = archive(json_of(300))
+    let far: Vec<u8> = json_of(300)
+    let _ = far.push_hex_decoded("ac04000000000080")?
+    let forward: Vec<u8> = json_of(300)
+    let _ = forward.push_hex_decoded("ac04000004000000")?
+    assert (try rkyv.decode(b"")) is .Err(_)
+    assert (try rkyv.decode(b"1234567")) is .Err(_)
+    assert (try rkyv.decode(good.view_range(1, good.len()))) is .Err(_)
+    assert (try rkyv.decode(far)) is .Err(_)
+    assert (try rkyv.decode(forward)) is .Err(_)
+}

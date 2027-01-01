@@ -1,0 +1,68 @@
+/// The page of the iii console while the worker runs: it offers the files to the console, gives them when the
+/// console asks, and offers them again when the folder of a developer has new ones.
+namespace state_blood
+
+/// What the console says of the observer of a file that it has a newer one for.
+priv const SUPERSEDED: str = "UI_ASSET_SUPERSEDED"
+
+/// Until there is a console, the engine keeps the observers.
+priv fn offer_page(mut w: Worker, mut link: session.Session)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    for at in 0..w.assets.len() {
+        if offer(mut w, mut link, at) { note("observing console ui asset: ${w.assets[at].path()}") }
+    }
+}
+
+/// Observes the function of the console for this file, so that it asks for the file. false when it cannot.
+priv fn offer(mut w: Worker, mut link: session.Session, at: u64) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    let id = try { calls.new_id()? } catch {
+        e => {
+            note("cannot offer ${w.assets[at].path()} to the console: $e")
+            return false
+        },
+    }
+    let args = std.json.object()
+    args.push("kind", std.json.Value.Str { value: w.assets[at].kind.clone() })
+    args.push("path", std.json.Value.Str { value: w.assets[at].path() })
+    let message = wire.observe(id, ui.ASSET, link.ns(), .Some(args.finish()), .None, .None, specs.UI_CONTENT)
+    w.assets[at].observer = id.clone()
+    link.observe(wire.Wanted { id, message })
+    true
+}
+
+priv fn serve_file(w: Worker, mut link: session.Session, move invoke: wire.Invoke)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    let id = invoke.invocation_id ?? ""
+    let text = try { wire.result_ok(id, invoke.function_id, handlers.ui_content(mut invoke, w.assets)?, link.v2()) } catch {
+        e => wire.result_err(id, invoke.function_id, e.code, e.message),
+    }
+    if invoke.invocation_id is .Some(_) { link.enqueue(text) }
+}
+
+/// Serves the files that are new in the folder, and tells the console.
+priv fn refresh_page(mut w: Worker, mut link: session.Session, found: std.sync.Channel<Vec<(str, str)>>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    let .Ok(files) = found.try_recv() else { return }
+    for (file, text) in move files {
+        let at = w.assets.find_index({ a => a.file == file }) ?? continue
+        if w.assets[at].text == text { continue }
+        w.assets[at].text = text
+        let old = w.assets[at].observer.clone()
+        if !offer(mut w, mut link, at) { continue }
+        // Not before the new one: an open tab would lose the file for a moment.
+        link.unobserve(old)
+        note("ui asset observed afresh (hot reload): ${w.assets[at].path()}")
+    }
+}
+
+/// Says why the console, or the engine, does not take a file. The page is an extra: nothing else stops.
+priv fn refused_file(w: Worker, observer: str, code: str, message: str) needs { std.sys.Stdio } {
+    if code == SUPERSEDED { return }
+    let at = w.assets.find_index({ a => a.observer == observer }) ?? return
+    note("console ui asset rejected: ${w.assets[at].path()}: $code: $message")
+}

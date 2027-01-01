@@ -1,0 +1,23 @@
+namespace state_blood
+
+test "a marker names this process until it is removed" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let path = marker.write("/home/u", "ws://h:1/?a=\"b\"", "orders") ?? ""
+        let pid = std.sys.Process.pid()
+        assert path == "/home/u/.iii/run/worker-$pid-1.json"
+        let text = std.sys.Fs.read_text(path)?
+        assert text.starts_with("{\"pid\":$pid,\"url\":\"ws://h:1/?a=\\\"b\\\"\",\"name\":\"orders\",\"sdk\":\"blood\",\"started_at\":")
+        marker.remove(.Some(path.clone()))
+        assert !std.sys.Fs.exists(path)?
+        // A file that is already gone is not a failure.
+        marker.remove(.Some(move path))
+        marker.remove(.None)
+    }
+}
+
+test "a home that cannot be written gives no marker" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess } {
+        std.sys.Fs.write("/file", b"")?
+        assert marker.write("/file", "ws://h:1", "state") is .None
+    }
+}

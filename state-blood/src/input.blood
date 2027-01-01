@@ -1,0 +1,223 @@
+/// Reads the input of a function the way serde reads it, from an object or from a list, and fails
+/// with the text that serde has for it.
+namespace state_blood.input
+
+pub struct BadInput { pub why: str }
+
+/// What a field must hold. Texts: a list of texts. Path: null, a text or a list of texts. Ops: the
+/// operations of state::update. Expect: what a barrier waits for, a count or a list of texts. Rule: null
+/// or the condition_config of state::barrier.
+pub enum Kind { Any, Text, Texts, OptionalText, Integer, Bool, Map, Path, Ops, Expect, Rule }
+
+/// A field that is not required has a default: it may be absent, also at the end of a list.
+pub struct Field { pub name: str, pub alias: Option<str>, pub required: bool, pub kind: Kind }
+
+pub fn required(name: str, kind: Kind) -> Field { Field { name: name.clone(), alias: .None, required: true, kind: kind.clone() } }
+
+/// The value of each field, in the order of fields, which is the order of the Rust struct. The
+/// values move out of v: a copy of a large one holds up every other call.
+pub fn read(move v: std.json.Value, type_name: str, fields: [Field]) -> Vec<Option<std.json.Value>> fails { BadInput } {
+    let places = shape(v, type_name, fields)?
+    take(move v, places)
+}
+
+/// What read checks, without taking the values.
+pub fn shape(v: std.json.Value, type_name: str, fields: [Field]) -> Vec<Option<u64>> fails { BadInput } {
+    match v {
+        .Object { .. } => members(v, fields)?,
+        .List { items } => {
+            let out = positions(items, 0, "struct $type_name", fields)?
+            if items.len() > fields.len() { fail invalid_length(items.len(), "fewer elements in array") }
+            out
+        },
+        _ => fail invalid_type(v, "struct $type_name"),
+    }
+}
+
+/// Moves out of an object or a list the values at the places that members or positions found.
+pub fn take(move v: std.json.Value, places: Vec<Option<u64>>) -> Vec<Option<std.json.Value>> {
+    let out: Vec<Option<std.json.Value>> = []
+    match move v {
+        .Object { values, .. } => for at in 0..places.len() { out.push(part(mut values, places[at])) },
+        .List { items } => for at in 0..places.len() { out.push(part(mut items, places[at])) },
+        _ => {},
+    }
+    out
+}
+
+priv fn part(mut parts: buf<std.json.Value>, place: Option<u64>) -> Option<std.json.Value> {
+    let .Some(i) = place else { return .None }
+    .Some(std.mem.replace(mut parts[i], std.json.Value.Null))
+}
+
+pub fn text(v: std.json.Value) -> str fails { BadInput } { v.as_str() ?? fail invalid_type(v, "a string") }
+
+pub fn texts(v: std.json.Value) -> Vec<str> fails { BadInput } {
+    let .List { items } = v else { fail invalid_type(v, "a sequence") }
+    let out: Vec<str> = []
+    for i in 0..items.len() { out.push(text(items[i])?) }
+    out
+}
+
+pub fn integer(v: std.json.Value) -> i64 fails { BadInput } {
+    let .Number { value } = v else { fail invalid_type(v, "i64") }
+    if state_blood.canon.is_float(value.text) { fail invalid_type(v, "i64") }
+    v.as_i64() ?? fail BadInput { why: "invalid value: integer `${value.text}`, expected i64" }
+}
+
+/// Where each field of an object is, read in the order of its members: the first bad one fails.
+/// Other members are ignored.
+pub fn members(v: std.json.Value, fields: [Field]) -> Vec<Option<u64>> fails { BadInput } {
+    let out: Vec<Option<u64>> = []
+    for _ in 0..fields.len() { out.push(.None) }
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let .Some(at) = named(fields, keys[i]) else { continue }
+            if out[at] is .Some(_) { fail BadInput { why: "duplicate field `${fields[at].name}`" } }
+            check(values[i], fields[at].kind)?
+            out[at] = .Some(i)
+        }
+    }
+    for at in 0..fields.len() {
+        if fields[at].required && out[at] is .None { fail missing(fields[at].name) }
+    }
+    out
+}
+
+/// Where each field of a list is, from the item at from. The caller refuses the items that are left
+/// over.
+pub fn positions(
+    items: buf<std.json.Value>,
+    from: u64,
+    expected: str,
+    fields: [Field],
+) -> Vec<Option<u64>> fails { BadInput } {
+    let out: Vec<Option<u64>> = []
+    for at in 0..fields.len() {
+        if from + at < items.len() {
+            check(items[from + at], fields[at].kind)?
+            out.push(.Some(from + at))
+        } else {
+            if fields[at].required { fail invalid_length(at, "$expected with ${elements(fields.len())}") }
+            out.push(.None)
+        }
+    }
+    out
+}
+
+pub fn missing(name: str) -> BadInput { BadInput { why: "missing field `$name`" } }
+
+pub fn invalid_length(n: u64, expected: str) -> BadInput { BadInput { why: "invalid length $n, expected $expected" } }
+
+pub fn invalid_type(v: std.json.Value, expected: str) -> BadInput {
+    let got = match v {
+        .Null => "null",
+        .Bool { value } => "boolean `$value`",
+        .Number { value } => {
+            let kind = if state_blood.canon.is_float(value.text) { "floating point" } else { "integer" }
+            "$kind `${value.text}`"
+        },
+        .Str { value } => "string ${quoted(value)}",
+        .List { .. } => "sequence",
+        .Object { .. } => "map",
+    }
+    BadInput { why: "invalid type: $got, expected $expected" }
+}
+
+pub fn elements(n: u64) -> str { if n == 1 { "1 element" } else { "$n elements" } }
+
+priv fn named(fields: [Field], key: str) -> Option<u64> {
+    for at in 0..fields.len() {
+        if fields[at].name == key { return .Some(at) }
+        if fields[at].alias is .Some(alias) && alias == key { return .Some(at) }
+    }
+    .None
+}
+
+priv fn check(v: std.json.Value, kind: Kind) fails { BadInput } {
+    match kind {
+        .Any => {},
+        .Text => { let _ = text(v)? },
+        .Texts => { let _ = texts(v)? },
+        .OptionalText => if !(v is .Null) { let _ = text(v)? },
+        .Integer => { let _ = integer(v)? },
+        .Bool => if !(v is .Bool { .. }) { fail invalid_type(v, "a boolean") },
+        .Map => if !(v is .Object { .. }) { fail invalid_type(v, "a map") },
+        .Path => if !is_path(v) { fail BadInput { why: "data did not match any variant of untagged enum MergePath" } },
+        .Ops => state_blood.update_ops.check_ops(v)?,
+        .Rule => if !(v is .Null) { state_blood.barrier.check_rule(v)? },
+        .Expect => if !is_expect(v) { fail BadInput { why: "data did not match any variant of untagged enum Expect" } },
+    }
+}
+
+priv fn is_path(v: std.json.Value) -> bool {
+    match v {
+        .Null => true,
+        .Str { .. } => true,
+        .List { items } => all_texts(items),
+        _ => false,
+    }
+}
+
+priv fn is_expect(v: std.json.Value) -> bool {
+    match v {
+        .Number { value } => !state_blood.canon.is_float(value.text) && v.as_u64() is .Some(_),
+        .List { items } => all_texts(items),
+        _ => false,
+    }
+}
+
+priv fn all_texts(items: buf<std.json.Value>) -> bool {
+    for i in 0..items.len() {
+        if !items[i].is_str() { return false }
+    }
+    true
+}
+
+/// A text as Rust prints it with {:?}. Rust escapes what its Unicode tables call not printable or
+/// a mark on the letter before. printable has only a few of those ranges: controls, spaces, format
+/// characters, private use, and the marks used with Latin letters and symbols. The others print as
+/// they are here and differ from Rust, among them common text in Hindi and Thai, and in Hebrew and
+/// Arabic with vowel marks.
+pub fn quoted(s: str) -> str {
+    let out: str = "\""
+    for c in std.text.chars(s) {
+        match c {
+            0 => out.push("\\0"),
+            9 => out.push("\\t"),
+            10 => out.push("\\n"),
+            13 => out.push("\\r"),
+            34 => out.push("\\\""),
+            92 => out.push("\\\\"),
+            _ => if printable(c) {
+                out.push_char(c)
+            } else {
+                out.push("\\u{")
+                push_hex(mut out, c)
+                out.push("}")
+            },
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn printable(n: u32) -> bool {
+    !(n < 0x20 || (n >= 0x7f && n <= 0xa0) || n == 0xad
+        || (n >= 0x300 && n <= 0x36f) || n == 0x1680 || n == 0x180e
+        || (n >= 0x2000 && n <= 0x200f) || (n >= 0x2028 && n <= 0x202f) || (n >= 0x205f && n <= 0x206f)
+        || (n >= 0x20d0 && n <= 0x20f0) || n == 0x3000 || (n >= 0xe000 && n <= 0xf8ff)
+        || (n >= 0xfe00 && n <= 0xfe0f) || (n >= 0xfe20 && n <= 0xfe2f) || n == 0xfeff
+        || (n >= 0xfff0 && n <= 0xfffb) || n == 0xfffe || n == 0xffff || n >= 0xe0000)
+}
+
+/// Lower case, without leading zeros.
+priv fn push_hex(mut out: str, n: u32) {
+    if n >= 16 { push_hex(mut out, n / 16) }
+    let d = n % 16
+    if d < 10 {
+        out.push_u64(d.to_u64())
+    } else {
+        out.push(match d { 10 => "a", 11 => "b", 12 => "c", 13 => "d", 14 => "e", _ => "f" })
+    }
+}

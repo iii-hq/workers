@@ -1,0 +1,259 @@
+/// state::barrier: records arrivals under an id and answers allow exactly once, on the arrival that
+/// completes the set. The rules and the input of state/src/barrier.rs, without the store.
+namespace state_blood.barrier
+
+/// One key per barrier id.
+pub const SCOPE: str = "state_barrier"
+
+priv const MAX_ARRIVALS: u64 = 10_000
+
+pub struct BadArrival { pub why: str }
+
+pub enum Expect { Count { n: u64 }, Keys { keys: Vec<str> } }
+
+/// key_from and carry are JSON pointers into the event. Without carry, the whole event is kept.
+pub struct Rule { pub id: str, pub expect: Expect, pub key_from: Option<str>, pub carry: Option<str> }
+
+/// The state to keep and the decision to answer with.
+pub struct Arrived { pub state: std.json.Value, pub decision: std.json.Value }
+
+/// The arrivals by key, in the order of the keys.
+priv struct Barrier { keys: buf<str>, values: buf<std.json.Value>, complete: bool }
+
+priv fn rule_fields() -> Vec<state_blood.input.Field> {
+    [
+        state_blood.input.required("id", .Text),
+        state_blood.input.required("expect", .Expect),
+        state_blood.input.Field { name: "key_from", alias: .None, required: false, kind: .OptionalText },
+        state_blood.input.Field { name: "carry", alias: .None, required: false, kind: .OptionalText },
+    ]
+}
+
+/// Fails as read_rule would, and takes nothing.
+pub fn check_rule(v: std.json.Value) fails { state_blood.input.BadInput } {
+    let _ = state_blood.input.shape(v, "BarrierConfig", rule_fields())?
+}
+
+/// The rule in a condition_config.
+pub fn read_rule(move config: std.json.Value) -> Rule fails { state_blood.input.BadInput } {
+    let slots = state_blood.input.read(move config, "BarrierConfig", rule_fields())?
+    let id = state_blood.input.text(taken(mut slots, 0))?
+    let expect = match taken(mut slots, 1) {
+        .List { items } => {
+            let keys: Vec<str> = []
+            for i in 0..items.len() {
+                let item: std.json.Value = std.mem.replace(mut items[i], std.json.Value.Null)
+                keys.push(state_blood.input.text(item)?)
+            }
+            Expect.Keys { keys: move keys }
+        },
+        count => Expect.Count { n: count.as_u64() ?? 0 },
+    }
+    Rule { id: move id, expect: move expect, key_from: optional_text(taken(mut slots, 2))?, carry: optional_text(taken(mut slots, 3))? }
+}
+
+priv fn taken(mut slots: Vec<Option<std.json.Value>>, at: u64) -> std.json.Value { slots[at].take() ?? std.json.Value.Null }
+
+/// null and absent are the same.
+priv fn optional_text(v: std.json.Value) -> Option<str> fails { state_blood.input.BadInput } {
+    if v is .Null { return .None }
+    .Some(state_blood.input.text(v)?)
+}
+
+/// One arrival, applied to the stored state.
+pub fn arrive(
+    move current: Option<std.json.Value>,
+    move rule: Rule,
+    move event: std.json.Value,
+) -> Arrived fails { BadArrival } {
+    let total = expected_total(rule.id, rule.expect)?
+    let b = load(rule.id, move current)?
+    let pointer = rule.key_from.clone() ?? "/key"
+    let key = match find(event, pointer) {
+        .Some(.Str { value }) => value.clone(),
+        .Some(.Null) | .None => fail BadArrival {
+            why: "barrier `${rule.id}`: no arrival key at `$pointer` in the event — set `key_from` to a pointer that resolves, or arrivals cannot be told apart",
+        },
+        .Some(other) => other.encode(),
+    }
+    // Answered already: every later arrival changes nothing.
+    if b.complete { return skip(move b, "barrier `${rule.id}` already complete") }
+    if !accepts(rule.expect, key) {
+        return skip(move b, "barrier `${rule.id}`: `$key` is not one of the expected arrivals — check the producer's key against `expect`")
+    }
+    let carried = match rule.carry {
+        .Some(path) => find(event, path) ?? std.json.Value.Null,
+        .None => move event,
+    }
+    let first_time = put(mut b, key, move carried)
+    let n = b.keys.len()
+    if n >= total {
+        b.complete = true
+        let payload = std.json.object()
+        payload.push("results", arrivals(b))
+        let out = std.json.object()
+        out.push("decision", text("allow"))
+        out.push("payload", payload.finish())
+        // Rust prints the total twice, also when a smaller expect finds more arrivals than that.
+        out.push("reason", text("barrier `${rule.id}` complete ($total/$total)"))
+        return Arrived { state: stored(move b), decision: out.finish() }
+    }
+    let reason = if first_time {
+        let waiting = match rule.expect {
+            .Count { .. } => "${total - n} more",
+            .Keys { keys } => missing(keys, b.keys),
+        }
+        "barrier `${rule.id}`: $n/$total arrived, waiting on $waiting"
+    } else {
+        "barrier `${rule.id}`: `$key` already counted, still $n/$total"
+    }
+    skip(move b, move reason)
+}
+
+/// How many arrivals complete the barrier. Refuses a rule that cannot be met.
+priv fn expected_total(id: str, expect: Expect) -> u64 fails { BadArrival }
+    ensures { n => n >= 1 && n <= 10_000 }
+{
+    let total = match expect {
+        .Count { n } => n,
+        .Keys { keys } => keys.len(),
+    }
+    if total > MAX_ARRIVALS { fail BadArrival { why: "barrier `$id`: `expect` cannot exceed $MAX_ARRIVALS arrivals" } }
+    if total == 0 { fail BadArrival { why: "barrier `$id`: `expect` must contain at least one arrival" } }
+    if expect is .Keys { keys } {
+        let seen: Map<str, bool> = Map.new()
+        for key in keys {
+            if seen.get_cloned(key) is .Some(_) {
+                fail BadArrival { why: "barrier `$id`: duplicate expected arrival key `$key`" }
+            }
+            seen.insert(key.clone(), true)
+        }
+    }
+    total
+}
+
+/// A count accepts any key; a named set only its members.
+priv fn accepts(expect: Expect, key: str) -> bool {
+    match expect {
+        .Count { .. } => true,
+        .Keys { keys } => {
+            for k in keys {
+                if k == key { return true }
+            }
+            false
+        },
+    }
+}
+
+/// The stored state, read as the Rust worker reads it. A damaged one is an error: starting over would
+/// let a completed barrier fire again.
+priv fn load(id: str, move current: Option<std.json.Value>) -> Barrier fails { BadArrival } {
+    let empty = Barrier { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>(), complete: false }
+    let .Some(v) = move current else { return move empty }
+    if v is .Null { return move empty }
+    try {
+        let fields = [
+            state_blood.input.Field { name: "arrived", alias: .None, required: false, kind: .Map },
+            state_blood.input.Field { name: "complete", alias: .None, required: false, kind: .Bool },
+        ]
+        let slots = state_blood.input.read(move v, "BarrierState", fields)?
+        if slots[0].take() is .Some(arrived) {
+            if move arrived is .Object { keys, values } {
+                empty.keys = move keys
+                empty.values = move values
+            }
+        }
+        if slots[1].take() is .Some(complete) { empty.complete = complete.as_bool() ?? false }
+        move empty
+    } catch {
+        state_blood.input.BadInput { why } => fail BadArrival { why: "barrier `$id` state is unreadable: $why" },
+    }
+}
+
+/// Adds or replaces an arrival and keeps the keys sorted. true when the key is new.
+priv fn put(mut b: Barrier, key: str, move value: std.json.Value) -> bool {
+    let low: u64 = 0
+    let high = b.keys.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        if b.keys[mid].cmp(key) is .Less { low = mid + 1 } else { high = mid }
+    }
+    if low < b.keys.len() && b.keys[low] == key {
+        b.values[low] = move value
+        return false
+    }
+    b.keys.push(key.clone())
+    b.values.push(move value)
+    let i = b.keys.len() - 1
+    while i > low {
+        std.buf.swap(mut b.keys, i - 1, i)
+        std.buf.swap(mut b.values, i - 1, i)
+        i -= 1
+    }
+    true
+}
+
+/// The keys that have not arrived, as Rust prints a list of texts with {:?}.
+priv fn missing(expected: Vec<str>, arrived: buf<str>) -> str {
+    let have: Map<str, bool> = Map.new()
+    for i in 0..arrived.len() { have.insert(arrived[i].clone(), true) }
+    let out: str = "["
+    for key in expected {
+        if have.get_cloned(key) is .Some(_) { continue }
+        if out.len() > 1 { out.push(", ") }
+        out.push(state_blood.input.quoted(key))
+    }
+    out.push("]")
+    out
+}
+
+/// serde_json's Value::pointer, giving a copy.
+priv fn find(v: std.json.Value, pointer: str) -> Option<std.json.Value> {
+    if pointer.len() == 0 { return .Some(v.clone()) }
+    if !pointer.starts_with("/") { return .None }
+    let tokens = std.text.split(pointer, "/")
+    walk(v, tokens, 1)
+}
+
+priv fn walk(v: std.json.Value, tokens: Vec<str>, at: u64) -> Option<std.json.Value> {
+    if at == tokens.len() { return .Some(v.clone()) }
+    let token = std.text.replace(std.text.replace(tokens[at], "~1", "/"), "~0", "~")
+    match v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == token { return walk(values[i], tokens, at + 1) }
+            }
+            .None
+        },
+        .List { items } => {
+            if token.starts_with("+") || (token.starts_with("0") && token.len() != 1) { return .None }
+            let i = try { std.text.parse_u64(token)? } catch { _ => return .None }
+            if i >= items.len() { return .None }
+            walk(items[i], tokens, at + 1)
+        },
+        _ => .None,
+    }
+}
+
+priv fn skip(move b: Barrier, move reason: str) -> Arrived {
+    let out = std.json.object()
+    out.push("decision", text("skip"))
+    out.push("reason", std.json.Value.Str { value: move reason })
+    Arrived { state: stored(move b), decision: out.finish() }
+}
+
+priv fn text(s: str) -> std.json.Value { std.json.Value.Str { value: s.clone() } }
+
+priv fn arrivals(b: Barrier) -> std.json.Value {
+    let out = std.json.object()
+    for i in 0..b.keys.len() { out.push(b.keys[i], b.values[i].clone()) }
+    out.finish()
+}
+
+priv fn stored(move b: Barrier) -> std.json.Value {
+    let Barrier { keys, values, complete } = move b
+    let out = std.json.object()
+    out.push("arrived", std.json.Value.Object { keys: move keys, values: move values })
+    out.push("complete", std.json.Value.Bool { value: complete })
+    out.finish()
+}

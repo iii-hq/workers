@@ -1,0 +1,37 @@
+namespace state_blood
+
+test "knows whether anybody watches" {
+    let w = observers.Watchers.new()
+    assert !w.any()
+    w.registered([])
+    assert !w.any()
+    w.registered(["a", "b"])
+    w.removed("a")
+    w.removed("other")
+    assert w.any()
+    w.removed("b")
+    assert !w.any()
+}
+
+test "an observer that is announced twice counts once" {
+    let w = observers.Watchers.new()
+    w.registered(["a"])
+    w.added("a")
+    w.added("b")
+    w.added("b")
+    w.removed("a")
+    assert w.any()
+    w.removed("b")
+    assert !w.any()
+}
+
+test "a new registration replaces who was there" {
+    let w = observers.Watchers.new()
+    w.added("old")
+    w.registered(["new"])
+    w.removed("new")
+    assert !w.any()
+    w.added("old")
+    w.registered([])
+    assert !w.any()
+}

@@ -1,0 +1,358 @@
+/// One WebSocket, plain or TLS: http.Socket moves the bytes and http.WsClient knows the protocol.
+/// http.WsConn does the same, but it cannot send a message in parts.
+namespace state_blood.conn
+
+pub linear struct Conn {
+    priv sock: http.Socket
+    priv client: http.WsClient
+    /// Events read and not handed over yet, the next one last.
+    priv pending: Vec<http.WsEvent>
+    /// Why nothing more can go in or out. next_event hands over the pending events first.
+    priv fault: Option<str>
+    /// Random bytes for the masks that are to come.
+    priv masks: Vec<u8>
+}
+
+/// The connection cannot go on; all that is left is to close it.
+pub struct ConnError { pub why: str }
+
+/// The longest message that leaves in one frame, which is the longest frame the engine takes.
+pub const FRAME_MAX: u64 = 16_777_216
+/// The size of each part of a longer message.
+pub const PART: u64 = 1_048_576
+
+priv const READ_BYTES: u64 = 65_536
+/// A reply to a ping or a Close gets this long, however short the wait that read it.
+priv const REPLY_MS: u64 = 5_000
+
+/// Connects within timeout_ms, looking up the host not counted.
+pub fn Conn.open(url: str, headers: [(str, str)], timeout_ms: u64) -> Conn
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { ConnError }
+{
+    let roots = tls.TrustStore.new()
+    if parse(url)?.scheme is .Https {
+        roots = try { tls.TrustStore.system()? } catch { _ => fail ConnError { why: "cannot read the system's root certificates" } }
+    }
+    Conn.open_with_roots(url, headers, timeout_ms, roots)?
+}
+
+/// The same, with the root certificates that a wss:// address must lead to.
+pub fn Conn.open_with_roots(url: str, headers: [(str, str)], timeout_ms: u64, roots: tls.TrustStore) -> Conn
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup }
+    fails { ConnError }
+{
+    let u = parse(url)?
+    let host = if u.port == http.default_port(u.scheme) { u.host.clone() } else { "${u.host}:${u.port}" }
+    let raw = random(16)?
+    let nonce: [u8; 16] = [0u8; 16]
+    for i in 0..16 { nonce[i] = raw[i] }
+    let limits = http.WsClientConfig {
+        max_frame_bytes: state_blood.wire.MAX_MESSAGE,
+        max_message_bytes: state_blood.wire.MAX_MESSAGE,
+    }
+    let client = try { http.WsClient.connect(host, u.target, nonce, headers, .None, limits)? } catch {
+        e => fail ConnError { why: "$e" },
+    }
+    let addresses = try { http.HostLookup.resolve(u.host)? } catch { e => fail ConnError { why: "$e" } }
+    let deadline = http.read_deadline(std.sys.Clock.now(), timeout_ms)
+    let sock = if u.scheme is .Https {
+        dial_tls(addresses, u, roots, deadline)?
+    } else {
+        try { http.Socket.from_fd(dial(addresses, u.port, deadline)?)? } catch {
+            std.sys.IoError { kind, .. } => fail ConnError { why: "$kind" },
+            _ => ?
+        }
+    }
+    let c = Conn { sock: move sock, client: move client, pending: [], fault: .None, masks: [] }
+    errdefer Conn.abort(move c)
+    c.flush(deadline)?
+    while c.client.phase() is .Handshaking && c.fault is .None {
+        if !c.pull(deadline) { fail ConnError { why: "no answer to the upgrade request" } }
+    }
+    if (try c.pending.pop()) is .Ok(.Opened { .. }) { return c }
+    fail ConnError { why: c.fault.clone() ?? "the connection ended during the upgrade" }
+}
+
+/// The next event, or .None when the deadline comes first. It fails once the connection has ended,
+/// after the events that came before the end.
+pub fn Conn.next_event(mut c: Conn, deadline: u64) -> Option<http.WsEvent>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { ConnError }
+{
+    loop {
+        if (try c.pending.pop()) is .Ok(event) { return .Some(event) }
+        c.must_be_open()?
+        if !c.pull(deadline) { return .None }
+    }
+}
+
+/// Sends the whole text or fails. Each frame gets frame_ms, so a long message may take longer. After
+/// a failure the engine has part of it at most, and never takes that for a message.
+pub fn Conn.send_text(mut c: Conn, text: str, frame_ms: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { ConnError }
+{
+    // As [u8] the text can be cut anywhere, and is not copied.
+    c.send_parts(text, frame_ms)?
+}
+
+/// The same for several texts, in one write. After a failure nobody knows which ones the engine has.
+pub fn Conn.send_texts(mut c: Conn, texts: [str], frame_ms: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { ConnError }
+{
+    c.must_be_open()?
+    let frames = std.bytes.Bytes.new()
+    for text in texts {
+        loop (from: u64 = 0) {
+            let end = put_frame(mut frames, text, from, c.mask()?)
+            if end == text.len() { break }
+            continue(end)
+        }
+    }
+    c.write(frames.view_of(), http.read_deadline(std.sys.Clock.now(), frame_ms))?
+}
+
+pub fn Conn.send_ping(mut c: Conn, frame_ms: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { ConnError }
+{
+    c.must_be_open()?
+    let frame = http.ws_encode_frame(true, http.WS_OPCODE_PING, b"", .Some(c.mask()?))
+    c.write(frame.view_of(), http.read_deadline(std.sys.Clock.now(), frame_ms))?
+}
+
+/// Says goodbye and waits up to timeout_ms for the answer. A broken connection closes at once.
+pub fn Conn.close(move c: Conn, timeout_ms: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+{
+    let deadline = http.read_deadline(std.sys.Clock.now(), timeout_ms)
+    let clean = c.say_goodbye(deadline)
+    let Conn { sock, .. } = move c
+    sock.close_before(if clean { deadline } else { 0 })
+}
+
+/// Whether an event is here already. Then next_event does not wait.
+pub fn Conn.has_more(c: Conn) -> bool { !c.pending.is_empty() }
+
+/// Adds the frame that starts at this byte of the text and returns where the next one starts. A
+/// part may end inside a character.
+priv fn put_frame(mut out: std.bytes.Bytes, text: [u8], from: u64, mask: [u8; 4]) -> u64
+    requires from <= text.len()
+    ensures { end => end <= text.len() && (end > from || text.len() == 0) }
+{
+    let size = if text.len() <= FRAME_MAX { text.len() } else { std.num.min(PART, text.len() - from) }
+    let end = from + size
+    let opcode = if from == 0 { http.WS_OPCODE_TEXT } else { http.WS_OPCODE_CONTINUATION }
+    http.ws_encode_frame_into(mut out, end == text.len(), opcode, text[from..end], .Some(mask))
+    end
+}
+
+priv fn Conn.send_parts(mut c: Conn, text: [u8], frame_ms: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { ConnError }
+{
+    c.must_be_open()?
+    let frame = std.bytes.Bytes.new()
+    loop (from: u64 = 0) {
+        frame.clear()
+        let end = put_frame(mut frame, text, from, c.mask()?)
+        c.write(frame.view_of(), http.read_deadline(std.sys.Clock.now(), frame_ms))?
+        if end == text.len() { break }
+        continue(end)
+    }
+}
+
+/// Reads once and queues what came. false when the deadline comes first. A failure becomes the
+/// fault.
+priv fn Conn.pull(mut c: Conn, deadline: u64) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    requires c.pending.is_empty()
+{
+    let input = std.bytes.Bytes.new()
+    let got = try { c.sock.read(mut input, READ_BYTES, deadline)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .TimedOut { return false }
+            c.fault = .Some("cannot read: $kind")
+            return true
+        },
+        _ => {
+            c.fault = .Some("cannot read: TLS failure")
+            return true
+        },
+    }
+    if got == 0 {
+        c.client.on_eof(mut c.pending)
+    } else {
+        // What came before a protocol error still counts, and the engine is told about the error.
+        let received = try c.client.receive(input.view_of(), mut c.pending)
+        let _ = try c.reply(std.num.max(deadline, http.read_deadline(std.sys.Clock.now(), REPLY_MS)))
+        if received is .Err(e) { c.fault = .Some("$e") }
+    }
+    c.pending.reverse()
+    true
+}
+
+/// Sends the pong or the Close that the protocol asks for.
+priv fn Conn.reply(mut c: Conn, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { ConnError }
+{
+    while c.client.has_pending_reply() { let _ = c.client.encode_next_reply(c.mask()?) }
+    c.flush(deadline)?
+}
+
+/// Sends what the client wrote: the upgrade request, a pong or a Close.
+priv fn Conn.flush(mut c: Conn, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { ConnError }
+{
+    let out = c.client.tx_view().to_vec()
+    c.client.consume_tx(out.len())
+    c.write(out, deadline)?
+}
+
+/// Part of a frame may be out after a failure, so nothing can follow it.
+priv fn Conn.write(mut c: Conn, data: [u8], deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { ConnError }
+{
+    let why = try {
+        c.sock.write_all(data, deadline)?
+        return
+    } catch {
+        std.sys.IoError { kind, .. } => "cannot send: $kind",
+        _ => "cannot send: TLS failure",
+    }
+    c.fault = .Some(why.clone())
+    fail ConnError { why }
+}
+
+/// How many random bytes to get at once. Each time is a call to the system.
+priv const STOCK_BYTES: u64 = 1_024
+
+/// A fresh mask for one frame. Without it a message can stop halfway, as in write.
+priv fn Conn.mask(mut c: Conn) -> [u8; 4] needs { std.sys.Random } fails { ConnError } {
+    try { take_mask(mut c.masks)? } catch {
+        e => {
+            c.fault = .Some(e.why.clone())
+            fail e
+        },
+    }
+}
+
+priv fn take_mask(mut stock: Vec<u8>) -> [u8; 4] needs { std.sys.Random } fails { ConnError } {
+    if stock.is_empty() { stock = random(STOCK_BYTES)? }
+    let at = stock.len() - 4
+    let mask = [stock[at], stock[at + 1], stock[at + 2], stock[at + 3]]
+    // No byte is for two masks.
+    stock.truncate(at)
+    mask
+}
+
+priv fn Conn.must_be_open(c: Conn) fails { ConnError } {
+    if c.fault is .Some(why) { fail ConnError { why: why.clone() } }
+    if !(c.client.phase() is .Open) { fail ConnError { why: "the engine closed the connection" } }
+}
+
+/// true when there is nothing left to wait for.
+priv fn Conn.say_goodbye(mut c: Conn, deadline: u64) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+{
+    try {
+        if c.fault is .None && c.client.phase() is .Open {
+            c.client.close(http.WsClose.normal(), c.mask()?)?
+            c.flush(deadline)?
+        }
+    } catch { _ => return false }
+    while c.fault is .None && !(c.client.phase() is .Closed) {
+        c.pending.clear()
+        if !c.pull(deadline) { return false }
+    }
+    c.fault is .None
+}
+
+priv fn Conn.abort(move c: Conn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let Conn { sock, .. } = move c
+    sock.close_before(0)
+}
+
+priv fn parse(url: str) -> http.Url fails { ConnError } {
+    try { http.ws_parse_url(url)? } catch { _ => fail ConnError { why: "not a ws:// or wss:// address: $url" } }
+}
+
+/// As Net.connect, which does not end when the scope is cancelled.
+priv fn reach(at: std.sys.SocketAddr, deadline: u64) -> std.os.Fd
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    match std.sys.Net.connect_start(at)? {
+        .Connected { fd } => fd,
+        .InProgress { fd } => {
+            let why: Option<std.sys.IoError> = try {
+                let poll = std.sys.Poll.open()?
+                defer { let _ = try std.sys.Poll.close(mut poll) }
+                std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Writable))?
+                let events: Vec<std.sys.PollEvent> = []
+                if !(http.poll.wait_until(mut poll, mut events, .Some(deadline))? is .Ready) {
+                    fail std.sys.io(std.sys.IoKind.TimedOut, "connect")
+                }
+                std.sys.Net.connect_finish(fd)?
+                .None
+            } catch { e => .Some(e) }
+            if why is .Some(e) {
+                std.sys.Net.close_quiet(move fd)
+                fail e
+            }
+            fd
+        },
+    }
+}
+
+/// Tries each IPv4 address until one takes the connection. Like http.WsConn it skips IPv6: a wait
+/// on a dead ::1 would hold the worker for the whole timeout.
+priv fn dial(addresses: [str], port: u16, deadline: u64) -> std.os.Fd
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { ConnError }
+{
+    let why = "the host has no IPv4 address"
+    for address in addresses {
+        let .Ok(ip) = try std.sys.Ipv4Addr.parse(address) else { continue }
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail ConnError { why: "timed out" } }
+        try {
+            return reach(std.sys.SocketAddr.v4(ip, port), deadline)?
+        } catch {
+            e => why = "$e",
+        }
+    }
+    fail ConnError { why }
+}
+
+priv fn dial_tls(addresses: [str], u: http.Url, roots: tls.TrustStore, deadline: u64) -> http.Socket
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { ConnError }
+{
+    let name = try { tls.ServerName.parse(u.host)? } catch { _ => fail ConnError { why: "bad host name ${u.host}" } }
+    let config = tls.ClientConfig { server_name: name, roots: roots.clone(), alpn: ["http/1.1"] }
+    let seed = random(32)?
+    defer std.crypto.Wipe.wipe_in_place(mut seed)
+    let fd = dial(addresses, u.port, deadline)?
+    if (try std.sys.Net.set_nonblocking(fd, true)) is .Err(e) {
+        std.sys.Net.close_quiet(move fd)
+        fail ConnError { why: "$e" }
+    }
+    let start = tls.io.Handshake.client_manual(config, move fd, tls.array32(seed), std.sys.Clock.wall())
+    try { http.Socket.handshake(move start, deadline)? } catch {
+        std.sys.IoError { kind, .. } => fail ConnError { why: "TLS: $kind" },
+        tls.Error.Cert { fault, .. } => fail ConnError { why: "the engine's certificate was refused: $fault" },
+        tls.Error.Alert { code, .. } => fail ConnError { why: "TLS: the engine refused with alert $code" },
+        tls.Error.Protocol { rule, .. } => fail ConnError { why: "TLS: $rule" },
+        _ => fail ConnError { why: "TLS failure" },
+    }
+}
+
+priv fn random(n: u64) -> Vec<u8> needs { std.sys.Random } fails { ConnError } {
+    try { std.sys.Random.bytes(n)? } catch { _ => fail ConnError { why: "no random bytes" } }
+}

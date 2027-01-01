@@ -1,0 +1,111 @@
+/// The settings while the worker runs: it observes the changes of its configuration entry, and reads it again
+/// after each one. The rules are those of state/src/configuration.rs.
+namespace state_blood
+
+/// The calls that want the settings read again. The first one is at work, and the others wait for it: each one
+/// must read what is there after it came. attempt is how often we asked for the first one, and again_at the
+/// clock reading of the next time, while there is a pause.
+priv struct Reloads { calls: std.VecDeque<wire.Invoke>, attempt: u64, again_at: Option<u64> }
+
+/// Asks the engine to call us after each change of the entry. The changes that come while there is no connection
+/// are lost, as with the Rust worker: the next one brings them.
+priv fn follow_settings(mut link: session.Session, entry: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    let id = try { calls.new_id()? } catch {
+        e => return note("cannot follow the configuration: $e"),
+    }
+    let filters = std.json.object()
+    filters.push("input.event_type", equal_to("configuration:updated"))
+    filters.push("input.id", equal_to(entry))
+    let message = wire.observe(
+        id, "configuration::on-updated", link.ns(), .None, .Some(filters.finish()), .Some("output"), specs.ON_CONFIG_CHANGE,
+    )
+    link.observe(wire.Wanted { id, message })
+}
+
+priv fn equal_to(text: str) -> std.json.Value {
+    let out = std.json.object()
+    out.push("$$eq", std.json.Value.Str { value: text.clone() })
+    out.finish()
+}
+
+/// Reads the settings again, when the reloads that came before are done.
+priv fn begin_reload(mut w: Worker, mut link: session.Session, move invoke: wire.Invoke)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    try { handlers.reload_request(mut invoke)? } catch {
+        e => {
+            if invoke.invocation_id is .Some(id) { link.enqueue(wire.result_err(id, invoke.function_id, e.code, e.message)) }
+            return
+        },
+    }
+    w.reloads.calls.push_back(move invoke)
+    if w.reloads.calls.len() == 1 { ask_settings(mut w, mut link, 1) }
+}
+
+/// Asks the engine for the settings, for the first call. Other calls are served until it answers.
+priv fn ask_settings(mut w: Worker, mut link: session.Session, attempt: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    w.reloads.attempt = attempt
+    w.reloads.again_at = .None
+    let .Some(invoke) = w.reloads.calls.front() else { return }
+    let id = try { calls.new_id()? } catch {
+        _ => return end_reload(mut w, mut link, wire.Reply.Failed { code: "no_random", message: "no random bytes" }),
+    }
+    let request = canon.Json { text: "{\"id\":${std.json.encode(w.entry)}}" }
+    link.enqueue(wire.invoke(.Some(id.clone()), "configuration::get", .None, request, .Some(invoke)))
+    w.calls.add(id, calls.Why.Reload, after(CALL_MS))
+}
+
+/// Asks again, when the pause after an attempt that failed is over.
+priv fn reload_again(mut w: Worker, mut link: session.Session)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    if w.reloads.again_at is .Some(at) && std.sys.Clock.now() >= at {
+        let attempt = w.reloads.attempt + 1
+        ask_settings(mut w, mut link, attempt)
+    }
+}
+
+/// Uses what the engine answered. The caller hears that it is done, also when the old settings stay.
+priv fn end_reload(mut w: Worker, mut link: session.Session, got: wire.Reply)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    let passing = match got {
+        .Ok(_) => false,
+        .Failed { code, .. } => !is_final(code),
+        .TimedOut => true,
+    }
+    if passing && w.reloads.attempt < ATTEMPTS {
+        w.reloads.again_at = .Some(after(RETRY_STEP_MS * w.reloads.attempt))
+        return
+    }
+    try {
+        let found: Option<std.json.Value> = match got {
+            .Ok(value) => .Some(value.clone()),
+            .Failed { code, .. } if code == "NOT_FOUND" => .None,
+            _ if passing => fail config.BadConfig { why: "configuration::get failed after $ATTEMPTS attempts: ${got.why()}" },
+            _ => fail config.BadConfig { why: got.why() },
+        }
+        apply(mut w, settings_in(found, w.entry)?)
+        note("state configuration reloaded")
+    } catch { e => note("config-change: fetch failed; keeping previous configuration: ${e.why}") }
+    if w.reloads.calls.pop_front() is .Some(invoke) && invoke.invocation_id is .Some(id) {
+        link.enqueue(wire.result_ok(id, invoke.function_id, canon.Json { text: r#"{"ok":true}"# }, link.v2()))
+    }
+    ask_settings(mut w, mut link, 1)
+}
+
+/// Each call reads the settings, so most of them count from now on.
+priv fn apply(mut w: Worker, move new: config.Config) needs { std.sys.Clock, std.sys.Stdio } {
+    let old = std.mem.replace(mut w.settings, move new)
+    if w.settings.save_interval_ms != old.save_interval_ms {
+        // Without one, the time that the worker started with.
+        w.save_ms = w.settings.save_interval_ms ?? w.kv.save_ms
+        // Now, as in the Rust worker: the save that was next can be an hour away.
+        w.save_at = std.sys.Clock.now()
+    }
+    if !config.same_adapter(old, w.settings) { note("`adapter` changed; restart-tier — applies at the next worker start") }
+}

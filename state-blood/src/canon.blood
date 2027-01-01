@@ -1,0 +1,129 @@
+/// JSON values in the form serde_json gives them: object keys sorted and unique, numbers kept as
+/// i64, u64 or f64.
+namespace state_blood.canon
+
+pub struct BadJson { pub why: str }
+
+/// One normalized value as JSON text.
+pub struct Json { pub text: str }
+
+priv struct Member { key: str, value: std.json.Value }
+
+/// Parses one JSON document and normalizes it.
+pub fn parse(text: [u8]) -> std.json.Value fails { BadJson } {
+    let raw: std.json.Value = try { std.json.Value.parse_bytes(text)? } catch {
+        e => fail BadJson { why: e.format() },
+    }
+    normalize(move raw)?
+}
+
+pub fn normalize(move v: std.json.Value) -> std.json.Value fails { BadJson } {
+    match move v {
+        .Number { value } => std.json.Value.Number { value: std.json.Number { text: number(value.text)? } },
+        .List { items } => {
+            for i in 0..items.len() {
+                let x: std.json.Value = std.mem.replace(mut items[i], std.json.Value.Null)
+                items[i] = normalize(move x)?
+            }
+            std.json.Value.List { items: move items }
+        },
+        .Object { keys, values } => object(move keys, move values)?,
+        .Null => std.json.Value.Null,
+        .Bool { value } => std.json.Value.Bool { value },
+        .Str { value } => std.json.Value.Str { value: move value },
+    }
+}
+
+/// Whether number text names a float: the normalized form always marks one.
+pub fn is_float(text: str) -> bool {
+    for b in std.bytes.of_str(text) {
+        if b == '.' || b == 'e' || b == 'E' { return true }
+    }
+    false
+}
+
+/// The normalized value of a float; JSON has no form for infinity or NaN.
+pub fn of_f64(x: f64) -> Option<std.json.Value> {
+    match float_text(x) {
+        .Some(text) => .Some(std.json.Value.Number { value: std.json.Number { text } }),
+        .None => .None,
+    }
+}
+
+/// serde_json equality of two normalized values.
+pub fn same(a: std.json.Value, b: std.json.Value) -> bool {
+    match (a, b) {
+        (.Number { value: x }, .Number { value: y }) => {
+            if is_float(x.text) && is_float(y.text) { a.as_f64() == b.as_f64() } else { x.text == y.text }
+        },
+        (.List { items: x }, .List { items: y }) => {
+            if x.len() != y.len() { return false }
+            for i in 0..x.len() {
+                if !same(x[i], y[i]) { return false }
+            }
+            true
+        },
+        (.Object { keys: ka, values: va }, .Object { keys: kb, values: vb }) => {
+            if ka.len() != kb.len() { return false }
+            for i in 0..ka.len() {
+                if ka[i] != kb[i] || !same(va[i], vb[i]) { return false }
+            }
+            true
+        },
+        _ => a == b,
+    }
+}
+
+/// The text of a value that is already normalized.
+pub fn Json.of(v: std.json.Value) -> Json { Json { text: v.encode() } }
+
+pub fn Json.value(j: Json) -> std.json.Value {
+    // parse_bytes stops at 128 levels, and the path of an update can add 32 to a value.
+    let bytes = std.bytes.of_str(j.text)
+    let v: Option<std.json.Value> = try { .Some(std.json.decode_value_bytes(bytes, std.json.MAX_VALUE_DEPTH)?) } catch { _ => .None }
+    // Our own text always reads back. If not, stop: an update would replace a value it did not see.
+    assert v is .Some(_)
+    v ?? std.json.Value.Null
+}
+
+/// The answer of same, from the texts. Only the two zeros are equal with different texts.
+pub fn same_json(a: Json, b: Json) -> bool {
+    if a.text == b.text { return true }
+    if !a.text.contains("-0.0") && !b.text.contains("-0.0") { return false }
+    same(a.value(), b.value())
+}
+
+priv fn object(move keys: buf<str>, move values: buf<std.json.Value>) -> std.json.Value fails { BadJson } {
+    // Popping reverses the order and the sort is stable, so the first of equal keys is the last
+    // one written: the one serde_json keeps.
+    let members: Vec<Member> = Vec.with_capacity(keys.len())
+    while keys.len() > 0 {
+        members.push(Member { key: keys.pop(), value: normalize(values.pop())? })
+    }
+    members.sort_by { a, b => a.key.cmp(b.key) }
+    let out_keys: buf<str> = std.buf.new<str>()
+    let out_values: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for m in move members {
+        let Member { key, value } = move m
+        if out_keys.len() > 0 && out_keys[out_keys.len() - 1] == key { continue }
+        out_keys.push(move key)
+        out_values.push(move value)
+    }
+    std.json.Value.Object { keys: move out_keys, values: move out_values }
+}
+
+priv fn number(text: str) -> str fails { BadJson } {
+    let v: std.json.Value = std.json.Value.Number { value: std.json.Number { text: text.clone() } }
+    if text != "-0" && !is_float(text) && (v.as_i64() is .Some(_) || v.as_u64() is .Some(_)) {
+        return text.clone()
+    }
+    let .Some(x) = v.as_f64() else { fail BadJson { why: "number out of range: $text" } }
+    float_text(x) ?? fail BadJson { why: "number out of range: $text" }
+}
+
+priv fn float_text(x: f64) -> Option<str> {
+    if !std.f64.is_finite(x) { return .None }
+    let out: str = std.json.encode(x)
+    if !is_float(out) { out.push(".0") }
+    .Some(move out)
+}
