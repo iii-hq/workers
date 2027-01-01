@@ -971,8 +971,11 @@ describe('examples/catalog7', () => {
       }
       h.dispose()
     }
-    // What catalogue 8 gave them since.
-    const later: Record<string, string[]> = { Blocks: ['hue', 'selected', 'side', 'on select'], Pin: ['size'] }
+    // What catalogues 8 and 10 gave them since.
+    const later: Record<string, string[]> = {
+      Blocks: ['hue', 'selected', 'side', 'columns', 'on select'],
+      Pin: ['size'],
+    }
     for (const { name, props, events } of catalog.types.filter((t: Named) => NEW.has(t.name))) {
       const all = [...props.map((p: Named) => p.name), ...events.map((e: string) => `on ${e}`)]
       expect(
@@ -1116,7 +1119,12 @@ describe('examples/catalog8', () => {
   const out = join(pkg, 'examples/catalog8/dist/catalog8.js')
   let source = ''
   beforeAll(async () => {
-    const r = await buildNativeUi({ entry: join(pkg, 'examples/catalog8/src/app.tsx'), outfile: out, ns: 'catalog8' })
+    const r = await buildNativeUi({
+      entry: join(pkg, 'examples/catalog8/src/app.tsx'),
+      outfile: out,
+      ns: 'catalog8',
+      shortChildren: true,
+    })
     expect(r.warnings).toEqual([])
     expect(r.ready?.catalog).toBe(8)
     expect(r.widgets.map((w) => w.id)).toEqual(['far', 'lands', 'milestone', 'done'])

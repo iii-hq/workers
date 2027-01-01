@@ -7,6 +7,7 @@ pub(crate) mod driver;
 pub mod error;
 pub mod handle;
 pub mod handlers;
+pub mod native_ui;
 pub mod pool;
 pub mod redaction;
 pub mod row_changes;

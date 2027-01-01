@@ -769,7 +769,7 @@ impl LocalBackend {
         })?;
         let mut nonce = [0_u8; 12];
         rand::thread_rng().fill_bytes(&mut nonce);
-        let digest = hex::encode(Sha256::digest(key.as_bytes()));
+        let digest = digest_of(key);
         let data_file = format!("{digest}-{}.data", hex::encode(nonce));
         let data_path = parent.join(&data_file);
         let temp_path = parent.join(format!("{data_file}-{TMP_SUFFIX}"));
@@ -1077,7 +1077,7 @@ impl RelayUpload for LocalRelayUpload {
 
 impl LocalStore {
     fn metadata_path(&self, key: &str) -> PathBuf {
-        let digest = hex::encode(Sha256::digest(key.as_bytes()));
+        let digest = digest_of(key);
         let directory = self.bucket_root.join(OBJECTS_DIR).join(&digest[..2]);
         directory.join(format!("{digest}.json"))
     }
@@ -1223,41 +1223,65 @@ impl Backend for LocalBackend {
         Ok(DeleteResp { deleted: true })
     }
 
-    /// One pass over the bucket's metadata. Its pages would each read all of
-    /// it again.
+    /// One pass over the bucket's metadata, a shard after another by name. Its
+    /// pages would each read all of it again.
     async fn scan(
         &self,
-        visit: &mut (dyn FnMut(Vec<ObjectSummary>) -> ControlFlow<()> + Send),
-    ) -> Result<(), BackendError> {
+        from: Option<String>,
+        visit: &mut (dyn FnMut(Vec<ObjectSummary>) -> ControlFlow<Option<String>> + Send),
+    ) -> Result<Option<String>, BackendError> {
         let root = self.store.bucket_root.join(OBJECTS_DIR);
         let (batches, mut next) = tokio::sync::mpsc::channel(1);
+        // The objects go by the digest of their keys, which names their files: a
+        // scan goes on after the digest of the last one that was seen.
         let walk = tokio::task::spawn_blocking(move || {
-            let mut batch = Vec::with_capacity(SCAN_BATCH);
-            let walked = each_metadata(&root, &mut |metadata| {
-                batch.push(metadata.into());
-                // Closed: nobody reads any more, whatever the bucket holds.
-                if batches.is_closed()
-                    || (batch.len() == SCAN_BATCH
-                        && batches.blocking_send(std::mem::take(&mut batch)).is_err())
-                {
-                    return ControlFlow::Break(());
+            let mut batch: Vec<ObjectSummary> = Vec::with_capacity(SCAN_BATCH);
+            let from = from.as_deref();
+            let walked = shards_from(&root, from).and_then(|(shards, listed)| {
+                let mut whole = listed;
+                for shard in shards {
+                    let walked = each_in_shard(&shard, from, &mut |metadata| {
+                        batch.push(metadata.into());
+                        // Closed: nobody reads any more, whatever the bucket
+                        // holds.
+                        if batch.len() < SCAN_BATCH {
+                            return match batches.is_closed() {
+                                true => ControlFlow::Break(()),
+                                false => ControlFlow::Continue(()),
+                            };
+                        }
+                        let full = std::mem::replace(&mut batch, Vec::with_capacity(SCAN_BATCH));
+                        match batches.blocking_send(full) {
+                            Ok(()) => ControlFlow::Continue(()),
+                            Err(_) => ControlFlow::Break(()),
+                        }
+                    });
+                    match walked {
+                        Ok(ControlFlow::Continue(())) => {}
+                        Ok(ControlFlow::Break(())) => return whole,
+                        Err(error) => whole = whole.and(gone_is_fine(error)),
+                    }
                 }
-                ControlFlow::Continue(())
+                whole
             });
             if !batch.is_empty() {
                 let _ = batches.blocking_send(batch);
             }
             walked
         });
+        let mut stopped = None;
         while let Some(batch) = next.recv().await {
-            if visit(batch).is_break() {
+            let last = batch.last().map(|object| object.key.clone());
+            if let ControlFlow::Break(after) = visit(batch) {
+                stopped = after.or(last).map(|key| digest_of(&key));
                 break;
             }
         }
         drop(next);
         walk.await
             .map_err(|error| provider_error(format!("join local metadata scan: {error}")))?
-            .map_err(|error| provider_error(format!("read the local bucket: {error}")))
+            .map_err(|error| provider_error(format!("read the local bucket: {error}")))?;
+        Ok(stopped)
     }
 
     async fn list(&self, req: ListReq) -> Result<ListResp, BackendError> {
@@ -1467,7 +1491,7 @@ impl Backend for LocalBackend {
             .and_then(|bytes| serde_json::from_slice::<StoredMetadata>(&bytes).ok());
         let mut nonce = [0_u8; 12];
         rand::thread_rng().fill_bytes(&mut nonce);
-        let digest = hex::encode(Sha256::digest(req.key.as_bytes()));
+        let digest = digest_of(&req.key);
         let data_file = format!("{digest}-{}.data", hex::encode(nonce));
         let data_path = parent.join(&data_file);
         if let Err(error) =
@@ -1966,31 +1990,81 @@ fn each_metadata(
     root: &Path,
     visit: &mut dyn FnMut(StoredMetadata) -> ControlFlow<()>,
 ) -> std::io::Result<()> {
-    let mut whole = Ok(());
-    for shard in std::fs::read_dir(root)? {
-        match shard.and_then(|shard| each_in_shard(&shard, visit)) {
+    let (shards, mut whole) = shards_from(root, None)?;
+    for shard in shards {
+        match each_in_shard(&shard, None, visit) {
             Ok(ControlFlow::Continue(())) => {}
             Ok(ControlFlow::Break(())) => return Ok(()),
-            // Removed since the directory above it was read.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => whole = Err(error),
+            Err(error) => whole = whole.and(gone_is_fine(error)),
         }
     }
     whole
 }
 
+/// The digest of a key: `<its first two digits>/<all of it>.json` holds the
+/// object's metadata.
+fn digest_of(key: &str) -> String {
+    hex::encode(Sha256::digest(key.as_bytes()))
+}
+
+/// The shards of `root` that hold a digest after `from`, in order, and whether
+/// all of them could be listed.
+fn shards_from(
+    root: &Path,
+    from: Option<&str>,
+) -> std::io::Result<(Vec<std::fs::DirEntry>, std::io::Result<()>)> {
+    let mut whole = Ok(());
+    let mut shards = Vec::new();
+    let first = from.map(|from| from.get(..2).unwrap_or(from));
+    for shard in std::fs::read_dir(root)? {
+        match shard {
+            Ok(shard) if first.is_none_or(|first| *shard.file_name() >= *first) => {
+                shards.push(shard)
+            }
+            Ok(_) => {}
+            Err(error) => whole = whole.and(gone_is_fine(error)),
+        }
+    }
+    shards.sort_by_key(std::fs::DirEntry::file_name);
+    Ok((shards, whole))
+}
+
+/// What was removed since the directory above it was read is no failure.
+fn gone_is_fine(error: std::io::Error) -> std::io::Result<()> {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(error),
+    }
+}
+
+/// Show `visit` the metadata of the objects of `shard`, by their digests and
+/// only those after `from`.
 fn each_in_shard(
     shard: &std::fs::DirEntry,
+    from: Option<&str>,
     visit: &mut dyn FnMut(StoredMetadata) -> ControlFlow<()>,
 ) -> std::io::Result<ControlFlow<()>> {
     if !shard.file_type()?.is_dir() {
         return Ok(ControlFlow::Continue(()));
     }
+    let mut files = Vec::new();
+    let mut whole = Ok(ControlFlow::Continue(()));
     for file in std::fs::read_dir(shard.path())? {
-        let path = file?.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("json") {
-            continue;
+        let path = match file {
+            Ok(file) => file.path(),
+            Err(error) => {
+                whole = Err(error);
+                break;
+            }
+        };
+        let metadata = path.extension().and_then(|value| value.to_str()) == Some("json");
+        let digest = path.file_stem().and_then(|value| value.to_str());
+        if metadata && from.is_none_or(|from| digest.is_some_and(|digest| digest > from)) {
+            files.push(path);
         }
+    }
+    files.sort_unstable();
+    for path in files {
         match std::fs::read(&path)
             .map_err(|error| error.to_string())
             .and_then(|bytes| {
@@ -2008,7 +2082,7 @@ fn each_in_shard(
             }
         }
     }
-    Ok(ControlFlow::Continue(()))
+    whole
 }
 
 /// Remove the staging files (`*.upload`) older than [`STALE_UPLOAD_AGE`]
@@ -2215,10 +2289,10 @@ mod tests {
                 seen += objects.len();
                 ControlFlow::Continue(())
             };
-            let done = backend.scan(&mut visit).await;
+            let done = backend.scan(None, &mut visit).await;
             (done, seen)
         };
-        assert!(matches!(scan().await, (Ok(()), 20)));
+        assert!(matches!(scan().await, (Ok(None), 20)));
         let objects = backend.directory().unwrap().join(OBJECTS_DIR);
         let shards = std::fs::read_dir(objects).unwrap().flatten();
         let shard = shards.map(|shard| shard.path()).find(|path| path.is_dir());
@@ -2248,6 +2322,47 @@ mod tests {
             let listed = listed.unwrap().objects.len();
             assert!((1..20).contains(&listed), "{listed}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_scan_goes_on_from_where_it_stopped() {
+        let (_temp, backend, _prepared) = backend(false).await;
+        for n in 0..1_200 {
+            backend
+                .put(PutReq {
+                    key: format!("{n}.txt"),
+                    body: b"x".to_vec(),
+                    content_type: "text/plain".into(),
+                    cache_control: None,
+                    metadata: HashMap::new(),
+                    if_none_match: false,
+                })
+                .await
+                .unwrap();
+        }
+        let (mut from, mut seen, mut calls) = (None, Vec::new(), 0);
+        loop {
+            let mut visit = |objects: Vec<ObjectSummary>| {
+                // Now and then it stops inside a batch.
+                let some = objects
+                    .len()
+                    .min(if calls % 2 == 0 { 70 } else { usize::MAX });
+                let whole = some == objects.len();
+                let took = objects.into_iter().take(some).map(|object| object.key);
+                seen.extend(took);
+                ControlFlow::Break(seen.last().filter(|_| !whole).cloned())
+            };
+            from = backend.scan(from, &mut visit).await.unwrap();
+            calls += 1;
+            if from.is_none() {
+                break;
+            }
+        }
+        assert!(calls > 1);
+        assert_eq!(seen.len(), 1_200);
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), 1_200);
     }
 
     #[tokio::test]

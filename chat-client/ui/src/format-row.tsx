@@ -52,24 +52,29 @@ const letter = (text: string, style: CSSProperties) => (
 const GROUPS: { mark: Mark; label: string; keys?: string; icon: ReactNode }[][] = [
   [
     { mark: 'bold', label: 'Bold', keys: keys('B'), icon: letter('B', { fontWeight: 700 }) },
-    { mark: 'italic', label: 'Italic', keys: keys('I'), icon: letter('I', { fontStyle: 'italic' }) },
+    {
+      mark: 'italic',
+      label: 'Italic',
+      keys: keys('I'),
+      icon: letter('I', { fontFamily: 'Georgia, serif', fontSize: 17, fontStyle: 'italic' }),
+    },
     {
       mark: 'strike',
       label: 'Strike',
       keys: keys('X', true),
       icon: letter('S', { textDecorationLine: 'line-through' }),
     },
+    { mark: 'code', label: 'Code', keys: keys('C', true), icon: <Code size={17} /> },
   ],
   [
-    { mark: 'code', label: 'Code', keys: keys('C', true), icon: <Code size={16} /> },
-    { mark: 'block', label: 'Code block', icon: <SquareCode size={16} /> },
-    { mark: 'quote', label: 'Quote', keys: keys('9', true), icon: <MessageSquareQuote size={16} /> },
+    { mark: 'list', label: 'List', keys: keys('8', true), icon: <List size={17} /> },
+    { mark: 'quote', label: 'Quote', keys: keys('9', true), icon: <MessageSquareQuote size={17} /> },
   ],
   [
-    { mark: 'list', label: 'List', keys: keys('8', true), icon: <List size={16} /> },
-    { mark: 'numbers', label: 'Numbered list', keys: keys('7', true), icon: <ListOrdered size={16} /> },
+    { mark: 'numbers', label: 'Numbered list', keys: keys('7', true), icon: <ListOrdered size={17} /> },
+    { mark: 'block', label: 'Code block', icon: <SquareCode size={17} /> },
+    { mark: 'link', label: 'Link', icon: <Link size={17} /> },
   ],
-  [{ mark: 'link', label: 'Link', icon: <Link size={16} /> }],
 ]
 
 export function FormatRow({ on, onPress }: { on: ReadonlySet<Mark>; onPress: (mark: Mark) => void }) {
