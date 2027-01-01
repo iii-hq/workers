@@ -41,6 +41,7 @@ import {
   listSystemCronObservers,
   ON_TICK_FN,
   releaseScheduleCalls,
+  schedulesBefore,
   removeSessionCronTask,
   resolveModel,
   SCHEDULE_SESSION_METADATA,
@@ -388,8 +389,9 @@ export function CronSchedulesPage({
         : createSchedulePrompt(taskRequest)
 
       if (replacing) {
+        const had = await schedulesBefore(host, replacing.sessionId)
         const sent = await sendToSession(host, replacing.sessionId, instruction, model)
-        void releaseScheduleCalls(host, sent, { replaces: replacing.observerId })
+        void releaseScheduleCalls(host, sent, { replaces: replacing.observerId, had })
         openConversation(replacing.sessionId)
       } else {
         const title = taskRequest.slice(0, 72)

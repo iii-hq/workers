@@ -416,7 +416,15 @@ export interface AskedSchedule {
   expression?: string
   /** The observer the new schedule takes the place of. */
   replaces?: string
+  /** The chat's schedules before the button's message went (`schedulesBefore`).
+      Without them the removal of the replaced one is left to the person. */
+  had?: SessionCronTask[]
 }
+
+/** A chat's schedules, read before the button's message is sent: one made from then
+    on is the new one, however fast the agent is. None when they can't be read. */
+export const schedulesBefore = (host: Host, sessionId: string): Promise<SessionCronTask[] | undefined> =>
+  listSessionCronTasks(host, sessionId).catch(() => undefined)
 
 /** Every tick calls the target and each condition, so a call with one the person
     did not ask for, or that the page cannot read, is left to them. */
@@ -458,13 +466,8 @@ export async function releaseScheduleCalls(
   { sessionId, turnId }: Sent,
   asked: AskedSchedule,
 ): Promise<void> {
-  if (!turnId) return
-  // Read before any call is released, so the new schedule is never among these.
-  const [gated, before] = await Promise.all([
-    functionsRegistered(host, [LIST_PENDING_FN, RESOLVE_FN]),
-    asked.replaces ? listSessionCronTasks(host, sessionId).catch(() => undefined) : undefined,
-  ])
-  if (!gated) return
+  if (!turnId || !(await functionsRegistered(host, [LIST_PENDING_FN, RESOLVE_FN]))) return
+  const before = asked.replaces ? asked.had : undefined
   const session = { session_id: sessionId }
   let over = false
   const allow = (held: Record<string, unknown>) => {

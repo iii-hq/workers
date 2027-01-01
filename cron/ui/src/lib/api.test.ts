@@ -5,6 +5,7 @@ import {
   listAllSchedules,
   releaseScheduleCalls,
   scheduleSessionAllow,
+  schedulesBefore,
   sendToSession,
   waitForSchedule,
 } from './api'
@@ -206,7 +207,8 @@ describe('releaseScheduleCalls', () => {
 
   it('releases the asked target, and the observer that is replaced', async () => {
     const { host, observed, schedules, hold, end, released } = stack()
-    const done = releaseScheduleCalls(host, sent, { target: 'state::set', replaces: 'sub_1' })
+    const had = await schedulesBefore(host, 's1')
+    const done = releaseScheduleCalls(host, sent, { target: 'state::set', replaces: 'sub_1', had })
     await listening(observed, true)
     hold(held('new', 'harness::observe', { function_id: 'cron::on-tick', target: { function_id: 'state::set' } }))
     schedules.push('sub_2')
@@ -229,7 +231,8 @@ describe('releaseScheduleCalls', () => {
       schedule('turn', 't0'),
     ]
     const { host, observed, schedules, hold, end, released } = stack({ waiting: others })
-    const done = releaseScheduleCalls(host, sent, { replaces: 'sub_1' })
+    const had = await schedulesBefore(host, 's1')
+    const done = releaseScheduleCalls(host, sent, { replaces: 'sub_1', had })
     await listening(observed, true)
     // With the new schedule there, the asked removal goes, and it came last.
     schedules.push('sub_2')
@@ -248,7 +251,8 @@ describe('releaseScheduleCalls', () => {
     /** Lets what the page began finish. */
     const settle = () => vi.advanceTimersByTimeAsync(0)
     const replacing = async (gate: ReturnType<typeof stack>, readable = true) => {
-      const done = releaseScheduleCalls(gate.host, sent, { replaces: 'sub_1' })
+      const had = await schedulesBefore(gate.host, 's1')
+      const done = releaseScheduleCalls(gate.host, sent, { replaces: 'sub_1', had })
       await listening(gate.observed, readable)
       return async () => {
         gate.end('t1')
@@ -328,6 +332,20 @@ describe('releaseScheduleCalls', () => {
       await settle()
       expect(gate.released()).toEqual(['old'])
       await finish()
+    })
+
+    it('goes for a schedule the agent made before the page listened', async () => {
+      const gate = stack()
+      const had = await schedulesBefore(gate.host, 's1')
+      // The message went, and the agent was faster than the page.
+      gate.schedules.push('sub_2')
+      const done = releaseScheduleCalls(gate.host, sent, { replaces: 'sub_1', had })
+      await listening(gate.observed, true)
+      gate.hold(removal('old'))
+      await settle()
+      expect(gate.released()).toEqual(['old'])
+      gate.end('t1')
+      await done
     })
 
     it('goes at once when the new schedule is there', async () => {
