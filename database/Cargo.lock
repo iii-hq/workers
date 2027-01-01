@@ -758,6 +758,7 @@ dependencies = [
  "iii-console-ui",
  "iii-helpers",
  "iii-native-ui",
+ "iii-private-values",
  "iii-sdk",
  "iii-worker-paths",
  "mention-contract",
@@ -783,6 +784,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-postgres-rustls",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -1649,6 +1651,14 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "iii-private-values"
+version = "0.1.0"
+dependencies = [
+ "iii-helpers",
+ "serde_json",
 ]
 
 [[package]]

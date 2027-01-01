@@ -87,6 +87,9 @@ pub(crate) struct Data {
     /// The connected workers `engine::workers::info` knows, by name: the
     /// connection's id and the functions it registered.
     pub(crate) workers: BTreeMap<String, (String, Vec<String>)>,
+    /// What `secrets` keeps, and whether it fails to cut it.
+    pub(crate) private: Option<&'static str>,
+    pub(crate) fail_scrub: bool,
 }
 
 /// What the mock engine's `rpc` answers to leave a call without a reply.
@@ -288,6 +291,8 @@ impl Data {
                 .and_then(|entries| entries.iter().find(|e| e["entry_id"] == p["entry_id"]))
                 .map_or(json!({"entry": null}), |entry| json!({ "entry": entry }))),
             "session::append" if self.fail_append => Err("store unavailable".into()),
+            "secrets::form::scrub" if self.fail_scrub => Err("the vault is locked".into()),
+            "secrets::form::scrub" => Ok(crate::private_form::tests::scrubbed(p, self.private)),
             "session::append" => {
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
                 let entries = self.messages.entry(session.into()).or_default();
@@ -1044,6 +1049,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
             target.clone(),
             Some(read_before.clone()),
             true,
+            None,
             None,
         )
     };
@@ -4577,6 +4583,14 @@ async fn project_with(stack: &Stack, name: &str, mode: &str) -> String {
         .id
 }
 
+/// The writes that put a conversation into a project. A send also names it, in
+/// the background, through the same function.
+fn project_stamps(stack: &Stack) -> Vec<Value> {
+    let mut patches = stack.calls("session::patch-meta");
+    patches.retain(|patch| patch["set"].get("project_id").is_some());
+    patches
+}
+
 /// Send "hello" to `s1`: the payload `claude-code::harness::turn` got.
 async fn claude_code_turn(stack: &Stack) -> Value {
     handle(
@@ -4919,7 +4933,7 @@ async fn a_claude_code_send_joins_the_project_of_its_folder() {
     .await
     .unwrap();
 
-    let stamps = stack.calls("session::patch-meta");
+    let stamps = project_stamps(&stack);
     assert_eq!(stamps.len(), 1);
     assert_eq!(stamps[0]["session_id"], json!(sent.session_id));
     assert_eq!(stamps[0]["set"], json!({ "project_id": asks }));
@@ -4989,7 +5003,7 @@ async fn membership_on_a_claude_code_send_keeps_a_choice() {
 
         let turn = claude_code_turn(&stack).await;
 
-        assert!(stack.calls("session::patch-meta").is_empty(), "{metadata}");
+        assert!(project_stamps(&stack).is_empty(), "{metadata}");
         assert_eq!(turn["skip_permissions"], expected, "{metadata}");
     }
     // Already in a project: that project decides, no stamp.
@@ -5006,7 +5020,7 @@ async fn membership_on_a_claude_code_send_keeps_a_choice() {
         );
     }
     let turn = claude_code_turn(&stack).await;
-    assert!(stack.calls("session::patch-meta").is_empty());
+    assert!(project_stamps(&stack).is_empty());
     assert_eq!(
         turn["skip_permissions"],
         json!({ "on": true, "source": "project" })

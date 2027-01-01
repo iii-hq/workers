@@ -809,12 +809,14 @@ fn sharing_a_kanban_board_is_denied_to_agents() {
 
 /// opengantry's registration hooks are bus-internal: the engine calls them when
 /// a worker on the governed listener registers a function or creates an
-/// observer, and agents are denied both. gantry::verify and gantry::middleware
-/// match no rule and wait for a person.
+/// observer, and agents are denied both. The listener calls gantry::middleware
+/// too, so that one is denied as well. gantry::verify matches no rule and waits
+/// for a person.
 #[test]
 fn gantry_registration_hooks_are_denied() {
     let permissions = repository_permissions();
     for id in [
+        "gantry::middleware",
         "gantry::on-function-registration",
         "gantry::on-observer-registration",
     ] {
@@ -826,15 +828,13 @@ fn gantry_registration_hooks_are_denied() {
             "{id} should be denied"
         );
     }
-    for id in ["gantry::verify", "gantry::middleware"] {
-        assert!(
-            matches!(
-                permissions.check(id, &json!({}), PermissionMode::Manual),
-                Decision::NeedsApproval
-            ),
-            "{id} should wait for a person"
-        );
-    }
+    assert!(
+        matches!(
+            permissions.check("gantry::verify", &json!({}), PermissionMode::Manual),
+            Decision::NeedsApproval
+        ),
+        "gantry::verify should wait for a person"
+    );
 }
 
 /// The MCP client page writes one allow rule per read function: the exact

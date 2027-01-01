@@ -40,7 +40,7 @@ Promote-class is a kernel match on the function id. Suffixes `::promote`, `::dep
 | Function | Role |
 |----------|------|
 | `gantry::verify` | Kernel `verifyMission`. A pass binds the mission onto the lease. |
-| `gantry::middleware` | Governed-port gate. Recomputes claims from disk; never trusts the token's own payload. |
+| `gantry::middleware` | Governed-port gate. Recomputes claims from disk; never trusts the token's own payload. The listener calls it; an agent cannot call it itself. |
 | `gantry::on-function-registration` | Blocks `gantry::` / `opengantry::` squatting and reserved suffixes `::verify` / `::attest` / `::promote`. |
 | `gantry::on-observer-registration` | Blocks observers created on the governed port whose target is in the `gantry::` namespace. |
 | `gantry::on-verdict` | Event source, private: called once per completed verify with its verdict. No args; observers filter on `input.status`, `input.repo_root`, `input.msn_id`. See [`gantry::on-verdict`](#gantryon-verdict). |

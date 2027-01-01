@@ -71,6 +71,9 @@ pub struct ScenarioFixture {
     pub stand_in_functions: Vec<StandInFunction>,
     /// Calls the runner makes once the harness is ready, before the send.
     pub setup_calls: Vec<SetupCall>,
+    /// The `rules` of the approval gate's configuration. Only a scenario that
+    /// sets them runs the gate: it judges every call an agent makes.
+    pub approval_rules: Option<serde_json::Value>,
 }
 
 /// A function of a worker the stack does not run (the tmux worker's

@@ -34,6 +34,10 @@ pub struct PatchMetaRequest {
     /// moved into a project) and must not re-order lists sorted by it; the
     /// write and its `session::on-meta-updated` happen all the same.
     pub touch: Option<bool>,
+    /// Write only while the session still has this title. When it has
+    /// another, nothing is written and `meta` is the session as it is: for a
+    /// title made from an earlier one, which must not undo a rename.
+    pub expected_title: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

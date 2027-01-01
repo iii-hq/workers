@@ -219,7 +219,7 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
             return Some(never(id));
         }
         // It would be anybody's: fp and code-runner refuse it too.
-        if function_of("widgets::", id).is_some() {
+        if function_of("cockpit::widgets::", id).is_some() {
             return Some(format!(
                 "{id} was not called: a call inside another doesn't say which conversation \
                  makes it. Call it yourself."

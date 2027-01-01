@@ -1,0 +1,1013 @@
+a2ui::action  each time
+a2ui::binding::apply  asks
+a2ui::binding::delete  each time
+a2ui::binding::refresh  asks
+a2ui::binding::set  asks
+a2ui::generate  each time
+a2ui::on-config-change  asks
+a2ui::stamp-session  asks
+a2ui::surface::apply  asks
+a2ui::surface::delete  each time
+a2ui::surface::duplicate  asks
+a2ui::surface::export  asks
+a2ui::surface::export-code  asks
+a2ui::surface::get  asks
+a2ui::surface::history  asks
+a2ui::surface::import  asks
+a2ui::surface::list  asks
+a2ui::surface::patch  asks
+a2ui::surface::pin  asks
+a2ui::surface::undo  asks
+a2ui::template::apply  asks
+a2ui::template::delete  each time
+a2ui::template::get  asks
+a2ui::template::list  asks
+a2ui::template::save  asks
+approval::add-always-allow  never
+approval::approve-always  never
+approval::clear-settings  never
+approval::evaluate  never
+approval::filesystem-access-watch  never
+approval::gate  never
+approval::get-pending  never
+approval::get-settings  never
+approval::let-through  never
+approval::list-pending  never
+approval::on-pending-created  never
+approval::on-pending-resolved  never
+approval::on-session-deleted  never
+approval::on-turn-completed  never
+approval::remove-always-allow  never
+approval::resolve  never
+approval::set-mode  never
+browser::act  each time
+browser::ask::answer  each time
+browser::ask::file  each time
+browser::ask::get  each time
+browser::auto-fetch  each time
+browser::chromium::install  each time
+browser::chromium::status  each time
+browser::clear-browser-data  each time
+browser::clear-data  each time
+browser::console::read  each time
+browser::cookies::clear  each time
+browser::cookies::list  each time
+browser::cookies::set  each time
+browser::crawl  each time
+browser::crawl::items  each time
+browser::css  each time
+browser::describe  each time
+browser::doctor  each time
+browser::dom::read  each time
+browser::download  each time
+browser::download::remove  each time
+browser::downloads::list  each time
+browser::dynamic-fetch  each time
+browser::elements  each time
+browser::evaluate  each time
+browser::execute  each time
+browser::extract  each time
+browser::fetch  each time
+browser::field::edit  each time
+browser::field::get  each time
+browser::field::step  each time
+browser::find  each time
+browser::find-by-regex  each time
+browser::find-by-text  each time
+browser::find-in-page  each time
+browser::find-similar  each time
+browser::frame  each time
+browser::handoff  each time
+browser::handoff::confirm  each time
+browser::history  each time
+browser::history::list  each time
+browser::map  each time
+browser::navigate  each time
+browser::network::read  each time
+browser::obscura::install  each time
+browser::pdf  each time
+browser::pick::hint  each time
+browser::pick::resolve  each time
+browser::pick::start  each time
+browser::pick::stop  each time
+browser::recording::delete  each time
+browser::recording::get  each time
+browser::recording::keep  each time
+browser::recording::list  each time
+browser::recording::read  each time
+browser::recording::start  each time
+browser::recording::stop  each time
+browser::regex  each time
+browser::render-html  each time
+browser::render-pdf-page  each time
+browser::resize  each time
+browser::run  each time
+browser::screencast::start  each time
+browser::screencast::stop  each time
+browser::screenshot  each time
+browser::screenshot-url  each time
+browser::session-close  each time
+browser::session-fetch  each time
+browser::session-list  each time
+browser::session-open  each time
+browser::sessions::attach  each time
+browser::sessions::give_back  each time
+browser::sessions::list  each time
+browser::sessions::start  each time
+browser::sessions::stop  each time
+browser::sessions::take  each time
+browser::snapshot  each time
+browser::stealthy-fetch  each time
+browser::steps::read  each time
+browser::stream::answer  each time
+browser::stream::renew  each time
+browser::stream::start  each time
+browser::stream::stop  each time
+browser::styles::read  each time
+browser::styles::write  each time
+browser::tabs::list  each time
+browser::to-markdown  each time
+browser::upload  each time
+browser::wrong::detail  each time
+browser::wrong::read  each time
+browser::xpath  each time
+browser::zoom  each time
+canvas::agents  asks
+canvas::agreed::read  asks
+canvas::agreed::write  asks
+canvas::board::edit  asks
+canvas::board::place  asks
+canvas::board::read  asks
+canvas::board::remove  each time
+canvas::board::write  asks
+canvas::check  asks
+canvas::create  asks
+canvas::delete  each time
+canvas::export  asks
+canvas::file  asks
+canvas::find  read
+canvas::get  read
+canvas::hand  each time
+canvas::list  read
+canvas::look  asks
+canvas::notes::add  each time
+canvas::notes::answer  asks
+canvas::notes::edit  asks
+canvas::notes::list  read
+canvas::notes::read  read
+canvas::notes::remove  each time
+canvas::notes::send  each time
+canvas::notes::wait  asks
+canvas::on-change  asks
+canvas::on-notes  asks
+canvas::pictures  each time
+canvas::plan  asks
+canvas::rounds::bring-back  asks
+canvas::rounds::finish  asks
+canvas::rounds::get  read
+canvas::rounds::list  read
+canvas::rounds::start  asks
+canvas::settings  asks
+canvas::update  asks
+claude-code::accounts::stop-holders  asks
+claude-code::accounts::switch-now  asks
+claude-code::background::list  asks
+claude-code::background::on-changed  asks
+claude-code::background::read  asks
+claude-code::background::stop  asks
+claude-code::harness::adopt  asks
+claude-code::harness::answer  asks
+claude-code::harness::cancel  asks
+claude-code::harness::commands  asks
+claude-code::harness::describe  asks
+claude-code::harness::models  asks
+claude-code::harness::steer  asks
+claude-code::harness::turn  asks
+claude-code::inbox::get  asks
+claude-code::inbox::set  asks
+claude-code::on-session-deleted  each time
+claude-code::permissions::check  asks
+claude-code::permissions::list  asks
+claude-code::permissions::remove  each time
+claude-code::permissions::retry-relay  asks
+claude-code::sessions::list  asks
+claude-code::terminal::needs  asks
+claude-code::terminals::list  asks
+claude-code::terminals::on-changed  asks
+claude-code::terminals::set  asks
+cockpit::widgets::guide  read
+cockpit::widgets::kept  asks
+cockpit::widgets::list  read
+cockpit::widgets::on-change  asks
+cockpit::widgets::on-event  asks
+cockpit::widgets::open  asks
+cockpit::widgets::read  read
+cockpit::widgets::remove  each time
+cockpit::widgets::report  asks
+cockpit::widgets::write  asks
+code-runner::inject-guidance  each time
+code-runner::register_function  each time
+code-runner::run  each time
+code-runner::teardown  each time
+coder::create-file  each time
+coder::delete-file  each time
+coder::info  asks
+coder::list-folder  asks
+coder::list-templates  asks
+coder::move  each time
+coder::read-file  asks
+coder::scaffold-worker  each time
+coder::search  asks
+coder::tree  asks
+coder::update-file  each time
+computer::act  each time
+computer::displays  each time
+computer::find  each time
+computer::frame  each time
+computer::journal::keep  each time
+computer::journal::list  each time
+computer::journal::picture  each time
+computer::look  each time
+computer::observe  each time
+computer::resize  each time
+computer::run  each time
+computer::run::status  each time
+computer::run::stop  each time
+computer::screencast::start  each time
+computer::screencast::stop  each time
+computer::screenshot  each time
+computer::sessions::hold  each time
+computer::sessions::list  each time
+computer::sessions::rename  each time
+computer::sessions::start  each time
+computer::sessions::stop  each time
+context::assemble  asks
+context::compact  asks
+context::count-tokens  asks
+context::prune  each time
+directory::hint-preview  asks
+directory::on-functions-change  asks
+directory::pre-generate  asks
+directory::search_functions  read
+document::detect  asks
+document::extract-assets  asks
+document::ocr  each time
+document::to-markdown  asks
+eval::analyze-session  each time
+eval::attach-validation  asks
+eval::cancel  asks
+eval::config  asks
+eval::configure  each time
+eval::delete  each time
+eval::list  asks
+eval::on-completed  asks
+eval::on-turn-completed  asks
+eval::recurrence  asks
+eval::reproduce  each time
+eval::result  read
+eval::review  asks
+eval::reviews  asks
+eval::start-validation  each time
+eval::status  read
+eval::step  asks
+eval::sweep  asks
+github::api  each time
+github::branch::create  each time
+github::commit::create  each time
+github::exec  each time
+github::gist::comment  each time
+github::gist::comment::delete  each time
+github::gist::comment::edit  each time
+github::gist::comments  asks
+github::gist::create  each time
+github::gist::delete  each time
+github::gist::edit  each time
+github::gist::list  asks
+github::gist::revisions  asks
+github::gist::view  asks
+github::info  read
+github::issue::close  each time
+github::issue::comment  each time
+github::issue::create  each time
+github::issue::edit  each time
+github::issue::list  read
+github::issue::reopen  each time
+github::issue::view  read
+github::item  read
+github::pending  read
+github::pr::artifact  read
+github::pr::artifact-media  asks
+github::pr::artifacts  read
+github::pr::attention  read
+github::pr::checks  read
+github::pr::comment  each time
+github::pr::create  each time
+github::pr::diff  read
+github::pr::disable-auto-merge  each time
+github::pr::dismiss-review  each time
+github::pr::edit  each time
+github::pr::event-detail  asks
+github::pr::files  read
+github::pr::list  read
+github::pr::merge  each time
+github::pr::ready  each time
+github::pr::recover  asks
+github::pr::reply  each time
+github::pr::revert  each time
+github::pr::review  each time
+github::pr::unwatch  each time
+github::pr::view  read
+github::pr::viewed  act
+github::pr::watch  each time
+github::pr::watch-status  read
+github::release::create  each time
+github::release::list  read
+github::release::view  read
+github::repo::choices  read
+github::repo::list  read
+github::repo::options  asks
+github::repo::overview  read
+github::repo::recent  read
+github::repo::view  read
+github::run::cancel  act
+github::run::failed-log  read
+github::run::list  read
+github::run::rerun  each time
+github::run::view  read
+github::search::code  read
+github::search::issues  read
+github::search::prs  read
+github::search::repos  read
+github::workflow::list  read
+github::workflow::run  each time
+harness::accounts::dismiss  asks
+harness::accounts::list  read
+harness::accounts::on-changed  asks
+harness::accounts::pin  each time
+harness::accounts::pins  read
+harness::accounts::remove  each time
+harness::accounts::resolve  asks
+harness::accounts::rules  asks
+harness::accounts::set_default  each time
+harness::accounts::sign_in::cancel  each time
+harness::accounts::sign_in::input  each time
+harness::accounts::sign_in::start  each time
+harness::accounts::sign_in::status  each time
+harness::accounts::switch_now  each time
+harness::accounts::update  each time
+harness::accounts::usage::read  read
+harness::agent-named  asks
+harness::agent::extend  asks
+harness::ask  asks
+harness::ask::answer  asks
+harness::ask::dismiss  asks
+harness::ask::list  asks
+harness::ask::open  asks
+harness::ask::relay  asks
+harness::ask::withdraw  asks
+harness::autocompact::log  asks
+harness::autocompact::models  asks
+harness::budget::delete  each time
+harness::budget::get  asks
+harness::budget::raise  each time
+harness::chat-key::check  asks
+harness::chat-key::register  asks
+harness::chat-key::revoke  asks
+harness::chat-settings::get  asks
+harness::chat-settings::set  never
+harness::compact  never
+harness::context-items  asks
+harness::context-policy  asks
+harness::context-widgets  asks
+harness::delete-session-tree  each time
+harness::delete-session-tree-status  each time
+harness::folders::delete  never
+harness::folders::list  asks
+harness::folders::upsert  never
+harness::function::call  asks
+harness::function::resolve  asks
+harness::handoff::render  asks
+harness::harnesses::commands  asks
+harness::harnesses::list  asks
+harness::harnesses::models  asks
+harness::hook::on-post-call  asks
+harness::hook::on-post-generate  asks
+harness::hook::on-post-turn  asks
+harness::hook::on-pre-call  asks
+harness::hook::on-pre-generate  asks
+harness::hook::on-pre-turn  asks
+harness::hooks::list  asks
+harness::limits::always  asks
+harness::limits::check  asks
+harness::limits::forget  asks
+harness::limits::get  asks
+harness::link-card  asks
+harness::metrics  asks
+harness::metrics::account-split  asks
+harness::metrics::usage  asks
+harness::needs-you::list  asks
+harness::observe  each time
+harness::observers::dispose  asks
+harness::observers::list  read
+harness::on-ask  asks
+harness::on-ask-relay  asks
+harness::on-ask-settled  asks
+harness::on-needs-you  asks
+harness::on-session-tree-deletion  asks
+harness::outside::answer  asks
+harness::outside::asked  asks
+harness::outside::call  asks
+harness::outside::feed  asks
+harness::outside::judge  asks
+harness::peers  asks
+harness::projects::assign  never
+harness::projects::create  never
+harness::projects::delete  never
+harness::projects::list  read
+harness::projects::update  never
+harness::projects::upsert  never
+harness::regenerate-title  asks
+harness::retry  each time
+harness::send  never
+harness::session-tree  asks
+harness::settle  asks
+harness::side-chat::close  never
+harness::side-chat::consult  never
+harness::side-chat::digest  never
+harness::side-chat::keep  never
+harness::side-chat::open  never
+harness::side-chat::said  never
+harness::side-chat::settle  never
+harness::side-chat::source::read  each time
+harness::side-chat::source::search  each time
+harness::side-chat::summarize  never
+harness::side-chat::take-back  never
+harness::spawn  each time
+harness::status  read
+harness::stop  asks
+harness::switch  asks
+harness::system-prompt::get  asks
+harness::tell  each time
+harness::todo  asks
+harness::turn  each time
+harness::turn::report  each time
+harness::unobserve  act
+iii-cloud::agent::answer  each time
+iii-cloud::agent::feed  each time
+iii-cloud::agent::send  each time
+iii-cloud::agents::allow  each time
+iii-cloud::alerts  read
+iii-cloud::alerts::dismiss  asks
+iii-cloud::api  asks
+iii-cloud::api::write  each time
+iii-cloud::auto::cancel  each time
+iii-cloud::auto::deploy  each time
+iii-cloud::auto::fill  each time
+iii-cloud::auto::restart  each time
+iii-cloud::auto::retry  each time
+iii-cloud::auto::rollback  each time
+iii-cloud::auto::set  each time
+iii-cloud::check  each time
+iii-cloud::check::cancel  asks
+iii-cloud::check::get  read
+iii-cloud::check::read  asks
+iii-cloud::clone  each time
+iii-cloud::config::import  each time
+iii-cloud::connect  each time
+iii-cloud::deploy  each time
+iii-cloud::disconnect  each time
+iii-cloud::environments::options  read
+iii-cloud::folders  asks
+iii-cloud::handoff  each time
+iii-cloud::handoff::bind  asks
+iii-cloud::handoff::brief  asks
+iii-cloud::handoff::changes  asks
+iii-cloud::handoff::file  asks
+iii-cloud::handoff::progress  asks
+iii-cloud::handoff::reach  asks
+iii-cloud::handoff::stop  asks
+iii-cloud::handoff::worktree  asks
+iii-cloud::handoffs  read
+iii-cloud::logs::follow  asks
+iii-cloud::logs::lines  asks
+iii-cloud::logs::said  asks
+iii-cloud::logs::unfollow  asks
+iii-cloud::on-change  asks
+iii-cloud::on-log  asks
+iii-cloud::on-stream  asks
+iii-cloud::override::choose  asks
+iii-cloud::problem::skip  asks
+iii-cloud::project::create  each time
+iii-cloud::project::create_environment  each time
+iii-cloud::project::forget  asks
+iii-cloud::project::resolve  asks
+iii-cloud::project::use  asks
+iii-cloud::promote  each time
+iii-cloud::propose  asks
+iii-cloud::secret  each time
+iii-cloud::secret::generate  each time
+iii-cloud::secret::provide  each time
+iii-cloud::site::preview  asks
+iii-cloud::state::reset::dismiss  asks
+iii-cloud::status  read
+iii-cloud::stream::follow  asks
+iii-cloud::stream::unfollow  asks
+iii-cloud::values  asks
+iii-cloud::values::save  each time
+iii-cloud::values::skip  asks
+iii-cloud::version::changes  read
+iii-cloud::version::file  asks
+iii-cloud::watch  asks
+iii::background::list  asks
+iii::background::on-changed  asks
+iii::background::read  asks
+iii::background::stop  asks
+memory-consolidate::alias-undo  asks
+memory-consolidate::run  each time
+memory-consolidate::status  asks
+memory::bank::create  asks
+memory::bank::delete  each time
+memory::bank::list  asks
+memory::conversations  asks
+memory::delete  each time
+memory::doctor  asks
+memory::get  asks
+memory::list  asks
+memory::pin  asks
+memory::preview  asks
+memory::providers  asks
+memory::recall  asks
+memory::reload  asks
+memory::rule::list  asks
+memory::rule::set  each time
+memory::save  asks
+memory::supersede  asks
+memory::tags  asks
+memory::update  asks
+pdf::classify  asks
+pdf::extract-items  asks
+pdf::extract-regions  asks
+pdf::extract-text  asks
+pdf::to-markdown  asks
+provider::anthropic::abort  each time
+provider::anthropic::count_tokens  each time
+provider::anthropic::on_router_ready  each time
+provider::anthropic::refresh_models  each time
+provider::anthropic::stream  each time
+provider::claude-code::abort  each time
+provider::claude-code::auth::status  each time
+provider::claude-code::count_tokens  each time
+provider::claude-code::install  each time
+provider::claude-code::install::on-changed  each time
+provider::claude-code::install::status  each time
+provider::claude-code::on_router_ready  each time
+provider::claude-code::refresh_models  each time
+provider::claude-code::stream  each time
+provider::command-code::abort  each time
+provider::command-code::on_router_ready  each time
+provider::command-code::refresh_models  each time
+provider::command-code::stream  each time
+provider::deepseek::abort  each time
+provider::deepseek::count_tokens  each time
+provider::deepseek::on_router_ready  each time
+provider::deepseek::refresh_models  each time
+provider::deepseek::stream  each time
+provider::elevenlabs::accents  each time
+provider::elevenlabs::check  each time
+provider::elevenlabs::on_router_ready  each time
+provider::elevenlabs::refresh_models  each time
+provider::elevenlabs::speak  each time
+provider::elevenlabs::transcribe  each time
+provider::elevenlabs::transcribe_live  each time
+provider::elevenlabs::voices  each time
+provider::gemini::abort  each time
+provider::gemini::on_router_ready  each time
+provider::gemini::refresh_models  each time
+provider::gemini::stream  each time
+provider::github-copilot::abort  each time
+provider::github-copilot::auth::status  each time
+provider::github-copilot::login::poll  each time
+provider::github-copilot::login::start  each time
+provider::github-copilot::on_router_ready  each time
+provider::github-copilot::refresh_models  each time
+provider::github-copilot::stream  each time
+provider::kimi::abort  each time
+provider::kimi::count_tokens  each time
+provider::kimi::on_router_ready  each time
+provider::kimi::refresh_models  each time
+provider::kimi::stream  each time
+provider::llamacpp::abort  each time
+provider::llamacpp::count_tokens  each time
+provider::llamacpp::embed  each time
+provider::llamacpp::on_router_ready  each time
+provider::llamacpp::refresh_models  each time
+provider::llamacpp::stream  each time
+provider::openai-codex::abort  each time
+provider::openai-codex::auth::logout  each time
+provider::openai-codex::auth::status  each time
+provider::openai-codex::auth::token  each time
+provider::openai-codex::count_tokens  each time
+provider::openai-codex::image::generate  each time
+provider::openai-codex::image::read  each time
+provider::openai-codex::login::cancel  each time
+provider::openai-codex::login::poll  each time
+provider::openai-codex::login::start  each time
+provider::openai-codex::on_router_ready  each time
+provider::openai-codex::refresh_models  each time
+provider::openai-codex::stream  each time
+provider::openai::abort  each time
+provider::openai::count_tokens  each time
+provider::openai::embed  each time
+provider::openai::image::generate  each time
+provider::openai::image::read  each time
+provider::openai::on_router_ready  each time
+provider::openai::refresh_models  each time
+provider::openai::stream  each time
+provider::openai::talk  each time
+provider::openai::talk_options  each time
+provider::opencode_go::abort  each time
+provider::opencode_go::count_tokens  each time
+provider::opencode_go::on_router_ready  each time
+provider::opencode_go::refresh_models  each time
+provider::opencode_go::stream  each time
+provider::openrouter::abort  each time
+provider::openrouter::on_router_ready  each time
+provider::openrouter::refresh_models  each time
+provider::openrouter::stream  each time
+provider::sarvam::abort  each time
+provider::sarvam::count_tokens  each time
+provider::sarvam::on_router_ready  each time
+provider::sarvam::refresh_models  each time
+provider::sarvam::speak  each time
+provider::sarvam::stream  each time
+provider::sarvam::transcribe  each time
+provider::xai::abort  each time
+provider::xai::count_tokens  each time
+provider::xai::on_router_ready  each time
+provider::xai::refresh_models  each time
+provider::xai::stream  each time
+provider::zai::abort  each time
+provider::zai::count_tokens  each time
+provider::zai::on_router_ready  each time
+provider::zai::refresh_models  each time
+provider::zai::stream  each time
+rbac-proxy::status  asks
+router::abort  asks
+router::chat  each time
+router::complete  each time
+router::count_tokens  asks
+router::draft  each time
+router::embed  each time
+router::embed::providers  asks
+router::kinds  read
+router::models::budget  read
+router::models::get  read
+router::models::list  read
+router::models::on-changed  asks
+router::models::reconcile  asks
+router::models::supports  read
+router::on-ready  asks
+router::on_config_changed  asks
+router::on_functions_changed  asks
+router::on_secret_changed  asks
+router::provider::check  each time
+router::provider::list  read
+router::provider::on-changed  asks
+router::provider::register  each time
+router::provider::resolve  each time
+router::provider::update_credential  each time
+router::route  asks
+router::speak  each time
+router::talk  each time
+router::talk::options  asks
+router::title  each time
+router::transcribe  each time
+router::transcribe_live  each time
+router::voices::list  asks
+router::writing-places  asks
+sandbox-code-runner::inject-guidance  each time
+sandbox-code-runner::list_runtimes  each time
+sandbox-code-runner::register_function  each time
+sandbox-code-runner::run  each time
+sandbox-code-runner::teardown  each time
+security-scan::action  each time
+security-scan::action-commit  each time
+security-scan::action-execute  each time
+security-scan::action-push  each time
+security-scan::action-read  each time
+security-scan::analysis-chat  asks
+security-scan::cancel  asks
+security-scan::execute  each time
+security-scan::list  asks
+security-scan::on-action-changed  asks
+security-scan::on-reconciliation-changed  asks
+security-scan::on-run-changed  asks
+security-scan::on-schedule  asks
+security-scan::on-turn-completed  asks
+security-scan::read  asks
+security-scan::reconciliation  asks
+security-scan::request  each time
+sentinel::diagnoses::list  asks
+sentinel::diagnosis::note  asks
+sentinel::diagnosis::record  asks
+sentinel::evidence::get  asks
+sentinel::groups::activity  asks
+sentinel::groups::get  asks
+sentinel::groups::history  asks
+sentinel::groups::ignore  asks
+sentinel::groups::link  asks
+sentinel::groups::list  read
+sentinel::groups::options  asks
+sentinel::groups::reopen  asks
+sentinel::groups::resolve  asks
+sentinel::groups::undo  asks
+sentinel::groups::unignore  asks
+sentinel::ingest  asks
+sentinel::investigate  each time
+sentinel::investigate::models  each time
+sentinel::investigate_many  each time
+sentinel::investigations::cancel  asks
+sentinel::investigations::get  asks
+sentinel::investigations::list  asks
+sentinel::logs::list  asks
+sentinel::occurrences::list  asks
+sentinel::on-config-change  asks
+sentinel::on-group-changed  asks
+sentinel::on-investigation-changed  asks
+sentinel::on-log  asks
+sentinel::on-schedule  asks
+sentinel::on-trace-activity  asks
+sentinel::on-turn-completed  asks
+sentinel::source::read  asks
+sentinel::status  read
+sentinel::trace::get  asks
+session::append  never
+session::append-many  never
+session::archive  asks
+session::attachments::mention::get  asks
+session::attachments::mention::search  asks
+session::config-status  asks
+session::create  never
+session::delete  never
+session::delete-attachment  never
+session::ensure  never
+session::fork  never
+session::get  asks
+session::get-attachment  asks
+session::get-message  asks
+session::groups::assign  never
+session::groups::delete  never
+session::groups::list  asks
+session::groups::save  never
+session::list  asks
+session::list-attachments  asks
+session::mark-read  never
+session::mark-unread  never
+session::mention::get  read
+session::mention::search  read
+session::messages  asks
+session::messages-range  asks
+session::messages-tail  asks
+session::on-config-change  asks
+session::on-created  asks
+session::on-deleted  each time
+session::on-message-added  asks
+session::on-message-updated  asks
+session::on-meta-updated  asks
+session::on-settled-changed  asks
+session::on-status-changed  asks
+session::patch-meta  never
+session::pin  never
+session::put-attachment  never
+session::read-attachment  asks
+session::reopen  never
+session::search  asks
+session::set-active-leaf  never
+session::set-draft  never
+session::set-harness  never
+session::set-meta  never
+session::set-status  never
+session::settle  never
+session::sizes  read
+session::snooze  never
+session::store::add-attachment  never
+session::store::append-upload  never
+session::store::commit-append  never
+session::store::copy-attachment  never
+session::store::create-upload  never
+session::store::delete-active-leaf  never
+session::store::delete-attachment  never
+session::store::delete-attachments  never
+session::store::delete-entries  never
+session::store::delete-meta  never
+session::store::delete-upload  never
+session::store::finish-upload  never
+session::store::get-active-leaf  never
+session::store::get-attachment  never
+session::store::get-entries  never
+session::store::get-entry  never
+session::store::get-meta  never
+session::store::list-attachments  never
+session::store::list-entries  never
+session::store::list-entry-summaries  never
+session::store::list-metas  never
+session::store::list-uploads  never
+session::store::on-events  never
+session::store::publish-events  never
+session::store::put-attachment  never
+session::store::put-entry  never
+session::store::put-meta  never
+session::store::read-attachment  never
+session::store::set-active-leaf  never
+session::store::stored-sizes  never
+session::unarchive  asks
+session::unpin  never
+session::unsnooze  never
+session::update-message  never
+session::upload-abort  never
+session::upload-chunk  never
+session::upload-finish  never
+session::upload-start  never
+session::upload-status  asks
+slack::assistant::set-status  each time
+slack::assistant::set-suggested-prompts  each time
+slack::assistant::set-title  each time
+slack::auth::test  asks
+slack::bookmarks::add  each time
+slack::call  each time
+slack::chat::delete  each time
+slack::chat::get-permalink  each time
+slack::chat::post-ephemeral  each time
+slack::chat::post-message  each time
+slack::chat::schedule-message  each time
+slack::chat::update  each time
+slack::config-status  asks
+slack::conversations::archive  each time
+slack::conversations::create  each time
+slack::conversations::history  asks
+slack::conversations::info  asks
+slack::conversations::invite  each time
+slack::conversations::join  each time
+slack::conversations::list  asks
+slack::conversations::members  asks
+slack::conversations::open  each time
+slack::conversations::replies  asks
+slack::conversations::set-purpose  each time
+slack::conversations::set-topic  each time
+slack::files::download  asks
+slack::files::info  asks
+slack::files::list  asks
+slack::files::read  asks
+slack::files::upload  each time
+slack::notify  each time
+slack::on-message-added  asks
+slack::on-message-updated  asks
+slack::on-pending-created  asks
+slack::on-pending-resolved  asks
+slack::on-turn-completed  asks
+slack::on-turn-started  asks
+slack::pins::add  each time
+slack::pins::list  asks
+slack::reactions::add  each time
+slack::reactions::get  asks
+slack::reactions::remove  each time
+slack::search::messages  asks
+slack::usage  asks
+slack::users::conversations  asks
+slack::users::info  asks
+slack::users::list  asks
+slack::users::lookup-by-email  asks
+slack::users::profile-get  asks
+slack::views::open  each time
+slack::views::publish  each time
+slack::views::push  each time
+slack::views::update  each time
+tailscale::accounts::list  read
+tailscale::accounts::switch  each time
+tailscale::bugreport  each time
+tailscale::cert  each time
+tailscale::configuration  asks
+tailscale::connect  each time
+tailscale::devices::authorize  each time
+tailscale::devices::delete  each time
+tailscale::devices::expire  each time
+tailscale::devices::get  asks
+tailscale::devices::ip::set  each time
+tailscale::devices::key-expiry::set  each time
+tailscale::devices::list  asks
+tailscale::devices::rename  each time
+tailscale::devices::routes::list  asks
+tailscale::devices::routes::set  each time
+tailscale::devices::tags::set  each time
+tailscale::disconnect  each time
+tailscale::dns::config::get  asks
+tailscale::dns::config::set  each time
+tailscale::dns::query  asks
+tailscale::dns::status  read
+tailscale::drive::list  asks
+tailscale::drive::share  each time
+tailscale::drive::unshare  asks
+tailscale::exit-node::list  read
+tailscale::exit-node::set  each time
+tailscale::exit-node::suggest  asks
+tailscale::file::receive  asks
+tailscale::file::send  each time
+tailscale::file::targets  asks
+tailscale::ip  read
+tailscale::keys::create  each time
+tailscale::keys::delete  each time
+tailscale::keys::get  asks
+tailscale::keys::list  asks
+tailscale::lock::status  asks
+tailscale::login  each time
+tailscale::logout  each time
+tailscale::metrics  asks
+tailscale::netcheck  asks
+tailscale::peers::list  read
+tailscale::ping  asks
+tailscale::prefs::get  asks
+tailscale::prefs::set  each time
+tailscale::serve::add  each time
+tailscale::serve::list  read
+tailscale::serve::remove  each time
+tailscale::serve::reset  each time
+tailscale::share  each time
+tailscale::share::stop  asks
+tailscale::status  read
+tailscale::tailnet::settings::get  asks
+tailscale::tailnet::settings::set  each time
+tailscale::update  each time
+tailscale::users::approve  each time
+tailscale::users::delete  each time
+tailscale::users::get  asks
+tailscale::users::list  asks
+tailscale::users::restore  each time
+tailscale::users::role::set  each time
+tailscale::users::suspend  each time
+tailscale::version  read
+tailscale::whois  asks
+telegram-bot::on-config-change  asks
+telegram-bot::on-message-added  asks
+telegram-bot::on-message-updated  asks
+telegram-bot::on-pending-created  asks
+telegram-bot::on-pending-resolved  asks
+telegram-bot::on-status-changed  asks
+telegram-bot::on-turn-completed  asks
+telegram-bot::set-webhook  each time
+telegram-bot::webhook  asks
+tmux::accounts::add  each time
+tmux::accounts::credential  each time
+tmux::accounts::dismiss  each time
+tmux::accounts::global  each time
+tmux::accounts::list  each time
+tmux::accounts::login_cancel  each time
+tmux::accounts::login_code  each time
+tmux::accounts::login_start  each time
+tmux::accounts::move_idle  each time
+tmux::accounts::remove  each time
+tmux::accounts::rules  each time
+tmux::accounts::update  each time
+tmux::install  each time
+tmux::install::status  asks
+tmux::panes::account  each time
+tmux::panes::capture  each time
+tmux::panes::kill  each time
+tmux::panes::respawn  each time
+tmux::panes::select  each time
+tmux::panes::split  each time
+tmux::ports::list  read
+tmux::sessions::create  each time
+tmux::sessions::kill  each time
+tmux::sessions::list  read
+tmux::sessions::rename  asks
+tmux::status  read
+tmux::subagents::transcript  asks
+tmux::usage::claude_outside  asks
+tmux::usage::read  asks
+tmux::windows::create  each time
+tmux::windows::kill  each time
+tmux::windows::move  each time
+tmux::windows::rename  each time
+tmux::windows::select  each time
+widget::call  asks
+widget::feed  asks
+widget::native-ui  asks
+worktree::claim  asks
+worktree::create  asks
+worktree::get  read
+worktree::land  each time
+worktree::land-step  each time
+worktree::list  read
+worktree::on-claimed  asks
+worktree::on-config-change  asks
+worktree::on-created  asks
+worktree::on-land-blocked  asks
+worktree::on-landed  asks
+worktree::on-released  asks
+worktree::on-removed  each time
+worktree::prune  each time
+worktree::release  asks
+worktree::remove  each time
+worktree::rest  asks
+worktree::status  read
+worktree::validate  asks

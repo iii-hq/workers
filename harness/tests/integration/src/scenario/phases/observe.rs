@@ -54,6 +54,14 @@ impl ScenarioRunner<'_> {
                 .await
                 .map_err(|error| RunError::setup(phase, "bind child completion observer", error))?;
         }
+        if let Some(rules) = &self.fixture.approval_rules {
+            stack
+                .spawn_approval_gate(self.bins, rules)
+                .map_err(|error| RunError::setup(phase, "spawn the approval gate", error))?;
+            discovery::wait_for_approval_gate(services.client(), deadline)
+                .await
+                .map_err(|error| RunError::setup(phase, "wait for the approval gate", error))?;
+        }
         self.setup_calls(services, deadline).await?;
         self.sink_mut(phase)?
             .write_scenario_text(

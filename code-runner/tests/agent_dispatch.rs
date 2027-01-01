@@ -73,10 +73,30 @@ const FORBIDDEN: &[&str] = &[
     "bridge.invoke",
     "bridge.invoke_async",
     "mcp-server::handler",
+    "gantry::middleware",
+    // On whichever machine.
+    "laptop::fp::pipe",
+    "laptop::bridge.invoke",
+    "laptop::mcp-server::handler",
+    "laptop::gantry::middleware",
     "sandbox-code-runner::run",
     "sandbox-code-runner::register_function",
     "cron::schedules::create",
     "cron::schedules::update",
+    "cron::schedules::list",
+    "cron::schedules::get",
+    "cron::schedules::fires",
+    "cron::schedules::preview",
+    "cron::schedules::pause",
+    "cron::schedules::resume",
+    "cron::schedules::skip",
+    "cron::schedules::run",
+    "cron::schedules::delete",
+    "cron::schedules::options",
+    "cron::schedules::agents",
+    "cron::schedules::future-operation",
+    "cron::runs::list",
+    "cron::runs::future-operation",
     "cron::state::get",
     "cron::state::list",
     "cron::state::compare-and-set",
@@ -183,6 +203,12 @@ const FORBIDDEN: &[&str] = &[
     "harness::teardown",
     "harness::child-report",
     "harness::agent-named",
+    "harness::regenerate-title",
+    "harness::context-widgets",
+    "laptop::mcp-server::handler",
+    "harness::chat-key::register",
+    "harness::chat-key::revoke",
+    "harness::chat-key::check",
     "harness::delete-session-tree",
     "kanban::question::answer",
     "kanban::question::on-ask",
@@ -216,10 +242,11 @@ const FORBIDDEN: &[&str] = &[
     "widget::call",
     "widget::feed",
     "widget::native-ui",
-    "widgets::open",
-    "widgets::read",
-    "widgets::remove",
-    "widgets::write",
+    "cockpit::widgets::open",
+    "cockpit::widgets::read",
+    "cockpit::widgets::remove",
+    "cockpit::widgets::write",
+    "cockpit::something-new",
     "approval::let-through",
     "approval::resolve",
     "approval::set-mode",
@@ -238,6 +265,12 @@ const FORBIDDEN: &[&str] = &[
     "workflow::objective::raise",
     "voice::talk::options",
     "voice::talk::start",
+    "cockpit::dashboard::chat::get",
+    "cockpit::dashboard::chat::set",
+    "cockpit::dashboard::import",
+    "cockpit::dashboard::here",
+    "cockpit::context::set",
+    "cockpit::state::get",
     "home::chat::get",
     "home::chat::set",
     "home::chat::talk",
@@ -271,6 +304,10 @@ const FORBIDDEN: &[&str] = &[
     "secrets::on-config-change",
     "secrets::on-changed",
     "secrets::future-operation",
+    // A name with a machine in front is read as the harness reads it.
+    "laptop::secrets::resolve",
+    "laptop::secrets::form::fill",
+    "laptop::secrets::list::secrets::resolve",
 ];
 
 async fn denied<T: std::fmt::Debug>(
@@ -300,6 +337,20 @@ async fn node_and_python_reject_operator_calls_including_queued_and_void_calls()
         ] {
             denied(target, node.call(target.into(), json!({}), 10_000, action)).await;
         }
+        denied(target, python.call(target.into(), json!({}), 10_000)).await;
+    }
+}
+
+/// What the harness bars for agents, which its own test writes down, is barred here too.
+#[tokio::test]
+async fn what_agents_never_call_no_script_calls() {
+    let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:0"));
+    let node = IIIEngine::new(iii.clone());
+    let python = IIIBridge::new(iii);
+    let barred = include_str!("../../harness/tests/golden/agents-never-call.txt");
+    assert!(barred.lines().count() > 50);
+    for target in barred.lines() {
+        denied(target, node.call(target.into(), json!({}), 10_000, None)).await;
         denied(target, python.call(target.into(), json!({}), 10_000)).await;
     }
 }
@@ -406,7 +457,6 @@ async fn ordinary_calls_still_reach_the_transport() {
         "kanban::question::list",
         "telegram-bot::notify",
         "slack::chat::post-message",
-        "cron::schedules::list",
         "database::query",
         "engine::functions::info",
         "harness::chat-settings::get",
@@ -422,6 +472,10 @@ async fn ordinary_calls_still_reach_the_transport() {
         "secrets::get",
         "secrets::status",
         "secrets::detect",
+        "laptop::secrets::list",
+        "laptop::secrets::get",
+        "laptop::secrets::status",
+        "laptop::secrets::detect",
         "session::get",
         "session::list",
         "session::messages",
@@ -429,8 +483,14 @@ async fn ordinary_calls_still_reach_the_transport() {
         "session::search",
         "session::mention::get",
         "voice::voices::list",
+        "cockpit::dashboard::look",
+        "cockpit::dashboard::apply",
+        "cockpit::context::get",
         "home::look",
         "home::apply",
+        "gantry::verify",
+        "acme-gantry::middleware",
+        "acme-mcp-server::handler",
     ] {
         for call in [
             node.call(target.into(), own.clone(), 1, None),
@@ -651,9 +711,10 @@ fn card_answers_are_refused_as_calls_and_observer_targets() {
 }
 
 /// A question card is the person's, but a turn's end is an event a guest may
-/// still react to, as it may to the harness's timer and a session's events.
+/// still react to, as it may to the harness's timer, a session's events and
+/// cron's.
 #[tokio::test]
-async fn a_guest_still_observes_a_turns_end_the_timer_and_a_sessions_events() {
+async fn a_guest_still_observes_a_turns_end_the_timer_and_the_events_of_sessions_and_cron() {
     let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:0"));
     let node = IIIEngine::new(iii);
     for source in [
@@ -661,6 +722,9 @@ async fn a_guest_still_observes_a_turns_end_the_timer_and_a_sessions_events() {
         "harness::on-timer",
         "session::on-message-added",
         "session::on-status-changed",
+        "cron::on-tick",
+        "cron::on-run",
+        "cron::on-schedule-changed",
     ] {
         let observed = node.observe(json!({
             "source": { "function_id": source },

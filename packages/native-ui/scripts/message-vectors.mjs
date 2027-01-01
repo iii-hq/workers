@@ -68,6 +68,20 @@ const PIPS = [
   ['a part of one', 1.5, 5],
 ]
 
+/** [name, text, is]: whether it is a line (context.answer), in characters of Unicode. A rule of the hosts alone, so each is written out. */
+const LINES = [
+  ['a few words', 'Checkout in one page, 17 of 23', true],
+  ['what is around it does not count', '  17 of 23 are done\n', true],
+  ['nothing', '', false],
+  ['nothing but spaces', '  \n ', false],
+  ['two lines', '17 of 23\nLands on Sunday', false],
+  ['two lines, as Windows ends them', '17 of 23\r\nLands on Sunday', false],
+  ['as long as it may be', 'a'.repeat(120), true],
+  ['one more', 'a'.repeat(121), false],
+  ['a character that is two units of UTF-16 is one', '\u{1F7E9}'.repeat(120), true],
+  ['an e and its accent are two', 'e\u0301'.repeat(61), false],
+]
+
 /** [name, asked] */
 const CREWS = [
   ['five checks with their names, as wide as a message is', { count: 5, width: 620, size: 28, words: true }],
@@ -312,6 +326,7 @@ const SHELL = [
   [ACME, 'iii call acme::put key=a --timeout-ms 9000', PUT],
   [ACME, `bash -lc 'iii call acme::put key=a'`, PUT],
   [ACME, `/bin/zsh -c "iii call acme::put key=a"`, PUT],
+  [ACME, `sh -c 'iii call acme::put key=a'`, PUT],
   // This engine, and this namespace.
   [ACME, 'iii call acme::put key=a --port 49908', PUT],
   [ACME, 'iii call acme::put --port=49908 key=a', PUT],
@@ -346,6 +361,7 @@ const SHELL = [
   [STUDIO, 'iii call acme::put key=a', null],
   [STUDIO, 'iii call acme::put key=a -n default', null],
   // It is said in another way.
+  [ACME, `dash -c 'iii call acme::put key=a'`, null],
   [ACME, 'III_URL=ws://127.0.0.1:49908 iii call acme::put key=a', null],
   [ACME, 'III_URL=ws://10.0.0.7:49908 iii call acme::put key=a', null],
   [ACME, 'env III_URL=ws://127.0.0.1:49908 iii call acme::put key=a', null],
@@ -379,5 +395,6 @@ export const messageVectors = () => ({
   crews: CREWS.map(([name, asked]) => ({ name, ...asked, is: crew(crewOf(asked)) })),
   heights: HEIGHTS.map(([name, asked]) => ({ name, ...asked, is: messageHeight(asked) })),
   pips: PIPS.map(([name, done, all]) => ({ name, done, all, most: 12, is: pipSquares(done, all, 12) })),
+  lines: LINES.map(([name, text, is]) => ({ name, text, is })),
   rules: RULES.map(([name, steps]) => ({ name, declarations: READS, widgets: WIDGETS, steps: followed(steps) })),
 })
