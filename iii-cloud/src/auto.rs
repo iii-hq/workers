@@ -1,5 +1,5 @@
 //! `iii-cloud::auto::*`: what a hand-off's agent can do to its environment. Whether it may is `power`'s to answer,
-//! and only `power`'s; `iii-cloud::deploy` and `iii-cloud::values::save` stay the person's. No secret is taken or
+//! and only `power`'s (a deploy without a hand-off: `allowed`'s); `iii-cloud::deploy` and `iii-cloud::values::save` stay the person's. No secret is taken or
 //! answered here: `fill` makes the value itself and answers names only.
 
 use std::sync::Arc;
@@ -20,18 +20,30 @@ pub fn may_deploy(h: &Handoff) -> bool {
 }
 
 /// Deploy the hand-off's newest ready check: an environment that is not production, or production when the person
-/// said the agent may.
+/// said the agent may. Or a ready check by its id, where the person lets any agent deploy.
 pub async fn deploy(ctx: &Arc<Ctx>, request: AutoDeployRequest) -> Res<Deploy> {
+    let handoff_id = match (request.handoff_id, request.check_id) {
+        (Some(id), None) => id,
+        (None, Some(check)) => {
+            let out = crate::allowed::deploy(ctx, check).await?;
+            return Ok(crate::agent_log::deploy(ctx, out).await);
+        }
+        _ => {
+            return Err(CloudError::invalid(
+                "give one of them: `handoff_id` (your hand-off), or `check_id` (a ready check, where the person lets agents deploy)",
+            ));
+        }
+    };
     let (check_id, commit) = ctx
         .store
         .read(|s| {
-            let h = s.handoffs.iter().find(|h| h.is(&request.handoff_id))?;
+            let h = s.handoffs.iter().find(|h| h.is(&handoff_id))?;
             power::ready(s, h)
         })
         .unzip();
     let permit = power::may(
         ctx,
-        &request.handoff_id,
+        &handoff_id,
         Action {
             act: Act::Deploy,
             target: commit.clone().unwrap_or_default(),

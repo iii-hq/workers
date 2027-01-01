@@ -2,7 +2,7 @@
 
 [package]
 name = "ide"
-version = "0.13.23"
+version = "0.13.26"
 edition = "2024"
 publish = false
 
@@ -17,6 +17,8 @@ iii-processes = { path = "../crates/processes" }
 iii-worker-paths = { path = "../crates/worker-paths" }
 iii-helpers = "=0.27.0"
 iii-console-ui = { path = "../crates/console-ui" }
+# Keeps what is typed in a terminal off the traces.
+iii-quiet-traces = { path = "../crates/quiet-traces" }
 # Filesystem watch behind shell::on-changed (FSEvents/inotify).
 notify = "8"
 schemars = { version = "0.8", features = ["uuid1"] }

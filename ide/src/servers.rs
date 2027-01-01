@@ -67,7 +67,7 @@ pub enum StartedBy {
     Agent,
     /// In a terminal of this worker.
     Terminal,
-    /// By one of the project's scripts; `job_id` names it.
+    /// By a page for a person, such as a project's script; `job_id` names it.
     Script,
 }
 
@@ -99,12 +99,13 @@ pub struct Server {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<StartedBy>,
-    /// The background job of this worker it runs in (`shell::status`). Absent
-    /// wherever the chat is withheld: a script's job names its chat.
+    /// The background job of this worker it runs in (`shell::status`), also when
+    /// the job's command has ended and left it running. Absent wherever the chat is withheld: who starts a job may name the chat in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
     /// Names its process group, to find it in another worker's list of commands
-    /// that has the same key. Absent when the group's first process has ended.
+    /// that has the same key. Absent when the group's first process has ended and
+    /// nobody keeps its number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     /// Whether it can be stopped on its own.
@@ -312,8 +313,9 @@ impl Servers {
             .into_iter()
             .map(|job| JobRoot {
                 pid: job.pid,
-                start: job.start,
-                session: job.owner_session_id.or_else(|| jobs::script_chat(&job.id)),
+                start: job.origin.start,
+                for_a_person: job.origin.started_for.is_some(),
+                session: job.session_id.or(job.origin.started_for),
                 id: job.id,
             })
             .collect();
@@ -364,7 +366,7 @@ fn seen_from(calling: Option<&str>, server: Server) -> Server {
 }
 
 impl Server {
-    /// Without what names its chat; a script's job does too.
+    /// Without what names its chat; a job's id may do too.
     fn without_chat(self) -> Self {
         Self {
             session_id: None,

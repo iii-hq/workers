@@ -3,6 +3,7 @@ import {
   AGENT_OPTIONS_SUFFIXES,
   type AgentOptionsView,
   parseAgentOptions,
+  requestsRule,
 } from '@/lib/backend/acp-options'
 import { errText } from '@/lib/errors'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
@@ -94,7 +95,7 @@ function withValue(
  * An ACP agent's options in one chat: read when the chat opens, when its
  * harness changes and when the connection comes back, and kept current
  * with `on-changed`. Null with no harness, or when the agent lists none and
- * the chat has no pick to reset.
+ * the chat's permission mode decides its requests.
  */
 export function useAgentOptions({
   sessionId,
@@ -308,7 +309,9 @@ export function useAgentOptions({
 
   return useMemo(
     () =>
-      harness && view && (view.options.length > 0 || view.chosen)
+      harness &&
+      view &&
+      (view.options.length > 0 || view.chosen || requestsRule(view) !== null)
         ? { view, error, refresh, pick, reset }
         : null,
     [harness, view, error, refresh, pick, reset],

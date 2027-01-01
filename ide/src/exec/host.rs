@@ -4,7 +4,7 @@
 
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -13,6 +13,7 @@ use tokio::process::Command;
 use crate::config::ShellConfig;
 use crate::exec::policy::{ExecOverrides, STARTED_FROM_KEY, started_from_value};
 use crate::exec::{ExecCallResult, ExecOutcome, backend::ExecBackend, error::ExecError};
+use crate::quiet_git;
 
 pub fn parse_argv(command: &str, args: Option<&Vec<String>>) -> Result<Vec<String>, String> {
     if let Some(args) = args {
@@ -167,28 +168,243 @@ pub fn build_command(
 /// a vanished process (ESRCH) is ignored.
 #[cfg(unix)]
 pub(crate) fn kill_process_group(pid: Option<u32>) {
-    signal_process_group(pid, libc::SIGKILL);
-}
-
-/// [`kill_process_group`], but SIGTERM: the group may end by itself.
-#[cfg(unix)]
-pub(crate) fn end_process_group(pid: Option<u32>) {
-    signal_process_group(pid, libc::SIGTERM);
-}
-
-#[cfg(unix)]
-fn signal_process_group(pid: Option<u32>, signal: libc::c_int) {
     if let Some(pid) = pid {
-        // SAFETY: see `kill_process_group` — `pid` is an un-reaped child we own,
-        // and the negative value signals its process group.
+        // SAFETY: see the doc above — `pid` is an un-reaped child we own, and the
+        // negative value signals its process group.
         unsafe {
-            libc::kill(-(pid as libc::pid_t), signal);
+            libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
         }
     }
 }
 
 #[cfg(not(unix))]
 pub(crate) fn kill_process_group(_pid: Option<u32>) {}
+
+/// Ask a process group to end (SIGTERM). As with [`kill_process_group`], the
+/// caller MUST still own the un-reaped `Child` for `pid`.
+#[cfg(unix)]
+pub(crate) fn terminate_process_group(pid: Option<u32>) {
+    if let Some(pid) = pid {
+        // SAFETY: as in `kill_process_group`.
+        unsafe {
+            libc::kill(-(pid as libc::pid_t), libc::SIGTERM);
+        }
+    }
+}
+
+/// Whether `pid` has exited, without reaping it: its number, and the process
+/// group's, stay ours. The caller MUST still own the un-reaped `Child`.
+#[cfg(unix)]
+pub(crate) fn has_exited(pid: u32) -> bool {
+    // SAFETY: as in `stop_signal`.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        ) != 0
+            || info.si_pid() != 0
+    }
+}
+
+/// How `pid` ended, without reaping it, as [`has_exited`].
+#[cfg(unix)]
+pub(crate) fn exit_status(pid: u32) -> Option<std::process::ExitStatus> {
+    // SAFETY: as in `stop_signal`.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        let known = libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) == 0
+            && info.si_pid() != 0;
+        // As `wait()` packs them.
+        let status = match info.si_code {
+            libc::CLD_EXITED => (info.si_status() & 0xff) << 8,
+            libc::CLD_DUMPED => info.si_status() | 0x80,
+            _ => info.si_status(),
+        };
+        known.then(|| std::os::unix::process::ExitStatusExt::from_raw(status))
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn exit_status(_pid: u32) -> Option<std::process::ExitStatus> {
+    None
+}
+
+/// Whether anything runs in the process group `pid` leads, or led: what a
+/// command started goes on without it. One that ended and that nobody reaped
+/// yet does not run. It looks off the thread the worker answers on: Linux reads
+/// every process of the machine for it.
+pub(crate) async fn group_runs(pid: u32) -> bool {
+    let look = move || any_runs(|| listed(pid), |process| runs_in(process, pid), LOOK_FOR);
+    tokio::task::spawn_blocking(look).await.unwrap_or(true)
+}
+
+/// How long one look goes on where processes start faster than they are read.
+const LOOK_FOR: Duration = Duration::from_secs(1);
+
+/// Whether one of the processes `list` names `runs`. They are named before they
+/// are read, so what one that ended in between had just started is in no list
+/// yet: only a list with no new name says that nothing runs. One that could not
+/// be had says nothing: what runs unseen would be out of the person's reach. Nor
+/// does a look that found new names for `long`.
+fn any_runs(
+    list: impl Fn() -> Option<Vec<u32>>,
+    runs: impl Fn(u32) -> bool,
+    long: Duration,
+) -> bool {
+    let began = Instant::now();
+    let mut read = std::collections::HashSet::new();
+    loop {
+        let Some(mut new) = list() else { return true };
+        new.retain(|process| read.insert(*process));
+        if new.is_empty() {
+            return false;
+        }
+        if new.into_iter().any(&runs) || began.elapsed() >= long {
+            return true;
+        }
+    }
+}
+
+/// Resolves when nothing runs in the group `pid` leads, or led. All who wait
+/// share one look in `every`, so what finished jobs left running costs the same
+/// whatever their number, which needs no limit of its own: each is one task
+/// that sleeps and a few open files, far less than the processes it stands for.
+#[cfg(unix)]
+pub(crate) async fn group_ended(pid: Option<u32>, every: Duration) {
+    let Some(pid) = pid else { return };
+    loop {
+        let (looked_at, seen) = seen_running(pid, every).await;
+        // It may have started since that look.
+        if !seen && !group_runs(pid).await {
+            return;
+        }
+        tokio::time::sleep(every.saturating_sub(looked_at.elapsed())).await;
+    }
+}
+
+/// Whether the last look at every group, made now if it is `every` old, found
+/// something running in this one, and when that look was.
+#[cfg(target_os = "linux")]
+async fn seen_running(pid: u32, every: Duration) -> (Instant, bool) {
+    type Look = (Instant, Option<std::collections::HashSet<u32>>);
+    static LAST: tokio::sync::Mutex<Option<Look>> = tokio::sync::Mutex::const_new(None);
+    let mut last = LAST.lock().await;
+    let (at, groups) = match last.take() {
+        Some(look) if look.0.elapsed() < every => last.insert(look),
+        _ => {
+            let look = || Some(processes()?.into_iter().filter_map(running_group).collect());
+            let groups = tokio::task::spawn_blocking(look).await.ok().flatten();
+            last.insert((Instant::now(), groups))
+        }
+    };
+    let seen = groups.as_ref().is_none_or(|groups| groups.contains(&pid));
+    (*at, seen)
+}
+
+/// A group is asked for by itself here, which costs little.
+#[cfg(all(unix, not(target_os = "linux")))]
+async fn seen_running(_pid: u32, _every: Duration) -> (Instant, bool) {
+    (Instant::now(), false)
+}
+
+#[cfg(target_os = "linux")]
+fn processes() -> Option<Vec<u32>> {
+    #[cfg(test)]
+    LOOKS.set(LOOKS.get() + 1);
+    let names = std::fs::read_dir("/proc").ok()?;
+    let names: Vec<_> = names.collect::<Result<_, _>>().ok()?;
+    let number = |name: &std::fs::DirEntry| name.file_name().to_str()?.parse().ok();
+    Some(names.iter().filter_map(number).collect())
+}
+
+// How often the thread that asks listed every process itself.
+#[cfg(all(test, target_os = "linux"))]
+thread_local!(pub(crate) static LOOKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+
+/// The group of a process, if it runs.
+#[cfg(target_os = "linux")]
+fn running_group(process: u32) -> Option<u32> {
+    // `<pid> (<command>) <state> <parent> <group> …`; a command may hold
+    // anything, parentheses and bytes that are no text too.
+    let stat = std::fs::read(format!("/proc/{process}/stat")).ok()?;
+    let stat = String::from_utf8_lossy(&stat);
+    let mut fields = stat.rsplit_once(')')?.1.split_ascii_whitespace();
+    let state = fields.next()?;
+    let group = fields.nth(1)?.parse().ok()?;
+    (!matches!(state, "Z" | "X")).then_some(group)
+}
+
+#[cfg(target_os = "linux")]
+fn listed(_group: u32) -> Option<Vec<u32>> {
+    processes()
+}
+
+#[cfg(target_os = "linux")]
+fn runs_in(process: u32, group: u32) -> bool {
+    running_group(process) == Some(group)
+}
+
+#[cfg(target_os = "macos")]
+fn listed(group: u32) -> Option<Vec<u32>> {
+    let mut pids = [0u32; 1024];
+    // SAFETY: the call writes at most the size of the buffer it is given. A
+    // listing that failed says 0, as an empty one does, and why in errno.
+    let listed = unsafe {
+        let size = std::mem::size_of_val(&pids) as libc::c_int;
+        *libc::__error() = 0;
+        let listed = libc::proc_listpgrppids(group as libc::pid_t, pids.as_mut_ptr().cast(), size);
+        if *libc::__error() == 0 { listed } else { -1 }
+    };
+    whole_list(&pids, listed)
+}
+
+/// The `listed` first `pids`, unless the listing failed or filled its room.
+#[cfg(any(target_os = "macos", test))]
+fn whole_list(pids: &[u32], listed: libc::c_int) -> Option<Vec<u32>> {
+    let listed = usize::try_from(listed).ok().filter(|n| *n < pids.len())?;
+    Some(pids[..listed].to_vec())
+}
+
+/// One that can't be asked is no proof that it ended, unless it was reaped since
+/// the listing.
+#[cfg(target_os = "macos")]
+fn runs_in(process: u32, _group: u32) -> bool {
+    // SAFETY: the call writes at most the size of the struct it is given.
+    unsafe {
+        let mut info: libc::proc_bsdshortinfo = std::mem::zeroed();
+        let size = std::mem::size_of_val(&info) as libc::c_int;
+        let into = std::ptr::from_mut(&mut info).cast();
+        let flavor = libc::PROC_PIDT_SHORTBSDINFO;
+        // The short one: the whole is refused of a setuid program (`ps`, `top`,
+        // `sudo`) that ended and was not reaped. 1: such ones are told of too.
+        // Without it, the un-reaped command itself is no process here.
+        if libc::proc_pidinfo(process as libc::pid_t, flavor, 1, into, size) == size {
+            info.pbsi_status != libc::SZOMB
+        } else {
+            *libc::__error() != libc::ESRCH
+        }
+    }
+}
+
+/// Nothing here says what runs in a group: its leader is what is known.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn listed(group: u32) -> Option<Vec<u32>> {
+    Some(vec![group])
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn runs_in(process: u32, _group: u32) -> bool {
+    !has_exited(process)
+}
+
+#[cfg(not(unix))]
+fn runs_in(_process: u32, _group: u32) -> bool {
+    true
+}
 
 /// The signal holding `pid` stopped, if it is stopped. `wait()` does not report
 /// a stop, so a stopped child otherwise looks like a running one. As with
@@ -233,6 +449,9 @@ pub(crate) fn pump_stdin(child: &mut tokio::process::Child, stdin: &Option<Strin
     }
 }
 
+/// Run a command and return what it printed. A `git --no-optional-locks` read,
+/// which is what the pages send again and again for a folder that is open,
+/// starts nothing the folder's settings name (see [`quiet_git`]).
 pub async fn run_to_completion(
     argv: &[String],
     cfg: &ShellConfig,
@@ -240,10 +459,35 @@ pub async fn run_to_completion(
     overrides: &ExecOverrides,
 ) -> Result<ExecOutcome, String> {
     let idle = Duration::from_millis(OUTPUT_IDLE_MS);
-    run_with_idle(argv, cfg, timeout_ms, overrides, idle).await
+    let Some(at) = quiet_git::look(argv) else {
+        return run_with_idle(argv, cfg, timeout_ms, overrides, idle).await;
+    };
+    let mut overrides = overrides.clone();
+    let stdin = overrides.stdin.take();
+    let env = overrides.env.get_or_insert_default();
+    env.extend(quiet_git::QUIET_ENV.map(|(key, value)| (key.to_string(), value.to_string())));
+    let list = quiet_git::listing(argv, at);
+    let listed = run_with_idle(&list, cfg, timeout_ms, &overrides, idle).await?;
+    // It fails where the read itself would: settings git cannot parse, a stop
+    // at the timeout.
+    if !matches!(listed.exit_code, Some(0 | 1)) {
+        return Ok(listed);
+    }
+    if listed.stdout_truncated {
+        return Err("git was not run: this repository has too many settings to list".into());
+    }
+    // shortcut: a filter, merge driver or hook added since the listing still
+    // runs, until git has a setting that switches all of them off at once.
+    let mut quiet = quiet_git::quieted(argv, at, &listed.stdout)?;
+    if let Some(list) = quiet_git::submodules(argv, at, &listed.stdout) {
+        let modules = run_with_idle(&list, cfg, timeout_ms, &overrides, idle).await?;
+        quiet.extend(quiet_git::left_out(&listed.stdout, &modules.stdout));
+    }
+    overrides.stdin = stdin;
+    run_with_idle(&quiet, cfg, timeout_ms, &overrides, idle).await
 }
 
-/// [`run_to_completion`] with the idle time as an argument, so a test picks
+/// Run `argv` as it is, with the idle time as an argument, so a test picks
 /// its own.
 async fn run_with_idle(
     argv: &[String],
@@ -439,6 +683,68 @@ fn host_exec_error(e: String) -> ExecError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_runs_only_when_every_process_was_seen_to_have_ended() {
+        const LONG: Duration = Duration::from_secs(60);
+        // `lists`, one after the other; the last one stays.
+        let any_runs = |lists: &[Option<&[u32]>], runs: &[u32]| {
+            let next = std::cell::Cell::new(0);
+            let list = || {
+                let n = next.replace((next.get() + 1).min(lists.len() - 1));
+                lists[n].map(<[u32]>::to_vec)
+            };
+            super::any_runs(list, |process| runs.contains(&process), LONG)
+        };
+        assert!(!any_runs(&[Some(&[])], &[]));
+        assert!(!any_runs(&[Some(&[7, 8])], &[9]));
+        assert!(any_runs(&[Some(&[7, 8])], &[8]));
+        assert!(any_runs(&[None], &[]), "they could not be listed");
+        // 7 started 8 and ended, and 8 then 9, each while the list was read.
+        let lists: [Option<&[u32]>; 3] = [Some(&[7]), Some(&[8]), Some(&[8, 9])];
+        assert!(any_runs(&lists[..2], &[8]));
+        assert!(any_runs(&lists, &[9]));
+        assert!(!any_runs(&lists, &[]));
+        assert!(any_runs(&[Some(&[7]), None], &[]));
+        // Processes that start faster than they are read.
+        let started = std::cell::Cell::new(0);
+        let list = || Some(vec![started.replace(started.get() + 1)]);
+        assert!(super::any_runs(list, |_| false, Duration::from_millis(20)));
+    }
+
+    /// However many wait, the processes are read once in a while for them all.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn who_waits_shares_a_look() {
+        let every = Duration::from_millis(50);
+        let me = unsafe { libc::getpgrp() } as u32;
+        let mut looks = Vec::new();
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_millis(220) {
+            let waiting = (0..50).map(|_| seen_running(me, every));
+            for (at, seen) in futures_util::future::join_all(waiting).await {
+                assert!(seen, "this test runs");
+                looks.push(at);
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let asked = looks.len();
+        looks.dedup();
+        let most = began.elapsed().as_millis() / every.as_millis() + 2;
+        assert!(looks.len() as u128 <= most, "{} of {asked}", looks.len());
+    }
+
+    /// What macOS answers of a group.
+    #[test]
+    fn a_list_that_failed_or_filled_its_room_is_none() {
+        let pids = [7, 8, 9, 0];
+        assert_eq!(whole_list(&pids, 0), Some(vec![]));
+        assert_eq!(whole_list(&pids, 2), Some(vec![7, 8]));
+        assert_eq!(whole_list(&pids, 3), Some(vec![7, 8, 9]));
+        assert_eq!(whole_list(&pids, 4), None, "there may be more");
+        assert_eq!(whole_list(&pids, 5), None);
+        assert_eq!(whole_list(&pids, -1), None, "it was not listed");
+    }
 
     fn test_cfg() -> ShellConfig {
         let mut c = ShellConfig {

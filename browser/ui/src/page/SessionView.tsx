@@ -263,7 +263,7 @@ export function SessionView({
   // Bumped when the tab wakes under us, so the screencast is started again
   // on the new page (see useLiveFrames).
   const [wakeToken, setWakeToken] = useState(0)
-  // The WebRTC live view when the worker offers it (live_view: webrtc).
+  // The WebRTC live view when the worker offers it (live_video).
   // The screencast runs until its frames are on screen (the first paint,
   // and the fallback if it fails), then stands down.
   const stream = useLiveStream(

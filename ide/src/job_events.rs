@@ -75,10 +75,12 @@ pub struct JobFinishedEvent {
     pub started_at_ms: u64,
     pub finished_at_ms: u64,
     pub duration_ms: u64,
-    /// `person` when a person stopped it: no crash, so don't start it again
-    /// unasked.
+    /// Who stopped a killed job, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<StoppedBy>,
+    /// Present when the person stopped the job: what the model is told of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl JobFinishedEvent {
@@ -96,6 +98,7 @@ impl JobFinishedEvent {
             finished_at_ms,
             duration_ms: finished_at_ms.saturating_sub(record.started_at_ms),
             stopped_by: record.stopped_by,
+            note: record.note().map(str::to_string),
         })
     }
 }
@@ -332,10 +335,8 @@ pub fn register_job_finished(iii: &IIIClient) {
             .description(
                 "Called when a shell::exec_bg background job reaches a terminal status \
                  (finished, killed, or failed); observers receive { job_id, argv, status, \
-                 exit_code, started_at_ms, finished_at_ms, duration_ms, stopped_by? }. \
-                 stopped_by: person means a person stopped it, so it did not crash. Observe \
-                 with args { job_id } to observe one job, or without args for every future \
-                 completion. \
+                 exit_code, started_at_ms, finished_at_ms, duration_ms }. Observe with args \
+                 { job_id } to observe one job, or without args for every future completion. \
                  An observer of one job added after the job finished receives its completion \
                  while the job is retained, from a call for that observer alone (metadata \
                  { for_observer: <observer id> }), delivered like every call. Each observer of \
@@ -471,7 +472,8 @@ mod tests {
             finalized,
             child: None,
             host_pid: None,
-            owner_session_id: None,
+            background: None,
+            origin: Default::default(),
         }))
     }
 
@@ -767,16 +769,6 @@ mod tests {
         // Output stays out of the payload; shell::status serves it.
         let payload = serde_json::to_value(&event).unwrap();
         assert!(payload.get("stdout").is_none());
-        assert!(payload.get("stopped_by").is_none(), "only when it was one");
-        let stopped = JobRecord {
-            stopped_by: Some(StoppedBy::Person),
-            ..record(JobStatus::Killed, Some(3_500))
-        };
-        let event = JobFinishedEvent::from_record(&stopped).unwrap();
-        assert_eq!(
-            serde_json::to_value(&event).unwrap()["stopped_by"],
-            "person"
-        );
     }
 
     // A clock that goes backwards between spawn and finalize must not

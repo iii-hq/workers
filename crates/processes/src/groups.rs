@@ -81,6 +81,24 @@ pub fn group_members(group: u32) -> Vec<u32> {
     }
 }
 
+/// Whether `pid` still runs, also when it's another user's; one that ended and
+/// waits for its parent doesn't.
+pub fn is_running(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::is_running(pid)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::is_running(pid)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use std::os::unix::process::CommandExt;
@@ -100,6 +118,8 @@ mod tests {
         assert_eq!(session(pid), session(std::process::id()));
         assert!(!leads_terminal(pid), "it leads a group, not a session");
         assert_eq!(group_members(pid), vec![pid]);
+        assert!(is_running(pid));
+        assert!(is_running(1), "another user's runs too");
         let key = group_key(pid).expect("its first process runs");
         assert_eq!(group_key(pid), Some(key.clone()));
         assert_ne!(group_key(std::process::id()), Some(key));
@@ -108,7 +128,7 @@ mod tests {
         // Ended, and not waited for: the system still has it in its group.
         let ended = (0..200).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(10));
-            group_members(pid).is_empty()
+            group_members(pid).is_empty() && !is_running(pid)
         });
         child.wait().unwrap();
         assert!(ended, "an ended process is not a member");

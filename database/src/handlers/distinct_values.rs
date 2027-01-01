@@ -154,6 +154,7 @@ pub async fn handle(
             sql,
             params,
             timeout_ms: req.timeout_ms,
+            show: None,
             record_history: false,
             max_rows: None,
         },

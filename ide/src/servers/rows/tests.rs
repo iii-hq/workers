@@ -13,6 +13,12 @@ struct Made {
     procs: Vec<ProcInfo>,
     env: HashMap<u32, Env>,
     group: HashMap<u32, u32>,
+    /// Where it isn't the group.
+    session: HashMap<u32, u32>,
+    /// Listed, and ended by now.
+    ended: HashSet<u32>,
+    /// The system doesn't say when they started, as macOS of another user's.
+    without_start: HashSet<u32>,
     terminals: HashSet<u32>,
     others: HashSet<u32>,
     listeners: Vec<SocketListener>,
@@ -32,13 +38,17 @@ impl Machine for Made {
         first.then(|| format!("{group}-1"))
     }
     fn session(&self, pid: u32) -> Option<u32> {
-        self.group(pid)
+        self.session.get(&pid).copied().or_else(|| self.group(pid))
+    }
+    fn is_running(&self, pid: u32) -> bool {
+        !self.ended.contains(&pid)
     }
     fn leads_terminal(&self, pid: u32) -> bool {
         self.terminals.contains(&pid)
     }
     fn start_token(&self, pid: u32) -> Option<u64> {
         let there = self.procs.iter().any(|proc| proc.pid == pid);
+        let there = there && !self.without_start.contains(&pid);
         there.then(|| u64::from(pid) * 10)
     }
     fn started_at_ms(&self, _: u32) -> Option<u64> {
@@ -277,8 +287,9 @@ fn what_cant_be_read_is_known_by_what_is_above_it() {
     made.roots.jobs = vec![JobRoot {
         pid: 200,
         start: Some(2000),
-        id: "project-script:chat:dev:Dev:0b1c".into(),
+        id: "script-1".into(),
         session: Some("chat".into()),
+        for_a_person: true,
     }];
     made.roots.terminals = vec![TerminalRoot {
         pid: 210,
@@ -287,7 +298,7 @@ fn what_cant_be_read_is_known_by_what_is_above_it() {
     let script = made.server(8000).unwrap();
     assert_eq!(script.session_id.as_deref(), Some("chat"));
     assert_eq!(script.from, Some(StartedBy::Script));
-    assert!(script.job_id.unwrap().starts_with("project-script:"));
+    assert_eq!(script.job_id.as_deref(), Some("script-1"));
     assert!(script.can_stop);
     let terminal = made.server(8001).unwrap();
     assert_eq!(terminal.session_id.as_deref(), Some("chat"));
@@ -314,6 +325,7 @@ fn a_number_that_changed_hands_names_no_job() {
             start,
             id: "job".into(),
             session: Some("chat".into()),
+            for_a_person: false,
         }];
         let servers = made.servers().into_iter();
         servers.map(|it| it.job_id.is_some()).collect::<Vec<_>>()
@@ -498,15 +510,22 @@ fn another_users_server_is_shown_and_cant_be_stopped() {
 /// Who else is in a server's group, as far as that can be read.
 #[test]
 fn a_group_has_strangers_only_when_it_is_known() {
-    for (env, of_another_chat, of_no_chat) in [
-        (Some(started_from("chat")), false, false),
-        (Some(agent_session("chat")), false, false),
-        (None, false, false),
-        (Some(started_from("other")), true, false),
-        (Some(Env::default()), false, true),
+    let ours = || Some(started_from("chat"));
+    let agents = || Some(agent_session("chat"));
+    for (server, env, of_another_chat, of_no_chat, unknown) in [
+        (ours(), ours(), false, false, false),
+        (ours(), agents(), false, false, false),
+        // In the session of the chat's command, so started by it.
+        (ours(), None, false, false, false),
+        (ours(), Some(started_from("other")), true, false, false),
+        (ours(), Some(Env::default()), false, true, false),
+        // An agent's own mark says nothing about who else is in there.
+        (agents(), agents(), false, false, false),
+        (agents(), None, false, false, true),
+        (agents(), ours(), false, false, false),
     ] {
         let mut made = Made::new();
-        made.runs(300, 1, 300, "node", Some(started_from("chat")));
+        made.runs(300, 1, 300, "node", server);
         made.listens(300, "127.0.0.1", 5173);
         made.runs(301, 1, 300, "sleep", env.clone());
         made.runs(302, 1, 302, "sleep", Some(started_from("elsewhere")));
@@ -515,10 +534,85 @@ fn a_group_has_strangers_only_when_it_is_known() {
         let strangers = Strangers {
             of_another_chat,
             of_no_chat,
+            unknown,
         };
         assert_eq!(found[0].strangers, strangers, "{env:?}");
         assert_eq!(found[0].server.ask_first, of_another_chat, "{env:?}");
     }
+}
+
+/// With no environment to read at all, a job of this worker says whose its session
+/// is, as long as the job's number still stands for it.
+#[test]
+fn a_job_speaks_for_all_in_its_session() {
+    for (session, start, unknown) in [("chat", 3000, false), ("chat", 1, true)] {
+        let mut made = Made::new();
+        made.runs(299, WORKER, 299, "sh", Some(agent_session("chat")));
+        made.runs(300, WORKER, 300, "sh", None);
+        made.runs(301, 299, 300, "node", None);
+        made.listens(301, "127.0.0.1", 5173);
+        made.roots.jobs.push(JobRoot {
+            id: "job".to_string(),
+            pid: 300,
+            start: Some(start),
+            session: Some(session.to_string()),
+            for_a_person: false,
+        });
+        let table = ProcTable::from_procs(made.procs.clone());
+        let found = found(&table, &made.listeners, &[], &made.roots, &made);
+        assert_eq!(found[0].server.session_id.as_deref(), Some("chat"));
+        assert_eq!(found[0].strangers.unknown, unknown, "{start}");
+    }
+}
+
+/// One that can't be read counts while it runs, also without a start, and not once
+/// it has ended, though its parent hasn't asked for it yet.
+#[test]
+fn an_unread_program_counts_for_as_long_as_it_runs() {
+    for (ended, unknown) in [(false, true), (true, false)] {
+        let mut made = Made::new();
+        made.runs(300, 1, 300, "node", Some(agent_session("chat")));
+        made.listens(300, "127.0.0.1", 5173);
+        made.runs(301, 300, 300, "helper", None);
+        made.without_start.extend((!ended).then_some(301));
+        made.ended.extend(ended.then_some(301));
+        let table = ProcTable::from_procs(made.procs.clone());
+        let found = found(&table, &made.listeners, &[], &made.roots, &made);
+        assert_eq!(found[0].strangers.unknown, unknown, "ended: {ended}");
+    }
+}
+
+/// A shell with job control gives each of its programs a group of its own, in the
+/// session of the command.
+#[test]
+fn the_command_that_began_the_session_speaks_for_its_groups() {
+    for (chat, unknown) in [("chat", false), ("other", true)] {
+        let mut made = Made::new();
+        made.runs(300, WORKER, 300, "sh", Some(started_from(chat)));
+        made.runs(301, 1, 301, "nginx", Some(agent_session("chat")));
+        made.runs(302, 301, 301, "nginx", None);
+        made.session.extend([(301, 300), (302, 300)]);
+        made.listens(301, "127.0.0.1", 8080);
+        let table = ProcTable::from_procs(made.procs.clone());
+        let found = found(&table, &made.listeners, &[], &made.roots, &made);
+        assert_eq!(found[0].server.session_id.as_deref(), Some("chat"));
+        assert_eq!(found[0].strangers.unknown, unknown, "{chat}");
+    }
+}
+
+/// Any program can write the mark for itself: that says nothing about the others.
+#[test]
+fn a_mark_that_a_program_gave_itself_speaks_for_nobody_else() {
+    let mut made = Made::new();
+    made.runs(300, 1, 300, "sh", Some(Env::default()));
+    made.runs(301, 300, 301, "node", Some(started_from("chat")));
+    made.runs(302, 300, 301, "helper", None);
+    made.session.extend([(301, 300), (302, 300)]);
+    made.listens(301, "127.0.0.1", 5173);
+    let table = ProcTable::from_procs(made.procs.clone());
+    let found = found(&table, &made.listeners, &[], &made.roots, &made);
+    assert_eq!(found[0].server.session_id.as_deref(), Some("chat"));
+    assert!(found[0].strangers.unknown);
 }
 
 #[test]
@@ -611,5 +705,19 @@ fn a_name_is_the_program_or_its_script_and_never_an_argument() {
     assert_eq!(name_of("app -p hunter2", &["app -p hunter2"]), "app");
     assert_eq!(name_of("app TOKEN=hunte", &["app"]), "app TOKEN");
     assert_eq!(name_of("(sd)", &["(sd)"]), "unknown program");
+    // Linux keeps 15 letters. The path has the rest, unless it's such a title.
+    let path = "/opt/bin/harness-integration";
+    assert_eq!(
+        name_of("harness-integra", &[path, "wait-for"]),
+        "harness-integration"
+    );
+    for title in [
+        "app-with-a-long-name hunter2",
+        "app-with-a-long\thunter2",
+        "app-with-a-long:hunter2",
+        "another-program",
+    ] {
+        assert_eq!(name_of("app-with-a-long", &[title]), "app-with-a-long");
+    }
     assert_eq!(name_of(&"x".repeat(90), &["x"]).len(), MAX_NAME_CHARS);
 }

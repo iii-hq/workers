@@ -14,6 +14,7 @@ use iii_sdk::protocol::{Activation, Caller};
 use serde_json::{Value, json};
 
 use super::*;
+use crate::background::{Background, Owner};
 use crate::config::{EnvConfig, ShellConfig};
 use crate::functions::{exec, exec_bg};
 use crate::jobs::{GAUGE_TEST_GUARD, HOST_SWEEP_TEST_GUARD, JobStatus, StoppedBy};
@@ -168,14 +169,23 @@ impl Bench {
 
     /// A background job of chat `session` that listens at `address`.
     async fn job(&self, session: &str, address: &str, more: &[&str]) -> (String, String) {
+        self.job_of(json!({ "session_id": session }), address, more)
+            .await
+    }
+
+    /// [`Self::job`], with `who` as the fields that say whose it is.
+    async fn job_of(&self, who: Value, address: &str, more: &[&str]) -> (String, String) {
         let report = self.report();
         let (command, args) = listener_command();
         let mut env = json!({ LISTEN: address, REPORT: report });
         for key in more {
             env[*key] = json!("1");
         }
-        let request = json!({ "command": command, "args": args, "env": env,
-            "cwd": self.folder.path(), "session_id": session });
+        let mut request = who;
+        request["command"] = json!(command);
+        request["args"] = json!(args);
+        request["env"] = env;
+        request["cwd"] = json!(self.folder.path());
         let started = exec_bg::handle(
             config(),
             no_engine(),
@@ -247,7 +257,8 @@ impl Bench {
         call: iii_sdk::InvocationCtx,
     ) -> Result<StopState, String> {
         // What the caller writes itself never counts.
-        let request = json!({ "id": id, "session_id": "a", "__harness_own_turn": "a" });
+        let request = json!({ "id": id, "session_id": "a", "__harness_session": "a",
+            "__harness_agent_call": true });
         iii_sdk::scope(
             call,
             self.servers
@@ -307,7 +318,7 @@ fn call_with(metadata: Option<Value>, baggage: Option<&str>) -> iii_sdk::Invocat
 
 /// As the harness's turn loop calls for chat `session`.
 fn own_turn(session: &str) -> Option<Value> {
-    Some(json!({ "__harness_session": session, "__harness_own_turn": session }))
+    Some(json!({ "__harness_session": session, "__harness_agent_call": true }))
 }
 
 async fn written(report: &Path) -> String {
@@ -490,8 +501,7 @@ async fn a_server_stays_with_its_chat_after_its_command_and_ends_once() {
     assert!(bench.at(server.port).await.is_none());
 }
 
-/// The same as a background job: it runs on while the server holds its output,
-/// but there is no command left for it to signal.
+/// The same as a background job: it runs on while the server holds its output.
 #[tokio::test]
 async fn a_server_whose_jobs_command_has_ended_is_asked_to_end_first() {
     let bench = Bench::new().await;
@@ -510,7 +520,7 @@ async fn a_server_whose_jobs_command_has_ended_is_asked_to_end_first() {
     let command = handle.lock().await.host_pid.unwrap();
     std::fs::write(&go, "").unwrap();
     until("the command has ended", || {
-        iii_processes::process_group(command).is_none()
+        !iii_processes::is_running(command)
     })
     .await;
     assert_eq!(bench.click(&found.id, false).await, Ok(StopState::Stopped));
@@ -518,9 +528,49 @@ async fn a_server_whose_jobs_command_has_ended_is_asked_to_end_first() {
     let asked = farewell(&report.to_string_lossy());
     assert!(Path::new(&asked).exists(), "it was ended without a word");
     let record = finished(&job).await;
-    assert_eq!(record.status, JobStatus::Killed);
-    assert_eq!(record.stopped_by, Some(StoppedBy::Person));
+    assert_eq!(record.stopped_by, Some(StoppedBy::User));
+    assert!(record.note().is_some(), "its agent isn't told");
     jobs::JOBS.map.lock().await.remove(&job);
+}
+
+/// `npm run dev &` as an agent's background job: the job is over for the agent, and
+/// the server it left is still the job's, here as in the Chat.
+#[tokio::test]
+async fn a_server_that_a_finished_job_left_is_stopped_as_in_the_chat() {
+    let bench = Bench::new().await;
+    let report = bench.report();
+    let job = bench
+        .shell_job(
+            r#""$0" "$@" >/dev/null 2>&1 &"#,
+            json!({ LISTEN: "127.0.0.1:0", REPORT: report }),
+        )
+        .await;
+    let server = running(&written(&report).await);
+    let record = finished(&job).await;
+    assert_eq!(
+        (record.status, record.stopped_by),
+        (JobStatus::Finished, None)
+    );
+
+    let found = bench.at(server.port).await.unwrap();
+    assert_eq!(found.session_id.as_deref(), Some("a"));
+    assert_eq!(found.job_id.as_deref(), Some(job.as_str()));
+    assert_eq!(bench.click(&found.id, false).await, Ok(StopState::Stopped));
+    assert!(!runs(server.pid));
+
+    let handle = jobs::get(&job).await.unwrap();
+    for _ in 0..1_000 {
+        if handle.lock().await.ended_at_ms().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    jobs::JOBS.map.lock().await.remove(&job);
+    let handle = handle.lock().await;
+    assert!(handle.ended_at_ms().is_some(), "nothing of it runs");
+    assert_eq!(handle.record.status, JobStatus::Finished);
+    assert_eq!(handle.record.stopped_by, Some(StoppedBy::User));
+    assert_eq!(handle.record.note(), Some(jobs::LEFT_STOPPED_BY_USER_NOTE));
 }
 
 /// A program opened the port, handed it to one in another group and lives on
@@ -593,9 +643,9 @@ async fn stop_ends_one_server_with_what_it_started_and_says_who_asked() {
     );
     let record = finished(&first_job).await;
     assert_eq!(record.status, JobStatus::Killed);
-    assert_eq!(record.stopped_by, Some(StoppedBy::Person));
+    assert_eq!(record.stopped_by, Some(StoppedBy::User));
 
-    // By its own agent: no person did.
+    // By its own agent: no person did, and it has nothing to be told.
     let id = bench.at(second.port).await.unwrap().id;
     assert_eq!(
         bench.stop_own(&id, own_turn("a")).await,
@@ -604,7 +654,8 @@ async fn stop_ends_one_server_with_what_it_started_and_says_who_asked() {
     assert!(!runs(second.pid) && !runs(second.child));
     let record = finished(&second_job).await;
     assert_eq!(record.status, JobStatus::Killed);
-    assert_eq!(record.stopped_by, None);
+    assert_eq!(record.stopped_by, Some(StoppedBy::Agent));
+    assert_eq!(record.note(), None);
     for job in [first_job, second_job] {
         jobs::JOBS.map.lock().await.remove(&job);
     }
@@ -710,6 +761,46 @@ async fn an_agent_doesnt_end_what_others_have_in_its_servers_group() {
     }
 }
 
+/// A page starts a project's script for a person: it is shown with the chat, and
+/// isn't the chat's own. A chat that makes the call itself is believed first.
+#[tokio::test]
+async fn a_page_says_which_chat_it_starts_a_command_for() {
+    let bench = Bench::new().await;
+    for (who, chat, from, owner) in [
+        (
+            json!({ "started_for": " a " }),
+            Some("a"),
+            Some(StartedBy::Script),
+            None,
+        ),
+        (
+            json!({ "started_for": "b", "session_id": "a" }),
+            Some("a"),
+            Some(StartedBy::Agent),
+            Some("a"),
+        ),
+        (json!({ "started_for": " " }), None, None, None),
+    ] {
+        let (job, server) = bench.job_of(who.clone(), "127.0.0.1:0", &[]).await;
+        let server = bench.at(running(&server).port).await.unwrap();
+        let running = jobs::running_on_host().await;
+        let running = running.iter().find(|it| it.id == job).unwrap();
+        let stopped = bench.click(&server.id, true).await;
+        let record = finished(&job).await;
+        jobs::JOBS.map.lock().await.remove(&job);
+        // Also a job nobody owns, whose task hears of no stop.
+        assert_eq!(record.status, JobStatus::Killed, "{who}");
+        assert_eq!(record.stopped_by, Some(StoppedBy::User), "{who}");
+        assert_eq!(server.session_id.as_deref(), chat, "{who}");
+        assert_eq!(server.from, from, "{who}");
+        assert_eq!(server.job_id.as_deref(), Some(job.as_str()), "{who}");
+        assert_eq!(running.session_id.as_deref(), owner, "{who}");
+        let by_page = chat.filter(|_| owner.is_none());
+        assert_eq!(running.origin.started_for.as_deref(), by_page, "{who}");
+        assert_eq!(stopped, Ok(StopState::Stopped), "{who}");
+    }
+}
+
 /// An agent may observe, and the event is the same for everybody.
 #[tokio::test]
 async fn no_event_says_which_chat_a_server_belongs_to() {
@@ -752,7 +843,8 @@ async fn no_event_says_which_chat_a_server_belongs_to() {
     }
 }
 
-/// A server that doesn't listen to SIGTERM is ended after three seconds.
+/// A server that doesn't listen to SIGTERM is ended after three seconds, by the
+/// job's task, which leaves it half a second in a test.
 #[tokio::test]
 async fn one_that_doesnt_want_to_end_is_ended() {
     let bench = Bench::new().await;
@@ -761,9 +853,9 @@ async fn one_that_doesnt_want_to_end_is_ended() {
     let id = bench.at(server.port).await.unwrap().id;
     let started = std::time::Instant::now();
     assert_eq!(bench.click(&id, false).await, Ok(StopState::Stopped));
-    assert!(started.elapsed() >= Duration::from_secs(3));
+    assert!(started.elapsed() >= Duration::from_millis(500));
     assert!(!runs(server.pid));
-    assert_eq!(finished(&job).await.stopped_by, Some(StoppedBy::Person));
+    assert_eq!(finished(&job).await.stopped_by, Some(StoppedBy::User));
     jobs::JOBS.map.lock().await.remove(&job);
 }
 
@@ -794,26 +886,7 @@ async fn one_that_replaces_itself_is_ended_with_its_replacement() {
     assert_ne!(next, 0, "it left one in its place");
     assert_eq!(stopped, Ok(StopState::Stopped));
     assert!(!still, "the replacement still has the port");
-    assert_eq!(record.stopped_by, Some(StoppedBy::Person));
-}
-
-/// Its command has ended, and somebody asks before its record is finished.
-#[tokio::test]
-async fn a_job_that_ended_by_itself_was_stopped_by_nobody() {
-    let bench = Bench::new().await;
-    // What it started holds its output a little longer.
-    let job = bench.shell_job("sleep 1 &", json!({})).await;
-    let handle = jobs::get(&job).await.unwrap();
-    let command = handle.lock().await.host_pid.unwrap();
-    until("the command has ended", || {
-        iii_processes::process_group(command).is_none()
-    })
-    .await;
-    assert!(!jobs::request_end(&job, command, true).await);
-    let record = finished(&job).await;
-    jobs::JOBS.map.lock().await.remove(&job);
-    assert_eq!(record.status, JobStatus::Finished);
-    assert_eq!(record.stopped_by, None);
+    assert_eq!(record.stopped_by, Some(StoppedBy::User));
 }
 
 /// A job's command has ended, its output is still collected, and its number is
@@ -825,6 +898,11 @@ async fn a_server_that_got_a_jobs_number_is_not_the_jobs() {
     let server = running(&written(&report).await);
     let start = iii_processes::start_token(server.pid).unwrap();
     let job = "job-whose-number-was-given-away";
+    let owner = Owner {
+        session_id: "a".to_string(),
+        ..Owner::default()
+    };
+    let owned = Background::new(owner, job, true, jobs::now_ms(), &["sh".to_string()]);
     let handle = jobs::JobHandle {
         record: jobs::JobRecord {
             id: job.to_string(),
@@ -842,29 +920,29 @@ async fn a_server_that_got_a_jobs_number_is_not_the_jobs() {
         finalized: false,
         child: None,
         host_pid: Some(server.pid),
-        owner_session_id: Some("a".to_string()),
+        background: Some(owned),
+        origin: jobs::Origin {
+            start: Some(start - 1),
+            started_for: None,
+        },
     };
     let reserved = jobs::try_reserve_and_insert(handle, usize::MAX).await;
-    let (signals, requests) = jobs::register_kill_signal(job, Some(start - 1));
-    // As when the command has ended.
-    drop(requests);
 
     let found = bench.at(server.port).await.unwrap();
     // One who read the list before still names the job.
-    let credited = jobs::unfinished(job, server.pid).await.is_some();
+    let credited = jobs::running_in_group(job, server.pid).await.is_some();
     let stopped = bench.click(&found.id, true).await;
     if runs(server.pid) {
         end_now(server.pid);
     }
     hand.wait().unwrap();
-    jobs::unregister_kill_signal(job);
-    jobs::JOBS.map.lock().await.remove(job);
+    let handle = jobs::JOBS.map.lock().await.remove(job).unwrap();
     drop(reserved);
 
     assert_eq!(found.job_id, None);
     assert!(!credited);
     assert_eq!(stopped, Ok(StopState::Stopped));
-    assert!(!signals.asked_to_end.load(Ordering::Relaxed));
+    assert_eq!(handle.lock().await.record.stopped_by, None);
 }
 
 /// The first answer to a new observer, and a change: both wait for a round in
@@ -1031,11 +1109,13 @@ async fn an_agent_stops_what_its_own_chat_started_and_nothing_else() {
     let own = bench.at(a.port).await.unwrap().id;
     let other = bench.at(b.port).await.unwrap().id;
     let unmarked = bench.at(hand_made.port).await.unwrap().id;
-    // Only the harness's turn loop sets the mark `stop-own` goes by.
+    // A call for the chat, but not its agent's own; and an agent's of no chat.
     for metadata in [
         None,
         Some(json!({ "__harness_session": "a" })),
-        Some(json!({ "__harness_own_turn": "" })),
+        Some(json!({ "__harness_session": "a", "__harness_agent_call": "true" })),
+        Some(json!({ "__harness_agent_call": true })),
+        Some(json!({ "__harness_session": "", "__harness_agent_call": true })),
     ] {
         let refused = bench.stop_own(&own, metadata).await;
         assert_eq!(refused, Err("no_chat".to_string()));

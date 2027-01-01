@@ -34,6 +34,8 @@ Every function call becomes a `FunctionCallMessage` (see [`../web/src/types/chat
 2. **Body** — depends on lifecycle and whether a custom renderer returned a node.
 3. **Pending bar** — approve / deny / always-allow (owned by FCM, never by your renderer).
 
+While a call waits for approval, FCM also writes its whole function id under the header, open or collapsed, and marks a title the agent wrote with "Agent says:". Your preview adds to that; it doesn't have to name the function.
+
 The default body is two `ValuePane`s (request + response) with `JsonHighlight`. A custom renderer **opts in** by returning a React node from `tryRender` / `tryRenderPreview`. If it returns `null`, FCM silently shows the JSON fallback. This is the core contract: **a renderer never has to handle a shape it doesn't recognize — just return `null`.**
 
 ---
@@ -99,6 +101,7 @@ interface FunctionCallMessage extends BaseMessage {
   pendingApproval?: boolean
   functionCallId?: string  // iii function_call_id — for approval::resolve
   sessionId?: string       // iii session_id — paired with functionCallId
+  pendingAt?: number       // when the gate held the call — an answer names the hold with it
 }
 ```
 
@@ -106,7 +109,7 @@ The lifecycle flags drive what your renderer should return:
 
 | State | Flags | What the custom UI should do |
 |-------|-------|------------------------------|
-| **Pending approval** | `pendingApproval: true` | Return your compact preview from `tryRenderPreview`; return `null` from `tryRender`. FCM keeps the approve/deny bar. |
+| **Pending approval** | `pendingApproval: true` | Return your compact preview from `tryRenderPreview`; return `null` from `tryRender`. FCM keeps the approve/deny bar and offers "Show raw" for what your preview leaves out, the values your `redactRaw` hides included. |
 | **Running** | `running: true`, not pending | `tryRender` with the `running` flag — same shell as done, body shows a muted `executing…` shimmer. |
 | **Done** | neither flag | `tryRender` returns success UI; FCM wraps it in **terminal** (default) + **raw json** tabs when non-null. |
 | **Failed** | `output` carries an error | Detect and return error UI from `tryRender` **before** success parsing (see [error shapes](#43-structured-function-errors-sandboxerrorwire)). |
@@ -225,7 +228,7 @@ Export a single `FunctionView` object. Every family today exposes the same surfa
 | `is<Family>Function(id)` | FCM routing (label + chains) | Match against an explicit `Set` of ids — never a broad regex. The name can reflect the subset you handle (e.g. `isEngineListFunction`). |
 | `tryRender(message)` | Not pending; running or done | `ReactNode \| null`. Check errors first, then `switch (functionId)`. |
 | `tryRenderRunning` | (alias) | Set to `tryRender`; running state lives inside each view via the `running` prop. |
-| `tryRenderPreview(message)` | `pendingApproval` | Compact approval UI; `null` -> FCM shows request JSON. Return `null` if the request JSON is already a fine preview (see `directory`). |
+| `tryRenderPreview(message)` | `pendingApproval` | Compact approval UI; `null` -> FCM shows request JSON. Return `null` if the request JSON is already a fine preview (see `directory`). FCM also shows the request JSON when your component draws no text or crashes. A request with a `content` list is shown as JSON. |
 | `<Family>FunctionIdLabel` | Header | Optional. Dim the `family::` prefix, emphasize the tail. |
 
 Canonical `tryRender` skeleton (from [`web/index.tsx`](../web/src/components/chat/web/index.tsx)):
@@ -477,8 +480,11 @@ Custom renderers interact with these derived flags in [`FunctionCallCard.tsx`](.
 ```tsx
 const hasCustomTerminal = customTerminal != null
 // The settled (done) body renders its own request/response panes.
+// `previewDrawn`: the preview put text on the page. `inputExcerpt`: `input` is
+// what the approval gate holds, since the transcript has other arguments or none.
+// Arguments the transcript has are then behind "Show what the agent wrote".
 const showRequestPaneAbove = pending
-  ? !customPreview
+  ? !customPreview || !previewDrawn || !!message.inputExcerpt
   : running
     ? !hasCustomTerminal && streamingTail === undefined
     : false
@@ -488,7 +494,8 @@ Which resolve to:
 
 | Case | Request pane above | Running slot | Done body |
 |------|--------------------|--------------|-----------|
-| Pending + preview | hidden | — | — |
+| Pending + preview | hidden, behind "Show raw" | — | — |
+| Pending + preview that draws nothing, or the gate's copy of the request | shown | — | — |
 | Pending, no preview | shown | — | — |
 | Running + custom | hidden | custom | — |
 | Running, no custom | shown (hidden while arguments are still streaming) | response JSON | — |

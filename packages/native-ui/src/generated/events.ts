@@ -30,6 +30,8 @@ export const EVENTS = {
   check: 26,
   time: 27,
   play: 28,
+  drag: 29,
+  step: 30,
 } as const
 
 export type EventName = keyof typeof EVENTS
@@ -64,4 +66,6 @@ export const EVENT_PROPS: Readonly<Record<string, number>> = {
   onCheck: 26,
   onTime: 27,
   onPlay: 28,
+  onDrag: 29,
+  onStep: 30,
 }

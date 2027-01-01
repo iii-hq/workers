@@ -211,6 +211,17 @@
           "maximum": 500.0,
           "minimum": 1.0,
           "type": "integer"
+        },
+        "reset_on_return": {
+          "description": "Postgres: reset a connection's session (settings, role, locks, temporary tables) right after a write or a transaction, while nobody waits. `false`, the default, resets it when the next call draws it, and that call waits. Either way no call sees what another one left.",
+          "type": "boolean"
+        },
+        "statement_cache": {
+          "description": "Postgres: how many statements each connection keeps prepared, so that the server does not parse and plan them for every call (at most 1000). `0`, the default, keeps none. Leave it at `0` behind a pooler in transaction mode (PgBouncer, Supavisor): it may run a statement of another client instead.",
+          "format": "uint32",
+          "maximum": 1000.0,
+          "minimum": 0.0,
+          "type": "integer"
         }
       },
       "type": "object"

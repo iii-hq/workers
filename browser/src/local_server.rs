@@ -168,6 +168,8 @@ struct Waiting {
 #[derive(Debug, Default)]
 struct State {
     asked: Option<Server>,
+    /// An agent's wait ends when a person takes the page, even briefly.
+    holds: Option<u64>,
     /// Goes up whenever a wait begins or is called off; whoever tries for an
     /// earlier one stops.
     turn: u64,
@@ -239,16 +241,27 @@ impl State {
 #[derive(Debug, Default)]
 pub struct AwaitedServers(Mutex<HashMap<String, State>>);
 
+impl Sessions {
+    pub(crate) fn await_server(&self, tab: &Tab, url: &str, by_person: bool) {
+        let server = Server::of(url).filter(|_| tab.shares_localhost());
+        let holds = (!by_person).then(|| self.read_holds(|h| h.times_for(&tab.id)));
+        let mut tabs = self.awaited.lock();
+        let state = tabs.entry(tab.id.clone()).or_default();
+        state.ask(server);
+        state.holds = holds;
+    }
+
+    pub(crate) fn may_retry(&self, id: &str) -> bool {
+        let holds = self.awaited.lock().get(id).and_then(|state| state.holds);
+        holds.is_none_or(|times| {
+            self.read_holds(|h| !h.is_held(id) && !h.came_since(Some(id), times))
+        })
+    }
+}
+
 impl AwaitedServers {
     fn lock(&self) -> MutexGuard<'_, HashMap<String, State>> {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    /// Somebody tells the tab to open `url`. Call it before the navigation:
-    /// it ends the wait for another address.
-    pub fn asked(&self, tab: &Tab, url: &str) {
-        let server = Server::of(url).filter(|_| tab.shares_localhost());
-        self.lock().entry(tab.id.clone()).or_default().ask(server);
     }
 
     /// The tab's top document is now at `url`, or was refused there. When a
@@ -364,7 +377,7 @@ struct LiveTab {
 
 impl WaitingTab for LiveTab {
     fn allowed(&self, url: &str) -> bool {
-        allowed(&self.sessions.config.load(), url)
+        self.sessions.may_retry(&self.session.id) && allowed(&self.sessions.config.load(), url)
     }
 
     async fn listens(&self, server: &Server) -> bool {
@@ -379,7 +392,7 @@ impl WaitingTab for LiveTab {
             return Opened::Refused;
         }
         let config = self.sessions.config.load_full();
-        if !allowed(&config, url) {
+        if !self.allowed(url) || session.asks().count() != 0 {
             return Opened::Over;
         }
         let allow_http = config.allowed_schemes.iter().any(|s| s == "http");
@@ -396,8 +409,7 @@ impl WaitingTab for LiveTab {
     }
 
     async fn tell(&self) {
-        let live = self.sessions.get(&self.session.id).is_some();
-        self.sessions.emit_updated(&self.session.tab, live).await;
+        self.sessions.emit_updated(&self.session.tab).await;
     }
 }
 

@@ -92,10 +92,11 @@ pub fn same_user(pid: u32) -> bool {
 }
 
 /// Field `index` after the name in `/proc/<pid>/stat`, `0` being the state.
-/// The name may hold spaces and parentheses, so the fields are counted after
-/// its closing one.
+/// The name may hold anything, also spaces, parentheses and bytes that are no
+/// text, so the fields are counted after its closing parenthesis.
 fn stat_field(pid: u32, index: usize) -> Option<String> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let stat = String::from_utf8_lossy(&stat);
     let (_, rest) = stat.rsplit_once(')')?;
     rest.split_whitespace().nth(index).map(str::to_string)
 }
@@ -127,11 +128,12 @@ fn pids() -> impl Iterator<Item = u32> {
 /// for yet.
 pub fn group_members(group: u32) -> Vec<u32> {
     pids()
-        .filter(|pid| {
-            super::process_group(*pid) == Some(group)
-                && stat_field(*pid, 0).is_some_and(|state| state != "Z" && state != "X")
-        })
+        .filter(|pid| super::process_group(*pid) == Some(group) && is_running(*pid))
         .collect()
+}
+
+pub fn is_running(pid: u32) -> bool {
+    stat_field(pid, 0).is_some_and(|state| state != "Z" && state != "X")
 }
 
 /// Who holds each socket of `live`, as far as it can be read. Looks at the
@@ -371,6 +373,34 @@ mod tests {
             None
         );
         assert!(start_ticks(std::process::id()).is_some_and(|ticks| ticks > 0));
+    }
+
+    #[test]
+    fn a_program_whose_name_is_no_text_is_read_like_any_other() {
+        use std::os::unix::ffi::OsStringExt;
+        use std::os::unix::process::CommandExt;
+
+        let folder = std::env::temp_dir().join(format!("processes-no-text-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        // The system names a program by its file.
+        let program = folder.join(std::ffi::OsString::from_vec(b"x) \xff\xfe (".to_vec()));
+        std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();
+        let mut child = std::process::Command::new(&program)
+            .arg0("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let name = std::fs::read(format!("/proc/{pid}/comm")).unwrap();
+        let read = (parent(pid), is_running(pid), group_members(pid));
+        let start = start_ticks(pid);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(String::from_utf8(name).is_err(), "its name is text");
+        assert_eq!(read, (Some(std::process::id()), true, vec![pid]));
+        assert!(start.is_some_and(|ticks| ticks > 0));
     }
 
     #[test]

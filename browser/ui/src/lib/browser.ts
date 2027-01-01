@@ -473,6 +473,18 @@ export function pinLabel(evt: BrowserPickedEvent): string {
 
 const ROOT_TAGS = new Set(['html', 'body', 'head'])
 
+/**
+ * What a person does on this page. Agents call the same functions, and are kept
+ * out of a page that a person took for themselves.
+ */
+function asPerson<T>(
+  iii: ExtensionIii,
+  functionId: string,
+  payload: Record<string, unknown>,
+): Promise<T> {
+  return iii.call<T>(functionId, { ...payload, by: 'person' })
+}
+
 export async function listBrowserSessions(
   iii: ExtensionIii,
 ): Promise<BrowserSessionInfo[]> {
@@ -498,7 +510,7 @@ export async function startBrowserSession(
     conversationId?: string | null
   } = {},
 ): Promise<BrowserSessionStart | null> {
-  const res = await iii.call<unknown>(BROWSER_SESSIONS_START_FUNCTION_ID, {
+  const res = await asPerson<unknown>(iii, BROWSER_SESSIONS_START_FUNCTION_ID, {
     ...(options.url ? { url: options.url } : {}),
     ...(options.incognito ? { incognito: true } : {}),
     // A tab a surface opens on purpose (the page's new-tab button, "Open
@@ -514,7 +526,7 @@ export async function stopBrowserSession(
   iii: ExtensionIii,
   sessionId: string,
 ): Promise<void> {
-  await iii.call(BROWSER_SESSIONS_STOP_FUNCTION_ID, {
+  await asPerson(iii, BROWSER_SESSIONS_STOP_FUNCTION_ID, {
     session_id: sessionId,
   })
 }
@@ -538,7 +550,7 @@ export async function navigateBrowser(
   sessionId: string,
   url: string,
 ): Promise<BrowserNavigateResult | null> {
-  const res = await iii.call<unknown>(BROWSER_NAVIGATE_FUNCTION_ID, {
+  const res = await asPerson<unknown>(iii, BROWSER_NAVIGATE_FUNCTION_ID, {
     session_id: sessionId,
     url,
   })
@@ -551,7 +563,7 @@ export async function controlBrowserHistory(
   sessionId: string,
   action: 'back' | 'forward' | 'reload',
 ): Promise<BrowserHistoryResult | null> {
-  const res = await iii.call<unknown>(BROWSER_HISTORY_FUNCTION_ID, {
+  const res = await asPerson<unknown>(iii, BROWSER_HISTORY_FUNCTION_ID, {
     session_id: sessionId,
     action,
   })
@@ -571,7 +583,7 @@ export async function takeBrowserScreenshot(
   iii: ExtensionIii,
   sessionId: string,
 ): Promise<BrowserScreenshot | null> {
-  const res = await iii.call<unknown>(BROWSER_SCREENSHOT_FUNCTION_ID, {
+  const res = await asPerson<unknown>(iii, BROWSER_SCREENSHOT_FUNCTION_ID, {
     session_id: sessionId,
   })
   return parseScreenshotOutput(res)
@@ -589,7 +601,7 @@ export async function clickBrowserAt(
   y: number,
   options: BrowserClickOptions = {},
 ): Promise<void> {
-  await iii.call(BROWSER_ACT_FUNCTION_ID, {
+  await asPerson(iii, BROWSER_ACT_FUNCTION_ID, {
     session_id: sessionId,
     action: 'click',
     x,
@@ -606,7 +618,7 @@ export async function scrollBrowserAt(
   y: number,
   deltaY: number,
 ): Promise<void> {
-  await iii.call(BROWSER_ACT_FUNCTION_ID, {
+  await asPerson(iii, BROWSER_ACT_FUNCTION_ID, {
     session_id: sessionId,
     action: 'scroll',
     x,
@@ -620,7 +632,7 @@ export async function typeBrowserText(
   sessionId: string,
   text: string,
 ): Promise<void> {
-  await iii.call(BROWSER_ACT_FUNCTION_ID, {
+  await asPerson(iii, BROWSER_ACT_FUNCTION_ID, {
     session_id: sessionId,
     action: 'type',
     text,
@@ -632,7 +644,7 @@ export async function pressBrowserKey(
   sessionId: string,
   key: string,
 ): Promise<void> {
-  await iii.call(BROWSER_ACT_FUNCTION_ID, {
+  await asPerson(iii, BROWSER_ACT_FUNCTION_ID, {
     session_id: sessionId,
     action: 'press',
     key,
@@ -738,7 +750,7 @@ export async function readBrowserConsole(
   sessionId: string,
   options: BrowserConsoleReadOptions = {},
 ): Promise<BrowserConsoleRead | null> {
-  const res = await iii.call<unknown>(BROWSER_CONSOLE_READ_FUNCTION_ID, {
+  const res = await asPerson<unknown>(iii, BROWSER_CONSOLE_READ_FUNCTION_ID, {
     session_id: sessionId,
     ...(options.pattern ? { pattern: options.pattern } : {}),
     ...(options.level ? { level: options.level } : {}),
@@ -761,7 +773,7 @@ export async function readBrowserNetwork(
   sessionId: string,
   options: BrowserNetworkReadOptions = {},
 ): Promise<BrowserNetworkRead | null> {
-  const res = await iii.call<unknown>(BROWSER_NETWORK_READ_FUNCTION_ID, {
+  const res = await asPerson<unknown>(iii, BROWSER_NETWORK_READ_FUNCTION_ID, {
     session_id: sessionId,
     ...(options.pattern ? { pattern: options.pattern } : {}),
     ...(options.failedOnly ? { failed_only: true } : {}),
@@ -826,7 +838,7 @@ export async function findInBrowserPage(
   action: BrowserFindAction = 'search',
   caseSensitive = false,
 ): Promise<BrowserFindResult> {
-  const res = await iii.call<unknown>(BROWSER_FIND_IN_PAGE_FUNCTION_ID, {
+  const res = await asPerson<unknown>(iii, BROWSER_FIND_IN_PAGE_FUNCTION_ID, {
     session_id: sessionId,
     query,
     action,
@@ -850,7 +862,7 @@ export async function zoomBrowserPage(
   action: BrowserZoomAction,
   level?: number,
 ): Promise<number> {
-  const res = await iii.call<unknown>(BROWSER_ZOOM_FUNCTION_ID, {
+  const res = await asPerson<unknown>(iii, BROWSER_ZOOM_FUNCTION_ID, {
     session_id: sessionId,
     action,
     ...(level !== undefined ? { level } : {}),
@@ -873,7 +885,7 @@ export async function printBrowserPageToPdf(
   iii: ExtensionIii,
   sessionId: string,
 ): Promise<BrowserPdf> {
-  const res = await iii.call<unknown>(BROWSER_PDF_FUNCTION_ID, {
+  const res = await asPerson<unknown>(iii, BROWSER_PDF_FUNCTION_ID, {
     session_id: sessionId,
   })
   const parsed = pdfSchema.safeParse(res)
@@ -953,7 +965,7 @@ export async function clearBrowserData(
   iii: ExtensionIii,
   sessionId: string,
 ): Promise<string[]> {
-  const res = await iii.call<unknown>(BROWSER_CLEAR_DATA_FUNCTION_ID, {
+  const res = await asPerson<unknown>(iii, BROWSER_CLEAR_DATA_FUNCTION_ID, {
     session_id: sessionId,
   })
   return clearDataSchema.safeParse(res).success
@@ -972,7 +984,7 @@ const clearBrowserDataSchema = z.object({
 export async function clearAllBrowserData(
   iii: ExtensionIii,
 ): Promise<{ closedPages: number; profileDir: string }> {
-  const res = await iii.call<unknown>(BROWSER_CLEAR_BROWSER_DATA_FUNCTION_ID, {})
+  const res = await asPerson<unknown>(iii, BROWSER_CLEAR_BROWSER_DATA_FUNCTION_ID, {})
   const parsed = clearBrowserDataSchema.safeParse(res)
   if (!parsed.success) throw new Error('clear browser data returned an unexpected shape')
   return { closedPages: parsed.data.closed_pages, profileDir: parsed.data.profile_dir }
@@ -1040,7 +1052,7 @@ export async function removeBrowserDownload(
   sessionId: string,
   guid: string,
 ): Promise<void> {
-  await iii.call(BROWSER_DOWNLOAD_REMOVE_FUNCTION_ID, {
+  await asPerson(iii, BROWSER_DOWNLOAD_REMOVE_FUNCTION_ID, {
     session_id: sessionId,
     guid,
   })
@@ -1062,7 +1074,7 @@ export async function resizeBrowser(
   height: number,
   options: { deviceScaleFactor?: number; mobile?: boolean; fit?: boolean } = {},
 ): Promise<{ width: number; height: number } | null> {
-  const res = await iii.call<unknown>(BROWSER_RESIZE_FUNCTION_ID, {
+  const res = await asPerson<unknown>(iii, BROWSER_RESIZE_FUNCTION_ID, {
     session_id: sessionId,
     width: Math.round(width),
     height: Math.round(height),
@@ -1099,7 +1111,7 @@ export async function listBrowserCookies(
   iii: ExtensionIii,
   sessionId: string,
 ): Promise<BrowserCookie[]> {
-  const res = await iii.call<unknown>(BROWSER_COOKIES_LIST_FUNCTION_ID, {
+  const res = await asPerson<unknown>(iii, BROWSER_COOKIES_LIST_FUNCTION_ID, {
     session_id: sessionId,
   })
   return cookiesListSchema.safeParse(res).success
@@ -1112,7 +1124,7 @@ export async function setBrowserCookies(
   sessionId: string,
   cookies: BrowserCookie[],
 ): Promise<number> {
-  const res = await iii.call<unknown>(BROWSER_COOKIES_SET_FUNCTION_ID, {
+  const res = await asPerson<unknown>(iii, BROWSER_COOKIES_SET_FUNCTION_ID, {
     session_id: sessionId,
     cookies,
   })
@@ -1124,7 +1136,7 @@ export async function clearBrowserCookies(
   iii: ExtensionIii,
   sessionId: string,
 ): Promise<void> {
-  await iii.call(BROWSER_COOKIES_CLEAR_FUNCTION_ID, {
+  await asPerson(iii, BROWSER_COOKIES_CLEAR_FUNCTION_ID, {
     session_id: sessionId,
   })
 }
@@ -1227,7 +1239,7 @@ export async function confirmBrowserHandoff(
   sessionId: string,
   handoffId: string,
 ): Promise<boolean> {
-  const res = await iii.call<{ ok?: unknown } | null>(BROWSER_HANDOFF_CONFIRM_FUNCTION_ID, {
+  const res = await asPerson<{ ok?: unknown } | null>(iii, BROWSER_HANDOFF_CONFIRM_FUNCTION_ID, {
     session_id: sessionId,
     handoff_id: handoffId,
   })

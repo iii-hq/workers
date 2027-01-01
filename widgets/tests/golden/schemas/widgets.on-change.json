@@ -1,0 +1,58 @@
+{
+  "description": "One call each time a widget is written or removed. Observe it and filter on input.widget_id or input.session_id, then open the widget again. An app that draws widgets observes it for as long as it is connected, with args { draws }. Private: only the widgets worker calls it.",
+  "function_id": "widgets::on-change",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "removed": {
+        "type": "boolean"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "version": {
+        "description": "The one it is at now, or was at when it was removed.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "widget_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "version",
+      "widget_id"
+    ],
+    "title": "Changed",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "removed": {
+        "type": "boolean"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "version": {
+        "description": "The one it is at now, or was at when it was removed.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "widget_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "version",
+      "widget_id"
+    ],
+    "title": "Changed",
+    "type": "object"
+  }
+}

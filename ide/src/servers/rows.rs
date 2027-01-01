@@ -25,12 +25,13 @@ use std::path::Path;
 
 use iii_processes::{
     ForeignPort, ProcInfo, ProcTable, Scanner, SocketListener, daemon_namespace, environ_vars,
-    group_key, is_engine, leads_terminal, process_group, same_user, session, start_token,
+    group_key, is_engine, is_running, leads_terminal, process_group, same_user, session,
+    start_token,
 };
 
 use super::{Server, StartedBy};
 use crate::exec::policy::{AGENT_SESSION_KEY, STARTED_FROM_KEY};
-use crate::jobs::{script_chat, still_stands_for};
+use crate::jobs::still_stands_for;
 
 const WORKER_KEY: &str = "III_WORKER_NAME";
 
@@ -80,6 +81,7 @@ pub(super) trait Machine {
     fn group_key(&self, group: u32) -> Option<String>;
     fn session(&self, pid: u32) -> Option<u32>;
     fn leads_terminal(&self, pid: u32) -> bool;
+    fn is_running(&self, pid: u32) -> bool;
     fn start_token(&self, pid: u32) -> Option<u64>;
     fn started_at_ms(&self, pid: u32) -> Option<u64>;
     fn same_user(&self, pid: u32) -> bool;
@@ -135,6 +137,10 @@ impl Machine for Live<'_> {
         leads_terminal(pid)
     }
 
+    fn is_running(&self, pid: u32) -> bool {
+        is_running(pid)
+    }
+
     fn start_token(&self, pid: u32) -> Option<u64> {
         start_token(pid)
     }
@@ -152,7 +158,7 @@ impl Machine for Live<'_> {
     }
 }
 
-/// A background job of this worker that still runs.
+/// A background job of this worker of which something runs.
 #[derive(Debug, Clone)]
 pub(super) struct JobRoot {
     /// It leads, or led, its own session and group.
@@ -161,6 +167,8 @@ pub(super) struct JobRoot {
     pub start: Option<u64>,
     pub id: String,
     pub session: Option<String>,
+    /// A page started it for a person.
+    pub for_a_person: bool,
 }
 
 /// A terminal of this worker whose program still runs.
@@ -190,12 +198,14 @@ pub(super) struct Found {
 
 /// What a server's group has that names another chat than its own, or none,
 /// listening or not. One that names none may still be the chat's: a program can
-/// start a helper with a short environment of its own. One whose environment can't
-/// be read doesn't count.
+/// start a helper with a short environment of its own.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Strangers {
     pub of_another_chat: bool,
     pub of_no_chat: bool,
+    /// Its environment can't be read, and nothing else says whose it is. See
+    /// [`Look::is_all_from`].
+    pub unknown: bool,
 }
 
 /// Names a process and a port: its number, when it started, the port.
@@ -344,7 +354,7 @@ impl<'a> Look<'a> {
             (lineage.contains(&job.pid) || group == Some(job.pid)) && self.still_has(job)
         });
         let from = session_id.is_some().then(|| {
-            if job.is_some_and(|job| script_chat(&job.id).is_some()) {
+            if job.is_some_and(|job| job.for_a_person) {
                 StartedBy::Script
             } else if self.is_in_terminal(pid, &lineage) {
                 StartedBy::Terminal
@@ -388,19 +398,49 @@ impl<'a> Look<'a> {
     /// What `group` has beside the programs of `chat`.
     fn strangers(&self, group: Option<u32>, chat: Option<&str>) -> Strangers {
         let members = group.and_then(|group| self.members.get(&group));
+        let members = members.map(Vec::as_slice).unwrap_or(&[]);
         let mut found = Strangers::default();
-        for env in members
-            .into_iter()
-            .flatten()
-            .filter_map(|pid| self.machine.env(*pid))
-        {
+        let mut unread = false;
+        for pid in members {
+            let Some(env) = self.machine.env(*pid) else {
+                unread |= self.machine.is_running(*pid);
+                continue;
+            };
             match env.chat() {
                 None => found.of_no_chat = true,
                 Some(its) if chat.is_some_and(|chat| chat != its) => found.of_another_chat = true,
                 Some(_) => {}
             }
         }
+        found.unknown = unread && !chat.is_some_and(|chat| self.is_all_from(chat, members));
         found
+    }
+
+    /// Whether all `members` of a group were started from `chat`, also those whose
+    /// environment can't be read.
+    ///
+    /// The system keeps a group within one session, and a process is in a session
+    /// only when it was started in it, or began it. This worker starts each command
+    /// in a session of its own
+    /// ([`build_command`](crate::exec::host::build_command)) with the chat's mark.
+    /// So that mark on the process that began the session, or a job of the chat that
+    /// began it, speaks for all of them. The mark of another member doesn't: a
+    /// program can write it for itself. Nor does an agent's `III_SESSION_ID`: its
+    /// shells can run in the session of a terminal.
+    fn is_all_from(&self, chat: &str, members: &[u32]) -> bool {
+        members.iter().any(|pid| {
+            let session = self.machine.session(*pid);
+            let marked = |pid| {
+                let env = self.machine.env(pid);
+                env.is_some_and(|env| env.started_from.as_deref() == Some(chat))
+            };
+            session.is_some_and(marked)
+                || self.roots.jobs.iter().any(|job| {
+                    session == Some(job.pid)
+                        && job.session.as_deref() == Some(chat)
+                        && self.still_has(job)
+                })
+        })
     }
 
     /// iii's own processes, an agent's process with its helper programs, and
@@ -577,11 +617,15 @@ fn widest(addresses: &[&str]) -> String {
         .unwrap_or_default()
 }
 
+/// How much of a program's name Linux keeps.
+const KERNEL_NAME_BYTES: usize = 15;
+
 /// What a person calls the program: the script behind an interpreter, else the
 /// program. An argument can be a password, so nothing else of the command line
 /// is taken: the script only when it is the first argument and a file, and the
 /// program from the name the system has for it. A program can write its own
-/// title there, with arguments in it, so that ends where one could begin.
+/// title there, with arguments in it, so that ends where one could begin. Linux
+/// cuts that name, and the path the program was started with has the rest.
 fn name(proc: &ProcInfo, machine: &dyn Machine) -> String {
     let names: Vec<&str> = proc.names().collect();
     let interpreter = names.iter().take(2).find(|name| is_interpreter(name));
@@ -592,7 +636,12 @@ fn name(proc: &ProcInfo, machine: &dyn Machine) -> String {
     {
         return shortened(file);
     }
-    let program = interpreter.copied().unwrap_or(&proc.name);
+    let whole = names.get(1).filter(|file| {
+        proc.name.len() == KERNEL_NAME_BYTES
+            && file.starts_with(&proc.name)
+            && !proc.argv0().contains(char::is_whitespace)
+    });
+    let program = interpreter.or(whole).copied().unwrap_or(&proc.name);
     let end = [" -", "(", ":", "="]
         .iter()
         .filter_map(|mark| program.find(mark))

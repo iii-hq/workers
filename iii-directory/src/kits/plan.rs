@@ -1681,6 +1681,7 @@ fn plan_workers(
         let range_from = previous.and_then(|p| p.get(&w.name)).cloned();
         let installed = declared.and_then(|d| d.resolved.clone());
         let action = match declared {
+            _ if w.no_build_for.is_some() => WorkerAction::None,
             None => WorkerAction::Add,
             Some(d) if d.path => WorkerAction::None,
             Some(d) => {
@@ -1740,6 +1741,42 @@ fn plan_workers(
         }
     }
     out
+}
+
+/// The kit's workers this computer can't run: it installs without them. Not said of one the project already has at a
+/// version the kit takes (or from a path), nor again on an update: `previous` is what the kit installed before asked for,
+/// and any warning makes a plan wait for a person.
+fn warn_workers_without_a_build(
+    view: &LocalView<'_>,
+    detail: &KitDetail,
+    previous: Option<&BTreeMap<String, String>>,
+    warnings: &mut Vec<Issue>,
+) {
+    for w in &detail.workers {
+        let Some(host) = &w.no_build_for else {
+            continue;
+        };
+        let left = match view.declared.get(&w.name) {
+            None if previous.is_some_and(|p| p.contains_key(&w.name)) => continue,
+            None => "the kit installs without it, and what needs it doesn't work here".to_string(),
+            Some(d) if d.path => continue,
+            Some(d) => match d.resolved.as_deref() {
+                Some(v) if satisfies(&w.range, v) == Some(false) => {
+                    format!("it stays on {v}, and the kit asks for {}", w.range)
+                }
+                _ => continue,
+            },
+        };
+        warnings.push(Issue {
+            code: "worker_no_build".into(),
+            path: None,
+            message: format!(
+                "{} {} has no build for this computer ({host}): {left}.",
+                w.name,
+                w.resolved.as_deref().unwrap_or(&w.range),
+            ),
+        });
+    }
 }
 
 fn warn_shared_worker_downgrades(
@@ -2104,6 +2141,7 @@ async fn build_install_plan_once(
     sort_files(&mut plan_files);
     let workers = plan_workers(view, &kit, detail, None);
     warn_shared_worker_downgrades(view.lock, &workers, &mut warnings);
+    warn_workers_without_a_build(view, detail, None, &mut warnings);
     let mut blocking = Vec::new();
     if let Some(d) = &detail.deprecation {
         blocking.push(deprecation_blocking(&kit, d));
@@ -2669,6 +2707,7 @@ async fn build_update_plan_once(
 
     let workers = plan_workers(view, &kit, detail, Some(&locked.workers));
     warn_shared_worker_downgrades(view.lock, &workers, &mut warnings);
+    warn_workers_without_a_build(view, detail, Some(&locked.workers), &mut warnings);
     let mut blocking = Vec::new();
     if let Some(d) = &detail.deprecation {
         blocking.push(deprecation_blocking(&kit, d));

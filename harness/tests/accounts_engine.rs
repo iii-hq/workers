@@ -1594,7 +1594,8 @@ async fn a_sign_in_that_lands_on_another_account_says_which() {
         world.claude["global"] = json!(to);
         world.claude["last_switch"] = json!({ "from": from, "to": to, "reason": "login",
             "auto": false, "following": 0, "restarted": [], "after_turn": [],
-            "at_ms": now_ms() });
+            // After the sign-in began, also when both are in one millisecond.
+            "at_ms": now_ms() + 1 });
     };
     // Finished in the browser: tmux's accounts tell.
     let login = stack.ok(facade::SIGN_IN_START_ID, payload.clone()).await;

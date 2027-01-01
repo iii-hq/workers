@@ -168,16 +168,28 @@ pub fn group_members(group: u32) -> Vec<u32> {
     }
     pids.into_iter()
         .filter_map(|pid| u32::try_from(pid).ok())
-        .filter(|pid| *pid > 0 && runs(*pid))
+        .filter(|pid| *pid > 0 && is_running(*pid))
         .collect()
 }
 
-/// Whether `pid` still runs. The system says "no such process" of one that
-/// ended and "not permitted" of another user's.
-fn runs(pid: u32) -> bool {
-    match bsd_info(pid) {
-        Some(info) => info.pbi_status != libc::SZOMB,
-        None => std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM),
+/// Asked for the short record: the whole one is refused of a setuid program (`ps`,
+/// `top`, `sudo`) that ended and was not waited for, which would then count as
+/// running. `1`: ended ones are told of too. The system says "no such process" of
+/// one that is gone.
+pub fn is_running(pid: u32) -> bool {
+    let Ok(pid) = libc::c_int::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: proc_bsdshortinfo is plain data; all zeroes is a valid value.
+    let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of_val(&info) as libc::c_int;
+    let into = std::ptr::from_mut(&mut info).cast();
+    // SAFETY: the buffer is this function's own proc_bsdshortinfo, `size` bytes.
+    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO, 1, into, size) };
+    if got == size {
+        info.pbsi_status != libc::SZOMB
+    } else {
+        std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
 }
 

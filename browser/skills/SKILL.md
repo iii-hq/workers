@@ -64,6 +64,7 @@ on navigation; re-snapshot before acting after any page change.
   next navigation and never touch source files. Use them to find the right
   value, then edit the codebase.
 - `browser::pick::*`, `browser::screencast::*`, and `browser::frame` are console-UI plumbing, not agent surface.
+  So are `browser::sessions::take` and `give_back`, which only a person's screen calls.
 - Navigation is limited to the configured URL schemes (http/https by
   default).
 
@@ -77,15 +78,16 @@ on navigation; re-snapshot before acting after any page change.
   gives the tab a lifetime. `incognito: true` opens a PRIVATE tab: its own
   browser context, no shared logins, nothing saved to disk, no history, and
   inactivity closes it for good — use it when a login must not be kept.
-  From a shell (`iii call`) add `conversation_id=$III_SESSION_ID`, so the tab
-  shows beside your chat; a harness turn carries it by itself.
   Add `proxy` (`socks5://host:port` etc.) to send only that private tab's
-  traffic through a proxy the operator listed in `allowed_proxies`.
+  traffic through a proxy the operator listed in `allowed_proxies`. From a
+  shell, pass `conversation_id=$III_SESSION_ID`: the person who watches then
+  sees whose page it is, and that conversation hears once they are done with a
+  page you wait for.
 - `browser::sessions::list` — every tab, live or asleep (`active`), with its
-  current URL, whether it is incognito and the chat it was opened from
-  (`conversation_id`). `awaited` is a localhost address where nothing listened:
-  while it is `trying`, the tab opens it by itself once your server is up, so
-  start the server and list again instead of navigating in a loop.
+  current URL, whether it is incognito, and who has its page now (`holder`).
+  `awaited` is a localhost address where nothing listened. While it is
+  `trying`, the tab opens it by itself once your server is up, so start
+  the server and list again instead of navigating in a loop.
 - `browser::sessions::stop` — close a tab for good; idempotent. An attached
   session closes only a tab it opened and releases an adopted user tab
   untouched.
@@ -163,13 +165,18 @@ on navigation; re-snapshot before acting after any page change.
   await and return, `log(...)`, `sleep(ms)`, `waitFor(selector)`, and a
   `state` object persisted across execute calls for the session. One call
   replaces a chain of act/evaluate round-trips.
-- `browser::handoff` — pause the session for a human-only step (CAPTCHA,
-  2FA, payment, sign-in): show `instructions` beside the live view with one
-  button (`confirm_label`, by default `Continue`) and block until the human
-  presses it, a `browser::handoff::confirm` call resolves it, or the timeout
-  elapses. Verify the expected page state after it returns.
-- `browser::handoff::confirm` — resolve a paused handoff from outside the
-  page (by handoff_id, or the oldest pending handoff of a session_id).
+- `browser::handoff` — wait for a person. With `instructions` it asks them for
+  a human-only step (CAPTCHA, 2FA, payment, sign-in) beside the live view, with
+  one button (`confirm_label`, by default `Continue`). Without, it waits until a
+  page that a person took for themselves is yours again. It returns
+  `via: "timeout"` after 25 s and the request stays on their screen: call again
+  with its `handoff_id`, or say in the chat what you wait for and end your turn:
+  your conversation gets a message once they are done, if the call or its tab
+  names it.
+  Verify the expected page state after it returns.
+- `browser::handoff::confirm` — say that what was asked for is done (by
+  handoff_id, or the oldest request of a session_id), only when the person told
+  you so in the chat.
 - `browser::console::read` — captured console entries; filter with
   pattern/level and page with since_seq.
 - `browser::network::read` — captured requests; failed_only=true is the fast
@@ -312,10 +319,17 @@ while `browser::screenshot` is the interactive-session function.
 4. Pure inspection tasks (audits, scraping a logged-in page you must not
    touch) belong in a `read_only: true` session.
 5. When a flow hits a step only a human can do (CAPTCHA, 2FA, payment
-   confirmation), call `browser::handoff` and wait, rather than trying to
-   automate it. After it returns confirmed, re-read the page and verify the
+   confirmation), call `browser::handoff` with `instructions` and wait, rather
+   than trying to automate it. After it returns confirmed, re-read the page and verify the
    step actually landed — a human clicking Continue is not proof the step
    succeeded.
+
+6. When an answer has `held: true`, a person has that page, or came while the
+   call waited: nothing was done, and `detail` says how to go on. A
+   `browser::run` stopped there: `steps` has what it did before, and `reason`
+   how to go on. Don't try another way in. When an answer has
+   `person_acted: true`, they used the page too: read it anew before you act on
+   an old ref.
 
 ## Workflow: drive a goal with browser::run
 
@@ -374,14 +388,16 @@ Observe the worker's event functions when something should react to browser
 activity as it happens instead of polling the read functions. Each returns
 the event it is called with: `browser::on-session-started`,
 `browser::on-session-stopped`, `browser::on-session-updated`,
-`browser::on-navigated`, `browser::on-console-event` (one captured entry per
-call; high volume), `browser::on-network-event`, `browser::on-picked` (a
-human picked an element in the console UI; the event carries a ref that
-`browser::act` accepts directly), `browser::on-handoff-requested` (a session
-is paused waiting for a human; the console surfaces it beside the live
-viewport), `browser::on-handoff-resolved`, `browser::on-download-changed` and
+`browser::on-step` (what an agent does in a tab, in words for the person who
+watches), `browser::on-navigated`, `browser::on-console-event` (one captured
+entry per call; high volume), `browser::on-network-event`,
+`browser::on-handoff-requested` (an agent
+asked a human for a step; the console surfaces it beside the live viewport),
+`browser::on-handoff-resolved`, `browser::on-download-changed` and
 `browser::on-recording-changed`. These take no args: narrow to one tab with a
 filter on `input.session_id`, or leave filters out to hear every tab.
+What a person picks in the page (`browser::on-picked`) is not among them: it
+reaches you when they send it, with a ref that `browser::act` accepts directly.
 Two functions are not tied to a tab. `browser::on-crawl-item` is called once
 per crawled page of a `browser::crawl` and once when it ends, with args
 `{ crawl_id? }`: with a `crawl_id` the observer receives that crawl, without

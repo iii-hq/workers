@@ -21,19 +21,21 @@ pub(crate) fn calling() -> Option<String> {
 }
 
 /// [`calling`], for a function the harness also puts the session on: `stamped`
-/// is its `session_id`, which the harness overwrites, so it goes first. A call
-/// that reaches this worker through another one (a pipe's step) has no stamp.
+/// is its `session_id`. The harness overwrites that only in a turn's own call; in
+/// an observer's or in a pipe's step the agent can write any chat there. So what
+/// the call itself says goes first.
 pub(crate) fn caller(stamped: Option<&str>) -> Option<String> {
-    stamped
-        .map(str::trim)
-        .filter(|session| !session.is_empty())
-        .map(str::to_string)
-        .or_else(calling)
+    calling().or_else(|| {
+        stamped
+            .map(str::trim)
+            .filter(|session| !session.is_empty())
+            .map(str::to_string)
+    })
 }
 
-/// Where the harness names the chat whose OWN turn makes the call
-/// (`OWN_TURN_STAMP` in `harness/src/clients/engine.rs`).
-const OWN_TURN_STAMP: &str = "__harness_own_turn";
+/// Beside [`SESSION_STAMP`] on a call that chat's agent made itself
+/// (`AGENT_STAMP` in `harness/src/clients/engine.rs`).
+const AGENT_STAMP: &str = "__harness_agent_call";
 
 /// The worker that registers this is the harness.
 const HARNESS_FN: &str = "harness::send";
@@ -70,7 +72,12 @@ where
 /// connection it came from.
 fn named_turn() -> Option<(String, String, String)> {
     let call = iii_sdk::current_invocation().filter(|call| call.activation.is_none())?;
-    let chat = call.metadata?.get(OWN_TURN_STAMP)?.as_str()?.to_string();
+    let metadata = call.metadata?;
+    // A call for a chat that somebody else asked for lacks the second mark.
+    if metadata.get(AGENT_STAMP) != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let chat = metadata.get(SESSION_STAMP)?.as_str()?.to_string();
     let caller = call.caller?;
     Some((chat, caller.worker_id?, caller.worker_name?)).filter(|(chat, ..)| !chat.is_empty())
 }

@@ -171,10 +171,28 @@ pub struct ExecBgRequest {
     #[schemars(skip)]
     pub fs_scope: Option<FsScope>,
     /// Internal owning harness session, stamped (overwritten) by the harness
-    /// call chokepoint; omitted from published schema.
+    /// call chokepoint; omitted from published schema. The job ends with that
+    /// session, and shows in its Chat only when `vouched`.
     #[serde(default)]
     #[schemars(skip)]
     pub session_id: Option<String>,
+    /// The call's metadata names the same session (`exec_bg::vouched`). Never
+    /// read from the payload.
+    #[serde(skip)]
+    pub vouched: bool,
+    /// Internal id of the agent's call, stamped with `session_id`; omitted
+    /// from published schema.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub function_call_id: Option<String>,
+    /// What it is, for the person: "Dev server".
+    #[serde(default)]
+    pub description: Option<String>,
+    /// For a page that starts a command for a person, such as a project's
+    /// script: the iii session id of the chat to show it with. Ignored when a
+    /// chat makes the call, and on sandbox.
+    #[serde(default)]
+    pub started_for: Option<String>,
     /// Per-call env values (host only, S210 on sandbox); exec-hijacking keys
     /// (PATH, IFS, HOME, LD_*/DYLD_*, …) reject the whole call S210.
     // Deny-only: see DANGEROUS_ENV_KEYS; values override forwarded ones, and
@@ -273,6 +291,9 @@ pub struct StatusRequest {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct StatusResponse {
     pub job: JobRecord,
+    /// Present when the person stopped the job.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<&'static str>,
 }
 
 /// `shell::list` returns one `JobSummary` per record. argv, stdout, and

@@ -14,14 +14,15 @@
 //! does that replaces itself. But only as long as it is still that group: the
 //! system may give the number to somebody else once it is empty ([`Group`]).
 //!
-//! A background job of this worker is ended by its own task as long as its
-//! command runs: the task holds the process and knows that its number is still
-//! the job's. What the command left behind is signalled here. Either way the
-//! job's record says what happened, and who asked.
+//! What an agent's background job runs, or left running, is ended as by the Chat's
+//! Stop ([`crate::background`]): by the job's own task, which holds the process and
+//! knows that its number is still the job's. A job that a page started has nobody
+//! who listens for a stop, so its group is signalled here. Either way the job's
+//! record says who asked.
 
 use std::time::Duration;
 
-use iii_processes::{group_members, start_token};
+use iii_processes::{group_members, is_running, start_token};
 use iii_sdk::errors::Error;
 use iii_sdk::protocol::CallRequest;
 use serde_json::{Value, json};
@@ -30,7 +31,7 @@ use super::rows::Strangers;
 use super::{Found, Server, Servers, StopOwnRequest, StopRequest, StopResponse, StopState};
 use crate::calling;
 use crate::exec::error::ExecError;
-use crate::jobs;
+use crate::jobs::{self, JobHandle, StoppedBy};
 
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// How long it has to end by itself: 3 seconds.
@@ -56,7 +57,8 @@ enum By {
 impl Servers {
     /// `shell::servers::stop`. The harness refuses it to agents
     /// (`agent_call_forbidden`). An older one doesn't know it yet, but puts the
-    /// folder, or the chat, on every call an agent makes.
+    /// folder, or the chat, on every call an agent makes. Nothing proves that a
+    /// caller without either is a person: the README says what that means.
     pub async fn stop(&self, req: StopRequest) -> Result<StopResponse, ExecError> {
         if req.fs_scope.is_some() || calling::calling().is_some() {
             return Err(ExecError::new(
@@ -156,7 +158,11 @@ impl Servers {
                  asked: true",
             ));
         }
-        let ended = end(found, matches!(by, By::Person { .. })).await;
+        let by = match by {
+            By::Person { .. } => StoppedBy::User,
+            By::Chat(_) => StoppedBy::Agent,
+        };
+        let ended = end(found, by).await;
         // That reading still has it.
         self.0.reader.lock().await.last = None;
         let state = ended?;
@@ -179,8 +185,9 @@ fn caller_unknown(error: &Error) -> ExecError {
     )
 }
 
-/// A process, told from a later one with its number.
-type Member = (u32, u64);
+/// A process, told from a later one with its number. Without a start, macOS
+/// doesn't let this worker read it: it counts for as long as it runs.
+type Member = (u32, Option<u64>);
 
 /// What a group's number stands for at one moment.
 #[derive(Debug, Default)]
@@ -197,7 +204,9 @@ impl Look {
         tokio::task::spawn_blocking(move || Self {
             members: group_members(group)
                 .into_iter()
-                .filter_map(|pid| Some((pid, start_token(pid)?)))
+                .map(|pid| (pid, start_token(pid)))
+                // One that ended just now has no start either.
+                .filter(|(pid, start)| start.is_some() || is_running(*pid))
                 .collect(),
             // After them: if the number was given away in between, this shows it.
             first_start: start_token(group),
@@ -255,7 +264,7 @@ impl Group {
     }
 }
 
-async fn end(found: &Found, by_person: bool) -> Result<StopState, ExecError> {
+async fn end(found: &Found, by: StoppedBy) -> Result<StopState, ExecError> {
     let number = found
         .group
         .ok_or_else(|| ExecError::new("S216", "its process group can't be read"))?;
@@ -263,30 +272,26 @@ async fn end(found: &Found, by_person: bool) -> Result<StopState, ExecError> {
         number,
         last: Look::at(number).await,
     };
-    if !group.last.members.contains(&(found.pid, found.start)) {
+    if !group.last.members.contains(&(found.pid, Some(found.start))) {
         return Ok(StopState::Gone);
     }
-    let job_id = found.server.job_id.as_deref();
-    let by_its_job = match job_id {
-        Some(job_id) => jobs::request_end(job_id, number, by_person).await,
-        None => false,
+    // Held until it was asked to end, so that its record can say who did that.
+    let mut job = match found.server.job_id.as_deref() {
+        Some(id) => jobs::running_in_group(id, number).await,
+        None => None,
     };
-    if !by_its_job {
-        // Held until the signal is sent, so that the record can say who asked.
-        let job = match job_id {
-            Some(job_id) => jobs::unfinished(job_id, number).await,
-            None => None,
-        };
-        // Asking its job took a moment.
+    if !job.as_deref_mut().is_some_and(|job| ask_its_task(job, by)) {
+        // Finding its job took a moment.
         if !group.still_runs().await {
             return Ok(StopState::Stopped);
         }
         if signal(number, Signal::End)?
-            && let Some(job) = &job
+            && let Some(job) = &mut job
         {
-            job.signals.was_asked_to_end(by_person);
+            job.killed(Some(by));
         }
     }
+    drop(job);
     if group.has_ended(LOOKS).await {
         return Ok(StopState::Stopped);
     }
@@ -296,6 +301,18 @@ async fn end(found: &Found, by_person: bool) -> Result<StopState, ExecError> {
         return Ok(StopState::Stopped);
     }
     Err(ExecError::new("S216", "it was ended, but still runs"))
+}
+
+/// Has the task of `job` end its group. `false`: the job has none that listens.
+fn ask_its_task(job: &mut JobHandle, by: StoppedBy) -> bool {
+    let Some(background) = &job.background else {
+        return false;
+    };
+    // Somebody was first: a stop is on its way.
+    if job.record.stopped_by.is_none() {
+        background.ask_to_stop(&mut job.record, by);
+    }
+    true
 }
 
 #[derive(Clone, Copy)]
@@ -362,8 +379,8 @@ mod tests {
 
     #[test]
     fn a_group_goes_on_until_it_is_empty_or_its_number_is_somebody_elses() {
-        let look = |members: &[Member], first_start| Look {
-            members: members.to_vec(),
+        let look = |members: &[(u32, u64)], first_start| Look {
+            members: members.iter().map(|(pid, at)| (*pid, Some(*at))).collect(),
             first_start,
         };
         let before = look(&[(300, 1), (301, 2)], Some(1));
@@ -382,5 +399,12 @@ mod tests {
         let before = look(&[(301, 2)], None);
         assert!(look(&[(302, 9)], None).goes_on_from(&before));
         assert!(!look(&[(300, 9)], Some(9)).goes_on_from(&before));
+        // One that can't be read is there for as long as it runs.
+        let unread = |first_start| Look {
+            members: vec![(301, None)],
+            first_start,
+        };
+        assert!(unread(None).goes_on_from(&unread(Some(1))));
+        assert!(!look(&[], None).goes_on_from(&unread(Some(1))));
     }
 }

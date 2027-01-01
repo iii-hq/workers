@@ -1,0 +1,114 @@
+{
+  "function_id": "browser::ask::answer",
+  "description": "Answer what a page asks, by the id of the question (from browser::ask::get, or `asked` in the answer of browser::act): secret_answer is { ok: true } or { ok: false }, with `value` for a prompt, a date or a colour and `picked` for a list. ok is false when nothing waits for it any more. With nobody there an alert is accepted and the others refused after a second. While a person watches, a confirm, a prompt and whether to leave a page are theirs to answer: wait for them with browser::handoff.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "AskAnswerInput",
+    "type": "object",
+    "required": [
+      "ask_id",
+      "secret_answer",
+      "session_id"
+    ],
+    "properties": {
+      "ask_id": {
+        "description": "The `id` of the question.",
+        "type": "string"
+      },
+      "secret_answer": {
+        "$ref": "#/definitions/Answer"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "definitions": {
+      "Answer": {
+        "description": "`{ \"ok\": false }` closes any question with nothing chosen.",
+        "type": "object",
+        "properties": {
+          "again": {
+            "description": "`alert`, `confirm`, `prompt`: `false` answers this page's next ones without asking, until the tab goes to another page.",
+            "default": null,
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "holding": {
+            "description": "`file`: `true` answers nothing and keeps the question open for ten minutes from now, while the person chooses.",
+            "default": null,
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "ok": {
+            "default": null,
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "picked": {
+            "description": "`list`: the `i` of each option chosen, all of them.",
+            "default": null,
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            }
+          },
+          "value": {
+            "description": "`prompt`: the text. `date`: as HTML writes a value of its type (`2026-12-29`), `\"\"` clears it. `color`: `#1e90ff`.",
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "AskAnswerOutput",
+    "type": "object",
+    "required": [
+      "ok"
+    ],
+    "properties": {
+      "detail": {
+        "description": "What you have to know of the person who uses this page too.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "held": {
+        "description": "A person has this page, and nothing more was done: `detail` (`reason` in `browser::run`) says how to go on.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "ok": {
+        "description": "False when that question is not open any more: somebody else answered, or the page is gone.",
+        "type": "boolean"
+      },
+      "person_acted": {
+        "description": "The person who watches used this page too since your last call: see `detail`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    }
+  }
+}

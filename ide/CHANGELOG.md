@@ -4,31 +4,23 @@
 
 ### Added
 
-- **Running servers, by chat.** `shell::servers::list` says which programs
-  listen on a port, on which address, in which folder and from which chat they
-  were started, also when the command that started them has ended;
-  `shell::servers::on-changed` brings it live, without naming any chat. No
-  request is sent to any port, no argument is shown, and nothing is read while
-  nobody asks or observes. The answer names the `localhost` the ports are on, for
-  a worker that may run elsewhere.
-  `shell::servers::stop {id, asked?}` is the person's click and ends one server
-  with what it started, never iii, a terminal or an agent that iii started; of
-  agents started by hand it knows Claude Code, Codex, OpenCode and Gemini CLI by
-  their names (`also_ends` has the ports of others that end with it). It is
-  `stopped` once its process group is empty, also of one it started in its place
-  when it was asked to end;
-  `shell::servers::stop-own {id}` is an agent's, for its own chat's servers
-  only, and refused when a program of another chat or of none would end with
-  one. Linux and macOS.
-- **A job says when a person stopped it.** `shell::status` and
-  `shell::on-job-finished` have `stopped_by: "person"` then, so that an agent
-  doesn't take it for a crash and start it again.
-- **A command carries the chat it was started from.** `shell::exec`,
-  `shell::exec_bg` and a project's scripts set `III_STARTED_FROM_SESSION` to the
-  iii session id of their chat, and everything they start inherits it: a server
-  that outlives the command can still be shown with its chat. The worker alone
-  sets it; a call's `env` that names it is refused (`S210`), and one the worker
-  inherited itself is taken out, as is an `III_SESSION_ID`.
+- **The person sees and stops what an agent left running** (chat-activity D8).
+  `shell::background::list|read|stop|on-changed` (internal) give the harness a
+  session's `shell::exec_bg` jobs for the Chat: the command, what it wrote from
+  any byte offset while it runs, how it ended, and a stop that ends its whole
+  process group (`SIGTERM`, then `SIGKILL` up to 3 s later). What a finished
+  command left running in that group (`npm run dev &`) stays there to see and to
+  stop, and `shell::kill` and `harness::stop` end it too; the agent hears of its
+  command's end as before. `shell::exec_bg`
+  takes an optional `description` ("Dev server"). A job's record and its
+  `shell::on-job-finished` event say who stopped it (`stopped_by`: `user`,
+  `agent`, `timeout`), and, when the person did, a `note` that it did not fail
+  and is not to be started again unless they ask. Agents cannot call the four.
+  A command line still never appears in `shell::list`. Whose Chat shows a job comes
+  from the harness alone (1.13.0 or later, by the call's metadata). With an older
+  one these four show nothing, and `harness::stop` ends the session's jobs as
+  before: the two workers update in any order.
+
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
@@ -46,6 +38,12 @@
   file, and a copy that was touched while the validator had it carries no
   notice. A file over `max_read_bytes` is not checked, and on Windows no
   file is.
+- **Generate names branches and stashes.** Where you stash changes, rename a
+  branch or start one from your changes, a commit or a stash, Generate writes
+  the text from them, with Shorter, Try again and Undo. The kinds `branch` and
+  `stash` are new in the `writing` settings of `llm-router`, brought by
+  `shell::scm::branch-name` and `shell::scm::stash-message`. They need an
+  `llm-router` that has `router::draft`. The row names the model that wrote the text.
 - **No polling in the IDE page.** Two new observable functions replace
   every timer and focus re-read: `shell::on-git-changed` (observe with args
   `{ path }`; one call per ~200 ms batch naming what moved in the
@@ -93,6 +91,13 @@
   buttons, and the menu shows only the outcomes of what was asked from it. Clicking a branch
   row still opens its worktree. A stopped rebase or merge says how to
   continue or abort.
+- **A command carries the chat it was started from.** `shell::exec`
+  and `shell::exec_bg` set `III_STARTED_FROM_SESSION` to the iii session id of
+  their chat, and everything they start inherits it: a server that outlives the
+  command can still be shown with its chat. A page that starts a job for a person
+  names the chat in the new `started_for` of `shell::exec_bg`. The worker alone
+  sets the variable; a call's `env` that names it is refused (`S210`), and one the worker
+  inherited itself is taken out, as is an `III_SESSION_ID`.
 - **Remove several worktrees at once.** In the Git window's Worktrees tab,
   ⌘-click (Ctrl-click off a Mac) and Shift-click pick several worktrees, as
   in a file manager, and the rail's Remove (or Delete) removes them all
@@ -167,6 +172,23 @@
   the last commit, showing the working copy, absent at the revision) is the
   console's status row, warn-tinted when the diff shows more than the
   source promises.
+- **Running servers, by chat.** `shell::servers::list` says which programs
+  listen on a port, on which address, in which folder and from which chat they
+  were started, also when the command that started them has ended;
+  `shell::servers::on-changed` brings it live, without naming any chat. No
+  request is sent to any port, no argument is shown, and nothing is read while
+  nobody asks or observes. The answer names the `localhost` the ports are on, for
+  a worker that may run elsewhere.
+  `shell::servers::stop {id, asked?}` is the person's click and ends one server
+  with what it started, never iii, a terminal or an agent that iii started; of
+  agents started by hand it knows Claude Code, Codex, OpenCode and Gemini CLI by
+  their names (`also_ends` has the ports of others that end with it). It is
+  `stopped` once its process group is empty, also of one it started in its place
+  when it was asked to end;
+  `shell::servers::stop-own {id}` is an agent's, for its own chat's servers
+  only, and refused when a program of another chat or of none would end with
+  one. A background job stopped by either says so as after a stop in the Chat
+  (`stopped_by`: `user` or `agent`). Linux and macOS.
 - **The chat composer's folder picker, in the header and the empty pane.**
   The console now shares `DirectoryPicker` (remembered projects first, a
   level-by-level browse to add one, every pick validated by this worker),
@@ -213,6 +235,37 @@
 
 ### Changed
 
+- **An agent's file calls leave the permission settings and the chat projects
+  alone.** Only a person changes them, in the console. Every `coder::*` and
+  `shell::fs::*` call that writes, and `shell::turns::revert`, refuses them for
+  an agent, whatever folders its chat was granted: in `config/` the entries
+  `approval-gate`, `harness` and `harness-chat` (by file name or by the `id`
+  inside), and in `data/` the chat projects, the saved folders, `state/`,
+  `session-manager/`, `queue/`, `shell/` and `configuration/`. A delete, move or
+  chmod of `config/`, `data/` or the whole project folder is refused as well,
+  and a recursive `sed` that would reach one of them changes nothing and asks for
+  a narrower `path` or an `include_glob`. The answer is `C220`/`S220`, opens no
+  card and tells the agent what to ask the person.
+  Other settings files, reads and what a person does in the IDE page stay as
+  they were.
+- **Generate writes commit messages in your style.** With no
+  `commit_messages.model` set, `router::draft` writes them with the router's
+  small model instead of the chat's, and the style and the settings for the
+  kind `commit` in the router's `writing` settings count.
+  `commit_messages.instructions` still win, and a model you set still writes
+  alone. `commit_messages.thinking` no longer counts where the router's small
+  model writes. With an `llm-router` too old for that, the chat's model writes, as
+  before, and Thinking in Generate's options says that it is for that one. After a
+  message was written, the box names the model that wrote it, Shorter and Try again
+  change it, and Undo steps back through the versions to what you had typed.
+  `shell::scm::commit-message` takes `previous` and `change` for this.
+  The `writing` settings for the checkout's chat project or for its
+  repository count: the page names both, in the new field `scope`, the
+  repository in small letters (`repo:ada/app`).
+- **Generate only names protected files.** It leaves out the content of files
+  the IDE keeps protected (`code.non_accessible_globs`), such as `.env`. The page
+  reads these globs as the worker does, with `{a,b}`, `[a-z]` and a `*` that goes
+  across folders, and both run the same test cases.
 - **A `C211` from `coder::*` names where the protected paths are listed.**
   The text a missing path and a protected path share now ends with
   "Protected-path globs are in coder::info non_accessible_globs; if this path
@@ -297,6 +350,39 @@
 
 ### Fixed
 
+- **The preview of an HTML file shows what is in the file and loads nothing
+  else.** Pictures, stylesheets, fonts, video and embedded pages the file links
+  to, on the web or beside it, are left out, and the note above the preview says
+  so. Inline styles and `data:` pictures and fonts still show; video, audio,
+  frames and a stylesheet linked as `data:` in the file itself do not.
+- **What is typed in a terminal goes to the page that opened it.** `shell::pty::open`, `write`,
+  `attach` and `adopt` can no longer be observed (`NOT_OBSERVABLE`), and their input, answer and error
+  text are not kept in the traces. An error no longer repeats what was typed, or the arguments and the
+  environment given to `open`, and the log never holds the websocket library's own lines, which are
+  whole messages, whatever `RUST_LOG` asks for. The page's output function takes no other observer once
+  the ADE is updated too.
+- **`shell::kill` reaches what a job's command left running** (`npm run dev &`).
+  The job stayed `running` for up to 10 s after its command ended, while the kill
+  answered `killed: true` and signalled nothing. The process group is signalled
+  now, and a kill that reaches nothing says `killed: false`.
+- **A git read in a folder runs git and nothing else.** The page's status,
+  diff, log and file reads, the turn snapshots, the file watch's check of what
+  is ignored and the templates cache no longer start the file watcher, hooks,
+  filters, merge drivers, diff tools or signature programs set up in a
+  repository, and no longer fetch the objects a partial clone lacks. A turn
+  snapshot still records a repository inside the folder at its commit, and no
+  longer runs git in there. Staging, committing, checking out, merging and
+  pushing work as before. So a Git LFS file can show as changed until an
+  ordinary `git status` has run in the folder; the page sees to that itself
+  after its own checkouts, merges and rollbacks and in a new worktree, which
+  can take a second. Changes inside a submodule do not mark it, and a partial
+  clone shows git's own message for an object it does not have. A diff has a
+  file with a filter as it is on disk, so Generate gives the model only its
+  name, and Copy as patch and Create patch ask to leave it out. All three take
+  a selected name as it is, so `[id].tsx` no longer brings in an edited
+  `i.tsx`. A templates refresh makes a new shallow clone instead of fetching
+  into the old one. The file watch goes on after ten seconds when git does not
+  say what is ignored.
 - **A `worker:` written as a bare path, and a reserved `environment` name, get
   their notice too.** The check of a written `worker-compose.yaml` passed on
   one validator code, `INVALID_COMPOSE_FILE`. A `worker: ./workers/orders`,
@@ -309,6 +395,15 @@
 - **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
   console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
   invisible, the others pale.
+- **A generated commit message is no longer lost** when you open another view
+  while it is written, and no longer lands on a branch you switched to
+  meanwhile. A failure is read out by screen readers.
+- **Background jobs no longer outlive a crash of the worker.** When the worker
+  was killed or crashed, the commands `shell::exec_bg` had started ran on with
+  nobody to list or stop them, and held their memory and their ports. They now
+  end with the worker, as they do when it is stopped. A second process,
+  `ide job-guard`, sees to it, and names them on the worker's stderr. A server whose
+  command had already ended stays, as before. Linux and macOS.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine
@@ -317,6 +412,24 @@
   engine dropped the worker and every `shell::*` and `coder::*` call failed
   with `function_not_found`. Those reads now run on the blocking pool, so
   only the call that needs the folder waits.
+- **Source Control commits no conflict markers and can finish a merge.** A
+  file that a stash, a merge or a rebase left in conflict looked like any
+  other change and was ticked, so Commit staged it with its `<<<<<<<` lines
+  in it and recorded those. Files in conflict now have their own group on top
+  of the list, marked `!`, and start unticked: ticking one says it is
+  resolved, and Commit refuses while its markers are still there, naming the
+  file. During a merge or a cherry-pick, where every commit from the panel
+  failed with git's "cannot do a partial commit", it now commits the merge.
+  When something that belongs to it isn't ticked, or lies outside the opened
+  folder, it names that instead; a revert is no longer committed by halves
+  either. A deletion or a rename made with `git rm` or `git mv` can be
+  committed too,
+  and a ticked `[id].ts` no longer takes `i.ts` along.
+- **A refused commit leaves the staging as it was.** Commit in Source Control
+  staged the ticked files first. When git then refused the commit, they
+  stayed staged whole: what was staged by halves in a terminal was lost as
+  such, and a conflict counted as resolved. It now stages only what git has
+  to be told about, and takes that back.
 - **`compose::*` calls reach the ide's own project (MOT-6288).**
   `coder::scaffold-worker` and the check of a written `worker-compose.yaml`
   called Compose in the ide's own namespace, and the scaffold did not say
@@ -394,6 +507,13 @@
   { session_ids }` kills the running jobs those sessions own; `harness::stop`
   calls it for the whole stopped tree. Jobs of other sessions, and jobs
   started outside a harness session, are untouched. Models cannot call it.
+- **No branch switch under a chat that is working.** Checkout, rebase, merge,
+  pull, update and removing a worktree only looked at the chat beside the
+  IDE, and Revert commit and Unstash to a new branch at none. Another chat at
+  work in the same checkout had its files changed under it. All of these now
+  leave the checkout alone while a chat works in it whose folder is recorded,
+  also in a subfolder or behind a link, and name that chat. The chats of
+  other agents, such as Claude Code and Codex, don't record theirs yet.
 - **A fresh project no longer fails on its first restart.** On the first boot
   the worker looked for a stored value before offering its default, found the
   default the stack injects for the entry, and offered nothing, so the engine
@@ -411,6 +531,10 @@
   apart by the globs `coder::info` reports: it shows "Protected file" with
   where the list lives (Settings › IDE) and that the terminal can still read
   it, and the tab is no longer struck through as if the file were gone.
+- **Rolling back `[id].ts` no longer throws away `i.ts`.** Git read a file
+  name with brackets, like a Next.js route's, as a pattern, so Rollback
+  and Stash in Source Control also acted on every changed file it matched.
+  They now name exactly the picked files.
 
 - **Commit, stash and rollback no longer fail with "could not write index".**
   The page re-reads git on every file change, and its `git status` took
@@ -420,6 +544,15 @@
   another editor, a terminal in the same repository) is waited out: the
   command runs again after 150 ms, 300 ms, 600 ms and 1.5 s, and a stash
   only when no new stash entry was stored.
+- **Push sends a branch to one of its own name.** A new branch made from
+  `origin/main` tracks it, and Push in the branch menu and in the Git window
+  sent its commits straight into the remote's `main`. They now go to
+  `origin/<branch>`, as git's own rule is, unless `push.default` is `upstream`.
+  Commit and Push does the same where it failed before, and says where it
+  went. `branch.<name>.pushRemote` and `remote.pushDefault` count, and with
+  several remotes of which none is `origin` or set, it says how to name one
+  instead of taking the first. A pull request checked out from somebody's fork
+  goes back to its own branch, where Push sent it to `origin`.
 
 - **A turn waited ~50s on the snapshot of a VM disk image.** The turn
   history photographs the session root before each turn with `git add -A`,
@@ -453,6 +586,12 @@
 - The launcher's "Recently opened" resolved history entries as raw tab ids,
   so a diff visit showed `diff:turn=…` as its folder and reopened nothing;
   it now lists the files behind those visits.
+- **The page works with a git that speaks another language.** It reads git's
+  words to tell a conflict, a blocked checkout or a branch without an upstream
+  from other failures, and git said them in the machine's language. With a
+  German one, a folder outside every repository showed an error, the first push
+  of a new branch failed, and a conflict wasn't recognised. git now answers the
+  page in English.
 - **Two panes saving at once could lose each other's state.** Every pane
   used to read the whole `shell-ui` map, put its own slice in and write
   the whole map back, so two saves in flight at the same time (a split

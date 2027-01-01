@@ -107,19 +107,17 @@ pub async fn stored(
     Ok((!reply.is_null()).then_some(reply))
 }
 
-/// Write the record. Returns the previous value when one existed (a
-/// concurrent duplicate hold lost the race — the caller must not emit a
-/// second `pending_created`).
-pub async fn put(iii: &IIIClient, record: &PendingApprovalRecord) -> Result<Option<Value>, Error> {
-    let reply = state::set(
+/// Write the record over whatever the key holds. The caller emits
+/// `pending_created` for it.
+pub async fn put(iii: &IIIClient, record: &PendingApprovalRecord) -> Result<(), Error> {
+    state::set(
         iii,
         PENDING_SCOPE,
         &pending_key(&record.session_id, &record.function_call_id),
         serde_json::to_value(record).unwrap_or(Value::Null),
     )
     .await?;
-    let old = reply.get("old_value").cloned().unwrap_or(Value::Null);
-    Ok(if old.is_null() { None } else { Some(old) })
+    Ok(())
 }
 
 /// The single deletion helper every lifecycle path funnels through —

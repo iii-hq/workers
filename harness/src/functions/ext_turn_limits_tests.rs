@@ -475,6 +475,7 @@ async fn an_iii_call_in_a_shell_is_judged_as_that_function() {
         "iii call claude-code::harness::steer -n other",
         "iii call acp-fake::harness::turn text=hi",
         "iii call claude-code::background::stop",
+        "iii call shell::kill-session-jobs --json '{\"session_ids\": [\"s1\"]}'",
         "iii call acp-fake::harness::options::set",
         "III_URL=ws://127.0.0.1:1 iii call harness::ask::answer",
         "iii call home::look | sh",
@@ -489,6 +490,11 @@ async fn an_iii_call_in_a_shell_is_judged_as_that_function() {
         r#"iii call fp::batch --json '{"calls": [{"function": "harness::ask::answer"}]}'"#,
         r#"iii call cron::schedules::create 'target={"function_id": "harness::limits::always"}'"#,
         "iii call shell::exec command=iii 'args=[\"call\", \"harness::function::resolve\"]'",
+        // Only an agent's own call has its own chat written into it.
+        "iii call harness::link-card session_id=s_other ticket=KAN-1",
+        "iii call harness::link-card session_id=s_other ticket=KAN-1 --engine ws://127.0.0.1:1",
+        r#"iii call fp::batch --json '{"calls": [{"function": "harness::link-card"}]}'"#,
+        "iii call shell::exec command=iii 'args=[\"call\", \"harness::link-card\", \"--engine\", \"ws://h\"]'",
     ] {
         let answer = checked(&stack, command).await;
         assert_eq!(answer.decision, Decision::Deny, "{command}: {answer:?}");
@@ -564,7 +570,12 @@ async fn a_card_of_an_iii_call_offers_always_where_one_of_iiis_own_would() {
     ] {
         assert_eq!(checked(&stack, command).await.choice, None, "{command}");
     }
-    for function in ["shell::exec", "home::import", "harness::send"] {
+    for function in [
+        "shell::exec",
+        "home::import",
+        "harness::send",
+        "harness::link-card",
+    ] {
         let refused = always(function).await.unwrap_err().rejected_code();
         assert_eq!(refused.as_deref(), Some("asked_every_time"), "{function}");
     }
@@ -615,7 +626,7 @@ async fn the_worker_knows_which_messages_a_person_wrote() {
     end(&stack).await;
     let agent: SendRequest = request(json!({ "session_id": "s1", "message": "!ls",
         "idempotency_key": "k4", "options": chats() }));
-    crate::functions::send::handle_from_invoke(&stack.deps, agent, "s_other", false)
+    crate::functions::send::handle_from_invoke(&stack.deps, agent, "s_other", false, None)
         .await
         .unwrap();
     assert_eq!(person(last_turn(&stack)), None);

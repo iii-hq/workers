@@ -9,6 +9,7 @@ use std::time::Duration;
 use ade::cloud::Cloud;
 use ade::server::{AppState, router};
 use axum::Json;
+use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
@@ -78,6 +79,27 @@ async fn fake_cloud() -> String {
             },
         ),
     );
+    // The computer's console: what it serves is the computer's to choose.
+    let engine = engine
+        .route(
+            "/ui/w/page.js",
+            get(|| async { ([(CONTENT_TYPE, "text/javascript")], "export default 1") }),
+        )
+        .route(
+            "/ui/w/page.html",
+            get(|| async { ([(CONTENT_TYPE, "text/html")], "<h1>hi</h1>") }),
+        )
+        .route(
+            "/ui-files/w/page.html",
+            get(|| async { ([(CONTENT_TYPE, "text/html")], "<h1>hi</h1>") }),
+        )
+        .fallback(|| async {
+            (
+                StatusCode::NOT_FOUND,
+                [(CONTENT_TYPE, "text/html")],
+                "<h1>no such file</h1>",
+            )
+        });
     let engine_host = serve(engine).await;
 
     let api = axum::Router::new()
@@ -312,4 +334,71 @@ async fn sign_in_list_computers_and_relay_the_engine_socket_with_the_session() {
     assert!(!dir.path().join("cloud-session.json").exists());
     let (status, _) = page_get(&http, &ade, "/cloud/teams/team1/computers").await;
     assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn a_computers_console_files_are_never_a_page_of_this_console() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cloud-session.json");
+    std::fs::write(&file, json!({ "token": TOKEN }).to_string()).unwrap();
+    let ade = ade(&fake_cloud().await, file).await;
+    let http = reqwest::Client::new();
+    // Listing them is how the ADE learns where the computer's console is.
+    let (status, _) = page_get(&http, &ade, "/cloud/teams/team1/computers").await;
+    assert_eq!(status, 200);
+    let read = |path: &str, mode: Option<&str>| {
+        let mut req = http.get(format!(
+            "http://{ade}/cloud/teams/team1/computers/c1/console/{path}"
+        ));
+        if let Some(mode) = mode {
+            req = req.header("sec-fetch-mode", mode);
+        }
+        async move { req.send().await.unwrap() }
+    };
+    let policy = |res: &reqwest::Response| {
+        let sent: Vec<_> = res
+            .headers()
+            .get_all("content-security-policy")
+            .iter()
+            .map(|v| v.to_str().unwrap().to_string())
+            .collect();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        sent[0].clone()
+    };
+
+    // Opened as a page or in a frame: refused, whatever the file is.
+    for path in ["ui/w/page.html", "ui/w/page.js"] {
+        let res = read(path, Some("navigate")).await;
+        assert_eq!(res.status(), 403, "{path}");
+        assert_ne!(res.text().await.unwrap(), "<h1>hi</h1>");
+    }
+
+    // A browser that doesn't say what it opens gets a page with no scripts
+    // and an origin of its own, on every status the computer answers with.
+    for (path, status) in [("ui/w/page.html", 200), ("ui/w/gone.html", 404)] {
+        let res = read(path, None).await;
+        assert_eq!(res.status(), status, "{path}");
+        assert_eq!(
+            policy(&res),
+            "default-src 'none'; sandbox; frame-ancestors 'none'"
+        );
+    }
+
+    // A worker page's module still arrives as the computer sent it.
+    let res = read("ui/w/page.js", Some("cors")).await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.headers()["content-type"], "text/javascript");
+    assert_eq!(res.text().await.unwrap(), "export default 1");
+
+    // Files made to be framed are the home engine's alone, however the path
+    // to them is spelled.
+    for path in [
+        "ui-files/w/page.html",
+        "ui/%252e%252e/ui-files/w/page.html",
+        "ui/..%5Cui-files/w/page.html",
+    ] {
+        let res = read(path, None).await;
+        assert_eq!(res.status(), 404, "{path}");
+        assert_eq!(res.text().await.unwrap(), "not found", "{path}");
+    }
 }

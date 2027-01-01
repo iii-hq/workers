@@ -561,7 +561,7 @@ dependencies = [
 
 [[package]]
 name = "harness"
-version = "1.29.2"
+version = "1.29.6"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -587,6 +587,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "whatlang",
 ]
