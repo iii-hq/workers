@@ -218,6 +218,8 @@ async fn talk(
         };
         tracing::debug!(agent = %key, %reason, "the probe goes on after auth/status");
     }
+    let folder = agent.check_folder(cache.agent_info.as_ref());
+    folder.map_err(Failure::Other)?;
     let params = json!({"cwd": cwd, "mcpServers": []});
     let session = match call(agent, "session/new", params, timings.session_new).await {
         Ok(session) => session,
@@ -348,4 +350,44 @@ pub(crate) fn no_answer(agent: &AgentProcess, mut error: String) -> Failure {
         error.push_str("; the agent wrote output that is not ACP");
     }
     Failure::Other(error)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// The probe's folder is empty, but the temporary folder may lie in a project.
+    #[tokio::test]
+    async fn a_probe_below_a_project_with_codex_settings_opens_no_session_on_an_old_adapter() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for folder in ["home", "tmp", ".git", ".codex"] {
+            std::fs::create_dir(at(folder)).unwrap();
+        }
+        std::fs::write(at(".git/HEAD"), "").unwrap();
+        // Answers `initialize` and nothing else: `session/new` would time out.
+        let agent = r#"read -r line; id=${line#*'"id":'}; id=${id%%[!0-9]*}
+            info='{"name":"codex-acp","version":"2.13.0"}'
+            echo '{"jsonrpc":"2.0","id":'$id',"result":{"protocolVersion":1,"agentInfo":'$info'}}'
+            cat > /dev/null"#;
+        let entry = AgentEntry {
+            key: "codex".into(),
+            name: "Codex".into(),
+            command: "sh".into(),
+            args: vec!["-c".into(), agent.into()],
+            env: [("HOME".into(), at("home").display().to_string())].into(),
+            mode: None,
+            cwd: None,
+            disabled: false,
+            builtin: false,
+            protocol: 1,
+        };
+        let path = std::env::var("PATH").ok();
+        let (timings, mut cache) = (ProbeTimings::default(), AgentCache::new(""));
+        let (path, cwd) = (path.as_deref(), at("tmp"));
+        let (status, detail) = run(&entry, None, &[], path, &timings, &cwd, &mut cache).await;
+        assert_eq!(status, ProbeStatus::Failed);
+        let detail = detail.unwrap();
+        assert!(detail.contains("2.18.0"), "{detail}");
+    }
 }

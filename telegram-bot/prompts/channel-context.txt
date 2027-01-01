@@ -49,6 +49,7 @@ Then confirm the schedule back to the user in your reply.
 - Keep replies concise and phone-friendly. A single message caps at ~4096
   characters and longer ones are split automatically, so prefer short, focused
   answers over long dumps.
+- `@name(id="…")` tokens do not render here: name a chat by its title.
 - Plain conversational text is usually best; emoji are fine.
 
 ### Capabilities

@@ -90,6 +90,8 @@ pub struct Worker {
     /// The last self-check of Claude Code: (its resolved binary, what is missing).
     check: Mutex<Option<(String, Option<String>)>>,
     checking: AtomicBool,
+    /// The sessions in the person's terminals (`terminals.rs`).
+    pub(crate) terminals: Mutex<crate::cli::terminals::Terminals>,
     /// Where this worker's background item `rev`s start (its start, in ms
     /// since 1970): above every earlier worker's, so a `rev` never goes back
     /// for the same item across a restart (H26).
@@ -186,6 +188,7 @@ impl Worker {
             return changed;
         };
         self.world().deleted = saved.deleted;
+        *self.terminals() = saved.terminals;
         let mut restored = 0;
         for saved in saved.sessions {
             let mut s = Sess::new(&saved.session_id, &saved.cwd);
@@ -216,9 +219,15 @@ impl Worker {
             s.held = saved.held;
             s.let_through = saved.let_through;
             s.prompt = saved.prompt;
+            let command = saved.shell.as_deref().map(crate::cli::put_back::Typed::new);
+            s.typed = saved.typed.or(command);
+            s.pasted = saved.pasted;
             s.stop_owed = saved.stop_owed;
             s.due = saved.due;
             s.away = saved.away;
+            s.copies = saved.copies;
+            s.moved_to = saved.moved_to;
+            s.outside = saved.outside;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -232,8 +241,9 @@ impl Worker {
             // are not on their way any more.
             // Up to one point for all: what comes after it is read live.
             if let Some(end) = self.transcript_end(&id) {
-                self.steers_taken_while_away(&id, end);
+                self.messages_while_away(&id, end);
                 self.peers_while_away(&id, end);
+                self.moved_while_away(&id, end);
                 for item in self.bg_catch_up(&id, end) {
                     changed.push((id.clone(), item));
                 }
@@ -375,6 +385,8 @@ impl Worker {
     }
 
     fn snapshot(&self) -> SavedState {
+        // Before the world: neither lock is ever taken inside the other.
+        let terminals = self.terminals().clone();
         let w = self.world();
         let mut sessions = Vec::new();
         for s in w.sessions.values().filter(|s| s.parent.is_none()) {
@@ -427,14 +439,21 @@ impl Worker {
                 held: s.held.clone(),
                 let_through: s.let_through.clone(),
                 prompt: s.prompt.clone(),
+                typed: s.typed.clone(),
+                shell: None,
+                pasted: s.pasted,
                 stop_owed: s.stop_owed.clone(),
                 due: s.due.clone(),
                 away: s.away.clone(),
+                copies: s.copies.clone(),
+                moved_to: s.moved_to.clone(),
+                outside: s.outside,
             });
         }
         SavedState {
             sessions,
             deleted: w.deleted.clone(),
+            terminals,
         }
     }
 
@@ -476,6 +495,7 @@ impl Worker {
                 model: true,
                 effort: true,
                 attachments: true,
+                attachment_mentions: true,
                 stop: true,
                 compact: self.config.compact,
                 // A conversation runs on its Claude Code account (the turn's
@@ -610,6 +630,18 @@ impl Worker {
                 me.in_use_tick();
             }
         });
+        // The sessions in the person's terminals that no conversation has.
+        // Looked for, not watched: a terminal that is killed leaves its record
+        // as it was, and a first message goes into a folder made for it.
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(2));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                me.terminals_tick().await;
+            }
+        });
         // The background shells' and monitors' files (H26).
         let me = self.clone();
         tokio::spawn(async move {
@@ -707,6 +739,7 @@ impl Worker {
             version_said: Mutex::new(None),
             check: Mutex::new(None),
             checking: AtomicBool::new(false),
+            terminals: Mutex::default(),
             bg_base: now_ms(),
             #[cfg(test)]
             calls: Mutex::new(None),
@@ -796,10 +829,15 @@ impl Worker {
                     config.engine_url.as_deref(),
                 );
                 let _ = self.settings.set(settings.clone());
+                // A session on this file is of no conversation it could name
+                // either, whatever its daemon's environment says.
+                let own = crate::cli::settings::own_defaults(&config, None);
+                settings["env"][iii_caller_session::ENV] = json!(own.unwrap_or_default());
                 hooks::write_settings(&config.settings_file(), &settings)?;
                 // An agent's sub-agents never skip permission questions
                 // (`delegated.rs`).
                 crate::cli::delegated::restrict(&mut settings);
+                settings["env"][iii_caller_session::ENV] = json!("");
                 hooks::write_settings(&config.delegated_settings_file(), &settings)
             });
         self.refresh_conversation_settings();
@@ -927,8 +965,9 @@ fn register(worker: &Arc<Worker>) {
             RegisterFunction::new_async(move |payload: Value| {
                 let w = w.clone();
                 async move {
+                    let since = now_ms();
                     w.wait_resumed().await;
-                    Ok::<Value, Error>(w.on_answer(payload).await)
+                    Ok::<Value, Error>(w.on_answer_since(payload, since).await)
                 }
             }),
             surface::ANSWER_ID,
@@ -948,6 +987,26 @@ fn register(worker: &Arc<Worker>) {
                 async move { Ok::<Value, Error>(w.on_steer(payload).await) }
             }),
             surface::STEER_ID,
+        )
+        .metadata(internal()),
+    );
+
+    let w = worker.clone();
+    iii.register_function(
+        surface::ADOPT_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::AdoptRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not an adopt request: {e}")))?;
+                    w.wait_resumed().await;
+                    w.adopt(request)
+                        .await
+                        .map_err(|e| Error::Handler(format!("{e:#}")))
+                }
+            }),
+            surface::ADOPT_ID,
         )
         .metadata(internal()),
     );
@@ -1038,6 +1097,58 @@ fn register(worker: &Arc<Worker>) {
     register_background(worker);
     register_permissions(worker);
     register_accounts(worker);
+    register_terminals(worker);
+}
+
+/// `claude-code::terminals::*` (`terminals.rs`): the sessions in the person's
+/// terminals that no conversation has, for the ADE to ask about.
+fn register_terminals(worker: &Arc<Worker>) {
+    let iii = &worker.iii;
+    let w = worker.clone();
+    iii.register_function(
+        surface::TERMINALS_LIST_ID,
+        typed(
+            RegisterFunction::new_async(move |_: Value| {
+                let w = w.clone();
+                async move {
+                    w.wait_resumed().await;
+                    w.terminals_tell()
+                        .await
+                        .map_err(|e| Error::Handler(format!("{e:#}")))
+                }
+            }),
+            surface::TERMINALS_LIST_ID,
+        )
+        .metadata(internal()),
+    );
+    let w = worker.clone();
+    iii.register_function(
+        surface::TERMINALS_SET_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::TerminalsSetRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a set request: {e}")))?;
+                    w.wait_resumed().await;
+                    w.terminals_set(request)
+                        .await
+                        .map_err(|e| Error::Handler(format!("{e:#}")))
+                }
+            }),
+            surface::TERMINALS_SET_ID,
+        )
+        .metadata(internal()),
+    );
+    iii.register_function(
+        surface::TERMINALS_ON_CHANGED_ID,
+        typed(
+            RegisterFunction::new(|event: Value| Ok::<Value, Error>(event)),
+            surface::TERMINALS_ON_CHANGED_ID,
+        )
+        .private()
+        .metadata(internal()),
+    );
 }
 
 /// `claude-code::accounts::*` (harness-hub D393, D394): what the harness's
@@ -1469,6 +1580,7 @@ mod tests {
                 entry_id: entry.into(),
                 turn_id: "t1".into(),
                 text: text.map(str::to_string),
+                typed: None,
                 held: false,
             });
         }
@@ -1631,6 +1743,15 @@ mod tests {
         let capabilities = w.describe().await["capabilities"].clone();
         assert_eq!(capabilities["delegation"], true, "{capabilities}");
         assert_eq!(capabilities["permissions"], true, "{capabilities}");
+    }
+
+    // Prevents: the Chat leaving a file's place out of the words for an agent
+    // that reads its name there.
+    #[tokio::test]
+    async fn describe_declares_that_a_files_token_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let capabilities = worker(dir.path()).describe().await["capabilities"].clone();
+        assert_eq!(capabilities["attachment_mentions"], true, "{capabilities}");
     }
 
     // Prevents: every Claude Code conversation refusing the Chat's /compact
@@ -1858,6 +1979,7 @@ mod tests {
                 waits_ms: None,
                 own_settings: true,
                 limited: false,
+                auto_compact: None,
             });
         });
         w.save_state();

@@ -15,7 +15,7 @@ const TIMEOUT: u64 = 2_000;
 
 #[derive(Default)]
 pub(crate) struct Data {
-    state: BTreeMap<(String, String), Value>,
+    pub(crate) state: BTreeMap<(String, String), Value>,
     pub(crate) sessions: BTreeMap<String, Value>,
     pub(crate) entries: BTreeMap<String, Vec<Value>>,
     pub(crate) calls: Vec<(String, Value)>,
@@ -28,6 +28,20 @@ pub(crate) struct Data {
     pub(crate) allowed: BTreeMap<String, Value>,
     /// How many reads of a turn's record fail before one answers.
     pub(crate) unread_turns: usize,
+    /// How many `state::list` fail before one answers.
+    pub(crate) unread_lists: usize,
+    /// What approval-gate denies, whatever the conversation: a function, or
+    /// one of another namespace as `namespace/function`.
+    pub(crate) denied: std::collections::BTreeSet<String>,
+    /// What it lets every conversation call.
+    pub(crate) open: std::collections::BTreeSet<String>,
+    /// It answers what the harness can't read.
+    pub(crate) unread_verdicts: bool,
+    /// Functions that never answer.
+    pub(crate) silent: std::collections::BTreeSet<String>,
+    /// The background jobs the shell worker has; `None`: it is not there, or
+    /// too old to answer.
+    pub(crate) shell: Option<Vec<Value>>,
 }
 
 impl Data {
@@ -78,6 +92,10 @@ impl Data {
             "state::delete" | "harness::state::delete" => {
                 self.state.remove(&(scope, key));
                 json!({})
+            }
+            "state::list" | "harness::state::list" if self.unread_lists > 0 => {
+                self.unread_lists -= 1;
+                return Err(("adapter_error".into(), "the store is away".into()));
             }
             "state::list" | "harness::state::list" => Value::Array(
                 self.state
@@ -273,12 +291,64 @@ impl Data {
                     }
                 }
             }
+            shell if shell.starts_with("shell::background::") => self.shell_answers(shell, p)?,
             READ => read_as_the_ide(p)?,
+            "approval::evaluate" if self.unread_verdicts => json!({}),
+            "approval::evaluate"
+                if {
+                    let [function, namespace] =
+                        ["function_id", "namespace"].map(|field| p[field].as_str().unwrap());
+                    let there = format!("{namespace}/{function}");
+                    self.denied.contains(function) || self.denied.contains(&there)
+                } =>
+            {
+                json!({ "verdict": "deny", "reason": "Permission denied by a rule." })
+            }
             // Its default mode, where the person left the asking to the limits.
-            "approval::evaluate" if p["limited"] == true => json!({ "verdict": "allow" }),
+            "approval::evaluate"
+                if p["limited"] == true
+                    || self.open.contains(p["function_id"].as_str().unwrap()) =>
+            {
+                json!({ "verdict": "allow" })
+            }
             "approval::evaluate" => json!({ "verdict": "needs_approval" }),
             _ => Value::Null,
         })
+    }
+}
+
+impl Data {
+    fn shell_answers(&self, function: &str, p: &Value) -> Result<Value, (String, String)> {
+        let jobs = self.shell.as_ref().ok_or((
+            "function_not_found".to_string(),
+            format!("Function {function} not found"),
+        ))?;
+        let mut asked = jobs.iter().filter(|job| {
+            let sessions = p["session_ids"].as_array().unwrap();
+            sessions.contains(&job["session_id"])
+        });
+        if function == "shell::background::list" {
+            return Ok(json!({ "jobs": asked.collect::<Vec<_>>(), "now_ms": 1 }));
+        }
+        let job = asked.find(|job| job["id"] == p["id"]).ok_or((
+            "S211".to_string(),
+            format!("no such background job: {}", p["id"]),
+        ))?;
+        let state = job["state"].as_str().unwrap();
+        match function {
+            "shell::background::read" => {
+                let from = p["after"].as_u64().unwrap_or(0);
+                Ok(
+                    json!({ "id": job["id"], "state": state, "exit_code": job["exit_code"],
+                    "rev": job["rev"], "from": from, "next": 8, "text": "one\ntwo\n",
+                    "more": false, "truncated": false }),
+                )
+            }
+            _ if ["running", "stopping"].contains(&state) => {
+                Ok(json!({ "id": job["id"], "state": "stopping", "via": "signal" }))
+            }
+            _ => Err(("S210".into(), format!("already ended ({state})"))),
+        }
     }
 }
 
@@ -410,7 +480,8 @@ impl Fake {
                     revision += 1;
                     // Events somebody observes, called through this engine so
                     // that it sees them.
-                    let seen = [RETURNED, NEEDS_YOU].contains(&request["id"].as_str().unwrap());
+                    let seen = [RETURNED, NEEDS_YOU, crate::background::ON_CHANGED_ID]
+                        .contains(&request["id"].as_str().unwrap());
                     let observers = seen.then(|| json!({ "id": "o_1", "target": "test::app" }));
                     let observers: Vec<_> = observers.into_iter().collect();
                     json!({ "type": "functionregistered", "id": request["id"],
@@ -423,7 +494,8 @@ impl Fake {
                             .lock()
                             .unwrap()
                             .rpc(function, &request["data"], &request["action"]);
-                    if request["invocation_id"].is_null() {
+                    let silent = shared.lock().unwrap().silent.contains(function);
+                    if request["invocation_id"].is_null() || silent {
                         continue;
                     }
                     let mut reply = json!({ "type": "invocationresult",
@@ -560,6 +632,18 @@ impl Fake {
         let mut req = req;
         req["session_id"] = json!(session_id);
         send::handle(&self.deps, serde_json::from_value(req).unwrap()).await
+    }
+
+    /// The last answer in `sid` failed and is tried again: the new turn.
+    pub(crate) async fn tried_again(&self, sid: &str) -> TurnRecord {
+        let mut failed = self.turn(sid).await.unwrap();
+        failed.status = TurnStatus::Failed;
+        self.put_turn(&failed).await;
+        let request = serde_json::from_value(json!({ "session_id": sid })).unwrap();
+        crate::accounts::retry(&self.deps, request).await.unwrap();
+        let turn = self.turn(sid).await.unwrap();
+        assert_ne!(turn.turn_id, failed.turn_id);
+        turn
     }
 }
 
@@ -1594,6 +1678,26 @@ async fn words_said_in_an_ordinary_conversation_come_back_too() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_spoken_message_stays_a_spoken_one_in_an_ordinary_conversation() {
+    let fake = Fake::with_conversation().await;
+    fake.data
+        .lock()
+        .unwrap()
+        .sessions
+        .insert("s_home".into(), meta("s_home", "Home", json!({}), 0));
+    let mut said = aloud("k-0", "Refund it.");
+    said["model"] = json!("gpt-5");
+    said["provider"] = json!("openai");
+    fake.send("s_home", said).await.unwrap();
+    let metadata = fake.tried_again("s_home").await.options.metadata.unwrap();
+    assert_eq!(
+        metadata[voice::VOICE_KEY],
+        json!({ "entry_id": "e_idem_k-0" })
+    );
+    assert!(metadata.get(consult::SIDE_CHAT_CONSULTS).is_none());
+}
+
 const RETURNED: &str = crate::events::ON_MESSAGE_RETURNED_FN;
 const NEEDS_YOU: &str = crate::events::ON_NEEDS_YOU_FN;
 
@@ -2029,6 +2133,17 @@ fn the_lock_fills_what_a_send_leaves_out_only_where_the_last_turn_differs() {
     let mut req = request(json!({}));
     fill_from_lock(&lock, Some(&other), &mut req);
     assert!(req.options.unwrap().skills.is_none());
+}
+
+#[test]
+fn a_side_chat_is_titled_with_the_names_of_its_files() {
+    let message: MessageInput = serde_json::from_value(json!({ "role": "user", "timestamp": 1, "content": [
+                { "type": "text", "text": "read @attachment(id=\"a_1\") first" },
+                { "type": "file", "attachment_id": "a_1", "name": "plan.md", "mime": "text/markdown", "size": 1 }
+            ] }))
+    .unwrap();
+    let title = message_text(&message).and_then(|text| derive_title(&text));
+    assert_eq!(title.as_deref(), Some("read plan.md first"));
 }
 
 #[test]

@@ -9,8 +9,9 @@ use std::sync::{Arc, RwLock};
 
 use iii_kanban::board::{
     BoardContext, CreateCommentInput, CreateTicketInput, TicketFilter, TicketView, UpdatePatch,
-    UpdateResult, create_comment, create_ticket, delete_ticket, event_releases, find_ticket,
-    list_tickets, move_ticket, restore_ticket, ticket_view, update_ticket,
+    UpdateResult, create_comment, create_ticket, delete_ticket, event_projects, event_releases,
+    find_project, find_ticket, list_tickets, move_ticket, restore_ticket, ticket_view,
+    update_ticket,
 };
 use iii_kanban::config::{Column, KanbanConfig};
 use iii_kanban::events::{
@@ -19,15 +20,32 @@ use iii_kanban::events::{
 };
 use iii_kanban::functions::{
     self, BoardGetInput, BoardView, LabelConvertInput, ReleaseShipInput, TicketCreateInput,
-    TicketUpdateInput, board_view, change_events, ticket_outcome, views,
+    TicketUpdateInput, change_events, ticket_outcome, views,
 };
+use iii_kanban::milestones::{self, MilestoneFields};
 use iii_kanban::plan::{
     self, ConvertInput, ConvertInto, EntityView, ProjectFields, ProjectStatus, ReleaseFields,
     ReleaseStatus, natural_cmp,
 };
 use iii_kanban::store::{Board, BoardStore, Change, Comment, Ticket, read_board, write_board};
+use iii_kanban::working::Moment;
 use iii_sdk::Call;
 use serde_json::{Value, json};
+
+/// The board as it is answered now, with nobody at work.
+fn board_view(board: &Board, config: &KanbanConfig, input: &BoardGetInput) -> BoardView {
+    functions::board_view(board, config, input, &moment())
+}
+
+fn moment() -> Moment {
+    let zone = iii_kanban::days::zone(None).unwrap();
+    let calendar = iii_kanban::days::Calendar::new(chrono::Utc::now(), zone);
+    Moment {
+        calendar,
+        workers: Vec::new(),
+        person: Default::default(),
+    }
+}
 
 /* ── helpers ──────────────────────────────────────────────────────────── */
 
@@ -47,6 +65,7 @@ fn context() -> BoardContext {
         .map(|(id, label)| Column {
             id: id.into(),
             label: label.into(),
+            stage: None,
         })
         .collect(),
         priorities: ["low", "medium", "high"]
@@ -113,7 +132,7 @@ impl Env {
     }
 
     fn view(&self, key: &str) -> TicketView {
-        ticket_view(&self.board, &self.get(key), "done", None)
+        ticket_view(&self.board, &self.get(key), &context())
     }
 
     fn project(&mut self, name: &str) -> plan::ProjectView {
@@ -187,6 +206,7 @@ impl Env {
             &mut self.board,
             release,
             move_open_to.map(|target| target.map(String::from)),
+            None,
             &context(),
             &at,
         )
@@ -216,6 +236,7 @@ fn change(field: &str, from: Value, to: Value) -> Change {
         field: field.into(),
         from,
         to,
+        ..Change::default()
     }
 }
 
@@ -267,11 +288,13 @@ fn convert_input(label: &str, into: ConvertInto, name: Option<&str>) -> ConvertI
         into,
         id: None,
         name: name.map(String::from),
+        project: None,
         description: None,
         target_at: None,
         replace: false,
         remove_label: false,
         mark_released_if_done: false,
+        actor: None,
     }
 }
 
@@ -290,14 +313,14 @@ fn convert(
 fn release_of(entity: &EntityView) -> &plan::ReleaseView {
     match entity {
         EntityView::Release(view) => view,
-        EntityView::Project(_) => panic!("a release was expected"),
+        _ => panic!("a release was expected"),
     }
 }
 
 fn project_of(entity: &EntityView) -> &plan::ProjectView {
     match entity {
         EntityView::Project(view) => view,
-        EntityView::Release(_) => panic!("a project was expected"),
+        _ => panic!("a project was expected"),
     }
 }
 
@@ -316,13 +339,13 @@ const V1_BOARD: &str = r#"{
 }"#;
 
 #[tokio::test]
-async fn a_v1_board_loads_with_empty_relations_and_is_written_back_as_v3() {
+async fn a_v1_board_loads_with_empty_relations_and_is_written_back_as_v4() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("board.json");
     std::fs::write(&file, V1_BOARD).unwrap();
 
-    let board = read_board(&file).await.unwrap();
-    assert_eq!(board.version, 3);
+    let board = read_board(&file, &KanbanConfig::default()).await.unwrap();
+    assert_eq!(board.version, 4);
     assert!(board.projects.is_empty() && board.releases.is_empty());
     let old = &board.tickets["t1"];
     assert_eq!(
@@ -332,7 +355,7 @@ async fn a_v1_board_loads_with_empty_relations_and_is_written_back_as_v3() {
 
     write_board(&file, &board).await.unwrap();
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(raw["version"], 3);
+    assert_eq!(raw["version"], 4);
     assert_eq!(raw["projects"], json!({}));
     assert_eq!(raw["releases"], json!({}));
     for field in ["parent_id", "project_id", "release_id"] {
@@ -373,8 +396,8 @@ async fn a_v2_board_gains_question_and_repository_fields_without_losing_data() {
     let file = dir.path().join("board.json");
     std::fs::write(&file, V2_BOARD).unwrap();
 
-    let board = read_board(&file).await.unwrap();
-    assert_eq!(board.version, 3);
+    let board = read_board(&file, &KanbanConfig::default()).await.unwrap();
+    assert_eq!(board.version, 4);
     assert_eq!(board.tickets["t1"].comments[0].body, "plain comment");
     assert_eq!(board.tickets["t1"].comments[0].question, None);
     assert_eq!(board.tickets["t1"].comments[0].answer, None);
@@ -391,20 +414,22 @@ async fn a_v2_board_gains_question_and_repository_fields_without_losing_data() {
         V2_BOARD
     );
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(raw["version"], 3);
+    assert_eq!(raw["version"], 4);
 }
 
 #[tokio::test]
 async fn a_board_from_a_newer_worker_is_refused_and_never_overwritten() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("board.json");
-    // Not even shaped like a v3 board: the version is what the error names.
-    let newer = r#"{"version": 4, "next_number": 9, "tickets": [1, 2, 3]}"#;
+    // Not even shaped like a v4 board: the version is what the error names.
+    let newer = r#"{"version": 5, "next_number": 9, "tickets": [1, 2, 3]}"#;
     std::fs::write(&file, newer).unwrap();
 
-    let error = read_board(&file).await.unwrap_err();
+    let error = read_board(&file, &KanbanConfig::default())
+        .await
+        .unwrap_err();
+    assert!(error.contains("version 5"), "{error}");
     assert!(error.contains("version 4"), "{error}");
-    assert!(error.contains("version 3"), "{error}");
 
     let config = KanbanConfig {
         data_path: dir.path().display().to_string(),
@@ -418,9 +443,20 @@ async fn a_board_from_a_newer_worker_is_refused_and_never_overwritten() {
         })
         .await
         .unwrap_err();
-    assert!(written.contains("version 4"), "{written}");
+    let written = written.0.to_string();
+    assert!(written.contains("version 5"), "{written}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+/// What a folder holds, sorted.
+fn names_in(folder: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
 }
 
 #[tokio::test]
@@ -437,7 +473,7 @@ async fn the_first_write_over_a_v1_board_keeps_a_copy_and_never_replaces_it() {
 
     // A mutation that fails writes nothing, so it keeps nothing either.
     store
-        .update(|_, _| Err::<(), _>("refused".to_string()))
+        .update(|_, _| Err::<(), _>("refused".to_string().into()))
         .await
         .unwrap_err();
     assert!(!copy.exists());
@@ -456,10 +492,10 @@ async fn the_first_write_over_a_v1_board_keeps_a_copy_and_never_replaces_it() {
         "the copy is the file as the old worker wrote it"
     );
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(raw["version"], 3);
+    assert_eq!(raw["version"], 4);
     assert_eq!(
-        std::fs::read_dir(dir.path()).unwrap().count(),
-        2,
+        names_in(dir.path()),
+        ["backups", "board.json", "board.v1.json"],
         "no temp file is left behind"
     );
 
@@ -482,14 +518,10 @@ async fn a_new_or_current_board_keeps_no_copy() {
     };
     let store = BoardStore::new(Arc::new(RwLock::new(config)));
     for _ in 0..2 {
-        // The first write creates the file, the second rewrites a v3 one.
+        // The first write creates the file, the second finds nothing to write.
         store.update(|_, _| Ok(())).await.unwrap();
     }
-    assert_eq!(
-        std::fs::read_dir(dir.path()).unwrap().count(),
-        1,
-        "only board.json"
-    );
+    assert_eq!(names_in(dir.path()), ["board.json"]);
 }
 
 /* ── subtasks ─────────────────────────────────────────────────────────── */
@@ -780,7 +812,11 @@ fn the_view_carries_the_parent_the_live_children_by_number_and_the_progress() {
     assert_eq!((child.progress.done, child.progress.total), (0, 0));
     assert!(child.children.is_empty());
 
-    let strict = ticket_view(&env.board, &env.get("KAN-1"), "review", None);
+    let context = BoardContext {
+        done_status: "review".into(),
+        ..context()
+    };
+    let strict = ticket_view(&env.board, &env.get("KAN-1"), &context);
     assert_eq!(
         (strict.progress.done, strict.progress.total),
         (1, 3),
@@ -931,11 +967,8 @@ fn restoring_a_subtask_under_a_deleted_or_missing_parent_detaches_it() {
 
     // A parent id the board does not know (a hand-edited file).
     env.delete("KAN-3");
-    env.board
-        .tickets
-        .get_mut(&env.get("KAN-3").id)
-        .unwrap()
-        .parent_id = Some("ghost".into());
+    let id = env.get("KAN-3").id;
+    env.board.tickets.get_mut(&id).unwrap().parent_id = Some("ghost".into());
     let at = env.at();
     let restored = restore_ticket(&mut env.board, "KAN-3", "user", &at).unwrap();
     assert_eq!(restored.ticket.parent_id, None);
@@ -2459,11 +2492,14 @@ fn event_of(board: &Board, key: &str) -> ChangeEvent {
         event: "ticket.updated".into(),
         ticket_id: ticket.id.clone(),
         ticket_key: ticket.key.clone(),
-        ticket: ticket_view(board, ticket, "done", None).into(),
+        ticket: ticket_view(board, ticket, &context()).into(),
         comment: None,
         activity: ticket.activity.last().cloned(),
         at: ticket.updated_at.clone(),
         releases: event_releases(board, ticket, &ticket.updated_at),
+        board: None,
+        projects: event_projects(board, ticket, &ticket.updated_at),
+        parent_key: None,
     }
 }
 
@@ -2485,10 +2521,11 @@ fn comment_event_of(env: &mut Env, key: &str, author: &str) -> CommentEvent {
         event: "comment.created".into(),
         ticket_id: result.ticket.id.clone(),
         ticket_key: result.ticket.key.clone(),
-        ticket: ticket_view(&env.board, &result.ticket, "done", None).into(),
+        ticket: ticket_view(&env.board, &result.ticket, &context()).into(),
         comment: result.comment,
         author: author.into(),
         at,
+        board: None,
     }
 }
 
@@ -2694,6 +2731,13 @@ fn every_ticket_serializes_as_a_view_with_the_contract_field_names() {
             "parent_id",
             "project_id",
             "release_id",
+            "milestone_ids",
+            "milestones",
+            "due_at",
+            "started_at",
+            "done_at",
+            "criteria",
+            "plan",
             "order",
             "created_at",
             "updated_at",
@@ -2705,6 +2749,7 @@ fn every_ticket_serializes_as_a_view_with_the_contract_field_names() {
             "children",
             "progress",
             "open_questions",
+            "after",
         ])
     );
     assert_eq!(parent["progress"], json!({ "done": 0, "total": 1 }));
@@ -3262,6 +3307,7 @@ fn the_catalog_registers_the_planning_functions_with_typed_inputs() {
     for field in [
         "id",
         "name",
+        "project",
         "description",
         "target_at",
         "replace",
@@ -3374,6 +3420,7 @@ fn canceled_context() -> BoardContext {
     context.columns.push(Column {
         id: "canceled".into(),
         label: "Canceled".into(),
+        stage: None,
     });
     context.canceled_status = Some("canceled".into());
     context
@@ -3436,12 +3483,7 @@ fn canceled_tickets_leave_progress_project_and_release_totals_and_never_hold_a_r
         .unwrap();
     }
 
-    let view = ticket_view(
-        &board,
-        find_ticket(&board, &parent.key).unwrap(),
-        "done",
-        Some("canceled"),
-    );
+    let view = ticket_view(&board, find_ticket(&board, &parent.key).unwrap(), &context);
     assert_eq!((view.progress.done, view.progress.total), (1, 2));
     assert_eq!(view.children.len(), 3, "a canceled child is still listed");
 
@@ -3451,14 +3493,56 @@ fn canceled_tickets_leave_progress_project_and_release_totals_and_never_hold_a_r
     let release = plan::release_views(&board, &context).remove(0);
     assert_eq!((release.done, release.total), (1, 2));
 
-    let error = plan::ship_release(&mut board, "R", None, &context, &clock(2)).unwrap_err();
+    let error = plan::ship_release(&mut board, "R", None, None, &context, &clock(2)).unwrap_err();
     assert_eq!(
         error, "1 tickets are not done; choose where they go (move_open_to)",
         "only the todo ticket is open"
     );
     let (shipped, moved) =
-        plan::ship_release(&mut board, "R", Some(None), &context, &clock(3)).unwrap();
+        plan::ship_release(&mut board, "R", Some(None), None, &context, &clock(3)).unwrap();
     assert_eq!(moved.len(), 1, "the canceled ticket stays in the release");
     assert_eq!(shipped.status, ReleaseStatus::Released);
     assert_eq!((shipped.done, shipped.total), (1, 1));
+}
+
+/* ── names ────────────────────────────────────────────────────────────── */
+
+#[test]
+fn a_name_is_written_on_one_line_and_found_by_what_was_typed() {
+    let mut board = Board::empty();
+    let typed = " Docs\r\n\tsite  v2\u{7} ";
+    let project = |name: &str| ProjectFields {
+        name: Some(name.into()),
+        ..ProjectFields::default()
+    };
+    let release = |name: &str| ReleaseFields {
+        name: Some(name.into()),
+        ..ReleaseFields::default()
+    };
+    let made = plan::create_project(&mut board, &project(typed), &context(), &clock(1)).unwrap();
+    assert_eq!(
+        made.project.name, "Docs site  v2",
+        "the spaces somebody typed stay"
+    );
+    assert_eq!(find_project(&board, typed).unwrap().id, made.project.id);
+    let made = plan::create_release(&mut board, &release(typed), &context(), &clock(1)).unwrap();
+    assert_eq!(made.release.name, "Docs site  v2");
+    let step = MilestoneFields {
+        name: Some(typed.into()),
+        ..MilestoneFields::default()
+    };
+    let step = milestones::create(&mut board, typed, &step, None, &clock(1)).unwrap();
+    assert_eq!(board.milestones[&step].name, "Docs site  v2");
+    assert_eq!(milestones::named(&board, typed, None).unwrap().id, step);
+
+    // One from before names were cleaned is the same name.
+    let first = board.projects.values_mut().next().unwrap();
+    first.name = "Docs\nsite".into();
+    let id = first.id.clone();
+    let taken = plan::create_project(&mut board, &project("docs SITE"), &context(), &clock(2));
+    assert!(taken.unwrap_err().contains("already exists"));
+    assert_eq!(find_project(&board, "Docs site").unwrap().id, id);
+    for blank in ["\n", " \u{1b} "] {
+        assert!(plan::create_project(&mut board, &project(blank), &context(), &clock(2)).is_err());
+    }
 }

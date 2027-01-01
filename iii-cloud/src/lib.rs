@@ -7,6 +7,7 @@
 pub mod acts;
 pub(crate) mod agent_log;
 pub mod alerts;
+pub mod allowed;
 pub mod api;
 pub mod auto;
 pub mod bounded;
@@ -31,6 +32,7 @@ pub mod generate;
 pub mod handoff;
 pub mod history;
 pub mod home;
+pub mod identity;
 pub mod live;
 pub mod local;
 pub mod measure;

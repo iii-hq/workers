@@ -199,6 +199,43 @@ export const SINCE: Readonly<Record<string, number>> = {
   'HtmlView.cover': 7,
   'HtmlView.onFrame': 7,
   'HtmlView.onEnd': 7,
+  Ring: 8,
+  Road: 8,
+  Tiles: 8,
+  Spine: 8,
+  'Blocks.hue': 8,
+  'Blocks.selected': 8,
+  'Blocks.side': 8,
+  'Blocks.onSelect': 8,
+  'Meter.states': 8,
+  'Timeline.months': 8,
+  'Chart.cone': 8,
+  'Chart.marks': 8,
+  'Chart.endLabels': 8,
+  'Chart.yLabels': 8,
+  'Chart.ticks': 8,
+  'Chart.highlight': 8,
+  'Chart.values': 8,
+  'HeatGrid.cell': 8,
+  'HeatGrid.ink': 8,
+  'Lanes.marks': 8,
+  'Lanes.folded': 8,
+  'Pin.size': 8,
+  'Sentence.onChange': 8,
+  'Image.mark': 9,
+  'RemoteScreen.foot': 9,
+  'RemoteScreen.mark': 9,
+  'RemoteScreen.onDrag': 9,
+  Band: 10,
+  Crew: 10,
+  Head: 10,
+  Message: 10,
+  Places: 10,
+  'Band.ground': 12,
+  FileFace: 12,
+  FileView: 12,
+  Mosaic: 12,
+  'Page.titleEnd': 12,
 }
 
 export function sinceOf(key: string): number {
@@ -235,7 +272,7 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     version: 5,
     title: 'Time and data',
     added:
-      "Slider, TimePicker and Sentence; DataGrid; Countdown, Timeline, Dial and HeatGrid, which the host keeps in time with its own clock; ValueView and Diff, any JSON value read, edited and compared; Treemap and Flow. Chart bars with a tone each, a selected bar, an opposed stack and live buckets; Stat's control and footer slots; ListRow's time, hue, depth and expandable rows; Divider's now; a Meter segment to tap. The events end, commit, edit, sort, filter and open; the value type (a JSON value in a box of one, so null and not set differ); env.timeZone, env.width and env.height. The web preview here draws none of it: the pages of these pieces show their source, and the iii app draws them.",
+      "Slider, TimePicker and Sentence; DataGrid; Countdown, Timeline, Dial and HeatGrid, which the host keeps in time with its own clock; ValueView and Diff, any JSON value read, edited and compared; Treemap and Flow. Chart bars with a tone each, a selected bar, an opposed stack and live buckets; Stat's control and footer slots; ListRow's time, hue, depth and expandable rows; Divider's now; a Meter segment to tap. The events end, commit, edit, sort, filter and open; the value type (a JSON value in a box of one, so null and not set differ); env.timeZone, env.width and env.height. The web preview here draws a Timeline, a HeatGrid, a Sentence, a ListRow and a Meter with all of it: the pages of the other pieces show their source, and the iii app draws them.",
   },
   {
     version: 6,
@@ -249,23 +286,56 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     added:
       "Canvas, a surface with pictures at their places that the person moves and enlarges: titles, labels, a note's pins, a bar by the selected board, a small map, the cursor of who works on it, and a board's live page in its place. Compare (before and after), Blocks (done, being done, to come) and Pin (a note's number in a list). An HtmlView laid out at a width of its own (page), which the person changes with a handle (resize), with the events frame and end, a cover and a foldable's shadow. iii.clipboard.writeFile, and a file of the worker's in iii.share and iii.saveFile; env.hinge, where the screen bends.",
   },
+  {
+    version: 8,
+    title: 'What is made of parts, and when it lands',
+    added:
+      "Ring (how far it is, with an arc for each of its pieces), Road (now, the day it is due, the day it lands), Tiles (a page whose tiles arrange themselves by its width) and Spine (what comes next, down a phone's page). Four states that look the same everywhere, done, in review, in progress and to do, in one hue: Blocks with a hue, ids to pick, squares, one that asks and one somebody is on; Meter.states. A Timeline's tracks with spans, capsules or blocks, with the day they are due and the day they land, on as many lines as they need, and the months over the days. A Chart's way ahead on a line, with a cone, marks, end labels and ticks; bars with highlight and values. A small HeatGrid (cell, ink), a Sentence with a number to step, marks and folded lanes in a Lanes, a Pin of any size.",
+  },
+  {
+    version: 9,
+    title: 'A live screen under a bar, in a grid and beside a conversation',
+    added:
+      'RemoteScreen: a foot for a bar of the app, under which the page goes on with its colours, and onDrag, which way a finger scrolls it; mark, an outline around a part of the picture with the rest dimmed, on an Image too. iii.chat.open with a text for the field, and iii.env.catalog, the catalogue the app draws, for an app that also runs on older ones. A RemoteScreen scrolled out of sight stops by itself.',
+  },
+  {
+    version: 10,
+    title: 'Messages of the Chat',
+    added:
+      "defineMessage: what the iii app draws in a conversation where one of the worker's functions ran, whoever ran it, in place of the row of the call. One message for each answer, live while it is on screen, its words where it can't be drawn. Band, a Column in the worker's own colour with its ink, and iii.openUrl for an address of the worker's own (iii://<ns>/…), without a question. Head, a message's first line; Places, one thing in the place it is in, out of a few; Crew, an i for each thing that is done, going on or to come.",
+  },
+  {
+    version: 11,
+    title: 'The person’s own photos and files',
+    added:
+      'iii.files.pick: the person chooses photos, videos and files in the system’s own way, a phone’s camera included, and the script hears their names, types and sizes, why one can’t be taken, and a small picture of each photo. sendTo has the app send one to a function of the worker in pieces, with its progress, and goes on by itself when the connection comes back. The script never gets the bytes. The error code unreadable.',
+  },
+  {
+    version: 12,
+    title: 'What files look like, one of them whole, and a wall of them',
+    added:
+      'FileFace, what a file looks like, small: its picture, its first page, the bars of a table, a palette, the wave of a sound, its first words. The app reads it and draws it. FileView, one file, whole, in the app’s own viewer: a PDF, a text, a table, JSON, Markdown, what is in a ZIP. Mosaic, pieces of different sizes that touch, placed by the app from a rule: one item more is one item sent, and new ones wait while the person is further down. Band.ground, black in both themes, for words over a picture. Page.titleEnd, a place right after the title.',
+  },
 ]
 
 /** The newest catalogue the web preview runs (@iii-dev/native-ui-web). */
-export const WEB_CATALOG = 7
+export const WEB_CATALOG = 8
 
 /** The types it has no drawing of: each has its source and its reference here, and no live preview. */
 export const WEB_MISSING = [
-  'Countdown',
+  'Band',
+  'Crew',
   'DataGrid',
   'Dial',
   'Diff',
+  'FileFace',
+  'FileView',
   'Flow',
-  'HeatGrid',
-  'Sentence',
-  'Slider',
+  'Head',
+  'Message',
+  'Mosaic',
+  'Places',
   'TimePicker',
-  'Timeline',
   'Treemap',
   'ValueView',
   'Video',
@@ -278,7 +348,7 @@ export function webDraws(type: string): boolean {
 
 /** The docs' groups, in the order the navigation shows them. */
 export const GROUPS: { id: string; title: string; types: string[] }[] = [
-  { id: 'layout', title: 'Layout', types: ['Column', 'Row', 'Box', 'Scroll', 'Spacer', 'Divider'] },
+  { id: 'layout', title: 'Layout', types: ['Column', 'Row', 'Box', 'Scroll', 'Tiles', 'Spacer', 'Divider'] },
   {
     id: 'content',
     title: 'Content',
@@ -295,8 +365,8 @@ export const GROUPS: { id: string; title: string; types: string[] }[] = [
       'Markdown',
     ],
   },
-  { id: 'media', title: 'Media', types: ['Video', 'HtmlView'] },
-  { id: 'canvas', title: 'The canvas', types: ['Canvas', 'Compare', 'Blocks', 'Pin'] },
+  { id: 'media', title: 'Media', types: ['Video', 'HtmlView', 'FileFace', 'FileView'] },
+  { id: 'canvas', title: 'The canvas', types: ['Canvas', 'Compare'] },
   { id: 'people', title: 'People, time and code', types: ['Avatar', 'Timestamp', 'CodeView'] },
   {
     id: 'input',
@@ -314,16 +384,18 @@ export const GROUPS: { id: string; title: string; types: string[] }[] = [
       'Sentence',
     ],
   },
-  { id: 'collection', title: 'Collections', types: ['List', 'ListRow', 'Card', 'Lanes', 'DataGrid'] },
+  { id: 'collection', title: 'Collections', types: ['List', 'ListRow', 'Card', 'Lanes', 'Mosaic', 'DataGrid'] },
   {
     id: 'data',
     title: 'Data',
     types: ['Stat', 'Chart', 'Gauge', 'Meter', 'Steps', 'Waveform', 'Treemap', 'Flow'],
   },
-  { id: 'time', title: 'Time', types: ['Countdown', 'Timeline', 'Dial', 'HeatGrid'] },
+  { id: 'parts', title: 'What is made of parts', types: ['Ring', 'Road', 'Blocks', 'Pin'] },
+  { id: 'time', title: 'Time', types: ['Countdown', 'Timeline', 'Spine', 'Dial', 'HeatGrid'] },
   { id: 'values', title: 'Values', types: ['ValueView', 'Diff'] },
   { id: 'chrome', title: 'Pages and overlays', types: ['Page', 'ListDetail', 'Sheet', 'RemoteScreen'] },
   { id: 'widgets', title: 'Home widgets', types: ['Widget'] },
+  { id: 'messages', title: 'Messages of the Chat', types: ['Message', 'Head', 'Band', 'Places', 'Crew'] },
 ]
 
 export function groupOf(type: string): { id: string; title: string } {
@@ -367,11 +439,19 @@ export const SUMMARY: Record<string, string> = {
   List: 'A virtualized list whose items live on the host: up to four templates bound to item fields, with paging, refresh, a bottom anchor and drag and drop.',
   ListRow: "The app's list row: an icon or a leading slot, a title, a subtitle, trailing content and a chevron.",
   Card: "The app's relief card: a column of children on a raised surface, selectable, pressable, with a tone.",
-  Lanes: 'Lanes side by side when they fit (a board), else one per page under tabs; the host decides from its width.',
+  Mosaic:
+    'Pieces of different sizes that touch, as many as a List holds: the app places them from a rule, moves them and finds the next one an arrow takes.',
+  FileFace:
+    'What a file looks like, small: its picture, its first page, a table as bars, a palette, the wave of a sound, its first words. The app reads it.',
+  FileView:
+    'One file, whole, in the app’s own viewer: a PDF, a text, a table, JSON, Markdown, what is in a ZIP. The script says which file it is.',
+  Lanes:
+    'Lanes side by side when they fit (a board), some of them folded to a strip, else one per page under tabs; the host decides from its width.',
   Stat: 'A metric tile: a label, a value with its unit, a delta, a detail and a sparkline, under the text or behind it.',
   Chart: 'A line, area or bar chart of one or more series, with axes, thresholds, a legend and a readout.',
   Gauge: 'A value out of a range as a ring or a half ring, turning warning and danger at its thresholds.',
-  Meter: 'A bar split into segments that add up to a whole (disk use, a budget), with a legend.',
+  Meter:
+    'A bar split into segments that add up to a whole (disk use, a budget, what is done of a thing), with a legend.',
   Steps: 'The steps of a process, each pending, active, done, blocked, failed or skipped, down a rail or across.',
   Waveform: 'An audio waveform from peaks, with the part played, markers and a playhead to scrub.',
   Page: 'A page of the app: the top bar with its title, back or close, actions, and the top, body and bottom slots.',
@@ -379,19 +459,27 @@ export const SUMMARY: Record<string, string> = {
   Sheet: 'A bottom sheet over the page while it is open, with a title; closing it is an event.',
   RemoteScreen:
     "A remote browser's screen streamed from the engine, with taps and keys going back. The web preview draws a placeholder.",
+  Band: "A Column in the worker's own colour, with the ink that goes on it: the foot of a message, where its name and its buttons are.",
+  Head: "A message's first line: the worker's glyph, a title, what the thing is called there, as a link, and one small control.",
+  Places:
+    "One thing in the place it is in, out of a few, as a ticket in its column: what stands there is on a sheet of the worker's colour, and it goes when its place changes.",
+  Crew: 'An i for each thing, done, going on or to come: the checks of a pull request with their names, or the runs of a day over its hours.',
+  Message:
+    "The root of what a worker draws in the Chat where one of its functions ran. defineMessage makes it around the view; an app doesn't write it.",
   Widget:
     "A Home widget's root: the frame, the header (icon, title, subtitle, a badge in a tone) and a tap that opens a page; the body fills the cell and never scrolls.",
   Slider:
     'A number picked on a track, with steps, marks and a label: change follows the finger, commit comes once when it lets go.',
   TimePicker:
     "The platform's own time, date or date-and-time picker, open in the page; the value is a wall-clock string, with no zone.",
-  Sentence: 'A rule or a schedule in words, with gaps to tap: the script opens an editor under the gap.',
+  Sentence:
+    'A rule or a schedule in words, with gaps to tap: the script opens an editor under the gap, or its number goes up and down in place.',
   DataGrid:
     'A table of many rows from a list on the host: a header that sorts, column summaries that filter, and cards in a compact window.',
   Countdown:
     "The time left until a moment, counted by the host's clock: digits, a ring, words or a bar, and one end event at zero.",
   Timeline:
-    'Lanes of marks over hours or days, past ones solid and coming ones hollow, with a line for now that moves by itself.',
+    'Lanes of marks over hours or days, or of spans of work with what is done of them, with a line for now that moves by itself.',
   Dial: 'A day on a 24-hour face, with marks at their minutes and a hand that turns to pick a time.',
   HeatGrid: 'Named rows by named columns, a colour per cell (a level, dots of hues, a tone): what starts when.',
   ValueView:
@@ -407,8 +495,14 @@ export const SUMMARY: Record<string, string> = {
     'A surface with pictures at their places, that the person moves and enlarges: titles, notes, a bar by the selected board, and its live page.',
   Compare:
     'Before and after of one picture: cut at a line to drag, side by side, or the before while it is held; on a foldable, a page each.',
-  Blocks: 'A block for each thing: done, being done, to come, or done before; in a line or as tiles.',
-  Pin: "A note's number as a Canvas draws it: not sent, waiting, being done or done.",
+  Blocks: 'A block for each thing, done, in review, being done or to come: in a line, as tiles or as squares to pick.',
+  Pin: "A number in a ring, a note's or a milestone's: not sent, waiting, being done or done.",
+  Ring: 'How far something made of parts is: the whole inside, an arc for each of its pieces outside, a number in the middle.',
+  Road: 'Where one thing is between its start and its end: a line up to now, the day it is due and the day it lands.',
+  Tiles:
+    'A page of a few things of different sizes that arranges itself by its own width: side by side on a computer, two by two on a phone.',
+  Spine:
+    'A line of time down the page: a date and a mark at the start, and beside them a card, a line of text, whatever it is.',
 }
 
 /** The JSX children that become a type's text. */

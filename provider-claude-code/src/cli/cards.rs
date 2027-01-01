@@ -69,6 +69,31 @@ const OPEN_PAGES: usize = 20;
 /// How long a resumed worker gives a hook to come back for its card: the
 /// hook command tries again every second while the worker restarts.
 const HOOK_BACK_MS: u64 = if cfg!(test) { 100 } else { 5_000 };
+/// How long an answer waits for its hook: as long as a hook has to come back.
+const ANSWER_WAITS_MS: u64 = if cfg!(test) { 1_000 } else { HOOK_BACK_MS };
+/// When it has waited at the latest, from its arrival: the harness gives up on
+/// `<ns>::harness::answer` after 10 seconds, the start's pick-up included.
+const ANSWER_BY_MS: u64 = 8_000;
+/// The notice for an answer that found no hook: Claude Code went away, and
+/// its question with it, while the card was still open.
+const NOBODY_WAITED: &str = "Claude Code no longer waited for this answer, so it did not get it. If it still needs to know, it asks again.";
+
+/// [`NOBODY_WAITED`]; with what the person answered a question, to send as a
+/// message. Not for a permission: "Allow once" says nothing without its call.
+/// Nor with Claude Code's sign-in words in it, for which a notice says nothing
+/// else (`notice_about`).
+fn nobody_waited(question: &str, answer: Option<&str>) -> String {
+    match answer.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(text)
+            if question.starts_with("cc_q_")
+                && !crate::cli::accounts::says_claude_codes_sign_in(text) =>
+        {
+            format!("{NOBODY_WAITED} You can also send your answer as a message:\n{text}")
+        }
+        _ => NOBODY_WAITED.to_string(),
+    }
+}
+
 /// How long the gate waits for the transcript to say whose turn a call is:
 /// well inside the time its hook has (`hooks.rs`).
 const STOP_READ: std::time::Duration =
@@ -277,7 +302,59 @@ impl Worker {
         Some(open)
     }
 
-    /// Registers `tx` for the answer to the card `question`, in place of an older waiter.
+    /// The answer to the card `question` that was here before its hook.
+    fn take_early(s: &mut Sess, question: &str) -> Option<CardAnswer> {
+        let at = (s.early_answers.iter()).position(|early| early.question == question)?;
+        let early = s.early_answers.remove(at);
+        let _ = early.taken.send(());
+        Some(early.answer)
+    }
+
+    /// Hands `answer` to the card's hook, or leaves it for the hook to find
+    /// until `until`. False when none came: the answer is gone then.
+    async fn settle_or_wait(
+        &self,
+        id: &str,
+        question: &str,
+        answer: CardAnswer,
+        until: u64,
+    ) -> bool {
+        let taken = self.with(id, |s| {
+            if let Some(at) = s.asks.iter().position(|(q, _)| q == question) {
+                let (_, mut pending) = s.asks.remove(at);
+                return Err(pending.tx.take().map(|tx| tx.send(Some(answer))).is_some());
+            }
+            if !is_hook_card(question) {
+                return Err(false);
+            }
+            let (taken, waits) = oneshot::channel();
+            s.early_answers.retain(|early| early.question != question);
+            s.early_answers.push(crate::cli::sess::EarlyAnswer {
+                question: question.to_string(),
+                answer,
+                taken,
+            });
+            Ok(waits)
+        });
+        match taken {
+            Some(Ok(mut waits)) => {
+                let left = std::time::Duration::from_millis(until.saturating_sub(now_ms()));
+                if let Ok(taken) = tokio::time::timeout(left, &mut waits).await {
+                    return taken.is_ok();
+                }
+                // Given up in one step with the look: a hook has it, or none gets it.
+                self.with(id, |s| {
+                    s.early_answers.retain(|early| early.question != question);
+                });
+                waits.try_recv().is_ok()
+            }
+            Some(Err(settled)) => settled,
+            None => false,
+        }
+    }
+
+    /// Registers `tx` for the answer to the card `question`, in place of an
+    /// older waiter. An answer that is here already goes there at once.
     fn await_card(
         &self,
         id: &str,
@@ -287,6 +364,10 @@ impl Worker {
     ) -> Option<()> {
         self.with(id, |s| {
             s.asks.retain(|(q, _)| q != question);
+            if let Some(answer) = Self::take_early(s, question) {
+                let _ = tx.send(Some(answer));
+                return;
+            }
             s.asks.push((
                 question.to_string(),
                 Pending {
@@ -453,6 +534,15 @@ impl Worker {
         abort: Abort,
         call: Option<Call<'_>>,
     ) -> Option<CardAnswer> {
+        // Answered before this hook came back: the harness has closed the
+        // card, and would open no other for it.
+        // Not for a hook that is gone again: nobody would get it.
+        if !abort.aborted()
+            && let Some(answer) = self.with(id, |s| Self::take_early(s, question)).flatten()
+        {
+            tracing::info!(%question, "the card was answered before its hook came back");
+            return Some(answer);
+        }
         let mut asking_turn: Option<String> = None;
         let mut late = false;
         let mut since = now_ms();
@@ -689,6 +779,7 @@ impl Worker {
     /// `harness::ask::answer`, which settles the card and hands the answer to
     /// `<ns>::harness::answer` (and so to the hook).
     pub async fn answer_by_message(self: &Arc<Self>, id: &str, message: &Value) {
+        let before = self.with(id, |s| s.stopped_ms).unwrap_or(0);
         let open: Vec<(String, Value)> = self
             .with(id, |s| {
                 s.asks
@@ -722,7 +813,12 @@ impl Worker {
         };
         // Picks read from the person's words; what was attached (or could
         // not be) reaches Claude Code in the free text, and the person in a notice.
-        let text = self.message_text(id, message).await;
+        let stopped = || self.stopped_since(id, before);
+        let text = crate::cli::turns::unless(stopped, self.message_text(id, message)).await;
+        // The Stop that ended the message's turn dropped the card's hook too.
+        let Some(text) = text else {
+            return;
+        };
         let answers = Value::Array(crate::cli::ask::answers_with_attachments(
             &request,
             &text.words,
@@ -770,8 +866,17 @@ impl Worker {
         }
     }
 
-    /// `<ns>::harness::answer`.
+    /// [`Self::on_answer_since`], for an answer that arrives now.
+    #[cfg(test)]
     pub async fn on_answer(self: &Arc<Self>, payload: Value) -> Value {
+        self.on_answer_since(payload, now_ms()).await
+    }
+
+    /// `<ns>::harness::answer`, arrived at `since`. Just after a start the
+    /// hook may be on its way back for its card, so an answer without a waiter
+    /// waits a moment. One no hook comes for is not delivered, and the person
+    /// is told.
+    pub async fn on_answer_since(self: &Arc<Self>, payload: Value, since: u64) -> Value {
         let id = payload["session_id"]
             .as_str()
             .unwrap_or_default()
@@ -794,7 +899,14 @@ impl Worker {
         if question.starts_with(crate::cli::held::MSG_PREFIX) {
             return self.on_held_answer(&id, question, &payload, answer.by);
         }
-        if !self.settle(&id, question, Some(answer)) {
+        let until = (now_ms() + ANSWER_WAITS_MS).min(since + ANSWER_BY_MS);
+        let dismissed = answer.dismissed;
+        let lost = nobody_waited(question, answer.answer_text.as_deref());
+        if !self.settle_or_wait(&id, question, answer, until).await {
+            if is_hook_card(question) && !dismissed {
+                tracing::info!(session = %id, %question, "an answer found no hook waiting for it");
+                self.notice(&id, &lost).await;
+            }
             return json!({ "delivered": false });
         }
         // Answered on the card itself (the web), with no turn running: Claude
@@ -2103,6 +2215,78 @@ mod tests {
                 ("cc_q_gone".to_string(), "hook_gone".to_string())
             ]
         );
+    }
+
+    // Prevents: an answer given right after a restart, before the hook is back
+    // for its card, that Claude Code never gets.
+    #[tokio::test]
+    async fn an_answer_that_is_there_before_its_hook_reaches_it() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        // As after a restart: no turn runs, and the harness, which took the
+        // answer first, lists the card no more and opens no other for it.
+        w.with("c1", |s| s.turn = None);
+        tests_support::reply(&w, "harness::ask::list", |_| json!({ "entries": [] }));
+        tests_support::reply(
+            &w,
+            "harness::ask::open",
+            |_| json!({ "__error": "ask.question_closed" }),
+        );
+        let answer = {
+            let w = w.clone();
+            tokio::spawn(async move {
+                w.on_answer(json!({
+                    "session_id": "c1", "question_id": "cc_p_r1",
+                    "answers": [{ "header": "Permission", "choice": DENY }], "dismissed": false,
+                }))
+                .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(!answer.is_finished());
+        let hook = w
+            .on_hook(bash_event(&cwd, "r1"), Abort::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            hook["hookSpecificOutput"]["decision"]["behavior"], "deny",
+            "{hook}"
+        );
+        assert_eq!(answer.await.unwrap()["delivered"], true);
+        assert!(tests_support::notices(&w).is_empty());
+        assert!(calls_to(&w, "harness::ask::open").is_empty());
+        assert_eq!(w.with("c1", |s| s.early_answers.len()), Some(0));
+    }
+
+    // Prevents: an answer lost without a word when Claude Code went away with
+    // its question and the card is not withdrawn yet.
+    #[tokio::test]
+    async fn an_answer_no_hook_comes_for_says_so_in_the_chat() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let answer = |question: &str, dismissed: bool| {
+            json!({
+                "session_id": "c1", "question_id": question, "answers": [],
+                "answer_text": "Color: Blue", "dismissed": dismissed,
+            })
+        };
+        let given = w.on_answer(answer("cc_q_gone", false)).await;
+        assert_eq!(given["delivered"], false);
+        // What was answered stays there to send again; a permission does not.
+        let said = tests_support::notices(&w);
+        assert_eq!(said.len(), 1);
+        assert!(said[0].starts_with(NOBODY_WAITED), "{said:?}");
+        assert!(said[0].ends_with("as a message:\nColor: Blue"), "{said:?}");
+        w.on_answer(answer("cc_p_gone", false)).await;
+        assert_eq!(tests_support::notices(&w)[1..], [NOBODY_WAITED]);
+        let sign_in = nobody_waited("cc_q_gone", Some("Next: Please run /login"));
+        assert_eq!(sign_in, NOBODY_WAITED);
+        assert_eq!(w.with("c1", |s| s.early_answers.len()), Some(0));
+        for told in [answer("cc_q_gone", true), answer("cc_trust_x", false)] {
+            assert_eq!(w.on_answer(told).await["delivered"], false);
+        }
+        assert_eq!(tests_support::notices(&w).len(), 2);
     }
 
     // Prevents: a card withdrawn without a reason when Claude Code's hook

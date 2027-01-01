@@ -70,6 +70,7 @@ import {
   importConversation,
   listAgentSessions,
   listedHarnesses,
+  openElsewhereNote,
   type PreviewMessage,
   previewAgentSession,
   previewConversation,
@@ -90,6 +91,7 @@ import {
 import { expandHome } from '@/lib/project-index'
 import { formatElapsed } from '@/lib/relative-time'
 import { cn } from '@/lib/utils'
+import { withoutSecrets } from '@/lib/without-secrets'
 
 /*
  * Import conversations: one calm column of choices and a quiet preview
@@ -151,9 +153,17 @@ export function whenLabel(timestamp: number, now = Date.now()): string {
  */
 export function mergePages(current: Discovery, page: Discovery): Discovery {
   const known = new Set(current.conversations.map((c) => c.id))
+  const before = current.skipped_histories ?? []
+  const skipped = new Set(before.map((h) => h.id))
+  const listed = page.skipped_histories ?? []
+  const added = listed.filter((h) => !skipped.has(h.id))
   return {
     ...page,
-    skipped: (current.skipped ?? 0) + (page.skipped ?? 0),
+    skipped:
+      (current.skipped ?? 0) +
+      (page.skipped ?? 0) -
+      (listed.length - added.length),
+    skipped_histories: [...before, ...added],
     conversations: [
       ...current.conversations,
       ...page.conversations.filter((c) => !known.has(c.id)),
@@ -313,10 +323,9 @@ export function callSummary(
   if (mcp) {
     return { kind: 'mcp', verb: mcp[2], detail: mcp[1] }
   }
-  const detail = Object.values(args).find(
-    (value): value is string => typeof value === 'string' && !!value.trim(),
-  )
-  return { kind: 'other', verb: functionId, detail: detail?.trim() ?? '' }
+  const name = Object.keys(args).find((key) => firstString(args, [key])) ?? ''
+  const detail = withoutSecrets(firstString(args, [name]), name)
+  return { kind: 'other', verb: functionId, detail }
 }
 
 const CALL_ICON: Record<CallKind, LucideIcon> = {
@@ -389,7 +398,7 @@ export function previewRows(messages: PreviewMessage[]): PreviewRow[] {
         functionId: call.function_id,
         call: summary.kind,
         verb: summary.verb,
-        detail: summary.detail,
+        detail: withoutSecrets(summary.detail),
         failed: results.get(call.id)?.is_error === true,
       })
     }
@@ -658,6 +667,21 @@ function Placeholder({
         </div>
       ) : null}
     </div>
+  )
+}
+
+/** Why histories are not in the list, a reason a line. */
+function SkippedReasons({ reasons }: { reasons: string[] }) {
+  return (
+    <span className="block">
+      {reasons.length > 0
+        ? reasons.map((reason) => (
+            <span key={reason} className="block">
+              {reason}
+            </span>
+          ))
+        : 'Empty, unsupported or unreadable histories are left out'}
+    </span>
   )
 }
 
@@ -1149,6 +1173,8 @@ export function ImportFooter({
   /** The agent the source's sessions can continue in; null when they cannot. */
   continueIn: {
     name: string
+    /** What to do about a session still open elsewhere. */
+    openElsewhere: string
     checked: boolean
     onChange: (checked: boolean) => void
   } | null
@@ -1243,7 +1269,7 @@ export function ImportFooter({
           {listedIn
             ? `Each chat opens with the session's earlier messages when ${listedIn} can replay them, and ${listedIn} picks the session up with everything it remembers. Close the session where it is open first.`
             : continueIn?.checked
-              ? `${continueIn.name} picks each session up with everything it remembers. Close the session where it is open first.`
+              ? `${continueIn.name} picks each session up with everything it remembers. ${continueIn.openElsewhere}`
               : LEFT_BEHIND}
         </p>
       </div>
@@ -1514,6 +1540,16 @@ export function ImportConversationsDialog({
     conversations.length > 0 && selectedIds.length === conversations.length
   const someSelected = selectedIds.length > 0 && !allSelected
   const notices = discovery ? discoveryNotices(discovery) : null
+  // For a list with no rows, which has no footer to say it.
+  const leftOut =
+    notices && notices.skipped > 0 ? (
+      <span className="mt-2 block">
+        {notices.skipped === 1
+          ? '1 history was left out'
+          : `${notices.skipped} histories were left out`}
+        <SkippedReasons reasons={notices.reasons} />
+      </span>
+    ) : null
   // A listed source searches on the client: when the search hides the open row, the first shown one holds the tab stop.
   const rowOpenId =
     listedAgent && !conversations.some((c) => c.id === openId)
@@ -1898,7 +1934,8 @@ export function ImportConversationsDialog({
               >
                 {discovery?.next_cursor
                   ? 'None of the newest histories match. Older ones have not been searched yet.'
-                  : 'Search matches chat titles and folders.'}
+                  : 'Search matches chat titles, folders and ids.'}
+                {leftOut}
               </Placeholder>
             ) : listedAgent ? (
               <Placeholder
@@ -1917,7 +1954,11 @@ export function ImportConversationsDialog({
             ) : (
               <Placeholder
                 icon={MessagesSquare}
-                title={`No ${conversationSources[source]} chats yet`}
+                title={
+                  leftOut
+                    ? `No ${conversationSources[source]} chats to import`
+                    : `No ${conversationSources[source]} chats yet`
+                }
                 actions={SOURCE_OPTIONS.filter((o) => o.value !== source).map(
                   (o) => (
                     <Button
@@ -1930,8 +1971,8 @@ export function ImportConversationsDialog({
                   ),
                 )}
               >
-                Conversations show up here once {conversationSources[source]}{' '}
-                has saved one on this machine.
+                {leftOut ??
+                  `Conversations show up here once ${conversationSources[source]} has saved one on this machine.`}
               </Placeholder>
             )
           ) : (
@@ -2085,8 +2126,7 @@ export function ImportConversationsDialog({
                           }
                         />
                         <TooltipContent side="bottom">
-                          Empty, unsupported or unreadable histories are left
-                          out
+                          <SkippedReasons reasons={notices.reasons} />
                         </TooltipContent>
                       </Tooltip>
                     ) : null}
@@ -2202,6 +2242,7 @@ export function ImportConversationsDialog({
               !listedAgent && agent
                 ? {
                     name: agent.name,
+                    openElsewhere: openElsewhereNote(agent.id),
                     checked: continueInAgent,
                     onChange: setContinueInAgent,
                   }

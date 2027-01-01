@@ -1,23 +1,33 @@
-//! The two event functions this worker hosts.
+//! The event functions this worker hosts.
 //!
 //! - `kanban::on-change` is called after every mutation with the whole ticket
 //!   (a `TicketView`: parent, live children and progress included). Args
-//!   `{ ticket_id?, parent_id?, release_id?, ticket?, events? }`: `ticket_id`
-//!   matches the uuid or the human key; `parent_id` (uuid or key) selects
-//!   that ticket and each of its subtasks; `release_id` (id or name) selects
-//!   a ticket in that release and one a write just took out of it; `events`
-//!   narrows by event name. An unknown reference matches nothing. A write
-//!   that touches two tickets (attach, detach) calls it once per ticket.
-//!   `config.updated` (`{ event, at }`, no ticket) follows a reload of the
-//!   configuration (columns, statuses, priorities); only an observer without
-//!   a ticket, parent or release arg gets it.
+//!   `{ ticket_id?, parent_id?, release_id?, project_id?, ticket?, events?, board? }`:
+//!   `ticket_id` matches the uuid or the human key; `parent_id` (uuid or key)
+//!   selects that ticket and each of its subtasks; `release_id` and
+//!   `project_id` (id or name) select a ticket in that release or project and
+//!   one a write just took out of it; `events` narrows by event name. An
+//!   unknown reference matches nothing. A write that touches two tickets
+//!   (attach, detach) calls it once per ticket.
+//!   `ticket.progress` (a plan or a criterion) carries the ticket's summary
+//!   only, whatever the observer asked for.
+//!   Three events name no ticket, so no observer with a ticket or parent arg
+//!   gets them: `config.updated` (`{ event, at }`) follows a reload of the
+//!   configuration (columns, statuses, priorities); `plan.updated`
+//!   (`{ event, kind, id, project_id?, at }`) a write to a project, a release
+//!   or a milestone; `working.updated` (`{ event, project_ids, at }`) a change
+//!   of who works on which ticket.
+//!   A change on the team board ([`crate::remote`]) is called here too, with
+//!   `board: "team"`; the `board` arg narrows to one of the two.
 //! - `kanban::on-comment` is called once per comment created. Args
 //!   `{ ticket_id?, parent_id?, author?, exclude_author?, root_only?, ticket? }`:
 //!   a comment on that ticket (`ticket_id`) or on that ticket or any of its
 //!   subtasks (`parent_id`); an observer with neither is rejected
 //!   ([`TICKET_OR_PARENT_REQUIRED`]).
+//! - `kanban::on-notice` ([`crate::inbox`]) is called for each change that
+//!   asks for the attention of the person of this machine.
 //!
-//! Both are private (only this worker calls them) and their handler returns
+//! All are private (only this worker calls them) and their handler returns
 //! the event. Their match hooks choose the observers whose args select the
 //! event; their deliver hooks call each chosen observer whose filters match
 //! the call through itself (`Void`), with the event, or with its summary-sized
@@ -33,8 +43,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::board::{ReleaseRef, TicketSummary, TicketView, summarize};
-use crate::store::{Activity, Comment};
+use crate::board::{EntityRef, TicketSummary, TicketView, same_name, summarize};
+use crate::functions::Ctx;
+pub use crate::inbox::ON_NOTICE_FN;
+use crate::inbox::{self, Notice, NoticeKind};
+use crate::members::ME;
+use crate::store::{Activity, Board, Comment};
 
 pub const ON_CHANGE_FN: &str = "kanban::on-change";
 pub const ON_COMMENT_FN: &str = "kanban::on-comment";
@@ -46,21 +60,53 @@ pub const TICKET_OR_PARENT_REQUIRED: &str = "TICKET_OR_PARENT_REQUIRED";
 /// The call metadata key that carries a change's releases to the match hook.
 /// They select observers by `release_id` and are not part of the event.
 const RELEASES_KEY: &str = "releases";
+/// The same for `project_id`.
+const PROJECTS_KEY: &str = "projects";
+/// The key of the ticket's parent, which a summary does not carry.
+const PARENT_KEY: &str = "parent_key";
+/// Where a change on its way to a machine of the team has the metadata of the
+/// call there.
+const METADATA_KEY: &str = "metadata";
+
+/// One of the two boards: the one of this machine, or its team's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Which {
+    Local,
+    Team,
+}
+
+/// The field that says so, in payloads, answers and events. An event or an
+/// answer without it is of the board of this machine.
+pub const BOARD_KEY: &str = "board";
+pub const TEAM: &str = "team";
 
 /// Every event name `kanban::on-change` can carry.
-pub const CHANGE_EVENTS: [&str; 7] = [
+pub const CHANGE_EVENTS: [&str; 10] = [
     "ticket.created",
     "ticket.updated",
     "ticket.moved",
     "ticket.deleted",
     "ticket.restored",
     "comment.created",
+    PROGRESS_EVENT,
     CONFIG_EVENT,
+    PLAN_EVENT,
+    WORKING_EVENT,
 ];
 
-/// The one `kanban::on-change` event that carries no ticket: the
-/// configuration was reloaded, so columns or statuses may have changed.
+/// A ticket's plan or one of its criteria changed.
+pub const PROGRESS_EVENT: &str = "ticket.progress";
+
+/// The configuration was reloaded, so columns or statuses may have changed.
+/// It names no ticket, as the two after it.
 pub const CONFIG_EVENT: &str = "config.updated";
+
+/// A project, a release or a milestone changed.
+pub const PLAN_EVENT: &str = "plan.updated";
+
+/// Who works on which ticket changed.
+pub const WORKING_EVENT: &str = "working.updated";
 
 /// How much of the ticket a delivery carries. `full` is the ticket with its
 /// comments and activity inline; `summary` is the board-card projection
@@ -88,13 +134,21 @@ pub struct ChangeArgs {
     /// Release id or name: a ticket in the release and a ticket a write just moved out of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_id: Option<String>,
+    /// Project id or name: a ticket in the project, a ticket a write just moved out of it, the project itself and its milestones, and who works in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     /// `full` (default) delivers the whole ticket; `summary` only its board-card fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<TicketDetail>,
     /// Event names to deliver (ticket.created, ticket.updated, ticket.moved,
-    /// ticket.deleted, ticket.restored, comment.created, config.updated). Omit for all.
+    /// ticket.deleted, ticket.restored, ticket.progress, comment.created,
+    /// config.updated, plan.updated, working.updated). Omit for all but
+    /// ticket.progress, plan.updated and working.updated, which only come when named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub events: Option<Vec<String>>,
+    /// Only this machine's board (`local`), or only the team's (`team`). Omit for both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<Which>,
 }
 
 /// The args of a `kanban::on-comment` observer.
@@ -110,7 +164,8 @@ pub struct CommentArgs {
     /// Only comments by exactly this author.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
-    /// Every author except this one — pass your own profile id.
+    /// Every author except this one — pass your own profile id. On a team board a teammate's agent with the same
+    /// profile is another author.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclude_author: Option<String>,
     /// Ignore replies; only top-level comments.
@@ -139,7 +194,10 @@ impl From<TicketView> for TicketPayload {
 impl TicketPayload {
     pub fn summarized(&self) -> TicketPayload {
         match self {
-            TicketPayload::Full(view) => TicketPayload::Summary(Box::new(summarize(&view.ticket))),
+            TicketPayload::Full(view) => {
+                let (plan, after) = (view.plan.as_ref(), view.after.clone());
+                TicketPayload::Summary(Box::new(summarize(&view.ticket, plan, after)))
+            }
             TicketPayload::Summary(summary) => TicketPayload::Summary(summary.clone()),
         }
     }
@@ -169,7 +227,16 @@ pub struct ChangeEvent {
     /// `release_id` arg matches against. Not part of the event: the call
     /// carries them in its metadata ([`change_metadata`]).
     #[serde(skip)]
-    pub releases: Vec<ReleaseRef>,
+    pub releases: Vec<EntityRef>,
+    /// The same for a `project_id` arg.
+    #[serde(skip)]
+    pub projects: Vec<EntityRef>,
+    /// The key of the ticket's parent, for a `parent_id` arg.
+    #[serde(skip)]
+    pub parent_key: Option<String>,
+    /// `team` for a change on the team board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<Which>,
 }
 
 /// `config.updated` on `kanban::on-change`: the board's configuration
@@ -181,15 +248,129 @@ pub struct ConfigEvent {
     pub at: String,
 }
 
-/// What a `kanban::on-change` observer receives: a ticket event, or a
-/// configuration event. Published as the function's request and response
-/// format only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PlanKind {
+    Project,
+    Release,
+    Milestone,
+}
+
+/// `plan.updated` on `kanban::on-change`: a project, a release or a milestone
+/// was made, changed or deleted. Read it again to know how it is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanEvent {
+    /// Always `plan.updated`.
+    pub event: String,
+    pub kind: PlanKind,
+    /// Id of the project, release or milestone.
+    pub id: String,
+    /// The project it is, or the one the milestone is of; null for a release.
+    pub project_id: Option<String>,
+    pub at: String,
+    /// The project's names, now and before, for a `project_id` arg; the call's metadata has them.
+    #[serde(skip)]
+    pub projects: Vec<EntityRef>,
+    /// The release's names, now and before, for a `release_id` arg; the call's metadata has them.
+    #[serde(skip)]
+    pub releases: Vec<EntityRef>,
+}
+
+/// `working.updated` on `kanban::on-change`: an agent began or ended its work
+/// on a ticket. `kanban::overview::get` says who works on what.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkingEvent {
+    /// Always `working.updated`.
+    pub event: String,
+    /// The projects of the tickets whose worker changed.
+    pub project_ids: Vec<String>,
+    pub at: String,
+    /// The same projects, for a `project_id` arg.
+    #[serde(skip)]
+    pub projects: Vec<EntityRef>,
+}
+
+/// An entity by each name it has and had: an observer may know it by either.
+fn names(id: &str, found: [Option<String>; 2]) -> Vec<EntityRef> {
+    let [now, before] = found;
+    let before = before.filter(|before| now.as_ref() != Some(before));
+    now.into_iter()
+        .chain(before)
+        .map(|name| EntityRef {
+            id: id.to_string(),
+            name,
+        })
+        .collect()
+}
+
+/// The `plan.updated` events of a write made at `at`: one for each project,
+/// release and milestone that differs from how it was. A milestone whose place
+/// only moved to make room for another is not told: that other one is.
+pub fn plan_events(before: &Board, after: &Board, at: &str) -> Vec<PlanEvent> {
+    let project_names = |id: &String| {
+        let of = |board: &Board| Some(board.projects.get(id)?.name.clone());
+        names(id, [of(after), of(before)])
+    };
+    let release_names = |id: &String| {
+        let of = |board: &Board| Some(board.releases.get(id)?.name.clone());
+        names(id, [of(after), of(before)])
+    };
+    let told = |kind: PlanKind, id: &String, project_id: Option<&String>| PlanEvent {
+        event: PLAN_EVENT.to_string(),
+        kind,
+        id: id.clone(),
+        project_id: project_id.cloned(),
+        at: at.to_string(),
+        projects: project_id.map(project_names).unwrap_or_default(),
+        releases: Vec::new(),
+    };
+    let mut events = Vec::new();
+    if !after.projects.same(&before.projects) {
+        for (id, project) in after.projects.iter() {
+            if before.projects.get(id) != Some(project) {
+                events.push(told(PlanKind::Project, id, Some(id)));
+            }
+        }
+    }
+    if !after.milestones.same(&before.milestones) {
+        for (id, milestone) in after.milestones.iter() {
+            let moved_only = before.milestones.get(id).is_some_and(|known| {
+                known.updated_at == milestone.updated_at && known.deleted_at == milestone.deleted_at
+            });
+            if !moved_only {
+                events.push(told(PlanKind::Milestone, id, Some(&milestone.project_id)));
+            }
+        }
+    }
+    if !after.releases.same(&before.releases) {
+        let gone = before
+            .releases
+            .keys()
+            .filter(|id| !after.releases.contains_key(*id));
+        let changed = after
+            .releases
+            .iter()
+            .filter(|(id, release)| before.releases.get(*id) != Some(release))
+            .map(|(id, _)| id);
+        events.extend(changed.chain(gone).map(|id| PlanEvent {
+            releases: release_names(id),
+            ..told(PlanKind::Release, id, None)
+        }));
+    }
+    events
+}
+
+/// What a `kanban::on-change` observer receives: a ticket event, or one that
+/// names no ticket. Published as the function's request and response format
+/// only.
 #[derive(JsonSchema)]
 #[serde(untagged)]
 #[allow(dead_code, clippy::large_enum_variant)]
 enum ChangeDelivery {
     Ticket(ChangeEvent),
     Config(ConfigEvent),
+    Plan(PlanEvent),
+    Working(WorkingEvent),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -202,6 +383,9 @@ pub struct CommentEvent {
     pub comment: Comment,
     pub author: String,
     pub at: String,
+    /// `team` for a comment on the team board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<Which>,
 }
 
 /// How many observers each event function has.
@@ -243,7 +427,11 @@ pub fn register(iii: &IIIClient) {
         ON_COMMENT_FN,
         Match::predicate(|obs, call| wants_comment(obs.args_value(), call)),
     );
-    for function_id in [ON_CHANGE_FN, ON_COMMENT_FN] {
+    iii.on_observation_match_for(
+        ON_NOTICE_FN,
+        Match::predicate(|obs, call| wants_notice(obs.args_value(), &call.input)),
+    );
+    for function_id in [ON_CHANGE_FN, ON_COMMENT_FN, ON_NOTICE_FN] {
         let engine = iii.clone();
         iii.on_observation_deliver_for(function_id, move |call: Call, observers: Vec<Observer>| {
             let engine = engine.clone();
@@ -255,7 +443,7 @@ pub fn register(iii: &IIIClient) {
         ON_CHANGE_FN,
         RegisterFunction::new(|event: Value| Ok::<_, Error>(event))
             .description(
-                "Called after every kanban mutation with the whole ticket (parent, subtasks and progress included), and with { event: \"config.updated\", at } after a configuration reload. Observe it with args { ticket_id?, parent_id?, release_id?, ticket?, events? }: ticket_id and parent_id match the uuid or the human key (parent_id also selects each subtask); release_id is a release id or name (tickets in it and tickets moved out of it); only an observer without ticket_id, parent_id or release_id gets config.updated. Each observer's target receives the event, or with ticket: \"summary\" the event with its ticket cut to the board-card fields.",
+                "Called after every kanban mutation with the whole ticket (parent, subtasks and progress included). Four events are shorter: ticket.progress (a plan or a criterion changed) carries the ticket's summary, config.updated follows a configuration reload, plan.updated { kind, id, project_id } says a project, release or milestone changed, and working.updated { project_ids } that who works on a ticket did. Observe it with args { ticket_id?, parent_id?, release_id?, project_id?, ticket?, events?, board? }: ticket_id and parent_id match the uuid or the human key (parent_id also selects each subtask); release_id and project_id take an id or a name (tickets in it and tickets moved out of it); an observer with ticket_id or parent_id gets no event without a ticket, one with release_id only that release's plan.updated. ticket.progress, plan.updated and working.updated come only to an observer whose events names them; without events, all the others do. A change on the team board is called too, with board: \"team\"; the board arg (local or team) narrows to one board. Each observer's target receives the event, or with ticket: \"summary\" the event with its ticket cut to the board-card fields.",
             )
             .request_format(format::<ChangeDelivery>())
             .response_format(format::<ChangeDelivery>())
@@ -273,6 +461,36 @@ pub fn register(iii: &IIIClient) {
             .args_format::<CommentArgs>()
             .private(),
     );
+    iii.register_function(
+        ON_NOTICE_FN,
+        RegisterFunction::new(|notice: Value| Ok::<_, Error>(notice))
+            .description(
+                "Called for each change on a board, this machine's or its team's, that asks for the attention of the person of this machine: a ticket assigned to them, a question that waits for them, a mention, a reply in their thread, a comment on their ticket. Observe it to pass notices on, with args { kinds?, board? }. Each observer's target receives the notice; kanban::inbox::list has the ones already made.",
+            )
+            .request_format(format::<Notice>())
+            .response_format(format::<Notice>())
+            .args_format::<NoticeArgs>()
+            .private(),
+    );
+}
+
+/// The args of a `kanban::on-notice` observer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoticeArgs {
+    /// Only these kinds: assigned, question, mention, reply, comment. Omit for all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<NoticeKind>>,
+    /// Only this machine's board (`local`), or only the team's (`team`). Omit for both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<Which>,
+}
+
+/// `kanban::on-notice`'s match hook.
+fn wants_notice(args: &Value, notice: &Value) -> bool {
+    let kinds = args.get("kinds").and_then(Value::as_array);
+    selects_board(args, is_team(notice))
+        && kinds.is_none_or(|kinds| kinds.is_empty() || kinds.contains(&notice["kind"]))
 }
 
 fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -310,12 +528,14 @@ impl<'a> Subject<'a> {
     }
 
     /// As [`Subject::new`], read from an event as it is called: the parent of
-    /// a whole ticket is `ticket.parent`, of a summary `ticket.parent_id`.
-    fn of_input(event: &'a Value) -> Self {
+    /// a whole ticket is `ticket.parent`, of a summary `ticket.parent_id` and
+    /// the key in the call's metadata.
+    fn of_call(event: &'a Value, metadata: Option<&'a Value>) -> Self {
         let ticket = &event["ticket"];
         let parent = match ticket.get("parent") {
             Some(parent) => str_at(parent, "id").map(|id| (id, str_at(parent, "key"))),
-            None => str_at(ticket, "parent_id").map(|id| (id, None)),
+            None => str_at(ticket, "parent_id")
+                .map(|id| (id, metadata.and_then(|found| str_at(found, PARENT_KEY)))),
         };
         Self {
             id: str_at(event, "ticket_id").unwrap_or_default(),
@@ -337,7 +557,13 @@ impl<'a> Subject<'a> {
     }
 }
 
-/// An `events` arg narrows by event name; absent or empty, every event.
+/// The events an observer gets only when its `events` names them. A plan is
+/// written as often as once a minute, maybe by the very agent that is observing,
+/// and whoever observed the board before there were plans asked for none.
+const ASKED_FOR: [&str; 3] = [PROGRESS_EVENT, PLAN_EVENT, WORKING_EVENT];
+
+/// An `events` arg narrows by event name; absent or empty, every event but the
+/// ones that are [`ASKED_FOR`].
 fn selects_event(args: &Value, event: &str) -> bool {
     let mut names = args
         .get("events")
@@ -348,7 +574,53 @@ fn selects_event(args: &Value, event: &str) -> bool {
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .peekable();
-    names.peek().is_none() || names.any(|name| name == event)
+    match names.peek() {
+        None => !ASKED_FOR.contains(&event),
+        Some(_) => names.any(|name| name == event),
+    }
+}
+
+/// Whether the entity an arg names is among `found` (id, name); an empty arg
+/// names none and is no filter.
+fn selects_entity<'r>(wanted: &str, found: impl IntoIterator<Item = (&'r str, &'r str)>) -> bool {
+    wanted.is_empty()
+        || found
+            .into_iter()
+            .any(|(id, name)| wanted.eq_ignore_ascii_case(id) || same_name(wanted, name))
+}
+
+fn pairs(found: &[EntityRef]) -> impl Iterator<Item = (&str, &str)> {
+    found
+        .iter()
+        .map(|entity| (entity.id.as_str(), entity.name.as_str()))
+}
+
+/// The entities a call's metadata lists under `key`, as (id, name).
+fn listed<'a>(call: &'a Call, key: &str) -> impl Iterator<Item = (&'a str, &'a str)> {
+    call.metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get(key))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|entity| {
+            (
+                str_at(entity, "id").unwrap_or_default(),
+                str_at(entity, "name").unwrap_or_default(),
+            )
+        })
+}
+
+/// A `board` arg narrows to one board; `team` says the event is of the team's.
+fn selects_board(args: &Value, team: bool) -> bool {
+    match text(args, BOARD_KEY) {
+        "" => true,
+        wanted => (wanted == TEAM) == team,
+    }
+}
+
+fn is_team(event: &Value) -> bool {
+    str_at(event, BOARD_KEY) == Some(TEAM)
 }
 
 fn selects_change<'r>(
@@ -356,6 +628,7 @@ fn selects_change<'r>(
     event: &str,
     subject: &Subject<'_>,
     releases: impl IntoIterator<Item = (&'r str, &'r str)>,
+    projects: impl IntoIterator<Item = (&'r str, &'r str)>,
 ) -> bool {
     if !subject.is(text(args, "ticket_id")) {
         return false;
@@ -364,40 +637,73 @@ fn selects_change<'r>(
     if !parent.is_empty() && !subject.in_family(parent) {
         return false;
     }
-    let release = text(args, "release_id");
-    if !release.is_empty()
-        && !releases.into_iter().any(|(id, name)| {
-            release.eq_ignore_ascii_case(id) || release.eq_ignore_ascii_case(name.trim())
-        })
-    {
-        return false;
-    }
-    selects_event(args, event)
+    selects_entity(text(args, "release_id"), releases)
+        && selects_entity(text(args, "project_id"), projects)
+        && selects_event(args, event)
 }
 
 /// Whether an observer with these args wants this ticket event.
 pub fn matches_change(args: &Value, event: &ChangeEvent) -> bool {
-    selects_change(
-        args,
-        &event.event,
-        &Subject::new(&event.ticket_id, &event.ticket_key, &event.ticket),
-        event
-            .releases
-            .iter()
-            .map(|release| (release.id.as_str(), release.name.as_str())),
-    )
+    let mut subject = Subject::new(&event.ticket_id, &event.ticket_key, &event.ticket);
+    if let Some((_, key @ None)) = &mut subject.parent {
+        *key = event.parent_key.as_deref();
+    }
+    selects_board(args, event.board == Some(Which::Team))
+        && selects_change(
+            args,
+            &event.event,
+            &subject,
+            pairs(&event.releases),
+            pairs(&event.projects),
+        )
+}
+
+fn names_a_ticket(args: &Value) -> bool {
+    ["ticket_id", "parent_id"]
+        .iter()
+        .any(|key| !text(args, key).is_empty())
 }
 
 /// `config.updated` names no ticket: an observer that selects one (or a
-/// parent or release) never gets it; `events` still narrows.
+/// parent or release) never gets it; `events` still narrows. One of a project
+/// does: it draws the project's columns.
 pub fn matches_config(args: &Value) -> bool {
-    if ["ticket_id", "parent_id", "release_id"]
-        .iter()
-        .any(|key| !text(args, key).is_empty())
-    {
-        return false;
-    }
-    selects_event(args, CONFIG_EVENT)
+    !names_a_ticket(args)
+        && text(args, "release_id").is_empty()
+        && selects_event(args, CONFIG_EVENT)
+}
+
+/// `plan.updated` reaches an observer of that project or that release, and one
+/// that selects neither.
+fn selects_plan<'r>(
+    args: &Value,
+    releases: impl IntoIterator<Item = (&'r str, &'r str)>,
+    projects: impl IntoIterator<Item = (&'r str, &'r str)>,
+) -> bool {
+    !names_a_ticket(args)
+        && selects_entity(text(args, "release_id"), releases)
+        && selects_entity(text(args, "project_id"), projects)
+        && selects_event(args, PLAN_EVENT)
+}
+
+pub fn matches_plan(args: &Value, event: &PlanEvent) -> bool {
+    selects_plan(args, pairs(&event.releases), pairs(&event.projects))
+}
+
+/// `working.updated` reaches an observer of one of its projects, and one that
+/// selects none.
+fn selects_working<'r>(
+    args: &Value,
+    projects: impl IntoIterator<Item = (&'r str, &'r str)>,
+) -> bool {
+    !names_a_ticket(args)
+        && text(args, "release_id").is_empty()
+        && selects_entity(text(args, "project_id"), projects)
+        && selects_event(args, WORKING_EVENT)
+}
+
+pub fn matches_working(args: &Value, event: &WorkingEvent) -> bool {
+    selects_working(args, pairs(&event.projects))
 }
 
 /// `kanban::on-change`'s match hook: whether an observer with these args
@@ -405,26 +711,32 @@ pub fn matches_config(args: &Value) -> bool {
 /// the call's metadata, so choosing an observer copies nothing.
 pub fn wants_change(args: &Value, call: &Call) -> bool {
     let event = str_at(&call.input, "event").unwrap_or_default();
-    if event == CONFIG_EVENT {
-        return matches_config(args);
+    if !selects_board(args, is_team(&call.input)) {
+        return false;
     }
-    let releases = call
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get(RELEASES_KEY))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .map(|release| {
-            (
-                str_at(release, "id").unwrap_or_default(),
-                str_at(release, "name").unwrap_or_default(),
-            )
-        });
-    selects_change(args, event, &Subject::of_input(&call.input), releases)
+    let projects = listed(call, PROJECTS_KEY);
+    match event {
+        CONFIG_EVENT => matches_config(args),
+        PLAN_EVENT => selects_plan(args, listed(call, RELEASES_KEY), projects),
+        WORKING_EVENT => selects_working(args, projects),
+        _ => selects_change(
+            args,
+            event,
+            &Subject::of_call(&call.input, call.metadata.as_ref()),
+            listed(call, RELEASES_KEY),
+            projects,
+        ),
+    }
 }
 
-fn selects_comment(args: &Value, subject: &Subject<'_>, author: &str, reply: bool) -> bool {
+/// `mine`: the author, when it is an agent, runs on this machine.
+fn selects_comment(
+    args: &Value,
+    subject: &Subject<'_>,
+    author: &str,
+    mine: bool,
+    reply: bool,
+) -> bool {
     let (reference, parent) = (text(args, "ticket_id"), text(args, "parent_id"));
     if reference.is_empty() && parent.is_empty() {
         return false;
@@ -440,10 +752,16 @@ fn selects_comment(args: &Value, subject: &Subject<'_>, author: &str, reply: boo
         return false;
     }
     let excluded = text(args, "exclude_author");
-    if !excluded.is_empty() && author == excluded {
+    if !excluded.is_empty() && author == excluded && mine {
         return false;
     }
     !(reply && args.get("root_only").and_then(Value::as_bool) == Some(true))
+}
+
+/// Whether an owner, as this machine reads it, is this machine: a teammate's
+/// agent always carries a name.
+fn is_mine(owner: Option<&str>) -> bool {
+    owner.is_none_or(|owner| owner == ME)
 }
 
 /// Whether an observer with these args wants this comment.
@@ -452,6 +770,7 @@ pub fn matches_comment(args: &Value, event: &CommentEvent) -> bool {
         args,
         &Subject::new(&event.ticket_id, &event.ticket_key, &event.ticket),
         &event.author,
+        is_mine(event.comment.owner.as_deref()),
         event.comment.parent_id.is_some(),
     )
 }
@@ -460,15 +779,13 @@ pub fn matches_comment(args: &Value, event: &CommentEvent) -> bool {
 /// wants this call, read where the event lies.
 pub fn wants_comment(args: &Value, call: &Call) -> bool {
     let input = &call.input;
-    let reply = input
-        .get("comment")
-        .and_then(|comment| comment.get("parent_id"))
-        .is_some_and(|parent| !parent.is_null());
+    let comment = &input["comment"];
     selects_comment(
         args,
-        &Subject::of_input(input),
+        &Subject::of_call(input, call.metadata.as_ref()),
         str_at(input, "author").unwrap_or_default(),
-        reply,
+        is_mine(str_at(comment, "owner")),
+        str_at(comment, "parent_id").is_some(),
     )
 }
 
@@ -490,8 +807,8 @@ fn with_summary(mut event: Value, ticket: &TicketPayload) -> Result<Value, Strin
     Ok(event)
 }
 
-/// The summary-sized form of an event as it is called; `config.updated`
-/// carries no ticket and stays as it is.
+/// The summary-sized form of an event as it is called; one that carries no
+/// ticket stays as it is.
 fn summary_of(event: &Value) -> Result<Value, Error> {
     let Some(ticket) = event.get("ticket") else {
         return Ok(event.clone());
@@ -535,10 +852,25 @@ async fn deliver(iii: &IIIClient, call: Call, observers: Vec<Observer>) -> Resul
     Ok(call.input)
 }
 
-/// The metadata a `kanban::on-change` call carries: the releases the match
-/// hook selects `release_id` observers by, when the change names any.
+/// The metadata a `kanban::on-change` call carries: the releases and projects
+/// the match hook selects `release_id` and `project_id` observers by, and the
+/// parent's key when the ticket is only a summary.
 pub fn change_metadata(event: &ChangeEvent) -> Option<Value> {
-    (!event.releases.is_empty()).then(|| json!({ RELEASES_KEY: event.releases }))
+    let mut metadata = serde_json::Map::new();
+    if !event.releases.is_empty() {
+        metadata.insert(RELEASES_KEY.into(), json!(event.releases));
+    }
+    if !event.projects.is_empty() {
+        metadata.insert(PROJECTS_KEY.into(), json!(event.projects));
+    }
+    if let Some(key) = &event.parent_key {
+        metadata.insert(PARENT_KEY.into(), json!(key));
+    }
+    (!metadata.is_empty()).then(|| metadata.into())
+}
+
+fn projects_metadata(projects: &[EntityRef]) -> Option<Value> {
+    (!projects.is_empty()).then(|| json!({ PROJECTS_KEY: projects }))
 }
 
 /// Call `function_id` with the event, fire-and-forget: the call runs on its
@@ -555,48 +887,194 @@ async fn emit(iii: &IIIClient, function_id: &'static str, payload: Value, metada
     }
 }
 
-/// Call `kanban::on-change` with a ticket event, when anything observes it.
-pub async fn emit_change(iii: &IIIClient, event: &ChangeEvent) {
-    if !iii.is_observed(ON_CHANGE_FN) {
-        return;
-    }
-    match serde_json::to_value(event) {
-        Ok(payload) => emit(iii, ON_CHANGE_FN, payload, change_metadata(event)).await,
-        Err(error) => tracing::error!(error = %error, "kanban change event failed to serialize"),
+fn config_event() -> Value {
+    json!({ "event": CONFIG_EVENT, "at": crate::board::now() })
+}
+
+pub fn is_config(change: &Value) -> bool {
+    change["event"] == CONFIG_EVENT
+}
+
+/// Call `kanban::on-change` with an event that names no ticket, when anything
+/// observes it.
+async fn emit_untold(iii: &IIIClient, event: Value, metadata: Option<Value>) {
+    if iii.is_observed(ON_CHANGE_FN) {
+        emit(iii, ON_CHANGE_FN, event, metadata).await;
     }
 }
 
-/// Tell the `kanban::on-change` observers that select no ticket that the
-/// configuration changed.
-pub async fn emit_config_updated(iii: &IIIClient) {
-    if !iii.is_observed(ON_CHANGE_FN) {
-        return;
+/// The same, here and on the machines of the team.
+async fn announce_untold(ctx: &Ctx, event: &impl Serialize, metadata: Option<Value>) {
+    match serde_json::to_value(event) {
+        Ok(event) => {
+            ctx.team.push(ctx, &event, metadata.as_ref()).await;
+            emit_untold(&ctx.iii, event, metadata).await;
+        }
+        Err(error) => tracing::error!(%error, "kanban event failed to serialize"),
     }
-    let event = ConfigEvent {
-        event: CONFIG_EVENT.to_string(),
-        at: crate::board::now(),
+}
+
+/// `plan.updated`.
+pub async fn announce_plan(ctx: &Ctx, event: &PlanEvent) {
+    let metadata = match event.releases.is_empty() {
+        true => projects_metadata(&event.projects),
+        false => Some(json!({ RELEASES_KEY: event.releases })),
     };
-    match serde_json::to_value(&event) {
-        Ok(payload) => emit(iii, ON_CHANGE_FN, payload, None).await,
-        Err(error) => tracing::error!(error = %error, "kanban config event failed to serialize"),
+    announce_untold(ctx, event, metadata).await;
+}
+
+/// `working.updated`.
+pub async fn announce_working(ctx: &Ctx, event: &WorkingEvent) {
+    announce_untold(ctx, event, projects_metadata(&event.projects)).await;
+}
+
+/// Tell the `kanban::on-change` observers of this engine that select no
+/// ticket that the configuration changed.
+pub async fn emit_config_updated(iii: &IIIClient) {
+    emit_untold(iii, config_event(), None).await;
+}
+
+/// [`emit_config_updated`], here and on the machines of the team: whatever
+/// they show of this board has to be read again.
+pub async fn announce_reload(ctx: &Ctx) {
+    announce_untold(ctx, &config_event(), None).await;
+}
+
+/// Whether anyone hears of a change, here or on the machines of the team.
+pub fn anyone_listens(ctx: &Ctx) -> bool {
+    [ON_CHANGE_FN, ON_COMMENT_FN, ON_NOTICE_FN]
+        .iter()
+        .any(|id| ctx.iii.is_observed(id))
+        || ctx.team.is_followed()
+}
+
+/// Everything that follows a write to the board of this machine: the event
+/// functions here, the same change on the machines of the team, and what it
+/// means for the person of this one.
+pub async fn announce(ctx: &Ctx, change: &ChangeEvent) {
+    let payload = match serde_json::to_value(change) {
+        Ok(payload) => payload,
+        Err(error) => {
+            tracing::error!(%error, "kanban change event failed to serialize");
+            return;
+        }
+    };
+    let metadata = change_metadata(change);
+    ctx.team.push(ctx, &payload, metadata.as_ref()).await;
+    let team = ctx.members.roster();
+    let handle = team.host.as_deref().unwrap_or_default();
+    tell(&ctx.iii, payload, metadata, handle, &team.people()).await;
+}
+
+/// The `kanban::on-comment` event a `comment.created` change carries: the same
+/// ticket and comment under that function's shape.
+fn comment_of(change: &Value) -> Option<Value> {
+    let comment = change
+        .get("comment")
+        .filter(|comment| comment.is_object())?;
+    if str_at(change, "event") != Some("comment.created") {
+        return None;
+    }
+    let mut event = json!({
+        "event": "comment.created",
+        "ticket_id": change["ticket_id"],
+        "ticket_key": change["ticket_key"],
+        "ticket": change["ticket"],
+        "comment": comment,
+        "author": comment["author"],
+        "at": change["at"],
+    });
+    if let Some(board) = change.get(BOARD_KEY) {
+        event[BOARD_KEY] = board.clone();
+    }
+    Some(event)
+}
+
+/// Call the event functions of this engine with a change of either board.
+/// `handle` is what the person of this machine is called on that board, and
+/// `people` who else is a person on it.
+async fn tell(
+    iii: &IIIClient,
+    change: Value,
+    metadata: Option<Value>,
+    handle: &str,
+    people: &[String],
+) {
+    let comment = iii
+        .is_observed(ON_COMMENT_FN)
+        .then(|| comment_of(&change))
+        .flatten();
+    if iii.is_observed(ON_NOTICE_FN) {
+        for notice in inbox::notices_of_change(&change, handle, people) {
+            emit(iii, ON_NOTICE_FN, notice, None).await;
+        }
+    }
+    if iii.is_observed(ON_CHANGE_FN) {
+        emit(iii, ON_CHANGE_FN, change, metadata).await;
+    }
+    if let Some(comment) = comment {
+        emit(iii, ON_COMMENT_FN, comment, None).await;
     }
 }
 
-/// Call `kanban::on-comment` with a comment event, when anything observes it.
-pub async fn emit_comment(iii: &IIIClient, event: &CommentEvent) {
-    if !iii.is_observed(ON_COMMENT_FN) {
+/// A change its server pushed from the team board, called here as if the
+/// write had been made on this machine, with `board: "team"`.
+pub async fn relay(iii: &IIIClient, mut change: Value, handle: &str) {
+    let Some(fields) = change.as_object_mut() else {
         return;
+    };
+    let metadata = fields.remove(METADATA_KEY);
+    fields.insert(BOARD_KEY.into(), json!(TEAM));
+    tell(iii, change, metadata, handle, &[]).await;
+}
+
+/// How a change is pushed to a machine of the team: the event, and what its
+/// own observers select it by.
+pub fn pushed(change: &Value, metadata: Option<&Value>) -> Value {
+    let mut change = change.clone();
+    if let Some(metadata) = metadata {
+        change[METADATA_KEY] = metadata.clone();
     }
-    match serde_json::to_value(event) {
-        Ok(payload) => emit(iii, ON_COMMENT_FN, payload, None).await,
-        Err(error) => tracing::error!(error = %error, "kanban comment event failed to serialize"),
-    }
+    change
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_comment_change_holds_the_whole_comment_event() {
+        let change = json!({
+            "event": "comment.created",
+            "ticket_id": "u-1",
+            "ticket_key": "KAN-1",
+            "ticket": { "id": "u-1" },
+            "comment": { "id": "c-1", "author": "ana", "parent_id": null },
+            "activity": { "seq": 2 },
+            "at": "now",
+        });
+        assert_eq!(
+            comment_of(&change).unwrap(),
+            json!({
+                "event": "comment.created",
+                "ticket_id": "u-1",
+                "ticket_key": "KAN-1",
+                "ticket": { "id": "u-1" },
+                "comment": { "id": "c-1", "author": "ana", "parent_id": null },
+                "author": "ana",
+                "at": "now",
+            })
+        );
+        assert_eq!(
+            comment_of(&json!({ "event": "config.updated", "at": "now" })),
+            None
+        );
+        assert_eq!(
+            comment_of(&json!({ "event": "ticket.moved", "comment": null })),
+            None
+        );
+    }
 
     fn call_of(input: Value, metadata: Option<Value>) -> Call {
         Call {
@@ -612,7 +1090,7 @@ mod tests {
         let variants = schema["anyOf"]
             .as_array()
             .expect("one schema per delivery shape");
-        assert_eq!(variants.len(), 2);
+        assert_eq!(variants.len(), 4);
     }
 
     #[test]

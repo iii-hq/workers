@@ -11,7 +11,7 @@ export interface ExampleMeta {
   /** The catalogue type it shows (`ListRow`), for a component page. */
   component?: string
   /** For the examples that are not about one component. */
-  topic?: 'composite' | 'api'
+  topic?: 'composite' | 'api' | 'dashboard' | 'playground'
   /** One sentence for the page. */
   description: string
   /** The preview's height in px (default 440). */
@@ -56,6 +56,14 @@ export const EXAMPLES: ExampleMeta[] = [
     title: 'Stops at a child',
     component: 'Scroll',
     description: 'Catalogue 6: a drag comes to rest at a card, which onSelect says and at goes to.',
+  },
+  {
+    id: 'tiles',
+    title: 'Tiles',
+    component: 'Tiles',
+    description: 'Six tiles, two by two on a phone and in two rows when there is room; what is typed in one stays.',
+    height: 560,
+    wide: true,
   },
   {
     id: 'spacer',
@@ -216,10 +224,30 @@ export const EXAMPLES: ExampleMeta[] = [
     description: 'What is drawn and what is to come, as a line and as tiles, and more than fit.',
   },
   {
+    id: 'blocks-hue',
+    title: 'A block per ticket',
+    component: 'Blocks',
+    description: 'Catalogue 8: four states in one hue, squares to tap, one that waits for the person.',
+  },
+  {
     id: 'pin',
     title: 'Pin',
     component: 'Pin',
     description: 'The numbers of four notes, in their four states, beside their words.',
+  },
+  {
+    id: 'ring',
+    title: 'Ring',
+    component: 'Ring',
+    description: 'A project and its four milestones: tap an arc, and the middle says it.',
+    height: 520,
+  },
+  {
+    id: 'road',
+    title: 'Road',
+    component: 'Road',
+    description: 'Three milestones, late, early and on the day, and a day more or less.',
+    height: 560,
   },
 
   // ── Inputs ────────────────────────────────────────────────────────────────
@@ -325,6 +353,14 @@ export const EXAMPLES: ExampleMeta[] = [
     height: 520,
     wide: true,
   },
+  {
+    id: 'lanes-folded',
+    title: 'A lane folded to a strip',
+    component: 'Lanes',
+    description: 'Catalogue 8: a mark before each title, and Done as a strip that a tap opens.',
+    height: 460,
+    wide: true,
+  },
 
   // ── Rich content (catalogue 3) ────────────────────────────────────────────
   {
@@ -406,6 +442,14 @@ export const EXAMPLES: ExampleMeta[] = [
     height: 560,
   },
   {
+    id: 'chart-way-ahead',
+    title: 'The way ahead',
+    component: 'Chart',
+    description:
+      'Catalogue 8: when it lands with more agents or fewer, how sure that is, and this week beside the last ones.',
+    height: 620,
+  },
+  {
     id: 'gauge',
     title: 'Gauge',
     component: 'Gauge',
@@ -422,6 +466,13 @@ export const EXAMPLES: ExampleMeta[] = [
     title: 'A Meter to tap',
     component: 'Meter',
     description: 'Catalogue 5: a tap on a segment filters, another takes the filter off.',
+  },
+  {
+    id: 'meter-states',
+    title: 'What is done of it',
+    component: 'Meter',
+    description: 'Catalogue 8: done, in review and in progress in the hue of each project.',
+    height: 330,
   },
   {
     id: 'steps',
@@ -491,6 +542,21 @@ export const EXAMPLES: ExampleMeta[] = [
     height: 480,
   },
   {
+    id: 'timeline-spans',
+    title: 'Projects and their milestones',
+    component: 'Timeline',
+    description: 'Catalogue 8: spans with what is done of them, one that will be late, one made of its tickets.',
+    height: 460,
+    wide: true,
+  },
+  {
+    id: 'spine',
+    title: 'Spine',
+    component: 'Spine',
+    description: 'What lands next, on a phone: done, today, a question to answer in place, two days to come.',
+    height: 520,
+  },
+  {
     id: 'dial',
     title: 'Dial',
     component: 'Dial',
@@ -503,6 +569,13 @@ export const EXAMPLES: ExampleMeta[] = [
     component: 'HeatGrid',
     description: 'What starts when, by day and hour, and a load by level.',
     height: 520,
+  },
+  {
+    id: 'heat-grid-small',
+    title: 'Small, with no words',
+    component: 'HeatGrid',
+    description: 'Catalogue 8: what was done each day, sixteen weeks of it, in the ink and in a hue.',
+    height: 500,
   },
   {
     id: 'value-view',
@@ -589,6 +662,57 @@ export const EXAMPLES: ExampleMeta[] = [
     description: 'A machine widget at each size: a per-size limit, Stats with their series behind them, a chart at XL.',
     height: 420,
     widget: { id: 'machine', sizes: ['S', 'M', 'L', 'XL'] },
+  },
+
+  // ── Messages of the Chat (catalogue 10) ───────────────────────────────────
+  {
+    id: 'message',
+    title: 'Message',
+    component: 'Message',
+    description: 'What the Chat shows where a report was made: its cover, and a Band with its name and its buttons.',
+  },
+  {
+    id: 'file-face',
+    title: 'FileFace',
+    component: 'FileFace',
+    description:
+      'The files of an order: a table as bars, a palette and the first words of a page, each read by the app.',
+  },
+  {
+    id: 'file-view',
+    title: 'FileView',
+    component: 'FileView',
+    description: 'The papers of an order, one at a time: the left and the right arrow go from one to the next.',
+  },
+  {
+    id: 'mosaic',
+    title: 'Mosaic',
+    component: 'Mosaic',
+    description: 'A wall of files: press one and it goes to the first place, press it there and it opens.',
+  },
+  {
+    id: 'head',
+    title: 'Head',
+    component: 'Head',
+    description: 'The first line of a message about an order: its number is a link, and one button follows it.',
+  },
+  {
+    id: 'places',
+    title: 'Places',
+    component: 'Places',
+    description: 'An order on its way: press another place, and it goes there.',
+  },
+  {
+    id: 'crew',
+    title: 'Crew',
+    component: 'Crew',
+    description: 'The checks of a release with their names, and the runs of a day over its hours.',
+  },
+  {
+    id: 'band',
+    title: 'Band',
+    component: 'Band',
+    description: "A summary in the worker's own colour, at the top of a page.",
   },
 
   // ── Composites ────────────────────────────────────────────────────────────
@@ -680,6 +804,163 @@ export const EXAMPLES: ExampleMeta[] = [
     topic: 'api',
     description: 'Catalogue 7: a file the worker has, copied, shared and saved without passing through the script.',
   },
+
+  // ── Dashboards (src/lib/dashboards.ts) ────────────────────────────────────
+  {
+    id: 'dash-agents',
+    title: 'Agent bill',
+    topic: 'dashboard',
+    description: 'What the agents spent today, by the hour and by model, and who is still at work.',
+    height: 720,
+    wide: true,
+  },
+  {
+    id: 'dash-oncall',
+    title: 'On call',
+    topic: 'dashboard',
+    description: 'What is broken takes the page; one button takes it and fixes it.',
+    height: 720,
+  },
+  {
+    id: 'dash-release',
+    title: 'Release train',
+    topic: 'dashboard',
+    description: 'A sentence with a number to step, and the day it lands on a line.',
+    height: 720,
+  },
+  {
+    id: 'dash-support',
+    title: 'Support desk',
+    topic: 'dashboard',
+    description: 'Who has waited longest, and an answer to send.',
+    height: 720,
+    wide: true,
+  },
+  {
+    id: 'dash-coffee',
+    title: 'Coffee shop',
+    topic: 'dashboard',
+    description: 'Today over last Tuesday, the hours of the week, and the beans that run out.',
+    height: 720,
+    wide: true,
+  },
+  {
+    id: 'dash-deliveries',
+    title: 'Deliveries',
+    topic: 'dashboard',
+    description: 'Three vans on their roads, and a stop that changes van.',
+    height: 720,
+  },
+  {
+    id: 'dash-cinema',
+    title: 'Cinema tonight',
+    topic: 'dashboard',
+    description: 'Seats as squares to press.',
+    height: 720,
+  },
+  {
+    id: 'dash-station',
+    title: 'Departures',
+    topic: 'dashboard',
+    description: 'The next trains, and the platforms they take for an hour.',
+    height: 720,
+    wide: true,
+  },
+  {
+    id: 'dash-energy',
+    title: 'Home energy',
+    topic: 'dashboard',
+    description: 'The sun over the house, and what is left for the car.',
+    height: 720,
+    wide: true,
+  },
+  {
+    id: 'dash-garden',
+    title: 'Plants',
+    topic: 'dashboard',
+    description: 'How wet each plant is, and when it wants water.',
+    height: 720,
+  },
+  {
+    id: 'dash-money',
+    title: 'Money',
+    topic: 'dashboard',
+    description: 'What can be spent today, and why it is that number.',
+    height: 720,
+  },
+  {
+    id: 'dash-marathon',
+    title: 'Marathon',
+    topic: 'dashboard',
+    description: 'Sixteen weeks of training, and the time they add up to.',
+    height: 720,
+  },
+  {
+    id: 'dash-sleep',
+    title: 'Last night',
+    topic: 'dashboard',
+    description: 'A night on four lines, its score and the month behind it.',
+    height: 720,
+  },
+  {
+    id: 'dash-football',
+    title: 'Match day',
+    topic: 'dashboard',
+    description: 'A match while it is played, a minute each second.',
+    height: 720,
+    wide: true,
+  },
+  {
+    id: 'dash-beats',
+    title: 'Beat box',
+    topic: 'dashboard',
+    description: 'Five sounds, sixteen steps each, and a head that goes round.',
+    height: 720,
+    wide: true,
+  },
+  {
+    id: 'dash-studio',
+    title: 'Podcast studio',
+    topic: 'dashboard',
+    description: 'An episode as a wave, its chapters and its cuts.',
+    height: 720,
+  },
+  {
+    id: 'dash-space',
+    title: 'Launch pad',
+    topic: 'dashboard',
+    description: 'A count that holds, and a line that climbs.',
+    height: 720,
+  },
+  // ── The playground's written runs (src/playground/runs.ts) ────────────────
+  {
+    id: 'play-bakery',
+    title: 'A bakery’s morning',
+    topic: 'playground',
+    description: 'What runs out first, with the button that bakes more.',
+    height: 720,
+  },
+  {
+    id: 'play-tour',
+    title: 'The band’s tour',
+    topic: 'playground',
+    description: 'A countdown, a road and a city at a time.',
+    height: 720,
+  },
+  {
+    id: 'play-aquarium',
+    title: 'An aquarium',
+    topic: 'playground',
+    description: 'Two needles, a heater and who has eaten.',
+    height: 720,
+  },
+  {
+    id: 'play-chess',
+    title: 'The chess club',
+    topic: 'playground',
+    description: 'A square per board, and the game on the one you pick.',
+    height: 720,
+  },
 ]
 
 /** The examples of a component (its main one first). */
@@ -688,6 +969,6 @@ export function examplesOf(component: string): ExampleMeta[] {
 }
 
 /** The examples of a topic. */
-export function examplesFor(topic: 'composite' | 'api'): ExampleMeta[] {
+export function examplesFor(topic: 'composite' | 'api' | 'dashboard'): ExampleMeta[] {
   return EXAMPLES.filter((e) => e.topic === topic)
 }

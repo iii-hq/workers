@@ -15,11 +15,14 @@
 //!   5. Build the storage + event runtime from the `adapter` config
 //!      (`build_runtime`) and wrap it in the shared, hot-swappable `AppState`.
 //!   6. Register the `session::store::*` raw protocol (mode-gated: served only
-//!      while in fs mode), the 21 `session::*` functions (which read the live
+//!      while in fs mode), the 37 `session::*` functions (which read the live
 //!      runtime per call), the `session::on-config-change` handler with its
 //!      observer of `configuration::on-updated` (which rebuilds and swaps the
 //!      runtime on an adapter change), and `session::config-status`.
-//!   7. Sleep on Ctrl+C, then `shutdown_async` cleanly (both connections when a
+//!   7. Sweep the attachment uploads left idle, now and every 15 minutes, and
+//!      trim the session files that are mostly superseded lines, every 30
+//!      seconds.
+//!   8. Sleep on Ctrl+C, then `shutdown_async` cleanly (both connections when a
 //!      bridge runtime is live).
 //!
 //! Because the runtime is swappable, an `adapter` change (fs <-> bridge, a new
@@ -28,6 +31,7 @@
 //! live.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -37,6 +41,7 @@ use tokio::sync::RwLock;
 use session_manager::configuration::{self, AppState, ConfigCell};
 use session_manager::functions::{self, store_protocol};
 use session_manager::runtime::{SessionBuildContext, build_runtime, worker_metadata};
+use session_manager::trim_timer::trim_session_files;
 use session_manager::{config, events, manifest};
 
 #[derive(Parser, Debug)]
@@ -56,6 +61,21 @@ struct Cli {
 
     #[arg(long)]
     manifest: bool,
+}
+
+/// Remove idle uploads from the live runtime's store, as long as the worker
+/// runs. The first pass finds those a stopped worker left behind.
+async fn sweep_uploads(state: AppState) {
+    let mut every = tokio::time::interval(Duration::from_secs(15 * 60));
+    loop {
+        every.tick().await;
+        let service = state.runtime.read().await.service.clone();
+        match service.sweep_uploads().await {
+            Ok(0) => {}
+            Ok(removed) => tracing::info!(removed, "removed idle attachment uploads"),
+            Err(e) => tracing::warn!(error = %e, "could not sweep idle attachment uploads"),
+        }
+    }
 }
 
 #[tokio::main]
@@ -147,16 +167,25 @@ async fn main() -> Result<()> {
     functions::register_all(&iii, &state);
     configuration::register_config_observer(&iii, state.clone());
     configuration::register_config_status(&iii, state.clone());
+    tokio::spawn(sweep_uploads(state.clone()));
+    tokio::spawn(trim_session_files(state.clone()));
 
     tracing::info!(
-        "session-manager ready: 21 session::* functions + 6 session::on-* event functions (adapter hot-reloadable)"
+        "session-manager ready: 37 session::* functions + 6 session::on-* event functions (adapter hot-reloadable)"
     );
 
     tokio::signal::ctrl_c().await?;
     tracing::info!("session-manager shutting down");
-    // Retire the bridge relay and remote connection too, if a bridge runtime
-    // is live.
-    state.runtime.read().await.close_bridge().await;
+    {
+        let runtime = state.runtime.read().await;
+        // Tokio waits for a running trim before the process ends.
+        if let Some(fs_store) = &runtime.fs_store {
+            fs_store.retire();
+        }
+        // Retire the bridge relay and remote connection too, if a bridge
+        // runtime is live.
+        runtime.close_bridge().await;
+    }
     iii.shutdown_async().await;
     Ok(())
 }

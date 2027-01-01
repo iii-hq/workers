@@ -1,5 +1,7 @@
 /** The test harness of @iii-dev/native-ui (design §10.5). */
 
+import type { PlacedTile } from '../parts.mjs'
+
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 
 export interface Env {
@@ -23,6 +25,8 @@ export interface Env {
    * with the `posture` it goes with.
    */
   hinge?: { at: number; size: number } | null
+  /** Catalogue 12: the app sends files itself (`filesTo`, `?upload=files`), as on a computer. Sent only when the test gives it. */
+  sendsFiles?: boolean
 }
 
 export declare const DEFAULT_ENV: Readonly<Env>
@@ -48,6 +52,14 @@ export interface NodeView {
   items?: Json[]
 }
 
+/** A call of one of a message's functions, as a conversation has it. */
+export interface TestCall {
+  fn: string
+  input?: Json
+  output?: Json
+  state?: 'started' | 'done'
+}
+
 /** A testTag, a node id, or `{ type, ...props }` matched against the readable props. */
 export type Target = string | number | ({ type?: string } & Record<string, unknown>)
 
@@ -58,6 +70,8 @@ export interface ReadyInfo {
   pages: { name: string; modal: boolean; fullScreen: boolean }[]
   /** Catalogue 4: the widget declarations (absent when the app has none). */
   widgets?: Record<string, unknown>[]
+  /** Catalogue 10: the message declarations (absent when the app has none). */
+  messages?: { id: string; of: string[]; when: 'done' | 'started'; catalog: number; reads?: string[] }[]
 }
 
 export interface Card {
@@ -170,6 +184,60 @@ export interface TestRecording {
   } | null
 }
 
+/** A file of the person's, as the test says it is there to be chosen (catalogue 11). */
+export interface ChosenFile {
+  /**
+   * What the system calls it: the script is told what the rules leave of it (never a path). Missing: a photo, a video
+   * or a file without a name, which gets one of the moment it is chosen.
+   */
+  name?: string
+  /** The system's word; missing, it goes by the name's ending. */
+  mime?: string
+  /** What is in it: bytes, or text in UTF-8. */
+  bytes?: Uint8Array | string
+  /** Or only how large it is, all of it zeros. */
+  size?: number
+  /** A picture's, in pixels. */
+  width?: number
+  height?: number
+  /** Its small picture, a `data:` URI of a JPEG or a PNG, told only when the pick asks for one. */
+  preview?: string
+  /** It can't be opened, or it is a folder: refused, when no check before says no. */
+  unreadable?: boolean
+}
+
+/** The person's own files (`iii.files`, catalogue 11): what they choose, and what the app keeps and sends. */
+export interface TestFiles {
+  /**
+   * What the next pick chooses, in this order, held to the rules of `accept`, `max`, `maxBytes` and what the app keeps;
+   * asked again, what the one after it does. `[]`: nothing, as a pick that no `next` was said for. A Promise: the person
+   * is choosing until it resolves; when the page goes before, nothing was chosen.
+   */
+  next(files: ChosenFile[] | Promise<ChosenFile[]>): void
+  /** A pick is open: another is `busy`. */
+  readonly open: boolean
+  /** The files the app keeps: chosen, and neither sent whole nor dropped. `sent`: how much of it a function answered for. */
+  readonly kept: {
+    id: number
+    name: string
+    mime: string
+    size: number
+    width?: number
+    height?: number
+    preview?: string
+    sent: number
+  }[]
+  /** How long each piece takes on the fake clock, in ms (default 0: a file goes at once, whatever its size). */
+  pace: number
+  /**
+   * The next piece fails with `code`, or the next one at `offset`; `times` of them (default 1). It never leaves, or with
+   * `arrives` the function gets it and only its answer is lost: the SDK sends it again, and it comes twice.
+   */
+  fail(code: string, options?: { offset?: number; times?: number; arrives?: boolean }): void
+  /** File `id` changed since it was chosen, or is gone: its next piece fails with `unreadable`. */
+  change(id: number): void
+}
+
 /** Bytes the worker has, as Image, Video, HtmlView and Markdown name them (catalogue 6). */
 export interface FileSource {
   fn: string
@@ -209,6 +277,11 @@ export interface TestHost {
   readonly chats: ({ text: string } | { session: string })[]
   /** The recordings the app made, the last one maybe still running. */
   readonly recordings: readonly TestRecording[]
+  /**
+   * The person's own files (`iii.files`): `files.next([...])` says what the next pick chooses. A pick needs a touch, as
+   * a recording, and its pieces go to the function of `calls` that `sendTo` names.
+   */
+  readonly files: TestFiles
   /** The observers the app holds, by subscription id. */
   readonly subscriptions: Map<number, { fn: string; args: Json; filters: Json }>
   readonly storage: Map<string, Json>
@@ -239,6 +312,37 @@ export interface TestHost {
   setWidgetParams(inst: number, params: Json): Promise<void>
   /** The widget left the screen: sends `unmount`. */
   unmountWidget(inst: number): Promise<void>
+  /**
+   * Mounts a declared message as the Chat does, for these calls of its functions (`done` when nothing is said); long
+   * strings are cut as a host cuts them. `w`: its width (660). Resolves with its instance id. What it calls or copies
+   * before a touch and doesn't name in `reads` is `forbidden`, and a picture or a video of such a function, or a
+   * RemoteScreen, is a violation.
+   */
+  mountMessage(id: string, calls: TestCall[], surface?: { w?: number; h?: number; session?: string }): Promise<number>
+  /** The calls of a mounted message as they are now: sends `params` (no remount). */
+  setMessageCalls(inst: number, calls: TestCall[]): Promise<void>
+  /** The conversation has another width: sends `surface` (no remount). */
+  resizeMessage(inst: number, w: number): Promise<void>
+  /** The message left the screen: sends `unmount`. */
+  unmountMessage(inst: number): Promise<void>
+  /**
+   * What the Chat shows for a mounted message: its view, its words, or the rows of the calls; its words; and the calls
+   * it left out, by their index, whose rows stay beside it.
+   */
+  messageShows(inst: number): { shows: 'view' | 'text' | 'rows'; text: string | null; left: number[] }
+  /**
+   * Mounts a declared widget in the Context of a conversation, `known` being the `params` its `context.of` would answer.
+   * `w`: its width (360). Resolves with its instance id.
+   */
+  mountContext(id: string, known?: Json, surface?: { w?: number; h?: number; session?: string }): Promise<number>
+  /** The worker answers another thing for the conversation: sends `params` (no remount). */
+  setKnown(inst: number, known: Json): Promise<void>
+  /** The pane has another width: sends `surface` (no remount). */
+  resizeContext(inst: number, w: number): Promise<void>
+  /** The widget left the pane: sends `unmount`. */
+  unmountContext(inst: number): Promise<void>
+  /** What the pane shows for one: its view, or its words. */
+  contextShows(inst: number): { shows: 'view' | 'text'; text: string | null }
   /**
    * The keys of the parameters the host's form shows for declared widget `id` at `size` (one of its sizes) with
    * these values (missing keys at their defaults), in declaration order: each one's `sizes` include the size and its
@@ -284,12 +388,22 @@ export interface TestHost {
    * (0..1), a Meter's segment, a Sentence's slot, a DataGrid's key, a
    * Dial's mark, a Treemap's tile or a Flow's node: `select [value]`. A
    * HeatGrid's row and column, a Timeline's track and mark (none: null):
-   * `select [a, b]`. A Scroll with snap (catalogue 6): the child its content
+   * `select [a, b]`. Of a Timeline's track with spans (catalogue 8), the
+   * track, the span or the mark, and the item: `select [a, b, c]`, null for
+   * each that is left out. A Ring's arc (catalogue 8), null in its middle,
+   * and a block of a Blocks that has an id. A Scroll with snap (catalogue 6): the child its content
    * came to rest at after the person's drag; where the last ones all rest at
    * the end of the content a device says the last (this host has no sizes to
    * tell, so say that one). A Canvas (catalogue 7): the title of a board, or a label, tapped: `select [id]`.
    */
-  select(target: Target, value: number | string, second?: number | string | null): Promise<void>
+  select(
+    target: Target,
+    value: number | string | null,
+    second?: number | string | null,
+    third?: string | null,
+  ): Promise<void>
+  /** The minus (-1) or the plus (1) of a slot of a Sentence tapped (catalogue 8): `change [slot, by]`. Throws at its `min` and its `max`. */
+  step(target: Target, slot: string, by: -1 | 1): Promise<void>
   /** A Slider's thumb or a Dial's hand dragged over `values`, then let go: `change` for each, `commit` with the last. */
   slide(target: Target, values: number | number[]): Promise<void>
   /** A TimePicker settled on `value`, in its kind's form (`09:30`): shown at once, then `change`. */
@@ -333,6 +447,11 @@ export interface TestHost {
    * no sizes, so it says none by itself; `regionOf` of `@iii-dev/native-ui/surface` works one out.
    */
   region(target: Target, region: [x: number, y: number, w: number, h: number, zoom: number]): Promise<void>
+  /**
+   * Catalogue 9. One finger scrolls the page of a RemoteScreen: `drag [way]`, once for each gesture and again at each
+   * turn in it. Throws with `mode="view"`, where no finger does.
+   */
+  drag(target: Target, way: 'up' | 'down'): Promise<void>
   /**
    * Catalogue 7. An arrow key on a Canvas with the focus: `select` with the board nearest that way from the selected
    * one. Resolves with its id, or with null when none is that way: nothing is sent then. Throws with nothing selected.
@@ -391,8 +510,24 @@ export interface TestHost {
   items(target: Target): Json[]
   /** The keys of a List's items, or of a DataGrid's rows, in order. */
   keys(target: Target): (string | number)[]
-  /** A Lanes as the host has it: titles, counts (null for none), the selected lane and the lanes' nodes. */
-  lanes(target: Target): { titles: string[]; counts: (string | null)[]; selected: number; lanes: NodeView[] }
+  /** A Lanes as the host has it: titles, counts (null for none), the selected lane, which are folded and the lanes' nodes. */
+  lanes(target: Target): {
+    titles: string[]
+    counts: (string | null)[]
+    selected: number
+    folded: boolean[]
+    lanes: NodeView[]
+  }
+  /**
+   * The tiles of a Tiles in a box `width` dp wide (catalogue 8): the ones its layout there draws, in its order, each
+   * with its place in dp and its node. This host has no sizes: `heights` says how tall a tile is by itself (0 when it
+   * isn't said), `height` how tall the node is.
+   */
+  tiles(
+    target: Target,
+    width: number,
+    options?: { heights?: Record<string, number>; height?: number },
+  ): (PlacedTile & { node: NodeView })[]
   /**
    * An event of the row `key` of a List: `node` inside its template, or the template's root. For an app of catalogue 6
    * on it throws where `press`, `hold`, `link`, `region` and `time` do; `hold` takes one phase a call.

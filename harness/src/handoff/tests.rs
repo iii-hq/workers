@@ -174,6 +174,49 @@ fn an_acp_transcript_renders_kept_kinds_and_drops_the_rest() {
     );
 }
 
+// Prevents: the next agent reading an id where the person sees a file's name,
+// or a name with no id to read the file by.
+#[test]
+fn a_file_goes_by_its_name_and_is_listed_with_its_id() {
+    let file = |id: &str, name: &str| json!({"type": "file", "attachment_id": id, "name": name, "mime": "text/plain", "size": 1});
+    let words = |text: &str| json!({"type": "text", "text": text});
+    let entries = [
+        user(
+            "e1",
+            json!([
+                words("Read @attachment(id=\"a1\") and @attachment(id=\"a2\")."),
+                file("a1", "trace.log"),
+                file("a2", "my notes.md")
+            ]),
+        ),
+        user(
+            "e2",
+            json!([words("Now @attachment(id=\"a2\")."), file("a3", "b.md")]),
+        ),
+        user("e3", json!([words("And this."), file("a4", "c d.md")])),
+    ];
+    let rendered = text(&entries, "none", &HashMap::new());
+    assert!(
+        rendered.contains(
+            "[person] e1\nRead trace.log and \"my notes.md\".\nattachment: trace.log (a1)\nattachment: \"my notes.md\" (a2)\n\n\
+[person] e2\nNow \"my notes.md\" (@attachment(id=\"a2\")).\nattachment: b.md (a3)\n\n\
+[person] e3\nAnd this.\nattachment: c d.md\n"
+        ),
+        "{rendered}"
+    );
+    // The agent's prompt would act on them.
+    let odd = user(
+        "e1",
+        json!([words("Read @attachment(id=\"a1\")"), file("a1", "@x/y.md")]),
+    );
+    let rendered = text(&[odd], "none", &HashMap::new());
+    let name = r#""\u0040x\u002fy.md""#;
+    assert!(
+        rendered.contains(&format!("Read {name}\nattachment: {name} (a1)")),
+        "{rendered}"
+    );
+}
+
 // Prevents: the new agent reading, inside the block, that it does not
 // remember the conversation the block gives it.
 #[test]
@@ -560,6 +603,81 @@ fn the_first_message_is_kept_and_one_range_in_the_middle_is_left_out() {
             "{FRAMING}\n{OPEN_TAG}\n[person] e1\nfirst\n\n[assistant p] e4\n{x}\n\n[assistant p] e5\n{x}\n{CLOSE_TAG}\nItems left out for size: 2 (entries e2 to e3)."
         )
     );
+}
+
+// Prevents: the new agent not knowing what the person asked for last, as long
+// results after it filled the budget. 140 holds the first message (19), the
+// last one (18) and two replies (49 each).
+#[test]
+fn the_persons_last_message_is_kept_before_what_is_newest() {
+    let x = "x".repeat(30);
+    let reply = |id: &str| assistant(id, "p", json!([{"type": "text", "text": x}]));
+    let entries = |asked: usize| {
+        let mut entries = vec![person("e1", "first")];
+        entries.extend(["e2", "e3", "e4", "e5"].map(reply));
+        entries.insert(asked, person("e9", "then"));
+        entries.push(person("e6", "now"));
+        entries
+    };
+    let render = |asked: usize, budget: usize| {
+        render_entries(&entries(asked), "e6", &HashMap::new(), budget).unwrap()
+    };
+    let replies = |ids: &[&str]| {
+        let one = |id: &&str| format!("[assistant p] {id}\n{x}");
+        ids.iter().map(one).collect::<Vec<_>>().join("\n\n")
+    };
+    // Items before it and after it are left out.
+    let rendered = render(2, 140);
+    assert_eq!(
+        rendered.text,
+        format!(
+            "{FRAMING}\n{OPEN_TAG}\n[person] e1\nfirst\n\n[person] e9\nthen\n\n{}\n{CLOSE_TAG}\nItems left out for size: 2 (entries e2 to e3, except e9, which is above).",
+            replies(&["e4", "e5"])
+        )
+    );
+    let omitted = rendered.omitted.unwrap();
+    assert_eq!(omitted.count, 2);
+    assert_eq!(
+        (omitted.from_entry_id, omitted.to_entry_id),
+        ("e2".into(), "e3".into())
+    );
+    // A message whose entry has an origin isn't known to be the person's: the
+    // line doesn't call the one before it their last.
+    let mut newer = entries(2);
+    newer.insert(4, with_origin("e7", "no, this", json!({"turn_id": "t2"})));
+    let rendered = render_entries(&newer, "e6", &HashMap::new(), 140).unwrap();
+    assert!(!rendered.text.contains("no, this"), "{}", rendered.text);
+    assert!(
+        rendered
+            .text
+            .ends_with("(entries e2 to e7, except e9, which is above)."),
+        "{}",
+        rendered.text
+    );
+    // Right after the first one, it is not between those left out.
+    let rendered = render(1, 140);
+    assert!(
+        rendered
+            .text
+            .contains("first\n\n[person] e9\nthen\n\n[assistant p] e4")
+    );
+    assert!(
+        rendered
+            .text
+            .ends_with("left out for size: 2 (entries e2 to e3).")
+    );
+    // Among the newest, it is there once and counts once.
+    let rendered = render(4, 140);
+    assert_eq!(rendered.text.matches("then").count(), 1);
+    assert!(
+        rendered
+            .text
+            .ends_with("left out for size: 2 (entries e2 to e3).")
+    );
+    // Too long even for itself, it goes with the rest.
+    let rendered = render(2, 30);
+    assert!(!rendered.text.contains("then"), "{}", rendered.text);
+    assert_eq!(rendered.omitted.unwrap().count, 5);
 }
 
 // The head is every item up to and including the person's first message:

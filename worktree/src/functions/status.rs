@@ -74,7 +74,14 @@ pub async fn build_status(
     } else {
         (ahead_base, behind_base, ahead_base)
     };
-    let diffstat = ops::diffstat(wt, &record.base_sha, t).await?;
+    // A partial clone may lack the files it compares, and none are fetched.
+    let diffstat = match ops::diffstat(wt, &record.base_sha, t).await {
+        Ok(diffstat) => diffstat,
+        Err(e) => {
+            tracing::debug!(error = %e, "diffstat failed");
+            String::new()
+        }
+    };
     let integration = integration_of(record, &head_sha, t, targets).await;
     Ok(WorktreeStatus {
         clean: st.clean(),

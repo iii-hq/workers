@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   changeCount,
   collisionHeadline,
+  collisionTone,
   copyFolders,
   decisionsPayload,
   effectiveDecision,
@@ -108,6 +109,23 @@ describe('install review', () => {
     expect(ownerLabel(local.collision!)).toMatch(/created in this project/)
     expect(ownerLabel({ owner: 'builtin' })).toBe('built into iii-directory')
     expect(collisionHeadline(plan({ files: [collided, local, skill] }))).toBe('2 existing profiles will be replaced')
+  })
+
+  it('waits for a choice on a file the plan has no default for', () => {
+    const mine: PlanFile = { ...local, default: null }
+    const p = plan({ files: [collided, mine, skill] })
+    expect(unresolvedFiles(p, {})).toEqual([mine])
+    expect(primaryLabel(p, {})).toBe('Install · 1 choice left')
+    expect(collisionHeadline(p)).toBe('2 existing profiles in the way: replace or keep each?')
+    expect(collisionHeadline(plan({ files: [mine] }))).toBe('1 existing profile in the way: replace it or keep it?')
+    const keep = { [mine.path]: { decision: 'keep' as const } }
+    expect(primaryLabel(p, keep)).toBe('Install and replace 1 profile')
+    expect(decisionsPayload(p, keep)).toEqual({ [mine.path]: 'keep' })
+    const replace = { [mine.path]: { decision: 'overwrite' as const } }
+    expect(primaryLabel(p, replace)).toBe('Install and replace 2 profiles')
+    expect(decisionsPayload(p, replace)).toEqual({ [mine.path]: 'overwrite' })
+    expect(primaryLabel(plan({ kind: 'update', to: '1.1.0', files: [mine] }), {})).toBe('Update · 1 choice left')
+    expect(collisionTone({ owner: 'worker', worker: 'kanban', modified: true })).toBe('alert')
   })
 
   it('sends only the decisions that differ from the plan', () => {

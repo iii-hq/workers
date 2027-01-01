@@ -117,7 +117,11 @@ shares the same render cache.
 
 Story documents are served to the console through `stories::ui-file` behind
 the ADE worker's `/ui-files/stories/<workspace>/<line>/<path>` route; the page
-embeds them in a same-origin iframe.
+embeds them in an iframe. The ADE gives them an origin of their own (an older
+ADE, the console's), so a story has no browser storage or cookies, and it cannot
+start a worker from a file or fetch JSON or text files beside it. A picture,
+sound, video or font loads only when its type is one the worker knows, so
+`.bmp`, `.wav`, `.ogg`, `.mov`, `.eot` and the like do not.
 
 ## Development
 

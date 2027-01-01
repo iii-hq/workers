@@ -6,7 +6,8 @@ use iii_kanban::board::{
     create_ticket, find_ticket, update_ticket,
 };
 use iii_kanban::config::Column;
-use iii_kanban::session_links::{LinksFilter, links, ticket_links};
+use iii_kanban::functions::{TicketCreateInput, TicketUpdateInput};
+use iii_kanban::session_links::{LinksFilter, Said, links, ticket_links};
 use iii_kanban::store::Board;
 use iii_sdk::InvocationCtx;
 
@@ -21,6 +22,7 @@ fn context() -> BoardContext {
             .map(|(id, label)| Column {
                 id: id.into(),
                 label: label.into(),
+                stage: None,
             })
             .collect(),
         priorities: ["low", "medium", "high", "urgent"]
@@ -154,6 +156,37 @@ async fn an_agents_change_records_its_session_and_a_persons_does_not() {
         .is_empty(),
         "an unknown project matches nothing"
     );
+}
+
+/// An agent outside iii says its conversation beside what the function takes, whose own fields are read as before.
+#[test]
+fn a_call_takes_a_conversation_beside_its_input() {
+    let call: Said<TicketUpdateInput> = serde_json::from_value(serde_json::json!({
+        "id": "KAN-1", "parent": null, "release": "December", "session_id": "s-1", "_caller_worker_id": "w",
+    }))
+    .unwrap();
+    assert_eq!(call.session_id.as_deref(), Some("s-1"));
+    let asked = call.asked;
+    assert_eq!((asked.parent, asked.project), (Some(None), None));
+    assert_eq!(asked.release, Some(Some("December".into())));
+
+    let schema = |of| serde_json::to_value(of).unwrap();
+    let alone = schema(schemars::schema_for!(TicketCreateInput));
+    let mut said = schema(schemars::schema_for!(Said<TicketCreateInput>));
+    let about = said["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("session_id")
+        .unwrap();
+    assert!(
+        about["description"]
+            .as_str()
+            .unwrap()
+            .contains("printenv III_SESSION_ID")
+    );
+    for of in ["title", "type", "required", "properties"] {
+        assert_eq!(said[of], alone[of], "{of}");
+    }
 }
 
 #[test]
@@ -292,4 +325,18 @@ async fn links_for_many_sessions() {
     .unwrap();
     assert_eq!(schema["properties"]["session_ids"]["maxItems"], 50);
     assert!(schema["properties"]["session_id"].is_object());
+}
+
+#[tokio::test]
+async fn what_a_person_decides_is_refused_inside_an_agents_turn() {
+    use iii_kanban::{limits, milestones};
+    assert_eq!(milestones::person_only("completes"), Ok(()));
+    assert_eq!(limits::person_only(), Ok(()));
+    iii_sdk::scope(agent_call("demo-session", "t_1"), async {
+        let refused = milestones::person_only("completes").unwrap_err();
+        assert!(refused.starts_with("MILESTONE_PERSON_ONLY: only a person completes a milestone"));
+        let refused = limits::person_only().unwrap_err();
+        assert!(refused.starts_with("PROJECT_PERSON_ONLY: only a person changes how many"));
+    })
+    .await;
 }

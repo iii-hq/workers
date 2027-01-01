@@ -370,7 +370,9 @@ between resolve and delete — which is why no delete path needs to be transacti
   **zero** state rows. On the first mutation (`set_mode`, `add_always_allow`, `approve_always`, …)
   the record is initialized from the current defaults — seed entries carry
   `granted_by: "seed"` — and the mutation is applied; from then on the stored record wins (a later
-  seed change does not retroactively edit it).
+  seed change does not retroactively edit it, except that a `seed` entry does not count while the
+  rules have an `allow` with `args` that applies in auto mode for exactly its pattern, or an
+  unreadable rule for it, and none scoped to `auto` without `args`).
 - **Deleted** on `session::deleted` (the trigger binding replaces the prior deployment's unwired
   console-side cleanup), or explicitly via `approval::clear-settings`.
 
@@ -399,8 +401,9 @@ self-describing (ids live inside the value) so the scan needs no key material.
 ## Configuration
 
 `always_allow_seed` and `pending_timeout_ms`, named elsewhere in this document, are not fields of
-the shipped worker: its auto-mode trust list comes from `rules` scoped to `auto`, and a pending
-approval does not time out (turn and session cleanup remove it). The fields are the ones below.
+the shipped worker: its auto-mode trust list comes from the `rules` scoped to `auto` that have no
+`args`, and a pending approval does not time out (turn and session cleanup remove it). The fields
+are the ones below.
 
 The worker owns one entry — id **`approval-gate`** — in the engine's built-in `configuration`
 worker, following the same pattern as [llm-router § Configuration](llm-router.md#configuration). At
@@ -431,7 +434,7 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
 | Field | Type | Purpose |
 |---|---|---|
 | `default_mode` | `"manual" \| "auto" \| "full"` | Effective mode for sessions with no stored `approval_settings` record. Default `"manual"`. |
-| `rules` | `(string \| object)[]` | Inline permission rules, first match wins: a bare id or glob allows, `!` denies; objects add `modes` and argument constraints. An allow rule scoped to `"modes": ["auto"]` seeds the auto-mode `always_allow` list of a session with no stored record. A call no rule matched goes to `policy`, else holds. Default `["!approval::*"]`. |
+| `rules` | `(string \| object)[]` | Inline permission rules, first match wins: a bare id or glob allows, `!` denies; objects add `modes` and argument constraints. An allow rule scoped to `"modes": ["auto"]` and without `args` seeds the auto-mode `always_allow` list of a session with no stored record; one with `args` is checked on every call. A call no rule matched goes to `policy`, else holds. Default `["!approval::*"]`. |
 | `grant_reask_limit` | `integer` | How many times `approval::filesystem-access-watch` holds the same call again for a filesystem-access rejection before it lets the error reach the model. Default `3`. |
 | `policy` | `{ function_id, timeout_ms? } \| null` | Optional policy function asked about a call no rule matched (see [Yaml policy dependency](#yaml-policy-dependency)). `function_id` must not be an `approval::*` function; `timeout_ms` defaults to `2000` and must be at least 1 and below `4000`. Absent or `null`: a call no rule matched holds. |
 | `never` | `string[]` (function patterns) | The floor: denied in every mode, whatever the grants, rules or policy. Patterns use the `rules` grammar without `!` and without whitespace (globs, the `<namespace>/` qualifier). Default `[]`. |
@@ -693,9 +696,10 @@ type ResolveRequest = {
   function_call_id: string;
   decision: "allow" | "deny";
   reason?: string | null;          // surfaced to the model on deny
+  pending_at?: number | null;      // the record's, as shown: the answer settles that hold only
 };
 type ResolveResponse = {
-  resolved: boolean;               // false: unknown/already-resolved pending call
+  resolved: boolean;               // false: unknown/already-resolved call, or held at another pending_at
   turn_resumed?: boolean;          // passthrough from harness::function::resolve
 };
 ```
@@ -763,7 +767,8 @@ type AlwaysAllowMutationResponse = { settings: ApprovalSettings };
 ### `approval::approve-always`
 
 Record a per-session "approve always" grant (honoured in **every** mode). Typically called by the
-console from an approval prompt, immediately before `approval::resolve { decision: "allow" }`.
+console from an approval prompt, right after an `approval::resolve { decision: "allow" }` that
+answered `resolved: true`.
 
 - Invocation: **sync**
 
@@ -804,12 +809,12 @@ type ClearSettingsResponse = { cleared: boolean };
 ## Redaction
 
 `arguments_excerpt` on pending records and `args_excerpt` on denial envelopes pass through a
-recursive redaction walk before leaving the worker (ported from
-`harness/src/approval-gate/redact.ts`): secret-keyed values (`password`, `token`, `api_key`,
-`secret`, `authorization`, `*_key`, `*_token`, …) are replaced with `<redacted>`, strings are
-clipped to 256 code points, and recursion is depth-capped (hostile self-referential args cannot
-overflow). The walk never mutates its input. This is what makes pending records safe to forward to
-notification channels (push payloads, Slack messages) without leaking call arguments.
+recursive redaction walk before leaving the worker: values under the credential-named keys that
+are hidden from the [policy](#yaml-policy-dependency), and under `page_token` and `*_page_token`,
+are replaced with `<redacted>` (a `true`, `false` or `null` stays), strings are clipped to 256 code
+points, and recursion is depth-capped (hostile self-referential args cannot overflow). The walk
+never mutates its input. This is what makes pending records safe to forward to notification channels
+(push payloads, Slack messages) without leaking call arguments.
 
 ## Human-only defense
 
@@ -837,9 +842,9 @@ and the policy decides the rest. The gate calls it in its own namespace with
 `{ function_id, namespace?, session_id, args }` under `policy.timeout_ms` (default 2000). `args`
 are whole except that values under credential-named keys become `"<redacted>"`. The key is
 lowercased and stripped of `-` and `_`, then matched on its ending (`password`, `secret`, `token`,
-`apikey`, `privatekey`, `auth`, `authorization`, `credentials`, `cookie`, …): a wider rule than the
-[redaction](#redaction) of the pending record, which it covers, so `accessToken` and `x-api-key` are
-caught while `max_tokens` is not. A value the called function's registered request schema marks
+`apikey`, `privatekey`, `auth`, `authorization`, `credentials`, `cookie`, …), so `accessToken` and
+`x-api-key` are caught while `max_tokens` is not; the [redaction](#redaction) of the pending record
+uses the same names. A value the called function's registered request schema marks
 `"writeOnly": true` is replaced too, whatever its key (`secrets::set`'s `value`): the gate reads the
 schema with `engine::functions::info` before it asks, within the policy's budget, and replaces every
 value when it cannot read or fully walk it; a policy `allow` on values replaced that way holds the

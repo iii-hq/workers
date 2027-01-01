@@ -234,6 +234,7 @@ fn view(entries: &[LoadedEntry], prev_watermark: Option<&str>) -> Value {
         "s",
         entries,
         anchor.window_start,
+        &anchor.files,
         prev_watermark,
         Some(OWN_REPLY),
     );

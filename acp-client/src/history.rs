@@ -600,6 +600,7 @@ impl Manager {
                 if !cache.caps.load_session {
                     return Ok(false);
                 }
+                agent.check_folder(cache.agent_info.as_ref())?;
                 let wire = agent.rpc.wire();
                 // v2 folds `session/load` into a resume that replays from the start.
                 let method = match wire {

@@ -6,12 +6,13 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use session_manager::service::{Clock, IdGen};
 
 /// Sequential ids: sessions `s_001, s_002, ...`, entries `e_001, ...`,
-/// attachments `a_001, ...`.
+/// attachments `a_001, ...`, uploads `u_001, ...`.
 #[derive(Default)]
 pub struct SeqIds {
     sessions: AtomicU64,
     entries: AtomicU64,
     attachments: AtomicU64,
+    uploads: AtomicU64,
 }
 
 impl IdGen for SeqIds {
@@ -28,6 +29,10 @@ impl IdGen for SeqIds {
             "a_{:03}",
             self.attachments.fetch_add(1, Ordering::SeqCst) + 1
         )
+    }
+
+    fn upload_id(&self) -> String {
+        format!("u_{:03}", self.uploads.fetch_add(1, Ordering::SeqCst) + 1)
     }
 }
 

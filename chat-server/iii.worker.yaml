@@ -1,0 +1,30 @@
+iii: v1
+name: chat-server
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: chat-server
+tags: [chat, team, messages, encryption]
+description: Keeps a team's chat on one engine — channels, direct messages, threads and files. Private channels and direct messages arrive encrypted and stay so; the machines of the team reach it through one door, with the identity worker saying who they are. People use it with the chat-client worker on their own machines.
+
+runtime:
+  kind: rust
+
+scripts:
+  install: cargo build
+  start: cargo run --bin chat-server
+
+config:
+  # Messages, keys (sealed) and files. Back this folder up.
+  data_path: data/chat-server
+  max_file_mb: 25
+  # The person of this machine chats from this same engine, without a token.
+  # Leave it off on a computer several people reach directly.
+  host_can_chat: false
+
+dependencies:
+  configuration: "latest"
+  # Says who is on the team: checks the token of each machine.
+  identity: "latest"

@@ -53,6 +53,19 @@ fn turn() -> TurnRecord {
 }
 
 #[test]
+fn a_file_goes_into_the_title_by_its_name() {
+    let first = json!({ "entry_id": "u1", "message": { "role": "user", "timestamp": 1, "content": [
+        { "type": "text", "text": "compare @attachment(id=\"a_1\") with the plan" },
+        { "type": "file", "attachment_id": "a_1", "name": "report.pdf", "mime": "application/pdf", "size": 1 },
+    ] } });
+    let entries = entries(&[first, assistant("e_t_1_0_assistant", REPLY)]);
+    for exchange in [first_exchange, latest_exchange] {
+        let exchange = exchange(&entries, "t_1").unwrap();
+        assert_eq!(exchange.first_message, "compare report.pdf with the plan");
+    }
+}
+
+#[test]
 fn who_named_it_decides() {
     assert!(wants_title(&summary("", json!({}))));
     assert!(wants_title(&summary(

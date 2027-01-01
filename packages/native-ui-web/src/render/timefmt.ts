@@ -5,6 +5,8 @@
  * the schedule `refreshDelay` gives.
  */
 
+import { zoneOf } from './time-axis'
+
 export type TimeStyle = 'relative' | 'short' | 'elapsed' | 'date' | 'time' | 'dateTime'
 
 const SECOND = 1000
@@ -117,6 +119,12 @@ export function formatTime(at: number, style: TimeStyle, now: number, locale: st
     default:
       return dateText(at, now, locale, false)
   }
+}
+
+/** A time of day, in the zone it is given (the browser's own when it knows no such zone). */
+export function clockText(at: number, locale: string, zone?: string | null): string {
+  const options: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' }
+  return dateFormat(locale, { ...options, timeZone: zoneOf(zone) }).format(at)
 }
 
 /** The full date and time (a Timestamp's tooltip and what a screen reader says). */

@@ -51,6 +51,10 @@ import { requestComposerFocus } from '@/lib/composer-insert'
 import { composerModelFor } from '@/lib/composer-model'
 import { startDecisionSideChatLifetime } from '@/lib/decision-side-chat-lifetime'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
+import {
+  chatMentionViews,
+  publishLiveMentionViews,
+} from '@/lib/mentions/live-views'
 import { setMentionSessionOpener } from '@/lib/mentions/open-session'
 import {
   type ProviderListEntry,
@@ -355,7 +359,9 @@ export function ConversationsProvider({
       openConversation: openConversationInPanel,
       openDraft(draft, options) {
         const previous = activeIdRef.current
-        const id = createNewRef.current(draft)
+        const id = createNewRef.current(
+          options?.show === false ? { ...draft, placed: true } : draft,
+        )
         // `show: false`: the caller places the draft itself (a side chat beside its page), so the main chat
         // keeps the conversation it was showing.
         if (options?.show === false) {
@@ -432,6 +438,16 @@ export function ConversationsProvider({
   })
   // A `@session(id=…)` pill anywhere in the tab opens its chat through this.
   useEffect(() => setMentionSessionOpener(openConversation), [openConversation])
+  // Those pills show the chat's title as it is now, so a rename reaches them.
+  useEffect(
+    () =>
+      publishLiveMentionViews(
+        'session',
+        chatMentionViews(api.conversationRecords),
+      ),
+    [api.conversationRecords],
+  )
+  useEffect(() => () => publishLiveMentionViews('session', new Map()), [])
 
   const value: ConversationsContextValue = {
     ...api,

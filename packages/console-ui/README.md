@@ -167,6 +167,12 @@ if (result === 'ambiguous') await copyText(reference) // let the operator paste 
 
 Older consoles return nothing; treat that as composed.
 
+`submit: true` sends the text as well, but only together with `sessionId`: the
+page says which chat it means (a card answering for its own chat). Without one
+the console picks the chat, and the text waits there for the operator to send.
+`sendInChat(host.chat, { sessionId, text })` from `@iii-dev/console-ui/chat`
+opens that chat first, waits for it, and answers whether it was handed over.
+
 The host reuses an existing page or places it beside chat, and delivers a
 `panelContext` event to the page's `PageRenderProps`. Use the event `id` to
 react to repeated clicks. Context is ephemeral; fetch large bodies from the

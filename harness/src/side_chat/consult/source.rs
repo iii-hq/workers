@@ -13,6 +13,7 @@ use schemars::JsonSchema;
 use super::mask::masked;
 
 use crate::clients::session::LoadedEntry;
+use crate::types::attachment_names::{FileNames, Reader, listed};
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::model::AgentFunction;
@@ -64,7 +65,7 @@ pub struct SourceSearchRequest {
 pub struct SourceHit {
     /// The message's number, as the outline writes it (`#41`).
     pub id: String,
-    /// `person`, the agent's name or `result`.
+    /// `person`, `notification`, the agent's name or `result`.
     pub who: String,
     pub text: String,
 }
@@ -96,6 +97,8 @@ pub struct SourceReadResponse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Who {
     Person,
+    /// An observer's notification or a child report.
+    Notification,
     Agent,
     Result,
 }
@@ -247,6 +250,7 @@ fn escaped(text: &str) -> String {
 
 impl Source {
     pub fn new(entries: &[LoadedEntry], agent: &str) -> Self {
+        let mut files = FileNames::default();
         let items = entries
             .iter()
             .filter_map(|entry| Some((entry, entry.message.as_ref()?)))
@@ -256,11 +260,15 @@ impl Source {
                 let entry_id = entry.entry_id.clone();
                 Some(match message {
                     AgentMessage::User(message) => {
-                        let said = result_text(&message.content);
+                        let said = result_text(&listed(&message.content, &files, Reader::Model));
+                        files.remember(&message.content);
                         Item {
                             n,
                             entry_id,
-                            who: Who::Person,
+                            who: match entry.is_notification() {
+                                true => Who::Notification,
+                                false => Who::Person,
+                            },
                             raw_full: said.clone(),
                             raw: said,
                             calls: vec![],
@@ -336,6 +344,7 @@ impl Source {
     fn who(&self, who: Who) -> &str {
         match who {
             Who::Person => "person",
+            Who::Notification => "notification",
             Who::Agent => &self.agent,
             Who::Result => "result",
         }
@@ -901,6 +910,66 @@ mod tests {
             "{hit:?}"
         );
         assert!(hit.text.starts_with('…') && hit.text.ends_with('…'));
+    }
+
+    #[test]
+    fn a_file_the_person_mentions_goes_by_its_name() {
+        let sent = |text: &str, id: &str| {
+            entry(
+                id,
+                json!({ "role": "user", "timestamp": 1, "content": [
+                    { "type": "text", "text": text },
+                    { "type": "file", "attachment_id": id, "name": "plan.md", "mime": "text/markdown", "size": 1 }
+                ] }),
+            )
+        };
+        let entries = [
+            sent("Read @attachment(id=\"a_1\")", "a_1"),
+            sent("This one", "a_2"),
+        ];
+        let outline = Source::new(&entries, "C").outline().unwrap();
+        assert!(
+            outline.contains("Read plan.md\n[file plan.md (a_1)]"),
+            "{outline}"
+        );
+        assert!(outline.contains("This one\n[file plan.md]"), "{outline}");
+    }
+
+    #[test]
+    fn a_notification_is_not_what_the_person_said() {
+        let origin = |mut entry: LoadedEntry, origin: Value| {
+            entry.origin = Some(origin);
+            entry
+        };
+        let source = Source::new(
+            &[
+                origin(
+                    person("u_1", "The nightly build failed"),
+                    json!({ "notification": true, "binding": "sub_1" }),
+                ),
+                person("u_2", "Why did it fail?"),
+                origin(
+                    person("u_3", "And yesterday?"),
+                    json!({ "spoken": { "by": "person" } }),
+                ),
+            ],
+            "C",
+        );
+        let outline = source.outline().unwrap();
+        for said in [
+            "[notification] #1\nThe nightly build failed",
+            "[person] #2\nWhy did it fail?",
+            "[person] #3\nAnd yesterday?",
+        ] {
+            assert!(outline.contains(said), "{outline}");
+        }
+        assert_eq!(source.search("nightly").hits[0].who, "notification");
+        // A talk is told how the person began, not what iii told them first.
+        let (digest, _) = source.digest("Build").unwrap();
+        assert!(
+            digest.contains("It began with:\nWhy did it fail?"),
+            "{digest}"
+        );
     }
 
     #[test]
