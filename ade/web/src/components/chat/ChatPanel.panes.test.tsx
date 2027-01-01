@@ -31,10 +31,12 @@ vi.mock('@/components/sidebar/ConversationSidebar', () => ({
     conversations,
     onSelect,
     onDiscardDraft,
+    onDropFiles,
   }: {
     conversations: Conversation[]
     onSelect: (id: string) => void
     onDiscardDraft: (id: string, keyboard: boolean) => void
+    onDropFiles: (id: string, files: File[]) => void
   }) => (
     <div>
       {conversations.map((c) => (
@@ -43,6 +45,7 @@ vi.mock('@/components/sidebar/ConversationSidebar', () => ({
           type="button"
           data-pick={c.id}
           onClick={() => onSelect(c.id)}
+          onDrop={() => onDropFiles(c.id, [new File([], 'plan.txt')])}
         />
       ))}
       <button
@@ -94,6 +97,11 @@ import {
   savePaneChat,
 } from '@/lib/chat-pane-selection'
 import { requestChatShown } from '@/lib/chat-requests'
+import {
+  claimHeldFiles,
+  onComposerAttach,
+  registerComposer,
+} from '@/lib/composer-insert'
 import { ChatPanel } from './ChatPanel'
 
 function conversation(id: string): Conversation {
@@ -794,6 +802,33 @@ describe('ChatPanel in workspace panes', () => {
     await pick('tab-a:pane-1', 'chat-c')
     expect(shownIn('tab-a:pane-1')).toBe('chat-c')
     expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+  })
+
+  it('opens a chat files were dropped on, unless it is in sight elsewhere', async () => {
+    const drop = (id: string) =>
+      act(async () => {
+        host
+          .querySelector(`[data-pane="tab-a:pane-1"] [data-pick="${id}"]`)
+          ?.dispatchEvent(new Event('drop', { bubbles: true }))
+      })
+    let behind = false
+    const taken = vi.fn()
+    const offs = [
+      registerComposer('right', 'chat-b', () => behind),
+      onComposerAttach(taken, 'right'),
+    ]
+    await render(<Workspace tab="tab-a" panes={['pane-1', 'pane-2']} />)
+    await pick('tab-a:pane-2', 'chat-b')
+    await drop('chat-b')
+    // Its composer in the other pane has them; one here would not.
+    expect(taken).toHaveBeenCalledTimes(1)
+    expect(shownIn('tab-a:pane-1')).toBe('chat-a')
+    behind = true
+    await drop('chat-b')
+    expect(taken).toHaveBeenCalledTimes(1)
+    expect(shownIn('tab-a:pane-1')).toBe('chat-b')
+    expect(claimHeldFiles('chat-b')).toHaveLength(1)
+    for (const off of offs) off()
   })
 
   it('remembers a pane’s chat across a reload', async () => {
