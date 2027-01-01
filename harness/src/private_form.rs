@@ -41,6 +41,7 @@ pub use scrub::{Known, Reader};
 use crate::ask::{AskAbout, AskClass, AskOption, AskQuestion, AskRequest, CardObjects};
 use crate::ask_store::{Entry, Outcome};
 use crate::call::ResultData;
+use crate::clients::engine::FunctionDescriptor;
 use crate::deps::Deps;
 use crate::discovery::FunctionsSnapshot;
 use crate::error::HarnessError;
@@ -342,20 +343,22 @@ async fn get(deps: &Deps, form_id: &str) -> Result<Option<Form>, Failed> {
 }
 
 /// Whether an agent with this policy may be able to run commands on this
-/// computer, by itself or through an agent of another harness. `true` when
-/// nobody can tell.
+/// computer, by itself or through an agent of another harness, or one of another
+/// chat that it writes to. `true` when nobody can tell.
 pub(crate) fn runs_commands(functions: &FunctionsSnapshot, policy: &CompiledPolicy) -> bool {
-    let direct = functions.functions.iter().any(|function| {
+    let may = |function: &FunctionDescriptor| {
         let worker = function.function_id.split("::").next().unwrap_or_default();
         !RUN_NOTHING.contains(&worker)
-            && policy.offers_in(&function.namespace, &function.function_id)
-    });
-    direct
-        || (policy.offers(crate::functions::SPAWN_ID)
-            && functions
-                .internal_ids
-                .iter()
-                .any(|id| id.ends_with(crate::functions::harnesses::TURN_SUFFIX)))
+    };
+    let every = &functions.functions;
+    let harnesses = (functions.internal_ids.iter())
+        .any(|id| id.ends_with(crate::functions::harnesses::TURN_SUFFIX));
+    every
+        .iter()
+        .any(|it| may(it) && policy.offers_in(&it.namespace, &it.function_id))
+        || (harnesses && policy.offers(crate::functions::SPAWN_ID))
+        // The other chat's agent goes by a policy of its own.
+        || ((harnesses || every.iter().any(may)) && policy.offers(crate::tell::TELL_ID))
 }
 
 /// Whether this turn may show a form now. Shares the step's one question

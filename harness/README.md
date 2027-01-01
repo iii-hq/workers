@@ -1304,7 +1304,9 @@ answered by the turn loop: it shares the "one per step" rule, needs a person
 which conversation asks and when it began, whatever the arguments say, and
 whether the agent may run commands on this computer, which the form tells the
 person: yes, unless every function the agent has is of a worker known to run
-none (`harness`, `secrets`, `session`, `router`, `context`, `web`).
+none (`harness`, `secrets`, `session`, `router`, `context`, `web`). An agent that
+may call `harness::tell` counts as one that may, where anything on the engine could:
+the agent it writes to has a policy of its own.
 
 What the harness keeps is a card, never a value: an ask entry whose
 `question_id` is the form's id, with `deliver_to: harness::private-form` and

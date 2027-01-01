@@ -4,7 +4,6 @@ use serde_json::json;
 
 use super::*;
 use crate::ask::CardRequest;
-use crate::clients::engine::FunctionDescriptor;
 use crate::functions::observe::agents_never_call;
 use crate::types::turn::FunctionPolicy;
 
@@ -127,11 +126,15 @@ fn the_form_says_when_its_agent_can_run_commands() {
     ] {
         let one = snapshot(&["web::fetch", id], &[]);
         assert!(runs_commands(&one, &policy(&["*"], &[])), "{id}");
-        assert!(!runs_commands(&one, &policy(&["*"], &[id])), "{id}");
+        let none = policy(&["*"], &[id, crate::tell::TELL_ID]);
+        assert!(!runs_commands(&one, &none), "{id}");
+        // An agent of another chat may run it, and this one can ask it to.
+        assert!(runs_commands(&one, &policy(&["*"], &[id])), "{id}");
     }
     let shell = snapshot(&["shell::exec", "web::fetch"], &[]);
     assert!(runs_commands(&shell, &policy(&["*"], &[])));
-    assert!(!runs_commands(&shell, &policy(&["*"], &["shell::*"])));
+    let no_shell = policy(&["*"], &["shell::*", "harness::tell"]);
+    assert!(!runs_commands(&shell, &no_shell));
     assert!(!runs_commands(&shell, &policy(&["web::fetch"], &[])));
     // Through an agent of a harness that has a shell of its own.
     let others = snapshot(&["harness::spawn"], &["claude-code::harness::turn"]);
