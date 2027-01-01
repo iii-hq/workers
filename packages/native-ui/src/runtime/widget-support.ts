@@ -15,7 +15,7 @@ export interface WidgetSupport {
   resolveParams(decl: WidgetDeclaration, given: unknown): JsonObject
   maxOf(decl: WidgetDeclaration, key: string, size: WidgetSize): number
   readSurface(value: unknown, fallback: WidgetSize): WidgetSurface
-  context: Context<WidgetHandle | undefined>
+  context: Context<WidgetHandle<any, any> | undefined>
 }
 
 /** Set by `defineWidget`; empty in a bundle without widgets. */

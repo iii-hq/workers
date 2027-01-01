@@ -1384,6 +1384,54 @@ async fn the_board_knows_whose_agent_wrote() {
     assert_eq!(links["links"][0]["actor"], "tech-lead");
     assert_eq!(links["links"][0]["turn_id"], "t-1");
 
+    // Its project is asked of the team's board, and nobody else's is: the team learns no conversation's id from it.
+    let project = json!({ "name": "Web", "board": "team" });
+    ana.call("kanban::project::create", project).await;
+    let on = json!({ "id": "TEAM-1", "project": "Web" });
+    ana.call("kanban::ticket::update", on).await;
+    let title = |title: &str| json!({ "id": "TEAM-1", "title": title, "actor": "tech-lead" });
+    let theirs = server.call("kanban::ticket::update", title("By theirs"));
+    run_with_baggage(&[(SESSION_KEY, "s-clara")], theirs).await;
+    let asked = async |machine: &Machine, session: &str| {
+        let ask = json!({ "session_id": session });
+        machine.call("kanban::sessions::project", ask).await
+    };
+    assert!(!asked(&server, "s-clara").await.is_null());
+    assert!(asked(&ana, "s-clara").await.is_null());
+    let about = asked(&ana, "s-1").await;
+    assert_eq!(about["params"]["project"]["board"], "team", "{about}");
+    let read = ana.call("kanban::ticket::get", json!({ "id": "TEAM-1" }));
+    run_with_baggage(&[(SESSION_KEY, "s-reads")], read).await;
+    let kept = std::fs::read_to_string(ana.folder.path().join("data/team-sessions.json"));
+    let kept: Value = serde_json::from_str(&kept.unwrap()).unwrap();
+    let wrote: Vec<_> = kept.as_object().unwrap().values().collect();
+    assert_eq!(wrote, [&json!(["s-1"])], "only who wrote there");
+    // What only says it is that conversation moves nothing of it, on either board.
+    let mut said = title("Said");
+    said["session_id"] = json!("s-1");
+    ana.call("kanban::ticket::update", said).await;
+    let links = json!({ "session_id": "s-1" });
+    let links = server.call("kanban::sessions::links", links).await;
+    let board = server.ctx.store.read().await.unwrap();
+    let known = |title: &str| {
+        let activity = board.tickets.values().flat_map(|ticket| &ticket.activity);
+        let entry = activity.into_iter().rfind(|entry| {
+            let to = entry
+                .changes
+                .iter()
+                .flatten()
+                .any(|change| change.to == title);
+            to && entry.session_id.as_deref() == Some("s-1")
+        });
+        entry.map(|entry| entry.session_known)
+    };
+    assert_eq!(
+        (known("By an agent"), known("Said")),
+        (Some(true), Some(false)),
+        "{links}"
+    );
+    drop(board);
+
     // Who shares, invites, moves and restores is a person, whatever the chat allows.
     run_with_baggage(&[(SESSION_KEY, "s-1")], async {
         for (function, payload) in [
