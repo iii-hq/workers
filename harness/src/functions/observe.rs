@@ -260,7 +260,7 @@ pub const OBSERVE_TOOL_DESC: &str = "Observe a function for the current harness 
      `input.<field>` to choose calls. Without a `target`, set `lifecycle.expires_in_ms` (except on a \
      timer) to how long the work should take; a one-shot observer without it expires after 10 \
      minutes with a notice. When the user asked for it, pass their sentence as `rule.text` and what you settled as `rule.how`; for \
-     \"every time X happens, do Y\" also `once: false` and an end in `lifecycle`; then tell the user what you set up and until when. Returns `{ observer_id, once, now, ends_at? }`; a `note` is advice about the observer, which was \
+     \"every time X happens, do Y\" also `once: false` and an end in `lifecycle`; then tell the user what you set up and until when. Returns `{ observer_id, once }` with `now` and `ends_at`; a `note` is advice about the observer, which was \
      created either way. Call-target results are discarded and do not return to this session.";
 pub const UNOBSERVE_TOOL_DESC: &str = "Remove an observer the current harness session created (`id` is the observer_id \
      harness::observe returned).";
@@ -329,7 +329,7 @@ pub const OBSERVE_DIRECT_DESC: &str = "Observe a function for the harness sessio
      their sentence as `rule.text` and what you settled as `rule.how`; for \"every time X happens, do Y\" also `once: false` and an end \
      in `lifecycle`. The session's last turn policy, or \
      `default_functions` when it ran none, decides what may be observed and called. Returns \
-     `{ observer_id, once, now, ends_at? }`; a `note` is advice about the observer, which was created either way.";
+     `{ observer_id, once }` with `now` and `ends_at`; a `note` is advice about the observer, which was created either way.";
 pub const UNOBSERVE_DIRECT_DESC: &str = "Remove an observer the session named in `session_id` (required outside a turn) created; \
      `id` is the observer_id harness::observe returned.";
 
