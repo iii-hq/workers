@@ -502,6 +502,10 @@ fn texts(value: &Value) -> Option<Vec<String>> {
 /// A widget as its worker declares it. `None` for what is no declaration.
 fn declares(ns: &str, widget: &Value) -> Option<(Widget, Shape)> {
     let kind = format!("{ns}/{}", text(&widget["id"])?);
+    // One only for the Context of a conversation isn't for Home.
+    if texts(&widget["places"]).is_some_and(|places| !places.iter().any(|at| at == "dashboard")) {
+        return None;
+    }
     let sizes = texts(&widget["sizes"]).filter(|sizes| !sizes.is_empty())?;
     let size = text(&widget["size"]).filter(|size| sizes.contains(size));
     let size = size.unwrap_or_else(|| middle(&sizes));

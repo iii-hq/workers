@@ -78,6 +78,18 @@ export function messageHeight({ height, since, wants, most, held, told, now }) {
   return now >= due ? { height: next, again: null } : { height, again: due }
 }
 
+/**
+ * `context.pip`: the squares of `{done, all}` in a conversation's header, `{squares, full}`; null for what is no
+ * count of anything. Past `most` they are in proportion, and still say whether anything is done and whether all is.
+ */
+export function pipSquares(done, all, most) {
+  if (!Number.isInteger(done) || !Number.isInteger(all) || all < 1 || done < 0 || done > all) return null
+  if (all <= most) return { squares: all, full: done }
+  const near = Math.round((done / all) * most)
+  const full = done === all ? most : Math.min(Math.max(near, done > 0 ? 1 : 0), most - 1)
+  return { squares: most, full }
+}
+
 /** `message.itself`: ms that a press counts for. */
 export const PRESS_MS = 5000
 
@@ -87,14 +99,16 @@ const ELSEWHERE = 0
 /**
  * `message.itself`: what a worker may have called while messages of it are drawn, by what is on screen and what the person
  * did. A host keeps one for each script that runs. A message is told by its instance id, from 1. `now`: ms of one clock.
+ * A widget of the Context is one more message here, told by its place: the two may have the same id.
  *
  * The file of a piece is judged by the message the piece is in: a host knows which. A request of the script (`iii.call`,
  * words for the clipboard, a file of the person's that begins to go) doesn't say what asked, so it is judged by all there is of the worker.
  */
 export class MessageRule {
-  /** `declarations`: the worker's messages, `{id, reads?}`. */
-  constructor(declarations = []) {
-    this.reads = new Map(declarations.map((d) => [d.id, d.reads ?? []]))
+  /** `messages`: the worker's messages, `{id, reads?}`; `widgets`: its widgets of the Context, the same. */
+  constructor(messages = [], widgets = []) {
+    const of = (place, list) => list.map((d) => [`${place} ${d.id}`, d.reads ?? []])
+    this.reads = new Map([...of('message', messages), ...of('context', widgets)])
     this.messages = new Map()
     this.there = new Set()
     this.others = 0
@@ -105,9 +119,9 @@ export class MessageRule {
     this.drew = false
   }
 
-  /** Message `id` is there, as instance `inst`. */
-  mount(inst, id) {
-    this.messages.set(inst, this.reads.get(id) ?? [])
+  /** Message `id` is there, as instance `inst`; or widget `id`, where `place` is `context`. */
+  mount(inst, id, place = 'message') {
+    this.messages.set(inst, this.reads.get(`${place} ${id}`) ?? [])
     this.there.add(inst)
     this.drew = true
   }

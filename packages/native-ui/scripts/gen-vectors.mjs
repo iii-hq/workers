@@ -187,7 +187,7 @@
  *     window first and then what scrolls it, in one place's dp; near: in
  *     all of them, or as near as 120 dp to each, on each side by itself;
  *     runs: when the view starts and stops, the last step staying as it is.
- * message.json, `message`:
+ * message.json, `message` and `context`:
  *   descriptors: [{name, builtIn, draws, descriptor: {v, replaces, catalog,
  *     app, messages}, has}], message.descriptor: what a host with these keys
  *     built in, whose pages are drawn by catalogue draws, has of a worker's
@@ -205,8 +205,12 @@
  *     and since when, what its body wants, the most it may have, whether it
  *     is pressed, whether it was given other calls since; is, what it has now,
  *     and when to ask once more.
- *   rules: [{name, declarations: [{id, reads?}], steps}], message.itself, at
- *     being ms: {message, id}: that message is drawn as this instance; {gone}:
+ *   pips: [{name, done, all, most, is: {squares, full} | null}],
+ *     context.pip: the squares of a conversation's header, null for none.
+ *   rules: [{name, declarations: [{id, reads?}], widgets: [{id, reads?}],
+ *     steps}], message.itself, declarations being the messages and widgets those
+ *     of the Context, at being ms: {message, id, place?}: that message is drawn
+ *     as this instance, or that widget with place 'context'; {gone}:
  *     it isn't any more; {beside}: so many pages and widgets of the worker's
  *     are there; {press}: the person pressed that message, 0: a page or a
  *     widget; {takenBack}: that press was a hold they took back; {may, is}:

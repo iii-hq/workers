@@ -233,7 +233,7 @@ const ADDED = {
     'Sentence.onChange',
   ],
   9: ['Image.mark', 'RemoteScreen.foot', 'RemoteScreen.mark', 'RemoteScreen.onDrag'],
-  10: ['Band', 'Crew', 'Head', 'Message', 'Places'],
+  10: ['Band', 'Crew', 'Head', 'Message', 'Places', 'Blocks.columns', 'Widget.text'],
   // 11 is iii.files: requests, and no type, prop or event.
   12: ['Band.ground', 'FileFace', 'Mosaic', 'Page.titleEnd'],
 }

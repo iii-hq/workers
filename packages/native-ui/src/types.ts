@@ -590,6 +590,8 @@ export interface Block {
   live?: boolean
   /** Catalogue 8: the readout, and what a screen reader says. */
   label?: string
+  /** Catalogue 10, in a stack: two eyes in it, for the head of a figure. */
+  face?: boolean
 }
 
 /** A piece of a Ring's whole, outside (catalogue 8): a milestone of a project, a step of a plan. */

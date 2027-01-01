@@ -47,6 +47,7 @@ use crate::remote::Link;
 use crate::route::{self, Place};
 use crate::schedule;
 use crate::session_links::{self, Said};
+use crate::session_project;
 use crate::stages::Stage;
 use crate::store::{
     Activity, Board, BoardStore, Comment, ConfigCell, Pill, Refused, Ticket, config_snapshot,
@@ -54,7 +55,7 @@ use crate::store::{
 use crate::working::{AtWork, Moment};
 use crate::{backup, inbox, members, questions, remote, share, team};
 
-pub const FUNCTION_IDS: [&str; 66] = [
+pub const FUNCTION_IDS: [&str; 67] = [
     "kanban::config::info",
     "kanban::board::get",
     "kanban::board::rekey",
@@ -78,6 +79,7 @@ pub const FUNCTION_IDS: [&str; 66] = [
     "kanban::question::list",
     "kanban::question::record",
     "kanban::sessions::links",
+    session_project::PROJECT_FN,
     "kanban::agent::list",
     "kanban::project::list",
     "kanban::project::create",
@@ -198,6 +200,8 @@ pub struct Ctx {
     pub inbox: tokio::sync::Mutex<()>,
     /// Who works on which ticket ([`crate::working`]): poked after every write.
     pub working: crate::working::Watch,
+    /// What was answered about the projects of conversations ([`crate::session_project`]).
+    pub session_projects: session_project::Watch,
     doors: RwLock<HashMap<&'static str, Door>>,
 }
 
@@ -211,6 +215,7 @@ impl Ctx {
             config_id: crate::configuration::config_id(),
             dispatch: Default::default(),
             working: Default::default(),
+            session_projects: Default::default(),
             remote: Default::default(),
             team: Default::default(),
             inbox: Default::default(),
@@ -2537,6 +2542,18 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "kanban::sessions::links",
         "Which agent sessions changed which tickets: one row per ticket and session (first and latest change, how many, the latest kind and turn), recorded from the session of the agent turn that made each change. Filter by project (id or name; an empty string = no project), by ticket (uuid or key), by session, or by several sessions at once with session_ids (at most 50, e.g. a conversation and its subagents; each row names its session_id; more is invalid_request). An agent outside iii (Claude Code, Codex) is known by the session_id it gave with the change. A change by a person carries no session.",
         sessions_links,
+    );
+    register_here(
+        ctx,
+        session_project::PROJECT_FN,
+        "Which project a conversation works on, by its iii session id: the project of the ticket it changed last, on this machine's board or the team's. For the widget beside the conversation in the iii app: params has the project (its milestones with their counts, when it is due, the ticket the conversation is on) and more, the ones it changed before; line says it in a few words; quiet is true when nothing changed for days. null when the conversation changed no ticket of a project. kanban::sessions::links lists every ticket it changed.",
+        Some(json!({ "title": "See which project a conversation works on" })),
+        session_project::session_project,
+    );
+    register_door(
+        ctx,
+        session_project::PROJECT_FN,
+        session_project::for_the_team,
     );
     register_here(
         ctx,

@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildNativeUi } from '@iii-dev/native-ui/build'
 import type { TestProject } from 'vitest/node'
-import own from '../package.json' with { type: 'json' }
 
 declare module 'vitest' {
   export interface ProvidedContext {
@@ -21,7 +20,7 @@ export default async function setup(project: TestProject) {
       entry: join(import.meta.dirname, '../src/app.tsx'),
       outfile,
       ns: 'system',
-      ...own.nativeUi,
+      dropUnusedTypes: true,
       log: { info() {}, warn() {}, error() {} } as unknown as Console,
     })
     project.provide('bundle', readFileSync(outfile, 'utf8'))

@@ -1165,9 +1165,11 @@ mod tests {
             iii_sdk::InitOptions::default(),
         ));
         let engine = EngineClient::new(iii.clone(), 2_000);
+        // What the agent writes is the payload, whatever it calls its fields.
+        let forged = json!({ "metadata": { SESSION_STAMP: "s_2" }, SESSION_STAMP: "s_2" });
         engine
             .for_session("s_1")
-            .dispatch("svc::work", None, json!({}))
+            .dispatch("svc::work", None, forged.clone())
             .await
             .unwrap();
         engine.dispatch("svc::work", None, json!({})).await.unwrap();
@@ -1177,6 +1179,7 @@ mod tests {
         let sent = sent.lock().unwrap();
         assert_eq!(sent.len(), 2, "{sent:?}");
         assert_eq!(sent[0]["metadata"], json!({ SESSION_STAMP: "s_1" }));
+        assert_eq!(sent[0]["data"], forged, "{:?}", sent[0]);
         assert!(sent[1]["metadata"].is_null(), "{:?}", sent[1]);
     }
 }
