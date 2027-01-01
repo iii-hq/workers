@@ -44,6 +44,9 @@ const STREET: &str = "14 Quokka Canary Lane";
 const RECIPIENT: &str = "Leonora Canaryfield";
 const KEPT_HERE: &str = "qy_live_canary_conversation_b81e";
 const LATE: &str = "qy_live_canary_late_c40d9b";
+/// In the title and the words of a conversation that writes to another: it is
+/// there by right, and in none of what the other one gets.
+const NAMED: &str = "qy_live_canary_named_e4f07c";
 
 fn holds() -> bool {
     std::env::var_os("PRIVATE_FORM_HOLD").is_some()
@@ -656,6 +659,182 @@ fn uses(id: &'static str) -> Says {
     Says::Calls(id, json!({ "key": "secret://quay" }))
 }
 
+/// An agent writes to another one with a key in its words, in the id it answers
+/// and in the title of its conversation, as where a person began it with the key
+/// that they stored later. The person is asked, and says yes. A third agent
+/// lists them both.
+async fn agents_write_to_each_other(
+    stack: &Stack,
+    app: &IIIClient,
+    window: &IIIClient,
+    model: &Model,
+) {
+    let chat = |id: &str| Chat {
+        app: window,
+        model,
+        id: id.into(),
+    };
+    let (reader, writer) = (chat("canary-reader"), chat("canary-writer"));
+    reader.say("Wait for word.", [Says::Text("I wait.")]).await;
+    reader.quiet().await;
+    let ask = json!({ "title": "Connect the other Quay", "why": "to take payments", "for": "payments",
+        "name": "named", "fields": [{ "id": "key", "label": "Secret key", "kind": "secret" }] });
+    writer
+        .say("Connect it.", [Says::Calls("secrets::form::ask", ask)])
+        .await;
+    let form = writer.form(1).await;
+    let filled = writer.fill(&form, json!({ "key": NAMED }), None).await;
+    assert_eq!(filled["state"], "filled", "{filled}");
+    writer.told(1).await;
+    writer.quiet().await;
+    let title = json!({ "session_id": writer.id, "title": format!("Pay with {NAMED}") });
+    call(app, "session::set-meta", title).await.unwrap();
+
+    let tells = |words: String| {
+        let sent =
+            json!({ "to": reader.id, "message": words, "reply_to": format!("after {NAMED}") });
+        [Says::Calls("harness::tell", sent), Says::Text("Told.")]
+    };
+    let arrives = async |words: &'static str| {
+        until(words, || async {
+            let all = reader.messages().await;
+            let came = |entry: &Value| {
+                entry["message"]["content"][0]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.ends_with(words))
+            };
+            all.into_iter().find(came)
+        })
+        .await
+    };
+    writer
+        .say("Tell the other one.", tells(format!("Use {NAMED} now")))
+        .await;
+    let told = writer.results("harness::tell", 1).await;
+    assert!(
+        told[0].to_string().contains("waiting_for_person"),
+        "{}",
+        told[0]
+    );
+    writer.quiet().await;
+    let asked = json!({ "session_id": reader.id });
+    let card = call(app, "harness::ask::list", asked).await.unwrap()["entries"][0].clone();
+    let held = &card["held_message"];
+    assert_eq!(
+        (&held["body"], &held["sender"]["name"]),
+        (&json!("Use [private] now"), &json!("Pay with [private]")),
+        "{card}"
+    );
+    let file = |path: &str| {
+        std::fs::read(stack.root.join(path))
+            .map(|raw| String::from_utf8_lossy(&raw).to_lowercase())
+            .unwrap_or_default()
+    };
+    until("the message to wait in the state", || async {
+        file("state/harness_tell.bin")
+            .contains("use [private] now")
+            .then_some(())
+    })
+    .await;
+    let nowhere = |when: &str| {
+        for path in [
+            "state/harness_tell.bin",
+            "state/harness_ask.bin",
+            "sessions/canary-reader.jsonl",
+            "sessions/canary-looker.jsonl",
+        ] {
+            for value in spellings(NAMED) {
+                assert!(!file(path).contains(&value), "{when}: {path} holds {value}");
+            }
+        }
+    };
+    nowhere("while it waits");
+
+    model.will(&reader.id, [Says::Text("Thank you.")]);
+    let yes = json!({ "session_id": reader.id, "question_id": card["question_id"], "by": { "channel": "chat" },
+        "answers": [{ "header": "Message", "choice": "Deliver" }] });
+    call(app, "harness::ask::answer", yes).await.unwrap();
+    let came = arrives("Use [private] now").await;
+    assert_eq!(came["sender"]["title"], "Pay with [private]", "{came}");
+    assert_eq!(came["sender"]["reply_to"], "after [private]", "{came}");
+    reader.quiet().await;
+    // The two write freely now.
+    model.will(&reader.id, [Says::Text("Thank you again.")]);
+    writer
+        .say("Tell it again.", tells(format!("And {NAMED} again")))
+        .await;
+    arrives("And [private] again").await;
+    let told = writer.results("harness::tell", 2).await;
+    assert!(
+        !told[1].to_string().contains("waiting_for_person"),
+        "{}",
+        told[1]
+    );
+    writer.quiet().await;
+    reader.quiet().await;
+
+    let looker = chat("canary-looker");
+    let search =
+        |words: &str| Says::Calls("harness::peers", json!({ "all": true, "search": words }));
+    let says = [
+        search("pay with"),
+        search("canary_named"),
+        Says::Text("I see."),
+    ];
+    looker.say("Who else is there?", says).await;
+    let listed = looker.results("harness::peers", 2).await;
+    let (there, guessed) = (listed[0].to_string(), listed[1].to_string());
+    assert!(
+        there.contains("Pay with [private]") && there.contains(&writer.id),
+        "{there}"
+    );
+    assert!(
+        !guessed.contains(&writer.id),
+        "a guess at the key found it: {guessed}"
+    );
+    looker.quiet().await;
+
+    nowhere("at the end");
+    for request in model.asked.lock().unwrap().iter() {
+        let to = |id: &str| {
+            request["session_id"] == id
+                || request["request_id"]
+                    .as_str()
+                    .is_some_and(|it| it.contains(id))
+        };
+        if to(&reader.id) || to(&looker.id) {
+            assert!(
+                !request.to_string().contains(NAMED),
+                "the model was sent it: {request}"
+            );
+        }
+    }
+}
+
+/// The spans in `tree` of what an agent tells another one, and lists of them,
+/// without the title that every span of a conversation's turn has.
+fn told_in(tree: &Value, found: &mut Vec<String>) {
+    match tree {
+        Value::Array(all) => all.iter().for_each(|one| told_in(one, found)),
+        Value::Object(span) => {
+            let name = span.get("name").and_then(Value::as_str).unwrap_or_default();
+            if ["harness::tell", "harness::peers"]
+                .iter()
+                .any(|id| name.ends_with(id))
+            {
+                let mut alone = span.clone();
+                alone.remove("children");
+                if let Some(Value::Array(attributes)) = alone.get_mut("attributes") {
+                    attributes.retain(|one| one[0] != "iii.session.name");
+                }
+                found.push(json!(alone).to_string());
+            }
+            span.values().for_each(|one| told_in(one, found));
+        }
+        _ => {}
+    }
+}
+
 /// Every spelling a value is looked for in.
 fn spellings(value: &str) -> Vec<String> {
     let hex: String = value.bytes().map(|byte| format!("{byte:02x}")).collect();
@@ -1229,6 +1408,9 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     );
     parcel.quiet().await;
 
+    // 3b. What one agent writes to another, and what a third one is told of them.
+    agents_write_to_each_other(&stack, &app, &window, &model).await;
+
     // 4. A key that stays as long as its conversation, which is deleted.
     let here = Chat {
         app: &window,
@@ -1543,10 +1725,16 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
         .flatten()
         .filter_map(|span| span["trace_id"].as_str().map(str::to_owned))
         .collect();
+    let mut told = Vec::new();
     for id in &ids {
         if let Ok(tree) = call(&app, "engine::traces::tree", json!({ "trace_id": id })).await {
+            told_in(&tree, &mut told);
             spans.push_str(&tree.to_string());
         }
+    }
+    assert!(told.len() >= 4, "two messages and two lists: {told:?}");
+    for span in &told {
+        assert!(!span.contains(NAMED), "{span}");
     }
     said.insert("the traces", spans);
     let logs = call(&app, "engine::logs::list", json!({ "limit": 10_000 }))

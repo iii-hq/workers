@@ -1350,19 +1350,20 @@ places that lead into a conversation: `clients::session`, which writes it, and
 the hooks' answers. Only two things pass it as they are: what the model itself
 wrote, and what a person sent from an app or said aloud. A person is known by
 what they write with, which the engine names: the iii apps, the ADE,
-`harness-tui`, `slack`, `telegram-bot`, `voice` and Claude Code. A message of
-any other worker is cut, whatever it says of itself. So is the title of a chat whose
-agent writes to another one or stops it: a person may have begun that chat with the
-key they stored later, and the other chat's model reads it. The apps shorten the
-title they make of a first message to 60 characters, so one may have only the
-beginning of a value in it, and that is not recognised. What `harness::tell`
-carries from one chat to another is cut as well, and what `harness::peers` lists. An
-answer that `secrets` could not check is held back, with `private_value_check_failed`,
-or `private_value_check_late` when it was too long to be checked in ten seconds.
-While `secrets` is not there at all, as when it is updated, only the
-conversations where a form was filled (and their sub-agents) hold answers back.
-This worker keeps no value, so it cannot cut them by itself: in any other
-conversation an answer goes on as it is, also that of a worker that still has a
+`harness-tui`, `slack`, `telegram-bot`, `voice` and Claude Code. Their words are in
+the engine's traces too: the spans of a turn carry its conversation's title and the
+beginning of its message. A message of any other worker is cut, whatever it says of
+itself. So is the title of a chat whose agent writes to another one or stops it: a
+person may have begun that chat with the key they stored later, and the other chat's
+model reads it. The apps shorten the title they make of a first message to 60
+characters, so one may have only the beginning of a value in it, and that is not
+recognised. What `harness::tell` carries from one chat to another is cut as well, and
+what `harness::peers` lists. An answer that `secrets` could not check is held back,
+with `private_value_check_failed`, or `private_value_check_late` when it was too long
+to be checked in ten seconds. While `secrets` is not there at all, as when it is
+updated, only the conversations where a form was filled (and their sub-agents) hold
+answers back. This worker keeps no value, so it cannot cut them by itself: in any
+other conversation an answer goes on as it is, also that of a worker that still has a
 value in its memory. The engine is asked whether `secrets` is there
 (`engine::functions::info`), since this worker's own list of functions is a moment
 behind; when it does not say, answers are held back as while `secrets` does not
