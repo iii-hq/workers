@@ -158,6 +158,13 @@
 - **Agents link the chats they name.** The default prompt says to write
   `@session(id="…")` for a chat, never a bare id, also without the `judge`
   worker, whose `<mention_providers>` block was the only thing that named it.
+- **An agent may stop its own chat's servers.** `shell::servers::stop-own` goes by
+  the two marks of an agent's own call, which a call the person released has too.
+  `shell::servers::stop`, the person's, is refused to agents, as a call, a
+  binding's target and an observed function.
+- **An agent's `shell::exec` names its session**, as its `shell::exec_bg` does:
+  the harness puts the calling session on it, over one the model wrote, so a
+  server the command leaves running can be shown with its chat.
 - **The Auto-compact size reaches Claude Code conversations.** A `claude-code` turn
   carries `auto_compact`: the size of the conversation, its project or the global
   setting, as iii's own conversations follow it. Where none applies,

@@ -542,6 +542,12 @@ pub(crate) async fn invoke_for(
                 let args = with_caller_session_id(arguments, session_id);
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
+            // What the command leaves running is shown with this chat
+            // (`shell::servers::list`); the stamp overwrites a forged one.
+            "shell::exec" => {
+                let args = with_caller_session_id(arguments, session_id);
+                call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
+            }
             // Tag the job with its owner so `harness::stop` can reap it
             // (`shell::kill-session-jobs`), and with its call, so the person
             // finds it beside that call (`crate::background`); the stamps
@@ -716,6 +722,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
         || function_id == crate::clients::session::SET_HARNESS_FN
+        // The person's control, until it can ask in every mode.
+        || function_id.ends_with("shell::servers::stop")
         || [
             "harness::state::",
             // The key that ties another harness's agent to its chat.
@@ -3585,6 +3593,7 @@ pub(crate) mod tests {
     }
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
+        "shell::servers::stop",
         "harness::ask::answer",
         "harness::ask::settle",
         "kanban::question::answer",
@@ -3670,6 +3679,7 @@ pub(crate) mod tests {
         "shell::background::on-changed",
         crate::functions::stop::KILL_SESSION_JOBS,
         "laptop::shell::kill-session-jobs",
+        "laptop::shell::servers::stop",
         crate::functions::ext_turn::REPORT_ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
         crate::functions::agent_named::ID,
@@ -4473,6 +4483,8 @@ pub(crate) mod tests {
             "provider::openai-codex::authenticate",
             "provider-openai-codex::state-info",
             "engine::observers::list",
+            "shell::servers::list",
+            "shell::servers::stop-own",
         ] {
             assert!(
                 !agent_call_forbidden(id),

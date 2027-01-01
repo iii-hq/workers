@@ -382,6 +382,9 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         // person's name.
         || function_id == "shell::kill-session-jobs"
         || function_id.ends_with("::shell::kill-session-jobs")
+        // Ends any chat's running server. Its click is the person's.
+        || function_id == "shell::servers::stop"
+        || function_id.ends_with("::shell::servers::stop")
         || KANBAN_PERSONS.contains(&function_id)
         || HOME_PERSONS.contains(&function_id)
         || (function_id.starts_with("cockpit::") && !COCKPIT_GUESTS.contains(&function_id))
