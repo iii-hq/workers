@@ -11,6 +11,7 @@
 //! list of `catalog.rs`.
 
 mod ask;
+pub(crate) use ask::FastMode;
 pub(crate) mod effort;
 pub(crate) mod options;
 mod picks;
@@ -295,6 +296,15 @@ async fn run(run: Run, config: Config) {
             return;
         }
     }
+}
+
+/// What Claude Code says of fast mode on `model` with the sign-in in `env`.
+pub(crate) async fn fast_mode(
+    config: &Config,
+    env: &[(String, String)],
+    model: Option<&str>,
+) -> Option<FastMode> {
+    ask::fast_mode(&config.claude_bin, env, model, LIMIT).await
 }
 
 /// The last good answer, if any. Never asks.

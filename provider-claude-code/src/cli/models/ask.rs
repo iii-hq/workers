@@ -233,6 +233,55 @@ pub(super) async fn ask(
     for (name, value) in proxy {
         settings["env"][name] = value.into();
     }
+    let (answer, running) = begin(claude_bin, env, &proxy, &settings, limit).await?;
+    let models = answer["models"].as_array().cloned()?;
+    Some((models, running))
+}
+
+/// What Claude Code says of fast mode when it is asked for.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct FastMode {
+    /// `on`, `off` or `cooldown`.
+    pub state: String,
+    /// Why it is off, in Claude Code's own word.
+    pub off: Option<String>,
+}
+
+/// Asks `claude_bin` whether `model` can run in fast mode, and why not. Checked
+/// on Claude Code 2.1.358: the answer to `initialize` has it, and no request
+/// goes to a model. This run reaches Anthropic, as every start of Claude Code
+/// does: only there it learns what the account may use.
+pub(crate) async fn fast_mode(
+    claude_bin: &Path,
+    env: &[(String, String)],
+    model: Option<&str>,
+    limit: Duration,
+) -> Option<FastMode> {
+    let mut settings = json!({
+        "disableAllHooks": true, "fastMode": true, "env": { "DISABLE_TELEMETRY": "1" },
+    });
+    if let Some(model) = model {
+        settings["model"] = model.into();
+    }
+    let (answer, running) = begin(claude_bin, env, &[], &settings, limit).await?;
+    let word = |field: &str| answer[field].as_str().map(str::to_string);
+    let said = word("fast_mode_state").map(|state| FastMode {
+        state,
+        off: word("fast_mode_disabled_reason"),
+    });
+    running.end_after(Duration::ZERO).await;
+    said
+}
+
+/// Starts a run on `settings`, with `extra` in its environment too, and has it
+/// answer `initialize`.
+async fn begin(
+    claude_bin: &Path,
+    env: &[(String, String)],
+    extra: &[(&str, &str)],
+    settings: &Value,
+    limit: Duration,
+) -> Option<(Value, Running)> {
     let settings = settings.to_string();
     let mut command = Command::new(claude_bin);
     command
@@ -252,7 +301,7 @@ pub(super) async fn ask(
         ])
         .env_clear()
         .envs(env.iter().map(|(k, v)| (k, v)))
-        .envs(proxy)
+        .envs(extra.iter().copied())
         .env("DISABLE_TELEMETRY", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -268,9 +317,8 @@ pub(super) async fn ask(
     let request = json!({ "subtype": "initialize" });
     let answer = reply(&mut stdin, &mut stdout, REQUEST_ID, request);
     let answer = tokio::time::timeout(limit, answer).await.ok()??;
-    let models = answer["models"].as_array().cloned()?;
     Some((
-        models,
+        answer,
         Running {
             child,
             stdin,

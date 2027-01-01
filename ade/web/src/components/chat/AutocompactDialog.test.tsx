@@ -657,4 +657,22 @@ describe('the last auto-compactions', () => {
     expect(dialog().textContent).toContain('No auto-compactions yet.')
     expect(alerts()).toContain('harness::autocompact::models timed out')
   })
+
+  it('says where Claude Code chats compact while no size applies to all', async () => {
+    const row = () => dialog().querySelector('[aria-label="Claude Code chats"]')
+    const seed = (mode: 'off' | 'tokens', claude: object) =>
+      seedChatSettingsForTests({
+        descriptions: { agent_writes: true },
+        autocompact: { ...GLOBAL, mode },
+        claude_code: claude,
+      })
+    seed('off', { skip_permissions: false, auto_compact: 'default' })
+    await render()
+    expect(row()?.textContent).toContain('Compact at 400k')
+    act(() => seed('tokens', { auto_compact: 'default' }))
+    expect(row()).toBeNull()
+    // A harness from before it.
+    act(() => seed('off', { skip_permissions: false }))
+    expect(row()).toBeNull()
+  })
 })

@@ -105,6 +105,10 @@ pub struct AgentCache {
     /// Raw `modes`: `{availableModes, currentModeId}`.
     pub legacy_modes: Option<Value>,
     pub context_size: Option<u64>,
+    /// The window of a model in tokens, by its id as the model option has it
+    /// ([`AgentCache::learn_windows`]); a cache stored before this reads none.
+    #[serde(default)]
+    pub windows: BTreeMap<String, u64>,
     pub auth_methods: Vec<Value>,
     pub probed_at_ms: u64,
     /// Raw ACP `availableCommands`, from the last `available_commands_update`;
@@ -359,6 +363,7 @@ impl AgentCache {
             legacy_models: None,
             legacy_modes: None,
             context_size: None,
+            windows: BTreeMap::new(),
             auth_methods: Vec::new(),
             probed_at_ms: 0,
             available_commands: None,
