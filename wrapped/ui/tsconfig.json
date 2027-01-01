@@ -1,0 +1,7 @@
+{
+  "extends": "@iii-dev/console-ui/tsconfig.worker-ui.json",
+  "include": ["page.tsx", "src"],
+  "compilerOptions": {
+    "lib": ["ES2024", "DOM", "DOM.Iterable"]
+  }
+}

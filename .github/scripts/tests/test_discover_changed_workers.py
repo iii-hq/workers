@@ -129,6 +129,17 @@ def test_a_shared_case_table_runs_the_worker_that_reads_it(
     assert reader not in payload["source_changed"]
 
 
+def test_the_contract_for_typed_messages_runs_its_senders_and_readers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: ["harness/contracts/typed-messages.json"])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"harness", "provider-claude-code", "wrapped"} <= set(payload["changed_workers"])
+
+
 @pytest.mark.parametrize(
     "path", ["iii-permissions.yaml", "approval-gate/Cargo.toml", "approval-gate/src/decision.rs"]
 )
@@ -373,6 +384,7 @@ def test_the_web_host_and_docs_site_skip_the_other_package_jobs(path: str) -> No
         "packages/editor-prefs/index.ts",
         "packages/terminal-font/src/index.ts",
         "crates/mention-contract/fixtures/tokens.json",
+        "harness/contracts/typed-messages.json",
         "acp-client/src/builtin.rs",
         "session-manager/tests/stored-names.json",
         "judge/assets/marks/laya.svg",

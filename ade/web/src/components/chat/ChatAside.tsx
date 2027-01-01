@@ -213,7 +213,7 @@ interface ChatAsideProps {
   /** Land the main chat on a message (a quote card's way back). */
   onJumpToMessage: (messageId: string) => void
   /** Hand the main chat's agent an instruction (see ChatContextPanel). */
-  onAskAgent?: (text: string, send: boolean) => void
+  onAskAgent?: (text: string, send: boolean, autoFix?: boolean) => void
   /** The engine's context items (`harness::context-items`), when it has them. */
   contextItems?: ContextItems | null
   /** The checklists the agent finished, newest first (ChatView's read). */
@@ -696,7 +696,7 @@ export function ChatAside({
       if (JSON.stringify(next) !== JSON.stringify(state)) {
         setSessionMetadata(current.id, { [AUTO_FIX_KEY]: next })
       }
-      if (message) askRef.current?.(message, true)
+      if (message) askRef.current?.(message, true, true)
     }
     const round = async () => {
       const locks =

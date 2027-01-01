@@ -185,7 +185,7 @@ import {
 } from '@/lib/onboarding/open'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
-import { newMessageId } from '@/lib/session-id'
+import { newAutoFixMessageId, newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
 import { heldCall } from '@/lib/sessions/stored-records'
 import {
@@ -2964,7 +2964,7 @@ export function ChatView({
       // appends the user message with the deterministic entry id
       // `e_idem_<messageId>`; using the same id here lets the
       // session::on-message-added snapshot reconcile this optimistic row in place.
-      const messageId = newMessageId()
+      const messageId = payload.autoFix ? newAutoFixMessageId() : newMessageId()
       const trimmed = payload.text.trim()
       // `/compact` starts no turn (the harness runs it as a compaction), so
       // the row is flagged `command` and never marks the session working.
@@ -3882,9 +3882,9 @@ export function ChatView({
   // a draft instead, so the click is never silently lost; a draft adds to
   // what was already typed.
   const askAgent = useCallback(
-    (text: string, send: boolean) => {
+    (text: string, send: boolean, autoFix = false) => {
       if (send && !submitBlockedRef.current) {
-        void handleSubmit({ text, attachments: [] })
+        void handleSubmit({ text, attachments: [], autoFix })
         return
       }
       const typed = conversationsCtx?.getDraftText(conversation.id)?.trim()
