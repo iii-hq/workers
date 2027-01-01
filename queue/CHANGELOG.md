@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- **A late answer doesn't bring a message back.** Who settles a delivery of the
+  built-in store that is settled already changes nothing.
 - **A call that names neither its connection nor its function is refused** by
   `publish`, `waiting`, `replace`, `redrive` and `discard`.
 - **Jobs that arrive while a RabbitMQ consumer stops go back at once.** Before,

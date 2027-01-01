@@ -119,6 +119,9 @@ iii.observe_with(
   attempt count and runs again on the next worker. When `queue::define` or a
   new configuration replaces a busy queue, the jobs that run at that moment
   run again. Write targets so a second run of the same message is safe.
+  For the built-in store, a machine-checked proof says so: a message that was
+  taken is in exactly one place until it is delivered or discarded, also when
+  the worker is killed in the middle of a write ([proofs](proofs/Queue.lean)).
 - **Publishing.** `iii::durable::publish` answers `null` once the message is
   stored for every subscriber of the topic, or taken by the broker, and fails
   when it was not. After an error or a timeout, publish again: a subscriber

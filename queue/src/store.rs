@@ -763,7 +763,9 @@ async fn ack(shared: &SharedStore, topic: &str, job_id: &str) -> anyhow::Result<
     settle(shared, topic, job_id, &mutation).await
 }
 
-/// Commits what takes a job out of flight.
+/// Commits what takes a job out of flight. Whoever settles one that isn't there
+/// any more comes too late: what came first holds, or a message that was
+/// delivered would be delivered again.
 async fn settle(
     shared: &SharedStore,
     topic: &str,
@@ -772,8 +774,11 @@ async fn settle(
 ) -> anyhow::Result<()> {
     // Under the lock to the end: handed out again, it begins again.
     let mut data = shared.inner.lock().await;
-    commit(shared, &mut data, mutation)?;
-    shared.taken_back(topic, job_id);
+    let running = data.inflight.get(topic);
+    if running.is_some_and(|jobs| jobs.iter().any(|job| job.id == job_id)) {
+        commit(shared, &mut data, mutation)?;
+        shared.taken_back(topic, job_id);
+    }
     Ok(())
 }
 
@@ -1526,6 +1531,119 @@ mod tests {
         drop(held);
         shared.notify_ready("demo");
         assert!(shared.signals.lock().unwrap().is_empty());
+    }
+
+    /// Lets messages come, fail, end and come back at random, with failed
+    /// writes, compactions cut short and restarts between, and compares what
+    /// the store has with `proofs/queue.trace`. `proofs/check.sh` asks the
+    /// model in `proofs/Queue.lean`, of which the promises of this queue are
+    /// proved, whether it has the same. Regenerate with `UPDATE_PROOFS=1`, and
+    /// then run that script.
+    #[tokio::test]
+    async fn the_store_does_what_the_proven_model_does() {
+        const LATER: u64 = 3_600_000;
+        let dir = temp_store_dir();
+        let open = || FileStore::open_dir(&dir, LATER);
+        let mut store = open().await.unwrap();
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut any = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        let (mut ids, mut handed_out): (Vec<String>, HashMap<String, Job>) = Default::default();
+        let (mut trace, mut places) = (String::new(), [0; 3]);
+        for _ in 0..3_000 {
+            let some = any(ids.len().clamp(1, 12));
+            let some = ids.len().checked_sub(some + 1);
+            let id = some.map(|some| ids[some].clone()).unwrap_or_default();
+            let some = some.unwrap_or(0);
+            let job = handed_out.get(&id).cloned();
+            let did = match (any(20), job) {
+                (0..=3, _) if places.iter().sum::<usize>() < 8 => {
+                    ids.push(store.enqueue("q", json!(ids.len())).await.unwrap());
+                    format!("enqueue {}", ids.len() - 1)
+                }
+                (4..=8, _) => {
+                    if let Some(job) = store.dequeue("q").await.unwrap() {
+                        handed_out.insert(job.id.clone(), job);
+                    }
+                    "dequeue".to_string()
+                }
+                (9..=10, _) => {
+                    store.ack_job("q", &id).await.unwrap();
+                    format!("ack {some}")
+                }
+                (11..=13, Some(job)) => {
+                    let (retries, first) = (any(4) as u32, [0, 0, 0, LATER][any(4)]);
+                    store.nack_job("q", job, retries, first).await.unwrap();
+                    format!("nack {some} {retries} {first}")
+                }
+                (14, Some(job)) => {
+                    store.requeue_job("q", job).await.unwrap();
+                    format!("requeue {some}")
+                }
+                (15, _) => {
+                    store.redrive_dlq_message("q", &id).await.unwrap();
+                    format!("redrive {some}")
+                }
+                (16, _) => {
+                    store.discard_dlq_message("q", &id).await.unwrap();
+                    format!("discard {some}")
+                }
+                // A line cut short, as a full disk leaves it.
+                (17, _) => {
+                    let mut journal = OpenOptions::new();
+                    let journal = journal.create(true).append(true);
+                    let mut journal = journal.open(dir.join(JOURNAL_FILE_NAME)).unwrap();
+                    journal.write_all(b"\n{\"revision\":9999,\"mutati").unwrap();
+                    "failed".to_string()
+                }
+                (18, _) => {
+                    compact(&store.shared, &dir, u64::MAX).await.unwrap();
+                    "compact".to_string()
+                }
+                (19, _) => {
+                    let moment = any(3);
+                    let data = store.shared.inner.lock().await.clone();
+                    if moment > 0 {
+                        rotate_journal(&dir, data.revision).unwrap();
+                    }
+                    if moment > 1 {
+                        write_snapshot(&dir, &data).unwrap();
+                    }
+                    store = open().await.unwrap();
+                    format!("killed {moment}")
+                }
+                _ => continue,
+            };
+            let data = store.shared.inner.lock().await;
+            let now = now_ms();
+            let show = |jobs: Vec<&Job>| {
+                let jobs = jobs.into_iter().map(|job| {
+                    let place = ids.iter().position(|id| *id == job.id).unwrap();
+                    let waits = if job.ready_at_ms > now { "+" } else { "" };
+                    format!("{place}:{}{waits}", job.attempts)
+                });
+                jobs.collect::<Vec<_>>().join(" ")
+            };
+            let waiting = show(data.queues.get("q").into_iter().flatten().collect());
+            let in_flight = show(data.inflight.get("q").into_iter().flatten().collect());
+            let dead = show(data.dlqs.get("q").into_iter().flatten().collect());
+            places = [&waiting, &in_flight, &dead].map(|jobs| jobs.split_whitespace().count());
+            trace += &format!("{did} | {waiting} | {in_flight} | {dead}\n");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        let kept = concat!(env!("CARGO_MANIFEST_DIR"), "/proofs/queue.trace");
+        if std::env::var_os("UPDATE_PROOFS").is_some() {
+            std::fs::write(kept, &trace).unwrap();
+        }
+        let kept = std::fs::read_to_string(kept).unwrap();
+        for (place, (kept, did)) in kept.lines().zip(trace.lines()).enumerate() {
+            assert_eq!(did, kept, "line {}", place + 1);
+        }
+        assert_eq!(trace.lines().count(), kept.lines().count());
     }
 
     #[tokio::test]
