@@ -2132,7 +2132,14 @@ async fn settle(
     let session = deps.session().await;
     if let Some((status, reason)) =
         crate::session_status::projection_for(end.status, end.reason.as_deref(), false)
-        && let Err(error) = session.set_status(session_id, status, reason).await
+        && let Err(error) = session
+            .set_ended_status(
+                session_id,
+                status,
+                reason,
+                crate::session_status::failure_for(done.status, done.failure.as_ref()),
+            )
+            .await
     {
         tracing::warn!(session_id, %error, "could not write the foreign session's status");
     }

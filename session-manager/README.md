@@ -221,6 +221,25 @@ one that did, in two cases: a harness ran more than once, because only its last
 run is stored, or the session has branches, because the counts cover all of
 them and a fork copies one path.
 
+`session::set-status { session_id, status: "error", reason?, failure? }` says
+why a turn failed twice: `reason` in words, and `failure` as `{ code,
+resets_at_ms? }` for a client that acts on it. The session keeps them as
+`status_reason` and `status_failure`, so a chat list tells a used-up plan
+(`llm.usage_limit`, with the time its limit resets when the provider says
+it) from any other failure without reading the transcript. The harness
+writes the code `harness::status` answers. `failure` is kept on `error` only:
+the next status clears it. A write that only adds or changes the `failure` of
+the same status and reason is announced and keeps `updated_at`, so an old
+failed session stays where it is in a list. One without a code of 1 to 128 characters is left
+out, a reset that is no whole number is dropped from it, and the status is
+written all the same: `failure_problem` in the answer, and a warning in the
+log, say what was dropped and what it has to be.
+
+`status_since` (epoch ms, on `session::get`, `session::list` and
+`session::on-status-changed`) says since when a session has its status. A new
+reason, a failure's code, a rename or a message leaves it where it is. It is
+absent until the status first changes, on a fork, and on older records.
+
 `session::messages` items carry the entry `origin` (hook annotations —
 e.g. which memory bank fed a generate), so consumers can render
 provenance without a second lookup.
@@ -392,7 +411,7 @@ deletion.
 | `session::on-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A session is created (create / ensure / fork) | `{ session_id, title, description, status, forked_from?, harness?, earlier_harnesses?, created_at, session_metadata? }` |
 | `session::on-message-added` | none; filter on `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | An entry is appended | `{ session_id, entry_id, parent_id, message?, custom?, origin?, sender?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | none; filter as `session::on-message-added` | A message's content changes (streaming deltas) | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
-| `session::on-status-changed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | Status moves between idle/working/done/error, or its reason changes | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
+| `session::on-status-changed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | Status moves between idle/working/done/error, or its reason or failure changes | `{ session_id, status, previous_status, status_reason?, status_failure?, status_since?, timestamp, session_metadata? }` |
 | `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, earlier_harnesses?, timestamp, session_metadata? }` |
 | `session::on-deleted` | none; filter as `session::on-status-changed` | A session and its entries are removed | `{ session_id, timestamp, session_metadata? }` |
 | `session::store::on-events` | none | Internal, fs-mode instances only: once per event, for bridged instances (see Storage adapters) | `{ function_id, payload, session_metadata? }`: `function_id` names the event function, `payload` is its event without `session_metadata` |

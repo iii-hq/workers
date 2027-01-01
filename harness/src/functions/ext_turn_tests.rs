@@ -3878,6 +3878,12 @@ async fn a_failed_turn_is_retried_by_its_worker_on_a_new_account() {
     let report = verbose_status(&stack).await;
     assert_eq!(report["failure"]["code"], "llm.usage_limit");
     assert_eq!(report["failure"]["details"]["window"], "five_hour");
+    // The chat list tells a used-up plan from any other failure by this.
+    assert_eq!(
+        stack.calls("session::set-status").pop().unwrap(),
+        json!({ "session_id": "s1", "status": "error", "reason": "usage limit",
+            "failure": { "code": "llm.usage_limit", "resets_at_ms": 1_700_000_000_000_u64 } })
+    );
     let appended = stack.appended("s1").len();
     // The person moves the conversation to the global account.
     stack.data.lock().unwrap().metadata = json!({"claude_account":"main"});

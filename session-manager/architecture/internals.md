@@ -66,7 +66,7 @@ flowchart LR
 State per session (logical model, independent of backend):
 
 - `SessionMeta` — `session_id`, `title`, `description`, `status`
-  (idle/working/done/error), optional `status_reason`, `kind`
+  (idle/working/done/error), optional `status_reason` and `status_failure`, `kind`
   (user/automation/e2e — who the session is for, set at creation, copied by
   `fork`, never changed afterwards; absent in pre-`kind` records, which read
   back as `user`), optional `harness` (the worker name of the loop that runs
@@ -102,11 +102,13 @@ one is a regression even if all types still line up):
 6. **Entry timestamps never change after creation** (they anchor history);
    event timestamps are the mutation time. `meta.updated_at` bumps on every
    mutation of the session.
-7. **`set_status` is spec-strict:** same status AND same stored reason ⇒ no
-   write, no event. A reason change alone re-emits (live phase detail within
+7. **`set_status` is spec-strict:** same status AND same stored reason and
+   failure ⇒ no write, no event. A reason change alone re-emits (live phase detail within
    one `working` stretch). `status_reason` is stored with `error` (failure
    cause), `working` (phase detail), and `done` (terminal detail such as a
-   user stop); `idle` clears it.
+   user stop); `idle` clears it. `status_failure` (`{ code, resets_at_ms? }`)
+   is stored with `error` only. `status_since` moves only when the status
+   itself becomes another one.
 8. **`set_meta` replaces `metadata` wholesale** when supplied (it is the
    tenancy hook; merging would leak stale keys), all but the few keys of
    [src/stored_keys.rs](../src/stored_keys.rs), which stay as stored. An

@@ -573,7 +573,8 @@ deadline, by a failed start, or by the liveness check.
 
 - The record takes its terminal status.
 - `session::set-status`: `done` for completed, `done` with reason `stopped`
-  for cancelled, `error` with the reason for failed.
+  for cancelled, `error` with the reason for failed, and its `failure` as
+  `{ code, resets_at_ms? }` when the record has one.
 - Cancelled: the stop notice `e_<turn>_stopped`, in iii's shape. A failure
   the worker did not write itself (failed start, worker gone): the error
   notice `e_<turn>_error` with the reason. An end without the worker also

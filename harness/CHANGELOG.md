@@ -76,6 +76,12 @@
 - **`harness::harnesses::list` says which agents read a file's name in the
   sentence** (`capabilities.attachment_mentions`): an app writes
   `@attachment(id="…")` into a message only for those. iii's own does.
+- **The session's status says which failure a turn ended on.** The write of
+  `error` carries `failure { code, resets_at_ms? }` beside the words, for iii's
+  turns and for those another harness reports a code for, so a chat list can
+  tell a used-up usage limit
+  (`llm.usage_limit`) from any other failure. Needs a session-manager that keeps
+  it (`status_failure`); an older one ignores the field.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

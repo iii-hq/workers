@@ -4280,6 +4280,18 @@ async fn lost_ack_failed_write_publishes_the_failed_turn() {
     assert_eq!(t1_completion_statuses(&calls), [json!("failed")]);
 }
 
+// Prevents: a chat list that has to match an error's words to know its kind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_turn_writes_its_failure_code_with_the_session_status() {
+    let (_, calls, _) = finalize_failed_with_its_write_refused(true, timed_out()).await;
+    let failures: Vec<&Value> = calls
+        .iter()
+        .filter(|(function, data)| function == "session::set-status" && data["status"] == "error")
+        .map(|(_, data)| &data["failure"])
+        .collect();
+    assert_eq!(failures, [&json!({ "code": "harness.turn_internal" })]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lost_ack_failed_write_starts_the_queued_turn() {
     let (_, calls, turn) = finalize_failed_with_its_write_refused(true, timed_out()).await;
