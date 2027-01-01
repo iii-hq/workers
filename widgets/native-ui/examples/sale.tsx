@@ -28,8 +28,9 @@ export default function Main(props: { place: string }) {
   // The step after which the largest part of its people is gone.
   const worst = () => {
     const steps = sale()?.steps ?? []
-    const gone = steps.map(({ people }, at) => 1 - (steps[at + 1]?.people ?? people) / (people || 1))
-    return steps[gone.indexOf(Math.max(...gone))]?.name
+    const gone = steps.map(({ people }, at) => people && 1 - (steps[at + 1]?.people ?? people) / people)
+    const most = Math.max(...gone)
+    return most > 0 && steps[gone.indexOf(most)]?.name
   }
 
   const Total = (its: { now: Sale }) => (
@@ -51,12 +52,14 @@ export default function Main(props: { place: string }) {
             </Band>
             <Card testTag="days" gap={12}>
               <Text role="title">
-                {names()[day() ?? best()]} sold {grouped(sold()[day() ?? best()] ?? 0)}
+                {best() < 0
+                  ? 'No day yet'
+                  : `${names()[day() ?? best()]} sold ${grouped(sold()[day() ?? best()] ?? 0)}`}
               </Text>
               <Chart kind="bar" series={sold()} labels={names()} selected={day()} onSelect={setDay} axes height={180} />
             </Card>
             <Card testTag="steps" gap={12}>
-              <Text role="title">Most leave at “{worst()}”</Text>
+              <Text role="title">{worst() ? `Most leave at “${worst()}”` : 'Nobody left on the way yet'}</Text>
               <Chart
                 kind="bar"
                 series={now().steps.map((step) => step.people)}

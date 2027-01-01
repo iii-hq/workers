@@ -109,8 +109,21 @@ read. The functions of iii's own workers that only read are in
 You answer for that word. It does away with the touch, and so with the turn: a
 widget calls the function while it is on the screen, up to once a second and for
 hours, with no agent at work. It has to have no effect however often it is called.
-A read that spends what a service outside counts (GitHub's calls, an API that is
-paid for) doesn't say it without a cache of its own.
+
+A read that asks a service outside at each call, one that counts its calls or
+charges for them, says that too, unless it keeps its answers for a while itself:
+
+```rust
+RegisterFunction::new_async(where_is)
+    .metadata(json!({ "read_only": true, "spends_quota": true }))
+```
+
+Without a touch a widget then makes the same read once as it opens and once a minute
+from there, and the widgets of a conversation have 30 of them in five minutes, all
+together. The finger isn't held back. Of iii's own, these are most of `github::*`,
+`storage::listObjects`, `storage::findObjects` and `storage::headObject`. Those of
+`storage` don't say where a bucket is, so one on this computer is held back like one
+in a cloud.
 
 A read that does more when it is asked to names what it is asked with:
 
@@ -161,7 +174,9 @@ notification.
 `dashboard`, `page`. A page opens beside its conversation, as large as the person
 makes it, and has a card there: a small picture of itself with `Open`. Its blocks
 have a `testTag` each, by which they are spoken of; `warnings` says so when none
-has one.
+has one. The person points at one, to ask for a change or about it, and their
+message quotes it: `> [what it says](iii://widget/<widget_id>#<testTag>)`, or
+without `#<testTag>` for the whole page.
 
 `can` says each function of the widget's lists, for the person: `{ function_id,
 does: "reads" | "changes" | "observes", title?, here }`. `here: false`: no worker
@@ -199,6 +214,7 @@ they say nothing: the widget is drawn when an app opens.
 | Versions of a widget | The last 3 |
 | A widget nobody writes or opens | 90 days, unless it is kept |
 | Calls | Reads: 8, then one a second. Changes: 8 for one touch. 8 without an answer at once |
+| Reads that [spend a quota](#for-who-writes-a-worker) | Without a touch: each one once as the widget opens, and the same again after 60 s. 30 in 5 minutes for a conversation |
 | Events | 8 observers for a place, 500 in all, 20 a second for each, 64 KiB each |
 
 ## Configuration
@@ -362,7 +378,7 @@ the host's to deal with:
 |---|---|---|
 | `done` | `value` | It ran |
 | `failed` | `code`, `message` | It ran, and failed by itself. `no_answer`: it was sent and nobody knows what came of it |
-| `refused` | `code`, `message` | Nothing ran |
+| `refused` | `code`, `message`, `retry_ms` with `too_soon` | Nothing ran |
 | `asks` | `ask_id`, `expires_ms` | The person has to allow this call |
 
 What the host does for each `code` of a refusal:
@@ -374,6 +390,7 @@ What the host does for each `code` of a refusal:
 | `needs_a_tap` | For the script. It means a mistake of the widget |
 | `not_listed`, `not_allowed` | For the script |
 | `too_often`, `still_running` | For the script. A button waits by itself, see below |
+| `too_soon` | For the script: `retry_ms` says when it may ask again. Don't open the widget again for it. Over a minute, the app says so too, see below |
 | `gate_away` | "This engine can't check what a widget may do now" |
 | `archived`, `no_conversation` | "Its conversation is archived" and "is gone" |
 | `no_turn`, `another_harness`, `side_chat` | The conversation has no rules for a widget's calls |
@@ -401,6 +418,15 @@ widget answers to touches. A call doesn't wait for a tool that runs in the
 conversation. The person may give up: the script gets `{ outcome: "failed",
 code: "no_answer" }` and what was sent may still run. By itself a call ends that
 way after 120 s, so the host waits a little longer, 130 s, before it says so.
+
+**What is from before.** While a read is held back, a widget goes on showing the
+last answer to it. When such a read, one that was answered before in this run of
+the script, gets `too_soon` with a `retry_ms` over 60,000, say under the widget
+since when what it shows is: "Some of this is from 14:02", the time of that
+answer. The line goes with the next answer to the same `fn` and `payload`. It goes
+too when 10 s have passed since `retry_ms` was over and the script hasn't asked
+again (`useCall` does so at once): it shows that no more. It is the app that says
+it, for a script may forget to.
 
 **The same touch twice.** An app that lost the answer sends the same call again
 with the same `tap`: it runs once, and both get the same answer.
@@ -454,12 +480,14 @@ like it.
 | No `HtmlView`, `RemoteScreen`, `Video`, `Canvas`, `Compare`, no `file` of an `Image`, no password field | A script that creates one is stopped |
 | What it draws is a list too, by the numbers of the catalogue: `native-ui/src/had.json` has the last of the props that every node has, and of each node that a widget may have the last prop of its own, the last slot and its events. The compiler goes by the same file, and a host has a copy. What a later catalogue brings isn't in it, in a host that draws it elsewhere too | A script is stopped that creates a node of a type that isn't there, sets the common prop 10 or the prop 19 of a `Band`, puts something in the slot 1 of a `Band`, or has a `Band` hear the event 2 |
 | Nothing of a widget is over the app, where it could pass for a question of the app's: no `Page`, `ListDetail` or `Sheet` | A script that creates one is stopped |
+| What is from before doesn't pass for new | A read that was answered, and then gets `too_soon` with `retry_ms: 200000`: the line has the time of the answer, and goes with the next one. With `retry_ms: 40000` there is no line. Nothing asked again 210 s later: the line is gone |
 | A link in a text is asked about | A touch on it shows the whole address first |
 | The script is the one that was named | A bundle with another hash doesn't run |
 | One VM for each place, and none shared with a worker's own screens | Two widgets don't see each other's names |
 | A page and its card are two places | Each has a VM and a pass of its own, and one goes on when the other crashes. `Stop it` is of the widget: both end, wherever it was said |
 | The card of a page changes nothing | A touch on a button in it opens the page, and the script hears nothing |
 | A page says something over the app only after the finger | A `toast` from a timer, or 6 s after the touch and the answer to what it asked for, isn't shown |
+| While the person points at the page, a press is the app's | A press on a button of the page puts the block's quote in the message, and the script hears nothing |
 | A question is the harness's | A card whose `by` is another widget isn't shown |
 
 Every host already lets a script reach the functions of its own namespace and

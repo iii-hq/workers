@@ -4,5 +4,5 @@
  * left-out.mjs says, which build.mjs takes away.
  */
 export * from '@iii-dev/native-ui'
-export { type Iii, iii, type Reading, useCall, useEnv, useObserve } from './iii'
+export { type CallError, type Iii, iii, type Reading, useCall, useEnv, useObserve } from './iii'
 export type { MainProps, Place } from './show'

@@ -253,6 +253,8 @@ mod tests {
         let page = one("page").unwrap();
         assert!(TEXT.contains("\"of\": [\"page\"]") && page.contains("places: [\"page\"]"));
         assert!(page.len() < 6_500, "{} bytes", page.len());
+        // How the person's message quotes a block is the apps' to say.
+        assert!(page.contains("> [Where people leave](iii://widget/w_…#steps)"));
     }
 
     #[test]
