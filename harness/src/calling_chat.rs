@@ -136,7 +136,7 @@ pub(crate) async fn named(deps: &Deps, session_id: &str, to: Option<&str>) -> Se
     };
     let title = title.as_ref().and_then(serde_json::Value::as_str);
     // Shortened after the cut: a part of a value is not known for one.
-    let title = title.map(|title| crate::description::one_line(title, TITLE_MAX));
+    let title = title.map(|title| crate::text::one_line(title, TITLE_MAX));
     Sender::session(session_id, title)
 }
 

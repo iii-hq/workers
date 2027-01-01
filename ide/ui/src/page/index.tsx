@@ -94,8 +94,10 @@ import { entryFile, type ScaffoldResult } from './new-worker'
 import { type GitChange, type GitState, gitChanges } from './git'
 import type { CommitDetails, CommitFile } from './git-log-window'
 import { gitDiscard } from './git-actions'
+import type { KeptPlaces } from './kept-place'
 import { EDITOR_FULL_READ_BUDGET } from './large-file'
 import { watchGit } from './git-watch'
+import { inTurn } from './in-turn'
 import { useWorkspaceChanges } from './live'
 import {
   canGoBack,
@@ -215,7 +217,9 @@ function isSideView(value: unknown): value is SideView {
 }
 
 interface DiffCacheEntry {
+  /** The change that was last asked about, and the one `state` was asked for. */
   epoch: number
+  shown: number
   state: DiffTabState
 }
 
@@ -451,6 +455,7 @@ export function ShellExplorerPage({
     return () => registry.releaseAll()
   }, [])
   const diffCacheRef = useRef(new Map<string, DiffCacheEntry>())
+  const diffPlacesRef = useRef<KeptPlaces>(new Map())
   // What revision tabs read, by tab id (`RevisionPane`).
   const revisionCacheRef = useRef(new Map<string, string>())
   const [diffVersion, setDiffVersion] = useState(0)
@@ -653,34 +658,50 @@ export function ShellExplorerPage({
   }, [host, info, restored, root, workingDir, withKeptEdits])
 
   // ── git status (gated on the resolved root) ──
+  // Another folder's: what was asked before it is no longer wanted.
   const gitSeqRef = useRef(0)
+  // An agent's changes come faster than a big repository's status is read.
+  const readGit = useMemo(() => {
+    if (root === null) return null
+    // The next read can begin before this one is on screen.
+    let last: GitState | null = null
+    return inTurn(async () => {
+      last = await gitChanges(host, root, last)
+      return last
+    })
+  }, [host, root])
+  const gitAskedRef = useRef(0)
   // `quiet` leaves the epoch alone: opening Source Control reads the status
   // again, and the tabs mounting with it have just loaded on their own.
-  const refreshGit = useCallback(({ quiet = false }: { quiet?: boolean } = {}): Promise<GitState | null> => {
+  // `now` is for the Refresh button, see `Ask`.
+  const refreshGit = useCallback(({ quiet = false, now = false }: { quiet?: boolean; now?: boolean } = {}): Promise<GitState | null> => {
     // A callback that outlived a root switch (an async action finishing
     // after the pane moved, e.g. a worktree merge) must not read the old
     // root, nor supersede the refresh of the root now in front.
-    if (!root || root !== rootRef.current) return Promise.resolve(null)
-    const seq = ++gitSeqRef.current
+    if (readGit === null || root !== rootRef.current) return Promise.resolve(null)
+    const seq = gitSeqRef.current
+    const asked = ++gitAskedRef.current
+    // A failure that a newer read follows is not worth the list it would replace.
+    const isShown = (failed: boolean) => gitSeqRef.current === seq && !(failed && gitAskedRef.current !== asked)
     // An unchanged status comes back as the object already held, so the
     // tree, the tabs and the launcher skip their redraw.
-    return gitChanges(host, root, gitRef.current)
+    return readGit({ now })
       .then((state) => {
-        if (gitSeqRef.current === seq) {
+        if (isShown(state.kind === 'error')) {
           setGit(state)
           if (scmActiveRef.current && !quiet) setGitEpoch((value) => value + 1)
         }
         return state
       })
       .catch((err: unknown) => {
-        if (gitSeqRef.current === seq) {
+        if (isShown(true)) {
           const message = errorMessage(err)
           setGit((previous) => (previous?.kind === 'error' && previous.message === message ? previous : { kind: 'error', message }))
           if (scmActiveRef.current && !quiet) setGitEpoch((value) => value + 1)
         }
         return null
       })
-  }, [host, root])
+  }, [root, readGit])
   useEffect(() => {
     setGit(null)
     void refreshGit()
@@ -1193,36 +1214,47 @@ export function ShellExplorerPage({
 
   // ── diff tab loading (the active diff only; others keep what they had) ──
   const activeDiffId = activeDiff !== null ? tabIdFor(activeDiff) : null
+  const readActiveDiff = useMemo(
+    () =>
+      activeDiff === null || root === null
+        ? null
+        : inTurn(() => loadDiffContents(host, root, activeDiff.path, activeDiff.source, turnCache, isProtected)),
+    [host, root, activeDiff, turnCache, isProtected],
+  )
   useEffect(() => {
-    if (activeDiff === null || activeDiffId === null || root === null) return
+    if (activeDiff === null || activeDiffId === null || root === null || readActiveDiff === null) return
     const entry = diffCacheRef.current.get(activeDiffId)
     const stale = entry === undefined || (entry.epoch !== diskEpoch && diffSourceFollowsDisk(activeDiff.source))
     if (!stale) return
     const previous = entry?.state
     diffCacheRef.current.set(activeDiffId, {
       epoch: diskEpoch,
+      shown: entry?.shown ?? -1,
       state: previous?.phase === 'ready' ? previous : { phase: 'loading' },
     })
     // A diff on screen stays there while it re-reads: only a first load, or
     // a retry after an error, has something new to show meanwhile.
     if (previous?.phase !== 'ready') setDiffVersion((value) => value + 1)
     const generation = rootGenerationRef.current
-    const target = activeDiff
-    void loadDiffContents(host, root, target.path, target.source, turnCache, isProtected)
+    void readActiveDiff()
       .then<DiffTabState>((contents) => ({ phase: 'ready', contents }))
       .catch<DiffTabState>((error: unknown) => ({ phase: 'error', message: errorMessage(error) }))
       .then((state) => {
         if (rootGenerationRef.current !== generation || rootRef.current !== root) return
         const current = diffCacheRef.current.get(activeDiffId)
-        if (current === undefined || current.epoch !== diskEpoch) return
+        // One that newer changes overtook still counts, until a newer one is there.
+        if (current === undefined || current.shown > diskEpoch) return
+        // Except a failure: the newer one may well have the diff.
+        if (state.phase === 'error' && current.epoch !== diskEpoch) return
+        current.shown = diskEpoch
         // The same two sides read back (a burst elsewhere): nothing to redraw.
         if (current.state.phase === 'ready' && state.phase === 'ready' && sameDiffContents(current.state.contents, state.contents)) {
           return
         }
-        diffCacheRef.current.set(activeDiffId, { epoch: diskEpoch, state })
+        current.state = state
         setDiffVersion((value) => value + 1)
       })
-  }, [activeDiff, activeDiffId, root, diskEpoch, host, turnCache, isProtected])
+  }, [activeDiff, activeDiffId, root, diskEpoch, readActiveDiff])
   // biome-ignore lint/correctness/useExhaustiveDependencies: diffVersion is the cache's change signal
   const activeDiffState: DiffTabState = useMemo(
     () => (activeDiffId !== null ? diffCacheRef.current.get(activeDiffId)?.state : undefined) ?? { phase: 'loading' },
@@ -1419,6 +1451,9 @@ export function ShellExplorerPage({
     for (const id of diffCacheRef.current.keys()) {
       if (!openIds.has(id)) diffCacheRef.current.delete(id)
     }
+    for (const id of diffPlacesRef.current.keys()) {
+      if (!openIds.has(id)) diffPlacesRef.current.delete(id)
+    }
     for (const id of revisionCacheRef.current.keys()) {
       if (!openIds.has(id)) revisionCacheRef.current.delete(id)
     }
@@ -1529,6 +1564,7 @@ export function ShellExplorerPage({
         objectUrlsRef.current.releaseAll()
         cacheRef.current.clear()
         diffCacheRef.current.clear()
+        diffPlacesRef.current.clear()
         revisionCacheRef.current.clear()
         setRevealLineRequest(null)
         setPreviewFileRequest(null)
@@ -2983,6 +3019,8 @@ export function ShellExplorerPage({
                 actions={diffActions}
                 compareRefs={activeDiff.source.type === 'compare' ? compareRefs : undefined}
                 busy={scm.busy || reverting !== null}
+                places={diffPlacesRef.current}
+                placeId={activeDiffId ?? undefined}
               />
             ) : activeCompare !== null && root !== null ? (
               <GitCompareTab
