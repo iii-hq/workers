@@ -1731,10 +1731,12 @@ impl Session {
     }
 }
 
-/// Follow what a page asks from its first document on.
+/// Follow what a page asks from its first document on. `counted` hears that its
+/// questions are others, or more or fewer of them wait.
 pub async fn follow(
     session: &Arc<Session>,
     emitter: &Arc<Emitter>,
+    counted: Arc<Notify>,
 ) -> Result<Vec<tokio::task::JoinHandle<()>>, chromiumoxide::error::CdpError> {
     let page = &session.fields.page;
     let mut opening = page
@@ -1767,7 +1769,7 @@ pub async fn follow(
         session.fields.clone(),
     );
     let keep = tokio::spawn(async move {
-        let mut said = Vec::new();
+        let mut told = ToldLast::default();
         let mut held = false;
         if let Some(session) = weak.upgrade()
             && emitter.is_observed(EventKind::AskEvent, &session.id)
@@ -1792,14 +1794,46 @@ pub async fn follow(
             }
             held = holds;
             let event = session.ask_event();
-            if event.asks != said {
+            let news = told.news(&event.asks, session.asks().count());
+            if news.is_any {
+                counted.notify_one();
+            }
+            if news.are_others {
                 emitter.emit(EventKind::AskEvent, &session.id, &event).await;
-                said = event.asks;
+            }
+            // A page can change them as fast as it likes.
+            if news.is_any {
                 tokio::time::sleep(EVERY).await;
             }
         }
     });
     Ok(vec![dialogs, keep])
+}
+
+/// The questions of a page as they were told last.
+#[derive(Default)]
+struct ToldLast {
+    asks: Vec<Ask>,
+    count: u32,
+}
+
+struct News {
+    are_others: bool,
+    /// Also when as many wait as before: with none between two of them, something
+    /// else of the tab's may have been told, and that none waits with it.
+    is_any: bool,
+}
+
+impl ToldLast {
+    fn news(&mut self, asks: &[Ask], count: u32) -> News {
+        let are_others = self.asks != asks;
+        let is_any = are_others || self.count != count;
+        if are_others {
+            self.asks = asks.to_vec();
+        }
+        self.count = count;
+        News { are_others, is_any }
+    }
 }
 
 /// Folders of files for pages that a worker which ended without closing its
@@ -1847,6 +1881,29 @@ mod tests {
         assert!(asks.theirs(None).is_some() && asks.theirs(Some("a2")).is_some());
         assert!(asks.theirs(Some("a1")).is_none(), "an agent chooses, too");
         assert_eq!(asks.count(), 2);
+    }
+
+    // Prevents: a list of the tabs says that nothing waits on one whose next
+    // question came as fast as the one before it went.
+    #[test]
+    fn another_question_is_news_when_as_many_wait() {
+        let asks = Asks::default();
+        let mut told = ToldLast::default();
+        let mut news = |asks: &Asks| {
+            let open: Vec<Ask> = asks.lock().open.iter().map(|o| o.ask.clone()).collect();
+            let news = told.news(&open, asks.count());
+            (news.are_others, news.is_any)
+        };
+        assert_eq!(news(&asks), (false, false));
+        asked(&asks, "a1", "confirm");
+        assert_eq!(news(&asks), (true, true));
+        assert_eq!(news(&asks), (false, false));
+        asks.lock().close("a1", true);
+        asked(&asks, "a2", "confirm");
+        assert_eq!(news(&asks), (true, true));
+        // Nobody watches any more.
+        asks.lock().open[0].waits = false;
+        assert_eq!(news(&asks), (false, true));
     }
 
     #[tokio::test]

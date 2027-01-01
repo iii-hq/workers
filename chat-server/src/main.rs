@@ -70,6 +70,7 @@ async fn run(cli: Cli) -> Result<()> {
     let door = Door::new(iii.clone(), Arc::new(service), config.host_can_chat);
     door::register(&door);
     let _reload = configuration::follow(&iii, &door);
+    door::follow_people(door.clone());
     door::follow_team(door);
     tracing::info!(folder = %folder.display(), "chat-server ready");
 
