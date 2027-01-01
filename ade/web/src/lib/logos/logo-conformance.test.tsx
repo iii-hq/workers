@@ -58,13 +58,13 @@ describe('one set of logos', () => {
         'components/projects/ProjectDot.tsx',
         'components/ui/Annotations.tsx',
         'components/ui/BrandLogo.tsx',
+        'components/ui/InlineFileMark.tsx',
         'components/ui/ObserverIcon.tsx',
         'components/ui/SplitBar.tsx',
         'components/ui/Wordmark.tsx',
         // The markup of a worker's icon, checked and never drawn.
         'lib/harnesses.ts',
         'lib/provider-icon.ts',
-        'lib/markdown.tsx',
       ]),
     ).toEqual([])
   })

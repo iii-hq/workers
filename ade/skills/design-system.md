@@ -168,8 +168,13 @@ Ligatures are off on every mono/code surface (`liga clig calt dlig 0`). Do not a
 
 The conversation transcript and composer use Inter explicitly, including function-call descriptions;
 file paths and semantic code retain their mono stacks. The reading surface is a local
-exception to compact chrome: 14px prose at 1.8 line height (16px on phones), 13px agent
-identity, 11–12px metadata, a 760px reading width, 22px user bubbles and a 20px composer.
+exception to compact chrome, with T3 Code's measures: 14px prose at 1.625 line height, on
+phones too (in rem, so it follows the browser's text size), headings of 20, 18, 16 and 14px,
+code at 13px on 1.375 that wraps, 13px agent identity, 11–12px metadata, a 736px reading width
+(`--chat-column`, which Settings can widen) and an 18px composer. A message of the person is a
+bubble with 12px padding and 16px corners; the corners between two of them in a row are 6px.
+Rows are 16px apart (`--chat-stack-gap`), two messages of the person 4px. The composer's own
+text never goes under 16px on a phone: iOS zooms the page below that.
 Its neutral material ramp is scoped by `.conversation-surface`; other workspace panels
 keep their existing tokens.
 

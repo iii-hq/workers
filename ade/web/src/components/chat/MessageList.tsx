@@ -11,6 +11,7 @@ import {
   type TouchEvent,
   type UIEvent,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -59,11 +60,17 @@ import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
+import {
+  isSummaryPrompt,
+  SideChatQuotesContext,
+  splitQuotedMessage,
+} from '@/lib/chat-aside'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import {
   assistantCopyText,
   functionCallsByAssistant,
 } from '@/lib/function-call-copy'
+import { splitMessageBlocks } from '@/lib/message-blocks'
 import {
   entryIdOfMessage,
   notificationBindingId,
@@ -72,8 +79,10 @@ import {
 import {
   assistantHeaderIds,
   changedFilesFromCalls,
+  lastReplies,
   turnDurationMs,
 } from '@/lib/turn-summary'
+import { useExtMessageBlockRenderers } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
 import type {
   Conversation,
@@ -86,6 +95,7 @@ import { withChecklistMarkers } from './checklist/checklist'
 import { hasComposerHandoff } from './composer-handoff'
 import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
+import { LetGoOfEndContext } from './FoldedText'
 import { functionCallGroups } from './function-call-groups'
 import { imageZoomTarget } from './image-zoom-target'
 import { Message, type SpawnTaskContext } from './Message'
@@ -118,12 +128,13 @@ import {
   isHistoryPrepend,
   isLiveRow,
   isObserverFireRow,
-  isProseRow,
+  isOwnMessageRow,
   measureRowSlot,
   observeNonEmptyRect,
   rowIndexByEntryId,
   rowSlot,
   rowsWithSpacers,
+  spaceAbove,
   topLevelRowKey,
   useSelectedRowKeys,
   WINDOW_MIN_ROWS,
@@ -158,6 +169,8 @@ interface MessageListProps {
   /** User message that began the active turn; keeps elapsed time across gaps. */
   turnKey?: string
   density?: 'route' | 'dock'
+  /** A chat beside another one. */
+  sideChat?: boolean
   /** Rendered at the top of the transcript scroller, above the messages, so
  it scrolls away with them instead of unmounting. When given it replaces
  the `EmptyState` on an empty transcript (landing demo); `null` asks for
@@ -355,8 +368,10 @@ interface LiveTimelineRowProps {
   rowRef?: Ref<HTMLDivElement>
   rowIndex?: number
   /** Sibling spacing, from the row model: the neighbor may not be mounted. */
-  beforeGroup?: boolean
-  afterProse?: boolean
+  space?: number
+  /** The person's own message, with another one of theirs next to it. */
+  afterOwn?: boolean
+  beforeOwn?: boolean
   afterObserverFire?: boolean
 }
 
@@ -368,8 +383,9 @@ function LiveTimelineRow({
   className,
   rowRef,
   rowIndex,
-  beforeGroup,
-  afterProse,
+  space,
+  afterOwn,
+  beforeOwn,
   afterObserverFire,
 }: LiveTimelineRowProps) {
   const [present, setPresent] = useState(!animate)
@@ -387,8 +403,9 @@ function LiveTimelineRow({
     <div
       ref={rowRef}
       data-index={rowIndex}
-      data-before-group={beforeGroup ? '' : undefined}
-      data-after-prose={afterProse ? '' : undefined}
+      data-space-above={space}
+      data-after-own={afterOwn ? '' : undefined}
+      data-before-own={beforeOwn ? '' : undefined}
       data-after-observer-fire={afterObserverFire ? '' : undefined}
       data-message-row={messageRow}
       data-presence={present ? 'present' : 'entering'}
@@ -396,6 +413,7 @@ function LiveTimelineRow({
       style={
         {
           '--chat-entry-delay': `${Math.min(staggerIndex, 4) * 40}ms`,
+          '--space-above': space === undefined ? undefined : `${space}rem`,
         } as CSSProperties
       }
     >
@@ -559,6 +577,7 @@ export function MessageList({
   turnVisualPhase = 'idle',
   turnKey,
   density = 'route',
+  sideChat = false,
   header,
   startedBy,
   onResolveApproval,
@@ -632,6 +651,11 @@ export function MessageList({
     () => functionCallsByAssistant(rawMessages),
     [rawMessages],
   )
+  const isWorking = turnVisualPhase !== 'idle'
+  const lines = useMemo(
+    () => lastReplies(rawMessages, isWorking),
+    [rawMessages, isWorking],
+  )
   // A turn names its agent and model once, on its first reply.
   const headerIds = useMemo(
     () => assistantHeaderIds(messages, agentName),
@@ -687,6 +711,8 @@ export function MessageList({
   // sandbox-code-runner's runtime_id) has to cover this exit too — see
   // function-call-copy.ts.
   const renderers = useFunctionCallRenderers()
+  const blockRenderers = useExtMessageBlockRenderers()
+  const sideQuotes = useContext(SideChatQuotesContext)
   const redactFor = (functionId: string) => rawRedactor(renderers, functionId)
 
   // Read optionally so isolated renders (Storybook) still work without the
@@ -862,6 +888,23 @@ export function MessageList({
         pinned: pinnedRowIndexes,
       }),
   })
+  const correctedRef = useRef(false)
+  /** The list has just been put in its place with the drawn rows as they are
+   *  now. Without this, one that changed right before would be reported after
+   *  it, and corrected for a second time. */
+  const takeHeights = useCallback(() => {
+    correctedRef.current = true
+    for (const node of virtualizer.elementsCache.values()) {
+      // None in a pane that isn't shown: what is known of the row stays.
+      const { height } = node.getBoundingClientRect()
+      if (!node.isConnected || height === 0) continue
+      virtualizer.resizeItem(
+        virtualizer.indexFromElement(node),
+        rowSlot(node, height),
+      )
+    }
+    correctedRef.current = false
+  }, [virtualizer])
   // Keep what a paused reader sees still when a row above them changes height.
   // While following, the tail loop owns the offset. Live rects, because
   // `item.start` is stale until the next render while each correction in this
@@ -874,6 +917,7 @@ export function MessageList({
     instance,
   ) => {
     if (tailStateRef.current !== 'paused') return false
+    if (correctedRef.current) return false
     const rect = instance.elementsCache.get(item.key)?.getBoundingClientRect()
     const top = instance.scrollElement?.getBoundingClientRect().top
     if (!rect || top === undefined) return false
@@ -1368,9 +1412,12 @@ export function MessageList({
           container.scrollHeight,
         ),
       )
+      // Also a row that changed with the page: the first reply hands its
+      // agent's name to an older one.
+      takeHeights()
     }
     recordScrollMetrics(container)
-  }, [rawMessages, recordScrollMetrics, writeScrollTop])
+  }, [rawMessages, recordScrollMetrics, takeHeights, writeScrollTop])
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return
     const container = containerRef.current
@@ -1679,6 +1726,7 @@ export function MessageList({
     transitionTailState,
   ])
 
+  const waitingSpace = spaceAbove(flatRows.at(-1), 'waiting')
   if (
     messages.length === 0 &&
     header === undefined &&
@@ -1704,22 +1752,41 @@ export function MessageList({
     )
   }
 
-  const listPad =
-    density === 'dock'
-      ? 'px-3 py-5 @2xl:px-4 @2xl:py-6'
-      : 'px-3 py-5 @2xl:px-6 @2xl:py-7 @5xl:px-9 @5xl:py-8'
+  const listPad = sideChat
+    ? 'px-3 pt-(--chat-list-top) pb-5 @2xl:px-4 @2xl:pb-6'
+    : 'px-3 pt-(--chat-list-top) pb-5 @2xl:px-12 @2xl:pb-6'
 
+  // Two bubbles stand close when nothing is drawn between them: no quote over
+  // the second, no worker's blocks and no upload under the first. A message of
+  // only blocks, or the line that a summary was asked for, has no bubble.
+  const bubbleOf = (flat: FlatTimelineRow | undefined) => {
+    if (!isOwnMessageRow(flat)) return null
+    const { content, attachments, upload } = flat.message
+    if (sideChat && isSummaryPrompt(content)) return null
+    const quoted = sideQuotes
+      ? splitQuotedMessage(content, sideQuotes.quotes)
+      : null
+    const { prose, blocks } = splitMessageBlocks(
+      quoted ? quoted.rest : content,
+      blockRenderers,
+    )
+    if (prose.trim() === '' && !attachments?.length) return null
+    return { first: !quoted, last: !upload && blocks.length === 0 }
+  }
+  const joined = (
+    above: FlatTimelineRow | undefined,
+    below: FlatTimelineRow | undefined,
+  ): boolean =>
+    bubbleOf(above)?.last === true && bubbleOf(below)?.first === true
   const measureRow = windowed ? virtualizer.measureElement : undefined
   const renderFlatRow = (flat: FlatTimelineRow, index: number) => {
-    const beforeGroup =
-      isProseRow(flat) && flatRows[index + 1]?.kind === 'activity-group'
     if (flat.kind === 'activity-group') {
       return (
         <LiveTimelineRow
           key={flat.key}
           rowRef={measureRow}
           rowIndex={index}
-          afterProse={isProseRow(flatRows[index - 1])}
+          space={spaceAbove(flatRows[index - 1], flat)}
           messageRow={flat.key}
           // Activity children own their stagger; animating the whole
           // group too would double-transform rich worker surfaces.
@@ -1768,7 +1835,7 @@ export function MessageList({
           key={flat.key}
           rowRef={measureRow}
           rowIndex={index}
-          beforeGroup={beforeGroup}
+          space={spaceAbove(flatRows[index - 1], flat)}
           messageRow={flat.key}
           animate={!reducedMotion && livePresentationKeys.has(summary.id)}
           staggerIndex={flat.staggerIndex}
@@ -1779,7 +1846,8 @@ export function MessageList({
             agentName={agentName}
             showHeader={headerIds.has(summary.id)}
             turnDurationMs={turnDurationMs(messages, summary.id)}
-            changedFiles={changedFilesFromCalls(calls ?? [])}
+            changedFiles={changedFilesFromCalls(lines.get(summary.id) ?? [])}
+            showLine={lines.has(summary.id)}
             revealOnMount={
               !reducedMotion && livePresentationKeys.has(summary.id)
             }
@@ -1804,7 +1872,9 @@ export function MessageList({
         key={flat.key}
         rowRef={measureRow}
         rowIndex={index}
-        beforeGroup={beforeGroup}
+        space={spaceAbove(flatRows[index - 1], flat)}
+        afterOwn={joined(flatRows[index - 1], flat)}
+        beforeOwn={joined(flat, flatRows[index + 1])}
         afterObserverFire={
           isObserverFireRow(flat) && isObserverFireRow(flatRows[index - 1])
         }
@@ -1836,9 +1906,10 @@ export function MessageList({
           }
           changedFiles={
             m.role === 'assistant'
-              ? changedFilesFromCalls(calls ?? [])
+              ? changedFilesFromCalls(lines.get(m.id) ?? [])
               : undefined
           }
+          showLine={lines.has(m.id)}
           revealOnMount={
             !reducedMotion &&
             m.role === 'assistant' &&
@@ -1887,7 +1958,13 @@ export function MessageList({
           listPad,
         )}
         onScroll={handleScroll}
-        onClickCapture={pinInteractedRow}
+        onClickCapture={(event) => {
+          pinInteractedRow(event)
+          // To a footnote or a heading: a reply that grows stays where it is.
+          if ((event.target as Element).closest('a[href^="#"]')) {
+            pauseTailFollow()
+          }
+        }}
         onFocusCapture={pinInteractedRow}
         onClick={(event) => {
           if (event.defaultPrevented) return
@@ -1921,7 +1998,7 @@ export function MessageList({
       >
         <div
           ref={contentRef}
-          className="chat-message-stack mx-auto flex max-w-180 flex-col gap-y-6 @2xl:gap-y-8"
+          className="chat-message-stack mx-auto flex flex-col"
         >
           {header}
           {history && messages.length > 0 ? (
@@ -1932,18 +2009,29 @@ export function MessageList({
               onLoadOlder={onLoadOlder}
             />
           ) : null}
-          {virtualItems
-            ? rowsWithSpacers(
-                virtualItems,
-                virtualizer.getTotalSize(),
-                (index) => renderFlatRow(flatRows[index], index),
-                (key, slot) => <TranscriptSpacer key={key} slot={slot} />,
-              )
-            : flatRows.map(renderFlatRow)}
+          <LetGoOfEndContext value={pauseTailFollow}>
+            {virtualItems
+              ? rowsWithSpacers(
+                  virtualItems,
+                  virtualizer.getTotalSize(),
+                  (index) => renderFlatRow(flatRows[index], index),
+                  (key, slot) => <TranscriptSpacer key={key} slot={slot} />,
+                )
+              : flatRows.map(renderFlatRow)}
+          </LetGoOfEndContext>
           {waitingMounted ? (
             <div
               className="chat-waiting-slot"
               data-active={Boolean(isThinking)}
+              data-space-above={waitingSpace}
+              style={
+                {
+                  '--space-above':
+                    waitingSpace === undefined
+                      ? undefined
+                      : `${waitingSpace}rem`,
+                } as CSSProperties
+              }
               aria-hidden={!isThinking}
               inert={!isThinking ? true : undefined}
             >
@@ -1970,7 +2058,7 @@ export function MessageList({
             openingIndicator ? 'opacity-100' : 'opacity-0',
           )}
         >
-          <ConversationSkeleton />
+          <ConversationSkeleton sideChat={sideChat} />
         </div>
       ) : null}
       {tailState === 'paused' ? (

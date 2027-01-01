@@ -12,6 +12,7 @@ import {
 } from 'lexical'
 import type { JSX, RefObject } from 'react'
 import { cn } from '@/lib/utils'
+import { ContextChip, ContextChipLabel } from '../mentions/ContextChip'
 import { usePillSelection } from './use-pill-selection'
 
 export type SerializedFunctionMentionNode = Spread<
@@ -138,13 +139,8 @@ interface PillProps {
 }
 
 /**
- * The inserted-token visual. ƒ icon in accent, function id in ink, on a
- * panel background. Rectilinear; no rounded corners; monospace; tight
- * inline-block sizing so it flows with text. When `selected` is true the
- * border swaps to accent and the surface lifts one step to `paper-2` — same
- * 1px footprint, no layout shift. No DOM-level click handler lives here;
- * the Lexical wrapper drives selection via `CLICK_COMMAND` so the pill
- * stays a static, accessible inline element in both editor and markdown.
+ * A function as a chip: ƒ and its id in the colour of functions. No click
+ * handler of its own; the message box drives selection.
  */
 export function FunctionMentionPill({
   functionId,
@@ -152,24 +148,19 @@ export function FunctionMentionPill({
   pillRef,
 }: PillProps) {
   return (
-    <span
+    <ContextChip
       ref={pillRef}
+      kind="function"
+      selected={selected}
       contentEditable={false}
       data-function-id={functionId}
-      className={cn(
-        'inline-flex items-center gap-1 px-1.5 h-5 -mt-0.5 rounded-xs align-middle font-mono text-body text-ink select-none transition-colors',
-        selected ? 'bg-surface-selected cursor-pointer' : 'bg-surface',
-        pillRef && 'cursor-pointer',
-      )}
+      className={cn('select-none', pillRef && 'cursor-pointer')}
     >
-      <span
-        aria-hidden
-        className="text-accent-ink font-semibold italic leading-none"
-      >
+      <span aria-hidden className="pe-0.5 font-semibold italic">
         ƒ
       </span>
-      <span className="leading-none">{functionId}</span>
-    </span>
+      <ContextChipLabel>{functionId}</ContextChipLabel>
+    </ContextChip>
   )
 }
 

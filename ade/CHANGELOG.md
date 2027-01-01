@@ -35,6 +35,17 @@
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
+- **The chat is easier to read.** Text, headings, lists, tables and code have T3 Code's sizes and
+  spaces, and what belongs together stands together. Text follows the size set in the browser.
+- **Code wraps** instead of running out of the block, with a button per block to switch it off.
+  The language and the buttons stay in view while a long block scrolls by.
+- **A long message of yours folds** to its first lines, with "Show full message" to open it.
+- **The time, the copy and the changed files stand once per turn,** under its last reply, when the
+  agent is done. Every reply on the way had a line of its own.
+- **What a message names stands out as in T3 Code.** Files, folders, skills, functions and chats are
+  coloured names with their symbol instead of grey boxes; a file is called by its short name, with
+  its path in the tooltip. Links are blue. Inline code, quotes, tables and the colours in code
+  blocks take T3 Code's values.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
@@ -89,6 +100,27 @@
 
 ### Added
 
+- GitHub's notes (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` and
+  `[!CAUTION]`) are drawn as notes with their name and a colour, where a reply or
+  a Markdown file showed a quote that starts with the marker.
+- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
+  words stay as its title only until then (`title_by: "client"`).
+- A code block that says which file it is from (```` ```ts src/app.ts ````) shows the file's name and
+  symbol over the code, and a click opens the file, at the lines it names (`src/app.ts:12-20`).
+- **Search says why it found a chat by its pull request or branch.** With no message to show, the
+  palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
+  that finds chats by them.
+- **Menu opacity in Settings, Appearance.** Menus and popovers can let the page shine through, from solid,
+  which stays the default, down to 40 %. The settings say from where on quiet text can be hard to read.
+  Dialogs, approvals, the composer and a menu that takes a key stay solid; so do all with more contrast, or when the device asks
+  for less transparency.
+- **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
+  (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
+  wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
+  has a reset. Nothing changes until something is chosen.
+- **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
+  “Morning check”", from the `started_by` the harness records for a worker's send. A saved
+  schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **A Claude Code session that starts in a terminal can go on in the chat.** Above the usage at the
   end of the chat list, the ADE says that Claude Code is open in a terminal, with what the session is
   about, and asks once: **Continue here** opens it as a chat, **Not now** leaves it. With the list
@@ -101,14 +133,6 @@
   back), and works as one that began in the console. A session still open in a terminal shows in the
   chat as it goes; type `/bg` there to go on with that same session from the chat. Turn the box off
   to import a copy, as before.
-- **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
-  “Morning check”", from the `started_by` the harness records for a worker's send. A saved
-  schedule's own chat is listed with the person's chats; other automation keeps to its filter.
-- **Search says why it found a chat by its pull request or branch.** With no message to show, the
-  palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
-  that finds chats by them.
-- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
-  words stay as its title only until then (`title_by: "client"`).
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
   or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
   next key saved that over the newer text.
@@ -116,6 +140,10 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **Line breaks, raised numbers and parts that fold in a reply.** A reply that uses `<br>` in a
+  table, `<sup>`, `<sub>`, `<kbd>`, `<mark>`, `<b>`, `<i>`, `<u>`, `<code>` or `<details>` shows
+  them drawn; until now the tags stood there as text. Only these, never with an attribute: every
+  other tag stays text.
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
   words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
   The X on its row discards it, with five seconds to undo.
@@ -149,6 +177,8 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- A Markdown block in a reply (a README, a prompt, the text of a pull request) has an eye in its head
+  that shows it as the finished text.
 - **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
@@ -209,6 +239,7 @@
 - "Approve always" on a sub-agent's call is stored in the sub-agent's chat, so it stops asking there.
   It was stored in the open chat. In any chat, the rule is stored once the approved call is over. If it
   can't be stored, the chat says so: the call was approved, and the function asks again.
+- An empty line in a code block is drawn again; the lines around it stood together.
 - **An answer to an approval is for the request on the card.** The console sends which request it
   shows, so an answer that comes late, when the call was answered elsewhere or waits for something
   else by then, changes nothing. The card says so, and "approve always" then stores no rule. An open
@@ -219,6 +250,9 @@
   used no row yet, they answer the only waiting call.
 - "Next message" and "Previous message" reach every call of a group. They stopped at its first one.
   "Expand or collapse" and "Copy" act on the call in focus, not on the first of its group.
+- **Light and dark change in one frame.** Buttons, fields, chosen rows and an open menu kept the old
+  colours and faded for a moment on a page that had changed already. The same for the contrast, and
+  when the device changes by itself.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -239,6 +273,8 @@
 - **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
+- A link in a reply that leads nowhere (`[Note](obsidian://…)`, `[Note]()`) is text. It looked like
+  a link, and a click opened the console a second time in a new tab.
 - **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
   after a save whose answer got lost, a message stayed in the session as an unsent draft and was
   back in the composer after a reload.
@@ -260,6 +296,9 @@
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
+- A footnote's number in a reply leads to the note and back again, and a link to
+  a heading leads to the heading. Each of them opened a second console in a new
+  tab.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
