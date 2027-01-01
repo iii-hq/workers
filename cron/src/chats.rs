@@ -1,5 +1,6 @@
-//! One observer per event for the worker. A chat's waiters hear only that it
-//! may have changed. Each asks the harness what that means for its own run.
+//! One observer per event for the worker. Runs listen for their own chat.
+//! A model can be shared across chats, so all schedules waiting for a model
+//! hear of a change. Each asks the harness what it means for its own run.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -11,7 +12,7 @@ use iii_sdk::{Capture, IIIClient, Observed, ObserverHandle, RegisterFunction, So
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
 pub(crate) const FIRST_LOOK: Duration = Duration::from_secs(5);
@@ -25,6 +26,12 @@ const EVENTS: [&str; 5] = [
     "session::on-deleted",
 ];
 
+const MODEL_EVENTS: [&str; 3] = [
+    "harness::accounts::on-changed",
+    "router::provider::on-changed",
+    "harness::usage-limits::on-changed",
+];
+
 #[derive(Deserialize, JsonSchema)]
 struct Chat {
     session_id: String,
@@ -33,7 +40,10 @@ struct Chat {
 type Listeners = HashMap<String, Vec<Arc<Notify>>>;
 
 #[derive(Clone, Default)]
-pub struct ChatChanges(Arc<Mutex<Listeners>>);
+pub struct ChatChanges {
+    listeners: Arc<Mutex<Listeners>>,
+    models: watch::Sender<()>,
+}
 
 impl ChatChanges {
     pub(crate) fn register(&self, iii: &IIIClient) -> (FunctionRef, Vec<ObserverHandle>) {
@@ -41,21 +51,37 @@ impl ChatChanges {
         let target = iii.register_function(
             TARGET,
             RegisterFunction::new(move |event: Observed<Value, Chat>| {
-                if let Some(chat) = event.output {
+                if MODEL_EVENTS.contains(&event.function_id.as_str()) {
+                    changes.model_changed();
+                } else if let Some(chat) = event.output {
                     changes.signal(&chat.session_id);
                 }
                 Ok::<_, Error>(())
             })
-            .description("Internal: asks runs waiting on this chat to check it again.")
+            .description("Internal: asks schedules waiting on a chat or model to check again.")
             .metadata(json!({ "internal": true })),
         );
-        let observers =
-            EVENTS.map(|id| iii.observe(Source::function(id).capture([Capture::Output]), TARGET));
-        (target, observers.into())
+        let chats = EVENTS.map(|id| Source::function(id).capture([Capture::Output]));
+        // The model can be shared across chats. No event payload is needed.
+        let models = MODEL_EVENTS.map(|id| Source::function(id).capture([]));
+        let observers = chats
+            .into_iter()
+            .chain(models)
+            .map(|source| iii.observe(source, TARGET))
+            .collect();
+        (target, observers)
+    }
+
+    pub(crate) fn model_changed(&self) {
+        self.models.send_replace(());
+    }
+
+    pub(crate) fn models(&self) -> watch::Receiver<()> {
+        self.models.subscribe()
     }
 
     fn listeners(&self) -> MutexGuard<'_, Listeners> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.listeners.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn signal(&self, session_id: &str) {

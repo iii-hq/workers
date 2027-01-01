@@ -5,16 +5,19 @@
 //! nothing is claimed. The fires after it join it there.
 //!
 //! **One run is owed.** A task of the schedule's own looks when the time comes,
-//! and once a minute before that: the limit may be lifted early. The run is
+//! on news of a change, and less and less often in between. The run is
 //! claimed as any other, by the compare-and-set that ends the wait, so a
 //! restart in between finds the one or the other.
 
 use tokio::sync::oneshot;
 
+mod checks;
+
 use super::*;
 use crate::definition::Work;
 use crate::log::Waiting;
 use crate::ready::{self, Answer, Wait};
+use checks::Checks;
 
 /// How long until the next try when nobody names a time, from the first one on,
 /// in minutes. The last one again and again.
@@ -91,28 +94,6 @@ pub(super) fn joined(
     begins: Option<Waiting>,
 ) -> Option<Log> {
     log.held(at, gap(definition, log, instant(at - 1)), begins)
-}
-
-/// When a schedule that waits `until` then looks next: a moment after that, or
-/// at the next whole minute, which may be before. `turn` is how long it leaves
-/// to the ones that waited longer. Did it look since its time came, and could
-/// not start, the minute counts.
-fn next_look(
-    until: DateTime<Utc>,
-    turn: TimeDelta,
-    looked: DateTime<Utc>,
-    now: DateTime<Utc>,
-    patience: &Patience,
-) -> DateTime<Utc> {
-    let every = patience.look.num_milliseconds().max(1);
-    let past = now.timestamp_millis().rem_euclid(every);
-    let minute = now + TimeDelta::milliseconds(every - past) + turn;
-    let due = until + patience.after;
-    // Between the two the chats at the same limit carry on: they go first.
-    if due <= looked || minute < until {
-        return minute;
-    }
-    due.max(now) + turn
 }
 
 impl Keeper {
@@ -222,27 +203,36 @@ impl Keeper {
     /// and looks before anything else: what it runs, or where, may be another by
     /// now.
     pub(super) fn keep_waiting(self: &Arc<Self>, entry: &Arc<Entry>, at_once: bool) {
+        let mut clock = lock(&entry.waits);
         if entry.log().waiting.is_none() {
             return;
         }
-        let mut clock = lock(&entry.waits);
         // It goes on: started over by each fire that joins, it would never come
         // to look.
         if !at_once && clock.task.is_some() {
             return;
         }
         clock.nth += 1;
-        let task = tokio::spawn(self.clone().wait_out(entry.clone(), clock.nth, at_once));
+        let checks = Checks::new(self.bus.chat_changes(), &self.patience);
+        let task = tokio::spawn(
+            self.clone()
+                .wait_out(entry.clone(), clock.nth, at_once, checks),
+        );
         if let Some(before) = clock.task.replace(task) {
             before.abort();
         }
     }
 
     /// Looks again and again whether the run can start, until nothing is owed.
-    async fn wait_out(self: Arc<Self>, entry: Arc<Entry>, nth: u64, mut at_once: bool) {
+    async fn wait_out(
+        self: Arc<Self>,
+        entry: Arc<Entry>,
+        nth: u64,
+        mut at_once: bool,
+        mut checks: Checks,
+    ) {
         // Every schedule is there before they are put in a line.
         drop(self.membership.lock().await);
-        let mut looked = DateTime::<Utc>::MIN_UTC;
         loop {
             let waiting = entry.log().waiting.clone();
             let Some(waiting) = waiting.filter(|_| !entry.is_deleted()) else {
@@ -253,11 +243,10 @@ impl Keeper {
             };
             if !at_once {
                 let until = instant(waiting.until.unwrap_or_default());
-                let turn = self.turn_after(&self.longer(&entry, &waiting));
-                let next = next_look(until, turn, looked, Utc::now(), &self.patience);
-                let _ = sleep_until(Utc::now, next).await;
+                let turn = || self.turn_after(&self.longer(&entry, &waiting));
+                checks.wait(Utc::now, until, turn, &self.patience).await;
             }
-            looked = Utc::now();
+            checks.looked = Utc::now();
             let (keeper, entry) = (self.clone(), entry.clone());
             let (clock, done) = oneshot::channel();
             // On its own: a clock that starts over does not stop a claim, or
@@ -358,7 +347,7 @@ impl Keeper {
             // The time it was told stands: the harness may be restarting too.
             Answer::Unknown => waiting.until.is_none_or(|until| until <= now_ms()),
             Answer::Wait(wait) => {
-                // Not written: it asks again in a minute.
+                // Not written: the next check asks again.
                 let _ = self
                     .write_log(entry, on_disk, |definition, log| {
                         if definition.target != target {
@@ -413,29 +402,5 @@ mod tests {
         assert_eq!(put_off(&told, &named, now), None);
         let after = put_off(&told, &unnamed, now + 7).unwrap();
         assert_eq!(after.until, Some(now + 7 + 2 * MINUTE));
-    }
-
-    #[test]
-    fn it_looks_every_minute_and_a_moment_after_its_time() {
-        let patience = Patience::default();
-        let at = |ms: i64| instant(1_700_000_040_000 + ms);
-        let never = DateTime::<Utc>::MIN_UTC;
-        let look = |until: i64, turn: i64, looked: DateTime<Utc>, now: i64| {
-            let turn = TimeDelta::seconds(turn);
-            let next = next_look(at(until), turn, looked, at(now), &patience);
-            (next - at(0)).num_milliseconds()
-        };
-        assert_eq!(at(0).timestamp() % 60, 0);
-        // Long before: the next whole minute, one after the other.
-        assert_eq!(look(10 * MINUTE, 0, never, 20_000), MINUTE);
-        assert_eq!(look(10 * MINUTE, 6, never, 20_000), MINUTE + 6_000);
-        // The minute it is due, it leaves the first moment to the chats.
-        assert_eq!(look(MINUTE, 0, never, 20_000), MINUTE + 10_000);
-        assert_eq!(look(MINUTE, 6, never, 20_000), MINUTE + 16_000);
-        // Its time passed while nothing ran: now, one after the other.
-        assert_eq!(look(-MINUTE, 0, never, 20_000), 20_000);
-        assert_eq!(look(-MINUTE, 6, never, 20_000), 26_000);
-        // It looked, and State did not answer.
-        assert_eq!(look(0, 0, at(10_500), 11_000), MINUTE);
     }
 }
