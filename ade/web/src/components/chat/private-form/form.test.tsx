@@ -410,7 +410,7 @@ describe('private form', () => {
     await type('abc')
     expect(button('Save').disabled).toBe(true)
     expect(pane.textContent).toContain('Until this chat is deleted')
-    expect(pane.querySelectorAll('input:not([type=hidden])')).toHaveLength(1)
+    expect(pane.querySelectorAll('input:not([aria-hidden])')).toHaveLength(1)
     for (const words of [
       'password of “shop”',
       'db.example',
