@@ -118,6 +118,7 @@ browser::sessions::stop  each time
 browser::sessions::take  each time
 browser::snapshot  each time
 browser::stealthy-fetch  each time
+browser::steps::read  each time
 browser::stream::answer  each time
 browser::stream::renew  each time
 browser::stream::start  each time
@@ -174,6 +175,7 @@ claude-code::background::list  asks
 claude-code::background::on-changed  asks
 claude-code::background::read  asks
 claude-code::background::stop  asks
+claude-code::harness::adopt  asks
 claude-code::harness::answer  asks
 claude-code::harness::cancel  asks
 claude-code::harness::commands  asks
@@ -190,6 +192,9 @@ claude-code::permissions::remove  each time
 claude-code::permissions::retry-relay  asks
 claude-code::sessions::list  asks
 claude-code::terminal::needs  asks
+claude-code::terminals::list  asks
+claude-code::terminals::on-changed  asks
+claude-code::terminals::set  asks
 code-runner::inject-guidance  each time
 code-runner::register_function  each time
 code-runner::run  each time
@@ -363,6 +368,7 @@ harness::chat-settings::set  never
 harness::compact  never
 harness::context-items  asks
 harness::context-policy  asks
+harness::context-widgets  asks
 harness::delete-session-tree  each time
 harness::delete-session-tree-status  each time
 harness::folders::delete  never
@@ -403,6 +409,11 @@ harness::on-ask-relay  asks
 harness::on-ask-settled  asks
 harness::on-needs-you  asks
 harness::on-session-tree-deletion  asks
+harness::outside::answer  asks
+harness::outside::asked  asks
+harness::outside::call  asks
+harness::outside::feed  asks
+harness::outside::judge  asks
 harness::projects::assign  never
 harness::projects::create  never
 harness::projects::delete  never
@@ -539,6 +550,9 @@ provider::anthropic::stream  each time
 provider::claude-code::abort  each time
 provider::claude-code::auth::status  each time
 provider::claude-code::count_tokens  each time
+provider::claude-code::install  each time
+provider::claude-code::install::on-changed  each time
+provider::claude-code::install::status  each time
 provider::claude-code::on_router_ready  each time
 provider::claude-code::refresh_models  each time
 provider::claude-code::stream  each time
@@ -954,6 +968,19 @@ tmux::windows::kill  each time
 tmux::windows::move  each time
 tmux::windows::rename  each time
 tmux::windows::select  each time
+widget::call  asks
+widget::feed  asks
+widget::native-ui  asks
+widgets::guide  read
+widgets::keep  asks
+widgets::list  read
+widgets::on-change  asks
+widgets::on-event  asks
+widgets::open  asks
+widgets::read  read
+widgets::remove  each time
+widgets::report  asks
+widgets::write  asks
 worktree::claim  asks
 worktree::create  asks
 worktree::get  read
