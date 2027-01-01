@@ -5,7 +5,6 @@ import {
   type Host,
   IconButton,
   List,
-  type ObserveSource,
   PageBody,
   PageHeader,
   PageMain,
@@ -34,19 +33,23 @@ import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
 import { ChevronLeft, Clock, Plus, RefreshCw, Sparkles, X } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  allowScheduleCalls,
+  type AskedSchedule,
   createSchedule,
   type FunctionSummary,
   listAllSchedules,
   listFunctions,
   listSystemCronObservers,
   ON_TICK_FN,
+  releaseScheduleCalls,
+  schedulesBefore,
   removeSessionCronTask,
   resolveModel,
   SCHEDULE_SESSION_METADATA,
+  type Sent,
   type SessionCronTask,
   type SystemCronObserver,
   sendToSession,
+  subscribe,
   waitForSchedule,
 } from '../lib/api'
 import { nextCronRun } from '../lib/cron'
@@ -89,29 +92,6 @@ type Inspector =
   | null
 
 let mountSequence = 0
-
-/** Observe a function with a browser-local handler, following the console's
-    own convention: `on()` registers under `<fn>::<browserId>`, so the observer
-    must target that id, and the observer is disposed before the handler. */
-function subscribe<T>(
-  host: Host,
-  handlerId: string,
-  source: ObserveSource,
-  onEvent: (event: T) => void,
-): () => void {
-  const offHandler = host.iii.on<T>(handlerId, onEvent)
-  const offObserver = host.iii.observe(
-    source,
-    `${handlerId}::${host.iii.browserId}`,
-  )
-  return () => {
-    try {
-      offObserver()
-    } finally {
-      offHandler()
-    }
-  }
-}
 
 /** Starting points under the empty composer: a short label, and the
     sentence it puts in the field for the user to adjust. */
@@ -156,12 +136,9 @@ export function CronSchedulesPage({
   const [statusFilter, setStatusFilter] = useState<Filter>('all')
   const { ref: layoutRef, narrow } = useContainerNarrow({ below: 760 })
   const [now, setNow] = useState(() => new Date())
-  /** The schedule session a send is waiting on. `harness::send` resolves only
-      when the whole turn is done, so following its answer would leave the
-      operator on an unrelated chat for the length of a turn.
-      `session::on-created` is called as soon as the session exists, which is both
-      the moment worth following and the last moment before the turn's first
-      call meets the approval gate. */
+  /** The schedule session a send is waiting on. `session::on-created` is called
+      as soon as the session exists, before `harness::send` answers: the moment
+      to open its chat. */
   const awaitedSession = useRef<{ title: string; since: number } | null>(null)
 
   const instanceId = useRef(++mountSequence)
@@ -336,7 +313,6 @@ export function CronSchedulesPage({
           if (event.title !== awaited.title) return
           if ((event.created_at ?? 0) < awaited.since) return
           awaitedSession.current = null
-          void allowScheduleCalls(host, event.session_id)
           openConversationRef.current(event.session_id)
         },
       ),
@@ -364,7 +340,9 @@ export function CronSchedulesPage({
 
   /** "Sent" is not "scheduled": follow the schedule session's turn and say
       what came of it — the new row, or the agent's reason for not making it. */
-  const followSchedule = async (sessionId: string, request: number) => {
+  const followSchedule = async (sent: Sent, request: number, asked: AskedSchedule) => {
+    const { sessionId } = sent
+    void releaseScheduleCalls(host, sent, asked)
     setFeedback({
       tone: 'info',
       message: 'Creating the schedule in its own chat. It appears here once the agent has added it.',
@@ -411,12 +389,14 @@ export function CronSchedulesPage({
         : createSchedulePrompt(taskRequest)
 
       if (replacing) {
-        await sendToSession(host, replacing.sessionId, instruction, model)
+        const had = await schedulesBefore(host, replacing.sessionId)
+        const sent = await sendToSession(host, replacing.sessionId, instruction, model)
+        void releaseScheduleCalls(host, sent, { replaces: replacing.observerId, had })
         openConversation(replacing.sessionId)
       } else {
         const title = taskRequest.slice(0, 72)
         awaitedSession.current = { title, since: Date.now() }
-        const sessionId = await createSchedule(host, {
+        const sent = await createSchedule(host, {
           title,
           instruction,
           model,
@@ -424,12 +404,12 @@ export function CronSchedulesPage({
         // Usually the observer got there first; this covers a session-manager
         // that does not host session::on-created.
         awaitedSession.current = null
-        openConversation(sessionId)
+        openConversation(sent.sessionId)
         if (request !== sendRequest.current) return
         setComposer('')
         setReplacementTask(null)
         setSending(false)
-        await followSchedule(sessionId, request)
+        await followSchedule(sent, request, {})
         return
       }
       if (request !== sendRequest.current) return
@@ -461,28 +441,30 @@ export function CronSchedulesPage({
         once: false,
       }
       if (spec.maxFires) observation.lifecycle = { max_fires: spec.maxFires }
-      if (spec.delivery === 'call') {
-        observation.target = {
-          function_id: spec.functionId,
-          payload: spec.payload,
-          event_into: spec.eventInto || '/cron_event',
-        }
-      }
+      const given =
+        spec.delivery === 'call' ? { payload: spec.payload, event_into: spec.eventInto || '/cron_event' } : undefined
+      if (given) observation.target = { function_id: spec.functionId, ...given }
       const model = requireModel()
       if (!model) return
       awaitedSession.current = { title: spec.label, since: Date.now() }
-      const sessionId = await createSchedule(host, {
+      const target = spec.delivery === 'call' ? spec.functionId : undefined
+      const sent = await createSchedule(host, {
         title: spec.label,
         instruction: manualSchedulePrompt(observation),
         model,
-        target: spec.delivery === 'call' ? spec.functionId : undefined,
+        target,
       })
       awaitedSession.current = null
-      openConversation(sessionId)
+      openConversation(sent.sessionId)
       if (request !== sendRequest.current) return
       closeInspector()
       setSending(false)
-      await followSchedule(sessionId, request)
+      await followSchedule(sent, request, {
+        target,
+        expression: spec.expression,
+        maxFires: spec.maxFires || undefined,
+        given,
+      })
     } catch (error) {
       if (request !== sendRequest.current) return
       setFeedback({ tone: 'alert', message: errorMessage(error) })
