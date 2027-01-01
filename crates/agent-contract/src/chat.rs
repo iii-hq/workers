@@ -162,6 +162,10 @@ impl Suite<'_> {
             answers.next().is_none(),
             "more than one reply for this turn"
         );
+        self.finished_reply(row, expect)
+    }
+
+    pub(super) fn finished_reply(&self, row: &Value, expect: &str) -> Result<()> {
         ensure!(
             row["message"]["agent"] == self.id,
             "the reply needs the agent id"

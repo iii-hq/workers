@@ -57,7 +57,7 @@ calls `configuration::set` on its temporary engine.
 | slow | Keep working until Stop. Report cancelled before the harness's 15-second deadline. The runner sends the reply case again in the same chat. |
 | early_stop | Pause before startup. Use receipts to show one cancellation report and no delivery. |
 | steer | Take `next` in the running turn and reply with `expect`. Use receipts for delivery. Without steering, give `then` for the queued reply. |
-| race | End as `next` arrives. Use receipts. Supply `expect` for the first turn and `then` if queued. |
+| race | End as `next` arrives. Use receipts. Give the first reply in `expect` and the second in `then`. The message may join the turn or start the next one. Either way it arrives once and gets its reply. |
 | ask | Open a card. Receive `answer` and reply with `expect`. |
 | dismiss | Open a card. Continue after dismissal and reply with `expect`. |
 | ask_stop | Leave a card open until Stop. Close it. |

@@ -10,6 +10,7 @@ use std::fs;
 use tokio::time::{Duration, sleep, timeout};
 
 mod features;
+mod joined;
 mod lifecycle;
 mod takeover;
 
@@ -185,11 +186,18 @@ impl Suite<'_> {
             messages(&rows, "user") == [s.say.as_str(), s.next.as_str()],
             "a message went missing, repeated or arrived out of order"
         );
-        ensure!(
-            messages(&rows, "assistant").len() == count,
-            "wrong number of replies"
-        );
-        self.reply_row(&rows, &t.id, &s.expect)?;
+        if race && next.merged {
+            if s.then.is_empty() {
+                return Ok((Open, "add the expected second reply in then"));
+            }
+            for (row, expect) in joined::replies(&rows, &t.id)?.zip(s) {
+                self.finished_reply(row, expect)?;
+            }
+        } else {
+            let replies = messages(&rows, "assistant").len();
+            ensure!(replies == count, "expected {count} replies, got {replies}");
+            self.reply_row(&rows, &t.id, &s.expect)?;
+        }
         if !next.merged {
             let last_id = last["turn_id"].as_str().context("missing second turn id")?;
             let order: Vec<_> = rows

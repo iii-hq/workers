@@ -322,12 +322,9 @@ impl Agent {
                     self.contract_delivery(&params);
                 }
                 // A v2 prompt while its session's step runs joins that turn.
-                if self.v2.load(Ordering::SeqCst)
-                    && self
-                        .busy
-                        .lock()
-                        .unwrap()
-                        .contains(&params["sessionId"].to_string())
+                // Held until it has joined, so the turn can't go idle meanwhile.
+                let busy = self.busy.lock().unwrap();
+                if self.v2.load(Ordering::SeqCst) && busy.contains(&params["sessionId"].to_string())
                 {
                     let join = self
                         .joins
@@ -338,10 +335,16 @@ impl Agent {
                         Some(join) => {
                             let _ = join.send((id.clone(), params));
                         }
-                        None => self.inserted(id, &params),
+                        None => {
+                            self.inserted(id, &params);
+                            let said = contract::text(&params);
+                            let reply = &self.script["contract"][said]["updates"];
+                            self.updates(&params["sessionId"], reply, Duration::ZERO);
+                        }
                     }
                     return;
                 }
+                drop(busy);
                 let (cancel, cancelled) = mpsc::channel();
                 let session = params["sessionId"].clone();
                 self.cancels.lock().unwrap().push((session, cancel));
