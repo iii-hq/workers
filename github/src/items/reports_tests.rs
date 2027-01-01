@@ -13,7 +13,7 @@ use super::read_tests::PULL;
 use super::reports::{ReportKind, ReportResponse, ReportsResponse, report, reports};
 use super::tests::{later, reset, spent};
 use crate::reads::artifacts;
-use crate::reads::demo::{Day, asked};
+use crate::reads::demo::{Day, asked, at};
 
 const HEAD: &str = "9f2c1ab000000000000000000000000000000000";
 const NEWER: &str = "eeeeeee000000000000000000000000000000000";
@@ -186,12 +186,12 @@ async fn after_a_newer_list_a_report_is_not_the_version_from_before_it() {
     // Nobody pushed.
     day.change(|state| {
         let versions = &mut item(state, 482)["artifacts"][0]["versions"];
-        let next = json!(["2026-12-18T17:20:00Z", "9f2c1ab", "The fourth try."]);
+        let next = json!([at("17:20:00"), "9f2c1ab", "The fourth try."]);
         versions.as_array_mut().unwrap().push(next);
     });
     later(Duration::from_secs(5)).await;
     let got = list(&day, json!({ "fresh": true })).await.unwrap();
-    assert_eq!(got.reports[0].updated_at, "2026-12-18T17:20:00Z");
+    assert_eq!(got.reports[0].updated_at, at("17:20:00"));
     let got = one(&day, first.clone()).await.unwrap();
     assert_eq!(got.version, "4");
     assert_eq!(got.text.unwrap().value, "The fourth try.");

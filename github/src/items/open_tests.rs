@@ -15,7 +15,7 @@ use super::read::read;
 use super::read_tests::PULL;
 use super::tests::{later, plenty, reset, spent};
 use crate::configuration::config_cell;
-use crate::reads::demo::{Day, asked};
+use crate::reads::demo::{Day, asked, at};
 
 const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -46,7 +46,7 @@ async fn an_item_that_is_open_for_an_hour_stays_within_its_share() {
     for (now, share) in [("17:26", 28..=32), ("16:50", 57..=60)] {
         let day = Day::new().await;
         opened(&day, PULL).await;
-        day.change(|state| state["now"] = json!(format!("2026-12-18T{now}:00Z")));
+        day.change(|state| state["now"] = json!(crate::reads::demo::at(&format!("{now}:00"))));
         later(MINUTE).await;
         opened(&day, PULL).await;
         let mut news = given::news();
@@ -502,7 +502,7 @@ async fn a_page_sees_its_own_write_at_the_last_tenth() {
     at_the_limit(&day).await;
     let before = spent(&day).0;
     day.change(|state| item(state, 482)["title"] = json!("Other"));
-    let event = json!({ "event_id": "1", "at": "2026-12-18T17:26:00Z", "items": [PULL], "by": "worker",
+    let event = json!({ "event_id": "1", "at": at("17:26:00"), "items": [PULL], "by": "worker",
         "places": [{ "host": "github.com", "scope": "acme/shop" }] });
     crate::reads::forget();
     given::heard(&asked(event), false);
@@ -521,7 +521,7 @@ async fn opening_one_goes_on_at_the_limit_whatever_was_told() {
     let wait = at_the_limit(&day).await;
     given::follow(&std::collections::BTreeSet::new());
     later(wait).await;
-    let event = json!({ "event_id": "1", "at": "2026-12-18T17:26:00Z", "items": [PULL], "by": "service",
+    let event = json!({ "event_id": "1", "at": at("17:26:00"), "items": [PULL], "by": "service",
         "places": [{ "host": "github.com", "scope": "acme/shop" }] });
     given::heard(&asked(event), true);
     assert!(opened(&day, PULL).await.late.is_none());
@@ -534,7 +534,7 @@ async fn whoever_wants_it_now_gets_it_now() {
     let day = Day::new().await;
     opened(&day, PULL).await;
     given::follow(&[PULL.to_string()].into_iter().collect());
-    let event = json!({ "event_id": "1", "at": "2026-12-18T17:26:00Z", "items": [PULL], "by": "service",
+    let event = json!({ "event_id": "1", "at": at("17:26:00"), "items": [PULL], "by": "service",
         "places": [{ "host": "github.com", "scope": "acme/shop" }] });
     given::heard(&asked(event), true);
     day.change(|state| item(state, 482)["title"] = json!("Other"));
@@ -711,7 +711,7 @@ async fn what_was_told_already_is_not_told_once_more() {
     opened(&day, PULL).await;
     let mut news = given::news();
     day.change(|state| item(state, 482)["title"] = json!("Other"));
-    let event = json!({ "event_id": "1", "at": "2026-12-18T17:26:00Z", "items": [PULL], "by": "worker",
+    let event = json!({ "event_id": "1", "at": at("17:26:00"), "items": [PULL], "by": "worker",
         "places": [{ "host": "github.com", "scope": "acme/shop" }] });
     crate::reads::forget();
     given::heard(&asked(event), false);
@@ -801,7 +801,7 @@ async fn what_moves_by_itself_is_no_change() {
     let day = Day::new().await;
     let mut news = given::news();
     let mut answer = opened(&day, PULL).await;
-    answer.read_at = "2026-12-18T18:00:00Z".into();
+    answer.read_at = at("18:00:00").into();
     answer.refresh_after_ms = 7;
     let author = answer.item.author.as_mut().unwrap();
     author.avatar_url = Some("https://avatars.test/1?token=2".into());
