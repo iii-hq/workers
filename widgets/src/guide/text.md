@@ -21,8 +21,9 @@ question. When the person means to come back to it, or the answers are several a
 
 - `useCall('orders::by-day', () => ({ weeks: 4 }))` reads when it opens and when what it is given changes.
   `iii.call(fn, payload)` calls from a handler. `useObserve(fn, () => ({}), handler)` hears each call of an event
-  function: use it in place of a timer or a button that reads again. `engine::functions::list { "prefix": "orders::" }`
-  shows whether a worker has one, `engine::functions::info` what it takes. Only of one that does nothing but tell:
+  function: wherever there is one, observe it and don't read again, by a timer or a button; what comes from a service
+  outside, like GitHub, is read at most once a minute. `engine::functions::list { "prefix": "orders::" }` shows
+  whether a worker has one, `engine::functions::info` what it takes. Only of one that does nothing but tell:
   `state::on-changed`, `kanban::on-change` and the like, or one with `tells_only: true` in its metadata.
   `http::on-request`, `queue::on-message` and others that make something as they are observed are refused.
 - List every function in `calls`, and what it observes in `observes`, each by its whole name written out in the file.

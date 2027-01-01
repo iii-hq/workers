@@ -106,6 +106,12 @@ query that takes any SQL has one, and so has a list that marks what it lists as
 read. The functions of iii's own workers that only read are in
 `crates/read-functions`, and everything else needs the finger.
 
+You answer for that word. It does away with the touch, and so with the turn: a
+widget calls the function while it is on the screen, up to once a second and for
+hours, with no agent at work. It has to have no effect however often it is called.
+A read that spends what a service outside counts (GitHub's calls, an API that is
+paid for) doesn't say it without a cache of its own.
+
 A read that does more when it is asked to names what it is asked with:
 
 ```rust
