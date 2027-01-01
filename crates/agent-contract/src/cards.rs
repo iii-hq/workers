@@ -109,8 +109,9 @@ impl Suite<'_> {
         }
         self.end(&t, "completed", 1).await?;
         if !permission {
-            let rows = self.stable(&t, s, 1).await?;
+            let mut rows = self.stable(&t, s, 1).await?;
             ensure!(self.open(&t).await?.is_empty(), "a card stayed open");
+            rows.retain(|row| !is_card(row));
             self.reply_row(&rows, &t.id, &s.expect)?
         }
         Ok((
@@ -121,5 +122,38 @@ impl Suite<'_> {
                 _ => "The answer arrived and the turn completed.",
             },
         ))
+    }
+}
+
+// Some workers save the question itself as an assistant call and a result.
+fn is_card(row: &Value) -> bool {
+    let message = &row["message"];
+    message["role"] == "assistant"
+        && message["stop_reason"] == "function_call"
+        && message["streaming"] != true
+        && message["content"].as_array().is_some_and(|blocks| {
+            !blocks.is_empty()
+                && blocks
+                    .iter()
+                    .all(|b| b["type"] == "function_call" && b["function_id"] == "harness::ask")
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_finished_question_call_is_left_out_of_the_replies() {
+        let mut row = json!({"message":{"role":"assistant","stop_reason":"function_call",
+            "content":[{"type":"function_call","function_id":"harness::ask"}]}});
+        assert!(is_card(&row));
+        row["message"]["streaming"] = json!(true);
+        assert!(!is_card(&row));
+        row["message"]["streaming"] = json!(false);
+        row["message"]["content"][0]["function_id"] = json!("other");
+        assert!(!is_card(&row));
+        row["message"]["content"] = json!([{"type":"text","text":"Blue"}]);
+        assert!(!is_card(&row));
     }
 }
