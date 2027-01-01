@@ -672,9 +672,13 @@ test.describe('transcript window', () => {
       const line = page.locator('[data-fold-line] [aria-expanded="true"]')
       await page.evaluate(() => {
         window.__transcript?.setWorking(true)
-        window.__transcript?.stream('A long answer in many words. '.repeat(300))
+        window.__transcript?.stream(
+          `${'A long answer in many words. '.repeat(300)}That was all.`,
+        )
         window.__transcript?.finishStream()
       })
+      // It is written out over time, and only all of it is high enough.
+      await expect(page.getByText('That was all.')).toBeVisible()
       await settle(page)
       await expect(line).toHaveCount(0)
       await page.hover('[data-message-list]')
