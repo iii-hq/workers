@@ -93,6 +93,19 @@ describe('the Archived section', () => {
     expect(header()?.textContent).toBe('Archived1')
   })
 
+  it('counts an open form once, even while another turn runs', async () => {
+    render([chat('open')], {
+      ...archive,
+      chats: [chat('a', { status: 'working', needsYou: 'form' })],
+      below: [chat('helper', { parentId: 'a', needsYou: 'form' })],
+    })
+    expect(header()?.textContent).toContain('1 waits for you')
+    await click(header())
+    expect(row('a')?.textContent).toContain('Private form')
+    const title = row('a')?.querySelector('[data-row-title]')
+    expect(title?.classList.contains('text-ink-faint')).toBe(false)
+  })
+
   it('says folded that a chat in it waits for the person', () => {
     render([chat('open')], {
       ...archive,

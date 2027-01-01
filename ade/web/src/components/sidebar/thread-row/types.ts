@@ -58,7 +58,7 @@ export interface SidebarThreadRowProps {
   onThreadClick?: () => void
   /** Double-click or F2. */
   onStartRename?: () => void
-  onUnpin?: () => void
+  onUnpin?: (keyboard: boolean) => void
   /** `keyboard`: the button had the focus, and is gone with the draft. */
   onDiscardDraft?: (keyboard: boolean) => void
   onContextMenu?: (event: MouseEvent) => void

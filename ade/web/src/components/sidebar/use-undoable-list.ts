@@ -38,11 +38,12 @@ export function useUndoableList(
   engine?: Pick<ArchivedConversations, 'chats' | 'set'>,
 ) {
   const pin = useCallback(
-    (id: string) => {
+    (id: string, keyboard = false) => {
       const at = pinnedIds.indexOf(id)
       togglePin(id)
       offerUndo({
         kind: at === -1 ? 'pin' : 'unpin',
+        focus: keyboard,
         summary: said(at === -1 ? 'pinned' : 'unpinned', 'chat'),
         undo: () => setPin(id, at === -1 ? null : at),
       })

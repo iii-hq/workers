@@ -29,6 +29,7 @@ export type RowActivity =
   | 'approval'
   /** The agent asked a question and waits on the reader. */
   | 'question'
+  | 'form'
   /** It goes on once the reader has done something elsewhere (`needsYou`). */
   | 'action'
   /** Done: a live observer will notify it. */
@@ -89,7 +90,7 @@ export function rowActivity(
   options: { depth?: number; finishedUnseen?: boolean } = {},
 ): RowActivity {
   const { status, statusReason, needsYou } = conversation
-  if (needsYou === 'approval') return 'approval'
+  if (needsYou === 'approval' || needsYou === 'form') return needsYou
   if (status === 'working') {
     // As soon as the agent says it: the sooner they know, the sooner it goes on.
     if (needsYou === 'action') return 'action'
@@ -100,7 +101,8 @@ export function rowActivity(
     return holds ? 'question' : activity
   }
   if (status === 'error') {
-    if (conversation.carriesOn) return needsYou === 'action' ? 'action' : needsYou ? 'question' : 'limit-wait'
+    if (conversation.carriesOn)
+      return needsYou === 'action' ? 'action' : needsYou ? 'question' : 'limit-wait'
     return isLimited(conversation) ? 'limited' : 'error'
   }
   if (isAwaitingAnswer(conversation)) return 'question'
@@ -131,6 +133,7 @@ const STANCE_OF_ACTIVITY: Readonly<
   'limit-wait': 'works',
   approval: 'asks',
   question: 'asks',
+  form: 'asks',
   action: 'asks',
   limited: 'failed',
   error: 'failed',
@@ -165,6 +168,8 @@ export function rowActivityLabel(
       return 'Stopping'
     case 'approval':
       return 'Needs your approval'
+    case 'form':
+      return 'Waiting for you to fill in a private form'
     case 'question':
       return 'Waiting for your answer'
     case 'action':

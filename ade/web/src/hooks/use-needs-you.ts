@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { NeedsYou } from '@/lib/backend/needs-you'
 import { serialRefresh } from '@/lib/backend/serial-refresh'
 import type { ChatBackend } from '@/lib/backend/types'
+import { mainChatOf } from '@/lib/chat-snooze'
 import { isFunctionNotFound } from '@/lib/errors'
 import { joinedCopies } from '@/lib/joined-copies'
 import type { ChatNeed, Conversation } from '@/types/chat'
@@ -82,15 +83,45 @@ const withBelow = joinedCopies<number | undefined>((c, asksBelow) => {
   return rest
 })
 
+// The harness follows parent_session_id, but a side chat names its main
+// chat in side_chat_of. Its form can be the only one in the conversation.
+function formsBelow(
+  conversations: Conversation[],
+  needs: Needs,
+  children?: Conversation[],
+) {
+  const forms = new Map<string, number>()
+  let byId: Map<string, Conversation> | undefined
+  for (const [id, need] of needs) {
+    if (need !== 'form') continue
+    byId ??= new Map(
+      [...conversations, ...(children ?? [])].map((c) => [c.id, c]),
+    )
+    const chat = byId.get(id)
+    if (!chat) continue
+    const main = mainChatOf(chat, byId).id
+    if (main === id) continue
+    forms.set(main, Math.max(forms.get(main) ?? 0, needs.since?.get(id) ?? 0))
+  }
+  return forms
+}
+
 /** Join the needs onto the list, keeping every untouched row's identity. */
 export function withNeedsYou(
   conversations: Conversation[],
   needs: Needs,
+  children?: Conversation[],
 ): Conversation[] {
+  const forms = formsBelow(conversations, needs, children)
   let changed = false
   const next = conversations.map((c) => {
-    const needsYou = needs.get(c.id)
-    const since = needsYou && needs.since?.get(c.id)
+    const own = needs.get(c.id)
+    const form = forms.get(c.id)
+    const needsYou = form !== undefined && own !== 'approval' ? 'form' : own
+    const since =
+      form === undefined
+        ? needs.since?.get(c.id)
+        : Math.max(form, needs.since?.get(c.id) ?? 0) || undefined
     const below = needs.below?.get(c.id)
     if (
       needsYou === c.needsYou &&
@@ -110,9 +141,10 @@ export function withNeedsYou(
 export function useConversationsWithNeeds(
   conversations: Conversation[],
   needs: Needs,
+  children?: Conversation[],
 ): Conversation[] {
   return useMemo(
-    () => withNeedsYou(conversations, needs),
-    [conversations, needs],
+    () => withNeedsYou(conversations, needs, children),
+    [conversations, needs, children],
   )
 }

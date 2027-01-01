@@ -2,6 +2,9 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { archiveHolds } from '@/lib/archive-hold'
+import { chatStance } from '@/lib/chat-row-activity'
+import { asleepChats } from '@/lib/chat-snooze'
 import type { ChatNeed, Conversation } from '@/types/chat'
 import {
   useConversationsWithNeeds,
@@ -62,6 +65,27 @@ describe('withNeedsYou', () => {
     expect(withNeedsYou([pass(8)], new Map())[0]).not.toHaveProperty(
       'needsYouSince',
     )
+  })
+
+  it('keeps a side chat’s form on the main chat until it closes', () => {
+    const main = chat('main', { status: 'done', snoozed: { at: 10 } })
+    const side = chat('side', { sessionMetadata: { side_chat_of: 'main' } })
+    const needs = (since: number) =>
+      Object.assign(new Map([['side', 'form' as const]]), {
+        since: new Map([['side', since]]),
+      })
+    const list = [main, side]
+    const open = withNeedsYou(list, needs(11))
+    expect(open[0].needsYou).toBe('form')
+    expect(chatStance(open[0])).toBe('asks')
+    expect(archiveHolds(open).get('main')).toBe('asks')
+    expect(asleepChats(open, 20).has('main')).toBe(false)
+    expect(asleepChats(withNeedsYou(list, needs(9)), 20).has('main')).toBe(true)
+    // The archive supplies the side chats separately.
+    expect(withNeedsYou([main], needs(11), [side])[0].needsYou).toBe('form')
+    const closed = withNeedsYou(open, new Map())
+    expect(chatStance(closed[0])).toBe('rest')
+    expect(archiveHolds(closed).size).toBe(0)
   })
 
   it('returns the same list when nothing changed', () => {

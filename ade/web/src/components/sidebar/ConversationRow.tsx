@@ -49,7 +49,7 @@ export interface ConversationRowProps {
   onRemove: () => void
   /** Whether the reader pinned this chat to the top of the list. */
   pinned?: boolean
-  onTogglePin?: () => void
+  onTogglePin?: (keyboard: boolean) => void
   /**
    * Drag to rearrange (pinned chats): the row is draggable, and `dropEdge`
    * draws where a dragged row would land.
@@ -210,7 +210,7 @@ export function ConversationRow({
               data-row-pin=""
               data-pointer="fine"
               aria-label={`pin ${conversation.title}`}
-              onClick={onTogglePin}
+              onClick={(event) => onTogglePin(event.detail === 0)}
             >
               <Pin aria-hidden />
             </TreeItemAction>

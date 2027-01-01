@@ -373,10 +373,10 @@ export interface ObserverWaiting {
 /**
  * What a chat waits on the person for: a yes or no (`approval`), an answer its
  * turn holds for (`input`), one its agent asked for while it goes on working
- * (`question`, iii's own), or something only the person can do, somewhere else
- * (`action`: "Wake the Mac").
+ * (`question`, iii's own), a private form (`form`), or something only the person
+ * can do somewhere else (`action`: "Wake the Mac").
  */
-export type ChatNeed = 'approval' | 'input' | 'question' | 'action'
+export type ChatNeed = 'approval' | 'input' | 'question' | 'form' | 'action'
 
 /** Why a chat's last turn failed (`SessionMeta.status_failure`). */
 export interface StatusFailure {

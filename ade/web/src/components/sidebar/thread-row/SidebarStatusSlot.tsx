@@ -17,11 +17,12 @@ import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
 import type { SidebarThreadRowProps } from './types'
 
-export const swallow = (action?: () => void) => (event: MouseEvent) => {
-  event.preventDefault()
-  event.stopPropagation()
-  action?.()
-}
+export const swallow =
+  (action?: (keyboard: boolean) => void) => (event: MouseEvent) => {
+    event.preventDefault()
+    event.stopPropagation()
+    action?.(event.detail === 0)
+  }
 
 /** One of the row's small marks that is a button, named by its tooltip. */
 export function RowButton({

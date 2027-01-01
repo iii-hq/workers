@@ -372,6 +372,29 @@ describe('the chat list’s row forms', () => {
     expect(row('One').getAttribute('aria-description')).toContain('PR #7, open')
   })
 
+  it('hands keyboard focus to Undo after pinning and unpinning', async () => {
+    vi.useFakeTimers()
+    try {
+      render({ grouping: 'recent' })
+      for (const action of ['pin', 'unpin']) {
+        const button = row('Loose').querySelector<HTMLElement>(
+          `[aria-label="${action} Loose"]`,
+        )
+        expect(button).not.toBeNull()
+        act(() => {
+          button?.focus()
+          button?.click()
+        })
+        await act(async () => void (await vi.advanceTimersByTimeAsync(50)))
+        expect(document.activeElement?.textContent).toBe('Undo')
+      }
+    } finally {
+      act(() => (document.activeElement as HTMLElement).blur())
+      act(() => void vi.advanceTimersByTime(6000))
+      vi.useRealTimers()
+    }
+  })
+
   it('lets a failure rest once it was looked at', () => {
     const failed = [chat('Broken', { status: 'error', statusReason: 'no' })]
     render({ grouping: 'recent' }, { conversations: failed })
@@ -426,6 +449,18 @@ describe('the chat list’s row forms', () => {
     expect(draft().compareDocumentPosition(row('Loose'))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     )
+  })
+
+  it('names a harness used only by a draft', () => {
+    const draft = chat('new', {
+      draft: true,
+      draftText: 'Fix the build',
+      harness: 'agent',
+    })
+    render({ grouping: 'recent' }, { conversations: [chat('Loose'), draft] })
+    const row = host.querySelector('[data-unsent-chat="new"]')
+    expect(row?.textContent).toBe('AgentFix the build')
+    expect(row?.getAttribute('aria-description')).toBe('Not sent · Agent')
   })
 
   it('names the harness of one that has no project, else its model', () => {

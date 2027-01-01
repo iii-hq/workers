@@ -21,6 +21,7 @@ export const sample = (
   lastVisitedAt: null,
   hasPendingApprovals: false,
   hasPendingUserInput: false,
+  hasPendingForm: false,
   hasPendingUserAction: false,
   blockedOnThreadWait: false,
   runningSubagentCount: 0,

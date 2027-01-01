@@ -102,6 +102,7 @@ export type ChatPanelDensity = 'route' | 'dock'
 
 interface ChatPanelProps {
   density?: ChatPanelDensity
+  visible?: boolean
   /** Session pinned to this workspace pane; leaves the global chat untouched. */
   conversationId?: string
   /**
@@ -148,6 +149,7 @@ const MOBILE_VIEWPORT_QUERY = '(max-width: 639px)'
  */
 export function ChatPanel({
   density = 'route',
+  visible = true,
   conversationId,
   paneKey,
   panelSide = 'left',
@@ -732,6 +734,7 @@ export function ChatPanel({
   const archivedChats = useConversationsWithNeeds(
     useConversationsWithWaiting(archivedConversations.chats, observerWaiting),
     needs,
+    archivedConversations.below,
   )
   const belowArchived = useConversationsWithNeeds(
     useConversationsWithWaiting(archivedConversations.below, observerWaiting),
@@ -752,8 +755,8 @@ export function ChatPanel({
   // A reply or a failure that landed while the reader was elsewhere stays
   // marked until they open the chat; a phone's list is elsewhere too.
   const onScreen = useMemo(
-    () => new Set(showChat && displayedId ? [displayedId] : []),
-    [showChat, displayedId],
+    () => new Set(visible && showChat && displayedId ? [displayedId] : []),
+    [visible, showChat, displayedId],
   )
   const wakeTime = useWakeTime(conversations)
   const woken = useWokenChats(conversations, onScreen, wakeTime)
