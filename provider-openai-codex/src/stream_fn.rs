@@ -1,7 +1,7 @@
 //! Resolve the provider session, build a Responses request, and relay frames.
 use crate::accounts::{CodexAuth, requested_account};
 use crate::config::build_config;
-use crate::discovery::PRIORITY_TIER;
+use crate::discovery::tier_of;
 use crate::errors::classify_bus_error;
 use crate::reasoning::{is_reasoning_model, native_reasoning_effort, reasoning_effort_for};
 use crate::request::{BodyArgs, build_body, build_headers, resolve_cache_routing};
@@ -14,7 +14,7 @@ use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
-use llm_router::chat::speed::{FAST, SpeedDecision, StandardFallback, decide_speed};
+use llm_router::chat::speed::{SpeedDecision, StandardFallback, decide_speed};
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::provider_scaffold::http::refuse_local_only;
@@ -184,19 +184,19 @@ async fn run_stream_call(
         None
     };
 
-    // Fast mode = the backend's `priority` tier, offered per model by the
+    // The backend's tiers (`priority` is fast mode), offered per model by the
     // Codex catalog (`service_tiers`); never sent without a catalog row.
-    let fast = match decide_speed(
+    let speed = match decide_speed(
         input.provider_options.as_ref(),
         &model,
         model_meta.as_ref(),
         |_| false,
     ) {
-        SpeedDecision::Standard => false,
-        SpeedDecision::Route(_) => true,
+        SpeedDecision::Standard => None,
+        SpeedDecision::Route(speed) => Some(speed),
         SpeedDecision::Unsupported { warning } => {
             warnings.push(warning);
-            false
+            None
         }
     };
 
@@ -223,11 +223,11 @@ async fn run_stream_call(
         supports_thinking,
         reasoning_effort,
         prompt_cache_key,
-        service_tier: fast.then_some(PRIORITY_TIER),
+        service_tier: speed.as_deref().map(tier_of).map(str::to_string),
     });
-    let standard_fallback = fast
-        .then(|| StandardFallback::without(&body, "service_tier", FAST))
-        .flatten();
+    let standard_fallback = speed
+        .as_deref()
+        .and_then(|speed| StandardFallback::without(&body, "service_tier", speed));
 
     // Aborted while we were setting up — never start the upstream request.
     if abort_reg.is_some_and(|g| g.is_fired()) {

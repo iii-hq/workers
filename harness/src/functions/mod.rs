@@ -6,6 +6,7 @@
 pub mod agent_named;
 pub mod ask_settle;
 pub mod budget;
+pub(crate) mod carried_effort;
 pub mod chat_settings;
 pub mod compact;
 pub mod context_policy;
@@ -19,9 +20,11 @@ pub mod harnesses;
 pub mod hooks_list;
 pub mod link_card;
 pub mod metrics;
+pub mod model_options;
 pub mod observe;
 pub mod observer_deliver;
 pub mod observers_list;
+mod older_models;
 pub mod on_session_deleted;
 pub mod outside;
 pub mod projects;
@@ -955,7 +958,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         harnesses::MODELS_ID,
         harnesses::MODELS_DESC,
-        |d, r| async move { harnesses::models(&d, r).await },
+        |d, r| async move { older_models::models(&d, r).await },
     );
     register_internal(
         iii,

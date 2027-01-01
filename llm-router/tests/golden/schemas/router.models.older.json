@@ -1,0 +1,38 @@
+{
+  "description": "Which of these model ids are older models by the model file, whoever lists them ({ ids } -> { older }), so that a picker can fold them away. The harness asks for the lists of other harnesses.",
+  "function_id": "router::models::older",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Input of `router::models::older`.",
+    "properties": {
+      "ids": {
+        "default": [],
+        "description": "Model ids, as any provider or agent writes them.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "title": "ModelsOlderRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Output of `router::models::older`.",
+    "properties": {
+      "older": {
+        "description": "Those of `ids` that are older models. One the model file does not know is not among them.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "older"
+    ],
+    "title": "ModelsOlderResponse",
+    "type": "object"
+  }
+}

@@ -650,6 +650,7 @@ router::kinds  read
 router::models::budget  read
 router::models::get  read
 router::models::list  read
+router::models::older  asks
 router::models::on-changed  asks
 router::models::reconcile  asks
 router::models::supports  read

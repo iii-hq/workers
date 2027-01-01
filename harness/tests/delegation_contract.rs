@@ -34,7 +34,8 @@ const DESCRIBE: &str = "cc::harness::describe";
 const TURN: &str = "cc::harness::turn";
 const CANCEL: &str = "cc::harness::cancel";
 const MODELS: &str = "cc::harness::models";
-const REGISTRY: [&str; 4] = [DESCRIBE, TURN, CANCEL, MODELS];
+const OLDER: &str = "router::models::older";
+const REGISTRY: [&str; 5] = [DESCRIBE, TURN, CANCEL, MODELS, OLDER];
 
 /// The connection id the engine stamps on the fake worker's calls (its
 /// reports).
@@ -205,8 +206,9 @@ impl Store {
             })),
             MODELS => Ok(json!({
                 "providers": [{ "id": "cc", "display_name": "Claude Code" }],
-                "models": [{ "id": "haiku", "provider": "cc" }],
+                "models": [{ "id": "haiku", "provider": "cc" }, { "id": "wren-4", "provider": "cc" }],
             })),
+            OLDER => Ok(json!({ "older": ["wren-4"] })),
             // The fake takes the turn; the test reports its end.
             TURN => Ok(json!({ "accepted": true })),
             CANCEL => {
@@ -741,6 +743,28 @@ async fn a_worker_without_delegation_runs_no_sub_agent() {
     assert!(message.contains("unsupported_by_harness"), "{error}");
     assert!(stack.sent(TURN).is_empty());
     assert!(stack.sent("session::create").is_empty());
+}
+
+// Prevents: another harness's older models that stay in its list for good,
+// since only the router's own rows had the mark.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_harnesss_older_models_are_marked() {
+    let stack = Stack::new(true).await;
+    let list = stack
+        .call("harness::harnesses::models", json!({ "harness": "cc" }))
+        .await
+        .expect("the list answers");
+    assert_eq!(
+        stack.sent(OLDER),
+        vec![json!({ "ids": ["haiku", "wren-4"] })]
+    );
+    assert_eq!(
+        list["models"],
+        json!([
+            { "id": "haiku", "provider": "cc" },
+            { "id": "wren-4", "provider": "cc", "legacy": true },
+        ])
+    );
 }
 
 // Prevents: a parent's Stop that leaves its sub-agent working in the worker.

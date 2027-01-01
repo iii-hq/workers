@@ -36,7 +36,7 @@ pub struct BodyArgs {
     pub prompt_cache_key: Option<String>,
     /// `service_tier` (`"priority"` = fast mode); None omits the field and the
     /// account's default tier applies, as before.
-    pub service_tier: Option<&'static str>,
+    pub service_tier: Option<String>,
 }
 
 /// Responses body: `input` items, `stream`, `store:false` (stateless — the
@@ -72,7 +72,7 @@ pub fn build_body(args: &BodyArgs) -> Value {
     if let Some(key) = &args.prompt_cache_key {
         body["prompt_cache_key"] = json!(key);
     }
-    if let Some(tier) = args.service_tier {
+    if let Some(tier) = &args.service_tier {
         body["service_tier"] = json!(tier);
     }
     body
@@ -178,10 +178,10 @@ mod tests {
     }
 
     #[test]
-    fn service_tier_rides_only_for_fast() {
+    fn service_tier_rides_only_when_a_speed_was_picked() {
         assert!(build_body(&args()).get("service_tier").is_none());
         let mut a = args();
-        a.service_tier = Some("priority");
+        a.service_tier = Some("priority".into());
         assert_eq!(build_body(&a)["service_tier"], "priority");
     }
 

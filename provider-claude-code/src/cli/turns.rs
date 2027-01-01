@@ -13,6 +13,8 @@ use crate::cli::accounts::SessAccount;
 use crate::cli::bg::{self, Started, Trusting};
 use crate::cli::config::{Config, NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
+use crate::cli::models::effort;
+use crate::cli::models::started::{InFile, Options, Started as StartedWith};
 use crate::cli::pane::{self, Pane};
 use crate::cli::put_back::Typed;
 use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Sess, Turn, Want};
@@ -306,7 +308,7 @@ impl Worker {
     }
 
     /// Starts Claude Code for the conversation, unless its background session
-    /// already runs as this turn wants it. Another model or effort from the
+    /// already runs as this turn wants it. Another model, effort or switch from the
     /// Chat's pickers restarts it between turns: Claude Code continues the
     /// conversation in a copy of the session (a new id), and nothing the
     /// person set as a default changes. A session that stopped (Claude Code
@@ -353,6 +355,7 @@ impl Worker {
         restart: Option<&SignInRestart>,
     ) -> Result<bool, EnsureError> {
         let sign_in = restart.is_some();
+        let want = &self.want_after_move(id, want).await;
         // Before anything starts or is typed: a pinned account without the
         // stream proxy, or a boot that wrote no settings (worker.rs).
         if let Some(reason) = self.launch_refusal(id) {
@@ -518,17 +521,20 @@ impl Worker {
         self.settle_skip_seen(id).await;
         // Something said in the session `/bg` moved it to: that one goes on.
         self.follow_move(id);
-        let Some((bg_id, claude, started, launch, cwd, folder, delegated)) = self.with(id, |s| {
-            (
-                s.bg.clone(),
-                s.claude_session_id.clone(),
-                s.started,
-                s.launch.clone(),
-                s.cwd.clone(),
-                s.config_dir.clone(),
-                s.delegated,
-            )
-        }) else {
+        let Some((bg_id, claude, started, launch, now_on, cwd, folder, delegated)) =
+            self.with(id, |s| {
+                (
+                    s.bg.clone(),
+                    s.claude_session_id.clone(),
+                    s.started,
+                    s.launch.clone(),
+                    s.went.clone().map(|went| went.to),
+                    s.cwd.clone(),
+                    s.config_dir.clone(),
+                    s.delegated,
+                )
+            })
+        else {
             return Err(EnsureError::Failed("conversation gone".into()));
         };
         // A session that began outside the Chat, started by the worker for the
@@ -598,17 +604,31 @@ impl Worker {
         let fits_folder = !moving && launch.as_ref().is_some_and(|l| l.config_dir == wanted);
         // A launch whose daemon forgot the session since fits none
         // (`Launch::forget`): it starts with every flag.
-        let fits_flags = launch.as_ref().is_some_and(|l| {
-            l.version == LAUNCH_VERSION
-                && want
-                    .model
-                    .as_ref()
-                    .is_none_or(|m| Some(m) == l.model.as_ref())
-                && want
-                    .effort
-                    .as_ref()
-                    .is_none_or(|e| Some(e) == l.effort.as_ref())
-        });
+        let fits_with = |model: Option<&String>| {
+            launch.as_ref().is_some_and(|l| {
+                l.version == LAUNCH_VERSION
+                    && want
+                        .model
+                        .as_ref()
+                        .is_none_or(|m| Some(m) == model.or(l.model.as_ref()))
+                    && effort::runs_at(want.effort.as_deref(), l.effort.as_deref())
+            })
+        };
+        // One that moved to another model by itself runs on that; started
+        // again with its saved options it would run on the first.
+        let fits_flags = now_on.is_none() && fits_with(None);
+        // The switches picked for the model, which its settings file has: it
+        // resumes with no new flag, as the same session.
+        let options = want
+            .options
+            .or(launch.as_ref().map(|l| l.options.picked))
+            .unwrap_or_default();
+        let runs_on = want.model.as_deref();
+        let runs_on = runs_on.or(launch.as_ref().and_then(|l| l.model.as_deref()));
+        let own = Options::own(&config.config_dir, runs_on);
+        let fits_options = launch
+            .as_ref()
+            .is_some_and(|l| l.options.runs(options, own));
         let fits_setup = launch
             .as_ref()
             .is_some_and(|l| l.hooks == hooks && l.stream == stream);
@@ -631,7 +651,13 @@ impl Worker {
         // A size somebody chose. Its settings file is read anew at any start,
         // so it needs none of the flags again.
         let fits_window = crate::cli::window::fits(want.auto_compact, launch.as_ref());
-        let fits = fits_flags && fits_setup && fits_folder && fits_start && fits_window && !sign_in;
+        let fits = fits_with(now_on.as_ref())
+            && fits_options
+            && fits_setup
+            && fits_folder
+            && fits_start
+            && fits_window
+            && !sign_in;
         // The person asked for it in the Chat (never for an agent's
         // sub-agent). A start this builds with flags takes the bypass flag
         // only from what is configured now, this and `harness.claude_args`,
@@ -813,7 +839,7 @@ impl Worker {
         }
         if step == Start::Keep {
             tracing::info!(
-                session = %id, folder_changes = moving, flags_change = !fits_flags, setup_changes = !fits_setup,
+                session = %id, folder_changes = moving, flags_change = !fits_flags, options_change = !fits_options, setup_changes = !fits_setup,
                 skip_changes = !fits_skip, mode_resets = !fits_mode, window_changes = !fits_window, sign_in,
                 "Claude Code is busy: the message goes to the running session, and the restart waits for a turn that finds it idle"
             );
@@ -878,10 +904,8 @@ impl Worker {
             .model
             .clone()
             .or_else(|| launch.as_ref().and_then(|l| l.model.clone()));
-        let effort = want
-            .effort
-            .clone()
-            .or_else(|| launch.as_ref().and_then(|l| l.effort.clone()));
+        let kept = launch.as_ref().and_then(|l| l.effort.as_deref());
+        let effort = self.start_effort(want.effort.as_deref(), kept, model.as_deref());
         // What ends with the restart, for its notice (D392): the background
         // shells and monitors, and the account it ran on.
         let (ended_commands, was_in_use) = self
@@ -1082,6 +1106,8 @@ impl Worker {
         // it was: a copy, for this alone, would cost more than it gives. So
         // does a restart on its sign-in, which has only so long to start.
         let own_settings = launch.as_ref().is_some_and(|l| l.own_settings);
+        // Nor does the shared one have its switches: a copy then.
+        resume_as_it_was &= own_settings || fits_options;
         if resume_as_it_was
             && restart.is_none()
             && has_transcript
@@ -1165,6 +1191,10 @@ impl Worker {
             }
             None => self.launch_still_wanted(id, owner, asking.as_deref())?,
         }
+        let picked = InFile {
+            options,
+            names_effort: effort.is_some(),
+        };
         let auto_compact = own_settings
             .then(|| {
                 want.auto_compact
@@ -1173,7 +1203,7 @@ impl Worker {
             .flatten();
         if own_settings
             && let Err(error) =
-                self.write_conversation_settings(id, waits_ms, &defaults, auto_compact)
+                self.write_conversation_settings(id, waits_ms, picked, &defaults, auto_compact)
         {
             return Err(EnsureError::Failed(format!(
                 "the harness could not write the conversation's Claude Code settings ({error:#})"
@@ -1241,12 +1271,17 @@ impl Worker {
                 mode_reset: false,
                 waits_ms,
                 own_settings,
+                options: StartedWith {
+                    picked: options,
+                    own: Options::own(&target.config_dir, model.as_deref()),
+                },
                 limited,
                 auto_compact,
                 engine_url: own_settings
                     .then(|| self.config.engine_url.clone())
                     .flatten(),
             });
+            s.went = None;
             s.restart_held_told = false;
             s.move_held_told = None;
             if copy {
@@ -1297,15 +1332,16 @@ impl Worker {
             });
         }
         let how = format!(
-            "{}{}{}",
+            "{}{}{}{}",
             model
                 .as_deref()
-                .map(crate::cli::catalog::model_name)
+                .map(|m| crate::cli::models::name(&self.config, m))
                 .unwrap_or_else(|| "default model".into()),
             effort
                 .as_deref()
                 .map(|e| format!(", {e} effort"))
                 .unwrap_or_default(),
+            options.words(),
             if skip_now {
                 ", without permission prompts"
             } else {
@@ -1514,22 +1550,10 @@ impl Worker {
         }
         let entry_id = payload["user_entry_id"].as_str().unwrap_or_default();
         // What a turn that types its message wants `claude` to run with.
-        let provider = payload["provider"].as_str();
-        let want = Want {
-            model: if provider.is_none_or(|p| p == PROVIDER) {
-                payload["model"]
-                    .as_str()
-                    .and_then(crate::cli::catalog::model_id)
-            } else {
-                None
-            },
-            effort: payload["thinking_level"]
-                .as_str()
-                .and_then(crate::cli::catalog::effort_for)
-                .map(str::to_string),
-            skip_permissions: crate::cli::skip::from_turn(&payload),
-            auto_compact: crate::cli::window::AutoCompact::from_turn(&payload),
-        };
+        let (want, picks_told) = self.turn_want(&session_id, &payload);
+        if self.keep_picks(&session_id, &payload) {
+            self.save_state();
+        }
         let plan = self.with(&session_id, |s| {
             // A card opened since the check above: the message would answer
             // it, and only the person answers a sub-agent's cards.
@@ -1637,6 +1661,9 @@ impl Worker {
             }
             None => (None, Value::Null, None),
         };
+        if matches!(plan, Some(Plan::Run | Plan::Behind(_))) {
+            self.tell_picks(&session_id, picks_told);
+        }
         match plan {
             Some(Plan::Follow { wake, ended }) => {
                 tracing::info!(turn = %turn_id, "turn follows {}", if wake { "output that started by itself" } else { "a prompt typed in the terminal" });
@@ -1700,7 +1727,7 @@ impl Worker {
             Some(Plan::Run) => {
                 let again = payload["retry"] != true && !entry_id.is_empty() && entry.is_none();
                 tracing::info!(
-                    turn = %turn_id, model = ?want.model, effort = ?want.effort,
+                    turn = %turn_id, model = ?want.model, effort = ?want.effort, options = ?want.options,
                     skip_permissions = ?want.skip_permissions,
                     skip_source = ?crate::cli::skip::source(&payload),
                     retry = payload["retry"] == true, again, "turn"
@@ -3963,7 +3990,7 @@ fn proxy_failure(failure: Option<&crate::cli::accounts::Failure>) -> bool {
 pub(crate) const SIGN_IN_IDLE_MS: u64 = if cfg!(test) { 1_000 } else { 10_000 };
 
 /// The notice a turn leaves when the restart it wants (another model,
-/// effort, account folder or skip setting) waits for Claude Code to be idle.
+/// effort, switch, account folder or skip setting) waits for Claude Code to be idle.
 pub const RESTART_HELD: &str =
     "Claude Code is still working in the background; the new settings apply when it finishes.";
 
