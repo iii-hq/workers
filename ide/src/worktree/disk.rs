@@ -89,6 +89,13 @@ pub fn check(
     room(free_bytes(beside), need, keep)
 }
 
+/// Whether less is free in `at` already than `worktrees.keep_free_mb`. Not when
+/// the disk does not say.
+pub fn is_short(at: &Path, cfg: &ShellConfig) -> bool {
+    let keep = cfg.worktrees.keep_free_mb.saturating_mul(MB);
+    free_bytes(at).is_some_and(|free| free < keep)
+}
+
 fn room(free: Option<u64>, need: Option<u64>, keep: u64) -> Result<Option<String>, FsError> {
     let Some(free) = free else {
         let unasked = "The disk does not say how much space is free, so \

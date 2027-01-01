@@ -164,6 +164,11 @@ pub struct WorktreesConfig {
     /// would leave less is refused before anything is fetched or written. `0`
     /// turns this off. Default 10240 (10 GB).
     pub keep_free_mb: u64,
+    /// Give a new worktree the packages pnpm installed in the main checkout,
+    /// when its lockfile asks for the same ones. They share their disk space
+    /// until they change (APFS, Btrfs, XFS); on any other disk nothing is
+    /// copied. Default true.
+    pub packages: bool,
 }
 
 impl Default for WorktreesConfig {
@@ -171,6 +176,7 @@ impl Default for WorktreesConfig {
         Self {
             fast_checkout: true,
             keep_free_mb: 10_240,
+            packages: true,
         }
     }
 }

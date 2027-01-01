@@ -101,6 +101,12 @@
   fetched first, where it used to begin at the local branch, however old that
   was. A remote that cannot be fetched, local commits the remote does not
   have, and a failing `post-checkout` hook come back as a note.
+- **A new worktree has its packages already.** When its `pnpm-lock.yaml` is
+  the one the main checkout's packages were installed from, a worktree gets
+  those `node_modules` folders, sharing their disk space until they change
+  (APFS, Btrfs, XFS; other disks get none). No install runs.
+  `shell::worktree::packages` waits for them and says why some are missing.
+  With `worktrees.packages: false`, `create` does not start it.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

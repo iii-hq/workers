@@ -945,6 +945,24 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty
         )
         .metadata(serde_json::json!({ "internal": true })),
     );
+    let st = state.clone();
+    iii.register_function(
+        worktree::PACKAGES_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::PackagesRequest| {
+            let st = st.clone();
+            telemetry::record_call(worktree::PACKAGES_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::packages(req, cfg).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: give the git worktree `path` is in the packages (`node_modules`) pnpm \
+             installed in the main checkout, when its pnpm-lock.yaml asks for the same ones. \
+             Runs nothing. `shell::worktree::create` starts this itself; a call waits for it. \
+             Returns { ready, copied, note? }; `note` says why packages are missing.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
 }
 
 /// Detached task that prunes finished `JobRecord`s on a fixed cadence using the

@@ -259,6 +259,7 @@ async fn a_folder_outside_the_allowed_ones_is_refused() {
     let (folder, _) = worked_in(&r, "a").await;
     goes(&folder).await;
     let mut cfg = ShellConfig::default();
+    cfg.worktrees.packages = false;
     cfg.fs.host_roots = vec![r.repo.to_string_lossy().into_owned().into()];
     let err = restore(back(&folder, false), Arc::new(cfg), None)
         .await

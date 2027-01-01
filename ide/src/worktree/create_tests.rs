@@ -343,6 +343,7 @@ async fn goes_on_in_the_same_subfolder_when_the_worktree_has_it() {
 
 fn denying(paths: &[&Path]) -> Arc<ShellConfig> {
     let mut cfg = ShellConfig::default();
+    cfg.worktrees.packages = false;
     cfg.fs.denylist_paths = paths.iter().map(|path| path.to_path_buf()).collect();
     // Nobody knows how full the disk is a test runs on.
     cfg.worktrees.keep_free_mb = 0;
@@ -433,6 +434,7 @@ async fn git_does_not_work_outside_the_host_roots() {
     let r = repos();
     let inside = |roots: &[&Path]| {
         let mut cfg = ShellConfig::default();
+        cfg.worktrees.packages = false;
         cfg.fs.host_roots = roots.iter().map(|root| root.to_path_buf()).collect();
         Arc::new(cfg)
     };
@@ -469,6 +471,7 @@ async fn git_does_not_work_outside_the_host_roots() {
 async fn a_folder_outside_the_host_roots_is_refused() {
     let r = repos();
     let mut cfg = ShellConfig::default();
+    cfg.worktrees.packages = false;
     cfg.fs.host_roots = vec![r.repo.clone()];
     assert!(
         create(ask(&r.repo, Some("a")), Arc::new(cfg), None, None)
@@ -1118,6 +1121,7 @@ async fn a_hook_sees_the_environment_shell_exec_gives() {
     assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
     for (branch, inherit) in [("a", false), ("b", true)] {
         let mut cfg = ShellConfig::default();
+        cfg.worktrees.packages = false;
         cfg.fs.allow_unjailed = true;
         cfg.worktrees.keep_free_mb = 0;
         cfg.env.inherit = inherit;
@@ -1176,6 +1180,7 @@ async fn a_worktree_outside_the_allowed_folders_is_not_handed_out() {
         .await
         .unwrap();
     let mut narrow = ShellConfig::default();
+    narrow.worktrees.packages = false;
     narrow.fs.host_roots = vec![r.repo.clone()];
     let error = create(ask(&r.repo, Some("a")), Arc::new(narrow), None, None).await;
     assert!(error.is_err(), "{} was handed out", made.path);

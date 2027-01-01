@@ -151,7 +151,7 @@ fn stamp(stat: &Stat) -> String {
     format!("{}.{}", stat.mtime[0], stat.mtime[1])
 }
 
-/// A folder that is deleted again unless it was renamed away.
+/// A folder of this user alone, deleted again unless it was renamed away.
 pub struct Staging(pub PathBuf);
 
 pub struct Staged {
@@ -162,7 +162,10 @@ pub struct Staged {
 impl Staging {
     pub fn new(bucket: &Path) -> io::Result<Self> {
         let dir = bucket.join(format!(".staging-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&dir)?;
+        let mut own = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut own, 0o700);
+        own.create(&dir)?;
         Ok(Self(dir))
     }
 

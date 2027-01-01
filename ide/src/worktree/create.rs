@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::aside::all_back;
 use super::base::{self, Remote, Start};
+use super::clone_dir;
 use super::disk::{self, DiskUse};
 use super::elsewhere;
 use super::fast_checkout::{CheckoutCache, Filled};
@@ -17,6 +18,7 @@ use super::kept;
 use super::list::{Listed, cannot, drop_branch, holder, listed, real, refuse};
 use super::mark::{self, Mark};
 use super::named::{Named, named};
+use super::packages;
 use super::setup::{CHECKOUT, FETCH, Setup, Status, cancelled};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
@@ -345,6 +347,18 @@ async fn make(
     };
     notes.extend(room_note);
     notes.extend(hook_note);
+    if cfg.worktrees.packages {
+        // Seconds for a large repository. Who needs them waits with
+        // `shell::worktree::packages`, which also says why there are none.
+        let (main, folder, cfg) = (main.clone(), folder.clone(), cfg.clone());
+        tokio::spawn(async move {
+            // It waits until this call lets go of the folder.
+            match packages::bring(&main, &folder, &cfg, clone_dir::clone).await {
+                Ok(answer) => tracing::debug!(?answer, "a new worktree's packages"),
+                Err(e) => tracing::warn!(error = %e.message, "a new worktree has no packages"),
+            }
+        });
+    }
     Ok(CreateResponse {
         path: folder.to_string_lossy().into_owned(),
         folder: same_subfolder(&worktrees, &cwd, &folder, &cfg),
