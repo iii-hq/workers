@@ -249,6 +249,7 @@ pub(super) fn note(s: &mut Sess, turn: &str, entry: Option<&str>, message: &Valu
             .turn
             .as_ref()
             .and_then(|t| t.want.clone())
+            .or_else(|| s.owes_unsent.clone())
             .unwrap_or_default(),
         command,
         again,
@@ -303,6 +304,26 @@ fn answered(last: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_trust_answer_keeps_the_unsent_messages_options() {
+        let mut s = Sess::new("c1", "/");
+        s.turn = Some(Turn::new("answer", 0));
+        s.owes_unsent = Some(Want {
+            model: Some("rye".into()),
+            effort: Some("high".into()),
+            auto_compact: Some(crate::cli::window::AutoCompact {
+                tokens: Some(200_000),
+                default: false,
+            }),
+            ..Want::default()
+        });
+        note(&mut s, "answer", None, &json!({}), true);
+        let want = s.began.unwrap().want;
+        assert_eq!(want.model.as_deref(), Some("rye"));
+        assert_eq!(want.effort.as_deref(), Some("high"));
+        assert_eq!(want.auto_compact.unwrap().tokens, Some(200_000));
+    }
 
     // Prevents: a message sent twice that Claude Code had read in the middle of
     // a turn, and one lost that only waited in its queue.
