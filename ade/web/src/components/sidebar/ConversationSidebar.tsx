@@ -330,17 +330,14 @@ export function ConversationSidebar({
   /* A parent lists only its live sub-agents; the inactive ones fold behind
      "Show N inactive", remembered per parent once opened. */
   const inactiveShown = unfoldedInactive.use()
-  const toggleInactive = useCallback(
-    (parentId: string) => {
-      unfoldedInactive.update((prev) => {
-        const next = new Set(prev)
-        if (next.has(parentId)) next.delete(parentId)
-        else next.add(parentId)
-        return next
-      })
-    },
-    [],
-  )
+  const toggleInactive = useCallback((parentId: string) => {
+    unfoldedInactive.update((prev) => {
+      const next = new Set(prev)
+      if (next.has(parentId)) next.delete(parentId)
+      else next.add(parentId)
+      return next
+    })
+  }, [])
 
   /* Section collapse state. Group keys carry their mode, so one set covers
  both groupings without either overwriting the other. */
@@ -568,31 +565,25 @@ export function ConversationSidebar({
     },
     [drag, glide],
   )
-  const toggleNode = useCallback(
-    (id: string) => {
-      foldedNodes.update((prev) => {
-        const next = new Set(prev)
-        if (next.has(id)) next.delete(id)
-        else next.add(id)
-        return next
-      })
-    },
-    [],
-  )
+  const toggleNode = useCallback((id: string) => {
+    foldedNodes.update((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }, [])
 
   /* Archived sections start folded, so their entry in the set means open. */
-  const toggleGroup = useCallback(
-    (key: string, archived = false) => {
-      const entry = archived ? OPEN_PREFIX + key : key
-      foldedGroups.update((prev) => {
-        const next = new Set(prev)
-        if (next.has(entry)) next.delete(entry)
-        else next.add(entry)
-        return next
-      })
-    },
-    [],
-  )
+  const toggleGroup = useCallback((key: string, archived = false) => {
+    const entry = archived ? OPEN_PREFIX + key : key
+    foldedGroups.update((prev) => {
+      const next = new Set(prev)
+      if (next.has(entry)) next.delete(entry)
+      else next.add(entry)
+      return next
+    })
+  }, [])
   const isFolded = useCallback(
     (group: { key: string; archived?: boolean }) =>
       group.archived

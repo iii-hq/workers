@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   ctx: null as Record<string, unknown> | null,
   /** What a send waits for before it goes, when set. */
   preparing: null as Promise<void> | null,
+  /** What reading a picked file waits for, when set. */
+  reading: null as Promise<void> | null,
   hydrate: vi.fn(),
 }))
 vi.mock('@/lib/attachments/draft-hydrate', async (importOriginal) => ({
@@ -41,6 +43,17 @@ vi.mock('@/lib/attachments', async (importOriginal) => {
     ) => {
       await mocks.preparing
       return real.expandAttachments(...given)
+    },
+  }
+})
+vi.mock('@/lib/attachments/from-files', async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import('@/lib/attachments/from-files')>()
+  return {
+    ...real,
+    attachmentsFromFiles: async (files: File[]) => {
+      await mocks.reading
+      return real.attachmentsFromFiles(files)
     },
   }
 })
@@ -627,4 +640,54 @@ it('nor one that was still being prepared as the chat was left', async () => {
   expect(backend.queueMessage).toHaveBeenCalledOnce()
   await open(chat, backend)
   expect(asks()).toEqual([])
+})
+
+it('a file whose message is refused while its chat is left is there on return', async () => {
+  let refuse: (error: Error) => void = () => {}
+  const queueMessage = vi.fn(
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        refuse = reject
+      }),
+  )
+  await open(working, { queueMessage })
+  await write('And the plums', 'plan.txt')
+  await send()
+  expect(queueMessage).toHaveBeenCalledOnce()
+  await open(working, { queueMessage }, false)
+  await act(async () => refuse(new Error('the queue is full')))
+  await settle()
+  expect(files()).toEqual(['plan.txt'])
+  await open(working, { queueMessage })
+  expect(files()).toEqual(['plan.txt'])
+  expect(editor().textContent).toContain('And the plums')
+  expect(editor().textContent).toContain('plan.txt')
+})
+
+it('nor does one that was still being read then replace it', async () => {
+  let refuse: (error: Error) => void = () => {}
+  const queueMessage = vi.fn(
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        refuse = reject
+      }),
+  )
+  await open(working, { queueMessage })
+  await write('And the plums', 'plan.txt')
+  await send()
+  let read = () => {}
+  mocks.reading = new Promise((resolve) => {
+    read = resolve
+  })
+  await act(async () => attachToComposer([new File(['x'], 'late.txt')]))
+  await open(working, { queueMessage }, false)
+  await act(async () => refuse(new Error('the queue is full')))
+  await act(async () => read())
+  await settle()
+  mocks.reading = null
+  expect(files()).toEqual(['plan.txt', 'late.txt'])
+  await open(working, { queueMessage })
+  expect(files()?.sort()).toEqual(['late.txt', 'plan.txt'])
+  expect(editor().textContent).toContain('plan.txt')
+  expect(editor().textContent).toContain('late.txt')
 })

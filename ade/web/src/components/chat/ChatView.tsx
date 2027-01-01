@@ -2688,7 +2688,10 @@ export function ChatView({
     : conversation.draftAttachments
   const handleComposerAttachmentsChange = useCallback(
     (attachments: Attachment[], change: DraftAttachmentChange) => {
-      if (composerGeneration === composerGenerationRef.current) {
+      // A box out of sight doesn't know what was put back meanwhile: a file it
+      // was still reading joins that. A send on return empties it all the same.
+      const late = awayRef.current && change.reason === 'attach'
+      if (!late && composerGeneration === composerGenerationRef.current) {
         conversationsCtx?.setDraftAttachments(
           conversation.id,
           attachments,

@@ -783,8 +783,13 @@ export function Composer({
   }, [])
 
   // The places were for this mount only: the text can change from here on.
+  // Not again when a kept workspace comes back: the draft may hold files by
+  // then that this box never had.
+  const placesDropped = useRef(false)
   // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only, like the initializer above.
   useEffect(() => {
+    if (placesDropped.current) return
+    placesDropped.current = true
     if (!initialAttachments?.some((a) => a.offset !== undefined)) return
     onAttachmentsChange?.(attachmentsRef.current, { reason: 'hydrate' })
   }, [])

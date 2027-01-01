@@ -62,3 +62,20 @@ it('takes the focus once, not again when its list comes back', async () => {
   await frame()
   expect(document.activeElement).toBe(container.querySelector('button'))
 })
+
+it('leaves the focus alone in another list that opens with it there', async () => {
+  await show('visible')
+  await archive()
+  await frame()
+  container.querySelector('button')?.blur()
+  await show('hidden')
+
+  const other = document.body.appendChild(document.createElement('div'))
+  const second = createRoot(other)
+  await act(async () => second.render(<UndoNotice />))
+  await frame()
+  expect(other.querySelector('button')).not.toBeNull()
+  expect(document.activeElement).toBe(document.body)
+  await act(async () => second.unmount())
+  other.remove()
+})
