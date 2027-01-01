@@ -73,7 +73,11 @@ export function usePlace(apart = false): Accessor<boolean> {
   const me: Place = { apart }
   setPages((all) => [...all, me])
   onCleanup(() => setPages((all) => all.filter((page) => page !== me)))
-  return () => apart || pages().filter((page) => !page.apart).pop() === me
+  return () =>
+    apart ||
+    pages()
+      .filter((page) => !page.apart)
+      .pop() === me
 }
 
 const [listing, setListing] = createSignal<Listing | null>(null)
