@@ -125,7 +125,8 @@
   after the page loads it waits to hear whether there is an approval gate at all. When the mode can't
   be read or set, the gate goes away meanwhile, or no answer comes within 10 seconds, nothing is
   sent, the text goes back into the composer and the chat says why; the next message asks again.
-  Without the approval gate nothing changes.
+  Without the approval gate nothing changes. When the gate refuses a mode you pick, a line above the
+  composer says why. The default mode in Settings says "Loading" until it is read, not "Manual".
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
   `Host` is not an IP address, `localhost`, a name under `localhost`, or the host of an origin in
   the new `allowed_origins` setting (seed file or stored `console.allowed_origins`, which applies

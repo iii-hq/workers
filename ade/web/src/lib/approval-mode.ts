@@ -18,7 +18,7 @@ import {
   type PermissionMode,
   setApprovalMode,
 } from '@/lib/backend/approval-settings'
-import { isFunctionNotFound } from '@/lib/errors'
+import { errText, isFunctionNotFound } from '@/lib/errors'
 
 /** A message waits this long for the gate at most. */
 export const GATE_ANSWERS_MS = 10_000
@@ -43,6 +43,9 @@ export interface ApprovalState {
    *   just starting.
    */
   status: 'reading' | 'known' | 'unread' | 'none'
+  /** The last pick, when it failed, and why. It may hold all the same: that
+      is known once the mode is read again. */
+  refused?: { mode: PermissionMode; reason: string }
 }
 
 interface Chat {
@@ -181,6 +184,7 @@ export async function readApprovalMode(
       mode = settings.mode
       return settings
     })
+    if (chat.state.refused?.mode === mode) show(chat, { refused: undefined })
     return mode
   } catch (err) {
     if (isFunctionNotFound(err)) {
@@ -206,6 +210,7 @@ export async function pickApprovalMode(
   show(chat, {
     settings: { ...chat.state.settings, mode, mode_set_at: Date.now() },
     status: 'known',
+    refused: undefined,
   })
   const mine = chat.last + 1
   try {
@@ -214,6 +219,8 @@ export async function pickApprovalMode(
   } catch (err) {
     console.error('[approval-mode] the mode was not set', err)
     chat.failed = { pick, err }
+    if (pick === chat.picks)
+      show(chat, { refused: { mode, reason: errText(err) } })
     // Which mode holds now, only the gate can say. Until that is shown, a
     // message was still written for the mode that was picked.
     if (chat.last === mine) void readApprovalMode(sessionId).catch(() => {})
@@ -222,6 +229,11 @@ export async function pickApprovalMode(
     })
     throw err
   }
+}
+
+/** The person has read why the last pick was not taken. */
+export function dismissRefusedPick(sessionId: string): void {
+  show(chatOf(sessionId), { refused: undefined })
 }
 
 /** Change the chat's allowlist, shown at once as `shown` has it. */

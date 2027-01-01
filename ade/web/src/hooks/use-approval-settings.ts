@@ -10,6 +10,7 @@ import {
   approvalModeSettled,
   approvalStateOf,
   changeAllowlist,
+  dismissRefusedPick,
   GATE_ANSWERS_MS,
   inTime,
   pickApprovalMode,
@@ -35,6 +36,9 @@ interface UseApprovalSettingsResult {
   /** What a message waits for (`approvalModeSettled`); null when nothing. */
   settled(): Promise<void> | null
   setMode(mode: PermissionMode): Promise<void>
+  /** Why the last pick was not taken, once another mode is known to hold. */
+  refused: string | undefined
+  dismissRefused(): void
   addAlwaysAllow(functionId: string): Promise<void>
   removeAlwaysAllow(functionId: string): Promise<void>
   approveAlways(functionId: string, namespace?: string): Promise<void>
@@ -70,7 +74,7 @@ export function useApprovalSettings(
     [sessionId, enabled],
   )
   const read = () => approvalStateOf(sessionId)
-  const { settings, status } = useSyncExternalStore(watch, read, read)
+  const { settings, status, refused } = useSyncExternalStore(watch, read, read)
 
   // Whoever waits when the gate goes away does not send: the mode was never
   // confirmed. Only what is sent after that goes as on an engine without one.
@@ -109,6 +113,7 @@ export function useApprovalSettings(
     () => ({
       setMode: (mode: PermissionMode) =>
         pickApprovalMode(sessionId, mode).catch(() => {}),
+      dismissRefused: () => dismissRefusedPick(sessionId),
       addAlwaysAllow: (functionId: string) =>
         changeAllowlist(
           sessionId,
@@ -159,6 +164,10 @@ export function useApprovalSettings(
   return {
     settings,
     mode: known ? settings.mode : undefined,
+    refused:
+      known && refused && refused.mode !== settings.mode
+        ? refused.reason
+        : undefined,
     loading: enabled && status === 'reading',
     settled,
     ...changes,

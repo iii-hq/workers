@@ -71,6 +71,16 @@ afterEach(() => {
   seedChatProjectsForTests(null)
 })
 
+describe('the default permission mode', () => {
+  const shown = () =>
+    host?.querySelector('[aria-label="Default permission mode"]')?.textContent
+
+  it('names none that was not read', async () => {
+    expect(shown()).toBe('Loading')
+    await vi.waitFor(() => expect(shown()).toBe('Unknown'))
+  })
+})
+
 describe('Settings › Chat on a phone (390 px)', () => {
   // The env-p3 acceptance: "Session descriptions" kept its switch label on
   // one line beside a text column squeezed to a letter a line. The row

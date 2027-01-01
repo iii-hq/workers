@@ -12,6 +12,7 @@ import {
   approvalModeSettled,
   approvalStateOf,
   changeAllowlist,
+  dismissRefusedPick,
   GATE_ANSWERS_MS,
   pickApprovalMode,
   readApprovalMode,
@@ -320,6 +321,50 @@ describe('a pick that was not taken, with more asked behind it', () => {
     expect(await sent).toBe('refused')
     expect(shown()).toBe('full')
     expect(await outcome(approvalModeSettled('s'))).toBe('holds')
+  })
+})
+
+describe('why a pick was not taken', () => {
+  const refused = () => approvalStateOf('s').refused
+  const refuseNext = () =>
+    vi.mocked(setApprovalMode).mockRejectedValueOnce(new Error('not today'))
+  const pick = (mode: PermissionMode) =>
+    pickApprovalMode('s', mode).catch(() => {})
+  beforeEach(async () => {
+    watchApprovalState('s', () => {})
+    await answers()
+  })
+
+  it('is kept until it is read away or another mode is picked', async () => {
+    refuseNext()
+    await pick('auto')
+    await answers()
+    expect(shown()).toBe('manual')
+    expect(refused()).toEqual({ mode: 'auto', reason: 'not today' })
+    dismissRefusedPick('s')
+    expect(refused()).toBeUndefined()
+    refuseNext()
+    await pick('auto')
+    void pick('full')
+    expect(refused()).toBeUndefined()
+    await answers()
+    expect(shown()).toBe('full')
+  })
+
+  it('is no news when a later pick was taken, or the gate has it after all', async () => {
+    refuseNext()
+    void pick('auto')
+    void pick('full')
+    await answers()
+    expect(refused()).toBeUndefined()
+    vi.mocked(setApprovalMode).mockImplementationOnce(async (_id, mode) => {
+      set({ mode })
+      throw new Error('no answer')
+    })
+    await pick('auto')
+    await answers()
+    expect(shown()).toBe('auto')
+    expect(refused()).toBeUndefined()
   })
 })
 

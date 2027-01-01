@@ -179,6 +179,7 @@ export function ConsoleSettingsTab({
   // failed load) the mode and allowlist stay read-only: a write made against
   // the placeholders would replace the real allowlist with an empty one.
   const [loaded, setLoaded] = useState(false)
+  const [unread, setUnread] = useState(false)
   const [pendingFull, setPendingFull] = useState(false)
   const [completionBellEnabled, setCompletionBellEnabled] = useState(
     loadCompletionBellEnabled,
@@ -229,6 +230,7 @@ export function ConsoleSettingsTab({
           '[console-settings] failed to load approval-gate config',
           err,
         )
+        if (!cancelled) setUnread(true)
       }
     })()
     return () => {
@@ -570,7 +572,7 @@ export function ConsoleSettingsTab({
               description="Manual always asks. Auto runs allowlisted functions. Full never asks."
               control={
                 <Select
-                  value={loaded ? defaultMode : 'manual'}
+                  value={loaded ? defaultMode : null}
                   disabled={!loaded}
                   onValueChange={(value) =>
                     handleModeChange(value as PermissionMode)
@@ -581,7 +583,7 @@ export function ConsoleSettingsTab({
                     aria-label="Default permission mode"
                     className={ROW_SELECT_TRIGGER}
                   >
-                    <SelectValue />
+                    <SelectValue placeholder={unread ? 'Unknown' : 'Loading'} />
                   </SelectTrigger>
                   <SelectContent align="end">
                     {PERMISSION_MODE_OPTIONS.map((option) => (

@@ -76,6 +76,17 @@ describe('approveAlways optimistic entry', () => {
   })
 })
 
+describe('a pick the gate refuses', () => {
+  it('says why, beside the mode that holds, until it is dismissed', async () => {
+    const get = await mount()
+    vi.mocked(setApprovalMode).mockRejectedValueOnce(new Error('not today'))
+    await act(async () => get().setMode('full'))
+    expect(get()).toMatchObject({ mode: 'manual', refused: 'not today' })
+    act(() => get().dismissRefused())
+    expect(get()).toMatchObject({ mode: 'manual', refused: undefined })
+  })
+})
+
 describe('an engine without the approval gate', () => {
   it('has no mode and nothing to wait for', async () => {
     vi.mocked(getApprovalSettings).mockClear()

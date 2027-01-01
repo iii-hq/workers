@@ -4239,6 +4239,26 @@ export function ChatView({
       />
     ) : null
 
+  const refusedModePanel =
+    approvalSettings.refused !== undefined ? (
+      <StatusPanel
+        role="alert"
+        variant="alert"
+        className="mb-2"
+        headline="Permission mode not changed"
+        detail={approvalSettings.refused}
+        action={
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={approvalSettings.dismissRefused}
+          >
+            Dismiss
+          </Button>
+        }
+      />
+    ) : null
+
   // Resolve the working directory to its managed worktree so landed /
   // land-blocked events can be scoped to this conversation.
   const [worktreeRefresh, setWorktreeRefresh] = useState(0)
@@ -5217,6 +5237,7 @@ export function ChatView({
           <footer className={footerPad}>
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
+              {refusedModePanel}
               {/* A sub-agent's transcript is read-only, and its
                   background items are its own: their tray, and the view its
                   chips and monitor cards open. */}
@@ -5241,6 +5262,7 @@ export function ChatView({
             ) : null}
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
+              {refusedModePanel}
               {conversationsCtx ? (
                 <ActiveSubagentChips
                   className="mb-1 px-1"
