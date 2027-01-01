@@ -1,0 +1,52 @@
+name: Claude Code stream E2E
+run-name: Test · provider_claude_code_e2e · ${{ github.event_name }}
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 5 * * 2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: provider-claude-code-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: Real Claude Code with a local Messages API
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '22'
+
+      - name: Install the latest Claude Code
+        working-directory: ${{ runner.temp }}
+        run: |
+          npm install --no-audit --no-fund --prefix ./cli @anthropic-ai/claude-code@latest
+          version=$(node -p "require('./cli/node_modules/@anthropic-ai/claude-code/package.json').version")
+          echo "Claude Code $version" >> "$GITHUB_STEP_SUMMARY"
+          echo "CLAUDE_CODE_REAL_BIN=$PWD/cli/node_modules/.bin/claude" >> "$GITHUB_ENV"
+
+      - name: Test the stream
+        working-directory: provider-claude-code
+        env:
+          III_ENGINE_WS_URL: ws://127.0.0.1:9
+          III_URL: ws://127.0.0.1:9
+        shell: bash
+        run: |
+          cargo test --locked --lib cli::link::real_tests:: -- --ignored --test-threads=1 | tee "$RUNNER_TEMP/result"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/result"
