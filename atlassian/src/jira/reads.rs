@@ -141,6 +141,11 @@ impl<'a> Jira<'a> {
         })
     }
 
+    /// The site's name in the settings.
+    pub fn site(&self) -> &str {
+        &self.site.name
+    }
+
     /// The site an issue is on: its address says so, and a `site` beside it has to be the same one.
     pub fn of_issue(
         live: &Live,

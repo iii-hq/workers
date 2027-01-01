@@ -4,6 +4,7 @@ use std::sync::Arc;
 use atlassian::config::Live;
 use atlassian::configuration;
 use atlassian::connection::{Atlassian, Places, Timing};
+use atlassian::events::{Events, ON_CHANGED};
 use atlassian::functions::{self, Ctx, ids};
 
 #[tokio::test]
@@ -14,6 +15,7 @@ async fn every_public_function_has_a_title() {
         let ctx = Ctx {
             live: live.clone(),
             atlassian,
+            events: Events::new(iii.clone()),
         };
         functions::register(&iii, &Arc::new(ctx));
         configuration::follow(&iii, live)
@@ -38,6 +40,7 @@ async fn every_public_function_has_a_title() {
         ids::CHANGE_COMMENT,
         ids::ADD_TO_SPRINT,
         configuration::RELOAD_FN_ID,
+        ON_CHANGED,
     ];
     expected.sort_unstable();
     assert_eq!(registered, expected);

@@ -6,6 +6,7 @@ pub mod config;
 pub mod configuration;
 pub mod connection;
 pub mod error;
+pub mod events;
 pub mod functions;
 pub mod jira;
 pub mod secret;

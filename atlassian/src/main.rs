@@ -9,6 +9,7 @@ use tracing_subscriber::EnvFilter;
 
 use atlassian::config::Live;
 use atlassian::connection::{Atlassian, Places, Timing};
+use atlassian::events::Events;
 use atlassian::functions::Ctx;
 use atlassian::{configuration, functions, log_directives};
 
@@ -62,6 +63,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let ctx = Arc::new(Ctx {
         live: live.clone(),
         atlassian: Atlassian::new(iii.clone(), Places::atlassian(), Timing::default()),
+        events: Events::new(iii.clone()),
     });
     functions::register(&iii, &ctx);
     configuration::follow(&iii, live).run().await;

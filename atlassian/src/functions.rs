@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::config::Live;
 use crate::connection::Atlassian;
 use crate::error::{Failure, Res, codes};
+use crate::events::{self, Changed as Event, Events, Kind};
 use crate::jira::reads::{
     BoardsRequest, CommentsRequest, FieldsRequest, IssueRequest, Jira, PeopleRequest,
     ProjectsRequest, SearchRequest, SprintsRequest,
@@ -46,6 +47,7 @@ pub mod ids {
 pub struct Ctx {
     pub live: Arc<Live>,
     pub atlassian: Atlassian,
+    pub events: Events,
 }
 
 impl Ctx {
@@ -69,6 +71,7 @@ struct About {
 }
 
 pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
+    events::register(iii);
     register_fn::<Nothing, Status, _, _>(
         iii,
         ctx,
@@ -227,33 +230,61 @@ fn register_writes(iii: &IIIClient, ctx: &Arc<Ctx>) {
 }
 
 async fn create(ctx: Arc<Ctx>, request: CreateRequest) -> Res<Created> {
-    ctx.jira(request.site.as_deref())?.create(&request).await
+    let jira = ctx.jira(request.site.as_deref())?;
+    let created = jira.create(&request).await?;
+    let event = Event::new(jira.site(), &created.key, Kind::Created);
+    ctx.events.tell(event).await;
+    Ok(created)
 }
 
 async fn update(ctx: Arc<Ctx>, request: UpdateRequest) -> Res<Changed> {
     let (jira, key) = ctx.issue(request.site.as_deref(), &request.issue)?;
-    jira.update(&key, &request).await
+    let changed = jira.update(&key, &request).await?;
+    let mut event = Event::new(jira.site(), &key, Kind::Updated);
+    event.fields = changed.before.keys().cloned().collect();
+    ctx.events.tell(event).await;
+    Ok(changed)
 }
 
 async fn transition(ctx: Arc<Ctx>, request: TransitionRequest) -> Res<Changed> {
     let (jira, key) = ctx.issue(request.site.as_deref(), &request.issue)?;
-    jira.transition(&key, &request).await
+    let changed = jira.transition(&key, &request).await?;
+    let mut event = Event::new(jira.site(), &key, Kind::Moved);
+    event.fields = changed.before.keys().cloned().collect();
+    // Jira doesn't say its id here.
+    let comment = request.comment.is_some().then(|| "comment".to_owned());
+    event.fields.extend(comment);
+    ctx.events.tell(event).await;
+    Ok(changed)
 }
 
 async fn comment(ctx: Arc<Ctx>, request: CommentRequest) -> Res<Comment> {
     let (jira, key) = ctx.issue(request.site.as_deref(), &request.issue)?;
-    jira.comment(&key, &request).await
+    let comment = jira.comment(&key, &request).await?;
+    let mut event = Event::new(jira.site(), &key, Kind::Commented);
+    event.comment = Some(comment.id.clone());
+    ctx.events.tell(event).await;
+    Ok(comment)
 }
 
 async fn change_comment(ctx: Arc<Ctx>, request: CommentUpdateRequest) -> Res<CommentChanged> {
     let (jira, key) = ctx.issue(request.site.as_deref(), &request.issue)?;
-    jira.change_comment(&key, &request).await
+    let changed = jira.change_comment(&key, &request).await?;
+    let mut event = Event::new(jira.site(), &key, Kind::CommentChanged);
+    event.comment = Some(changed.id.clone());
+    ctx.events.tell(event).await;
+    Ok(changed)
 }
 
 async fn add_to_sprint(ctx: Arc<Ctx>, request: SprintAddRequest) -> Res<SprintChanged> {
-    ctx.jira(request.site.as_deref())?
-        .add_to_sprint(&request)
-        .await
+    let jira = ctx.jira(request.site.as_deref())?;
+    let changed = jira.add_to_sprint(&request).await?;
+    for issue in changed.before.keys() {
+        let mut event = Event::new(jira.site(), issue, Kind::AddedToSprint);
+        event.sprint = Some(changed.sprint);
+        ctx.events.tell(event).await;
+    }
+    Ok(changed)
 }
 
 async fn search(ctx: Arc<Ctx>, request: SearchRequest) -> Res<IssueList> {

@@ -181,7 +181,7 @@ def read_worker(ade: Ade, program: Path, url: str) -> dict[str, dict]:
             if worker.poll() is not None or time.time() > end:
                 raise SystemExit(f"{program} did not register {', '.join(sorted(missing))}")
             time.sleep(0.5)
-        if new := ade.ours() - set(FUNCTIONS) - {"atlassian::on-config-change"}:
+        if new := ade.ours() - set(FUNCTIONS) - {"atlassian::on-config-change", "atlassian::jira::on-changed"}:
             raise SystemExit(f"jira.py doesn't know {', '.join(sorted(new))}: add it there")
         about = ade.about()
     finally:

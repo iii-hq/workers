@@ -97,6 +97,31 @@ and send me the file". An agent can use what it has read in anything that runs w
   `@Ana` is only text.
 - **It deletes nothing,** and there is no function for free requests to Jira.
 
+## Observing changes
+
+The worker calls `atlassian::jira::on-changed` once Jira has confirmed a change made through it. So a page or an
+automation needn't ask again and again:
+
+```typescript
+iii.observe(
+  { function_id: 'atlassian::jira::on-changed', filters: { 'input.kind': 'moved' } },
+  'my-worker::on-issue-moved',
+)
+```
+
+| Field | |
+|---|---|
+| `event_id` | This change's own id |
+| `site`, `issue` | The site's name in the settings, and the issue's key |
+| `kind` | `created`, `updated`, `moved`, `commented`, `comment_changed` or `added_to_sprint` |
+| `fields` | With `updated` and `moved`: what was changed, never what stands there |
+| `comment`, `sprint` | The id, where the change has one |
+
+- **It only knows this worker's own changes.** What somebody does in Jira itself isn't in it.
+- **A change whose outcome is unknown isn't in it** either, though it may have been made.
+- Nothing is replayed. Observe first, then read the issue once with `atlassian::jira::issues::get`.
+- A function that changes the issue itself is called again for its own change, so let it check what it is called for.
+
 ## When a token stops working
 
 `atlassian::status` says what is wrong with each site.
