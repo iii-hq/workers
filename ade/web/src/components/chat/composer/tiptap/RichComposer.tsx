@@ -40,6 +40,7 @@ import { useFinishFirst } from '../use-finish-first'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
+import { SkillPhraseCard } from './SkillPhraseCard'
 import { useDraftState } from './use-draft-state'
 import '../../conversation-design.css'
 
@@ -142,6 +143,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const draftEditor = (
     <DraftEditor
       ref={editorRef}
+      chatId={chat.sessionId}
       onEditor={setEditor}
       initialText={host.draft.initialText ?? ''}
       initialChips={host.draft.initialAttachments ?? []}
@@ -235,6 +237,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           commands={host.commands}
           search={files.search}
         />
+        <SkillPhraseCard editor={editor} openFile={openFile} />
         <div
           ref={cardRef}
           className={cn(

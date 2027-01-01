@@ -1,0 +1,806 @@
+// @vitest-environment jsdom
+import { closeHistory, redo, undo } from '@tiptap/pm/history'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import type { SkillEntry } from '@/lib/backend/directory-prompts'
+import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
+import {
+  refreshSkillPhrases,
+  resetSkillPhrasesForTests,
+  saveSkillPhrasesOn,
+} from '@/lib/skill-phrase-source'
+import type { QueuedForEdit } from '../../queue-history'
+import { RichComposerFromProps } from './like-classic/props.fixture'
+import { litPhrases } from './skill-phrases'
+
+/** "babysit this PR", in the editor the chat really mounts. */
+
+const listed = vi.hoisted(() => vi.fn())
+const read = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/backend/directory-prompts', async (original) => ({
+  ...(await original<object>()),
+  listSkills: listed,
+  getSkill: read,
+}))
+vi.mock('@/lib/iii-client', async (original) => ({
+  ...(await original<object>()),
+  getIiiClient: async () => ({}),
+}))
+
+const row = (id: string, over: Partial<SkillEntry>): SkillEntry => ({
+  id,
+  title: id,
+  description: `What ${id} does`,
+  modified_at: '',
+  disable_model_invocation: false,
+  phrases_by: 'person',
+  source: { kind: 'global' },
+  ...over,
+})
+const SKILLS = [
+  row('babysit-pr', { phrases: ['babysit', 'keep an eye on'] }),
+  row('kit-polish', {
+    phrases: ['polish'],
+    phrases_by: 'skill',
+    source: { kind: 'kit', kit: 'k/x' },
+  }),
+  row('copied', { phrases: ['tidy up'], phrases_by: 'skill' }),
+  row('ship-a', { phrases: ['ship it'] }),
+  row('ship-b', { phrases: ['ship it'] }),
+  row('watch-zh', { phrases: ['盯着'] }),
+  row('silent', {}),
+]
+
+type Props = Parameters<typeof RichComposerFromProps>[0]
+let root: Root
+const onSubmit = vi.fn()
+
+beforeEach(async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('matchMedia', (media: string) => ({
+    matches: false,
+    media,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }))
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+  for (const prototype of [Range.prototype, Element.prototype]) {
+    Object.assign(prototype, {
+      getClientRects: () => [new DOMRect()],
+      getBoundingClientRect: () => new DOMRect(),
+    })
+  }
+  Object.assign(document, { elementFromPoint: () => null })
+  localStorage.clear()
+  resetSkillPhrasesForTests()
+  onSubmit.mockReset()
+  listed.mockReset()
+  listed.mockResolvedValue(SKILLS)
+  await refreshSkillPhrases()
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  document.body.innerHTML = ''
+  vi.unstubAllGlobals()
+})
+
+const render = (props: Partial<Props> = {}) =>
+  act(async () =>
+    root.render(
+      <TooltipProvider>
+        <RichComposerFromProps
+          model="made-up::model"
+          modelOptions={[]}
+          permissionMode="manual"
+          thinkingLevel="default"
+          onModelChange={vi.fn()}
+          onThinkingLevelChange={vi.fn()}
+          onPermissionModeChange={vi.fn()}
+          onSubmit={onSubmit}
+          {...props}
+        />
+      </TooltipProvider>,
+    ),
+  )
+const again = async (props: Partial<Props> = {}) => {
+  await act(async () => root.unmount())
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  await render(props)
+}
+const field = () => document.querySelector<HTMLElement>('.composer-rich')!
+const editor = () =>
+  (field() as unknown as { editor: import('@tiptap/core').Editor }).editor
+const type = (text: string) =>
+  act(async () => {
+    editor().view.focus()
+    for (const char of text) {
+      editor().view.dispatch(editor().state.tr.insertText(char))
+    }
+  })
+const press = async (key: string) => {
+  const event = new KeyboardEvent('keydown', {
+    key,
+    bubbles: true,
+    cancelable: true,
+  })
+  await act(async () => void field().dispatchEvent(event))
+  return event
+}
+const paste = (text: string) =>
+  act(async () => {
+    const event = Object.assign(
+      new Event('paste', { bubbles: true, cancelable: true }),
+      {
+        clipboardData: {
+          files: [],
+          getData: (kind: string) => (kind === 'text/plain' ? text : ''),
+        },
+      },
+    )
+    field().dispatchEvent(event)
+  })
+const send = async () => {
+  await act(async () =>
+    document.querySelector<HTMLElement>('[aria-label="send message"]')?.click(),
+  )
+  return onSubmit.mock.lastCall?.[0]
+}
+/** The lit words, `?` behind an offer. */
+const lit = () =>
+  litPhrases(editor().state).map(
+    ({ from, to, going }) =>
+      editor().state.doc.textBetween(from, to, ' ') + (going.length ? '' : '?'),
+  )
+const replaceAll = (text: string) => {
+  const { tr, schema, doc } = editor().state
+  const line = schema.nodes.paragraph.create(null, schema.text(text))
+  editor().view.dispatch(tr.replaceWith(0, doc.content.size, line))
+}
+const caretTo = (pos: number) =>
+  act(async () => void editor().commands.setTextSelection(pos))
+const selectAll = () => act(async () => void editor().commands.selectAll())
+const emptyDraft = () =>
+  act(async () => {
+    editor().commands.selectAll()
+    editor().commands.deleteSelection()
+  })
+const back = () =>
+  act(async () => void undo(editor().state, editor().view.dispatch))
+const card = () => document.querySelector('[data-skill-phrase-card]')
+const cardButton = (name: string) =>
+  [...(card()?.querySelectorAll('button') ?? [])].find(
+    (button) => button.textContent === name,
+  )
+
+it('lights up what is typed, and takes the skill along', async () => {
+  await render()
+  await type('babysit this PR')
+  expect(lit()).toEqual(['babysit'])
+  expect(field().querySelector('.composer-phrase')?.textContent).toBe('babysit')
+  expect(await send()).toEqual({
+    text: 'babysit this PR',
+    skills: ['babysit-pr'],
+    attachments: [],
+  })
+  // The next message starts anew.
+  await type('and this')
+  expect(await send()).toEqual({ text: 'and this', attachments: [] })
+})
+
+// Prevents: a skill from a cloned repository is in every message.
+it('only offers a phrase of somebody else, until Tab takes it', async () => {
+  await render()
+  await type('polish')
+  expect(lit()).toEqual(['polish?'])
+  expect(field().querySelector('.composer-phrase')).toBeNull()
+  expect((await press('Tab')).defaultPrevented).toBe(true)
+  expect(lit()).toEqual(['polish'])
+  await type(' it')
+  expect((await send()).skills).toEqual(['kit-polish'])
+  await type('polish it')
+  expect((await send()).skills).toBeUndefined()
+})
+
+// Prevents: a skill somebody else wrote starts by itself, because its file was
+// copied into the person's own folder.
+it('only offers what a file in the person’s own folder says', async () => {
+  await render()
+  await type('tidy up, then babysit it')
+  expect(lit()).toEqual(['tidy up?', 'babysit'])
+  expect((await send()).skills).toEqual(['babysit-pr'])
+})
+
+// Prevents: an offer taken in words that are gone holds for the next message.
+it('starts over once the draft was emptied, or written over', async () => {
+  await render()
+  await type('polish')
+  await press('Tab')
+  await emptyDraft()
+  await type('polish')
+  expect(lit()).toEqual(['polish?'])
+  await back()
+  await back()
+  expect(lit()).toEqual(['polish'])
+  await selectAll()
+  await type('polish')
+  expect(lit()).toEqual(['polish?'])
+  await emptyDraft()
+  await type('babysit')
+  await press('Escape')
+  await emptyDraft()
+  await type('babysit')
+  expect(lit()).toEqual(['babysit'])
+})
+
+describe('Escape', () => {
+  it('takes it back at the words, and nothing else happens', async () => {
+    const stop = vi.fn()
+    window.addEventListener('keydown', stop)
+    await render()
+    await type('babysit')
+    const pressed = await press('Escape')
+    window.removeEventListener('keydown', stop)
+    expect(pressed.defaultPrevented).toBe(true)
+    expect(lit()).toEqual([])
+    // Everywhere in this message, for every phrase of the skill.
+    await type(' it and keep an eye on it')
+    expect(lit()).toEqual([])
+    expect((await send()).skills).toBeUndefined()
+    await type('babysit it')
+    expect(lit()).toEqual(['babysit'])
+  })
+
+  it('is the chat’s in an offer nobody took', async () => {
+    await render()
+    await type('polish')
+    expect((await press('Escape')).defaultPrevented).toBe(false)
+  })
+
+  it('is said to a screen reader', async () => {
+    await render()
+    const said = () => document.querySelector('[role="status"]')?.textContent
+    await type('babysit')
+    expect(said()).toContain('Uses the skill babysit-pr')
+    await press('Escape')
+    expect(said()).toBe('Not this time: babysit-pr.')
+  })
+
+  it('is the chat’s when the caret is elsewhere', async () => {
+    await render()
+    await type('babysit this')
+    expect((await press('Escape')).defaultPrevented).toBe(false)
+    expect(lit()).toEqual(['babysit'])
+  })
+
+  it('is taken back by an undo', async () => {
+    await render()
+    await type('babysit')
+    await press('Escape')
+    expect(lit()).toEqual([])
+    await act(async () => void undo(editor().state, editor().view.dispatch))
+    expect(editor().getText()).toBe('babysit')
+    expect(lit()).toEqual(['babysit'])
+  })
+})
+
+describe('words that are not the person’s', () => {
+  it('stay dark when they were pasted, also with words around them', async () => {
+    await render()
+    await paste('please babysit this and keep an eye on it')
+    expect(lit()).toEqual([])
+    await type(' babysit')
+    expect(lit()).toEqual(['babysit'])
+    // Written into the middle of it.
+    await caretTo(8)
+    await type('keep an eye on, ')
+    expect(lit()).toEqual(['keep an eye on', 'babysit'])
+  })
+
+  // Prevents: half a pasted word and half a typed one start a skill.
+  it('stay dark when a word is only partly typed', async () => {
+    await render()
+    await paste('baby')
+    await type('sit it')
+    expect(lit()).toEqual([])
+  })
+
+  // Prevents: a paste over the person's words counts as theirs where it begins
+  // or ends like them.
+  it.each([
+    ['babysit foo', 'babysit all of them'],
+    ['please babysit', 'now babysit'],
+    ['babysit', 'babysit'],
+  ])('stay dark when they replace "%s"', async (typed, pasted) => {
+    await render()
+    await type(typed)
+    await selectAll()
+    await paste(pasted)
+    expect(editor().getText()).toBe(pasted)
+    expect(lit()).toEqual([])
+    await back()
+    expect(lit()).toEqual(['babysit'])
+  })
+
+  // Prevents: the same with a selection that ends in a list, where the editor
+  // replaces what stands around the words too.
+  it('stay dark when they replace a line and part of a list', async () => {
+    await render()
+    await type('babysit foo')
+    await act(async () => {
+      const { tr, schema, doc } = editor().state
+      const { bulletList, listItem, paragraph } = schema.nodes
+      const line = paragraph.create(null, schema.text('one'))
+      const list = bulletList.create(null, listItem.create(null, line))
+      editor().view.dispatch(tr.insert(doc.content.size, list))
+      const { size } = editor().state.doc.content
+      editor().commands.setTextSelection({ from: 1, to: size - 4 })
+    })
+    expect(lit()).toEqual(['babysit'])
+    await paste('babysit all of them')
+    expect(editor().getText()).toContain('babysit all of them')
+    expect(lit()).toEqual([])
+  })
+
+  // Prevents: a paste makes the typed word behind it dark, as both begin alike.
+  it('leave the typed ones behind them alone', async () => {
+    await render()
+    await type('babysit this')
+    await caretTo(1)
+    await paste('before lunch: ')
+    expect(editor().getText()).toBe('before lunch: babysit this')
+    expect(lit()).toEqual(['babysit'])
+  })
+
+  // Prevents: a pasted phrase of two characters lights up after a redo.
+  it('stay dark after an undo and a redo, however short', async () => {
+    await render()
+    await paste('盯着')
+    await back()
+    expect(editor().getText()).toBe('')
+    await act(async () => void redo(editor().state, editor().view.dispatch))
+    expect(editor().getText()).toBe('盯着')
+    expect(lit()).toEqual([])
+    await emptyDraft()
+    await type('盯着')
+    expect(lit()).toEqual(['盯着'])
+  })
+
+  // Prevents: in a long edit the history forgets its start, and an undo makes a
+  // paste the person's own.
+  it('stay dark after more edits than the history holds', async () => {
+    await render()
+    const edits = (count: number) =>
+      act(async () => {
+        for (let i = 0; i < count; i += 1) {
+          editor().view.dispatch(
+            closeHistory(editor().state.tr.insertText('.')),
+          )
+        }
+      })
+    await edits(110)
+    await paste(' babysit this')
+    await edits(20)
+    for (let i = 0; i < 20; i += 1) await back()
+    expect(editor().getText().endsWith('. babysit this')).toBe(true)
+    expect(lit()).toEqual([])
+  })
+
+  it('stay dark when an undo brings them back', async () => {
+    await render()
+    await paste('babysit this')
+    await act(async () => {
+      editor().commands.selectAll()
+      editor().commands.deleteSelection()
+    })
+    await act(async () => void undo(editor().state, editor().view.dispatch))
+    expect(editor().getText()).toBe('babysit this')
+    expect(lit()).toEqual([])
+  })
+
+  // Prevents: an undo makes words of a draft nobody knows the person's own.
+  it.each([
+    [
+      'deleted',
+      'babysit this',
+      (): void => void editor().commands.deleteSelection(),
+    ],
+    ['rewritten', 'babysit this', () => replaceAll('(babysit this)')],
+  ])('stay dark when they were %s and come back', async (_, words, change) => {
+    await render({ initialText: words })
+    await act(async () => {
+      editor().commands.selectAll()
+      change()
+    })
+    await act(async () => void undo(editor().state, editor().view.dispatch))
+    expect(editor().getText()).toBe(words)
+    expect(lit()).toEqual([])
+  })
+
+  it('stay dark with typed words in their middle, after an undo too', async () => {
+    await render()
+    await paste('please babysit this')
+    await caretTo(8)
+    await type('really ')
+    await act(async () => {
+      editor().commands.selectAll()
+      editor().commands.deleteSelection()
+    })
+    await act(async () => void undo(editor().state, editor().view.dispatch))
+    expect(editor().getText()).toBe('please really babysit this')
+    expect(lit()).toEqual([])
+  })
+
+  it('do not make the person’s own dark: a tiny paste, words dragged along', async () => {
+    await render()
+    await paste('it')
+    await act(async () => {
+      editor().commands.selectAll()
+      editor().commands.deleteSelection()
+    })
+    await type('babysit it')
+    await act(async () => {
+      editor().commands.selectAll()
+      editor().commands.deleteSelection()
+    })
+    await act(async () => void undo(editor().state, editor().view.dispatch))
+    expect(lit()).toEqual(['babysit'])
+    // "babysit" dragged behind "it".
+    await act(async () => {
+      const { tr, schema } = editor().state
+      tr.delete(1, 9).insert(3, schema.text(' babysit'))
+      editor().view.dispatch(tr.setMeta('uiEvent', 'drop'))
+    })
+    expect(editor().getText()).toBe('it babysit')
+    expect(lit()).toEqual(['babysit'])
+  })
+
+  it('stay dark when another page puts them in', async () => {
+    await render()
+    await act(async () => insertIntoComposer('babysit this'))
+    expect(editor().getText()).toContain('babysit this')
+    expect(lit()).toEqual([])
+  })
+
+  it('and a quoted line or code never count', async () => {
+    await render()
+    const set = (html: string) =>
+      act(async () => void editor().commands.setContent(html))
+    await set('<p>babysit</p>')
+    expect(lit()).toEqual(['babysit'])
+    await set('<blockquote><p>babysit</p></blockquote>')
+    expect(editor().getHTML()).toContain('<blockquote')
+    expect(lit()).toEqual([])
+    await set('<pre><code>babysit</code></pre>')
+    expect(editor().getText()).toBe('babysit')
+    expect(lit()).toEqual([])
+    await act(async () => void editor().commands.clearContent())
+    await type('see `babysit` and "babysit" here')
+    expect(lit()).toEqual([])
+  })
+})
+
+describe('a draft that comes back', () => {
+  it('is dark when nobody knows how it was written', async () => {
+    await render({ initialText: 'babysit this' })
+    expect(lit()).toEqual([])
+    await type(', babysit')
+    expect(lit()).toEqual(['babysit'])
+  })
+
+  it('is as it was after a look at another chat', async () => {
+    await render()
+    await paste('babysit this ')
+    await type('and keep an eye on that, polish')
+    await press('Tab')
+    expect(lit()).toEqual(['keep an eye on', 'polish'])
+    const text = editor().getText()
+    await again({ initialText: 'another draft' })
+    await again({ initialText: text })
+    expect(lit()).toEqual(['keep an eye on', 'polish'])
+  })
+
+  // Prevents: a file in the draft costs it its phrases, because a saved draft
+  // opens with its files first.
+  it('is as it was with a file in it, which then stands first', async () => {
+    await render({ sessionId: 'a', composerId: 'a' })
+    await paste('babysit this ')
+    await type('polish and keep an eye on it')
+    await caretTo(20)
+    await press('Tab')
+    expect(lit()).toEqual(['polish', 'keep an eye on'])
+    await caretTo(editor().state.doc.content.size - 1)
+    const file = new File(['x'], 'plan.txt', { type: 'text/plain' })
+    await act(async () => {
+      attachToComposer([file], 'a')
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(field().textContent).toContain('plan.txt')
+    const text = editor().getText().trim()
+    await again({ sessionId: 'b' })
+    await again({
+      sessionId: 'a',
+      initialText: text,
+      initialAttachments: [
+        { id: 'f1', name: 'plan.txt', size: 1, type: 'text/plain' },
+      ],
+    })
+    expect(lit()).toEqual(['polish', 'keep an eye on'])
+  })
+
+  // Prevents: the same words typed in one chat light up a paste in another.
+  it('belongs to its chat', async () => {
+    await render({ sessionId: 'a' })
+    await paste('babysit this')
+    await again({ sessionId: 'b' })
+    await type('babysit this')
+    expect(lit()).toEqual(['babysit'])
+    await again({ sessionId: 'a', initialText: 'babysit this' })
+    expect(lit()).toEqual([])
+    await again({ sessionId: 'b', initialText: 'babysit this' })
+    expect(lit()).toEqual(['babysit'])
+  })
+
+  it('after it was sent and refused is as it was', async () => {
+    await render()
+    await type(' babysit and polish')
+    await press('Tab')
+    await type(' it ')
+    expect((await send()).skills).toEqual(['babysit-pr', 'kit-polish'])
+    await again({ initialText: 'babysit and polish it' })
+    expect(lit()).toEqual(['babysit', 'polish'])
+  })
+
+  describe('from the queue', () => {
+    const onEditQueued = vi.fn()
+    const onReleaseQueued = vi.fn()
+    const open = async (text: string, skills?: string[]) => {
+      onEditQueued.mockReset()
+      onReleaseQueued.mockReset()
+      const waiting: QueuedForEdit = { id: 'q1', text, attachments: [], skills }
+      await render({
+        queuedForEdit: [waiting],
+        onEditQueued,
+        onReserveQueued: async () => true,
+        onReleaseQueued,
+        onAbandonQueued: vi.fn(),
+        onBrowseChange: vi.fn(),
+      })
+      await press('ArrowUp')
+      expect(editor().getText()).toBe(text)
+    }
+
+    it('takes along what it was sent with', async () => {
+      await open('babysit this, polish that', ['babysit-pr', 'kit-polish'])
+      expect(lit()).toEqual(['babysit', 'polish'])
+      await press('ArrowDown')
+      expect(onReleaseQueued).toHaveBeenCalledWith('q1')
+    })
+
+    it('still has out what was taken back before', async () => {
+      await open('babysit this')
+      expect(lit()).toEqual([])
+      await press('Enter')
+      expect(onEditQueued.mock.lastCall?.[1].skills).toBeUndefined()
+    })
+
+    // Prevents: Escape in a waiting message, and the skill runs all the same.
+    it('is changed once a skill is taken back', async () => {
+      await open('babysit this', ['babysit-pr'])
+      await caretTo(8)
+      await press('Escape')
+      expect(lit()).toEqual([])
+      await caretTo(13)
+      await press('ArrowDown')
+      expect(onReleaseQueued).not.toHaveBeenCalled()
+      await press('Enter')
+      expect(onEditQueued.mock.lastCall?.[0]).toBe('q1')
+      expect(onEditQueued.mock.lastCall?.[1].skills).toBeUndefined()
+    })
+  })
+})
+
+// Prevents: a skill runs that nobody saw, because the list came after Enter.
+it('sends what waited only with the skills that were lit at the key', async () => {
+  resetSkillPhrasesForTests()
+  let arrive = (_: SkillEntry[]) => {}
+  listed.mockReturnValue(new Promise((resolve) => (arrive = resolve)))
+  await render({ submitBlocked: true, holdSubmit: true })
+  await type('babysit this')
+  expect(lit()).toEqual([])
+  await press('Enter')
+  await act(async () => arrive(SKILLS))
+  expect(lit()).toEqual(['babysit'])
+  await render({ submitBlocked: false, holdSubmit: false })
+  expect(onSubmit.mock.lastCall?.[0]).toEqual({
+    text: 'babysit this',
+    attachments: [],
+  })
+  await render({ submitBlocked: true, holdSubmit: true })
+  await type('babysit this')
+  await press('Enter')
+  await render({ submitBlocked: false, holdSubmit: false })
+  expect(onSubmit.mock.lastCall?.[0].skills).toEqual(['babysit-pr'])
+})
+
+it('counts only words that are lit on the page', async () => {
+  await render()
+  await type('babysit this')
+  // As while an IME writes the word: ProseMirror draws nothing in it.
+  field()
+    .querySelector('.composer-phrase')
+    ?.removeAttribute('data-skill-phrase')
+  expect((await send()).skills).toBeUndefined()
+})
+
+// Prevents: a phrase lights up in words that go to no agent, and nothing runs.
+it('lights nothing in a draft that starts with a slash', async () => {
+  await render()
+  const draft = async (text: string) => {
+    await act(async () => void editor().commands.clearContent())
+    await type(text)
+    return lit()
+  }
+  expect(await draft('/compact and babysit the summary')).toEqual([])
+  expect(await draft(' /review babysit this')).toEqual([])
+  expect(await draft('babysit this, not /compact')).toEqual(['babysit'])
+  // A skill picked from the menu is a chip, and the rest is a message.
+  expect(await draft('/skill:other babysit this')).toEqual(['babysit'])
+})
+
+it('leaves out a skill that is in the message already', async () => {
+  await render()
+  await type('/skill:babysit-pr ')
+  await type('babysit this')
+  expect(lit()).toEqual([])
+})
+
+describe('the card', () => {
+  const tap = async (words: string) => {
+    const target = [...field().querySelectorAll('[data-skill-phrase]')].find(
+      (element) => element.textContent === words,
+    )
+    await act(async () => {
+      target?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+  }
+
+  it('says which skill it is, and takes it back', async () => {
+    await render()
+    await type('babysit this')
+    await tap('babysit')
+    expect(card()?.textContent).toContain('What babysit-pr does')
+    expect(card()?.textContent).toContain(
+      'From your skills folder · your phrase',
+    )
+    await act(async () => cardButton('Not this time')?.click())
+    expect(lit()).toEqual([])
+    expect(editor().getText()).toBe('babysit this')
+  })
+
+  it('stays closed when the same place has new words', async () => {
+    await render()
+    await type('babysit this')
+    await tap('babysit')
+    expect(card()).not.toBeNull()
+    await send()
+    await type('babysit next')
+    expect(lit()).toEqual(['babysit'])
+    expect(card()).toBeNull()
+  })
+
+  it('opens the skill’s file, or says that there is none', async () => {
+    const onOpenFileMention = vi.fn()
+    await render({ onOpenFileMention })
+    await type('babysit this')
+    await tap('babysit')
+    const view = () => act(async () => cardButton('View instructions')?.click())
+    read.mockRejectedValueOnce(new Error('timeout'))
+    await view()
+    expect(card()?.textContent).toContain('could not be looked up')
+    read.mockResolvedValueOnce({ id: 'babysit-pr' })
+    await view()
+    expect(card()?.textContent).toContain('Its file could not be found.')
+    read.mockResolvedValueOnce({ path: '/made/up/babysit-pr/SKILL.md' })
+    await view()
+    expect(read.mock.lastCall?.[1]).toBe('babysit-pr')
+    expect(onOpenFileMention).toHaveBeenCalledExactlyOnceWith({
+      path: '/made/up/babysit-pr/SKILL.md',
+    })
+    expect(card()).toBeNull()
+    expect(lit()).toEqual(['babysit'])
+    expect(document.activeElement).toBe(field())
+  })
+
+  // Prevents: a slow answer that opens the file beside another chat.
+  it('opens nothing once its message box is gone', async () => {
+    const onOpenFileMention = vi.fn()
+    await render({ onOpenFileMention })
+    await type('babysit this')
+    await tap('babysit')
+    let answer = (_: object) => {}
+    read.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    await act(async () => cardButton('View instructions')?.click())
+    await again()
+    await act(async () => answer({ path: '/made/up/babysit-pr/SKILL.md' }))
+    expect(onOpenFileMention).not.toHaveBeenCalled()
+  })
+
+  // Prevents: a wrong guess between two skills.
+  it('asks which of two skills is meant', async () => {
+    await render()
+    await type('ship it')
+    expect(lit()).toEqual(['ship it?'])
+    await tap('ship it')
+    const picks = [...(card()?.querySelectorAll('button') ?? [])].filter(
+      (button) => button.textContent === 'Use this one',
+    )
+    expect(picks).toHaveLength(2)
+    await act(async () => picks[1].click())
+    expect((await send()).skills).toEqual(['ship-b'])
+  })
+})
+
+it('goes through several skills with Tab, and then on', async () => {
+  await render()
+  await type('ship it')
+  const going = () => litPhrases(editor().state)[0].going
+  await press('Tab')
+  expect(going()).toEqual(['ship-a'])
+  expect((await press('Tab')).defaultPrevented).toBe(true)
+  expect(going()).toEqual(['ship-b'])
+  expect((await press('Tab')).defaultPrevented).toBe(false)
+  expect((await send()).skills).toEqual(['ship-b'])
+  // Words that are sure leave Tab alone.
+  await type('babysit')
+  expect((await press('Tab')).defaultPrevented).toBe(false)
+})
+
+// Prevents: switched off in one tab, it goes on in the others.
+it('follows the switch in another tab', async () => {
+  await render()
+  await type('babysit this')
+  const elsewhere = (off: boolean) =>
+    act(async () => {
+      const key = 'iii-skill-phrases-off'
+      if (off) localStorage.setItem(key, '1')
+      else localStorage.removeItem(key)
+      window.dispatchEvent(new StorageEvent('storage', { key }))
+    })
+  await elsewhere(true)
+  expect(lit()).toEqual([])
+  await elsewhere(false)
+  expect(lit()).toEqual(['babysit'])
+})
+
+it('does nothing when it is switched off, or the list is not there', async () => {
+  await render()
+  await type('babysit this')
+  await act(async () => saveSkillPhrasesOn(false))
+  expect(lit()).toEqual([])
+  expect((await send()).skills).toBeUndefined()
+  await type('babysit this')
+  await act(async () => saveSkillPhrasesOn(true))
+  expect(lit()).toEqual(['babysit'])
+
+  resetSkillPhrasesForTests()
+  listed.mockRejectedValue(new Error('down'))
+  await again()
+  await type('babysit this')
+  expect(lit()).toEqual([])
+  expect((await send()).text).toBe('babysit this')
+})

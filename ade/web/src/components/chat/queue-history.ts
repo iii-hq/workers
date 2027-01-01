@@ -5,6 +5,8 @@ export interface QueuedForEdit {
   id: string
   text: string
   attachments: Attachment[]
+  /** Skills that go along because their phrases were lit in the text. */
+  skills?: string[]
 }
 
 /** What the composer should load into the editor, or `null` = null-id live draft. */
@@ -12,6 +14,8 @@ export interface HistoryTarget {
   id: string | null
   text: string
   attachments: Attachment[]
+  /** Skills that go along because their phrases were lit in the text. */
+  skills?: string[]
 }
 
 export type HistoryNavResult =
@@ -22,14 +26,17 @@ export type HistoryNavResult =
 
 /**
  * Whether the editor holds nothing of the person's own: blank for a live
- * draft, or exactly the browsed message unedited (text and chips).
+ * draft, or exactly the browsed message unedited (text and chips, and
+ * `choseSkills`: no skill taken back or picked).
  */
 function isPristine(
   list: QueuedForEdit[],
   browseId: string | null,
   current: string,
   currentAttachments: readonly Attachment[],
+  choseSkills: boolean,
 ): boolean {
+  if (choseSkills && browseId !== null) return false
   const browsed = browseId ? list.find((m) => m.id === browseId) : undefined
   const originalAttachments = browsed?.attachments ?? []
   const sameChips =
@@ -52,9 +59,10 @@ export function queuedTargetFor(
   current: string,
   targetId: string,
   currentAttachments: readonly Attachment[] = [],
+  choseSkills = false,
 ): HistoryNavResult {
   if (browseId === targetId) return { kind: 'noop' }
-  if (!isPristine(list, browseId, current, currentAttachments)) {
+  if (!isPristine(list, browseId, current, currentAttachments, choseSkills)) {
     return { kind: 'noop' }
   }
   const target = list.find((m) => m.id === targetId)
@@ -79,8 +87,9 @@ export function nextHistoryTarget(
   current: string,
   direction: 'up' | 'down',
   currentAttachments: readonly Attachment[] = [],
+  choseSkills = false,
 ): HistoryNavResult {
-  if (!isPristine(list, browseId, current, currentAttachments)) {
+  if (!isPristine(list, browseId, current, currentAttachments, choseSkills)) {
     return { kind: 'noop' }
   }
 

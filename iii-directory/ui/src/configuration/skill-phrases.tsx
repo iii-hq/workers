@@ -54,7 +54,7 @@ export function SkillPhrases({
   return (
     <SettingsSection
       title="Skill phrases"
-      description="Words in your message that ask for a skill, such as “babysit this PR”. Separate them with commas."
+      description="Words in your message that ask for a skill, such as “babysit this PR”. In the rich text composer they light up while you type. Separate them with commas."
     >
       <SettingsList>
         {rows.map((row) => (

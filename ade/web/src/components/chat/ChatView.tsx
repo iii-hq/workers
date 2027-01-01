@@ -1846,6 +1846,7 @@ export function ChatView({
           id: d.id,
           text: d.content,
           attachments: d.attachments ?? [],
+          ...(d.skills ? { skills: d.skills } : {}),
         })),
     [queuedDrafts, pendingQueueIds],
   )
@@ -3050,6 +3051,7 @@ export function ChatView({
         attachments:
           payload.attachments.length > 0 ? payload.attachments : undefined,
         createdAt: Date.now(),
+        ...(payload.skills ? { skills: payload.skills } : {}),
         ...(isCompact ? { command: true } : {}),
       }
 
@@ -3367,6 +3369,7 @@ export function ChatView({
           ? await expandSlashInvocations(
               trimmed,
               loadedSkillIds(messagesRef.current),
+              payload.skills,
             )
           : []
       const slashChips: Attachment[] = []
