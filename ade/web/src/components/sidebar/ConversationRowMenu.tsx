@@ -1,4 +1,12 @@
-import { FolderInput, Pencil, Pin, PinOff, Trash2, X } from '@iii-workers/icons'
+import {
+  FolderInput,
+  Pencil,
+  Pin,
+  PinOff,
+  RefreshCw,
+  Trash2,
+  X,
+} from '@iii-workers/icons'
 import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import {
   DropdownMenuRadioGroup,
@@ -12,6 +20,8 @@ import {
   ChatMenuSubTrigger,
 } from '@/components/ui/ChatMenu'
 import { NO_PROJECT } from '@/lib/backend/projects'
+import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
+import { regenerateTitle, useTitleWriting } from '@/lib/title-regeneration'
 import { ArrangeMenuItems } from './ArrangeMenu'
 import type { ConversationRowProps } from './ConversationRow'
 import { SnoozeMenuEntry } from './RowSnooze'
@@ -52,6 +62,12 @@ export function ConversationRowMenu({
   /** Open the details dialog, which the row holds. */
   onDetails: () => void
 }) {
+  const titleWriting = useTitleWriting(conversation)
+  const canRegenerate =
+    useKnownChatCapabilities().regenerateTitle &&
+    depth === 0 &&
+    !conversation.parentId &&
+    !conversation.draft
   const PinIcon = pinned ? PinOff : Pin
   const currentProject = conversation.projectId ?? NO_PROJECT
   return (
@@ -60,6 +76,15 @@ export function ConversationRowMenu({
         <Pencil aria-hidden />
         Conversation details
       </ChatMenuItem>
+      {canRegenerate ? (
+        <ChatMenuItem
+          disabled={titleWriting}
+          onClick={() => void regenerateTitle(conversation.id)}
+        >
+          <RefreshCw aria-hidden />
+          {titleWriting ? 'Regenerating…' : 'Regenerate title'}
+        </ChatMenuItem>
+      ) : null}
       {projects && onMoveToProject && depth === 0 ? (
         <DropdownMenuSub>
           <ChatMenuSubTrigger>
@@ -79,7 +104,11 @@ export function ConversationRowMenu({
               }}
             >
               {projects.map((project) => (
-                <ChatMenuRadioItem key={project.id} value={project.id} label={project.name}>
+                <ChatMenuRadioItem
+                  key={project.id}
+                  value={project.id}
+                  label={project.name}
+                >
                   <ProjectIcon project={project} />
                   <span className="truncate">{project.name}</span>
                 </ChatMenuRadioItem>

@@ -3,11 +3,8 @@
  * ThreadStatusIndicators.tsx (MIT, ade/NOTICE).
  * Copyright (c) 2026 T3 Tools Inc.
  *
- * Changed for iii: a badge for several opens its list, where T3 Code opens
- * the thread's panel of linked items, and so does its list's "+45 more". Here
- * that is a section of the Context panel, which only the open chat's own view
- * can bring up: from a row it would take a request through ChatPanel and
- * ChatView that waits until that chat is there. Until then "more" is text.
+ * Changed for iii: a badge for several opens a list. "+2 more" expands it
+ * in place. The chat's hover card only previews the first few items.
  */
 import { Layers } from '@iii-workers/icons'
 import {

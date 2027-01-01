@@ -15,9 +15,11 @@ import {
   Layers,
   SquareKanban,
 } from '@iii-workers/icons'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { ChecksMark, checksWords } from '@/components/chat/ChecksMark'
 import { providerName } from '@/components/chat/linked-item-rows'
 import { ProviderIcon } from '@/components/chat/ProviderIcon'
+import { Button } from '@/components/shadcn/button'
 import { useChecks } from '@/hooks/use-checks'
 import {
   foreignHost,
@@ -146,7 +148,10 @@ function LinkedItemRow({
     links && 'rounded-sm px-1 py-1 pointer-coarse:min-h-11',
   )
   return (
-    <li data-linked-item={item.id}>
+    <li
+      data-linked-item={item.id}
+      tabIndex={links && !item.url ? -1 : undefined}
+    >
       {links && item.url ? (
         <a
           href={item.url}
@@ -166,12 +171,39 @@ function LinkedItemRow({
   )
 }
 
-function Overflow({ hidden }: { hidden: number }) {
-  return hidden > 0 ? (
+function useListExpansion() {
+  const list = useRef<HTMLUListElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  useLayoutEffect(() => {
+    if (!expanded) return
+    // A preview can end halfway through a stack. Count items, not headings.
+    const items =
+      list.current?.querySelectorAll<HTMLElement>('[data-linked-item]')
+    const first = items?.[LINKED_ITEMS_PREVIEW_LIMIT]
+    if (!first) return
+    const target = first.querySelector('a') ?? first
+    target.focus()
+  }, [expanded])
+  return { list, expanded, expand: () => setExpanded(true) }
+}
+
+function Overflow({ hidden, expand }: { hidden: number; expand?: () => void }) {
+  if (hidden <= 0) return null
+  return expand ? (
+    <Button
+      data-linked-items-hidden=""
+      variant="quiet"
+      size="touch"
+      className="w-full"
+      onClick={expand}
+    >
+      +{hidden} more
+    </Button>
+  ) : (
     <div data-linked-items-hidden="" className="px-1 pt-1 text-ink-faint">
       +{hidden} more
     </div>
-  ) : null
+  )
 }
 
 /** "Stack 3 pull requests", or "Stack 2 of 3 …" when not all are linked. */
@@ -206,7 +238,9 @@ export function PullRequestList({
   chains: readonly PullRequestChain[]
   links?: boolean
 }) {
-  const { shown, hidden } = previewChains(chains)
+  const { list, expanded, expand } = useListExpansion()
+  const { shown, hidden } =
+    links && expanded ? { shown: chains, hidden: 0 } : previewChains(chains)
   const row = (item: LinkedItem) => (
     <LinkedItemRow
       key={item.id}
@@ -221,7 +255,7 @@ export function PullRequestList({
   const gap = links ? 'gap-1' : 'gap-1.5'
   return (
     <>
-      <ul className={cn('flex flex-col', gap)}>
+      <ul ref={list} className={cn('flex flex-col', gap)}>
         {shown.map((chain) =>
           chain.stackSize === 0 ? (
             chain.items.map(row)
@@ -247,16 +281,18 @@ export function PullRequestList({
           ),
         )}
       </ul>
-      <Overflow hidden={hidden} />
+      <Overflow hidden={hidden} expand={links ? expand : undefined} />
     </>
   )
 }
 
 export function IssueList({ issues }: { issues: readonly LinkedItem[] }) {
+  const { list, expanded, expand } = useListExpansion()
+  const shown = expanded ? issues : issues.slice(0, LINKED_ITEMS_PREVIEW_LIMIT)
   return (
     <>
-      <ul className="flex flex-col gap-1">
-        {issues.slice(0, LINKED_ITEMS_PREVIEW_LIMIT).map((item) => (
+      <ul ref={list} className="flex flex-col gap-1">
+        {shown.map((item) => (
           <LinkedItemRow
             key={item.id}
             item={item}
@@ -265,7 +301,7 @@ export function IssueList({ issues }: { issues: readonly LinkedItem[] }) {
           />
         ))}
       </ul>
-      <Overflow hidden={issues.length - LINKED_ITEMS_PREVIEW_LIMIT} />
+      <Overflow hidden={issues.length - shown.length} expand={expand} />
     </>
   )
 }

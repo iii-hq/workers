@@ -42,7 +42,6 @@ interface ListedConversationRowProps {
   caretColumn: boolean
   kind: ConversationKind | undefined
   projects: readonly ChatProject[] | undefined
-  agentSwitch: boolean
   finishedUnseen: boolean
   failureSeen: boolean
   unsentText: string | undefined

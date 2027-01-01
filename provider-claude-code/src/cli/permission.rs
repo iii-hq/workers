@@ -297,11 +297,7 @@ impl Request {
     }
 
     fn text(&self, key: &str) -> Option<String> {
-        self.input[key]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
+        labels::text(&self.input, key)
     }
 
     /// The file a file tool names.
@@ -310,16 +306,28 @@ impl Request {
             .or_else(|| self.text("notebook_path"))
             .or_else(|| self.text("path"))
     }
+
+    /// The address a `fetch` request reaches.
+    fn address(&self) -> String {
+        let address = match self.tool.as_str() {
+            "Monitor" => labels::socket(&self.input),
+            _ => self.text("url"),
+        };
+        address.unwrap_or_default()
+    }
 }
 
 /// `kind` and `kind_label` (contract §1.2).
-pub fn kind(tool: &str, exists: bool) -> (&'static str, String) {
-    if let Some(rest) = tool.strip_prefix("mcp__") {
+pub fn kind(req: &Request, exists: bool) -> (&'static str, String) {
+    if let Some(rest) = req.tool.strip_prefix("mcp__") {
         let server = rest.split("__").next().unwrap_or(rest);
         return ("mcp", format!("MCP tool · {}", labels::server_name(server)));
     }
-    match tool {
+    match req.tool.as_str() {
         "Bash" => ("shell", "Bash command".into()),
+        // It runs a command, or opens a WebSocket.
+        "Monitor" if req.text("command").is_some() => ("shell", "Monitor command".into()),
+        "Monitor" if labels::socket(&req.input).is_some() => ("fetch", "Monitor WebSocket".into()),
         "Edit" | "MultiEdit" | "NotebookEdit" => ("edit", "Edit file".into()),
         "Write" if exists => ("write", "Overwrite file".into()),
         "Write" => ("write", "Create file".into()),
@@ -421,7 +429,7 @@ fn path_details(req: &Request, place: &Place, ctx: &LabelCtx) -> Map<String, Val
 /// `details` per kind (contract §1.3).
 pub fn details(req: &Request, place: &Place, exists: bool) -> Value {
     let ctx = place.label_ctx();
-    let (kind, _) = kind(&req.tool, exists);
+    let (kind, _) = kind(req, exists);
     let i = &req.input;
     let mut d = Map::new();
     match kind {
@@ -507,7 +515,7 @@ pub fn details(req: &Request, place: &Place, exists: bool) -> Value {
             }
         }
         "fetch" => {
-            let url = req.text("url").unwrap_or_default();
+            let url = req.address();
             let scheme = url.split_once(':').map(|(s, _)| s.to_lowercase());
             let (host, path) = labels::url::host_and_path(&url).unwrap_or_default();
             d.insert("url".into(), json!(cut(&url, 2048).0));
@@ -551,6 +559,16 @@ pub fn details(req: &Request, place: &Place, exists: bool) -> Value {
         _ => {
             d.insert("input".into(), small_json(i, 2048));
         }
+    }
+    // What else a Monitor says (a WebSocket's protocols) has no field above.
+    if req.tool == "Monitor" {
+        let mut rest = i.clone();
+        // A second copy would have a long command cut sooner than Bash's.
+        if let ("shell", Some(rest)) = (kind, rest.as_object_mut()) {
+            rest.remove("command");
+            rest.remove("description");
+        }
+        d.insert("input".into(), small_json(&rest, 2048));
     }
     Value::Object(d)
 }
@@ -1014,7 +1032,7 @@ pub fn no_always(kind: &str, risk: &Value) -> bool {
 pub fn marks(req: &Request, place: &Place, exists: bool, plain: &str) -> Vec<Value> {
     let project = place.project_name();
     let ctx = place.label_ctx();
-    let (kind, _) = kind(&req.tool, exists);
+    let (kind, _) = kind(req, exists);
     let mut out = Vec::new();
     let outside_text = |path: &str, verb: &str| {
         let rel = labels::request_path(path, &ctx);
@@ -1113,7 +1131,7 @@ pub fn marks(req: &Request, place: &Place, exists: bool, plain: &str) -> Vec<Val
             }
         }
         "fetch" => {
-            let url = req.text("url").unwrap_or_default();
+            let url = req.address();
             let host = labels::url::host_and_path(&url)
                 .map(|(h, _)| h)
                 .filter(|h| !h.is_empty())
@@ -1438,7 +1456,7 @@ pub fn object(req: &Request, place: &Place) -> Value {
     let ctx = place.label_ctx();
     let project = place.project_name();
     let plain = labels::plain(&req.tool, &req.input, &ctx, &project, exists);
-    let (kind, kind_label) = kind(&req.tool, exists);
+    let (kind, kind_label) = kind(req, exists);
     let risk = risk(marks(req, place, exists, &plain));
     let mut choices = choices(req, place);
     if no_always(kind, &risk) {

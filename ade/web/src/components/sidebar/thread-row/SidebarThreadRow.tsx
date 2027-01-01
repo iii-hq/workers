@@ -20,6 +20,7 @@ import { SnoozeWakeLabel } from '@/components/chat/SnoozeMenu'
 import type { SidebarRowItemId } from '@/lib/sidebar-row-layout'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
+import { RowTitle } from '../RowTitle'
 import { SidebarProjectMark } from './SidebarProjectMark'
 import { CompactIcon, LINE_END_ROOM, SidebarRowItems } from './SidebarRowItem'
 import { RowButton, SidebarStatusSlot, swallow } from './SidebarStatusSlot'
@@ -128,7 +129,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       )}
       dir={textDirection(thread.title)}
     >
-      {thread.title}
+      <RowTitle title={thread.title} writing={props.titleWriting ?? false} />
     </span>
   )
   // A status always stands in the corner, outside the clipped lines, whatever the

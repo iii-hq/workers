@@ -196,6 +196,45 @@ describe('the hover list', () => {
     }
   })
 
+  it('expands a popup in place and focuses the first new item, even inside a stack', async () => {
+    for (const items of [
+      Array.from({ length: 10 }, (_, i) =>
+        pr(i + 1, 'open', inStack(i + 1, 10)),
+      ),
+      Array.from({ length: 10 }, (_, i) => issue(`A-${i + 1}`)),
+    ]) {
+      const badge = render(items)
+      act(() => badge.click())
+      await wait(50)
+      const list = openList()
+      if (!list) throw new Error('the list did not open')
+      expect(rows(list)).toHaveLength(8)
+      const more = list.querySelector<HTMLButtonElement>(
+        'button[data-linked-items-hidden]',
+      )
+      expect(more?.textContent).toBe('+2 more')
+      expect(more?.classList.contains('h-control-touch')).toBe(true)
+      act(() => more?.click())
+      await wait(50)
+      expect(openList()).toBe(list)
+      expect(rows(list)).toHaveLength(10)
+      expect(list.querySelector('[data-linked-items-hidden]')).toBeNull()
+      expect(document.activeElement).toBe(list.querySelectorAll('a')[8])
+      expect(onRow).not.toHaveBeenCalled()
+      act(() => root.render(null))
+    }
+  })
+
+  it('keeps the overflow count in the row’s hover card as text', () => {
+    const items = Array.from({ length: 10 }, (_, i) => pr(i + 1, 'open'))
+    act(() => root.render(linkedItemBadges(items).pullRequestList))
+    expect(rows(host)).toHaveLength(8)
+    expect(host.querySelector('[data-linked-items-hidden]')?.textContent).toBe(
+      '+2 more',
+    )
+    expect(host.querySelector('a, button')).toBeNull()
+  })
+
   it('does not open the chat from a link, on the badge or in the list', async () => {
     const list = await hover([pr(1, 'open'), pr(2, 'open')])
     const link = list.querySelector('a')
