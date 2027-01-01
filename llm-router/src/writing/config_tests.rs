@@ -108,8 +108,6 @@ fn the_last_scope_that_says_something_wins_field_by_field() {
     assert_eq!(other.template, None);
 }
 
-/// Prevents a limit the schema refuses from counting as "no limit" after the
-/// read at boot, which has no schema.
 #[test]
 fn a_repository_is_found_in_any_case_and_other_scopes_only_as_saved() {
     let config = WritingConfig::from_json(&json!({
@@ -138,6 +136,8 @@ fn a_repository_is_found_in_any_case_and_other_scopes_only_as_saved() {
     }
 }
 
+/// Prevents a limit the schema refuses from counting as "no limit" after the
+/// read at boot, which has no schema.
 #[test]
 fn a_limit_of_zero_is_refused_by_name() {
     let zero = json!({ "title": { "max_chars": 0 } });
