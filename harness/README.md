@@ -2198,6 +2198,34 @@ of three ways, and the chat says which on the file:
 - **Not at all:** the model gets the note that names the file, and the chip says
   why there is no transcript. A later turn that has the file again tries again.
 
+What happened to a file is a custom entry of the conversation, `custom_type:
+"recording"`, and the last one for an `attachment_id` counts. Its `data`:
+
+| Field | Value |
+|---|---|
+| `attachment_id` | the file |
+| `entry_id` | the message it is attached to |
+| `sent_as` | `recording`, `transcript` or `none`: what the model got |
+| `turn_id`, `model` | the turn and model it was decided for |
+| `transcript` | `{ text, cut_after_seconds? }`, once one was made; `cut_after_seconds` is where a long one stops |
+| `why` | with `none`, the reason, never an error's own words |
+
+`why` is one of:
+
+- `no_voice`: the Voice worker is missing, or too old to be asked this.
+- `no_model`: Voice has no model on this machine for it.
+- `service`: only a service would write it down.
+- `refused`: Voice did not take the file, for its format, its length or a
+  setting.
+- `no_words`: nothing was said in it.
+- `too_slow`: writing it down took longer than the 120 seconds a step has.
+- `failed`: Voice did not answer.
+
+An app leaves out a `why` it does not know, and ignores an entry whose `sent_as`
+it does not know.
+`tests/golden/recording-entries.json` holds one of each; the harness and the ADE
+are both tested against it.
+
 Only the turn's own record says what a person attached. A file in an agent's
 message or a function result, or an entry in the session, sends nothing out. A
 chat that another harness runs gets the note.

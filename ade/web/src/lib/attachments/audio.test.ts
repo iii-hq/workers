@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   applyEntryUpsert,
@@ -5,7 +6,12 @@ import {
 } from '@/lib/sessions/entry-mapper'
 import type { TranscriptItem } from '@/lib/sessions/types'
 import type { Attachment, Message } from '@/types/chat'
-import { isAudioAttachment, reachedLabel, reachedReason } from './audio'
+import {
+  isAudioAttachment,
+  markRecording,
+  reachedLabel,
+  reachedReason,
+} from './audio'
 import { classifyAttachment, expandAttachments } from './index'
 
 function attachment(name: string, type: string, attachmentId?: string) {
@@ -108,6 +114,29 @@ describe('a recording', () => {
     ])
     const later = applyEntryUpsert(read, entry('e_4', 'a_1', 'transcript'))
     expect(reasons(later)).toEqual([[undefined, undefined]])
+  })
+
+  it('reads every entry the harness writes', () => {
+    // The harness is tested against the same file (`harness/src/recordings.rs`).
+    const written = JSON.parse(
+      readFileSync(
+        new URL(
+          '../../../../../harness/tests/golden/recording-entries.json',
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    ) as { attachment_id: string; sent_as: string; why?: string }[]
+    expect(written.length).toBeGreaterThan(0)
+    for (const data of written) {
+      const file = { attachmentId: data.attachment_id } as Attachment
+      const sent = { id: 'e_1', role: 'user', attachments: [file] } as Message
+      const [read] = markRecording([sent], data)
+      const chip = read.role === 'user' ? read.attachments?.[0] : undefined
+      const name = `${data.sent_as} ${data.why}`
+      expect(chip && reachedLabel(chip), name).toBeTruthy()
+      expect(!!(chip && reachedReason(chip)), name).toBe(!!data.why)
+    }
   })
 
   it('draws nothing for an entry it cannot place or read', () => {

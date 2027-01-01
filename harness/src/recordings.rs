@@ -774,6 +774,52 @@ mod tests {
         );
     }
 
+    /// The entries the apps read, written down for both sides: the ADE's
+    /// `audio.test.ts` reads the same file.
+    #[test]
+    fn the_entries_are_the_ones_written_down() {
+        let of = |n: usize, sent_as, text: Option<(&str, Option<u64>)>, why| Handled {
+            attachment_id: format!("a_{n}"),
+            entry_id: "e_1".into(),
+            sent_as,
+            turn_id: "t_1".into(),
+            model: "some-model".into(),
+            transcript: text.map(|(text, cut_after_seconds)| Transcript {
+                text: text.into(),
+                cut_after_seconds,
+            }),
+            why,
+        };
+        let mut want = vec![
+            of(1, SentAs::Recording, None, None),
+            of(2, SentAs::Transcript, Some(("Buy milk.", None)), None),
+            of(3, SentAs::Transcript, Some(("A long one", Some(61))), None),
+        ];
+        // A new reason does not compile here until it has its place.
+        let next = |why| match why {
+            Why::NoVoice => Some(Why::NoModel),
+            Why::NoModel => Some(Why::Service),
+            Why::Service => Some(Why::Refused),
+            Why::Refused => Some(Why::NoWords),
+            Why::NoWords => Some(Why::TooSlow),
+            Why::TooSlow => Some(Why::Failed),
+            Why::Failed => None,
+        };
+        let reasons = std::iter::successors(Some(Why::NoVoice), |why| next(*why));
+        want.extend(
+            reasons
+                .enumerate()
+                .map(|(i, why)| of(4 + i, SentAs::None, None, Some(why))),
+        );
+        let written: Value =
+            serde_json::from_str(include_str!("../tests/golden/recording-entries.json")).unwrap();
+        assert_eq!(serde_json::to_value(&want).unwrap(), written);
+        assert_eq!(
+            serde_json::from_value::<Vec<Handled>>(written).unwrap(),
+            want
+        );
+    }
+
     #[test]
     fn a_failed_transcription_says_why_and_repeats_nothing() {
         use iii_sdk::errors::Error;
