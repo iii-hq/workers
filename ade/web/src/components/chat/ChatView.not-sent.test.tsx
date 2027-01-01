@@ -200,6 +200,16 @@ const working = { ...chat, status: 'working' as const }
 
 const review = 'Please /skill:review'
 async function writeReview() {
+  // The `/` menu opens on it and measures itself; jsdom has neither.
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect()
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
   await act(async () => insertIntoComposer(review))
   await settle()
   expect(draft.text).toBe(review)
