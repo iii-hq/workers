@@ -146,6 +146,13 @@ counts. Without webhooks a call that fails changes nothing. The same `watch_id`
 for another pull request is refused. A watch that has ended [starts
 again](#start-it-again).
 
+For both pull requests and issues, `watch`, `unwatch` and `watch-status`
+return a name you can show as it is.
+
+| Field | Example | Meaning |
+|---|---|---|
+| `title` | `acme/shop#12` | The repository and number, without the subject |
+
 The answer's `via` says how the worker learns what happened:
 
 | `via` | When | How fast |

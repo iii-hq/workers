@@ -175,6 +175,7 @@ async fn a_watch_works_without_webhooks_and_says_so() {
     });
     let watch = fake.watch("w1", 1).await.unwrap();
     assert_eq!(watch.status, WatchState::Active);
+    assert_eq!(watch.title, "owner/repo#1");
     assert_eq!(watch.via, WatchVia::Polling);
     assert_eq!(watch.snapshot.head_sha.as_deref(), Some("head-1"));
     assert_eq!(
