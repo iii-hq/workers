@@ -81,6 +81,7 @@ pub mod state;
 pub mod subagent;
 pub mod subscriptions;
 pub mod surface;
+pub mod tell;
 pub mod timer;
 pub mod titles;
 pub mod todo;
