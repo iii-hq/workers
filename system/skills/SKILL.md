@@ -65,27 +65,20 @@ absent.
 
 ## Observing events
 
-For a one-time check, call `system::trouble` with `{}`. To hear when memory,
-disk or CPU runs short, register a target with `registerFunction` and observe
-`system::on-trouble` (no args). Filter on `input.phase` so a first `calm`
-event leaves a one-shot observer waiting for a shortage.
+Observe `system::on-trouble` to act when memory, disk or CPU runs short,
+instead of polling. To know only how it is now, call `system::trouble`.
+
+Register the target with `registerFunction`, then observe the beginning:
 
 ```ts
-const handle = iii.observe({
+iii.observe({
   function_id: "system::on-trouble",
   filters: { "input.phase": { $eq: "began" } },
 }, "my-worker::on-shortage", { max_fires: 1 })
-await handle.ready()
 ```
 
-Once the observer is active, read `system::trouble` once. An existing shortage
-is `ongoing`, so the filter skips it. Without the filter, expect updates after
-a scan and every 30 seconds, and an `over` notice repeated after 90 seconds.
-`troubles` lists current shortages and `over` the ones that ended. When several
-change together, `began` takes precedence over `over`. To act once, compare
-each item's `event_id` with those already handled, including the read.
-`users` shows who uses the most. It cannot prove the cause. Ask before
-stopping anything.
+The filter skips a shortage that is there already (`ongoing`), so read
+`system::trouble` once afterwards. `get function info` has the event's schema.
 
 ## Notes
 

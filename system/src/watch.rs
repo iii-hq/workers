@@ -120,6 +120,12 @@ impl Watch {
         })
     }
 
+    /// No scan starts until the answer is dropped: a test sees what is told
+    /// without one.
+    pub async fn hold_scans(&self) -> impl Sized {
+        self.scan.lock().await
+    }
+
     /// Judges a sample; the sampler calls it with each one.
     pub fn judge(&self, figures: &Figures) {
         if lock(&self.judge).judge(figures) {

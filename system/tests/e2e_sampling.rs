@@ -264,6 +264,22 @@ async fn first_event(received: &Received, secs: u64) -> Option<Value> {
     None
 }
 
+/// The `n`th event a recorder holds, once it is there. The deadline is only
+/// for one that never comes.
+async fn nth_event(received: &Received, n: usize) -> Value {
+    let start = Instant::now();
+    loop {
+        if let Some((_, payload)) = received.lock().unwrap().get(n - 1) {
+            return sample_or_input(payload).clone();
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(25),
+            "no event number {n}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// The event an observed payload carries (the call's input).
 fn sample_or_input(payload: &Value) -> &Value {
     if payload.get("at").is_some() {
@@ -426,7 +442,7 @@ async fn a_full_disk_is_told_at_once_to_a_new_observer_and_once() {
         "system-e2e::trouble",
     );
     handle.ready().await.expect("observer");
-    let first = first_event(&received, 3).await.expect("no first event");
+    let first = nth_event(&received, 1).await;
     assert_eq!(first["phase"], "ongoing");
     assert_eq!(first["event_id"], now["event_id"]);
     assert_eq!(first["troubles"], now["troubles"]);
@@ -439,18 +455,15 @@ async fn a_full_disk_is_told_at_once_to_a_new_observer_and_once() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(received.lock().unwrap().len(), 1);
     watch.judge(&full(21_000, 500_000_000_000));
+    let end = nth_event(&received, 2).await;
+    assert_eq!(end["phase"], "over");
+    assert_eq!(end["troubles"], json!([]));
+    assert_eq!(end["over"][0]["phase"], "over");
+    assert_eq!(end["over"][0]["since"], 1_000);
+    assert!(end["over"][0].get("users").is_none());
+    assert_ne!(end["event_id"], first["event_id"]);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    {
-        let got = received.lock().unwrap();
-        assert_eq!(got.len(), 2);
-        let end = sample_or_input(&got[1].1);
-        assert_eq!(end["phase"], "over");
-        assert_eq!(end["troubles"], json!([]));
-        assert_eq!(end["over"][0]["phase"], "over");
-        assert_eq!(end["over"][0]["since"], 1_000);
-        assert!(end["over"][0].get("users").is_none());
-        assert_ne!(end["event_id"], first["event_id"]);
-    }
+    assert_eq!(received.lock().unwrap().len(), 2, "its end is told once");
 
     handle.dispose().await.ok();
     worker.shutdown().await;
@@ -482,7 +495,7 @@ async fn an_overload_is_told_at_once_and_again_after_the_scan() {
         "system-e2e::overload",
     );
     handle.ready().await.expect("observer");
-    let calm = first_event(&received, 3).await.expect("no first event");
+    let calm = nth_event(&received, 1).await;
     assert_eq!(calm["phase"], "calm");
     assert!(beginnings.lock().unwrap().is_empty());
     let now = call(&client, "system::trouble", json!({})).await;
@@ -491,6 +504,7 @@ async fn an_overload_is_told_at_once_and_again_after_the_scan() {
     assert_eq!(calm["troubles"], json!([]), "{calm}");
 
     let watch = worker.watch.clone();
+    let held = watch.hold_scans().await;
     for i in 1..=12 {
         watch.judge(&Figures {
             at: i * 10_000,
@@ -500,35 +514,30 @@ async fn an_overload_is_told_at_once_and_again_after_the_scan() {
             ..Figures::default()
         });
     }
-    // The verdict does not wait for the scan, which takes a second at least.
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    {
-        let got = received.lock().unwrap();
-        assert_eq!(got.len(), 2);
-        let told = sample_or_input(&got[1].1);
-        assert_eq!(told["phase"], "began");
-        assert_eq!(told["troubles"][0]["phase"], "began");
-        assert!(told["event_id"].is_string());
-        assert_eq!(told["troubles"][0]["kind"], "cpu", "{told}");
-        assert_eq!(told["troubles"][0]["users"], json!([]));
-    }
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    {
-        let got = received.lock().unwrap();
-        assert_eq!(got.len(), 3, "once more after the scan, then quiet");
-        let told = sample_or_input(&got[2].1);
-        let began = sample_or_input(&got[1].1);
-        assert_eq!(told["phase"], "ongoing");
-        assert_eq!(told["event_id"], began["event_id"]);
-        let item = &began["troubles"][0];
-        assert_eq!(told["troubles"][0]["event_id"], item["event_id"]);
-        let filtered = beginnings.lock().unwrap();
-        assert_eq!(filtered.len(), 1);
-        let only = sample_or_input(&filtered[0].1);
-        assert_eq!(only["phase"], "began");
-        assert_eq!(only["event_id"], began["event_id"]);
-        assert_eq!(told["troubles"][0]["since"], 50_000, "{told}");
-    }
+    // The verdict does not wait for the scan: it comes without users.
+    let began = nth_event(&received, 2).await;
+    assert_eq!(began["phase"], "began");
+    assert!(began["event_id"].is_string());
+    let item = &began["troubles"][0];
+    assert_eq!(item["phase"], "began");
+    assert_eq!(item["kind"], "cpu", "{began}");
+    assert_eq!(item["users"], json!([]));
+
+    drop(held);
+    let told = nth_event(&received, 3).await;
+    assert_eq!(told["phase"], "ongoing");
+    assert_eq!(told["event_id"], began["event_id"]);
+    assert_eq!(told["troubles"][0]["event_id"], item["event_id"]);
+    assert_eq!(told["troubles"][0]["since"], 50_000, "{told}");
+
+    let only = nth_event(&beginnings, 1).await;
+    assert_eq!(only["phase"], "began");
+    assert_eq!(only["event_id"], began["event_id"]);
+
+    // Then quiet.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(received.lock().unwrap().len(), 3);
+    assert_eq!(beginnings.lock().unwrap().len(), 1);
 
     handle.dispose().await.ok();
     worker.shutdown().await;
