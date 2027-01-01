@@ -533,17 +533,6 @@ fn end_of(data: &Value, since: Option<&str>) -> Option<String> {
     end
 }
 
-#[cfg(not(test))]
-fn today() -> DateTime<Utc> {
-    Utc::now()
-}
-
-/// The demo's day, whose dates stay where they are while the calendar goes on.
-#[cfg(test)]
-fn today() -> DateTime<Utc> {
-    "2026-12-18T17:26:00Z".parse().unwrap()
-}
-
 /// How far back the first page goes: to the start of a day, so that `next` is
 /// the same from one reading to the next.
 fn since(now: DateTime<Utc>) -> DateTime<Utc> {
@@ -775,7 +764,7 @@ pub(crate) async fn pending(cfg: &Config, r: &PendingRequest) -> Result<PendingR
         }
         let page = Page {
             limit,
-            since: before.is_none().then(|| since(today())),
+            since: before.is_none().then(|| since(Utc::now())),
             before,
         };
         let mut found = assess(&answer, &names, page);

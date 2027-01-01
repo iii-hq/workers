@@ -160,6 +160,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::context_items::ContextItemsRequest, crate::context_items::ContextItemsResponse>(
             crate::context_items::CONTEXT_ITEMS_ID,
         ),
+        spec::<
+            crate::context_widgets::ContextWidgetsRequest,
+            crate::context_widgets::ContextWidgetsResponse,
+        >(crate::context_widgets::LIST_ID),
         spec::<chat_settings::ChatSettingsGetRequest, chat_settings::ChatSettings>(
             chat_settings::GET_ID,
         ),

@@ -414,6 +414,9 @@ rules:
   # Usage over a window (chat-ux W1.9) names every conversation's title and
   # cost; the person reads it on the settings page, agents never do.
   - '!harness::metrics::usage'
+  # What each worker knows of a conversation, any one that is asked about, for
+  # the pane beside it in the iii app.
+  - '!harness::context-widgets'
   # Autocompact (chat-projects phase 3): the settings page's models with
   # their limits and the engine's log of automatic compactions, which names
   # every conversation's title; the person reads them, agents never do.
@@ -875,6 +878,8 @@ rules:
   # Home's own chat: which it is, who runs it and what it may do is the
   # person's, and what it tells its apps is theirs.
   - '!home::chat::*'
+  # What shows beside a conversation is the person's to choose, there.
+  - '!home::context::*'
   - home::get
   - home::look
   - home::widgets

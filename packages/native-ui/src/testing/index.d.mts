@@ -329,6 +329,19 @@ export interface TestHost {
    */
   messageShows(inst: number): { shows: 'view' | 'text' | 'rows'; text: string | null; left: number[] }
   /**
+   * Mounts a declared widget in the Context of a conversation, `known` being the `params` its `context.of` would answer.
+   * `w`: its width (360). Resolves with its instance id.
+   */
+  mountContext(id: string, known?: Json, surface?: { w?: number; h?: number; session?: string }): Promise<number>
+  /** The worker answers another thing for the conversation: sends `params` (no remount). */
+  setKnown(inst: number, known: Json): Promise<void>
+  /** The pane has another width: sends `surface` (no remount). */
+  resizeContext(inst: number, w: number): Promise<void>
+  /** The widget left the pane: sends `unmount`. */
+  unmountContext(inst: number): Promise<void>
+  /** What the pane shows for one: its view, or its words. */
+  contextShows(inst: number): { shows: 'view' | 'text'; text: string | null }
+  /**
    * The keys of the parameters the host's form shows for declared widget `id` at `size` (one of its sizes) with
    * these values (missing keys at their defaults), in declaration order: each one's `sizes` include the size and its
    * `when` holds (a `when` naming a hidden parameter does not). Hidden parameters keep their values.

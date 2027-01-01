@@ -20,6 +20,10 @@ fn ms(minute: u32) -> i64 {
         .timestamp_millis()
 }
 
+fn caller(session: &str) -> Option<iii_kanban::session_links::Caller> {
+    iii_kanban::session_links::parse_baggage(&format!("iii.session.id={session}"))
+}
+
 /// One write: its kind or the field it changed, by whom, of which session and turn.
 fn write(kind: &str, to: &str, actor: &str, session: &str, turn: &str, minute: u32) -> Activity {
     let whole = kind.contains('.');
@@ -224,12 +228,12 @@ fn a_plan_that_another_writes_too_keeps_its_agents_at_work() {
         at: at(1),
         ..plan.clone()
     };
-    by_hand.written(Some("s2".into()), "tech-lead", &at(2));
+    by_hand.written(caller("s2"), "tech-lead", &at(2));
     let kept: Vec<&str> = by_hand.writers.iter().map(|w| &*w.session_id).collect();
     assert_eq!(kept, ["s1", "s2"]);
 
     let mut told_after = |session: Option<&str>, by: &str, minute: u32| {
-        plan.written(session.map(String::from), by, &at(minute));
+        plan.written(session.and_then(caller), by, &at(minute));
         board.plans.insert("id-KAN-1".into(), plan.clone());
         told(&who_works(&board, &context(), &sessions))
     };
@@ -245,7 +249,7 @@ fn a_plan_that_another_writes_too_keeps_its_agents_at_work() {
     );
     // It remembers the last ones, in the file alone.
     for n in 0..20 {
-        plan.written(Some(format!("later-{n}")), "qa", &at(5));
+        plan.written(caller(&format!("later-{n}")), "qa", &at(5));
     }
     let kept: Vec<&str> = plan.writers.iter().map(|w| w.session_id.as_str()).collect();
     assert_eq!((kept.len(), *kept.last().unwrap()), (8, "later-19"));

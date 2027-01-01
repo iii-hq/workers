@@ -647,6 +647,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::ask_store::RELAY_ID
         || function_id == crate::needs_you::LIST_ID
         || function_id == crate::needs_you::approvals::ON_APPROVAL_ID
+        // What the workers know of any conversation it is asked about, for the
+        // person's Context.
+        || function_id == crate::context_widgets::LIST_ID
         // Moving a chat to another harness is the person's call from the
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
@@ -3768,6 +3771,7 @@ pub(crate) mod tests {
             "harness::turn::report",
             "harness::ask::open",
             "harness::agent-named",
+            "harness::context-widgets",
             "acp-client::agents::probe",
             "acp-client::sessions::preview",
             "claude-code::sessions::list",
