@@ -1461,6 +1461,7 @@ mod tests {
                 waits_ms: None,
                 own_settings: true,
                 limited: false,
+                auto_compact: None,
             })
         });
         // Another model, while Claude Code works: typed into as it is.
@@ -1468,6 +1469,7 @@ mod tests {
             model: Some("claude-opus-5-5".into()),
             effort: None,
             skip_permissions: None,
+            auto_compact: None,
         };
         assert!(matches!(w.ensure_claude("c1", &want).await, Ok(false)));
         let calls = calls(root);

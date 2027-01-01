@@ -1506,7 +1506,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "llm-router"
-version = "1.8.1"
+version = "1.8.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2008,7 +2008,7 @@ dependencies = [
 
 [[package]]
 name = "provider-claude-code"
-version = "0.14.4"
+version = "0.14.8"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

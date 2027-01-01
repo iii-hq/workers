@@ -1013,6 +1013,14 @@ const NATIVE_ONLY: [number, string, KnownIcon, Hue, string][] = [
   [5, 'Treemap', 'layout-dashboard', 'teal', 'Tiles as large as their share'],
   [5, 'Flow', 'waypoints', 'purple', 'Who writes, where, and who listens'],
   [6, 'Video', 'circle-play', 'rose', 'A recording the worker has, played in the page'],
+  [10, 'Band', 'square', 'green', "A stretch in the worker's own colour"],
+  [10, 'Head', 'app-window', 'green', "A message's first line"],
+  [10, 'Places', 'columns-3', 'green', 'One thing in the place it is in'],
+  [10, 'Crew', 'users', 'green', 'An i for each check, or each run of a day'],
+  [12, 'FileFace', 'image', 'amber', 'What a file looks like, read by the app'],
+  [12, 'FileView', 'file-text', 'amber', 'One file, whole, in the app’s own viewer'],
+  [12, 'Mosaic', 'layout-dashboard', 'amber', 'Pieces of different sizes that touch'],
+  [10, 'Message', 'message-square', 'green', 'What a function did, drawn in the Chat'],
 ]
 
 const INLINE = {
