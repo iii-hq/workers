@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::ask_store::AskState;
-use crate::clients::session::{MetaPatch, SessionClient, SessionSummary};
+use crate::clients::session::{MetaPatch, SessionClient, SessionSummary, is_person_only};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn;
@@ -389,7 +389,8 @@ async fn reply(
                 found = None;
                 continue;
             }
-            let is_reply = entry["message"]["role"] == "assistant";
+            // A card for the person alone is no reply: no agent knows of it.
+            let is_reply = entry["message"]["role"] == "assistant" && !is_person_only(entry);
             if named && !is_reply {
                 return Err(refused(
                     "cannot_fork",
@@ -451,7 +452,8 @@ async fn end_of(session: &SessionClient, id: &str, reply: &str) -> Result<End, H
         .await?;
     let after = after["messages"].as_array().into_iter().flatten();
     // A session-manager that predates it may list records too.
-    let mut after = after.filter(|entry| !entry["message"].is_null()).peekable();
+    let counts = |entry: &&Value| !entry["message"].is_null() && !is_person_only(entry);
+    let mut after = after.filter(counts).peekable();
     let mut last = reply;
     while let Some(result) = after.next_if(|entry| entry["message"]["role"] == "function_result") {
         last = result["entry_id"].as_str().unwrap_or(last);

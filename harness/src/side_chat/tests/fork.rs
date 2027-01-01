@@ -153,6 +153,29 @@ async fn a_fork_ends_with_a_finished_reply() {
     assert_eq!(fake.cut_at(), "e_t_run_call_1");
 }
 
+// Prevents: a copy that ends with a card that shows another chat's message, which its
+// agent never hears of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_does_not_end_with_what_only_the_person_sees() {
+    let fake = Fake::with_conversation().await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        let entries = data.entries.get_mut(MAIN).unwrap();
+        for (id, message) in [
+            ("e_am_1_card", assistant("a card")),
+            ("e_am_1_waits", json!({ "role": "function_result" })),
+        ] {
+            entries.push(json!({ "entry_id": id, "message": message,
+                                 "origin": { "person_only": true } }));
+        }
+    }
+    fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+    assert_eq!(fake.cut_at(), "e_a2");
+    let card = json!({ "session_id": MAIN, "entry_id": "e_am_1_card" });
+    let card = fake.fork(card).await.unwrap_err();
+    assert_eq!(code(&card).as_deref(), Some("cannot_fork"));
+}
+
 // Prevents: one question in two chats, and an answer given in the copy that
 // goes to the original.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
