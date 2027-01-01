@@ -380,9 +380,9 @@ export interface FunctionCallRenderer {
    * "Show raw" shows, on a click, what this hides. Until then it is not in
    * the page.
    *
-   * Consulted only for messages this renderer's `isMatch` claims (the first
-   * claiming renderer that declares it wins), once for the request and once
-   * for the response.
+   * Consulted only for messages this renderer's `isMatch` claims, once for the
+   * request and once for the response. Every claiming renderer that declares it
+   * runs, each on what the one before left.
    *
    * Receives an arbitrary JSON-ish value (object, array, string, number,
    * boolean, `null`, or `undefined` — whatever rode on the wire) and returns

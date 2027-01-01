@@ -183,6 +183,9 @@
   "unparseable url". The ADE's log no longer has the SDK's "iii connected" line, the debug lines of
   its telemetry connection or the trace lines of the WebSocket handshake, which repeat the address;
   the ADE's lines at the start name the engine.
+- **Every worker that hides something in a function's raw values gets to, not only the first.** The
+  same goes for the raw values of an observer's events and in the traces.
+- **A worker's label that fails leaves the plain name.**
 - **What a page of the console observes goes to that page alone.** The functions a page registers
   for its own updates, such as the output of a terminal, a file watch or a chat, can no longer be
   observed by another worker, a script or an agent (`NOT_OBSERVABLE`). The page receives them as

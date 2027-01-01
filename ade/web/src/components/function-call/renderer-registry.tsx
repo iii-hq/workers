@@ -35,7 +35,9 @@ import {
 } from '@/components/chat/state'
 import { WebFunctionIdLabel, WebFunctionView } from '@/components/chat/web'
 import { normalizeRowSummary } from '@/components/function-call/row-summary'
+import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { ExtErrorChip, ScopedExtension } from '@/lib/ui-loader'
+import { ExtensionScopeProvider } from '@/lib/ui-scope'
 import { type RegisteredRenderer, useExtRenderers } from '@/lib/ui-slots'
 import type { FunctionCallMessage } from '@/types/chat'
 import type {
@@ -148,6 +150,33 @@ export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
  */
 export const RAW_REDACTION_FAILED = '[redaction failed — value withheld]'
 
+/** A function's id where nobody draws it in a way of their own. */
+export function PlainFunctionId({ functionId }: { functionId: string }) {
+  return <span className="text-ink">{functionId}</span>
+}
+
+/** A worker's label in the worker's own styles. One that fails leaves the
+ *  plain name. */
+function fenceLabel({
+  renderer,
+  scope,
+}: RegisteredRenderer): FunctionCallRenderer['FunctionIdLabel'] {
+  const Label = renderer.FunctionIdLabel
+  if (!Label) return undefined
+  return ({ functionId }) => (
+    <ExtensionScopeProvider scope={scope}>
+      <span data-iii-ui={scope} className="contents">
+        <ErrorBoundary
+          key={functionId}
+          fallback={() => <PlainFunctionId functionId={functionId} />}
+        >
+          <Label functionId={functionId} />
+        </ErrorBoundary>
+      </span>
+    </ExtensionScopeProvider>
+  )
+}
+
 /**
  * Fence one injected renderer: a throw inside `tryRender*` (called during
  * the host card's render, outside any boundary) degrades to a chip, and the
@@ -204,7 +233,7 @@ function fenceInjected(entry: RegisteredRenderer): FunctionCallRenderer {
     tryRenderDisplay: renderer.tryRenderDisplay
       ? wrap((m) => renderer.tryRenderDisplay?.(m) ?? null)
       : undefined,
-    FunctionIdLabel: renderer.FunctionIdLabel,
+    FunctionIdLabel: fenceLabel(entry),
     primaryTabLabel: renderer.primaryTabLabel,
     metadata: renderer.metadata,
     redactRaw: renderer.redactRaw
@@ -249,25 +278,30 @@ export function useFunctionCallRenderers(): readonly FunctionCallRenderer[] {
 }
 
 /**
- * The redactor for one message's raw request/response: the first renderer
- * that both declares `redactRaw` and claims `functionId`, or `undefined` when
- * none does (the overwhelmingly common case — first-party families never
- * declare it, so the check short-circuits before any `isMatch` call).
+ * The redactor for one message's raw request/response: every renderer that
+ * both declares `redactRaw` and claims `functionId`, one after the other, or
+ * `undefined` when none does (the overwhelmingly common case — first-party
+ * families never declare it, so the check short-circuits before any `isMatch`
+ * call). Once one of them fails, the value stays withheld.
  *
  * The console deliberately knows nothing about what a worker's secrets look
- * like; it only knows that the worker claiming these ids gets to filter what
+ * like; it only knows that each worker claiming these ids gets to filter what
  * the raw pane shows and what its copy button copies.
  */
 export function rawRedactor(
   renderers: readonly FunctionCallRenderer[],
   functionId: string,
 ): ((value: unknown) => unknown) | undefined {
-  for (const renderer of renderers) {
-    if (renderer.redactRaw && renderer.isMatch(functionId)) {
-      return (value) => renderer.redactRaw?.(value)
-    }
-  }
-  return undefined
+  const claiming = renderers.filter(
+    (renderer) => renderer.redactRaw && renderer.isMatch(functionId),
+  )
+  if (claiming.length === 0) return undefined
+  return (value) =>
+    claiming.reduce(
+      (left, renderer) =>
+        left === RAW_REDACTION_FAILED ? left : renderer.redactRaw?.(left),
+      value,
+    )
 }
 
 /**

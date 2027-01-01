@@ -23,6 +23,7 @@ import { TimelineActivityTrail } from '@/components/chat/TimelineActivityTrail'
 import {
   firstNonNull,
   firstRendered,
+  PlainFunctionId,
   rawRedactor,
   rowSummaryOf,
   useFunctionCallRenderers,
@@ -276,7 +277,7 @@ function FunctionIdLabel({ functionId }: { functionId: string }) {
       return <Label functionId={functionId} />
     }
   }
-  return <span className="text-ink">{functionId}</span>
+  return <PlainFunctionId functionId={functionId} />
 }
 
 export type FunctionCallStatus = 'pending' | 'running' | 'error' | 'done'

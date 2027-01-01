@@ -203,6 +203,25 @@ describe('observer activity renderer registry', () => {
     )
   })
 
+  it('runs the redactor of every renderer that claims the function', () => {
+    const drop = (key: string) => (value: unknown) => ({
+      ...(value as Record<string, unknown>),
+      [key]: 'hidden',
+    })
+    const renderers = ['token', 'path'].map((key) => ({
+      id: key,
+      isMatch: () => true,
+      tryRender: () => null,
+      redactRaw: drop(key),
+    }))
+    const redact = observerActivityRawRedactor(renderers, 'cron::on-tick')
+    expect(redact?.({ token: 'a', path: 'b', at: 1 })).toEqual({
+      token: 'hidden',
+      path: 'hidden',
+      at: 1,
+    })
+  })
+
   it('fails closed when an observer raw-data redactor throws', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const renderers = observerActivityRenderers([
