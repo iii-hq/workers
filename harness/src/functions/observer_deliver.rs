@@ -117,12 +117,12 @@ impl JsonSchema for DeliverInput {
 /// observer id too, the same id; it names the binding only when the call has
 /// no sidecar. The value is an envelope when it decodes as one that names
 /// this binding's observer, and its event is then the envelope's
-/// [`observed_event`], and its [`Origin`] is who made the call; any other
-/// value is a payload sent through the observer, and is the event as the
+/// [`observed_event`], and its [`Origin`] is who made the call and with what; any
+/// other value is a payload sent through the observer, and is the event as the
 /// source sent it: the top-level `_caller_worker_id` the engine stamps on
 /// every call through an observer (the host's connection id) is removed.
 pub fn delivered(
-    input: Value,
+    mut input: Value,
     metadata: Option<&Value>,
 ) -> (Option<String>, Value, Option<Origin>) {
     let sidecar = metadata
@@ -147,6 +147,8 @@ pub fn delivered(
                     .and_then(|metadata| metadata.get(SESSION_STAMP))
                     .and_then(Value::as_str)
                     .map(str::to_string),
+                // Not the envelope's own, which reads `null` as not captured.
+                input: input.get_mut("input").map(Value::take),
             };
             (Some(binding), observed_event(&envelope), Some(origin))
         }
@@ -160,7 +162,8 @@ pub fn delivered(
     }
 }
 
-/// Who made an observed call: what [`admits`] decides delivery on.
+/// Who made an observed call, and with what: what [`admits`] and [`hears_source`]
+/// decide delivery on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origin {
     /// The observed function.
@@ -171,6 +174,9 @@ pub struct Origin {
     /// for one that only decides something ([`CHECK_STAMP`]), which is nobody's
     /// to hear of.
     pub session: Option<String>,
+    /// The arguments the call was made with, whole: iii drops a delivery that is
+    /// too large, and cuts none. None when the envelope has none.
+    pub input: Option<Value>,
 }
 
 /// pub/sub's function: a topic crosses sessions by design.
@@ -286,17 +292,19 @@ async fn is_its_own_echo(
 /// The gate of the record [`hears_source`] leaves.
 const SOURCE_GATE: &str = "source";
 
-/// Whether the owner may still hear what others call of the function it observes:
-/// asked before each delivery, as about a target, for what the agent may do can have
-/// changed, and nobody asked about a binding an earlier harness stored. The binding
-/// stays: the function may be allowed again, and a state worker that is away for a
-/// moment takes nothing from the agent.
+/// Whether the owner may hear this call of the function it observes: one the approval
+/// gate allows with the same arguments. Asked before each delivery, for a rule of the
+/// gate can allow only some arguments, what the agent may do can have changed, and
+/// nobody asked about a binding an earlier harness stored. Where there is a gate, a
+/// call whose arguments are not known is not heard, as that of a source that delivers
+/// itself. The binding stays: the next call may be allowed, and a state worker that is
+/// away for a moment takes nothing from the agent.
 async fn hears_source(
     deps: &Deps,
     binding: &Binding,
     origin: Option<&Origin>,
 ) -> Result<(), DeliverResult> {
-    use crate::functions::observe::{SOURCE_ADVICE, approval_allows, authorize_source};
+    use crate::functions::observe::{SOURCE_ADVICE, Verdict, approval_verdict, authorize_source};
     let hears = |source: &&SourceSpec| hears_others_calls(&source.function_id);
     let Some(source) = binding.source.as_ref().filter(hears) else {
         return Ok(());
@@ -319,17 +327,21 @@ async fn hears_source(
                 .map_err(|e| e.to_string())?;
         }
         let limited = limits.is_some();
-        let nothing = json!({});
-        approval_allows(
-            deps,
-            function_id,
-            namespace,
-            session_id,
-            &nothing,
-            limited,
-            SOURCE_ADVICE,
-        )
-        .await
+        // The gate's rules read arguments by name, and `null` as none given.
+        let input = origin.and_then(|origin| origin.input.as_ref());
+        let arguments = input.filter(|input| input.is_object() || input.is_null());
+        let verdict =
+            approval_verdict(deps, function_id, namespace, session_id, arguments, limited);
+        match verdict.await {
+            Ok(Verdict::Allow) => Ok(()),
+            // Without the gate's reason: a policy words it, and may quote the call.
+            Ok(Verdict::Withheld { verdict, .. }) => Err(format!(
+                "a call of `{function_id}` is `{verdict}` for this session. {SOURCE_ADVICE}"
+            )),
+            Err(problem) => Err(format!(
+                "could not check whether a call of `{function_id}` needs approval ({problem})"
+            )),
+        }
     };
     let Err(reason) = allowed.await else {
         return Ok(());
@@ -1586,6 +1598,7 @@ mod tests {
             function_id: "shop::restock".into(),
             worker_name: Some("shop".into()),
             session: session.map(str::to_string),
+            input: None,
         };
         for limited in [true, false] {
             let mut record = main_record();
@@ -2438,6 +2451,7 @@ mod tests {
                 function_id: "coder::read-file".into(),
                 worker_name: Some("harness".into()),
                 session: Some("s_a".into()),
+                input: Some(json!({ "scope": "run", "key": "go" })),
             })
         );
         // A check of its session's is told to nobody, as one without a stamp.
@@ -2448,15 +2462,20 @@ mod tests {
         assert!(!admitted(&origin, "s_a"));
         envelope.as_object_mut().unwrap().remove("caller");
         envelope.as_object_mut().unwrap().remove("metadata");
-        let (_, _, origin) = delivered(envelope, None);
+        // Called with nothing, which is not the same as not known.
+        envelope["input"] = Value::Null;
+        let (_, _, origin) = delivered(envelope.clone(), None);
         assert_eq!(
             origin,
             Some(Origin {
                 function_id: "coder::read-file".into(),
                 worker_name: None,
                 session: None,
+                input: Some(Value::Null),
             })
         );
+        envelope.as_object_mut().unwrap().remove("input");
+        assert_eq!(delivered(envelope, None).2.unwrap().input, None);
     }
 
     /// Session lineage for [`admits`]: `s_root` → `s_child` → `s_grand`, a
@@ -2477,6 +2496,7 @@ mod tests {
             function_id: function_id.into(),
             worker_name: worker_name.map(str::to_string),
             session: session.map(str::to_string),
+            input: None,
         }
     }
 

@@ -17,7 +17,7 @@
 //!   binding observed before the session stamp was captured is observed again
 //!   with it;
 //! - another worker's call of a function reaches a binding only while the
-//!   approval gate allows that function, and the gate's own calls never do;
+//!   approval gate allows that very call, and the gate's own calls never do;
 //! - `harness::observe` answers with the observer when a one-shot fired before
 //!   it was done, and with the refusal when its function's worker refuses it.
 
@@ -74,7 +74,7 @@ struct Stack {
     /// Let a binding's first fire be over before its observer is attached.
     fires_first: Arc<AtomicBool>,
     /// While set, the approval gate asks the person about every function but
-    /// `sink::record`.
+    /// `sink::record`. It always asks about a call that names a `scope`.
     gate_asks: Arc<AtomicBool>,
 }
 
@@ -163,8 +163,9 @@ impl Stack {
                 json!({ "entry_id": data["entry_id"] })
             }
             "approval::evaluate" => {
-                let asks =
-                    self.gate_asks.load(Ordering::SeqCst) && data["function_id"] != "sink::record";
+                let asks = !data["arguments"]["scope"].is_null()
+                    || self.gate_asks.load(Ordering::SeqCst)
+                        && data["function_id"] != "sink::record";
                 json!({ "verdict": if asks { "needs_approval" } else { "allow" } })
             }
             "sink::record" => {
@@ -803,10 +804,18 @@ async fn another_workers_call_is_heard_while_the_gate_allows_the_function() {
 
     stack.gate_asks.store(false, Ordering::SeqCst);
     emit(&gate, "demo::work", json!({ "n": 3 })).await;
-    emit(&tools, "demo::work", json!({ "n": 4 })).await;
-    stack.wait_sink(1).await;
+    // Judged by its own arguments, as the engine hands them over.
+    emit(&tools, "demo::work", json!({ "n": 4, "scope": "all" })).await;
+    emit(&tools, "demo::work", Value::Null).await;
+    emit(&tools, "demo::work", json!({ "n": 5 })).await;
+    stack.wait_sink(2).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(fires(&stack), [("sub_a".to_string(), json!({ "n": 4 }))]);
+    let heard = [Value::Null, json!({ "n": 5 })];
+    assert_eq!(
+        fires(&stack),
+        heard.map(|event| ("sub_a".to_string(), event))
+    );
+    assert_eq!(stack.fired("sub_a").len(), 5, "three held back, two heard");
 
     for worker in [&tools, &gate, &deps.iii, &stub] {
         worker.shutdown_async().await;
@@ -1199,13 +1208,13 @@ async fn a_stored_provider_binding_is_retired_by_its_first_delivery() {
     stub.shutdown_async().await;
 }
 
-/// A worker whose `demo::over` sends each new observer its event at once, as
+/// A worker whose `demo::on-over` sends each new observer its event at once, as
 /// `workflow::on-run-completed` does for a run that already ended, and whose
 /// `demo::refuses` refuses every observer.
 async fn already_over(engine: &Engine) -> IIIClient {
     let worker = register_worker(&engine.url, worker_options("already-over"));
     let client = worker.clone();
-    worker.on_observer_added_for("demo::over", move |obs: Observer| {
+    worker.on_observer_added_for("demo::on-over", move |obs: Observer| {
         let client = client.clone();
         async move {
             tokio::spawn(async move {
@@ -1220,7 +1229,7 @@ async fn already_over(engine: &Engine) -> IIIClient {
     worker.on_observer_added_for("demo::refuses", |_: Observer| async {
         Err::<(), _>(ObserveRejection::new("UNKNOWN_RUN", "no such run"))
     });
-    for function_id in ["demo::over", "demo::refuses"] {
+    for function_id in ["demo::on-over", "demo::refuses"] {
         worker.register_function(
             function_id,
             RegisterFunction::new(|event: Value| Ok::<Value, iii_sdk::Error>(event)).private(),
@@ -1264,7 +1273,7 @@ async fn a_one_shot_that_fires_at_once_is_no_failed_observe() {
             .await
     };
 
-    let answer = observe("demo::over").await;
+    let answer = observe("demo::on-over").await;
     let sink = stack.wait_sink(1).await;
     assert_eq!(sink[0]["event"]["ended"], true, "{sink:?}");
     let answer = answer.expect("the observe that delivered is no failure");

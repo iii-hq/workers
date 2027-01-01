@@ -11,6 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use harness::bindings::{Binding, BindingTarget, Lifecycle, OwnerScope, SourceSpec};
 use harness::config::WorkerConfig;
 use harness::deps::Deps;
+use harness::functions::observer_deliver::Origin;
 use harness::types::message::AgentMessage;
 use harness::types::turn::FunctionPolicy;
 use iii_sdk::{InitOptions, register_worker};
@@ -41,6 +42,9 @@ struct Store {
     fail_scope: Option<String>,
     /// What the approval gate answers about a function; `allow` about any other.
     gate: BTreeMap<String, Result<Value, String>>,
+    /// The gate allows a function only without this argument, as a rule with
+    /// `args: { <field>: { equals: null } }` does.
+    gate_asks_with: Option<String>,
 }
 
 impl Store {
@@ -124,6 +128,13 @@ impl Store {
             "session::append" => Ok(json!({ "entry_id": data["entry_id"] })),
             "approval::evaluate" => {
                 let about = data["function_id"].as_str().unwrap_or_default();
+                let field = self.gate_asks_with.as_deref().unwrap_or_default();
+                let given = &data["arguments"][field];
+                if !given.is_null() {
+                    // A policy words its reason itself, and may quote the call.
+                    let reason = format!("{field} is {given}");
+                    return Ok(json!({ "verdict": "needs_approval", "reason": reason }));
+                }
                 let allows = || Ok(json!({ "verdict": "allow" }));
                 self.gate.get(about).cloned().unwrap_or_else(allows)
             }
@@ -454,10 +465,20 @@ fn observer_of(source: &str) -> Binding {
     binding
 }
 
+/// A call of `source` that the ADE made with `input`; none: nobody knows with what.
+fn called(source: &str, input: Option<Value>) -> Origin {
+    Origin {
+        function_id: source.into(),
+        worker_name: Some("ade".into()),
+        session: None,
+        input,
+    }
+}
+
 /// `sub_source` hears a call that answered `marker-7f3a`.
 async fn hears(
     stack: &Stack,
-    origin: Option<&harness::functions::observer_deliver::Origin>,
+    origin: Option<&Origin>,
 ) -> harness::functions::observer_deliver::DeliverResult {
     harness::functions::observer_deliver::handle(
         &stack.deps,
@@ -499,8 +520,9 @@ async fn an_observer_hears_a_function_only_while_the_gate_allows_it() {
             let gate = gate.map(|answer| (source.to_string(), answer));
             stack.store.lock().unwrap().gate = gate.into_iter().collect();
 
+            let call = called(source, Some(json!({})));
             for _ in 0..2 {
-                let result = hears(&stack, None).await;
+                let result = hears(&stack, Some(&call)).await;
                 assert_eq!(result.delivered, delivers, "{case}: {result:?}");
             }
 
@@ -520,10 +542,89 @@ async fn an_observer_hears_a_function_only_while_the_gate_allows_it() {
                 let line = "e_obsskip_sub_source_source";
                 assert_eq!(stack.fired_records("sub_source"), [line, line], "{case}");
                 stack.store.lock().unwrap().gate.clear();
-                assert!(hears(&stack, None).await.delivered, "{case}: allowed again");
+                let again = hears(&stack, Some(&call)).await;
+                assert!(again.delivered, "{case}: allowed again");
                 assert!(told(&stack.store.lock().unwrap()), "{case}");
             }
         }
+    }
+}
+
+/// A rule of the gate can allow a function only for some arguments, so it judges
+/// the very call an observer would hear. One it would ask the person about is held
+/// back, with the one line in the timeline and nothing of the call; the observer
+/// stays and hears the next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_observer_hears_only_the_calls_the_gate_allows() {
+    let stack = Stack::new().await;
+    stack.insert_binding(&observer_of("demo::read"));
+    stack.store.lock().unwrap().gate_asks_with = Some("scope".into());
+    let calls = [
+        (json!({ "id": 1 }), true),
+        (json!({ "id": 2, "scope": "marker-91c2" }), false),
+        (json!({ "id": 3, "scope": "marker-91c2" }), false),
+        (json!({ "id": 4, "scope": null }), true),
+        // Called with nothing: no argument there, as the gate reads it too.
+        (Value::Null, true),
+    ];
+    for (input, delivers) in &calls {
+        let call = called("demo::read", Some(input.clone()));
+        let result = hears(&stack, Some(&call)).await;
+        assert_eq!(result.delivered, *delivers, "{input}: {result:?}");
+        assert!(stack.binding_stored("sub_source"), "{input}");
+    }
+
+    let fired = stack.fired_records("sub_source");
+    let held_back = fired.iter().filter(|id| id.starts_with("e_obsskip"));
+    // The same entry both times: session-manager keeps it once.
+    let line = "e_obsskip_sub_source_source";
+    assert_eq!(held_back.collect::<Vec<_>>(), [line, line]);
+    let store = stack.store.lock().unwrap();
+    assert_eq!(store.called("sink::record"), 3);
+    let asked = store.asked_about("demo::read");
+    let asked = asked.iter().map(|asked| &asked["arguments"]);
+    assert!(asked.eq(calls.iter().map(|(input, _)| input)));
+    let mut entries = store.calls.iter().map(|(_, data, _)| data.to_string());
+    let quoted = |entry: String| entry.contains("observer_fired") && entry.contains("marker-91c2");
+    assert!(!entries.any(quoted));
+}
+
+/// Where nobody knows what a call was made with, nobody can say that the gate
+/// allows it: a source that delivers itself sends what it likes, and a list names
+/// no argument. It is held back, but where the project has no gate to ask.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_observer_does_not_hear_a_call_whose_arguments_are_unknown() {
+    let read = |input| Some(called("demo::read", input));
+    for (source, call, delivers) in [
+        ("demo::read", None, false),
+        ("demo::read", read(None), false),
+        ("demo::read", read(Some(json!([{ "scope": "all" }]))), false),
+        ("demo::read", read(Some(json!("all"))), false),
+        ("demo::on-read", None, true),
+    ] {
+        let stack = Stack::new().await;
+        stack.insert_binding(&observer_of(source));
+
+        let result = hears(&stack, call.as_ref()).await;
+
+        assert_eq!(result.delivered, delivers, "{source} {call:?}: {result:?}");
+        assert!(stack.binding_stored("sub_source"));
+        {
+            let store = stack.store.lock().unwrap();
+            assert_eq!(store.called("sink::record"), usize::from(delivers));
+            assert_eq!(store.appended("e_obsskip_sub_source_source"), !delivers);
+            assert!(store.asked_about(source).is_empty());
+        }
+        // Known, and with it that there is no gate.
+        let other = harness::clients::engine::FunctionDescriptor {
+            function_id: "demo::other".into(),
+            namespace: "default".into(),
+            description: None,
+            parameters: None,
+        };
+        harness::discovery::apply(&stack.deps.functions, vec![other]).await;
+        let result = hears(&stack, call.as_ref()).await;
+        assert!(result.delivered, "{source} {call:?}: {result:?}");
     }
 }
 
@@ -548,7 +649,8 @@ async fn an_observer_hears_what_its_conversation_runs_by_itself() {
             store.put("harness_turn", "s_owner", turn);
         }
 
-        let result = hears(&stack, None).await;
+        let call = called("demo::read", Some(json!({})));
+        let result = hears(&stack, Some(&call)).await;
 
         assert_eq!(result.delivered, delivers, "{functions}: {result:?}");
         let store = stack.store.lock().unwrap();
@@ -568,7 +670,8 @@ async fn an_observer_waits_for_limits_that_cannot_be_read() {
     stack.insert_binding(&observer_of("demo::read"));
     for (unread, delivers) in [(Some("harness_ext_turn"), false), (None, true)] {
         stack.store.lock().unwrap().fail_scope = unread.map(Into::into);
-        let result = hears(&stack, None).await;
+        let call = called("demo::read", Some(json!({})));
+        let result = hears(&stack, Some(&call)).await;
         assert_eq!(result.delivered, delivers, "{result:?}");
         let sent = stack.store.lock().unwrap().called("sink::record");
         assert_eq!(sent, usize::from(delivers));
@@ -588,11 +691,8 @@ async fn an_observer_does_not_hear_the_gates_own_calls() {
     ] {
         let stack = Stack::new().await;
         stack.insert_binding(&observer_of(source));
-        let origin = harness::functions::observer_deliver::Origin {
-            function_id: source.into(),
-            worker_name: Some(worker.into()),
-            session: None,
-        };
+        let mut origin = called(source, Some(json!({})));
+        origin.worker_name = Some(worker.into());
         let result = hears(&stack, Some(&origin)).await;
         assert_eq!(result.delivered, delivers, "{source} {worker}: {result:?}");
         let store = stack.store.lock().unwrap();

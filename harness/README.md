@@ -3426,11 +3426,17 @@ session's dispatch policy must allow that function, as it must allow a target
 or a condition; functions no agent may call (credential and private state
 accessors, `harness::observer::deliver`) are refused either way. An observer of a
 function that is not an event (`<worker>::on-<event>`, `publish`) hears the calls
-others make of it, so the approval gate must allow that function too: it is asked
-when the agent observes and again before each delivery. One the gate would ask
-about, or cannot answer for, is not observed; a delivery it no longer allows is
-held back, with one entry in the timeline that says why, and the observer stays.
-`workflow::start`
+others make of it, so the approval gate must allow that function too. It is asked
+twice. When the agent observes, no call is there yet, so the question is whether the
+function runs without asking when it is given no arguments: one the gate would ask
+about, or cannot answer for, is not observed. Before each delivery the question is
+whether the gate allows that very call: it is given its arguments, as a rule can
+allow only some (its `args`). Both times a function that only the gate's policy
+function allows counts as one it asks about (`approval::evaluate`). A call it does
+not allow is held back, with one entry in the timeline that says why, and the
+observer stays. So is a call whose arguments are not known, because they are a list
+or a plain value or because the source delivers itself (`onObservationDeliver`),
+unless the project has no gate. `workflow::start`
 is refused as a target, and a stored binding that names it does not fire: a
 delivered call skips the pre-call hook that stamps the caller's folder. Allowing a
 private event source (`state::on-changed`, `shell::on-job-finished`,

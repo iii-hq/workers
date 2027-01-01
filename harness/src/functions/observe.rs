@@ -2147,9 +2147,10 @@ pub(crate) const VALIDATOR_ADVICE: &str = "The harness calls a validator at the 
      another validator, check the result yourself before you end the turn, or have an operator \
      allow it.";
 
-/// The same, of the function an observer listens to. The gate is asked about it
-/// with no arguments, as an observer hears calls with any: a rule that allows only
-/// some of them does not allow it.
+/// The same, of the function an observer listens to. When the agent observes, no call
+/// is there yet: the gate is asked with no arguments, which says whether the function
+/// runs without asking at all. Whether the agent may hear a call that comes is asked
+/// then, with that call's arguments (`hears_source` in `observer_deliver.rs`).
 pub(crate) const SOURCE_ADVICE: &str = "An observer hears the calls others make of a function, the \
      console's for the person too, so it has to be one that runs without asking. Observe an event \
      of its worker (`<worker>::on-<event>`), call the function yourself on a turn, or have an \
@@ -2166,6 +2167,7 @@ pub(crate) async fn approval_allows(
     limited: bool,
     advice: &str,
 ) -> Result<(), String> {
+    let arguments = Some(arguments);
     match approval_verdict(deps, target, namespace, session_id, arguments, limited).await {
         Ok(Verdict::Allow) => Ok(()),
         Ok(Verdict::Withheld { verdict, reason }) => Err(format!(
@@ -2191,7 +2193,7 @@ pub(crate) async fn approval_denies(
     arguments: &Value,
     limited: bool,
 ) -> Option<String> {
-    let namespace = Some(namespace);
+    let (namespace, arguments) = (Some(namespace), Some(arguments));
     match approval_verdict(deps, target, namespace, session_id, arguments, limited).await {
         Ok(Verdict::Withheld { verdict, reason }) if verdict == "deny" => Some(reason),
         Ok(_) => None,
@@ -2205,7 +2207,7 @@ pub(crate) async fn approval_denies(
 }
 
 /// What the approval gate would decide, without a pending record.
-enum Verdict {
+pub(crate) enum Verdict {
     /// `allow`, or the project has no approval gate.
     Allow,
     Withheld {
@@ -2215,13 +2217,14 @@ enum Verdict {
 }
 
 /// Ask `approval::evaluate` (side-effect-free). Open ONLY when the project has
-/// no gate; an undetermined verdict is an `Err`, which callers fail closed.
-async fn approval_verdict(
+/// no gate; an undetermined verdict is an `Err`, which callers fail closed, and
+/// so is one about a call whose `arguments` are not known (`None`).
+pub(crate) async fn approval_verdict(
     deps: &Deps,
     target: &str,
     namespace: Option<&str>,
     session_id: &str,
-    arguments: &Value,
+    arguments: Option<&Value>,
     limited: bool,
 ) -> Result<Verdict, String> {
     let gated = boxed(|| deps.hooks.gate_settled(None)).await?;
@@ -2230,6 +2233,9 @@ async fn approval_verdict(
     if !gated && deps.function_known_absent(APPROVAL_EVALUATE_ID).await {
         return Ok(Verdict::Allow);
     }
+    let Some(arguments) = arguments else {
+        return Err("its arguments are not known by name, and a rule can turn on them".into());
+    };
     let resp = deps
         .iii
         .call(CallRequest {
@@ -2282,7 +2288,8 @@ pub(crate) async fn scaffold_start_approval(
         return call::StartGate::Pass;
     };
     let limited = policy.asks();
-    let verdict = approval_verdict(deps, adds, None, session_id, &json!({}), limited).await;
+    let nothing = json!({});
+    let verdict = approval_verdict(deps, adds, None, session_id, Some(&nothing), limited).await;
     start_after_approval(arguments, verdict)
 }
 

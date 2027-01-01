@@ -169,7 +169,9 @@ observer that notifies, with no `expires_in_ms`, a 10-minute deadline (not a tim
 operation, resolves and authorizes the target and the conditions, and resolves the source namespace home-first (the harness's own,
 then `default`, then Compose's), probing `engine::functions::info`. A source that
 is not an event is then asked about at the approval gate, in that namespace and
-with no arguments: anything but `allow` refuses the call. Events
+with no arguments, as no call is there yet: anything but `allow` refuses the
+observe. A function it allows so can still be one it asks about with some
+arguments: each call is judged by its own, at delivery. Events
 (`<worker>::on-<event>`, by the name; `publish`; the harness's own) are not asked
 about. Then, under the topology lock:
 
@@ -223,11 +225,15 @@ the still-active observer only when it reads the result itself.
    unfired observer that notifies, its owner is told.
 4. **Source** — a call of a function that is not an event is delivered only while
    the owner may hear it: the limits the conversation has by now run that function
-   by themselves, and the approval gate allows it. Limits or a gate that cannot be
-   read hold the delivery back too. The binding stays, and one `observer_fired`
-   entry (`e_obsskip_<id>_source`, without the call) says why, however many calls
-   are held back. The gate's own calls (`caller.worker_name` is `approval-gate`)
-   are dropped without a record: it makes them to answer this question.
+   by themselves, and the approval gate allows it with the arguments of this call
+   (the envelope's `input`, which every binding captures and iii never cuts). Limits
+   or a gate that cannot be read hold the delivery back too, and so do arguments that
+   are not known where there is a gate: an envelope without `input`, one that is
+   neither an object nor `null` (none given), a deliver hook's payload. The binding
+   stays, and one `observer_fired` entry (`e_obsskip_<id>_source`, without the call
+   or the gate's reason, which may quote it) says why, however many calls are held
+   back. The gate's own calls (`caller.worker_name` is `approval-gate`) are dropped
+   without a record: it makes them to answer this question.
 5. **Declared conditions**, in order, short-circuiting on the first `skip`.
 6. **Claim** — compare-and-set the fire count *before* dispatching: a
    redelivered event finds the budget spent, and two simultaneous calls cannot
