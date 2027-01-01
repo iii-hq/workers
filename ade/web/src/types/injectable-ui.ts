@@ -335,11 +335,22 @@ export interface PageRegistration {
   render: React.ComponentType<PageRenderProps>
 }
 
+/** What the named thing on a row opens. A file opens in the IDE. */
+export type FunctionCallRowTarget =
+  | { session: string }
+  | { file: string; line?: number }
+  | { page: string; context?: JsonValue }
+  | { url: string }
+
 /** The collapsed row's words, from `FunctionCallRenderer.rowSummary`. */
 export interface FunctionCallRowSummary {
-  /** Replaces the function id as the row's title. */
+  /**
+   * One plain sentence for what happened, in the tense of the call's state
+   * (`callState` and `actionTitle` in `@iii-dev/console-ui/row-words`). It
+   * replaces the agent's description, which then follows it on the line.
+   */
   title: string
-  /** Replaces the line under the title, including a failed call's error digest. */
+  /** What follows the title, in place of a failed call's error too. */
   subtitle?: string
   /**
    * The settled call failed though its output is no `{ error }` envelope (a
@@ -347,6 +358,12 @@ export interface FunctionCallRowSummary {
    * while the call is pending or running.
    */
   failed?: boolean
+  /**
+   * Makes the thing the title names clickable. `text` is that part of the
+   * title, word for word; a link whose text is not in the title, or whose
+   * target cannot be opened here, stays plain text.
+   */
+  link?: { text: string; to: FunctionCallRowTarget }
 }
 
 /**
@@ -378,6 +395,13 @@ export interface FunctionCallRenderer {
     display?: boolean
     /** Keep the display as the card header and expand details underneath it. */
     displayAction?: 'expand'
+    /** The display asks the person for something: a sign-in, a secret, a yes.
+     *  It then shows at every level of detail a chat can have, and so does the
+     *  call itself while it runs, with or without a display. */
+    asksPerson?: boolean
+    /** A call that succeeded can still tell of a failure, by `failed` in its
+     *  `rowSummary`. The console then reads results a page left out. */
+    reportsFailure?: boolean
   }
   /**
    * Redact the raw request/response before the card DISPLAYS OR COPIES it —
@@ -403,11 +427,11 @@ export interface FunctionCallRenderer {
   redactRaw?(value: unknown): unknown
   /**
    * Words for the collapsed row of a call this renderer claims. `title`
-   * replaces the function id (an agent's own `description` still wins);
-   * `subtitle` replaces the line under it, a failed call's error digest
-   * included (a pending approval and a gate denial keep theirs). Plain text:
-   * the host makes both one line and clips them. Receives the message after
-   * `redactRaw`. Pure; a throw or `null` keeps the host's row.
+   * replaces the function id and the agent's own `description`, which moves
+   * behind it; `subtitle` takes that place, a failed call's
+   * error digest included (a pending approval and a gate denial keep theirs).
+   * Plain text: the host makes both one line and clips them. Receives the
+   * message after `redactRaw`. Pure; a throw or `null` keeps the host's row.
    */
   rowSummary?(message: FunctionCallMessage): FunctionCallRowSummary | null
 }

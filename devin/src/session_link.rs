@@ -453,6 +453,12 @@ mod tests {
         assert_eq!(assistant_entry_id("t_1"), "e_t_1_assistant");
         assert_eq!(error_entry_id("t_1"), "e_t_1_error");
         assert!(new_turn_id().starts_with("t_"));
+        // The console reads it.
+        let contract: Value =
+            serde_json::from_str(include_str!("../../harness/contracts/entry-ids.json")).unwrap();
+        let mut replies = contract["replies"].as_array().unwrap().iter();
+        let line = replies.find(|line| line["maker"] == "devin").unwrap();
+        assert_eq!(assistant_entry_id("t_0a"), line["entry_id"]);
         assert_ne!(new_turn_id(), new_turn_id());
     }
 

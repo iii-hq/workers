@@ -112,6 +112,8 @@ test('keeps hostile user, model, and function content inert after reload', async
   const card = transcript.locator('[data-message-role="function-call"]', {
     hasText: functionId,
   })
+  // The answer is there, so the call is folded away with the way to it.
+  await transcript.getByRole('button', { name: /^Worked for/ }).click()
   await expect(card).toHaveCount(1)
   await card.getByRole('button', { name: functionId }).click()
   const requestPane = card.locator('[data-function-pane="request"]')

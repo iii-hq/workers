@@ -800,7 +800,10 @@ async fn a_send_while_a_turn_runs_is_queued_not_appended() {
 
     assert_eq!(queued.queued, Some(true));
     assert_eq!(queued.turn_id, first.turn_id);
-    assert_eq!(stack.calls("session::append").len(), 1);
+    let appended = stack.calls("session::append");
+    assert_eq!(appended.len(), 1);
+    let id = appended[0]["entry_id"].as_str().unwrap();
+    assert!(ids::contract::has("sent", id), "{id}");
     assert_eq!(stack.calls("acp-fake::harness::turn").len(), 1);
     let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000)
         .await
@@ -1581,7 +1584,7 @@ pub(crate) fn stop_req(turn_id: Option<&str>) -> StopRequest {
 }
 
 fn stopped_notices(stack: &Stack, turn: &str) -> usize {
-    let id = format!("e_{turn}_stopped");
+    let id = ids::contract::stopped(turn);
     stack
         .appended("s1")
         .iter()

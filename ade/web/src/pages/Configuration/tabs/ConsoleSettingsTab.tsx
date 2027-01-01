@@ -51,6 +51,7 @@ import {
   subscribeCompletionBellPreference,
 } from '@/lib/completion-bell'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { saveFoldUpdates, useFoldUpdates } from '@/lib/fold-updates'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
   type NewChatMode,
@@ -73,6 +74,7 @@ import {
   SettingsSection,
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { ChatDetailRow } from './ChatDetailRow'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
@@ -172,6 +174,7 @@ export function ConsoleSettingsTab({
   const newChatMode = useNewChatMode()
   const sendKey = useSendKey()
   const sendKeyOptions = useMemo(buildSendKeyOptions, [])
+  const foldUpdates = useFoldUpdates()
 
   // Deployment defaults from the approval-gate configuration entry (single source).
   const [defaultMode, setDefaultMode] = useState<PermissionMode>('manual')
@@ -554,6 +557,20 @@ export function ConsoleSettingsTab({
                   ))}
                 </SelectContent>
               </Select>
+            }
+          />
+          <ChatDetailRow />
+          <SettingsRow
+            id={GENERAL_ANCHOR.foldUpdates}
+            label="Fold earlier updates"
+            description="A short reply to a background event folds once a newer reply to the same observer or kind of event replaces it."
+            layout="inline"
+            control={
+              <Switch
+                aria-label="Fold earlier updates"
+                checked={foldUpdates}
+                onCheckedChange={saveFoldUpdates}
+              />
             }
           />
         </SettingsList>

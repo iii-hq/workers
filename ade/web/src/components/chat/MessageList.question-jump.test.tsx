@@ -143,6 +143,8 @@ describe('waiting question cards out of view', () => {
     const view = (awaitingQuestionIds: readonly string[]) => (
       <MessageList
         messages={[ask, later, reply]}
+        // Once the turn is over a question stays in sight, answered or not.
+        turnVisualPhase="answering"
         awaitingQuestionIds={awaitingQuestionIds}
       />
     )

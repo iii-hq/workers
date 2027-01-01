@@ -2052,6 +2052,18 @@ mod tests {
     }
 
     #[test]
+    fn the_ids_the_console_reads_are_those_of_the_contract() {
+        for id in [
+            fire_entry_id("sub_1", 1),
+            record_entry_id("sub_1", 1),
+            skip_record_entry_id("sub_1", "condition"),
+            condition_failure_entry_id("sub_1"),
+        ] {
+            assert!(crate::ids::contract::has("neither", &id), "{id}");
+        }
+    }
+
+    #[test]
     fn every_skipped_attempt_gets_a_distinct_record_id() {
         let first = skip_record_entry_id("sub_1", "condition");
         let second = skip_record_entry_id("sub_1", "condition");

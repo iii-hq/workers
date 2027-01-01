@@ -42,6 +42,8 @@ interface TranscriptDriver {
   setWorking: (working: boolean) => void
   /** Park one call of a batch for approval. */
   holdCall: (id: string) => void
+  /** Let one call of a batch fail, under a title as long as a command. */
+  failCall: (id: string, reason: string) => void
 }
 
 interface SidebarDriver {
@@ -61,6 +63,8 @@ const initialTurns = Number(params.get('turns')) || 100
 const hasMore = params.get('more') === '1'
 const headBatch = params.get('headbatch') === '1'
 const uniform = Number(params.get('uniform')) || 0
+/** Finished turns as one line each; else every row counts. */
+const foldTurns = params.get('folds') === '1'
 
 const PROSE =
   'The transcript has to keep its reader in place while rows come and go. '
@@ -77,6 +81,7 @@ function call(
     input: { command: id },
     output: { ok: true },
     functionCallId: `fc_${id}`,
+    durationMs: 1_200,
     createdAt: 0,
     ...extra,
   }
@@ -242,6 +247,13 @@ function App() {
           output: undefined,
         })
       },
+      failCall(id, reason) {
+        patchCalls((message) => message.id === id, {
+          running: false,
+          description: `call ${id} ${'with a long command '.repeat(12)}`,
+          output: { error: reason },
+        })
+      },
       holdForApproval(index) {
         patchCalls((message) => message.id === `call-${index}-0`, {
           pendingApproval: true,
@@ -257,6 +269,7 @@ function App() {
         <MessageList
           messages={messages}
           turnVisualPhase={working ? 'calling' : 'idle'}
+          foldTurns={foldTurns}
           focusMessageId={focusMessageId}
           onFocusMessageHandled={() => setFocusMessageId(null)}
           history={
@@ -271,11 +284,19 @@ function App() {
   )
 }
 
-const HOUR_MS = 3_600_000
+const CHATS_A_DAY = 12
+
+/** Newest first, and as many each day whatever the time is now: all of a day's
+ *  chats are from right after midnight. */
+function chatTime(index: number): number {
+  const day = new Date()
+  day.setHours(0, 0, 0, 0)
+  day.setDate(day.getDate() - Math.floor(index / CHATS_A_DAY))
+  return day.getTime() + CHATS_A_DAY - (index % CHATS_A_DAY)
+}
 
 /** Mostly plain chats, a parent with live and finished sub-agents every tenth. */
 function sidebarChats(count: number): Conversation[] {
-  const now = Date.now()
   return Array.from({ length: count }, (_, index) => {
     const base: Conversation = {
       id: `chat-${index}`,
@@ -284,8 +305,8 @@ function sidebarChats(count: number): Conversation[] {
       messages: [],
       hydrated: true,
       workingDir: `/work/project-${index % 7}`,
-      createdAt: now - index * HOUR_MS,
-      updatedAt: now - index * HOUR_MS,
+      createdAt: chatTime(index),
+      updatedAt: chatTime(index),
     }
     if (index % 10 !== 9 || index === 0) return [base]
     return [

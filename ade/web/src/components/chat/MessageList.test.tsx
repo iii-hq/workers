@@ -89,8 +89,11 @@ describe('MessageList function-call groups', () => {
     expect(html).not.toContain('data-function-display-slot=""')
   })
 
+  // While the turn runs: once it is over its steps are behind one line.
   it('keeps lightweight call shells while mounting only the latest calls', () => {
-    const html = renderToStaticMarkup(<MessageList messages={transcript()} />)
+    const html = renderToStaticMarkup(
+      <MessageList messages={transcript()} turnVisualPhase="answering" />,
+    )
 
     expect(html.match(/data-message-role="function-call"/g)).toHaveLength(2)
     expect(
@@ -351,6 +354,18 @@ describe('MessageList paged history', () => {
       ...(resultEntryId ? { resultEntryId } : {}),
     } satisfies FunctionCallMessage
   }
+
+  it('counts a failure whose result is not loaded', () => {
+    const html = renderToStaticMarkup(
+      <MessageList
+        messages={[
+          { ...unloadedCall('a', 'e_1'), failed: true },
+          unloadedCall('b', 'e_2'),
+        ]}
+      />,
+    )
+    expect(html).toContain('data-failed-count="1"')
+  })
 
   it('says when earlier messages are loading', () => {
     const html = renderToStaticMarkup(

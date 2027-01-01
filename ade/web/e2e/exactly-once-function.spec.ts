@@ -16,6 +16,14 @@ test('renders one completed function call and its durable result', async ({
   const card = page.locator('[data-message-role="function-call"]', {
     hasText: functionId,
   })
+  // The answer is there, so the call is folded away with the way to it.
+  await expect(
+    page.locator('[data-message-role="assistant"]', {
+      hasText: 'recorded once',
+    }),
+  ).toHaveCount(1)
+  await expect(card).toHaveCount(0)
+  await page.getByRole('button', { name: /^Worked for/ }).click()
   await expect(card).toHaveCount(1)
   await expect(card).toHaveAttribute('data-function-id', functionId)
   await expect(card).toHaveAttribute('data-function-status', 'done')

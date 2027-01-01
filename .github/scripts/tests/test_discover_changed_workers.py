@@ -129,6 +129,19 @@ def test_a_shared_case_table_runs_the_worker_that_reads_it(
     assert reader not in payload["source_changed"]
 
 
+def test_the_contract_for_entry_ids_runs_who_makes_and_reads_them(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: ["harness/contracts/entry-ids.json"])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    contract = json.loads((SCRIPTS.parents[1] / "harness/contracts/entry-ids.json").read_text())
+    makers = {line["maker"] for lines in contract.values() if isinstance(lines, list) for line in lines}
+    assert makers <= set(payload["changed_workers"])
+
+
 @pytest.mark.parametrize(
     "path", ["iii-permissions.yaml", "approval-gate/Cargo.toml", "approval-gate/src/decision.rs"]
 )

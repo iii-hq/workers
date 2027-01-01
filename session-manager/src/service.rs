@@ -2976,6 +2976,21 @@ mod tests {
     use super::*;
     use crate::types::JsonMap;
 
+    /// The console reads it: `harness/contracts/entry-ids.json`.
+    #[test]
+    fn an_entry_without_an_id_gets_one_of_the_contract() {
+        let contract: serde_json::Value =
+            serde_json::from_str(include_str!("../../harness/contracts/entry-ids.json")).unwrap();
+        let id = UuidIds.entry_id();
+        let (kind, random) = id.split_at("e_".len());
+        let zeros = random.replace(|c: char| c.is_ascii_hexdigit(), "0");
+        for list in ["sent", "replies"] {
+            let mut lines = contract[list].as_array().unwrap().iter();
+            let line = lines.find(|line| line["maker"] == "session-manager");
+            assert_eq!(format!("{kind}{zeros}"), line.unwrap()["entry_id"]);
+        }
+    }
+
     /// An [`FsStore`](crate::store::FsStore) that applies `update`, or
     /// deletes the transcript of the session in `clear`, right before its
     /// first `get_entries`: a write landing between the summaries a reader

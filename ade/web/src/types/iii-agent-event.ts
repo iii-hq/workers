@@ -106,6 +106,8 @@ export interface PendingApprovalRecord {
   session_title?: string | null
   session_description?: string | null
   session_metadata?: Record<string, unknown> | null
+  /** Allowed already: the gate keeps the record until the call has run. */
+  approved?: boolean
   /** Always `"pending"` on the create event; absent on `list-pending` rows. */
   status?: 'pending'
   /** Discriminates a plain function-call approval from a filesystem-access request. */

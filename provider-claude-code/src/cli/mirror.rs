@@ -929,6 +929,38 @@ mod tests {
         s
     }
 
+    /// The console reads them: `harness/contracts/entry-ids.json`. `stream.rs` holds its own copy
+    /// of a reply, `turns.rs` the ids it expects the harness to make.
+    #[tokio::test]
+    async fn the_entry_ids_are_those_of_the_contract() {
+        use tests_support::{calls, contract_ids, record_calls, worker};
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        w.world()
+            .sessions
+            .insert("s1".into(), running_with_steer("end with KIWI"));
+        record_calls(&w);
+
+        let reply = json!({ "type": "assistant", "uuid": "u1", "message": { "role": "assistant",
+            "id": "msg_1", "model": "claude", "content": [{ "type": "text", "text": "Done." }] } });
+        w.on_assistant("s1", &reply).await;
+        w.notice("s1", "Conversation compacted").await;
+
+        let ids: Vec<String> = calls(&w)
+            .into_iter()
+            .filter(|(function, _)| function == "session::append")
+            .map(|(_, payload)| payload["entry_id"].as_str().unwrap().to_string())
+            .collect();
+        let [reply, notice] = &ids[..] else {
+            panic!("{ids:?}")
+        };
+        assert_eq!(contract_ids("replies"), [reply.as_str()]);
+        // Its time and its random part, as zeros.
+        let (kind, rest) = notice.split_at("cc_n_".len());
+        let zeros = rest.replace(|c: char| c.is_ascii_hexdigit(), "0");
+        assert_eq!(contract_ids("neither"), [format!("{kind}{zeros}")]);
+    }
+
     // Prevents: a message sent into the turn whose words look like one of
     // Claude Code's own notes (a reminder, a task notification) dropped as
     // one, so it stays on its way and holds the turn's end, then is said

@@ -4430,6 +4430,20 @@ mod tests {
         );
         // Escaped as the harness escapes an idempotency key.
         assert_eq!(marker_entry_id("a/b"), "e_idem_cc_a~2Fb");
+        // The harness's own test holds it to the same line.
+        let contract: Value =
+            serde_json::from_str(include_str!("../../../harness/contracts/entry-ids.json"))
+                .unwrap();
+        let mut sent = contract["sent"].as_array().unwrap().iter();
+        let line = sent
+            .find(|line| {
+                line["key"]
+                    .as_str()
+                    .is_some_and(|k| k.starts_with(WAKE_PREFIX))
+            })
+            .unwrap();
+        let key = line["key"].as_str().unwrap();
+        assert_eq!(marker_entry_id(key), line["entry_id"]);
     }
 
     fn text(message: &Value) -> &str {

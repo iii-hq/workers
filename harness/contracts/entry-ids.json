@@ -1,0 +1,139 @@
+{
+  "description": "What the ADE reads from the id of a transcript entry when it puts the steps of a finished turn behind one line, \"Worked for 9s\" (ade/web/src/components/chat/turn-folds.ts). An answer that it took for a step would be hidden without a word. So the workers that write these ids and the ADE that reads them test against the same lines.",
+  "fields": {
+    "maker": "The worker that makes the id. Its tests hold the function that makes it to its lines here, and the ADE's test holds the reader to all of them.",
+    "sent": "A notice with such an id was sent to the agent. It begins a new turn, so the reply above it is the answer of the turn before, and stays in sight.",
+    "replies": "A message of the model. One entry holds its words and its calls: a call of the same entry is the reply's own step.",
+    "turn": "The turn that the id names, null where it names none. The ADE asks the entry's `origin.turn_id` first, and the id only where there is none.",
+    "tells_its_end": "What a reply with `stop_reason` `end` is, if a call comes right after it. True: an answer. False: this worker's steps say `end` too. Then the ADE looks for a reply in the same chat that says `function_call`. If there is one, every `end` in the chat is believed. If not, the reply is a step.",
+    "stopped": "The notice that the turn `turn` was stopped.",
+    "neither": "Examples of ids that must not be read as sent or as a stop.",
+    "new forms": "An id of another form names no turn and sends nothing, and a reply with one is believed: its words stay in sight. Only a notice whose id ends in `_stopped` is always read as a stop. Add a line here before you write a new form."
+  },
+  "decision": "Whose turn a reply is stands in its entry's `origin.turn_id`, which a copy in a fork keeps, and the ADE reads it there. For what was sent, what stopped a turn and what a reply's end means there is no field, so the id carries it: the chats that exist already have none either, and an answer in them must not be hidden. A copy in a fork gets a new id and loses that part: a copied notice reads as sent, which hides no answer.",
+  "sent": [
+    {
+      "maker": "harness",
+      "what": "sent with an idempotency key: Claude Code went on by itself",
+      "key": "cc_wake_00000000-0000-4000-8000-000000000000",
+      "entry_id": "e_idem_cc_wake_00000000-0000-4000-8000-000000000000"
+    },
+    {
+      "maker": "harness",
+      "what": "sent with an idempotency key: a click in an A2UI surface",
+      "key": "a2ui-action-1",
+      "entry_id": "e_idem_a2ui-action-1"
+    },
+    {
+      "maker": "harness",
+      "what": "sent without a key to an agent at rest",
+      "entry_id": "e_00000000000000000000000000000000"
+    },
+    {
+      "maker": "harness",
+      "what": "sent without a key to an agent at work, which gets it later",
+      "entry_id": "e_q_00000000000000000000000000000000"
+    },
+    {
+      "maker": "session-manager",
+      "what": "appended without an id, or copied into a fork",
+      "entry_id": "e_00000000000000000000000000000000"
+    }
+  ],
+  "replies": [
+    {
+      "maker": "harness",
+      "what": "a step of a turn",
+      "entry_id": "e_t_1_0_assistant",
+      "turn": "t_1",
+      "tells_its_end": true
+    },
+    {
+      "maker": "acp-client",
+      "what": "a step of a turn",
+      "entry_id": "e_t_1_1_assistant",
+      "turn": "t_1",
+      "tells_its_end": true
+    },
+    {
+      "maker": "acp-client",
+      "what": "what the agent says after its turn ended",
+      "entry_id": "e_t_1_after_1_assistant",
+      "turn": "t_1_after",
+      "tells_its_end": true
+    },
+    {
+      "maker": "acp-client",
+      "what": "a sub-agent's reply to its parent, in its own chat",
+      "entry_id": "e_msg_reply-1",
+      "turn": null,
+      "tells_its_end": true
+    },
+    {
+      "maker": "provider-claude-code",
+      "what": "a message of the model",
+      "entry_id": "cc_msg_1",
+      "turn": null,
+      "tells_its_end": true
+    },
+    {
+      "maker": "claude-code",
+      "what": "a message of the model; its steps say `end` too",
+      "entry_id": "cc-00000000-0000-4000-8000-000000000000",
+      "turn": null,
+      "tells_its_end": false
+    },
+    {
+      "maker": "devin",
+      "what": "the one reply of a turn, without calls",
+      "entry_id": "e_t_0a_assistant",
+      "turn": null,
+      "tells_its_end": true
+    },
+    {
+      "maker": "session-manager",
+      "what": "appended without an id, as the pi worker does, imported from another app, or copied into a fork",
+      "entry_id": "e_00000000000000000000000000000000",
+      "turn": null,
+      "tells_its_end": false
+    }
+  ],
+  "stopped": [
+    { "maker": "harness", "what": "a turn of any harness", "entry_id": "e_t_1_stopped", "turn": "t_1" },
+    { "maker": "acp-client", "what": "the same entry, written first", "entry_id": "e_t_1_stopped", "turn": "t_1" },
+    { "maker": "ade", "what": "the same entry, shown before it is read", "entry_id": "e_t_1_stopped", "turn": "t_1" }
+  ],
+  "neither": [
+    {
+      "maker": "harness",
+      "what": "an event that wakes the agent, a message of its own kind",
+      "entry_id": "e_fire_sub_1_1"
+    },
+    { "maker": "harness", "what": "the record of that event", "entry_id": "e_obsfired_sub_1_1" },
+    {
+      "maker": "harness",
+      "what": "an event that was not due yet",
+      "entry_id": "e_obsskip_sub_1_condition_00000000000000000000000000000000"
+    },
+    { "maker": "harness", "what": "an observer whose condition fails", "entry_id": "e_condfail_sub_1" },
+    { "maker": "harness", "what": "an observer that loses events", "entry_id": "e_claimfail_sub_1" },
+    { "maker": "harness", "what": "an observer that ended before it fired", "entry_id": "e_expire_sub_1" },
+    { "maker": "harness", "what": "the record of its end", "entry_id": "e_obsexpired_sub_1" },
+    { "maker": "harness", "what": "a reply sent back for its form", "entry_id": "e_t_1_nudge_1" },
+    { "maker": "harness", "what": "a reply cut at the output limit", "entry_id": "e_t_1_2_length_cut" },
+    {
+      "maker": "harness",
+      "what": "a turn that recovered from an error",
+      "entry_id": "e_t_1_transient_recovery_1_recovered"
+    },
+    { "maker": "harness", "what": "a compaction that starts", "entry_id": "e_cmp_1_started" },
+    { "maker": "harness", "what": "a compaction that ended", "entry_id": "e_cmp_1_outcome" },
+    {
+      "maker": "acp-client",
+      "what": "why the agent ended its turn early; nobody stopped it",
+      "entry_id": "e_t_1_stopped_early"
+    },
+    { "maker": "acp-client", "what": "a notice of the agent's", "entry_id": "e_t_1_agent_notice_1" },
+    { "maker": "provider-claude-code", "what": "a notice of Claude Code's", "entry_id": "cc_n_0000000000000_000000" }
+  ]
+}

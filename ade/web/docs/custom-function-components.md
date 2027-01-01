@@ -242,6 +242,10 @@ const renderer: FunctionCallRenderer = {
   tryRenderPreview: (message) => renderApprovalPreview(message),
   tryRenderDisplay: (message) => renderCompactReceipt(message),
   metadata: { display: true }, // only for results worth keeping inline
+  // `asksPerson: true` for a card, or a running call, that needs the person;
+  // `reportsFailure: true` if `rowSummary` can say `failed` of a call that
+  // succeeded. At a reduced level of detail the chat then keeps the card, and
+  // looks for the failure.
 }
 
 export default function setup(host: Host) {

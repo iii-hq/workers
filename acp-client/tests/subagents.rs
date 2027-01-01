@@ -18,8 +18,8 @@ use acp_client::subagents::{LOST, Subagents, child_session_id};
 use acp_client::transcript::{Mapper, Write};
 use serde_json::{Value, json};
 use support::{
-    FakeHost, HANG, SLOW, Started, ask_open_echo, boot, boot_with, eventually, fast_run,
-    messages_echo, sessions_echo,
+    FakeHost, HANG, SLOW, Started, ask_open_echo, boot, boot_with, contract_id, eventually,
+    fast_run, messages_echo, sessions_echo,
 };
 
 /// The conversation's ACP session.
@@ -1081,6 +1081,8 @@ async fn a_task_and_a_reply_in_chunks_are_built_whole() {
         users[0]["message"]["content"],
         json!([{"type": "text", "text": "Find the bug"}])
     );
+    let reply = contract_id("replies", "e_msg_reply-1", "t1");
+    assert!(entries.iter().any(|e| e["id"] == reply), "{entries:?}");
     assert_eq!(
         result_text(&s, "s1", &card_id("child-1")).as_deref(),
         Some("In a.rs")

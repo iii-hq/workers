@@ -660,6 +660,7 @@ async fn direct_delivery_keeps_one_transcript_receipt_and_source_identity() {
     let context = stack.context("direct").await;
     let id = context["source"]["entry_id"].as_str().unwrap();
     assert!(id.starts_with("e_") && !id.starts_with("e_q_"), "{id}");
+    assert!(ids::contract::has("sent", id), "{id}");
     assert_eq!(context["source"]["kind"], "direct");
     assert!(context["continuation"].is_null());
     assert_eq!(stack.receipt("direct", id)["query"]["entry_id"], id);
@@ -3670,7 +3671,7 @@ mod child_reports {
         let record = stored(stack, session).await;
         assert_eq!(record.status, TurnStatus::Cancelled);
         assert!(record.exchange_finished);
-        let stopped = format!("e_{}_stopped", record.turn_id);
+        let stopped = crate::ids::contract::stopped(&record.turn_id);
         assert_eq!(
             entry_ids(stack, session)
                 .iter()
@@ -4146,11 +4147,29 @@ mod child_reports {
             .find(|(f, p)| f == "session::append" && p["entry_id"] == fired)
             .map(|(_, p)| p["custom"]["data"]["outcome"].clone());
         assert_eq!(outcome, Some(json!("delivered")), "{ids:?}");
+        let lost = "e_claimfail_sub_1";
+        assert!(crate::ids::contract::has("neither", lost));
         assert!(
-            ids.contains(&"e_claimfail_cr_t_call-1".to_string()),
+            ids.contains(&lost.replace("sub_1", "cr_t_call-1")),
             "{ids:?}"
         );
         assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_observer_that_ended_unfired_writes_the_ids_of_the_contract() {
+        use crate::bindings::expiry::{ObserverLost, notify_observer_lost};
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let binding = stored_binding(&stack, "cr_t_call-1").await.unwrap();
+        notify_observer_lost(&stack.deps, &binding, ObserverLost::Expired).await;
+        let ids = entry_ids(&stack, "p");
+        for line in ["e_expire_sub_1", "e_obsexpired_sub_1"] {
+            assert!(crate::ids::contract::has("neither", line));
+            let id = line.replace("sub_1", "cr_t_call-1");
+            assert!(ids.contains(&id), "{id}: {ids:?}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

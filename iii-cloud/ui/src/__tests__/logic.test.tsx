@@ -382,7 +382,7 @@ describe('board 11: chat cards', () => {
     for (const n of ['connect', 'check', 'secret', 'deploy', 'watch'])
       expect(renderer.isMatch(`iii-cloud::${n}`)).toBe(true)
     expect(renderer.isMatch('iii-cloud::status')).toBe(false)
-    expect(renderer.metadata).toEqual({ display: true })
+    expect(renderer.metadata).toEqual({ display: true, asksPerson: true })
   })
 
   it('error envelopes and non-records fall through to the host', async () => {

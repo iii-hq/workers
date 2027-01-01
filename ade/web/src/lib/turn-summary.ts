@@ -158,13 +158,20 @@ export function harnessTurnOf(messageId: string): string | null {
   return /^e_(.+)_\d+_assistant(?::\d+)?$/.exec(messageId)?.[1] ?? null
 }
 
+/**
+ * The turn a reply was written in: its entry's origin says it, also for Claude
+ * Code and for a copy in a fork, whose ids name no turn. Else what the id says.
+ */
+export const turnOfMessage = (message: Message): string | null =>
+  message.turn ?? harnessTurnOf(message.id)
+
 /** A row that ends a turn other than `turn`: its failure, or one of its replies. */
 function otherTurnRow(m: Message, turn: string): boolean {
   if (m.role === 'system' && m.kind === 'turn-failure') {
     return !m.id.startsWith(`e_${turn}_`)
   }
   if (m.role !== 'assistant') return false
-  const own = harnessTurnOf(m.id)
+  const own = turnOfMessage(m)
   return own !== null && own !== turn
 }
 
@@ -191,7 +198,7 @@ export function turnDurationMs(
     const delta = reply.createdAt - start
     return delta > 0 ? delta : null
   }
-  const turn = harnessTurnOf(reply.id)
+  const turn = turnOfMessage(reply)
   const noted = turn ? startedAt(turn) : undefined
   if (noted !== undefined) return since(noted)
   for (let i = index - 1; i >= 0; i--) {

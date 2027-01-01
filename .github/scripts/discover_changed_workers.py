@@ -166,6 +166,15 @@ SHARED_TEST_SUPPORT = {
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),
+    # The entry ids the ADE reads: the workers that make them test against the file.
+    "harness/contracts/entry-ids.json": (
+        "acp-client",
+        "ade",
+        "claude-code",
+        "devin",
+        "provider-claude-code",
+        "session-manager",
+    ),
 }
 
 # Shared JS packages (packages/<dir>/) whose code ends up INSIDE a worker's
