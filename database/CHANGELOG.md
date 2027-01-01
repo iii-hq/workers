@@ -17,6 +17,15 @@ iii app's Chat.
 
 ### Added
 
+- `database::addPrivateConnection`: a connection from a private form
+  (`secrets`). The person types the password, and the server, database and user
+  with it. It is tried before it is kept, and stays out of the configuration,
+  the answers, the errors and the traces. The agent gives the form's reference
+  and the connection's name, and nothing else. The password goes to the server on
+  that form and to no other, also when somebody saves or tries another connection
+  with its `secret://NAME`. It must speak TLS, unless it is on this computer
+  (`localhost`, `127.0.0.0/8`, `::1`), which is connected to without it. A form with the name of a connection's password says
+  which connection it is, and cannot say another server.
 - **`show` in `database::query`**, `{ title }`: the rows are the answer that the person asked for,
   and the iii app's Chat shows them under that title instead of the call: bars for a name and a
   number, else a small table, or one row's columns. A column that looks like a credential is never
@@ -32,6 +41,10 @@ iii app's Chat.
 
 ### Fixed
 
+- `database::testConnection` says `tls` and not `tcp` when a MySQL server's
+  certificate is refused, and `tls` with what to do when a server takes only TLS
+  connections. That one was a wrong password on Postgres and a missing database
+  on MySQL.
 - A `database::transaction` on Postgres that was cancelled in the middle left
   its connection in the pool with the transaction open. The next
   `database::execute` on it reported a write that was never committed.

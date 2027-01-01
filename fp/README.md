@@ -194,7 +194,8 @@ fp::batch { calls: [
   `kanban::milestone::options` (a widget's form), event hooks
   (any id whose last segment starts `on-` or `on_`), `voice::choices::set`/`remove`/`check`,
   `voice::voices::sample` and `voice::talk::*` (who hears the person, and what may spend from their account),
-  `voice::models::download`/`remove`, terminals and console UI
+  `voice::models::download`/`remove`, `database::checkPrivateConnection`/`findPrivateConnection` (what
+  `secrets` calls for a private form), terminals and console UI
   plumbing, and every other call the root `iii-permissions.yaml` denies — because
   steps run with worker authority and must not ride past those denies. A test
   in `src/pipe.rs` reads the root file with the approval gate's matcher and
@@ -210,7 +211,7 @@ fp::batch { calls: [
   scopes below are not a step's to write) and
   the kanban planning writes (`kanban::ticket::restore`, `kanban::project::update`/
   `archive`/`restore`, `kanban::release::create`/`update`/`ship`/`reopen`,
-  `kanban::label::convert`; kanban deletes stay refused). The 7 policy-denied
+  `kanban::label::convert`; kanban deletes stay refused). 7 more policy-denied
   `database::*` ids are refused only while the approval gate runs.
   `state::claim-namespace`, `provider-openai-codex::state::*`,
   `security-scan::state::*` and
