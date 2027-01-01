@@ -1,0 +1,17 @@
+[workspace]
+
+[package]
+name = "agent-contract"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+default-run = "agent-contract"
+
+[dependencies]
+anyhow = "1"
+iii-sdk = "=0.27.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net"] }
