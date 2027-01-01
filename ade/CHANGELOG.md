@@ -68,6 +68,12 @@
   goes first), and the tab opens it. If anything fails you stay, with everything still in the box.
   The folder, agent, memory, permissions, instructions and skills stay behind: the chat gets what a
   new one starts with there.
+- **A map of your engines.** From the second engine on, Settings › Engines shows this browser, a line
+  to each engine that says how it is reached (this machine, network, Tailscale, public, iii Cloud)
+  and whether it answers. Click an engine for its details, find one by name, move with the arrow
+  keys, zoom with plus, minus and zero. With more than twelve, those that don't answer or refuse,
+  and those that are switched off, fold into one card each. A narrow or low window, such as a phone's, shows
+  the list alone.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

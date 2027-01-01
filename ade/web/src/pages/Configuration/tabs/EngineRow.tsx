@@ -37,6 +37,7 @@ import {
   type EngineChange,
   type EngineChoice,
 } from '@/lib/engines'
+import type { MapState } from '@/lib/engines-map'
 import {
   detectedMachine,
   isMachineKind,
@@ -99,6 +100,28 @@ export function rowState(
       break
   }
   return { ...PROBLEM[status.phase], message: status.message }
+}
+
+/** Whether its last answer was no use, also while it is asked again. */
+export function hasFailed(status: EngineStatus | undefined): boolean {
+  if (!status) return false
+  const problem = status.phase === 'checking' ? status.before : status
+  return problem !== undefined && mapState(problem) === 'failed'
+}
+
+/** The same state, as the map draws it. */
+export function mapState(status: EngineStatus | undefined): MapState {
+  if (!status) return 'idle'
+  switch (status.phase) {
+    case 'reachable':
+    case 'checking':
+      return status.phase
+    case 'down':
+    case 'unknown':
+      return 'idle'
+    default:
+      return 'failed'
+  }
 }
 
 function IconMenu({

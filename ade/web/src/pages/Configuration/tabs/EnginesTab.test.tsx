@@ -130,6 +130,14 @@ async function type(label: string, value: string) {
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  // jsdom lays nothing out: the map has no width and draws no engine.
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  )
   vi.stubGlobal(
     'fetch',
     vi.fn(async () => Response.json({ engine_url: 'ws://127.0.0.1:49134' })),
@@ -186,7 +194,7 @@ it('lists every engine with its state, and never checks the one in use', async (
   delete answer[rack.url]
   await press('Try again', row('rack'))
   expect(state('rack')).toBe('Reachable')
-  expect(host.querySelector('[role="status"]')?.textContent).toBe(
+  expect(host.querySelector('.sr-only[role="status"]')?.textContent).toBe(
     'Rack: Reachable',
   )
 })
