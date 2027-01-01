@@ -145,31 +145,16 @@ it('leaves a reply unread that was marked so before the chat woke', async () => 
   expect(read.mock.calls.at(-1)).toEqual(['a', until + 1])
 })
 
-it('reads nothing of a chat asleep, nor of a sub-agent or a side chat', async () => {
+it('reads no wake still to come, and nothing of a sub-agent or a side chat', async () => {
   const failed = { status: 'error' } as const
+  marks = { asleep: 100 }
   await show(
     at('asleep', 'agent', 'side'),
-    chat({ id: 'asleep', status: 'idle', snoozed: { at: 1, until: 1_001 } }),
+    chat({ id: 'asleep', snoozed: { at: 1, until: 1_001 } }),
     chat({ id: 'agent', parentId: 'a', ...failed }),
     chat({ id: 'side', sessionMetadata: { side_chat_of: 'a' }, ...failed }),
   )
   expect(read).not.toHaveBeenCalled()
-})
-
-// Prevents: a reply unread on every device while the person looks at it.
-it('tries again when the engine could not be told', async () => {
-  vi.useFakeTimers()
-  marks = { a: 50 }
-  read.mockResolvedValueOnce({ error: new Error('offline') })
-  await show(at('a'), chat())
-  await show(at('a'), chat())
-  expect(read).toHaveBeenCalledTimes(1)
-  await act(async () => vi.advanceTimersByTimeAsync(30_000))
-  expect(read.mock.calls).toEqual([
-    ['a', 100],
-    ['a', 100],
-  ])
-  vi.useRealTimers()
 })
 
 // Prevents: what a browser noted before the update coming back at each start.

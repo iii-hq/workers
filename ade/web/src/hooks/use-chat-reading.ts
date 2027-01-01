@@ -2,7 +2,14 @@
  * What of the chats the person has read, as the engine keeps it
  * (`session::mark-read`, `session::mark-unread`): the same on every device.
  */
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { readAtIn } from '@/lib/read-marks'
 import {
@@ -24,7 +31,8 @@ export interface ChatReading {
   asking: boolean
   /** How far the person has seen a chat (epoch ms). */
   readAt: (id: string) => number | undefined
-  /** They have seen what the chat had to say at `upTo`. */
+  /** They have seen what the chat had to say at `upTo`. When the engine can't
+   *  be told, it is told later, also once they have left the chat. */
   read: (id: string, upTo: number) => Promise<MarkResult>
   /** Its last result, of `since`, is for later. */
   unread: (id: string, since: number) => Promise<MarkResult>
@@ -38,6 +46,10 @@ export const NO_READING: ChatReading = {
   read: async () => ({}),
   unread: async () => ({}),
 }
+
+/** The first wait before the engine is told again; each is twice the last. */
+const RETRY_MS = 30_000
+const MAX_RETRY_MS = 300_000
 
 export const readMarks = (soon: (run: () => void) => void) =>
   createSessionMarks<number>({ soon, of: readAtIn, same: Object.is })
@@ -89,7 +101,13 @@ export function useChatReading({
       ),
     [reads, onMarked],
   )
-  const read = useCallback(
+  /** The newest read of each chat that the engine has not taken yet. */
+  const owed = useRef(new Map<string, symbol>())
+  useEffect(() => {
+    const all = owed.current
+    return () => all.clear()
+  }, [])
+  const markRead = useCallback(
     (id: string, upTo: number) =>
       mark(
         id,
@@ -105,15 +123,44 @@ export function useChatReading({
       ),
     [mark],
   )
+  const read = useCallback(
+    (id: string, upTo: number) => {
+      const turn = Symbol(id)
+      owed.current.set(id, turn)
+      const tell = async (wait: number): Promise<MarkResult> => {
+        const result = await markRead(id, upTo)
+        if (owed.current.get(id) !== turn) return result
+        if (result.error === undefined) {
+          owed.current.delete(id)
+          return result
+        }
+        const left = reads.known(id)
+        setTimeout(() => {
+          if (owed.current.get(id) !== turn) return
+          const at = reads.known(id)
+          // Deleted, or marked unread on another device since.
+          if (left !== undefined && (at === undefined || at < left))
+            owed.current.delete(id)
+          else void tell(Math.min(wait * 2, MAX_RETRY_MS))
+        }, wait)
+        return result
+      }
+      return tell(RETRY_MS)
+    },
+    [markRead, reads],
+  )
   const unread = useCallback(
-    (id: string, since: number) =>
-      mark(
+    (id: string, since: number) => {
+      // What they had read before this is not told any more.
+      owed.current.delete(id)
+      return mark(
         id,
         since - 1,
         () => markSessionUnread(id),
         // A turn that ended meanwhile is what is unread now.
         (readAt) => readAt < since,
-      ),
+      )
+    },
     [mark],
   )
 

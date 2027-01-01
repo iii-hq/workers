@@ -92,7 +92,6 @@ export function nextFinishedUnseen(
 }
 
 const NONE: ReadonlySet<string> = new Set()
-const RETRY_MS = 30_000
 
 const onVisibility = (tell: () => void) => {
   document.addEventListener('visibilitychange', tell)
@@ -125,9 +124,7 @@ export function useFinishedUnseen(
   /** The time each chat in sight was read at: one marked unread since stays
    *  unread until it is opened again. */
   const seen = useRef(new Map<string, number>())
-  const [tries, setTries] = useState(0)
   // Before the paint, or a chat in sight would be unread for a moment.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: another try looks again.
   useLayoutEffect(() => {
     if (!available) return
     for (const id of seen.current.keys())
@@ -142,17 +139,9 @@ export function useFinishedUnseen(
       if (seenAt >= endedAt(chat) && isUnread(chat, readAt(chat.id))) continue
       seen.current.set(chat.id, since)
       if ((readAt(chat.id) ?? 0) >= since) continue
-      void read(chat.id, since).then(({ error }) => {
-        if (error === undefined) return
-        // Refused or offline: it is still unread, and still on screen.
-        setTimeout(() => {
-          if (seen.current.get(chat.id) !== since) return
-          seen.current.delete(chat.id)
-          setTries((n) => n + 1)
-        }, RETRY_MS)
-      })
+      void read(chat.id, since)
     }
-  }, [available, conversations, visible, inSight, readAt, read, now, tries])
+  }, [available, conversations, visible, inSight, readAt, read, now])
 
   if (available) return unread
   return asking ? NONE : here
