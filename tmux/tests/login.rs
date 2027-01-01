@@ -776,7 +776,8 @@ async fn a_link_expires() {
     assert_eq!(again["message"], error.message.as_str());
 }
 
-/// An account nobody knows, or no Claude Code: one JSON error.
+/// An account nobody knows, or a Claude Code that ends at once: one JSON
+/// error.
 #[tokio::test]
 async fn starting_fails_in_one_json_object() {
     let w = world("fails", &[]).await;
@@ -1066,6 +1067,57 @@ async fn a_check_cancelled_holds_switches_off_until_claude_code_is_gone() {
     .await;
     // It got to save the sign-in.
     assert_eq!(w.token_in(&w.paths.claude_home).as_deref(), Some("work"));
+}
+
+/// No Claude Code on this computer: a code of its own, which an app tells
+/// apart from a sign-in that went wrong.
+#[tokio::test]
+async fn starting_without_claude_code_answers_not_installed() {
+    // Its `PATH` and `HOME` lead to no `claude`. Changed in a copy of this
+    // test in its own process: `set_var` here would race the tests beside it.
+    const NAME: &str = "starting_without_claude_code_answers_not_installed";
+    if std::env::var_os("TMUX_TEST_NO_CLAUDE").is_none() {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env("TMUX_TEST_NO_CLAUDE", "1")
+            .env_remove("HOME")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        return;
+    }
+    // Before `PATH` loses its folders with a `claude`: python3, which this
+    // needs, may be in one of them.
+    let w = world("no-claude", &[]).await;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let without = std::env::split_paths(&path).filter(|dir| !dir.join("claude").exists());
+    // SAFETY: the only test in this process, and nothing else in it reads
+    // the environment now.
+    unsafe { std::env::set_var("PATH", std::env::join_paths(without).unwrap()) };
+    if let Some(claude) = tmux::binary::claude_path() {
+        // Homebrew's folders are looked in whatever the environment says.
+        eprintln!("{} is installed; skipping", claude.display());
+        return;
+    }
+    std::fs::remove_dir_all(&w.paths.claude_home).unwrap();
+    w.runner(|runner| runner.claude = None);
+    let error = account_fns::login_start(
+        &w.ctx,
+        account_fns::LoginStartInput {
+            account: "default".into(),
+            browser: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    let error: serde_json::Value = serde_json::from_str(&error).unwrap();
+    assert_eq!(error["code"], "not_installed", "{error}");
+    assert_eq!(error["message"], tmux::binary::CLAUDE_MISSING);
 }
 
 /// A switch left half-way (its journal, the swap lock held elsewhere):

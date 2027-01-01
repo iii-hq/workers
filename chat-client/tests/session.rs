@@ -556,12 +556,14 @@ async fn threads_edits_reactions_and_what_counts_as_unread() {
         target: root.clone(),
         text: "Quem revisa o PR, @bia?".into(),
         mentions: people(&["bia"]),
+        previews: None,
     };
     ana.send(&general, edit).await;
     let edit = Content::Edit {
         target: reply.clone(),
         text: "Eu reviso hoje à tarde".into(),
         mentions: vec![],
+        previews: None,
     };
     bia.send(&general, edit).await;
     assert!(hub.holds("Eu reviso agora") && hub.holds("Eu reviso hoje"));
@@ -586,6 +588,7 @@ async fn threads_edits_reactions_and_what_counts_as_unread() {
         target: root.clone(),
         text: "mudei".into(),
         mentions: vec![],
+        previews: None,
     };
     caio.send(&general, edit).await;
     ana.hear().await;

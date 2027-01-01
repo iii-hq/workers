@@ -12,7 +12,7 @@ use iii_chat_protocol::api::{Event, Member};
 use iii_chat_protocol::entry::Content;
 use iii_chat_protocol::keys::MachineKeys;
 use iii_chat_protocol::{Res, codes};
-use iii_chat_server::service::{Caller, Service};
+use iii_chat_server::service::{Caller, Push, Service};
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -21,6 +21,8 @@ pub struct Hub {
     pub folder: TempDir,
     pub service: Service,
     pub lines: Mutex<Vec<Arc<Line>>>,
+    /// How far the server's clock is ahead of the machines', in milliseconds.
+    pub ahead: std::sync::atomic::AtomicI64,
 }
 
 /// One machine's connection to the server.
@@ -47,20 +49,9 @@ impl Remote for Line {
     fn call<'a>(&'a self, function_id: &'a str, payload: Value) -> Fut<'a, Res<Value>> {
         Box::pin(async move {
             let service = &self.hub.service;
-            let (answer, pushes) = service.call(&self.caller(), function_id, payload, now_ms())?;
-            for push in pushes {
-                for line in self.hub.lines.lock().unwrap().iter() {
-                    // As the server's door does.
-                    let caller = line.caller();
-                    let state = matches!(push.event, Event::State { .. });
-                    let hears = state
-                        || caller.machine.is_some()
-                        || (push.open && service.hears_open(&caller));
-                    if push.to.contains(&line.name) && hears {
-                        line.heard.lock().unwrap().push(push.event.clone());
-                    }
-                }
-            }
+            let now = now_ms() + self.hub.ahead.load(std::sync::atomic::Ordering::Relaxed);
+            let (answer, pushes) = service.call(&self.caller(), function_id, payload, now)?;
+            self.hub.tell(pushes);
             Ok(answer)
         })
     }
@@ -110,6 +101,7 @@ impl Hub {
             folder,
             service,
             lines: Mutex::default(),
+            ahead: Default::default(),
         })
     }
 
@@ -132,6 +124,34 @@ impl Hub {
         let code = device.session.create(false).await.unwrap();
         assert_eq!(device.session.stage(), Stage::Ready);
         (device, code)
+    }
+
+    /// As the server's door does.
+    fn tell(&self, pushes: Vec<Push>) -> usize {
+        let mut told = 0;
+        for push in pushes {
+            for line in self.lines.lock().unwrap().iter() {
+                let caller = line.caller();
+                let state = matches!(push.event, Event::State { .. });
+                let hears = state
+                    || caller.machine.is_some()
+                    || (push.open && self.service.hears_open(&caller));
+                if push.to.contains(&line.name) && hears {
+                    line.heard.lock().unwrap().push(push.event.clone());
+                    told += 1;
+                }
+            }
+        }
+        told
+    }
+
+    /// What the door does every second or so: who came and went, and what people say of themselves. How many machines
+    /// were called.
+    pub fn tell_of_people(&self, now: i64) -> usize {
+        let at =
+            |line: &Arc<Line>| Some((line.name.clone(), line.machine.lock().unwrap().clone()?));
+        let here = self.lines.lock().unwrap().iter().filter_map(at).collect();
+        self.tell(self.service.people_news(&here, now).unwrap())
     }
 
     /// Whether some text is anywhere on the server's disk.
@@ -179,6 +199,10 @@ impl Device {
     }
 
     pub fn connect(&self) {
+        // As it says in its welcome.
+        self.session
+            .set_features(&["unknown".into(), "people".into()])
+            .unwrap();
         self.hub.lines.lock().unwrap().push(self.line.clone());
         self.session.set_remote(Some(self.line.clone()));
     }
@@ -240,6 +264,12 @@ impl Device {
         id
     }
 
+    /// What is in the file of this machine, for what only a test asks.
+    pub fn count(&self, sql: &str) -> u64 {
+        let db = rusqlite::Connection::open(self.folder.join("chat.db")).unwrap();
+        db.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
     pub fn messages(&self, conversation: &str) -> Vec<Message> {
         let core = self.session.core();
         core.store.page(conversation, None, 100).unwrap()
@@ -275,6 +305,57 @@ impl Device {
         let outbox = self.session.core().store.outbox().unwrap();
         outbox.into_iter().find(|o| o.id == id)?.error
     }
+}
+
+/// Every table of a database, by name.
+pub fn tables(db: &rusqlite::Connection) -> Vec<String> {
+    let sql = "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'words%'
+               AND name NOT LIKE 'sqlite%' ORDER BY name";
+    let mut tables = db.prepare(sql).unwrap();
+    let names = tables.query_map([], |r| r.get(0)).unwrap();
+    names.collect::<rusqlite::Result<_>>().unwrap()
+}
+
+/// Makes of a machine's data what the first release would have, had it read the same: without what it did not know, and
+/// in its own schema.
+pub fn as_the_first_release(folder: &Path) {
+    let db = rusqlite::Connection::open(folder.join("chat.db")).unwrap();
+    let released = [
+        "meta",
+        "pins",
+        "conversations",
+        "threads",
+        "messages",
+        "taken",
+        "reactions",
+        "waiting",
+        "outbox",
+        "uploads",
+    ];
+    db.execute_batch(
+        "DROP INDEX pinned_messages; DROP INDEX message_times; DROP INDEX message_sent;
+         DELETE FROM reactions WHERE length(emoji) > 16",
+    )
+    .unwrap();
+    for table in tables(&db) {
+        if !released.contains(&table.as_str()) {
+            db.execute_batch(&format!("DROP TABLE {table}")).unwrap();
+        }
+    }
+    for column in [
+        "messages.also",
+        "messages.more",
+        "messages.previews",
+        "messages.previews_seq",
+    ] {
+        let (table, column) = column.split_once('.').unwrap();
+        db.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column}"))
+            .unwrap();
+    }
+    db.execute_batch(
+        "DELETE FROM meta WHERE key IN ('read_by', 'features', 'notes_opened', 'activity_from'); PRAGMA user_version = 0",
+    )
+    .unwrap();
 }
 
 /// A second machine of a person, let in from the first by comparing codes.

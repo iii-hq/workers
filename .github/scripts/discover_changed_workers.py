@@ -251,7 +251,11 @@ ADE_WEB_PREFIXES = (
     "judge/assets/marks/",
 )
 # The agents that need a logo (logo-conformance.test.tsx).
-ADE_WEB_PATHS = {"acp-client/src/builtin.rs"}
+ADE_WEB_PATHS = {
+    "acp-client/src/builtin.rs",
+    # The names files are stored under: stored-name.test.ts reads them too.
+    "session-manager/tests/stored-names.json",
+}
 
 # Docs-only files inside a crate dir. Everything else — including Cargo.toml
 # and Cargo.lock, which change what dependents build against — counts as a

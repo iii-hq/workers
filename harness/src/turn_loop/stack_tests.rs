@@ -1669,6 +1669,24 @@ async fn a_step_parked_on_a_held_call_stops_claiming_to_run_tools() {
     );
 }
 
+/// Nobody is asked about a call that would be refused after their yes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_queues_what_is_refused_is_held_by_no_hook() {
+    const HOOK: &str = "harness::hook::on-pre-call";
+    for (function, waits) in [("shop::refund", false), ("shop::ship", true)] {
+        let mut reply = hold_reply()["message"].clone();
+        reply["content"][0]["arguments"] = json!({"function": "queue::enqueue",
+            "payload": {"queue": "later", "function_id": function, "data": {}}});
+        let hooks = json!({HOOK: {"decision": "hold", "held_by": "test::gate"},
+            "approval::evaluate": {"verdict": "needs_approval"},
+            "turn_functions": {"allow": ["*"], "deny": ["shop::refund"]}});
+        let (result, calls, _) = generate_observed(reply, hooks).await;
+        let parked = result.unwrap().status == TurnStatus::AwaitingFunctions;
+        let asked = calls.iter().any(|(called, _)| called == HOOK);
+        assert_eq!((asked, parked), (waits, waits), "{function}: {calls:?}");
+    }
+}
+
 /// A conversation's limits judge what the hooks let through: what a hook
 /// denies or holds is its own to answer for, and a yes on approval-gate's card
 /// is not asked for twice. What waits for their own card runs by its answer

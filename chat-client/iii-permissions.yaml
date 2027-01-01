@@ -9,6 +9,11 @@ rules:
   - '!chat-client::on-config-change'
   - '!chat-client::on-team-change'
   - '!chat-client::typing'
+  - '!chat-client::when::*'
+  - '!chat-client::presence::set'
+  - '!chat-client::preview::*'
+  # What the person types after a `/`. An agent has a function for each of these.
+  - '!chat-client::command::*'
   # Who may read a person's private messages is that person's decision, taken
   # on their screen: which machines are in, whose key is trusted, which team.
   - '!chat-client::setup::*'
@@ -17,9 +22,12 @@ rules:
   - '!chat-client::person::verify'
   - '!chat-client::person::trust'
   - '!chat-client::team::*'
-  # Names and state, never what somebody wrote.
+  # Names and state, and what people say of themselves to the whole team, such
+  # as a status; never what somebody wrote in a conversation.
   - chat-client::status
+  - chat-client::emoji::all
   - chat-client::person::list
+  - chat-client::person::get
   # Everything else waits for the person. Reading a conversation gives private
   # messages to the agent's model, and what an agent sends goes out in the
   # person's name.
