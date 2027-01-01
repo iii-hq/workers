@@ -88,6 +88,21 @@ describe('a request for a tab', () => {
     expect((await openRequested(iii, { id: 4 }, PEARS, 'B', false))?.session_id).toBe('b2')
   })
 
+  it('reaches a page that comes on screen right after the answer, once', async () => {
+    vi.useFakeTimers()
+    const { iii, call } = engine()
+    const event = { id: 1, conversationId: 'B' }
+    await openRequested(iii, event, PEARS, 'A', false, 'shared')
+    const late = () => openRequested(iii, event, PEARS, 'B', false, 'own')
+    expect((await late())?.session_id).toBe('b1')
+    expect(late()).toBeNull()
+    // Much later it is an old request, whoever is given it.
+    vi.advanceTimersByTime(6_000)
+    expect(openRequested(iii, event, PEARS, 'B', false, 'another')).toBeNull()
+    expect(call).toHaveBeenCalledOnce()
+    vi.useRealTimers()
+  })
+
   it("is for the page's chat on a console that names none", async () => {
     const { iii, call } = engine()
     await openRequested(iii, { id: 1 }, { incognito: true }, 'A', false)

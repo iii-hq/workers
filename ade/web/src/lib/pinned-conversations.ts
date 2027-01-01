@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
+import { browserListState } from './browser-list-state'
 
 /**
  * Pinned chats: a per-browser list of conversation ids the reader keeps at
@@ -41,6 +42,17 @@ export function togglePinnedId(ids: readonly string[], id: string): string[] {
   return ids.includes(id) ? ids.filter((x) => x !== id) : [id, ...ids]
 }
 
+/** Pin `id` at a place (an unpin taken back), or unpin it with `null`. */
+export function setPinnedAt(
+  ids: readonly string[],
+  id: string,
+  at: number | null,
+): readonly string[] {
+  if (at === null) return ids.includes(id) ? ids.filter((x) => x !== id) : ids
+  if (ids.includes(id)) return ids
+  return [...ids.slice(0, at), id, ...ids.slice(at)]
+}
+
 /**
  * Move `id` to land just before or after `targetId` (a drag dropped on a
  * row's upper or lower half). Unknown ids, or a drop on itself, change
@@ -60,27 +72,22 @@ export function movePinnedId(
   return next.every((x, i) => x === ids[i]) ? ids : next
 }
 
-export function usePinnedConversations(): {
-  pinnedIds: readonly string[]
-  pinned: ReadonlySet<string>
-  togglePin: (id: string) => void
-  movePin: (id: string, targetId: string, place: 'before' | 'after') => void
-} {
-  const [pinnedIds, setPinnedIds] = useState<readonly string[]>(
-    loadPinnedConversationIds,
-  )
-  useEffect(() => {
-    savePinnedConversationIds(pinnedIds)
-  }, [pinnedIds])
-  const togglePin = useCallback((id: string) => {
-    setPinnedIds((current) => togglePinnedId(current, id))
-  }, [])
-  const movePin = useCallback(
-    (id: string, targetId: string, place: 'before' | 'after') => {
-      setPinnedIds((current) => movePinnedId(current, id, targetId, place))
-    },
-    [],
-  )
+const pins = browserListState<readonly string[]>(
+  PINNED_CONVERSATIONS_KEY,
+  loadPinnedConversationIds,
+  savePinnedConversationIds,
+)
+
+const togglePin = (id: string) =>
+  pins.update((current) => togglePinnedId(current, id))
+/** Put a pin back where it was, or take it off with `null`. */
+const setPin = (id: string, at: number | null) =>
+  pins.update((current) => setPinnedAt(current, id, at))
+const movePin = (id: string, targetId: string, place: 'before' | 'after') =>
+  pins.update((current) => movePinnedId(current, id, targetId, place))
+
+export function usePinnedConversations() {
+  const pinnedIds = pins.use()
   const pinned = useMemo(() => new Set(pinnedIds), [pinnedIds])
-  return { pinnedIds, pinned, togglePin, movePin }
+  return { pinnedIds, pinned, togglePin, setPin, movePin }
 }

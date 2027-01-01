@@ -18,6 +18,14 @@ export interface SessionLink {
 /** `undefined` for a conversation of its own, and one nobody knows yet. */
 export type PartOf = (id: string) => SessionLink | undefined
 
+/** Compares the parts of a chat, in the order they were started. */
+export function inOrderStarted(
+  partOf: PartOf | undefined,
+): (a: string, b: string) => number {
+  const since = (id: string) => partOf?.(id)?.since ?? 0
+  return (a, b) => since(a) - since(b) || (a < b ? -1 : 1)
+}
+
 let links: ReadonlyMap<string, SessionLink> = new Map()
 let partOf: PartOf = () => undefined
 const listeners = new Set<() => void>()
