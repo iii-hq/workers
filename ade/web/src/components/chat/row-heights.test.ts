@@ -90,7 +90,22 @@ describe('first heights of rows', () => {
     // Not on its own: the rows below would move under the reader.
     expect(heights.guess(row)).toBe(before)
     heights.forget()
-    expect(heights.guess(row)).toBe(before * 2)
+    const after = heights.guess(row)
+    expect(after).toBeGreaterThan(before * 1.2)
+    // The more rows say so, the more it counts.
+    for (let i = 0; i < 20; i++)
+      heights.learn(reply(`more${i}`, 4_000), before * 2, WIDTH)
+    heights.forget()
+    expect(heights.guess(row)).toBeGreaterThan(before * 1.8)
+  })
+
+  it('takes little from the few rows a chat opens with', () => {
+    const heights = createRowHeights()
+    const row = reply('a', 400)
+    const before = heights.guess(row)
+    heights.learn(reply('drawn', 400), before * 0.8, WIDTH)
+    heights.forget()
+    expect(heights.guess(row)).toBeGreaterThan(before * 0.97)
   })
 
   /* T3 Code's list took the average per kind: one reply 40,000px high lifted

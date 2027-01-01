@@ -28,6 +28,9 @@ const FOLD_BUTTON_PX = 38
 const MOST_OFF = 4
 /** No row counts for more than this when learning, however long it is. */
 const MOST_WEIGHT_PX = 2000
+/** As if this much had been drawn just as guessed. A chat opens with a dozen
+ *  rows, and one line too many in one of them would count for all the others. */
+const TRUST_PX = 2000
 
 /**
  * About how high a text is drawn. It wraps line by line, and a blank line is
@@ -135,7 +138,8 @@ export function createRowHeights(): RowHeights {
       if (guess === undefined) {
         const kind = kinds.get(rowKind(flat))
         guess = Math.round(
-          guessRow(flat, column, place) * (kind ? kind.real / kind.guessed : 1),
+          guessRow(flat, column, place) *
+            (kind ? (kind.real + TRUST_PX) / (kind.guessed + TRUST_PX) : 1),
         )
         guesses.set(flat.key, guess)
       }
