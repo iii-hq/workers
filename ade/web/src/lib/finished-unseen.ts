@@ -154,13 +154,13 @@ export function useFinishedUnseen(
       const since = newsAt(chat, now)
       if (since === undefined) continue
       const seenAt = seen.current.get(chat.id) ?? 0
-      const retry = again.current.has(chat.id)
-      if (seenAt >= since && !retry) continue
+      const known = seenAt >= since
+      if (known && !again.current.has(chat.id)) continue
       const at = readAt(chat.id)
       const ended = endedAt(chat)
       // Its reply was marked unread meanwhile, here or on another device: it
       // stays so, also when the chat wakes.
-      const later = retry
+      const later = known
         ? at !== again.current.get(chat.id)
         : seenAt >= ended && isUnread(chat, at)
       if (later) {

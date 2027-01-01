@@ -179,13 +179,13 @@ it('tries again when the engine could not be told', async () => {
 // clock was behind the wake, so it kept an earlier time first.
 it('does not try again once the reply was marked unread', async () => {
   vi.useFakeTimers()
-  const woken = chat({ snoozed: { at: 1, until: 300 } })
+  const back = chat({ snoozed: { at: 1, until: 300 } })
   read.mockResolvedValueOnce({ error: new Error('not there yet'), kept: 290 })
   marks = { a: 99 }
-  await show(at('a'), woken)
+  await show(at('a'), back)
   marks = { a: 99 }
   await act(async () => vi.advanceTimersByTimeAsync(600_000))
-  await show(at('a'), { ...woken })
+  await show(at('a'), { ...back })
   expect(read.mock.calls).toEqual([['a', 300]])
   expect([...unseen]).toEqual(['a'])
   vi.useRealTimers()
@@ -201,6 +201,23 @@ it('does not try again once another device moved the mark', async () => {
   await show(at('a'), chat())
   await act(async () => vi.advanceTimersByTimeAsync(600_000))
   expect(read).toHaveBeenCalledTimes(1)
+  vi.useRealTimers()
+})
+
+it('reads a newer reply although the mark moved before the next try', async () => {
+  vi.useFakeTimers()
+  read.mockResolvedValueOnce({ error: new Error('offline') })
+  marks = { a: 50 }
+  await show(at('a'), chat())
+  await lookAt('hidden')
+  await act(async () => vi.advanceTimersByTimeAsync(30_000))
+  marks = { a: 100 }
+  await show(at('a'), chat({ statusChangedAt: 200 }))
+  await lookAt('visible')
+  expect(read.mock.calls).toEqual([
+    ['a', 100],
+    ['a', 200],
+  ])
   vi.useRealTimers()
 })
 
@@ -225,12 +242,12 @@ it('tries only the newest read again', async () => {
 
 it('tries again when the engine took an earlier time', async () => {
   vi.useFakeTimers()
-  const woken = chat({ snoozed: { at: 1, until: 300 } })
+  const back = chat({ snoozed: { at: 1, until: 300 } })
   read.mockResolvedValueOnce({ error: new Error('not there yet'), kept: 290 })
   marks = { a: 50 }
-  await show(at('a'), woken)
+  await show(at('a'), back)
   marks = { a: 290 }
-  await show(at('a'), woken)
+  await show(at('a'), back)
   await act(async () => vi.advanceTimersByTimeAsync(30_000))
   expect(read.mock.calls).toEqual([
     ['a', 300],
