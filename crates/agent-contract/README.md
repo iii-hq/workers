@@ -53,7 +53,7 @@ calls `configuration::set` on its temporary engine.
 | reply | Send `say`. Save one reply with `expect`, agent, turn id and stop reason. Report one end. |
 | late | Like reply. Send extra output from the stand-in after the end. Use receipts below. |
 | queue | Keep the first turn busy and decline steering. Expect `expect` first, then one new turn for `next` with reply `then`. |
-| failed_start | Refuse `say` at startup. The chat should show a start error. |
+| failed_start | Refuse the start, or accept it and report failure with a reason. Both must show a readable error in the chat. |
 | slow | Keep working until Stop. Report cancelled before the harness's 15-second deadline. The runner sends the reply case again in the same chat. |
 | early_stop | Pause before startup. Use receipts to show one cancellation report and no delivery. |
 | steer | Take `next` in the running turn and reply with `expect`. Use receipts for delivery. Without steering, give `then` for the queued reply. |
@@ -71,22 +71,34 @@ compares saved messages and counts end events again after 600 ms. Set
 
 ### Prove delivery
 
+The runner observes `<id>::harness::turn` and `harness::turn::report` before
+sending a message. It records each turn call in
+`$AGENT_CONTRACT_DIR/turns.jsonl` as `{"session":"s1","turn":"t1","text":"Wait"}`.
+A stand-in that must pause or refuse startup before receiving a prompt can
+look up its session there. Wait for a complete line. A turn call alone
+cannot prove that the agent got the message.
+
 Set `"receipts":true` on cases that need the stand-in's view. Append one
-JSON line per event to `$AGENT_CONTRACT_DIR/receipts.jsonl`. Use the real chat
-and turn ids. For example, when the agent takes a message, write
+JSON line per event to `$AGENT_CONTRACT_DIR/receipts.jsonl`. For example,
 
 ```json
 {"session":"s1","turn":"t1","event":"received","text":"More"}
 ```
 
-- For queue, steer and race, log every delivery, including repeats. The runner
-  matches the second message to the turn that took it. Use distinct messages.
-  Write `closed` once the first turn can no longer take a message.
-  For race, write `finishing` and wait for the file `$AGENT_CONTRACT_DIR/finish`.
+Use the real chat id. Include the real turn id if the agent gets it.
+Otherwise omit `turn`. The runner matches distinct messages in that chat
+against the observed starts and reports.
+
+- For queue, steer and race, log every delivery, including repeats. Use
+  distinct messages. Write `closed` once the first turn can no longer
+  take a message. With `"ready":true` on steer, write `ready` once the
+  first prompt is accepted. The runner waits up to five seconds for it
+  before sending the second message. Without that key it sends at once.
+- For race, write `finishing` and wait for `$AGENT_CONTRACT_DIR/finish`.
   The runner creates it as it sends the second message.
 - For early_stop, write `starting` before handing over the message. Record
-  every `received` and every completion attempt (`event` of `report` with
-  `status`). Write `closed` once no more deliveries or reports are possible.
+  every `received`. Write `closed` once no more deliveries are possible.
+  The runner counts completion reports itself and expects one cancellation.
 - For late, wait for `$AGENT_CONTRACT_DIR/emit-late` after reporting the end.
   Emit the extra output and write `late`.
 

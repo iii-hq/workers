@@ -2,6 +2,7 @@
 mod cards;
 mod chat;
 mod discovery;
+mod evidence;
 mod runtime;
 mod turns;
 
@@ -21,6 +22,7 @@ pub struct Step {
     answer: String,
     second: String,
     receipts: bool,
+    ready: bool,
     quiet_ms: Option<u64>,
 }
 
@@ -97,6 +99,7 @@ struct Features {
 }
 struct Suite<'a> {
     stack: Stack,
+    calls: evidence::Calls,
     id: &'a str,
     features: Features,
 }
@@ -133,6 +136,7 @@ pub async fn run(worker: &str, id: &str, script: Script) -> Result<Vec<Finding>>
     let mut findings = Vec::new();
     let suite = match found {
         Ok(features) => Some(Suite {
+            calls: evidence::Calls::observe(&stack.client, stack.dir.path(), id).await?,
             stack,
             id,
             features,

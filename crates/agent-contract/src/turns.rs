@@ -2,6 +2,7 @@ use crate::{
     Outcome::*,
     Step, Suite, Verdict,
     chat::{Turn, messages},
+    evidence::for_turn,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -34,7 +35,7 @@ impl Suite<'_> {
                 if self
                     .receipt(t)?
                     .iter()
-                    .any(|v| v["event"] == key && v["turn"] == t.id)
+                    .any(|v| v["event"] == key && for_turn(v, &t.id))
                 {
                     return Ok(());
                 }
@@ -82,17 +83,9 @@ impl Suite<'_> {
 
     pub async fn failed_start(&self, s: &Step) -> Verdict {
         let t = self.send(None, &s.say).await?;
-        self.end(&t, "failed", 1).await?;
+        let end = self.end(&t, "failed", 1).await?;
         let rows = self.stable(&t, s, 1).await?;
-        ensure!(
-            messages(&rows, "assistant").is_empty(),
-            "a failed start produced a reply"
-        );
-        ensure!(
-            rows.iter().any(|r| r["custom"]["custom_type"] == "error"
-                && r["custom"]["data"]["code"] == "harness_start_failed"),
-            "no start error was shown"
-        );
+        self.calls.failed_start(&t, &end, &rows)?;
         Ok((Pass, "The chat showed the failed start."))
     }
 
@@ -106,13 +99,7 @@ impl Suite<'_> {
         if early {
             self.wait_receipt(&t, "closed").await?;
             let rows = self.receipt(&t)?;
-            let reports: Vec<_> = rows.iter().filter(|v| v["event"] == "report").collect();
-            ensure!(
-                reports.len() == 1
-                    && reports[0]["status"] == "cancelled"
-                    && reports[0]["turn"] == t.id,
-                "the worker must report cancelled exactly once"
-            );
+            self.calls.cancelled(&t, &s.say)?;
             ensure!(
                 !rows.iter().any(|v| v["event"] == "received"),
                 "the agent got a message after Stop"
@@ -141,6 +128,9 @@ impl Suite<'_> {
         }
         let race = name == "race";
         let t = self.send(None, &s.say).await?;
+        if name == "steer" && s.ready {
+            self.wait_receipt(&t, "ready").await?;
+        }
         if race {
             self.wait_receipt(&t, "finishing").await?
         }
@@ -213,15 +203,13 @@ impl Suite<'_> {
         }
         if s.receipts {
             self.wait_receipt(&t, "closed").await?;
-            let log = self.receipt(&t)?;
-            let received: Vec<_> = log
-                .iter()
-                .filter(|v| v["event"] == "received" && v["text"] == s.next)
-                .collect();
             ensure!(
-                received.len() == 1 && received[0]["turn"] == last["turn_id"],
-                "the agent did not receive the next message exactly once in the right turn"
+                s.say != s.next,
+                "use two distinct messages to check delivery"
             );
+            let last_id = last["turn_id"].as_str().context("missing last turn id")?;
+            self.calls
+                .pair(&t, &s.say, &s.next, last_id, &self.receipt(&t)?)?;
         } else if next.merged {
             return Ok((
                 Open,
