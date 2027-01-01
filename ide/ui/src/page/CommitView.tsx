@@ -26,7 +26,7 @@ import { ChangesTree } from './ChangesTree'
 import { CommitBox } from './CommitBox'
 import { useContextMenu } from './ContextMenu'
 import { type ChangeGroup, changeRows, changeSummary, expandableKeys } from './commit-tree'
-import type { GitComparisonEntry } from './git'
+import { type GitComparisonEntry, isConflicted } from './git'
 import { basename } from './paths'
 import { RepoSetup } from './RepoSetup'
 import { gitRemotes } from './repo-setup'
@@ -130,7 +130,8 @@ export function CommitView({
 
   const groups = useMemo<ChangeGroup[]>(
     () => [
-      { id: 'changes', label: 'Changes', entries: scm.changes },
+      { id: 'conflicts', label: 'Conflicts', entries: scm.changes.filter(isConflicted) },
+      { id: 'changes', label: 'Changes', entries: scm.changes.filter((entry) => !isConflicted(entry)) },
       ...(showUnversioned
         ? [{ id: 'unversioned' as const, label: 'Unversioned files', entries: scm.unversioned }]
         : []),

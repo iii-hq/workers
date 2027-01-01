@@ -26,6 +26,7 @@ use crate::adapter::{
     Abilities, FixData, Found, FunctionQueueConfig, LeftBehind, QueueAdapter, QueueMessage,
     TopicInfo,
 };
+use crate::stamp::Stamp;
 use crate::store::{InMemoryStore, Look, TopicStats, Waiting};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
@@ -56,8 +57,11 @@ impl QueueAdapter for MemoryAdapter {
         data: Value,
         traceparent: Option<String>,
         baggage: Option<String>,
+        stamp: Option<Stamp>,
     ) {
-        self.inner.enqueue(topic, data, traceparent, baggage).await;
+        self.inner
+            .enqueue(topic, data, traceparent, baggage, stamp)
+            .await;
     }
 
     async fn subscribe(
@@ -97,9 +101,10 @@ impl QueueAdapter for MemoryAdapter {
         topic: &str,
         message_id: &str,
         fixed: &FixData<'_>,
+        stamp: Option<&Stamp>,
     ) -> anyhow::Result<bool> {
         self.inner
-            .replace_dlq_message(topic, message_id, fixed)
+            .replace_dlq_message(topic, message_id, fixed, stamp)
             .await
     }
 
@@ -189,6 +194,7 @@ impl QueueAdapter for MemoryAdapter {
         baggage: Option<String>,
         namespace: Option<String>,
         priority: Option<u8>,
+        stamp: Option<Stamp>,
     ) -> anyhow::Result<()> {
         self.inner
             .publish_to_function_queue(
@@ -202,6 +208,7 @@ impl QueueAdapter for MemoryAdapter {
                 baggage,
                 namespace,
                 priority,
+                stamp,
             )
             .await
     }
@@ -283,7 +290,7 @@ mod tests {
             .subscribe("demo", "sub-1", Subscriber::new("fn-1"), None)
             .await;
         adapter
-            .enqueue("demo", json!({"hello": "world"}), None, None)
+            .enqueue("demo", json!({"hello": "world"}), None, None, None)
             .await;
 
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -314,7 +321,7 @@ mod tests {
             .unsubscribe("demo", "sub-1", Duration::from_secs(60))
             .await;
         adapter
-            .enqueue("demo", json!("while away"), None, None)
+            .enqueue("demo", json!("while away"), None, None, None)
             .await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(invoker.calls.lock().await.is_empty(), "nothing consumed");
