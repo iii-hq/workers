@@ -5,6 +5,7 @@
    URL. */
 
 import type { Host } from '@iii-dev/console-ui'
+import { formatBytes } from '@iii-dev/console-ui/format'
 import { IMAGE_CHUNK_BYTES } from './large-file'
 
 export interface ReadBytesChunk {
@@ -23,7 +24,7 @@ export interface ReadBytesOptions {
   parallel?: number
   signal?: AbortSignal
   onProgress?: (received: number, total: number) => void
-  /** Refuse files over this many bytes before reading anything. */
+  /** Refuse files over this many bytes after the first chunk, which says the size. */
   maxBytes?: number
 }
 
@@ -67,7 +68,7 @@ export async function readFileBytes(
   const parallel = Math.max(1, options.parallel ?? 2)
   const first = await readChunk(host, path, 0, chunk)
   if (options.maxBytes !== undefined && first.size > options.maxBytes) {
-    throw new Error(`file is ${first.size} bytes, over the ${options.maxBytes} byte preview limit`)
+    throw new Error(`The file has ${formatBytes(first.size)}, over the limit of ${formatBytes(options.maxBytes)}.`)
   }
   const parts: Uint8Array[] = new Array(Math.max(1, Math.ceil(first.size / chunk)))
   parts[0] = decodeBase64(first.content)
@@ -75,12 +76,15 @@ export async function readFileBytes(
   options.onProgress?.(received, first.size)
   const ranges = chunkRanges(first.size, chunk).slice(1)
   let cursor = 0
+  // One that fails ends the others: nobody waits for them any more.
+  let failed = false
   const worker = async () => {
-    while (cursor < ranges.length) {
+    while (cursor < ranges.length && !failed) {
       if (options.signal?.aborted) throw new Error('aborted')
       const index = cursor++
       const range = ranges[index]
       const part = await readChunk(host, path, range.offset, range.length)
+      if (failed) return
       if (part.mtime !== first.mtime || part.size !== first.size) {
         throw new Error('file changed while it was being read')
       }
@@ -89,7 +93,11 @@ export async function readFileBytes(
       options.onProgress?.(received, first.size)
     }
   }
-  await Promise.all(Array.from({ length: Math.min(parallel, ranges.length) }, worker))
+  try {
+    await Promise.all(Array.from({ length: Math.min(parallel, ranges.length) }, worker))
+  } finally {
+    failed = true
+  }
   if (options.signal?.aborted) throw new Error('aborted')
   return {
     blob: new Blob(parts as BlobPart[], { type: mime }),

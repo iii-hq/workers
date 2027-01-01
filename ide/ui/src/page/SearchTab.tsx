@@ -31,7 +31,6 @@ import type { ConfirmOptions, Host } from '@iii-dev/console-ui'
 import { coderSearch, joinPath } from './coder'
 import { FileTypeIcon } from './file-type-icon'
 import {
-  effectivePattern,
   flattenSearchRows,
   groupContentMatches,
   pathRows,
@@ -40,6 +39,7 @@ import {
   type SearchRow,
   searchSummary,
   stepSearchRow,
+  workerQuery,
 } from './search-model'
 import {
   type FileReplaceOutcome,
@@ -219,10 +219,8 @@ function SearchTabView({
       setSearching(true)
       setError(null)
       const options = { query: q, regex: params.regex, ignoreCase: !params.matchCase, wholeWord: params.wholeWord }
-      const { pattern, regex: sendRegex } = effectivePattern(options)
       coderSearch(host, {
-        query: pattern,
-        regex: sendRegex,
+        ...workerQuery(options),
         ignoreCase: !params.matchCase,
         path: root,
         includeGlobs: params.scopePaths ?? splitGlobs(params.includeGlob),

@@ -3,7 +3,8 @@
    worker's fuzzy scorer as you type — any characters of the path, in
    order, so `ptofolder` finds `path/to/folder` — with the files this
    folder's person actually works in (`file-use`) and names that start
-   with the query pulled to the top. Each row is the file's type icon, its
+   with the query pulled to the top. A pasted `src/pty.rs:12` finds the
+   file and opens it at that line. Each row is the file's type icon, its
    name, and its path in quieter ink, with the matched characters
    emphasised; the active row carries ↵. Enter opens the row pinned in this
    pane; the empty query offers the files in use. Built on the shared
@@ -16,6 +17,7 @@ import { CornerDownLeft, Search } from '@iii-workers/icons'
 import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { coderSearch } from './coder'
+import { type FilePlace, splitFilePlace } from './file-place'
 import { FileTypeIcon } from './file-type-icon'
 import { loadFileUse } from './file-use'
 import {
@@ -43,7 +45,8 @@ interface QuickOpenProps {
   onOpenChange: (open: boolean) => void
   /** Root-relative paths this pane opened, most recent first. */
   recent: readonly string[]
-  onOpenFile: (relPath: string) => void
+  /** `place` is where the query said to open it. */
+  onOpenFile: (relPath: string, place?: FilePlace) => void
 }
 
 type Results =
@@ -100,7 +103,8 @@ function QuickOpenView({ host, root, open, onOpenChange, recent, onOpenFile }: Q
     if (open) returnRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
   }, [open])
 
-  const normalized = normalizeQuickOpenQuery(query)
+  const { path, place } = useMemo(() => splitFilePlace(query, root), [query, root])
+  const normalized = normalizeQuickOpenQuery(path)
   const folder = root?.split('/').filter(Boolean).at(-1) ?? null
 
   useEffect(() => {
@@ -204,13 +208,16 @@ function QuickOpenView({ host, root, open, onOpenChange, recent, onOpenFile }: Q
     list.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [active, rows])
 
+  const stale = results.kind === 'rows' && results.query !== normalized
+
   const choose = useCallback(
     (row: QuickOpenRow | undefined) => {
       if (!row) return
       onOpenChange(false)
-      onOpenFile(row.rel)
+      // A row still on screen from the query before has no part in this place.
+      onOpenFile(row.rel, stale ? undefined : place)
     },
-    [onOpenChange, onOpenFile],
+    [onOpenChange, onOpenFile, place, stale],
   )
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -229,7 +236,6 @@ function QuickOpenView({ host, root, open, onOpenChange, recent, onOpenFile }: Q
     }
   }
 
-  const stale = results.kind === 'rows' && results.query !== normalized
   const activeId = rows[active] ? `${listId}-${active}` : undefined
 
   let note: React.ReactNode = null
@@ -318,7 +324,7 @@ function QuickOpenView({ host, root, open, onOpenChange, recent, onOpenFile }: Q
                 </span>
                 <span className="dir">
                   <span className="dir-text">
-                    <Highlighted text={row.rel} indices={row.indices} offset={0} />
+                    <Highlighted text={row.shown} indices={row.indices} offset={0} />
                   </span>
                 </span>
                 {selected ? <CornerDownLeft aria-hidden className="enter" /> : null}

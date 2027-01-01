@@ -39,6 +39,22 @@ describe('rankMentions', () => {
     ])
   })
 
+  it('finds a name whichever way its umlaut was saved, and keeps the path', () => {
+    const [composed, decomposed] = ['\u{dc}bersicht', 'U\u{308}bersicht']
+    const hits: FileHit[] = [
+      { path: `finder/${decomposed}.pdf`, kind: 'file' },
+      { path: `typed/${composed}.pdf`, kind: 'file' },
+    ]
+    for (const query of [composed, decomposed, 'ubersicht'])
+      expect(names(rankMentions(query, functions, hits))).toEqual(
+        hits.map((hit) => hit.path),
+      )
+    const other: FileHit[] = [{ path: 'uber.pdf', kind: 'file' }]
+    expect(rankMentions('\u{fc}ber', functions, other)).toEqual([])
+    const emoji: FileHit[] = [{ path: '\u{1f4c1}-\u{fc}ber.txt', kind: 'file' }]
+    expect(rankMentions('\u{1f4c1}u', functions, emoji)).toHaveLength(1)
+  })
+
   it('ranks what starts with the query first and drops non-matches', () => {
     const ranked = names(rankMentions('she', functions, files))
     expect(ranked).toEqual([

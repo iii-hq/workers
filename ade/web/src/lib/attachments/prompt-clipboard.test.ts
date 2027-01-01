@@ -35,12 +35,20 @@ describe('prompt clipboard', () => {
   it('round-trips the attachments through a clipboard', () => {
     const data = transfer()
     const payload = promptClipboardPayload(
-      [chip({ attachmentId: 'att-1', dataUrl: 'data:text/plain,hello' })],
+      [
+        chip({
+          attachmentId: 'att-1',
+          dataUrl: 'data:text/plain,hello',
+          source: 'ide:/home/ann/notes.txt',
+        }),
+      ],
       'console-a',
     )
     if (!payload) throw new Error('expected a payload')
     writePromptClipboard(data, payload)
     expect(data.getData(PROMPT_CLIPBOARD_MIME)).not.toBe('')
+    // Where the file lies stays in this tab.
+    expect(data.getData(PROMPT_CLIPBOARD_MIME)).not.toContain('/home/ann')
     expect(readPromptClipboard(data)?.attachments).toEqual([
       {
         name: 'notes.txt',

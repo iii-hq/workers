@@ -133,8 +133,8 @@ export interface ScreenOpenRequest {
 
 /** What `host.chat.compose` did: handed the draft to a composer (or held it
     for the chat being opened), or, with `ifUnambiguous`, left it alone
-    because several chats are open, or, with `sessionId`, left it alone
-    because that chat's composer is not mounted. */
+    because several chats are open or none can be, or, with `sessionId`, left
+    it alone because that chat's composer is not mounted. */
 export type ComposeResult = 'composed' | 'ambiguous' | 'unavailable'
 
 export interface DecisionChatRequest {
@@ -929,6 +929,12 @@ export interface Host {
     compose?(draft: {
       text?: string
       files?: File[]
+      /**
+       * The full path each of `files` was read from, in their order. Handing
+       * over the same one again puts the newer copy in the place of the older
+       * while that is still in the draft. Older consoles keep both.
+       */
+      sources?: string[]
       inline?: boolean
       /**
        * Send the draft once the text lands, rather than leaving it for the
@@ -949,8 +955,9 @@ export interface Host {
        * Hand over only when the composer is beyond doubt. With more than
        * one chat open nothing is inserted and `'ambiguous'` comes back, so
        * the caller can offer another way (the clipboard) instead of
-       * guessing which chat was meant. Without it, the chat used last gets
-       * the text.
+       * guessing which chat was meant. On a worker's page of its own, where
+       * no chat can open, `'unavailable'` comes back. Without it, the chat
+       * used last gets the text.
        */
       ifUnambiguous?: boolean
       /**

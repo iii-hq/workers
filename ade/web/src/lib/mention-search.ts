@@ -56,32 +56,65 @@ function fullText(candidate: MentionCandidate): string {
 function isSubsequence(needle: string, haystack: string): boolean {
   let i = 0
   for (const ch of haystack) {
-    if (ch === needle[i]) i++
+    // Not `needle[i]`: an emoji is two of those.
+    if (needle.startsWith(ch, i)) i += ch.length
+    else if (ch > '~') {
+      const bare = plain(ch)
+      if (needle.startsWith(bare, i)) i += bare.length
+    }
     if (i === needle.length) return true
   }
   return needle.length === 0
 }
 
-/** Case-insensitive match tier of one candidate against a lowercased query. */
+/** Lowercase, in one spelling: `Ü` is one character or a `U` and its dots, as
+ *  Finder saves it. */
+function folded(text: string): string {
+  return text.toLowerCase().normalize('NFC')
+}
+
+/** Most names have none, and the menu ranks every function at each key. */
+const ACCENTS = /\P{ASCII}/u
+
+/** Without accents: `ubersicht` finds `Übersicht`, a typed `ü` still means one. */
+function plain(text: string): string {
+  if (!ACCENTS.test(text)) return text
+  return text.normalize('NFD').replace(/\p{M}/gu, '').normalize('NFC')
+}
+
+/** Match tier of one candidate against a folded query. */
 export function mentionTier(
   candidate: MentionCandidate,
   query: string,
 ): number {
+  const tier = tierOf(candidate, query, folded)
+  if (!ACCENTS.test(fullText(candidate) + mentionDetail(candidate))) return tier
+  return Math.min(
+    tier,
+    tierOf(candidate, query, (text) => plain(folded(text))),
+  )
+}
+
+function tierOf(
+  candidate: MentionCandidate,
+  query: string,
+  fold: (text: string) => string,
+): number {
   if (query === '') return Tier.NameStart
   /* A folder's name keeps its slash so `shell/` finds the folder first. */
-  const name = (
+  const name = fold(
     candidate.kind === 'file' && candidate.isDir
       ? `${mentionName(candidate)}/`
-      : mentionName(candidate)
-  ).toLowerCase()
-  const full = fullText(candidate).toLowerCase()
+      : mentionName(candidate),
+  )
+  const full = fold(fullText(candidate))
   if (name.startsWith(query)) return Tier.NameStart
   if (full.startsWith(query)) return Tier.FullStart
   if (name.includes(query)) return Tier.NameContains
   if (full.includes(query)) return Tier.FullContains
   if (
     candidate.kind === 'function' &&
-    candidate.description.toLowerCase().includes(query)
+    fold(candidate.description).includes(query)
   ) {
     return Tier.DescriptionContains
   }
@@ -101,7 +134,7 @@ export function rankMentions(
   functions: readonly FunctionEntry[],
   files: readonly FileHit[],
 ): MentionCandidate[] {
-  const q = query.trim().toLowerCase()
+  const q = folded(query.trim())
   const candidates: MentionCandidate[] = [
     ...functions.map(
       (entry): MentionCandidate => ({

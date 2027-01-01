@@ -104,6 +104,10 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **A file added to a message again takes the place of its older copy** when a page says which file
+  it is (`host.chat.compose({ files, sources })`), at the same spot in the text. Undo brings the
+  older one back. After a reload the two are different files. Files you drop, paste or pick
+  yourself all stay.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
@@ -237,6 +241,9 @@
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - **The times of a Traces tab no longer show through the tab in front of it.**
+- **The `@` and `#` menus find a file whichever way its umlaut was saved.** Finder saves `Ü` as a `U`
+  and its dots, a keyboard types one character. `ubersicht` finds it as well. Needs the `ide` worker of
+  the same release.
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
 - **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or

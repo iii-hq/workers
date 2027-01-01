@@ -19,9 +19,8 @@ export interface ReplaceOptions extends SearchMatchOptions {
     query does not compile (an unfinished regex). */
 export function replaceMatcher(options: SearchMatchOptions): RegExp | null {
   if (options.query === '') return null
-  const { pattern } = effectivePattern(options)
   try {
-    return new RegExp(pattern, `gm${options.ignoreCase ? 'i' : ''}`)
+    return new RegExp(effectivePattern(options), `gm${options.ignoreCase ? 'i' : ''}`)
   } catch {
     return null
   }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   filePathFromTreeEvent,
+  pickedFiles,
   reactivateSelectedFile,
   shouldActivateTreeSelection,
   treeItemFromEvent,
@@ -11,6 +12,15 @@ describe('shouldActivateTreeSelection', () => {
     expect(shouldActivateTreeSelection('src/app.ts', 'src/app.ts')).toBe(false)
     expect(shouldActivateTreeSelection('src/app.ts', 'README.md')).toBe(true)
     expect(shouldActivateTreeSelection(null, 'README.md')).toBe(false)
+  })
+})
+
+describe('pickedFiles', () => {
+  it('means all that are picked, or the row alone when it is none of them', () => {
+    const selected = ['src/', 'src/a.ts', 'src/b.ts']
+    expect(pickedFiles('src/b.ts', selected)).toEqual(['src/a.ts', 'src/b.ts'])
+    expect(pickedFiles('README.md', selected)).toEqual(['README.md'])
+    expect(pickedFiles('README.md', [])).toEqual(['README.md'])
   })
 })
 

@@ -7,18 +7,25 @@ import {
   previewRow,
   searchSummary,
   stepSearchRow,
+  workerQuery,
 } from '../search-model'
 
 const opts = { query: 'needle', regex: false, ignoreCase: true, wholeWord: false }
 
 describe('effectivePattern', () => {
   it('escapes literals and wraps whole words', () => {
-    expect(effectivePattern({ ...opts, query: 'a.b' })).toEqual({ pattern: 'a\\.b', regex: false })
-    expect(effectivePattern({ ...opts, query: 'a.b', wholeWord: true })).toEqual({
-      pattern: '\\b(?:a\\.b)\\b',
-      regex: true,
-    })
-    expect(effectivePattern({ ...opts, query: 'a.b', regex: true })).toEqual({ pattern: 'a.b', regex: true })
+    expect(effectivePattern({ ...opts, query: 'a.b' })).toBe('a\\.b')
+    expect(effectivePattern({ ...opts, query: 'a.b', wholeWord: true })).toBe('\\b(?:a\\.b)\\b')
+    expect(effectivePattern({ ...opts, query: 'a.b', regex: true })).toBe('a.b')
+  })
+})
+
+describe('workerQuery', () => {
+  it('sends literal text as it is typed, and the rest as a regular expression', () => {
+    const query = 'console.log('
+    expect(workerQuery({ ...opts, query })).toEqual({ query, regex: false })
+    expect(workerQuery({ ...opts, query, wholeWord: true })).toEqual({ query: '\\b(?:console\\.log\\()\\b', regex: true })
+    expect(workerQuery({ ...opts, query: 'a.b', regex: true })).toEqual({ query: 'a.b', regex: true })
   })
 })
 

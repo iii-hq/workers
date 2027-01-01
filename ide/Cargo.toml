@@ -40,6 +40,8 @@ base64 = "0.22"
 walkdir = "2"
 globset = "0.4"
 ignore = "0.4"
+# One spelling for names in coder::search: Finder saves `Ü` as two characters.
+unicode-normalization = "0.1"
 sha2 = "0.10"
 portable-pty = "0.9.0"
 

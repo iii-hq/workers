@@ -30,7 +30,7 @@ import {
   TooltipTrigger,
   useConfirm,
 } from '@iii-dev/console-ui'
-import { CircleAlert, Code, Eye, FileCheck, FileDiff, FileX, FolderOpen, Hash, Lock, RefreshCw, X } from '@iii-workers/icons'
+import { CircleAlert, Code, Eye, FileCheck, FileDiff, FileX, FolderOpen, Hash, Lock, MessageSquarePlus, RefreshCw, X } from '@iii-workers/icons'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { copyText, errorMessage, formatBytes } from '@iii-dev/console-ui/format'
 import { Breadcrumbs } from './Breadcrumbs'
@@ -53,6 +53,7 @@ import {
   LARGE_FILE_PREVIEW_LINES,
 } from './large-file'
 import { isMissingFileError, loadErrorMessage } from './load-error'
+import { addFileToChat } from './file-for-chat'
 import { imageMimeFromPath, monacoLangFromPath } from './file-kinds'
 import { PaneNotice } from './PaneNotice'
 import { dirname } from './paths'
@@ -70,13 +71,15 @@ export { imageMimeFromPath, monacoLangFromPath } from './file-kinds'
 export type ReadOnlyReason = 'binary' | 'truncated' | null
 
 /** Where "Add to Chat" put a reference: in a chat's composer, or nowhere,
-    because several chats are open and the console would not guess. */
-export type ReferenceDelivery = 'composed' | 'ambiguous'
+    because several chats are open and the console would not guess, or because
+    none can open here. */
+export type ReferenceDelivery = 'composed' | 'ambiguous' | 'unavailable'
 
 /** How long a note about a reference stays over the code. */
 const REFERENCE_NOTE_MS = 4000
 
 const PLATFORM = quickOpenPlatform()
+const NO_CHAT = () => null
 
 export interface EditorCacheEntry {
   /** What the worker last gave (or accepted) for this file. */
@@ -159,6 +162,13 @@ interface EditorPaneProps {
   /** The chat beside this pane: Quick Edit (⌘I) uses the model its
       composer has picked. */
   conversationId?: string | null
+  /** The chat the page belongs to now; undefined once the page is gone. */
+  currentChat?: () => string | null | undefined
+  /** A note about a file whose tab was left meanwhile, for the next one. */
+  onLateNote?: (text: string | null) => void
+  lateNote?: { text: string; at: number } | null
+  /** The folder that chat works in. */
+  chatFolder?: string | null
   /** Open the page's go-to-file overlay. The editor body reclaims its
       chord in the capture phase: Monaco binds Ctrl+P to cursor-up on a
       Mac and would cancel the event before the page's keys see it. */
@@ -191,6 +201,10 @@ function EditorPaneView({
   onClose,
   onAddToChat,
   conversationId,
+  currentChat = NO_CHAT,
+  onLateNote,
+  lateNote = null,
+  chatFolder,
 }: EditorPaneProps) {
   const absPath = joinPath(root, relPath)
   const editorRef = useRef<CodeEditorHandle>(null)
@@ -401,8 +415,11 @@ function EditorPaneView({
               shortcut: 'Mod+L',
               run: (selection: CodeEditorSelection) => {
                 const range = selectionLines(selection)
-                if (onAddToChat(reference(range)) === 'ambiguous') {
+                const landed = onAddToChat(reference(range))
+                if (landed === 'ambiguous') {
                   copy(range, 'More than one chat is open, so %s was copied. Paste it into the one you mean.')
+                } else if (landed === 'unavailable') {
+                  copy(range, 'There is no chat here, so %s was copied. Paste it into any chat.')
                 }
               },
             },
@@ -415,6 +432,46 @@ function EditorPaneView({
       },
     ]
   }, [onAddToChat, absPath, relPath])
+  const [attaching, setAttaching] = useState(false)
+  const hereRef = useRef(true)
+  useEffect(() => {
+    hereRef.current = true
+    return () => {
+      hereRef.current = false
+    }
+  }, [])
+  // What became of a file whose tab was left while it was read.
+  useEffect(() => {
+    if (!lateNote) return
+    // With no file on screen it waited, and is no news any more.
+    if (Date.now() - lateNote.at < 2 * REFERENCE_NOTE_MS) setReferenceNote(lateNote.text)
+    onLateNote?.(null)
+  }, [lateNote, onLateNote])
+  const addToMessage = async () => {
+    const current = cache.get(relPath)
+    if (pane.phase !== 'ready' || !current || protectedPath) {
+      const why =
+        protectedPath || (pane.phase === 'error' && pane.locked)
+          ? 'It is one of the protected paths (Settings › IDE).'
+          : pane.phase === 'error'
+            ? pane.message
+            : 'It is still loading.'
+      setReferenceNote(`${relPath} was not added. ${why}`)
+      return
+    }
+    setAttaching(true)
+    // In a chat that works in another folder, `config.json` would be its own.
+    const name = chatFolder && chatFolder !== root ? absPath : relPath
+    const unsaved = dirty || missing
+    const file = { absPath, relPath, name, entry: current, draft, unsaved, missing }
+    const note = await addFileToChat(host, file, currentChat)
+    if (!hereRef.current) {
+      onLateNote?.(note)
+      return
+    }
+    setReferenceNote(note)
+    setAttaching(false)
+  }
   const { confirm, dialog: confirmDialog } = useConfirm()
   // Back to the same scroll and cursor after a tab switch or a remount.
   const rememberPlace = useCallback((state: unknown) => rememberViewState(absPath, state), [absPath])
@@ -583,6 +640,11 @@ function EditorPaneView({
               {lineCount.toLocaleString()} lines
             </button>
           ) : null
+        ) : null}
+        {host.chat?.compose ? (
+          <IconButton label="Add to message" disabled={attaching} onClick={() => void addToMessage()}>
+            <MessageSquarePlus aria-hidden />
+          </IconButton>
         ) : null}
         {!entry?.image ? (
           <IconButton label="Compare with" onClick={() => onCompare(relPath)}>

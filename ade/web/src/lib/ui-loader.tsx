@@ -551,13 +551,15 @@ function makeHost(
         )
       },
       compose(draft) {
+        // Under the page's own name: it can only replace what it added.
+        const sources = draft.sources?.map((source) => `${scope}:${source}`)
         // Addressed to one chat (a card inside it): that chat's composer or
         // nothing. Never the chat used last, which may be another session.
         if (draft.sessionId !== undefined) {
           const target = composerForSession(draft.sessionId)
           if (target === null) return 'unavailable'
           if (draft.files && draft.files.length > 0)
-            attachToComposer(draft.files, target)
+            attachToComposer(draft.files, target, sources)
           if (draft.text) {
             insertIntoComposer(draft.text, {
               inline: draft.inline === true,
@@ -573,6 +575,10 @@ function makeHost(
         const open = mountedComposerCount()
         // Several chats and a caller that must not guess: nothing lands.
         if (draft.ifUnambiguous === true && open > 1) return 'ambiguous'
+        // A worker's page on its own has no chat, and none can open there.
+        const alone = Boolean(workerRouteFromHash(window.location.hash))
+        if (draft.ifUnambiguous === true && open === 0 && alone)
+          return 'unavailable'
         // No chat to see it land in: the chat opens beside the caller's
         // screen, at a third of the room, and takes the draft as it mounts.
         // The isolated `#/worker/…` shell has no workspace to place it in.
@@ -580,7 +586,7 @@ function makeHost(
           open === 0 &&
           draft.beside !== undefined &&
           isValidScreen(draft.beside) &&
-          !workerRouteFromHash(window.location.hash)
+          !alone
         ) {
           requestScreenOpen({
             screen: CHAT_SCREEN,
@@ -589,7 +595,8 @@ function makeHost(
             sizes: [2, 1],
           })
         }
-        if (draft.files && draft.files.length > 0) attachToComposer(draft.files)
+        if (draft.files && draft.files.length > 0)
+          attachToComposer(draft.files, undefined, sources)
         if (draft.text) {
           insertIntoComposer(draft.text, { inline: draft.inline === true })
         }

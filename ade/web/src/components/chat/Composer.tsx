@@ -37,6 +37,7 @@ import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
 import { Pressable } from '@/components/ui/Pressable'
 import { uid } from '@/hooks/use-conversations'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import { copyOf, sameBytes, withoutStored } from '@/lib/attachments/copies'
 import {
   type DraftAttachmentChange,
   mergeSyncedAttachments,
@@ -116,6 +117,7 @@ import {
   $chipOffsetsInSelection,
   $insertAttachmentNodes,
   $isAttachmentNode,
+  $replaceAttachmentNodes,
   AttachmentNode,
   type AttachmentPlacement,
   attachmentIdOf,
@@ -1076,6 +1078,14 @@ export function Composer({
     if (decided?.trim() && decided === textRef.current) handleSubmit()
   }, [submitDisabled, model, claimDraftSend, handleSubmit])
 
+  /** A chip that goes. While a queued message is looked at, what is stored of
+   * its files stays. */
+  const buried = useCallback(
+    (chip: Attachment) =>
+      browseIdRef.current === null ? withoutStored(chip) : chip,
+    [],
+  )
+
   // Files over the size limit never become chips: they would only fail at
   // send, after the message is in the transcript. What was turned away, and
   // why, shows at the top of the card until the next attach or a dismiss.
@@ -1086,17 +1096,39 @@ export function Composer({
       const { fit, notice } = splitOversized(picked)
       setAttachNotice(notice)
       if (fit.length === 0) return
-      const next = withOwnNames(fit, attachmentsRef.current)
-      updateAttachments([...attachmentsRef.current, ...next], {
+      // A newer copy of a file that is in the draft takes the older one's
+      // place, and its name: two chips would be two versions nobody can tell
+      // apart. Undo finds the older one in the graveyard.
+      const held = attachmentsRef.current
+      const replaced = new Set(fit.map((a) => copyOf(a.source, held)?.id))
+      const next = withOwnNames(
+        fit,
+        held.filter((a) => !replaced.has(a.id)),
+      )
+      const newer = new Map<string, Attachment>()
+      const added = next.filter((a) => {
+        const older = copyOf(a.source, held)
+        if (older) newer.set(older.id, a)
+        return !older
+      })
+      const kept = held.filter((a) => !newer.has(a.id))
+      if (kept.length < held.length) {
+        for (const a of held) {
+          if (newer.has(a.id)) graveyardRef.current.set(a.id, buried(a))
+        }
+        updateAttachments(kept, { reason: 'remove' })
+      }
+      updateAttachments([...held.map((a) => newer.get(a.id) ?? a), ...added], {
         reason: 'attach',
       })
       // The chips go into the draft where the caret is (the toolbar's
       // pointerdown is cancelled, so it is still there), or at its end.
       lexicalEditorRef.current?.update(() => {
-        $insertAttachmentNodes(next, placement)
+        $replaceAttachmentNodes(newer)
+        $insertAttachmentNodes(added, placement)
       })
     },
-    [updateAttachments],
+    [updateAttachments, buried],
   )
 
   // The chips in the editor and the list here are one thing seen twice.
@@ -1136,7 +1168,7 @@ export function Composer({
           if (createdIds.has(id)) continue
           const chip = next.find((a) => a.id === id)
           if (!chip) continue
-          graveyardRef.current.set(id, chip)
+          graveyardRef.current.set(id, buried(chip))
           next = next.filter((a) => a.id !== id)
           dropped = true
         }
@@ -1172,7 +1204,7 @@ export function Composer({
       },
       { skipInitialization: true },
     )
-  }, [])
+  }, [buried])
 
   // Ids and bytes learned about chips after they were attached (see the
   // prop). Merging by id keeps the composer's list authoritative: a chip the
@@ -1324,10 +1356,29 @@ export function Composer({
     )
   }, [])
 
+  // Copies of files on the machine go in one after the other: of two reads
+  // of a file, the later one stays.
+  const attachingRef = useRef<Promise<void>>(Promise.resolve())
   const attachFiles = useCallback(
-    async (files: File[]) => {
+    (files: File[], sources?: readonly string[]) => {
       if (files.length === 0) return
-      handleAttach(await attachmentsFromFiles(files))
+      const attach = async () => {
+        const picked = await attachmentsFromFiles(files)
+        const fresh: Attachment[] = []
+        for (const [i, one] of picked.entries()) {
+          const source = sources?.[i]
+          // Twice in one go: the last one counts.
+          if (source && sources?.lastIndexOf(source, files.length - 1) !== i)
+            continue
+          const older = copyOf(source, attachmentsRef.current)
+          // The very same once more: it is there already.
+          if (await sameBytes(older?.file, one.file)) continue
+          fresh.push(source ? { ...one, source } : one)
+        }
+        handleAttach(fresh)
+      }
+      if (!sources) void attach()
+      else attachingRef.current = attachingRef.current.then(attach, attach)
     },
     [handleAttach],
   )
@@ -1341,7 +1392,10 @@ export function Composer({
   useEffect(
     () =>
       externalInput
-        ? onComposerAttach((files) => void attachFiles(files), composerId)
+        ? onComposerAttach(
+            (files, sources) => attachFiles(files, sources),
+            composerId,
+          )
         : undefined,
     [attachFiles, externalInput, composerId],
   )

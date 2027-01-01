@@ -162,7 +162,8 @@ const result = host.chat?.compose({
   // Several chats open: insert nothing and say so, instead of guessing.
   ifUnambiguous: true,
 })
-if (result === 'ambiguous') await copyText(reference) // let the operator paste it
+// 'unavailable': the page stands on its own, where no chat can open.
+if (result && result !== 'composed') await copyText(reference) // let the operator paste it
 ```
 
 Older consoles return nothing; treat that as composed.

@@ -46,19 +46,23 @@ export function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-/** The pattern the worker should run for a query typed with the search
-    toggles: literal queries are escaped, whole-word wraps in `\b`. The
-    worker gets `regex: true` whenever the pattern was transformed. */
-export function effectivePattern(options: SearchMatchOptions): { pattern: string; regex: boolean } {
+/** A query typed with the search toggles as one regular expression: literal
+    queries are escaped, whole-word wraps in `\b`. */
+export function effectivePattern(options: SearchMatchOptions): string {
   const base = options.regex ? options.query : escapeRegex(options.query)
-  if (options.wholeWord) return { pattern: `\\b(?:${base})\\b`, regex: true }
-  return { pattern: base, regex: options.regex }
+  return options.wholeWord ? `\\b(?:${base})\\b` : base
+}
+
+/** The same query for the worker. It takes literal text as it is typed: one
+    that is escaped here would be looked for with its backslashes. */
+export function workerQuery(options: SearchMatchOptions): { query: string; regex: boolean } {
+  if (!options.regex && !options.wholeWord) return { query: options.query, regex: false }
+  return { query: effectivePattern(options), regex: true }
 }
 
 function compile(options: SearchMatchOptions): RegExp | null {
-  const { pattern } = effectivePattern(options)
   try {
-    return new RegExp(pattern, options.ignoreCase ? 'i' : '')
+    return new RegExp(effectivePattern(options), options.ignoreCase ? 'i' : '')
   } catch {
     return null
   }

@@ -4,6 +4,10 @@
 
 ### Added
 
+- **A file can be downloaded.** "Download" in the menu of a file in the
+  explorer, or of its tab, saves it to the computer the browser runs on, also
+  when iii runs on a server. Up to 512 MB; a large one shows how far it is.
+  With several files picked it saves them all, one after the other.
 - **The person sees and stops what an agent left running** (chat-activity D8).
   `shell::background::list|read|stop|on-changed` (internal) give the harness a
   session's `shell::exec_bg` jobs for the Chat: the command, what it wrote from
@@ -21,6 +25,13 @@
   one these four show nothing, and `harness::stop` ends the session's jobs as
   before: the two workers update in any order.
 
+- **Several rows picked in the explorer stay picked** while at least two of them are
+  listed. The next change on the disk left only the open file selected, and picking a range could open
+  a file.
+- **The open file goes into the message with one click.** "Add to message" in the editor's header
+  attaches the file, a picture or a PDF too, for you to send. Added again before a reload, it replaces its older copy. Its chip shows the path in the project.
+  With unsaved changes it says that they go in. A protected or too large file is not added, and it
+  says why.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
@@ -91,6 +102,10 @@
   buttons, and the menu shows only the outcomes of what was asked from it. Clicking a branch
   row still opens its worktree. A stopped rebase or merge says how to
   continue or abort.
+- **A pasted place opens at its line.** Go to file and the command palette's `#`
+  search find the file of `src/pty.rs:1234` and open it at that line, also with a
+  column or a last line (`:12:5`, `:12-40`), as GitHub (`#L12-L40`) and `tsc`
+  (`(12,5)`) write it, and with the folder in front.
 - **Remove several worktrees at once.** In the Git window's Worktrees tab,
   ⌘-click (Ctrl-click off a Mac) and Shift-click pick several worktrees, as
   in a file manager, and the rail's Remove (or Delete) removes them all
@@ -107,6 +122,11 @@
   or off, author, and Commit and push. Stash applies, pops, drops and
   branches stashes; History shows the branch's first-parent log with each
   commit's files, Revert and New branch.
+- **A file is found whichever way its umlaut was saved.** macOS Finder saves `Ü`
+  as a `U` and its dots, a keyboard types one character. `coder::search` compares
+  paths and globs in one spelling now, and returns the path as it is on the disk.
+  With `fuzzy_paths`, as in Go to file, `ubersicht` finds `Übersicht` too.
+  The text inside files is still compared as it is.
 - **Generate a commit message.** `shell::scm::commit-message` writes a git
   commit message for a diff with an LLM through `llm-router`
   (`router::complete`), and `shell::scm::commit-message-config` returns the
@@ -371,6 +391,8 @@
 - **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
   console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
   invisible, the others pale.
+- **The Search view finds text with a dot or a bracket in it.** `console.log(` was
+  escaped twice and looked for as `console\.log\(`, so it found nothing.
 - **A generated commit message is no longer lost** when you open another view
   while it is written, and no longer lands on a branch you switched to
   meanwhile. A failure is read out by screen readers.

@@ -66,6 +66,7 @@ import { selectSideView } from './side-view'
 import { useHead } from './worktree-head'
 import { EditorWarmup } from './EditorWarmup'
 import { editorFontStack, useEditorPrefs } from './editor-prefs'
+import type { FilePlace } from './file-place'
 import { createFilePrefetcher } from './file-prefetch'
 import { BranchChangesView } from './BranchChangesView'
 import { isProtectedPath } from './protected-paths'
@@ -114,6 +115,8 @@ import { isQuickOpenKey, QUICK_OPEN_SHORTCUT, quickOpenPlatform } from './quick-
 import { QuickOpen } from './QuickOpen'
 import { recordFileUse } from './file-use'
 import { dirname, isUnder } from './paths'
+import { SaveNotice } from './SaveNotice'
+import { useSaveFile } from './save-file'
 import { createTabUiStateSaver, loadTabUiState, type TabUiState, type TerminalDock } from './persist'
 import {
   EMPTY_ROOT_MEMORY,
@@ -268,6 +271,9 @@ export function ShellExplorerPage({
       mountedRef.current = false
     }
   }, [])
+  const currentChat = useCallback(() => (mountedRef.current ? (conversationIdRef.current ?? null) : undefined), [])
+  const [lateNote, setLateNote] = useState<{ text: string; at: number } | null>(null)
+  const onLateNote = useCallback((text: string | null) => setLateNote(text === null ? null : { text, at: Date.now() }), [])
   const acknowledgedWorkingDirRef = useRef<string | null>(null)
   const workingDirFollowRequestSeqRef = useRef(0)
   const workingDirFollowPendingRef = useRef<{ path: string; request: number } | null>(null)
@@ -840,6 +846,17 @@ export function ShellExplorerPage({
   const activateTabId = useCallback((id: string) => showTab((s) => activateTab(s, id)), [showTab])
   const pinTabId = useCallback((id: string) => setTabs((s) => pinTab(s, id)), [])
 
+  const saving = useSaveFile(host)
+  const saveFiles = saving.save
+  const downloadFiles = useCallback(
+    (rels: string[]) => {
+      const root = rootRef.current
+      if (root) saveFiles(rels.map((rel) => joinPath(root, rel)))
+    },
+    [saveFiles],
+  )
+  const downloadFile = useCallback((rel: string) => downloadFiles([rel]), [downloadFiles])
+
   const dropFileCache = useCallback((path: string) => {
     objectUrlsRef.current.release(cacheRef.current.get(path)?.image)
     cacheRef.current.delete(path)
@@ -1095,6 +1112,7 @@ export function ShellExplorerPage({
         const currentRoot = rootRef.current
         void copyText(absolute && currentRoot ? joinPath(currentRoot, rel) : rel)
       },
+      download: downloadFiles,
       compare: (rel) => compareFile(rel),
       findInFolder,
       newWorker: setNewWorkerBase,
@@ -1113,6 +1131,7 @@ export function ShellExplorerPage({
       afterDiskChange,
       openFileTab,
       openTerminalAt,
+      downloadFiles,
       compareFile,
       findInFolder,
       refreshTree,
@@ -1902,9 +1921,8 @@ export function ShellExplorerPage({
   const addReferenceToChat = useMemo(() => {
     if (!composeInChat) return undefined
     return (reference: string): ReferenceDelivery =>
-      composeInChat({ text: reference, inline: true, beside: 'ext:ide', ifUnambiguous: true }) === 'ambiguous'
-        ? 'ambiguous'
-        : 'composed'
+      // An older console says nothing when it has taken it.
+      composeInChat({ text: reference, inline: true, beside: 'ext:ide', ifUnambiguous: true }) || 'composed'
   }, [composeInChat])
   // The chat beside the IDE without a selection: the console's chat, to the
   // right of this pane (reused where the workspace already shows it).
@@ -2465,6 +2483,10 @@ export function ShellExplorerPage({
 
   // The heavy children are memoized; their callbacks keep their identity.
   const openPinnedFile = useCallback((rel: string) => openFileTab(rel, { pin: true }), [openFileTab])
+  const openFoundFile = useCallback(
+    (rel: string, place?: FilePlace) => openFileTab(rel, { pin: true, ...place }),
+    [openFileTab],
+  )
   const refreshTimeline = useCallback(() => {
     turnCache.clear()
     refreshSessionTurns()
@@ -2861,6 +2883,7 @@ export function ShellExplorerPage({
                 </span>
               </Panel>
             ) : null}
+            {saving.state !== null ? <SaveNotice state={saving.state} onDismiss={saving.dismiss} /> : null}
             {pendingOpenError ? (
               <Panel className="shui-review-notice warn" role="alert">
                 <span className="shui-review-notice-icon" aria-hidden="true">
@@ -2907,6 +2930,7 @@ export function ShellExplorerPage({
                 onCloseAll={closeAllTabs}
                 onReveal={revealFolder}
                 onCopyPath={explorerActions.copyPath}
+                onDownload={downloadFile}
                 onCompare={compareFile}
                 onOpenFile={openPinnedFile}
               />
@@ -2960,6 +2984,10 @@ export function ShellExplorerPage({
                 onClose={closeActiveTab}
                 onAddToChat={addReferenceToChat}
                 conversationId={conversationId}
+                currentChat={currentChat}
+                onLateNote={onLateNote}
+                lateNote={lateNote}
+                chatFolder={workingDir}
                 onQuickOpen={openQuickOpen}
               />
             ) : activeDiff !== null ? (
@@ -3124,7 +3152,7 @@ export function ShellExplorerPage({
           open={quickOpen}
           onOpenChange={setQuickOpen}
           recent={recentFiles}
-          onOpenFile={openPinnedFile}
+          onOpenFile={openFoundFile}
         />
         {newWorkerBase !== null && root !== null ? (
           <NewWorkerDialog
