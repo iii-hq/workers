@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Agents write to each other** (`tech-specs/2026-12-agent-messages`):
+  `harness::tell` sends a message to the agent of another chat, in any harness and
+  account, and `harness::peers` lists the chats it can reach. An agent at work reads it
+  at its next step, a free one starts on it, and the reply comes back as a message.
+  Chats of one project write freely; between two projects, and to a chat that runs
+  without asking, the person is asked the first time, on the card held messages have.
+  A hand-off now calls such a message a teammate's, not a notification.
+
 - **A call made for a conversation while no turn makes it** (internal):
   `harness::outside::call|judge|asked|answer`, for the `widgets` worker, whose widgets are
   written by agents. The call is held to what the conversation itself may do: its policy
