@@ -55,12 +55,15 @@ impl BootHandle {
 
 /// `stay_loud`: questions of a chat keep their sound when its agent switches it off.
 pub fn start(iii: Arc<IIIClient>, stay_loud: bool) -> BootHandle {
+    let namespace = iii.namespace().unwrap_or_else(|| "default".into());
     let console = Console::new(iii_console_token::read);
-    let all = Notifications::new(Arc::new(EngineBus::new(iii.clone())), console, stay_loud);
+    let bus = Arc::new(EngineBus::new(iii.clone()));
+    let all = Notifications::new(bus, namespace, console, stay_loud);
     let mut functions = functions::register(&iii, &all);
     functions.push(register_session_deleted(&iii, &all));
 
     let mut tasks = JoinSet::new();
+    tasks.spawn(all.clone().tell_ways());
     tasks.spawn(async move { all.desk.tend().await });
     let deleted = Source::function(ON_DELETED_FN).capture([Capture::Output]);
     tasks.spawn(observe(iii, deleted, ON_SESSION_DELETED_FN));

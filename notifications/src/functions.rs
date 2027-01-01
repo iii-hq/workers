@@ -9,18 +9,24 @@ use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use tokio::sync::{Mutex, mpsc};
 
 use crate::bus::Bus;
 use crate::caller::Caller;
 use crate::chats::{Chat, Chats};
 use crate::console::{Console, Presented};
-use crate::decide::{Event, Outcome, Presence, Sending};
-use crate::desk::{Desk, now_ms};
+use crate::decide::{Event, Outcome, Presence, Sending, ToWay};
+use crate::desk::{Clock, Desk, now_ms};
 use crate::refusal::{PERSON_ONLY, Refusal, bad};
 use crate::settings::{Entry, How, Kept, Level, Said, SetBy, check_topic};
 use crate::titles;
+use crate::ways::Catalogue;
 use crate::wire::{Notification, OWN_TOPICS, Shows, Urgency};
 use crate::words::{self, MAX_TEXT, MAX_TITLE};
+
+mod ways;
+
+pub use ways::*;
 
 pub const SEND_FN: &str = "notifications::send";
 pub const WITHDRAW_FN: &str = "notifications::withdraw";
@@ -334,6 +340,11 @@ pub struct Notifications {
     stay_loud: bool,
     pub desk: Desk,
     chats: Chats,
+    catalogue: Catalogue,
+    /// Held while a way says that it is on.
+    hello: Mutex<()>,
+    /// Taken by [`Self::tell_ways`].
+    to_way: Mutex<Option<mpsc::UnboundedReceiver<ToWay>>>,
 }
 
 fn checked_id(name: &str, id: &str) -> Result<String, Refusal> {
@@ -372,12 +383,32 @@ fn print(of: &[&str]) -> String {
 }
 
 impl Notifications {
-    pub fn new(bus: Arc<dyn Bus>, console: Console, stay_loud: bool) -> Arc<Self> {
+    /// `namespace` is this worker's.
+    pub fn new(
+        bus: Arc<dyn Bus>,
+        namespace: String,
+        console: Console,
+        stay_loud: bool,
+    ) -> Arc<Self> {
+        Self::with_clock(bus, namespace, console, stay_loud, Arc::new(now_ms))
+    }
+
+    pub fn with_clock(
+        bus: Arc<dyn Bus>,
+        namespace: String,
+        console: Console,
+        stay_loud: bool,
+        clock: Clock,
+    ) -> Arc<Self> {
+        let (to_way, calls) = mpsc::unbounded_channel();
         Arc::new(Self {
             stay_loud,
             console,
-            desk: Desk::new(bus.clone()),
+            desk: Desk::new(bus.clone(), to_way, clock),
             chats: Chats::new(bus.clone()),
+            catalogue: Catalogue::new(bus.clone(), namespace),
+            hello: Mutex::default(),
+            to_way: Mutex::new(Some(calls)),
             bus,
         })
     }
@@ -763,6 +794,10 @@ impl Notifications {
 
     /// The settings of a chat go with it, and what is open about it.
     pub async fn chat_is_gone(&self, id: &str) -> Result<(), Refusal> {
+        // Of one that is gone, its project is known from before.
+        let chat = self.chats.look_up(id).await;
+        let settings = self.desk.settings().await?;
+        let off = !settings.verdict(Some(id), chat.project.as_deref(), None).on;
         self.chats.forget(id);
         let gone = Level::Chat(id.to_string());
         self.desk
@@ -773,6 +808,7 @@ impl Notifications {
             .await?;
         let gone = Event::ChatGone {
             session_id: id.to_string(),
+            off,
         };
         self.desk.step(gone).await.map(|_| ())
     }
@@ -890,6 +926,31 @@ pub fn register(iii: &IIIClient, all: &Arc<Notifications>) -> Vec<FunctionRef> {
         serve!(PRESENT_FN, PRESENT_DESCRIPTION, PresentRequest, present),
         serve!(SHOWN_FN, SHOWN_DESCRIPTION, ShownRequest, shown),
         serve!(CLOSE_FN, CLOSE_DESCRIPTION, IdRequest, close),
+        serve!(
+            WAYS_LIST_FN,
+            ways::WAYS_LIST_DESCRIPTION,
+            WaysListRequest,
+            ways_list
+        ),
+        serve!(
+            WAYS_SET_FN,
+            ways::WAYS_SET_DESCRIPTION,
+            WaysSetRequest,
+            ways_set
+        ),
+        serve!(
+            WAYS_QUIET_FN,
+            ways::WAYS_QUIET_DESCRIPTION,
+            WaysQuietRequest,
+            ways_quiet
+        ),
+        serve!(
+            WAYS_TEST_FN,
+            ways::WAYS_TEST_DESCRIPTION,
+            WaysListRequest,
+            ways_test
+        ),
+        event::<WaysChanged>(iii, ON_WAYS_CHANGED_FN, ways::ON_WAYS_CHANGED_DESCRIPTION),
         event::<Changed>(iii, ON_CHANGED_FN, ON_CHANGED_DESCRIPTION),
         event::<SettingsChanged>(iii, ON_SETTINGS_CHANGED_FN, ON_SETTINGS_CHANGED_DESCRIPTION),
     ]

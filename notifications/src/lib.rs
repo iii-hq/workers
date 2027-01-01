@@ -13,5 +13,6 @@ pub mod refusal;
 pub mod settings;
 pub mod store;
 pub mod titles;
+pub mod ways;
 pub mod wire;
 pub mod words;

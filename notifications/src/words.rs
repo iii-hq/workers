@@ -79,7 +79,8 @@ fn seen(text: &str) -> String {
 
 /// What keys look like: the ones with a known beginning, a password in an
 /// address, `key=value`, and long runs of mixed letters and digits. It cannot
-/// know every one; that a locked screen shows no words is what holds.
+/// know every one; that a locked screen and a way show no words of their own
+/// accord is what holds.
 static KEYS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
         r"-----BEGIN [A-Z ]*PRIVATE KEY.*",

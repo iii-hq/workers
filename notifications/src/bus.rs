@@ -27,6 +27,8 @@ pub struct Outgoing {
     pub function_id: String,
     pub payload: Value,
     pub metadata: Option<Value>,
+    /// Without one it is this worker's.
+    pub namespace: Option<String>,
     pub timeout: Duration,
 }
 
@@ -36,8 +38,15 @@ impl Outgoing {
             function_id: function_id.into(),
             payload,
             metadata: None,
+            namespace: None,
             timeout,
         }
+    }
+
+    /// Of a function that is looked for there and nowhere else.
+    pub fn in_namespace(mut self, namespace: String) -> Self {
+        self.namespace = Some(namespace);
+        self
     }
 
     pub fn with_metadata(mut self, metadata: Option<Value>) -> Self {
@@ -137,6 +146,9 @@ impl Bus for EngineBus {
             });
             if let Some(metadata) = call.metadata {
                 request = request.metadata(metadata);
+            }
+            if let Some(namespace) = call.namespace {
+                request = request.namespace(namespace);
             }
             self.iii.call(request).await
         })

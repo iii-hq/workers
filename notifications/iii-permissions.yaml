@@ -22,3 +22,6 @@ rules:
   # Another chat, a project or everything: the person, in the settings.
   - '!notifications::settings::set'
   - '!notifications::settings::questions'
+  # How the person is reached away from every console.
+  - '!notifications::ways::*'
+  - '!notifications::on-ways-changed'

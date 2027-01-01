@@ -3,37 +3,44 @@ use super::*;
 const T: i64 = 1_800_000_000_000;
 
 /// A state, and what came of the last step.
-struct Desk {
-    state: State,
-    now: i64,
-    actions: Vec<Action>,
-    outcome: Option<Outcome>,
+pub(in crate::decide) struct Desk {
+    pub(in crate::decide) state: State,
+    pub(in crate::decide) now: i64,
+    pub(in crate::decide) actions: Vec<Action>,
+    pub(in crate::decide) outcome: Option<Outcome>,
+    pub(in crate::decide) rules: Rules,
 }
 
 impl Desk {
-    fn new() -> Self {
+    pub(in crate::decide) fn new() -> Self {
         Self {
             state: State::default(),
             now: T,
             actions: Vec::new(),
             outcome: None,
+            rules: Rules::default(),
         }
     }
 
-    fn step(&mut self, event: Event) -> &mut Self {
+    pub(in crate::decide) fn step(&mut self, event: Event) -> &mut Self {
         let state = std::mem::take(&mut self.state);
-        let (state, actions, outcome) = decide(state, event, self.now);
+        let (state, actions, outcome) = decide(state, event, &self.rules, self.now);
         (self.state, self.actions, self.outcome) = (state, actions, outcome);
         self
     }
 
-    fn after(&mut self, ms: i64) -> &mut Self {
+    pub(in crate::decide) fn after(&mut self, ms: i64) -> &mut Self {
         self.now += ms;
         self
     }
 
     /// The device says that it is there, used `ago`, with `chats` on screen.
-    fn here(&mut self, device: &str, ago: Option<i64>, chats: &[&str]) -> &mut Self {
+    pub(in crate::decide) fn here(
+        &mut self,
+        device: &str,
+        ago: Option<i64>,
+        chats: &[&str],
+    ) -> &mut Self {
         self.step(Event::Present(Presence {
             device: device.into(),
             used_ago: ago,
@@ -42,12 +49,12 @@ impl Desk {
         }))
     }
 
-    fn send(&mut self, key: &str, urgency: Urgency) -> &mut Self {
+    pub(in crate::decide) fn send(&mut self, key: &str, urgency: Urgency) -> &mut Self {
         self.step(Event::Send(about(key, urgency)))
     }
 
     /// The device that was asked to ring says that it showed it.
-    fn confirm(&mut self) -> &mut Self {
+    pub(in crate::decide) fn confirm(&mut self) -> &mut Self {
         let (device, it) = self.rung().expect("somebody rings");
         self.step(Event::Shown {
             device,
@@ -56,7 +63,7 @@ impl Desk {
         })
     }
 
-    fn rung(&self) -> Option<(String, Notification)> {
+    pub(in crate::decide) fn rung(&self) -> Option<(String, Notification)> {
         self.actions.iter().find_map(|action| match action {
             Action::Show {
                 notification,
@@ -67,23 +74,23 @@ impl Desk {
         })
     }
 
-    fn ringing(&self) -> Option<String> {
+    pub(in crate::decide) fn ringing(&self) -> Option<String> {
         self.rung().map(|(device, _)| device)
     }
 
-    fn taken_back(&self) -> usize {
+    pub(in crate::decide) fn taken_back(&self) -> usize {
         let back = |action: &&Action| matches!(action, Action::TakeBack { .. });
         self.actions.iter().filter(back).count()
     }
 
-    fn restart(&mut self) -> &mut Self {
+    pub(in crate::decide) fn restart(&mut self) -> &mut Self {
         let stored = serde_json::to_value(&self.state).unwrap();
         self.state = serde_json::from_value(stored).unwrap();
         self.step(Event::Restarted)
     }
 }
 
-fn withdraw(key: &str) -> Event {
+pub(in crate::decide) fn withdraw(key: &str) -> Event {
     Event::Withdraw {
         key: key.into(),
         sender: "me".into(),
@@ -92,14 +99,14 @@ fn withdraw(key: &str) -> Event {
 }
 
 /// As the harness tells of what stands in the chat.
-fn own(key: &str, urgency: Urgency) -> Event {
+pub(in crate::decide) fn own(key: &str, urgency: Urgency) -> Event {
     Event::Send(Sending {
         topic: Some("needs-you".into()),
         ..about(key, urgency)
     })
 }
 
-fn about(key: &str, urgency: Urgency) -> Sending {
+pub(in crate::decide) fn about(key: &str, urgency: Urgency) -> Sending {
     Sending {
         key: key.into(),
         sender: "me".into(),
@@ -543,6 +550,7 @@ fn a_chat_takes_its_own_with_it() {
     }));
     desk.step(Event::ChatGone {
         session_id: "c".into(),
+        off: false,
     });
     let left = desk.state.open();
     assert_eq!((left.len(), left[0].id.as_str()), (1, "id-b"));

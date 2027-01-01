@@ -11,6 +11,8 @@
 //! forgotten with the process: after a restart nobody counts as there until they
 //! say so.
 //!
+//! With nobody at a device it goes to the person's way, if one is on ([`line`]).
+//!
 //! The rules for the devices are those of the harness's notices (#2946).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,8 +21,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::wire::{Notification, Shows, Urgency};
 
+mod line;
 mod route;
 
+use line::Line;
+pub use line::{MOST_LINES, Op, Reached, Rules, ToWay};
 use route::Device;
 
 /// How long a console has to say that it showed one.
@@ -81,6 +86,8 @@ pub enum Event {
     /// The chat was deleted, and what is open about it goes.
     ChatGone {
         session_id: String,
+        /// It was off, so the way hears no more of it.
+        off: bool,
     },
     /// The person closed it on a device.
     Close {
@@ -92,6 +99,13 @@ pub enum Event {
         device: String,
         id: String,
         revision: u64,
+    },
+    /// What became of a [`ToWay`].
+    Way {
+        id: String,
+        op: Op,
+        revision: u64,
+        reached: Reached,
     },
     /// The worker started again.
     Restarted,
@@ -123,6 +137,7 @@ pub enum Action {
         id: String,
         revision: u64,
     },
+    Way(ToWay),
 }
 
 /// What a sender is told.
@@ -168,6 +183,12 @@ pub(super) struct Open {
     pub shown: BTreeMap<String, i64>,
     /// Its chat is on screen: when to look whether anybody reacted.
     pub look_at: Option<i64>,
+    /// When the person's way is next, if nobody reacts.
+    #[serde(default)]
+    pub way_due: Option<i64>,
+    /// The news that the way was told of.
+    #[serde(default)]
+    pub told_way: Option<u64>,
 }
 
 /// One that is over, so that the same one does not ring again.
@@ -189,6 +210,15 @@ pub struct State {
     over: BTreeMap<String, Over>,
     /// When there was a sound, by who made it: see [`lanes`].
     pub(super) sounds: BTreeMap<String, Vec<i64>>,
+    /// What the person's way is to be told, by the notification's id. One that is
+    /// over stays until it was taken back there.
+    lines: BTreeMap<String, Line>,
+    /// When this process began.
+    #[serde(skip)]
+    began: i64,
+    /// Of the step that is going on.
+    #[serde(skip)]
+    rules: Rules,
     #[serde(skip)]
     devices: Devices,
 }
@@ -206,14 +236,22 @@ impl PartialEq for Devices {
 /// What `event` at `now` (epoch ms) makes of `state`, what to do about it, in
 /// this order, and for a [`Event::Send`] what to answer. Whatever was due by
 /// then happens too.
-pub fn decide(mut state: State, event: Event, now: i64) -> (State, Vec<Action>, Option<Outcome>) {
+pub fn decide(
+    mut state: State,
+    event: Event,
+    rules: &Rules,
+    now: i64,
+) -> (State, Vec<Action>, Option<Outcome>) {
     let mut actions = Vec::new();
+    state.rules = rules.clone();
     if now < state.clock {
         state.set_back(state.clock - now);
     }
     state.clock = now;
     let outcome = state.hear(event, now, &mut actions);
     state.what_is_due(now, &mut actions);
+    state.ways_due(now, &mut actions);
+    state.rules = Rules::default();
     (state, actions, outcome)
 }
 
@@ -274,6 +312,7 @@ impl State {
     pub fn with_devices_of(self, before: Self) -> Self {
         Self {
             devices: before.devices,
+            began: before.began,
             ..self
         }
     }
@@ -284,11 +323,13 @@ impl State {
             [
                 open.asked.as_ref().map(|asked| asked.until),
                 open.look_at,
+                open.way_due,
                 (open.notification.urgency != Urgency::Urgent)
                     .then_some(open.notification.at_ms + DAY_MS),
             ]
         });
-        of_open.flatten().min()
+        let of_lines = self.lines.values().filter_map(Line::due);
+        of_open.flatten().chain(of_lines).min()
     }
 
     /// The clock was set back by `by`, and every time that is kept goes with it.
@@ -300,10 +341,13 @@ impl State {
             open.notification.at_ms -= by;
             let waits = open.asked.as_mut().map(|asked| &mut asked.until);
             let waits = waits.into_iter().chain(open.look_at.as_mut());
+            let waits = waits.chain(open.way_due.as_mut());
             for at in waits.chain(open.shown.values_mut()) {
                 *at -= by;
             }
         }
+        self.began -= by;
+        self.lines.values_mut().for_each(|line| line.set_back(by));
         let over = self.over.values_mut().map(|over| &mut over.at);
         for at in over.chain(self.sounds.values_mut().flatten()) {
             *at -= by;
@@ -313,6 +357,19 @@ impl State {
     pub(super) fn bump(&mut self, now: i64) -> u64 {
         self.revision = (self.revision + 1).max(u64::try_from(now).unwrap_or(0));
         self.revision
+    }
+
+    /// This process has read it from disk. Nothing that is due is done yet.
+    pub fn begin(&mut self, now: i64) {
+        if now < self.clock {
+            self.set_back(self.clock - now);
+            self.clock = now;
+        }
+        self.ways_restarted(now);
+        // One that was asked gets its time to say so once more.
+        for asked in self.open.iter_mut().filter_map(|open| open.asked.as_mut()) {
+            asked.until = asked.until.max(now + SHOWN_MS);
+        }
     }
 
     fn hear(&mut self, event: Event, now: i64, actions: &mut Vec<Action>) -> Option<Outcome> {
@@ -331,7 +388,10 @@ impl State {
                 self.over.remove(&key);
                 return Some(Outcome::Withdrawn);
             }
-            Event::ChatGone { session_id } => {
+            Event::ChatGone { session_id, off } => {
+                if off {
+                    self.drop_lines_of(&session_id);
+                }
                 for at in (0..self.open.len()).rev() {
                     if self.open[at].notification.session_id.as_ref() == Some(&session_id) {
                         self.close(at, now, actions);
@@ -350,12 +410,13 @@ impl State {
                 id,
                 revision,
             } => self.shown(device, &id, revision, now),
-            Event::Restarted => {
-                // One that was asked gets its time to say so once more.
-                for asked in self.open.iter_mut().filter_map(|open| open.asked.as_mut()) {
-                    asked.until = asked.until.max(now + SHOWN_MS);
-                }
-            }
+            Event::Way {
+                id,
+                op,
+                revision,
+                reached,
+            } => self.way_answered(&id, (op, revision), reached, now, actions),
+            Event::Restarted => self.begin(now),
             Event::Tick => {}
         }
         None
@@ -417,6 +478,8 @@ impl State {
             asks: BTreeMap::new(),
             shown: BTreeMap::new(),
             look_at: None,
+            way_due: None,
+            told_way: None,
         });
         self.tell(self.open.len() - 1, now, actions)
     }
@@ -463,6 +526,7 @@ impl State {
         open.rang = false;
         open.asked = None;
         open.look_at = None;
+        open.way_due = None;
         open.tried.clear();
         open.asks.clear();
         open.shown.clear();
@@ -474,6 +538,8 @@ impl State {
         match open.look_at {
             Some(_) => Outcome::Seen,
             None if open.rang || open.asked.is_some() => Outcome::Told,
+            // Asked of the way, which says soon whether it took it.
+            None if open.told_way == Some(open.notification.news) => Outcome::Told,
             None => Outcome::Waiting,
         }
     }
@@ -519,6 +585,7 @@ impl State {
             self.over.remove(&oldest);
         }
         let revision = self.bump(now);
+        self.take_back_from_way(&open.notification.id, revision, now);
         if open.out {
             actions.push(Action::TakeBack {
                 id: open.notification.id,

@@ -339,3 +339,72 @@ async fn the_consoles_token_is_in_no_state_no_log_and_no_trace() {
         }
     }
 }
+
+/// A way of another worker, as the engine's catalogue has it.
+async fn a_way(live: &Live, worker: &str) -> (Arc<IIIClient>, Arc<Mutex<Vec<Value>>>) {
+    let iii = live.connect(worker).await;
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let hears = told.clone();
+    iii.register_function(
+        "my-phone::tell",
+        RegisterFunction::new(move |call: Value| {
+            hears.lock().unwrap().push(call);
+            Ok::<_, Error>(json!({ "result": "sent" }))
+        })
+        .metadata(json!({ "notification_way": { "name": "My phone" }, "internal": true }))
+        .observable(false),
+    );
+    (iii, told)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_way_is_found_says_hello_and_belongs_to_one_worker() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let mac = Console::open(&live, "mac").await;
+    a_chat(&mac.iii);
+    let (phone, told) = a_way(&live, "phone").await;
+    let list = async || {
+        let list = call(&mac.iii, "notifications::ways::list", json!({})).await;
+        list.unwrap_or_default()
+    };
+    live.until("it is offered", async || {
+        list().await["offered"][0]["worker"] == "phone"
+    })
+    .await;
+    let on = json!({ "on": true, "function_id": "my-phone::tell" });
+    let refused = call_as_agent(&mac.iii, "notifications::ways::set", on.clone()).await;
+    assert!(
+        matches!(refused, Err(Error::Remote { code, .. }) if code == "NOTIFICATIONS_PERSON_ONLY")
+    );
+    let answer = call(&mac.iii, "notifications::ways::set", on)
+        .await
+        .unwrap();
+    assert_eq!(answer["sent"], "sent", "{answer}");
+    let tested = call(&mac.iii, "notifications::ways::test", json!({})).await;
+    assert_eq!(tested.unwrap()["sent"], "sent");
+    let kinds: Vec<Value> = told
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|it| it["kind"].clone())
+        .collect();
+    assert_eq!(kinds, ["hello", "test"]);
+
+    // Its worker is gone, and another one answers under the same function.
+    phone.shutdown();
+    drop(phone);
+    live.until("it is gone", async || list().await["offered"] == json!([]))
+        .await;
+    let (_other, told) = a_way(&live, "somebody").await;
+    live.until("another one offers it", async || {
+        list().await["offered"][0]["worker"] == "somebody"
+    })
+    .await;
+    let tested = call(&mac.iii, "notifications::ways::test", json!({})).await;
+    assert_eq!(tested.unwrap()["sent"], "refused");
+    assert!(list().await.get("on").is_none(), "it is off");
+    assert_eq!(*told.lock().unwrap(), Vec::<Value>::new());
+}

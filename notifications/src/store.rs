@@ -13,12 +13,13 @@ const PREFIX: &str = "notifications";
 const SCOPE: &str = "notifications";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// One of the two documents.
+/// One of the documents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Doc {
     /// What is open, and what is over.
     Open,
     Settings,
+    Ways,
 }
 
 impl Doc {
@@ -26,6 +27,7 @@ impl Doc {
         match self {
             Self::Open => "open",
             Self::Settings => "settings",
+            Self::Ways => "ways",
         }
     }
 }

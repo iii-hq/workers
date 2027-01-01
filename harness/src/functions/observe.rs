@@ -586,6 +586,11 @@ const NOTIFICATIONS_PERSONS: &[&str] = &[
     "notifications::on-changed",
     "notifications::on-settings-changed",
     "notifications::on-session-deleted",
+    "notifications::ways::list",
+    "notifications::ways::set",
+    "notifications::ways::quiet",
+    "notifications::ways::test",
+    "notifications::on-ways-changed",
 ];
 
 /// Agent calls carry the harness worker's authority. Private state accessors

@@ -120,7 +120,7 @@ impl State {
 
     /// Not more than the person can bear: something that goes round and round
     /// is shown each time, and heard now and then.
-    fn may_sound(&self, at: usize, now: i64) -> bool {
+    pub(super) fn may_sound(&self, at: usize, now: i64) -> bool {
         lanes(&self.open[at].notification)
             .iter()
             .all(|(lane, most)| {
@@ -139,23 +139,50 @@ impl State {
             })
     }
 
-    /// The device in use, else the one used last, which did not fail to say that
+    /// The one used last, of all or of those in use, which did not fail to say that
     /// it showed this one.
-    fn way(&self, at: usize, now: i64) -> Option<String> {
+    fn device(&self, at: usize, now: i64, in_use: bool) -> Option<String> {
         let tried = &self.open[at].tried;
-        let last_used = |in_use: bool| {
-            let devices = self.devices.0.iter().filter(|(id, device)| {
-                device.does_something() && !tried.contains(*id) && (!in_use || device.in_use(now))
-            });
-            let last = devices.max_by_key(|(_, device)| device.used_at);
-            last.map(|(id, _)| id.clone())
-        };
-        last_used(true).or_else(|| last_used(false))
+        let devices = self.devices.0.iter().filter(|(id, device)| {
+            device.does_something() && !tried.contains(*id) && (!in_use || device.in_use(now))
+        });
+        let last = devices.max_by_key(|(_, device)| device.used_at);
+        last.map(|(id, _)| id.clone())
     }
 
-    /// Have one of them make the sound.
+    pub(super) fn is_one_in_use(&self, at: usize, now: i64) -> bool {
+        self.device(at, now, true).is_some()
+    }
+
+    /// Have the device in use make the sound; with none in use the person's way,
+    /// if one is on; else the device that was used last.
     pub(super) fn ring(&mut self, at: usize, now: i64, actions: &mut Vec<Action>) {
-        let device = self.way(at, now);
+        let in_use = self.device(at, now, true);
+        if in_use.is_none() && self.goes_to_way(at, now) {
+            return self.show_silently(at, actions);
+        }
+        let device = in_use.or_else(|| self.device(at, now, false));
+        self.ring_on(at, device, now, actions);
+    }
+
+    /// The same without the way.
+    pub(super) fn ring_last_used(&mut self, at: usize, now: i64, actions: &mut Vec<Action>) {
+        let device = self.device(at, now, false);
+        self.ring_on(at, device, now, actions);
+    }
+
+    pub(super) fn count_sound(&mut self, at: usize, now: i64) {
+        for (lane, _) in lanes(&self.open[at].notification) {
+            self.sounds.entry(lane).or_default().push(now);
+        }
+    }
+
+    fn ring_on(&mut self, at: usize, device: Option<String>, now: i64, actions: &mut Vec<Action>) {
+        if device.is_some() {
+            self.way_is_not_needed(at);
+            self.way_is_next(at, now);
+            self.count_sound(at, now);
+        }
         let open = &mut self.open[at];
         open.out = true;
         open.look_at = None;
@@ -165,9 +192,6 @@ impl State {
                 device: device.clone(),
                 until: now + SHOWN_MS,
             });
-            for (lane, _) in lanes(&open.notification) {
-                self.sounds.entry(lane).or_default().push(now);
-            }
         }
         // One that nobody makes a sound for is shown wherever it can be.
         let all = open.notification.urgency == Urgency::Urgent || device.is_none();
@@ -180,12 +204,13 @@ impl State {
     }
 
     pub(super) fn shown(&mut self, device: String, id: &str, revision: u64, now: i64) {
-        let Some(open) = self.open.iter_mut().find(|open| {
+        let Some(at) = self.open.iter().position(|open| {
             let it = &open.notification;
             it.id == id && (it.news..=it.revision).contains(&revision)
         }) else {
             return;
         };
+        let open = &mut self.open[at];
         // It is there after all, however late that is said.
         let is_late = open.tried.remove(&device);
         open.asks.remove(&device);
@@ -197,6 +222,11 @@ impl State {
         {
             open.rang = true;
             open.asked = None;
+            open.shown.insert(device, now);
+            if is_late {
+                self.way_is_not_needed(at);
+            }
+            return;
         }
         open.shown.insert(device, now);
     }
@@ -256,6 +286,8 @@ impl State {
             return self.close(at, now, actions);
         }
         // No need to ring any more.
+        self.way_is_not_needed(at);
+        let open = &mut self.open[at];
         open.rang = true;
         open.asked = None;
         if open.look_at.take().is_some() {
@@ -285,7 +317,13 @@ impl State {
             if !open.out || open.rang || open.asked.is_some() || asks >= MOST_ASKS {
                 continue;
             }
+            if self.is_on_its_way(at) {
+                // It may be ringing there at this moment.
+                continue;
+            }
             if sounded {
+                self.way_is_not_needed(at);
+                let open = &mut self.open[at];
                 open.rang = true;
                 open.everywhere = true;
                 actions.push(Action::Show {
@@ -295,7 +333,8 @@ impl State {
                 });
             } else {
                 self.ring(at, now, actions);
-                sounded = true;
+                // Not when it goes to the way: the others wait for their turn.
+                sounded = self.open[at].asked.is_some();
             }
         }
     }

@@ -14,7 +14,12 @@ const FREE: [&str; 5] = [
     "notifications::settings::get",
     "notifications::chat::set",
 ];
-const REFUSED: [&str; 9] = [
+const REFUSED: [&str; 14] = [
+    "notifications::ways::list",
+    "notifications::ways::set",
+    "notifications::ways::quiet",
+    "notifications::ways::test",
+    "notifications::on-ways-changed",
     "notifications::settings::questions",
     "notifications::settings::set",
     "notifications::on-settings-changed",

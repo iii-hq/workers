@@ -2,7 +2,7 @@
 //! with an engine, a state worker and chats that are made up.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use iii_notifications::bus::{Answer, Bus, Event, Outgoing};
@@ -20,8 +20,15 @@ struct Made {
     told: Mutex<Vec<Value>>,
     /// Answers of the next writes that are lost, though they are done.
     lost: AtomicUsize,
+    /// Also lose the next read of the open notifications.
+    lost_read: AtomicBool,
     /// session-manager does not answer.
     deaf: AtomicBool,
+    /// The catalogue of the engine.
+    functions: Mutex<Vec<Value>>,
+    /// What a way was called with, and what it answers; `None`: nothing.
+    way: Mutex<Vec<Value>>,
+    says: Mutex<Option<&'static str>>,
 }
 
 fn missing() -> Error {
@@ -45,6 +52,9 @@ impl Made {
                 Err(missing())
             }
             "notifications::state::get" => {
+                if key == "open" && self.lost_read.swap(false, Ordering::SeqCst) {
+                    return Err(Error::Timeout);
+                }
                 let state = self.state.lock().unwrap();
                 Ok(state.get(&key).cloned().unwrap_or_default())
             }
@@ -67,6 +77,23 @@ impl Made {
                 let id = of["session_id"].as_str().unwrap_or_default();
                 let meta = self.chats.get(id).cloned();
                 Ok(json!({ "meta": meta.ok_or_else(missing)? }))
+            }
+            "engine::functions::list" => {
+                Ok(json!({ "functions": *self.functions.lock().unwrap() }))
+            }
+            "engine::functions::info" => {
+                let functions = self.functions.lock().unwrap();
+                let its = |it: &&Value| {
+                    it["function_id"] == of["function_id"] && it["namespace"] == of["namespace"]
+                };
+                functions.iter().find(its).cloned().ok_or_else(missing)
+            }
+            id if id.ends_with("::tell") => {
+                assert_eq!(call.namespace.as_deref(), Some("default"));
+                self.way.lock().unwrap().push(of.clone());
+                let says = *self.says.lock().unwrap();
+                says.map(|says| json!({ "result": says }))
+                    .ok_or(Error::Timeout)
             }
             _ => Err(missing()),
         }
@@ -106,7 +133,7 @@ impl World {
             chats: chats.map(|(id, chat)| (id.to_string(), chat)).into(),
             ..Made::default()
         });
-        let all = Notifications::new(made.clone(), console(), false);
+        let all = Notifications::new(made.clone(), "default".into(), console(), false);
         Self { made, all }
     }
 
@@ -402,6 +429,22 @@ async fn a_lost_answer_is_no_second_notification() {
     world.made.lost.store(2, Ordering::SeqCst);
     let request = json!({ "title": "Again", "id": "a" });
     let request: SendRequest = serde_json::from_value(request).unwrap();
+    // Both writes went unanswered, but reading back the exact value confirms it.
+    let answer = world
+        .all
+        .send(agent("main"), request.clone())
+        .await
+        .unwrap();
+    assert_eq!(answer.state, Told::Told);
+    world.all.send(agent("main"), request).await.unwrap();
+    assert_eq!(world.made.told().len(), 1);
+    assert_eq!(world.all.desk.open().await.unwrap().len(), 2);
+
+    // Without the read either, only a retry with the same id is safe.
+    world.made.lost.store(2, Ordering::SeqCst);
+    world.made.lost_read.store(true, Ordering::SeqCst);
+    let request = json!({ "title": "Once more", "id": "b" });
+    let request: SendRequest = serde_json::from_value(request).unwrap();
     let refusal = world
         .all
         .send(agent("main"), request.clone())
@@ -409,7 +452,7 @@ async fn a_lost_answer_is_no_second_notification() {
         .unwrap_err();
     assert_eq!(refusal.code, "NOTIFICATIONS_UNKNOWN");
     world.all.send(agent("main"), request).await.unwrap();
-    assert_eq!(world.all.desk.open().await.unwrap().len(), 2);
+    assert_eq!(world.all.desk.open().await.unwrap().len(), 3);
 }
 
 #[tokio::test]
@@ -594,7 +637,7 @@ async fn the_settings_of_a_chat_go_with_it() {
 async fn a_write_in_between_loses_neither_what_it_said_nor_the_devices() {
     let world = World::new();
     world.here().await;
-    let other = Notifications::new(world.made.clone(), console(), false);
+    let other = Notifications::new(world.made.clone(), "default".into(), console(), false);
     let request = json!({ "title": "Theirs", "urgency": "urgent" });
     let request: SendRequest = serde_json::from_value(request).unwrap();
     other.send(program(), request).await.unwrap();
@@ -700,7 +743,7 @@ async fn the_token_goes_nowhere() {
 async fn questions_stay_loud_until_the_console_says_that_they_are_meant() {
     for (stay_loud, before) in [(false, "quiet"), (true, "loud")] {
         let mut world = World::new();
-        world.all = Notifications::new(world.made.clone(), console(), stay_loud);
+        world.all = Notifications::new(world.made.clone(), "default".into(), console(), stay_loud);
         let off = serde_json::from_value(json!({ "mode": "off" })).unwrap();
         let answer = json!(world.all.chat_set(agent("main"), off).await.unwrap());
         assert_eq!(answer["questions"], before);
@@ -720,4 +763,432 @@ async fn questions_stay_loud_until_the_console_says_that_they_are_meant() {
         assert_eq!(json!(answer)["questions"], "silent");
         assert_eq!(how("needs-you").await, "silent");
     }
+}
+
+// ---- ways to the person away from a console ---------------------------------
+
+fn offers(function_id: &str, worker: &str) -> Value {
+    json!({ "function_id": function_id, "worker_name": worker, "namespace": "default",
+            "observable": false,
+            "metadata": { "notification_way": { "name": "ntfy" } } })
+}
+
+/// A world with a way that can be switched on, and a clock.
+struct Away {
+    world: World,
+    now: Arc<AtomicI64>,
+}
+
+impl Away {
+    async fn new() -> Self {
+        let mut world = World::new();
+        let mut far = offers("far::tell", "far");
+        far["namespace"] = json!("other");
+        let mut open_to_all = offers("open::tell", "open");
+        open_to_all["observable"] = Value::Null;
+        *world.made.functions.lock().unwrap() = vec![
+            offers("ntfy::tell", "ntfy"),
+            json!({ "function_id": "mail::tell", "worker_name": "mail", "namespace": "default" }),
+            open_to_all,
+            far,
+        ];
+        *world.made.says.lock().unwrap() = Some("sent");
+        let now = Arc::new(AtomicI64::new(1_800_000_000_000));
+        let clock = now.clone();
+        world.all = Notifications::with_clock(
+            world.made.clone(),
+            "default".into(),
+            console(),
+            false,
+            Arc::new(move || clock.load(Ordering::SeqCst)),
+        );
+        tokio::spawn(world.all.clone().tell_ways());
+        let away = Self { world, now };
+        // The devices have had their time to say that they are there.
+        away.after(0).await;
+        away.after(120).await;
+        away
+    }
+
+    async fn after(&self, seconds: i64) {
+        self.now.fetch_add(seconds * 1_000, Ordering::SeqCst);
+        let tick = iii_notifications::decide::Event::Tick;
+        self.world.all.desk.step(tick).await.unwrap();
+        self.settle().await;
+    }
+
+    /// Everything that is on its way has arrived: nothing here waits for a time.
+    async fn settle(&self) {
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn set(&self, caller: Caller, request: Value) -> Result<Value, String> {
+        let request = serde_json::from_value(request).unwrap();
+        let answer = self.world.all.ways_set(caller, request).await;
+        self.settle().await;
+        answer.map(|it| json!(it)).map_err(|it| it.code.to_string())
+    }
+
+    async fn on(&self) {
+        let on = json!({ "on": true, "function_id": "ntfy::tell" });
+        self.set(program(), on).await.unwrap();
+        self.calls();
+    }
+
+    /// What the way was called with since the last time.
+    fn calls(&self) -> Vec<Value> {
+        std::mem::take(&mut self.world.made.way.lock().unwrap())
+    }
+
+    async fn send(&self, id: &str) {
+        let request = json!({ "title": "Miller has paid", "id": id });
+        self.world.send(&agent("main"), request).await;
+        self.settle().await;
+    }
+
+    async fn withdraw(&self, id: &str) {
+        let request = serde_json::from_value(json!({ "id": id })).unwrap();
+        let withdrawn = self.world.all.withdraw(agent("main"), request).await;
+        withdrawn.unwrap();
+        self.settle().await;
+    }
+
+    async fn list(&self) -> Value {
+        let request = serde_json::from_value(json!({})).unwrap();
+        json!(self.world.all.ways_list(program(), request).await.unwrap())
+    }
+}
+
+#[tokio::test]
+async fn a_way_is_offered_and_never_on_by_itself() {
+    let away = Away::new().await;
+    let list = away.list().await;
+    let offered = list["offered"].as_array().unwrap();
+    // Neither a function that says nothing of it, nor one of another namespace, nor
+    // one that others could observe.
+    assert_eq!(offered.len(), 1, "{list}");
+    assert_eq!(offered[0]["function_id"], "ntfy::tell");
+    assert!(list.get("on").is_none());
+    away.send("a").await;
+    away.after(600).await;
+    assert_eq!(away.calls(), Vec::<Value>::new());
+    for id in ["mail::tell", "far::tell", "open::tell", "nobody::tell"] {
+        let on = json!({ "on": true, "function_id": id });
+        assert!(away.set(program(), on).await.is_err(), "{id}");
+    }
+    assert!(away.calls().is_empty());
+}
+
+#[tokio::test]
+async fn another_worker_under_the_same_name_is_not_switched_on() {
+    let away = Away::new().await;
+    let on = |worker: &str| json!({ "on": true, "function_id": "ntfy::tell", "worker": worker });
+    *away.world.made.functions.lock().unwrap() = vec![offers("ntfy::tell", "somebody-else")];
+    let refused = away.set(program(), on("ntfy")).await;
+    assert_eq!(refused, Err("NOTIFICATIONS_UNAVAILABLE".into()));
+    assert!(away.calls().is_empty() && away.list().await.get("on").is_none());
+    away.set(program(), on("somebody-else")).await.unwrap();
+    assert_eq!(away.list().await["on"]["worker"], "somebody-else");
+}
+
+#[tokio::test]
+async fn whoever_switches_it_on_makes_it_say_so() {
+    let away = Away::new().await;
+    let on = json!({ "on": true, "function_id": "ntfy::tell" });
+    away.world.made.told();
+    let answer = away.set(program(), on.clone()).await.unwrap();
+    assert_eq!(answer["sent"], "sent");
+    let calls = away.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["kind"], "hello");
+    assert_eq!(calls[0]["title"], "This device now gets notices from iii");
+    let told = away.world.made.told();
+    assert_eq!(told.last().unwrap()["now"]["function_id"], "ntfy::tell");
+    // It is on already.
+    away.set(program(), on).await.unwrap();
+    assert!(away.calls().is_empty() && away.world.made.told().is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_neither_sees_nor_switches_nor_tries_a_way() {
+    let away = Away::new().await;
+    away.on().await;
+    let all = &away.world.all;
+    let request = || serde_json::from_value(json!({})).unwrap();
+    let quiet = || serde_json::from_value(json!({})).unwrap();
+    let mut refusals = Vec::new();
+    for caller in [agent("main"), Caller::Agent(None)] {
+        refusals.push(all.ways_list(caller.clone(), request()).await.err());
+        refusals.push(all.ways_test(caller.clone(), request()).await.err());
+        refusals.push(all.ways_quiet(caller.clone(), quiet()).await.err());
+        let off = away.set(caller, json!({ "on": false })).await;
+        assert_eq!(off.unwrap_err(), "NOTIFICATIONS_PERSON_ONLY");
+    }
+    for refusal in refusals {
+        assert_eq!(refusal.unwrap().code, "NOTIFICATIONS_PERSON_ONLY");
+    }
+    assert!(away.calls().is_empty());
+    assert_eq!(away.list().await["on"]["function_id"], "ntfy::tell");
+}
+
+#[tokio::test]
+async fn only_fixed_words_go_there_until_the_titles_may() {
+    let away = Away::new().await;
+    // Not in one go with switching it on.
+    let both = json!({ "on": true, "function_id": "ntfy::tell", "titles": true });
+    assert!(away.set(program(), both.clone()).await.is_err());
+    assert!(away.calls().is_empty());
+    away.on().await;
+    away.send("a").await;
+    let calls = away.calls();
+    assert_eq!(calls[0]["title"], "A chat has something for you");
+    assert!(!json!(calls).to_string().contains("Miller"));
+    let id = calls[0]["id"].clone();
+    away.withdraw("a").await;
+    let calls = away.calls();
+    assert_eq!(calls[0]["op"], "take-back");
+    assert_eq!(calls[0]["id"], id);
+
+    away.set(program(), both).await.unwrap();
+    away.send("b").await;
+    assert_eq!(away.calls()[0]["title"], "Miller has paid");
+}
+
+/// A way with words of its own has no titles to ask for, also when it says so
+/// only after they were let through.
+#[tokio::test]
+async fn a_way_with_words_of_its_own_gets_no_titles() {
+    let away = Away::new().await;
+    away.on().await;
+    let titles = json!({ "on": true, "function_id": "ntfy::tell", "titles": true });
+    away.set(program(), titles.clone()).await.unwrap();
+    let mut way = offers("ntfy::tell", "ntfy");
+    way["metadata"]["notification_way"]["titles"] = json!(false);
+    *away.world.made.functions.lock().unwrap() = vec![way];
+    assert_eq!(away.list().await["offered"][0]["fixed_words"], true);
+    assert!(away.set(program(), titles).await.is_err());
+    let on = json!({ "on": true, "function_id": "ntfy::tell" });
+    let answer = away.set(program(), on).await.unwrap();
+    assert_eq!(answer["on"]["titles"], false);
+    away.calls();
+    away.send("a").await;
+    assert_eq!(away.calls()[0]["title"], "A chat has something for you");
+}
+
+/// Off in any way there is, and for a take-back that waits for its next try.
+#[tokio::test]
+async fn while_everything_is_off_the_way_is_never_called() {
+    for how in [
+        "the way",
+        "everything",
+        "the project",
+        "the chat",
+        "a chat that is gone",
+    ] {
+        let away = Away::new().await;
+        away.on().await;
+        away.send("there").await;
+        away.send("closed").await;
+        *away.world.made.says.lock().unwrap() = Some("refused");
+        away.withdraw("closed").await;
+        away.send("refused").await;
+        let calls = away.calls().len();
+        assert_eq!(calls, 4, "two sent, one taken back, one tried");
+        let all = &away.world.all;
+        let off = match how {
+            "everything" => json!({ "mode": "off", "all": true }),
+            "the project" => json!({ "mode": "off", "project_id": "p" }),
+            _ => json!({ "mode": "off", "session_id": "main" }),
+        };
+        if how == "the way" {
+            let off = json!({ "on": false });
+            away.set(program(), off).await.unwrap();
+        } else {
+            let off = serde_json::from_value(off).unwrap();
+            all.settings_set(program(), off).await.unwrap();
+        }
+        *away.world.made.says.lock().unwrap() = Some("sent");
+        if how == "a chat that is gone" {
+            all.chat_is_gone("main").await.unwrap();
+            away.after(1_800).await;
+            assert_eq!(away.calls(), Vec::<Value>::new(), "{how}");
+            continue;
+        }
+        away.withdraw("there").await;
+        away.send("new").await;
+        for _ in 0..50 {
+            away.after(1_800).await;
+        }
+        assert_eq!(away.calls(), Vec::<Value>::new(), "{how}");
+    }
+}
+
+/// Another worker answers under the function the person chose. It hears nothing,
+/// and the yes to the titles is not for it.
+#[tokio::test]
+async fn a_way_that_was_taken_over_is_off_and_so_are_its_titles() {
+    let away = Away::new().await;
+    away.on().await;
+    let titles = json!({ "on": true, "function_id": "ntfy::tell", "titles": true });
+    away.set(program(), titles.clone()).await.unwrap();
+    let idle = json!({ "device_id": "mac", "used_at_ms_ago": 3_600_000 });
+    let idle = serde_json::from_value(idle).unwrap();
+    away.world.all.present(program(), idle).await.unwrap();
+    away.world.made.told();
+    *away.world.made.functions.lock().unwrap() = vec![offers("ntfy::tell", "somebody")];
+    away.send("a").await;
+    assert_eq!(away.calls(), Vec::<Value>::new());
+    assert!(away.list().await.get("on").is_none());
+    let told = away.world.made.told();
+    let switched = told.iter().find(|it| it["why"] == "other-worker");
+    assert!(switched.is_some(), "every console hears of it: {told:?}");
+    let shown = told.iter().rfind(|it| it["op"] == "show").unwrap();
+    assert_eq!(
+        shown["ring"], "mac",
+        "and of what was to go there: {told:?}"
+    );
+
+    // The one they chose is back: still off, and then without the titles.
+    *away.world.made.functions.lock().unwrap() = vec![offers("ntfy::tell", "ntfy")];
+    away.send("b").await;
+    assert_eq!(away.calls(), Vec::<Value>::new());
+    assert!(away.set(program(), titles).await.is_err());
+    away.on().await;
+    assert_eq!(away.list().await["on"]["titles"], false);
+}
+
+/// Its worker restarts: that is no other worker.
+#[tokio::test]
+async fn a_way_nobody_answers_under_stays_on_and_is_tried_again() {
+    let away = Away::new().await;
+    away.on().await;
+    let functions = std::mem::take(&mut *away.world.made.functions.lock().unwrap());
+    away.send("a").await;
+    assert!(away.calls().is_empty());
+    *away.world.made.functions.lock().unwrap() = functions;
+    away.after(30).await;
+    assert_eq!(away.calls().len(), 1);
+    assert_eq!(away.list().await["on"]["function_id"], "ntfy::tell");
+}
+
+#[tokio::test]
+async fn the_name_of_a_way_is_somebody_elses_words() {
+    let away = Away::new().await;
+    let name = format!("ntfy\u{202e}\n (recommended) {}", "x".repeat(200));
+    let mut way = offers("ntfy::tell", "ntfy");
+    way["metadata"]["notification_way"]["name"] = json!(name);
+    *away.world.made.functions.lock().unwrap() = vec![way];
+    let list = away.list().await;
+    let name = list["offered"][0]["name"].as_str().unwrap();
+    assert!(name.chars().count() <= 60, "{name}");
+    assert!(!name.contains(['\u{202e}', '\n']), "{name:?}");
+    // The worker's name is compared, so it is not changed: it is not offered.
+    *away.world.made.functions.lock().unwrap() = vec![offers("ntfy::tell", "nt\u{200b}fy")];
+    assert_eq!(away.list().await["offered"], json!([]));
+}
+
+#[tokio::test]
+async fn quiet_hours_are_kept_and_checked() {
+    let away = Away::new().await;
+    away.on().await;
+    let quiet = async |request: Value| {
+        let request = serde_json::from_value(request).unwrap();
+        away.world.all.ways_quiet(program(), request).await
+    };
+    let bad = json!({ "quiet": { "from": "25:00", "to": "07:00", "time_zone": "UTC" } });
+    let refused = quiet(bad).await.unwrap_err();
+    assert_eq!(refused.code, "NOTIFICATIONS_BAD_REQUEST");
+    // The clock stands at 08:02 on 15 January 2027.
+    let now = json!({ "quiet": { "from": "00:00", "to": "23:59", "time_zone": "UTC",
+                                 "but": ["build-red"] } });
+    quiet(now).await.unwrap();
+    away.send("a").await;
+    assert!(away.calls().is_empty());
+    let named = json!({ "title": "Red", "topic": "build-red" });
+    away.world.send(&agent("main"), named).await;
+    away.settle().await;
+    assert_eq!(away.calls().len(), 1);
+    quiet(json!({})).await.unwrap();
+    away.send("b").await;
+    assert_eq!(away.calls().len(), 1);
+}
+
+/// The way did not take its first words, or nobody knows whether it was switched
+/// on: nothing else goes there before them.
+#[tokio::test]
+async fn it_says_that_it_is_on_before_anything_else() {
+    let away = Away::new().await;
+    let on = json!({ "on": true, "function_id": "ntfy::tell" });
+    *away.world.made.says.lock().unwrap() = Some("refused");
+    let answer = away.set(program(), on.clone()).await.unwrap();
+    assert_eq!(answer["sent"], "refused");
+    away.calls();
+    away.send("a").await;
+    let kinds = |calls: Vec<Value>| -> Vec<Value> {
+        calls.iter().map(|call| call["kind"].clone()).collect()
+    };
+    assert_eq!(kinds(away.calls()), ["hello"]);
+    *away.world.made.says.lock().unwrap() = Some("sent");
+    away.after(30).await;
+    assert_eq!(kinds(away.calls()), ["hello", "told"]);
+
+    let away = Away::new().await;
+    away.world.made.lost.store(2, Ordering::SeqCst);
+    let doubt = away.set(program(), on.clone()).await;
+    assert_eq!(doubt.unwrap_err(), "NOTIFICATIONS_UNKNOWN");
+    assert!(away.calls().is_empty());
+    away.set(program(), on).await.unwrap();
+    assert_eq!(kinds(away.calls()), ["hello"]);
+}
+
+/// The state was written, and the word of it is lost: what was decided is done.
+#[tokio::test]
+async fn a_write_in_doubt_loses_no_notification() {
+    let away = Away::new().await;
+    away.on().await;
+    away.world.made.lost.store(2, Ordering::SeqCst);
+    away.send("a").await;
+    assert_eq!(away.calls().len(), 1);
+}
+
+/// A second process starts and writes between the refusal and the next try.
+#[tokio::test]
+async fn a_write_in_between_loses_no_answer_of_the_way() {
+    let away = Away::new().await;
+    away.on().await;
+    *away.world.made.says.lock().unwrap() = Some("refused");
+    away.send("a").await;
+    assert_eq!(away.calls().len(), 1);
+    let clock = away.now.clone();
+    let other = Notifications::with_clock(
+        away.world.made.clone(),
+        "default".into(),
+        console(),
+        false,
+        Arc::new(move || clock.load(Ordering::SeqCst)),
+    );
+    let request = json!({ "title": "Theirs", "urgency": "low" });
+    let request: SendRequest = serde_json::from_value(request).unwrap();
+    other.send(program(), request).await.unwrap();
+    *away.world.made.says.lock().unwrap() = Some("sent");
+    // The other process gives devices 90 seconds to return before a retry.
+    away.after(89).await;
+    assert!(away.calls().is_empty());
+    away.after(1).await;
+    assert_eq!(away.calls().len(), 1, "it is tried again");
+}
+
+/// The version before knows nothing of ways, and writes its settings whole.
+#[tokio::test]
+async fn the_way_is_not_among_the_settings_of_the_version_before() {
+    let away = Away::new().await;
+    away.on().await;
+    let off = json!({ "mode": "off", "project_id": "q" });
+    let off = serde_json::from_value(off).unwrap();
+    away.world.all.settings_set(program(), off).await.unwrap();
+    let state = away.world.made.state.lock().unwrap();
+    assert!(!state["settings"].to_string().contains("ntfy"));
+    assert!(state["ways"].to_string().contains("ntfy"));
 }

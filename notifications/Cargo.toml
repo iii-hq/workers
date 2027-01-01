@@ -32,6 +32,9 @@ clap = { version = "4", features = ["derive", "env"] }
 schemars = "0.8"
 uuid = { version = "1", features = ["v4", "v5"] }
 regex = "1"
+# Quiet hours in the person's time zone.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = "0.10"
 url = "2"
 
 [dev-dependencies]

@@ -23,7 +23,7 @@ iii call notifications::send title='The build failed' text='Two tests in the pay
 # { "id": "0f3c…", "state": "told" }
 ```
 
-`state` says what became of it: `told` (a device was asked to show it), `waiting` (nobody is there; it rings on the
+`state` says what became of it: `told` (a device was asked to show it, or your way), `waiting` (nobody is there; it rings on the
 first device that is), `seen` (it stands in the chat, which you have before you), `over` (you closed or saw the same one
 today) or `off` (you switched it off).
 
@@ -107,7 +107,7 @@ says that they are meant. Without this worker, or when it does not answer, the h
 
 ## Which device
 
-The one in use rings, else the one used last. It has ten seconds to say that it showed the notification; without that
+The one in use rings, else your way if one is on, else the one used last. A device has ten seconds to say that it showed the notification; without that
 the next one is asked. For what stands in the chat anyway, like a finished turn, nothing rings while you have that chat on
 screen. After five sounds for one chat's agents in ten
 minutes there is one every two minutes, and callers that aren't an agent share such a limit; the notifications are still
@@ -116,10 +116,55 @@ shown.
 What is decided is stored before it is done, so a restart loses nothing, and what a device said it showed does not ring
 again.
 
+## Away from every console
+
+A *way* reaches you when you are at no console: on a phone, say. It is a function of another worker, and this worker knows
+none by name. None is on by itself.
+
+```bash
+iii call notifications::ways::list
+iii call notifications::ways::set --json '{"on":true,"function_id":"my-phone::tell"}'
+iii call notifications::ways::quiet --json \
+  '{"quiet":{"from":"22:00","to":"07:00","time_zone":"Europe/Lisbon","but":["needs-you"]}}'
+```
+
+- **One way at a time.** Once it is on it sends "This device now gets notices from iii", whoever switched it on. Nothing
+  else goes there before that arrived.
+- **When:** at once if you are at no device, or after two minutes if something urgent rings on one and you don't react.
+  After a start it waits 90 seconds for your devices to say that they are there.
+- **What it says:** fixed words like "A chat needs you". With `"titles": true`, once the way is on, the titles go there
+  too. An agent may have written them, they lie on the way's server, and they may show on a locked phone.
+- **Quiet hours** hold for the way only. Just the topics in `but` get through, not what a sender calls urgent.
+- **What is over** is taken back there, if the way can do that.
+- **It belongs to one worker.** When another one answers under the function, the way is off, and so are its titles.
+- What is switched off is never sent there, and neither is a take-back. Agents can't list, switch or test a way here.
+
+### Offering one
+
+Give a function `"notification_way": { "name": "My phone" }` in its metadata, and `"titles": false` in there if it shows
+words of its own whatever it is given: then nobody is asked about titles. Register it with `observable: false`, or it is
+not offered: whoever observes it would read what goes there. Take calls from this worker only, by who the engine says is
+calling. It is called with
+
+```json
+{ "op": "send", "id": "5f1c…", "revision": 7, "kind": "needs-you", "title": "A chat needs you", "urgent": true }
+```
+
+and answers `{ "result": "sent" }`, `"refused"` when it surely did nothing, or `"unknown"`. What is refused is tried again
+for two minutes, then a device rings. What is unknown may have rung, so it is not sent again. `op: "take-back"` has no
+`title`: remove what was sent under that `id`. It is tried for a day, so answer `sent` if you can't take anything back. The
+same `id` sent again replaces the one before.
+
+`kind` is `needs-you`, `failed`, `limit`, `done`, `told` for what somebody sent, or `hello` and `test` for the way itself.
+**These fields are all that may leave the machine:** what to do, a random id, a revision (at least the time in
+milliseconds), the kind, the words, and whether it is urgent. No chat is named in them. They do say when something
+happened while you were away.
+
 ## What is kept
 
 The words of a notification are stored while it is open, for a day at most unless it is urgent. After that a hash stays
-for a day, so that the same one does not ring again. They are cut to 80 and 240 characters, characters nobody sees are
+for a day, so that the same one does not ring again. What still has to be taken back from your way keeps the chat's id and
+the topic until it is, for a day at most. They are cut to 80 and 240 characters, characters nobody sees are
 taken out, and what looks like a key or a password is hidden. That cannot catch every secret, so don't put any there.
 
 ## Event functions

@@ -837,6 +837,9 @@ rules:
   # Another chat, a project or everything: the person, in the settings.
   - '!notifications::settings::set'
   - '!notifications::settings::questions'
+  # How the person is reached away from every console.
+  - '!notifications::ways::*'
+  - '!notifications::on-ways-changed'
   # home: agents look at the Home of the iii app and arrange it: every change
   # can be undone, and says who made it. The board as the state worker keeps it
   # is home's own, and what a device says of itself is the device's.

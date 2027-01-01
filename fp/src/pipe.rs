@@ -1944,6 +1944,10 @@ mod tests {
                 "notifications::close",
                 "notifications::chat::set",
                 "notifications::settings::set",
+                "notifications::ways::list",
+                "notifications::ways::set",
+                "notifications::ways::quiet",
+                "notifications::ways::test",
                 "notifications::state::get",
             ] {
                 let id = format!("{prefix}{other}");
