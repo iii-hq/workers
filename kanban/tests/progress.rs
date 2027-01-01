@@ -564,10 +564,21 @@ async fn a_plan_write_keeps_what_it_does_not_know_and_two_at_once_both_land() {
     assert_eq!(raw["plans"][&id]["writers"][0]["from_tomorrow"], 4);
     // Its own next write too.
     let mut plan: Plan = serde_json::from_value(raw["plans"][&id].clone()).unwrap();
-    plan.written(Some("s1".into()), "qa", &at(8));
+    let s1 = iii_kanban::session_links::parse_baggage("iii.session.id=s1");
+    plan.written(s1, "qa", &at(8));
     let written = serde_json::to_value(&plan.writers).unwrap();
-    let expected = json!([{ "session_id": "s1", "by": "qa", "at": at(8), "from_tomorrow": 4 }]);
+    let expected =
+        json!([{ "session_id": "s1", "by": "qa", "at": at(8), "known": true, "from_tomorrow": 4 }]);
     assert_eq!(written, expected);
+    // A call that only says it is that session takes nothing of what is known to be it.
+    let said = iii_kanban::session_links::Caller {
+        session_id: "s1".into(),
+        turn_id: None,
+        known: false,
+    };
+    plan.written(Some(said), "qa", &at(9));
+    let known: Vec<_> = plan.writers.iter().map(|w| (&*w.at, w.known)).collect();
+    assert_eq!(known, [(&*at(8), true), (&*at(9), false)]);
 }
 
 #[tokio::test]

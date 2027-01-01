@@ -262,7 +262,9 @@ fn file(ctx: &Ctx) -> PathBuf {
 
 /// A missing file is the default; one that cannot be read is an error, never
 /// overwritten.
-async fn read_json<T: Default + serde::de::DeserializeOwned>(file: &Path) -> Result<T, String> {
+pub(crate) async fn read_json<T: Default + serde::de::DeserializeOwned>(
+    file: &Path,
+) -> Result<T, String> {
     match tokio::fs::read(file).await {
         Ok(raw) => serde_json::from_slice(&raw)
             .map_err(|error| format!("{} is not valid: {error}", file.display())),
@@ -272,7 +274,7 @@ async fn read_json<T: Default + serde::de::DeserializeOwned>(file: &Path) -> Res
 }
 
 /// Write to a sibling temp file only this user can read, then rename.
-async fn write_private<T: Serialize>(file: &Path, value: &T) -> Result<(), String> {
+pub(crate) async fn write_private<T: Serialize>(file: &Path, value: &T) -> Result<(), String> {
     let failed = |error: std::io::Error| format!("cannot write {}: {error}", file.display());
     if let Some(folder) = file.parent() {
         tokio::fs::create_dir_all(folder).await.map_err(failed)?;

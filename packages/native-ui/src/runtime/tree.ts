@@ -120,9 +120,10 @@ export function nodeById(id: unknown): ElementNode | undefined {
 
 /**
  * The catalogue version the app declared in `defineApp` (what its `ready`
- * says), and the one its widgets run at (0 without widgets): a widget's
- * declaration states its own minimum (at least 4), so what catalogue 4
- * added needs no newer catalogue for the app's pages.
+ * says), and the one its widgets and messages run at (0 without either):
+ * their declarations state their own minimum (at least 4, or 10 for a
+ * message), so what catalogue 4 or later added needs no newer catalogue for
+ * the app's pages.
  */
 export const appCatalog = { version: 1, widgets: 0 }
 

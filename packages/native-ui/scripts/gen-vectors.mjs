@@ -2,11 +2,12 @@
 /**
  * vectors/words.json, vectors/region.json, vectors/chat.json,
  * vectors/surface.json, vectors/parts.json, vectors/screen.json and
- * vectors/files.json: what the hosts' own code for these rules of
- * catalog.json must find, worked out by the reference implementations here
- * (region's and surface's are in src/surface.mjs, those of parts in
- * src/parts.mjs and its cases in parts-vectors.mjs, those of a screen in
- * screen-vectors.mjs, those of the person's files in
+ * vectors/message.json and vectors/files.json: what the hosts' own code for
+ * these rules of catalog.json must find, worked out by the reference
+ * implementations here (region's and surface's are in src/surface.mjs, those
+ * of parts in src/parts.mjs and its cases in parts-vectors.mjs, those of a
+ * screen in screen-vectors.mjs, those of a message in src/messages.mjs and
+ * message-vectors.mjs, those of the person's files in
  * src/testing/person-files.mjs and its cases in files-vectors.mjs).
  *
  *   node scripts/gen-vectors.mjs          write the files
@@ -184,6 +185,36 @@
  *     window first and then what scrolls it, in one place's dp; near: in
  *     all of them, or as near as 120 dp to each, on each side by itself;
  *     runs: when the view starts and stops, the last step staying as it is.
+ * message.json, `message` and `context`:
+ *   descriptors: [{name, builtIn, draws, descriptor: {v, replaces, catalog,
+ *     app, messages}, has}], message.descriptor: what a host with these keys
+ *     built in, whose pages are drawn by catalogue draws, has of a worker's
+ *     native_ui: 'all', its 'messages' alone or 'nothing'. app: there is
+ *     one; messages: how many.
+ *   folds: [{name, declarations, calls: [{fn, state}], messages: [{id, at,
+ *     calls}]}], message.fold: the messages of one answer. at, the place in
+ *     the answer's calls where it is drawn; calls, the places of its calls.
+ *     A call in none keeps its row.
+ *   crews: [{name, count, width, size, words, is: {u, height, all: [[x,
+ *     h]]}}], Crew: how wide each i is, its start and how tall its body is,
+ *     and the height of the tallest there may be, to a thousandth of a dp.
+ *   heights: [{name, height, since, wants, most, held, told, now, is: {height,
+ *     again}}], message.height: what a message has (null before the first)
+ *     and since when, what its body wants, the most it may have, whether it
+ *     is pressed, whether it was given other calls since; is, what it has now,
+ *     and when to ask once more.
+ *   pips: [{name, done, all, most, is: {squares, full} | null}],
+ *     context.pip: the squares of a conversation's header, null for none.
+ *   rules: [{name, declarations: [{id, reads?}], widgets: [{id, reads?}],
+ *     steps}], message.itself, declarations being the messages and widgets those
+ *     of the Context, at being ms: {message, id, place?}: that message is drawn
+ *     as this instance, or that widget with place 'context'; {gone}:
+ *     it isn't any more; {beside}: so many pages and widgets of the worker's
+ *     are there; {press}: the person pressed that message, 0: a page or a
+ *     widget; {takenBack}: that press was a hold they took back; {may, is}:
+ *     whether it goes out: 'read', of the function fn, the file of a piece in
+ *     that message (null: in none), 'call', an iii.call of fn, 'copy', words
+ *     for the clipboard, 'stream', a RemoteScreen in that message.
  * files.json, `media.files` and `media.pieces` (iii.files): an object, a list
  *   of cases for each rule. Sizes and offsets in bytes, times in ms. JSON
  *   compares as JSON: the order of the keys of an object says nothing.
@@ -235,6 +266,7 @@ export { placeRegion, readRegion } from '../src/surface.mjs'
 
 import { filesVectors } from './files-vectors.mjs'
 import { formatJson } from './gen-conformance.mjs'
+import { messageVectors } from './message-vectors.mjs'
 import { partsVectors } from './parts-vectors.mjs'
 import { screenVectors } from './screen-vectors.mjs'
 
@@ -1528,6 +1560,7 @@ export function generateVectors() {
     ['vectors/surface.json', `${formatJson(surfaceVectors())}\n`],
     ['vectors/parts.json', `${formatJson(partsVectors({ tidy, said, unique }))}\n`],
     ['vectors/screen.json', `${formatJson(screenVectors({ tidy, said, unique }))}\n`],
+    ['vectors/message.json', `${formatJson(messageVectors())}\n`],
     ['vectors/files.json', `${formatJson(filesVectors({ said, unique })).replace(UNSEEN, escaped)}\n`],
   ]
 }

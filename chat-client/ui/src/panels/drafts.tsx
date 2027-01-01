@@ -3,11 +3,9 @@
 import {
   Button,
   DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
-  DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
   EmptyState,
@@ -35,6 +33,7 @@ import { getDraft, saveDraft, setDraft } from '../drafts'
 import { Field, Foot, FormDialog, useSubmit } from '../form'
 import { Hit, Hits, Undone } from '../hit'
 import { NEEDS_A_MACHINE } from '../later'
+import { Menu, SubMenu } from '../menu'
 import { useChat } from '../model'
 import { say } from '../say'
 import { useScreen } from '../screen'
@@ -82,9 +81,7 @@ function More({ children }: { children: ReactNode }) {
       <DropdownMenuTrigger aria-label="More" className="tc-tool" title="More">
         <Ellipsis size={16} />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="tc-menu">
-        {children}
-      </DropdownMenuContent>
+      <Menu align="end">{children}</Menu>
     </DropdownMenu>
   )
 }
@@ -299,13 +296,13 @@ function Waiting() {
                     <DropdownMenuSubTrigger>
                       <CalendarClock size={16} /> Change the time
                     </DropdownMenuSubTrigger>
-                    <DropdownMenuSubContent className="tc-menu--sub">
+                    <SubMenu>
                       <WhenItems
                         onChoose={(moment: Moment | null) => void (moment && act(() => change(s, { at: moment.at })))}
                         onPick={() => setTiming(s)}
                         purpose="send"
                       />
-                    </DropdownMenuSubContent>
+                    </SubMenu>
                   </DropdownMenuSub>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onSelect={() => void remove(s)}>
@@ -482,7 +479,7 @@ export function DraftsPanel({ tab: first, onClose }: { tab?: Tab; onClose: () =>
           value={tab}
         />
       }
-      title="Drafts & sent"
+      title="Drafts and sent"
     >
       {tab === 'drafts' ? <Drafts /> : tab === 'scheduled' ? <Waiting /> : <Sent />}
     </Panel>
