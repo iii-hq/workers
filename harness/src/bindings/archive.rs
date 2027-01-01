@@ -666,6 +666,7 @@ async fn leave_message(
         message,
         entry_id,
         origin: Some(origin),
+        sender: None,
         channel: Some(crate::functions::send::DeliveryChannel::Notification),
         written_at: None,
         turn_opts: None,
