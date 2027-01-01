@@ -472,13 +472,17 @@ impl Core {
         let begins = name.is_some()
             && topic.is_some()
             && match self.store.named_at(&entry.conversation)? {
-                Some(at) => at >= stored.seq,
+                Some(at) => at == 0 || at >= stored.seq,
                 None => checked.conversation.is_unnamed(),
             };
+        // One that comes to be read late does not undo what was changed since.
+        let id = entry.conversation.as_str();
+        let renamed = self.store.changed_later(id, "rename", stored.seq)?;
+        let told = self.store.changed_later(id, "topic", stored.seq)?;
         let changed = self.store.set_called(
-            &entry.conversation,
-            name.as_deref(),
-            topic.as_deref(),
+            id,
+            name.as_deref().filter(|_| !renamed),
+            topic.as_deref().filter(|_| !told),
             stored.seq,
         )?;
         let change = match (name, topic) {

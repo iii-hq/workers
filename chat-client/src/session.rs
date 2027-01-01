@@ -176,6 +176,16 @@ pub fn passing(error: &ChatError) -> bool {
     )
 }
 
+fn call_it(id: &str, content: Content) -> Outgoing {
+    Outgoing {
+        id: new_id(),
+        conversation: id.to_owned(),
+        item: Item::Content { content },
+        at: now_ms(),
+        error: None,
+    }
+}
+
 pub(crate) fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
@@ -1046,6 +1056,7 @@ impl Session {
             }
             core.store.outbox()?
         };
+        self.send_names().await?;
         for out in waiting {
             // As it is now: a preview may have come for it, or the person may have taken it back.
             let now = self.core().store.outgoing(&out.id)?;
@@ -1387,11 +1398,11 @@ impl Session {
         let name = channel_name(name)?;
         let topic = topic.trim().to_owned();
         self.free_name(&name, None)?;
-        let called = Content::Called {
-            name: Some(name.clone()),
-            topic: Some(topic.clone()),
-        };
-        called.check()?;
+        let (wanted, about) = (name.clone(), topic.clone());
+        if private {
+            let (name, topic) = (Some(name.clone()), Some(topic.clone()));
+            Content::Called { name, topic }.check()?;
+        }
         let mut members: BTreeSet<String> = people.iter().cloned().collect();
         members.insert(self.core().me.clone());
         let salt = new_id();
@@ -1414,31 +1425,38 @@ impl Session {
         } else {
             Vec::new()
         };
-        self.change(&id, create, keys).await?;
         if private {
-            let out = self.call_it(&id, called);
-            // It is there by now. Without the server its name waits, as a message would.
-            match self.post_now(&out).await {
-                Err(error) if passing(&error) => self.core().store.queue(&out)?,
-                done => done?,
+            let core = self.core();
+            core.store.call_later(&id, Some(&wanted), Some(&about))?;
+        }
+        match self.change(&id, create, keys).await {
+            // It is there; the line went down after that. Made again, it would be there twice.
+            Err(error) if passing(&error) && self.conversation(&id).is_ok() => {}
+            Err(error) => {
+                if !passing(&error) && self.conversation(&id).is_err() {
+                    self.core().store.call_nothing(&id)?;
+                }
+                return Err(error);
             }
+            Ok(()) => {}
         }
         Ok(id)
     }
 
-    fn call_it(&self, id: &str, content: Content) -> Outgoing {
-        Outgoing {
-            id: new_id(),
-            conversation: id.to_owned(),
-            item: Item::Content { content },
-            at: now_ms(),
-            error: None,
+    /// Tells the people of private channels what these are called, where that did not go out yet.
+    async fn send_names(&self) -> Res<()> {
+        let waiting = self.core().store.to_be_called()?;
+        for (id, called) in waiting {
+            if self.may_write(&id).is_err() {
+                continue;
+            }
+            match self.post(&call_it(&id, called)).await {
+                Err(error) if passing(&error) => return Err(error),
+                Err(error) => tracing::warn!(%error, "the name of a private channel was refused"),
+                Ok(()) => self.note(Note::Lists),
+            }
         }
-    }
-
-    async fn post_now(&self, out: &Outgoing) -> Res<()> {
-        let _line = self.line.lock().await;
-        self.post(out).await
+        Ok(())
     }
 
     /// Nobody tells which channel is meant when two have one name. The server sees to it for the open ones, and knows
@@ -1462,25 +1480,31 @@ impl Session {
     /// Calls a private channel something else, or says what it is for. Its server sees only that somebody wrote.
     async fn change_called(&self, id: &str, change: Op) -> Res<()> {
         self.may_write(id)?;
-        let content = match change {
+        let (name, topic) = match change {
             Op::Rename { name } => {
                 self.free_name(&name, Some(id))?;
-                let (name, topic) = (Some(name), None);
-                Content::Called { name, topic }
+                (Some(name), None)
             }
-            Op::Topic { topic } => {
-                let (name, topic) = (None, Some(topic));
-                Content::Called { name, topic }
-            }
+            Op::Topic { topic } => (None, Some(topic)),
             _ => unreachable!("only these two are not for the server"),
         };
+        let content = Content::Called {
+            name: name.clone(),
+            topic: topic.clone(),
+        };
         content.check()?;
-        // The name it began with may still wait: it does not overtake this one.
-        let waits = view::waits_to_be_called(&self.core(), id)?.is_some();
-        if waits {
-            self.send_waiting().await?;
+        let _line = self.line.lock().await;
+        if self.core().store.named_at(id)? != Some(0) {
+            return self.post(&call_it(id, content)).await;
         }
-        self.post_now(&self.call_it(id, content)).await
+        // Nobody heard yet what it is called: it begins with this.
+        let (name, topic) = (name.as_deref(), topic.as_deref());
+        self.core().store.call_later(id, name, topic)?;
+        self.note(Note::Lists);
+        match self.send_names().await {
+            Err(error) if !passing(&error) => Err(error),
+            _ => Ok(()),
+        }
     }
 
     /// The person opened a conversation. That with themselves is in the list from then on.

@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::conversation::{Conversation, Kind, Op, channel_name, topic_ok};
+use crate::conversation::{Conversation, Kind, Op, channel_name, is_unnamed, topic_ok};
 use crate::keys::{DataKey, MachineKeys};
 use crate::parts::{Ask, Thing, Voice, part};
 use crate::{ChatError, PROTOCOL, Res, Signed, b64, check_id, is_moment, unb64};
@@ -453,6 +453,10 @@ impl Content {
                     && channel_name(name)? != *name
                 {
                     return Err(ChatError::invalid("this is not a channel name"));
+                }
+                // It says that the name is not known.
+                if name.as_deref().is_some_and(is_unnamed) {
+                    return Err(ChatError::invalid("Choose another name."));
                 }
                 topic.iter().try_for_each(|topic| topic_ok(topic))
             }

@@ -4,9 +4,11 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
+use iii_chat_client::commands::Line;
 use iii_chat_client::session::{Fut, Remote};
 use iii_chat_client::store::Item;
 use iii_chat_client::view::{self, ConversationView};
+use iii_chat_client::when::Clock;
 use iii_chat_protocol::api::{ENTRIES, EntriesAnswer};
 use iii_chat_protocol::conversation::{Op, is_unnamed};
 use iii_chat_protocol::entry::{Body, Bookmark, Content, Entry, Preview, Text};
@@ -276,11 +278,14 @@ async fn a_name_that_did_not_come_yet_is_said_to_be_missing() {
         .create_channel("plans", "", true, &[])
         .await
         .unwrap();
-    let forgotten = |sql: &str| {
-        let db = rusqlite::Connection::open(ana.folder.join("chat.db")).unwrap();
-        db.execute_batch(sql).unwrap();
-    };
-    forgotten("DELETE FROM called");
+    let db = rusqlite::Connection::open(ana.folder.join("chat.db")).unwrap();
+    db.execute_batch(
+        "DELETE FROM called;
+         UPDATE conversations SET state = json_set(state, '$.name', 'private-0123456789abcdef')
+         WHERE json_extract(state, '$.name') = 'plans'",
+    )
+    .unwrap();
+    drop(db);
     let now = ana.session.conversation(&id).unwrap();
     assert!(is_unnamed(&now.name), "{}", now.name);
     assert_eq!(shown(&ana, &id).title, "private channel");
@@ -320,34 +325,81 @@ impl Remote for Breaks {
 }
 
 #[tokio::test]
-async fn a_name_that_waits_is_shown_and_does_not_undo_the_next() {
+async fn a_name_that_waits_is_the_channels_already() {
     let hub = Hub::new();
     let (ana, _) = hub.person("ana").await;
     let (bia, _) = hub.person("bia").await;
     ana.hear().await;
-    ana.session
-        .set_remote(Some(Arc::new(Breaks(ana.line.clone()))));
+    let breaks = || Some(Arc::new(Breaks(ana.line.clone())) as Arc<dyn Remote>);
+    ana.session.set_remote(breaks());
     let to = people(&["bia"]);
     let id = ana
         .session
         .create_channel("plans", "Soon", true, &to)
         .await
         .unwrap();
-    assert_eq!(shown(&ana, &id).title, "plans");
+    assert_eq!(called(&ana, &id), names("plans", "Soon"));
     bia.hear().await;
     assert_eq!(shown(&bia, &id).title, "private channel");
 
-    ana.session.set_remote(Some(ana.line.clone()));
+    // Bia can not know of the name. What Ana writes to #plans then goes to neither, and not to the one all can read.
+    bia.session
+        .create_channel("plans", "", false, &people(&["ana"]))
+        .await
+        .unwrap();
+    ana.session.sync().await.unwrap_err();
+    let clock = Clock::new(ana.session.now(), "UTC", false).unwrap();
+    let general = ana.general();
+    let line = Line {
+        conversation: &general,
+        thread: None,
+        text: "/remind #plans of it tomorrow at 9",
+        id: None,
+    };
+    let refused = ana.session.run_command(line, &clock).await;
+    assert_eq!(refused.err().unwrap().code, "WHICH_CHANNEL");
+
+    // Called otherwise before anybody heard of it, it begins with that, and the machine may start again in between.
     rename(&ana, &id, "roadmap").await;
+    assert_eq!(called(&ana, &id), names("roadmap", "Soon"));
+    let ana = ana.restart(true);
+    assert_eq!(called(&ana, &id), names("roadmap", "Soon"));
+    // It goes out before what is written there, and once.
+    ana.session.enter().await.unwrap();
+    ana.say(&id, "one").await;
+    rename(&ana, &id, "later").await;
+    ana.session.sync().await.unwrap();
     bia.hear().await;
     for device in [&ana, &bia] {
-        assert_eq!(called(device, &id), names("roadmap", "Soon"));
+        assert_eq!(called(device, &id), names("later", "Soon"));
         assert_eq!(
             happened(device, &id)[1..],
-            ["renamed the channel to #roadmap"]
+            ["renamed the channel to #later"]
         );
     }
-    assert!(ana.session.core().store.outbox().unwrap().is_empty());
+    let waiting = ana.session.core().store.to_be_called().unwrap();
+    assert_eq!(waiting, []);
+}
+
+#[tokio::test]
+async fn a_channel_that_was_refused_leaves_no_name_behind() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    // Dani is on the team and has no key yet.
+    let refused = ana
+        .session
+        .create_channel("plans", "", true, &people(&["dani"]))
+        .await;
+    refused.unwrap_err();
+    assert_eq!(ana.count("SELECT count(*) FROM called"), 0);
+    // A name that says that there is none is nobody's.
+    let digits = "private-0123456789abcdef";
+    let refused = ana.session.create_channel(digits, "", true, &[]).await;
+    assert_eq!(refused.unwrap_err().message, "Choose another name.");
+    ana.session
+        .create_channel("plans", "", true, &[])
+        .await
+        .unwrap();
 }
 
 /// A machine that heard the name while it had the version before this one, which keeps it and shows a name of digits.
@@ -376,6 +428,7 @@ async fn a_machine_that_updates_reads_the_name_it_kept() {
     let key = ana.session.core().current_key(&conversation).unwrap();
     let (_, key) = key.ok().unwrap();
     let db = rusqlite::Connection::open(ana.folder.join("chat.db")).unwrap();
+    let mut kept = Vec::new();
     for stored in &answer.entries[1..] {
         let entry: Entry = stored.signed.as_ref().unwrap().read().unwrap();
         db.execute("DELETE FROM messages WHERE id = ?1", [&entry.id])
@@ -393,6 +446,7 @@ async fn a_machine_that_updates_reads_the_name_it_kept() {
             ],
         )
         .unwrap();
+        kept.push((stored.clone(), entry.unseal(&key).unwrap()));
     }
     db.execute(
         "UPDATE conversations SET state = json_set(state, '$.name', ?2, '$.topic', '') WHERE id = ?1",
@@ -405,4 +459,39 @@ async fn a_machine_that_updates_reads_the_name_it_kept() {
     let ana = ana.restart(false);
     assert_eq!(called(&ana, &id), names("roadmap", "Soon"));
     assert_eq!(happened(&ana, &id), before);
+
+    // That version told a server of before another name after that: this is the one.
+    let keep = "INSERT INTO unknown (conversation, seq, id, person, stored, plain, at)";
+    let db = rusqlite::Connection::open(ana.folder.join("chat.db")).unwrap();
+    for (stored, plain) in &kept {
+        let entry: Entry = stored.signed.as_ref().unwrap().read().unwrap();
+        db.execute(
+            &format!("{keep} VALUES (?1, ?2, ?3, 'ana', ?4, ?5, ?6)"),
+            params![
+                id,
+                stored.seq,
+                entry.id,
+                serde_json::to_string(stored).unwrap(),
+                plain,
+                stored.at
+            ],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "UPDATE messages SET seq = 9, change = json_set(change, '$.name', 'budget')
+         WHERE conversation = ?1 AND json_extract(change, '$.op') = 'rename'",
+        [&id],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE conversations SET state = json_set(state, '$.name', 'budget', '$.topic', '') WHERE id = ?1",
+        [&id],
+    )
+    .unwrap();
+    db.execute_batch("DELETE FROM called; UPDATE meta SET value = '0.1.3' WHERE key = 'read_by'")
+        .unwrap();
+    drop(db);
+    let ana = ana.restart(false);
+    assert_eq!(called(&ana, &id), names("budget", "Soon"));
 }

@@ -120,7 +120,8 @@ CREATE TABLE given (
     "
 CREATE TABLE agreed (service TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
 ",
-    // What private channels are called, which their server does not know, and the number of what said it last.
+    // What private channels are called, which their server does not know, and the number of what said it last. Without
+    // one it was said here and did not go out yet.
     "
 CREATE TABLE called (
   conversation TEXT PRIMARY KEY, name TEXT, name_seq INTEGER NOT NULL DEFAULT 0, topic TEXT,
@@ -1015,13 +1016,64 @@ impl Store {
         Ok(changed > 0)
     }
 
-    /// The number of what named a private channel last, if its server was never told a name.
+    /// The number of what named a private channel last; 0 when that did not go out yet. None: its people's name for it
+    /// is not known here.
     pub fn named_at(&self, conversation: &str) -> Res<Option<u64>> {
         self.row(
-            "SELECT name_seq FROM called WHERE conversation = ?1 AND name_seq > 0",
+            "SELECT name_seq FROM called WHERE conversation = ?1 AND name IS NOT NULL",
             [conversation],
             |r| r.get(0),
         )
+    }
+
+    /// Writes down what a private channel is called, to go out with what is sent next. What came from there stays.
+    pub fn call_later(
+        &self,
+        conversation: &str,
+        name: Option<&str>,
+        topic: Option<&str>,
+    ) -> Res<()> {
+        self.run(
+            "INSERT INTO called (conversation, name, topic) VALUES (?1, ?2, ?3)
+             ON CONFLICT (conversation) DO UPDATE SET
+               name = CASE name_seq WHEN 0 THEN coalesce(?2, name) ELSE name END,
+               topic = CASE topic_seq WHEN 0 THEN coalesce(?3, topic) ELSE topic END",
+            params![conversation, name, topic],
+        )
+        .map(drop)
+    }
+
+    /// The channel was not made.
+    pub fn call_nothing(&self, conversation: &str) -> Res<()> {
+        self.run("DELETE FROM called WHERE conversation = ?1", [conversation])
+            .map(drop)
+    }
+
+    /// What private channels are to be called, and what they are for, as far as it did not go out yet. One that is not
+    /// known here may come: the server may have made it without this machine hearing the answer.
+    pub fn to_be_called(&self) -> Res<Vec<(String, Content)>> {
+        self.rows(
+            "SELECT conversation, CASE name_seq WHEN 0 THEN name END, CASE topic_seq WHEN 0 THEN topic END
+             FROM called JOIN conversations ON id = conversation
+             WHERE NOT gone AND (name_seq = 0 AND name IS NOT NULL OR topic_seq = 0 AND topic <> '')",
+            [],
+            |r| {
+                let (name, topic) = (r.get(1)?, r.get(2)?);
+                Ok((r.get(0)?, Content::Called { name, topic }))
+            },
+        )
+    }
+
+    /// Whether a later change of this kind, `rename` or `topic`, is among the messages. One of the version before this
+    /// is only there.
+    pub fn changed_later(&self, conversation: &str, op: &str, seq: u64) -> Res<bool> {
+        let found = self.row(
+            "SELECT 1 FROM messages
+             WHERE conversation = ?1 AND seq > ?2 AND json_extract(change, '$.op') = ?3 LIMIT 1",
+            params![conversation, seq, op],
+            |_| Ok(()),
+        )?;
+        Ok(found.is_some())
     }
 
     pub fn bookmarks(&self, conversation: &str) -> Res<Vec<Bookmark>> {

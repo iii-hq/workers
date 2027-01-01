@@ -350,6 +350,7 @@ fn only_a_private_channel_is_called_something_in_secret() {
     for wrong in [
         called(Some("No Name"), None),
         called(Some(""), None),
+        called(Some(&unnamed(salt)), None),
         called(None, Some(&long)),
     ] {
         assert!(wrong.check().is_err(), "{wrong:?}");
