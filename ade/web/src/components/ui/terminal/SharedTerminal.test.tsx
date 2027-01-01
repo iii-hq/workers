@@ -727,6 +727,66 @@ describe('SharedTerminal', () => {
   })
 })
 
+describe('what a finger has marked', () => {
+  const address = { text: 'https://example.com', low: false }
+  const copy = () =>
+    container.querySelector<HTMLElement>('[data-terminal] > button')
+  const change = () => act(() => surfaces[0].options.onSelectionChange())
+  const finger = (mark = address) =>
+    act(() => {
+      surfaces[0].getSelection.mockReturnValue(mark.text)
+      surfaces[0].options.onSelectionChange()
+      surfaces[0].options.onTouchMark?.(mark)
+    })
+  const clipboard = (writeText: () => Promise<void>) =>
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+
+  it('is offered to copy, away from the finger, and then no longer marked', async () => {
+    const writeText = vi.fn(async () => {})
+    clipboard(writeText)
+    mount()
+    await surfaces[0].ready()
+    // A mouse's mark, or a found match, has its own ways.
+    surfaces[0].getSelection.mockReturnValue('other')
+    change()
+    expect(copy()).toBeNull()
+    finger({ ...address, low: true })
+    expect(copy()?.classList.contains('top-2')).toBe(true)
+    finger()
+    expect(copy()?.classList.contains('bottom-16')).toBe(true)
+    await act(async () => copy()?.click())
+    expect(writeText).toHaveBeenCalledWith(address.text)
+    expect(surfaces[0].clearSelection).toHaveBeenCalled()
+    change()
+    expect(copy()).toBeNull()
+  })
+
+  it('is no longer offered once output or a new start has taken it away', async () => {
+    const terminal = mount()
+    await surfaces[0].ready()
+    finger()
+    terminal.write('more')
+    expect(copy()).not.toBeNull()
+    surfaces[0].getSelection.mockReturnValue('')
+    act(() => terminal.write('\x1b[2J'))
+    expect(copy()).toBeNull()
+    finger()
+    act(() => terminal.reset())
+    expect(copy()).toBeNull()
+  })
+
+  it('stays there when it could not be copied, and says so', async () => {
+    clipboard(async () => Promise.reject(new Error('refused')))
+    document.execCommand = vi.fn(() => false)
+    mount()
+    await surfaces[0].ready()
+    finger()
+    await act(async () => copy()?.click())
+    expect(copy()?.textContent).toContain("Couldn't copy")
+    expect(surfaces[0].clearSelection).not.toHaveBeenCalled()
+  })
+})
+
 describe("the keys beside a phone's keyboard", () => {
   let sent: string[]
   let field: HTMLTextAreaElement

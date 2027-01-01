@@ -34,6 +34,9 @@ here. What differs:
 - `src/shared/` holds what the adapter needs from T3's `@t3tools/shared`.
 - `surface.ts` doesn't read the clipboard on the paste shortcut.
 - `surface.ts` has `pressKey` and `commitComposition`, for the keys beside a phone's keyboard (`TouchKeys.tsx`).
+- `surface.ts` marks what a resting finger is on (`beginTouchMark`), and more as it moves; T3's only
+  scrolls and taps. It tells of the mark as the finger lifts (`onTouchMark`), for `TouchCopy.tsx`, and
+  the next tap only takes it away. In `extendSelectionTo` a link it began with stays marked whole.
 - `surface.ts` has an `onScroll` option, called when the viewport moves by its own
   scrolling, so that a page can show "jump to latest" without polling.
 - `surface.ts` shrinks a full-screen program's screen only once the size has settled.
