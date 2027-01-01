@@ -475,6 +475,27 @@ describe('a menu that was closed', () => {
     expect(rows()).toEqual([])
   })
 
+  // The saved text has a space there that the box doesn't show.
+  it('stays closed when Tab moves its line below a word beside a chip', async () => {
+    const text = '- see /skill:review x\n- /rv'
+    await render(undefined, undefined, { initialText: text })
+    await act(async () => {
+      const { state, view } = editor()
+      state.doc.descendants((node, pos) => {
+        if (node.text === ' x') view.dispatch(state.tr.delete(pos, pos + 1))
+      })
+    })
+    await behind('/r')
+    await type('e')
+    expect(rows()).toEqual(['review'])
+    await press('Escape')
+    const before = editor().state.doc
+    await press('Tab')
+    expect(editor().state.doc.eq(before)).toBe(false)
+    await settle()
+    expect(rows()).toEqual([])
+  })
+
   // The Tab folds the shown marks first then, in an edit of its own.
   it('stays closed when Tab moves its line behind an opened-up style', async () => {
     await render(undefined, undefined, { initialText: '- a\n- **b** /rv' })

@@ -362,7 +362,8 @@ export function applyMarkdownEdit(
   tr.setMeta(PLACES, (pos: number) => {
     // By the place behind the character: the one before it can be a line's end.
     const old = serializeEditorDoc(state.doc)
-    const offset = flatToMarkdown(old, pmToFlat(old, pos + 1))
+    const own = flatToMarkdown(old, pmToFlat(old, pos + 1))
+    const offset = withSkillSpaces(old).at(own)
     return positionAt(map, moved(offset)) - 1 + chipsBefore(pos)
   })
   editor.view.dispatch(tr.scrollIntoView())
