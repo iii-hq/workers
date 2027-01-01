@@ -210,7 +210,10 @@ function PackageSource({
       {
         containers: inPlace ? [declared.name] : actions.everyone,
         later: pinUpdate([declared.name], [declared], () =>
-          policy === 'pin' ? selector : selectedVersion(policy, versions?.versions ?? [])),
+          policy === 'pin'
+            ? selector
+            : selectedVersion(policy, versions?.versions ?? []),
+        ),
       },
     )
     if (ok)

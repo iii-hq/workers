@@ -104,7 +104,9 @@ describe('what an update interrupts, in words', () => {
     expect(worthWaiting(found([], { unread: ['chats'] }))).toBe(true)
     expect(worthWaiting(found([chat('A', { effect: 'goes_on' })]))).toBe(false)
     expect(
-      worthWaiting(found([], { commands: 1, terminals: 1, unread: ['commands'] })),
+      worthWaiting(
+        found([], { commands: 1, terminals: 1, unread: ['commands'] }),
+      ),
     ).toBe(false)
   })
 })

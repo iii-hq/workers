@@ -356,7 +356,11 @@ function ConfirmBox({
       confirmLabel={confirmLabel}
       cancelLabel={cancelLabel}
       tone={tone}
-      alternative={options.whenDone ? { label: "When they're done", onSelect: options.whenDone } : undefined}
+      alternative={
+        options.whenDone
+          ? { label: "When they're done", onSelect: options.whenDone }
+          : undefined
+      }
       onConfirm={() => onSettle(true)}
       onCancel={() => onSettle(false)}
       // A confirmed action focuses what it reveals (the review region).

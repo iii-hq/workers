@@ -208,12 +208,21 @@ async function call(functionId, payload = {}, options) {
     case 'ade::compose::when-done::get':
       return { current: structuredClone(pending) }
     case 'ade::compose::when-done::start': {
-      const chats = (harness.interruptions?.chats ?? []).filter((c) => c.effect !== 'goes_on')
+      const chats = (harness.interruptions?.chats ?? []).filter(
+        (c) => c.effect !== 'goes_on',
+      )
       pending = {
-        id: 'pending', request: payload, phase: 'waiting', since_ms: Date.now(), error: null,
+        id: 'pending',
+        request: payload,
+        phase: 'waiting',
+        since_ms: Date.now(),
+        error: null,
         counts: {
-          chats: chats.length, waiting: chats.filter((c) => c.waiting).length,
-          commands: 0, terminals: 0, unread: false,
+          chats: chats.length,
+          waiting: chats.filter((c) => c.waiting).length,
+          commands: 0,
+          terminals: 0,
+          unread: false,
         },
       }
       changed()
@@ -221,7 +230,8 @@ async function call(functionId, payload = {}, options) {
     }
     case 'ade::compose::when-done::now':
     case 'ade::compose::when-done::cancel':
-      if (!pending || payload.id !== pending.id) throw new Error('Wrong request')
+      if (!pending || payload.id !== pending.id)
+        throw new Error('Wrong request')
       pending = null
       changed()
       return { current: null }

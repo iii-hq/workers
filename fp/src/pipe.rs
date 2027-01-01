@@ -2290,7 +2290,7 @@ pub(crate) mod tests {
             ("ade::compose::when-done::get", "policy denies"),
             ("ade::compose::when-done::now", "policy denies"),
             ("ade::compose::when-done::cancel", "policy denies"),
-            ("ade::compose::when-done::on-changed", "policy denies"),
+            ("ade::compose::when-done::on-changed", "lifecycle"),
             ("ade::compose::when-done::future", "policy denies"),
             ("kanban::ticket::delete", "policy denies"),
             ("kanban::release::delete", "policy denies"),

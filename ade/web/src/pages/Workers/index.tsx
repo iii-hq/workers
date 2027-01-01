@@ -14,9 +14,9 @@ import {
   X,
 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { LiveBadge } from '@/components/ui/LiveBadge'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
+import { LiveBadge } from '@/components/ui/LiveBadge'
 import { LiveRegion } from '@/components/ui/LiveRegion'
 import {
   PageBody,
@@ -35,8 +35,6 @@ import type {
   PageCommandsApi,
   PanelSide,
 } from '@/types/injectable-ui'
-import { type Change, pins } from './when-done'
-import { useWhenDone } from './WhenDoneLine'
 import { AddWorkerDialog } from './add-worker'
 import {
   type ConfirmOptions,
@@ -75,6 +73,8 @@ import {
 } from './model'
 import { takePendingWorkerSearch } from './pending-selection'
 import { ProjectView } from './project'
+import { useWhenDone } from './WhenDoneLine'
+import { type Change, pins } from './when-done'
 import './workers.css'
 
 interface WorkersProps {
@@ -129,7 +129,12 @@ export type Actions = {
    */
   confirmRestart: (
     options: ConfirmOptions,
-    what: { containers: string[]; stop?: boolean; onlyIfLost?: boolean; later?: Change },
+    what: {
+      containers: string[]
+      stop?: boolean
+      onlyIfLost?: boolean
+      later?: Change
+    },
   ) => Promise<boolean>
   /** Declared containers that are stopped or failed: an add or remove starts them. */
   idle: string[]
