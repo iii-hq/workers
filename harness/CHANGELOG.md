@@ -4,6 +4,21 @@
 
 ### Added
 
+- **A call made for a conversation while no turn makes it** (internal):
+  `harness::outside::call|judge|asked|answer`, for the `widgets` worker, whose widgets are
+  written by agents. The call is held to what the conversation itself may do: its policy
+  and limits, the approval gate and the other hooks. What the person has to allow answers
+  `asks` with an id, good for five minutes, once, and for that very call; their app reads
+  the question from the harness and gives the answer to it, never through the worker that
+  asked. What a widget observes, the harness observes for it (`harness::outside::feed`), by
+  the rules of the agent's own `harness::observe`, asked again while it goes on; what
+  another conversation was answered isn't passed on. No agent calls or observes any of them.
+
+- **An agent knows when to show a widget.** iii's own prompt, and iii's own profiles as they
+  came, end with a few words on it in a conversation that can write one: `widgets::write` is
+  on the engine and the policy offers it. The conversation's first prompt decides, for good.
+  A prompt or a profile that a person wrote or edited stays as it is.
+
 - **The Chat shows what an iii agent left running** (chat-activity D8). iii's
   row of `harness::harnesses::list` says `capabilities.background: true`, and
   `iii::background::list|read|stop|on-changed` (internal) give the commands of
@@ -15,6 +30,12 @@
   A job that a `fp::pipe` or `fp::batch` step or an observer's delivery started is
   its conversation's too: the person sees it, and `harness::stop` ends it.
 
+- **Workers' widgets beside a conversation.** `harness::context-widgets { session_id }`
+  (internal, agents are refused it) asks each worker whose native UI declares a widget
+  for the Context what it knows of the conversation, and
+  `harness::on-context-widgets-changed` says when to ask again. A worker that is slow,
+  fails or knows nothing holds nobody up, and none takes the place of the others: three
+  widgets of a worker at most, 32 in all.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.

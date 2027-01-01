@@ -381,6 +381,15 @@ capability-walled out of the orchestration surface (`harness::spawn`,
 `options: { orchestrator: true }`; spawn `options.system_prompt` remains the
 identity escape hatch.
 
+iii's own prompt ends with a few words on widgets ("Showing something") where the
+conversation can write them: `widgets::write` is on the engine and the policy offers it.
+The first prompt of the conversation decides, and later ones repeat it, so a worker that
+comes or goes changes no prompt that a provider has cached. iii's own words are the embedded
+prompt and a profile that the directory marks as built in, or as the `iii/base` kit's and not
+modified, and that extends nothing. A prompt or a profile that a person wrote or edited stays
+as it is, and a sub-agent has no such words. They are a fixed table of the harness
+(`src/prompt/lines.rs`): a worker can't add a sentence there.
+
 A spawn may also give its child a display-only identity with
 `display: { name, icon?, color? }`. `name` is trimmed, cut to its first 48
 characters when longer (never refused for its length), and becomes the title of a newly created child session; `icon` and `color` are
@@ -516,7 +525,8 @@ resolves it ONCE via `directory::agents::get` and freezes the result onto the
 turn: the profile's RESOLVED system prompt — the directory composes `extends`
 chains root-first, so `tech-lead` extending the bundled `iii` base arrives as
 the full iii doctrine followed by the tech-lead body — IS the session
-identity. Nothing built-in sits underneath it and no prefix is added; the
+identity. Nothing built-in sits underneath it and no prefix is added (only iii's own
+profiles may end with the words on widgets, see [System prompt](#system-prompt)); the
 usual per-step runtime context (session id, working directory, response language, composer args, policy aid,
 skills index, hook injections) follows it. A profile whose `extends` chain does not resolve is refused as an
 invalid request with the directory's D415 text. The profile's `skills` are
@@ -1738,6 +1748,28 @@ characters; neither is checked against the catalogue (a model can be
 offline). It is kept in the `harness-chat` entry, which an older harness never
 reads.
 
+**Workers' widgets beside a conversation.** `harness::context-widgets
+{ session_id }` answers what the workers of this engine know of a conversation,
+for the Context pane of the iii app: `{ widgets: [{ ns, widget, params, line,
+quiet, pip? }] }`, by namespace and then as each worker declares them. A worker
+declares a widget with the place `context` in its `<ns>::native-ui` metadata
+(`packages/native-ui`, "Beside a conversation"), with the function to ask and,
+if it has one, the event that says that the answer changed. The harness asks
+each one with `{ session_id }`, at most once in 2 s for a conversation; `null`
+is not listed, and neither is an answer that breaks the limits (an object of at
+most 32 KiB in `params`, a `line` of 1 to 120 characters; a `pip.text` over the
+same 120 is dropped). Three widgets of a worker count, the first it declares,
+and 32 in all: past that every worker has one before any has a second. Nobody
+waits for a slow worker: the answer comes after 600 ms at the latest, with what
+the late one said last, and the event follows when it does answer. The same goes
+for the list of workers, which is read again when one comes or goes: what was
+known serves meanwhile. After 2 s a worker is left out, as one that fails is.
+`harness::on-context-widgets-changed { session_id }` (internal; observe it) says
+to ask again: a worker's own event, one that came or went, or a late answer. The
+workers' events are only followed while somebody observes this one. Agents can't
+call it: it answers for any conversation. Which of them show, and in which order, is the person's
+choice, kept by the `home` worker.
+
 **Context pane.** `harness::context-items { session_id }` answers what a
 conversation gathered, newest first: `subagents` (direct children, with
 `status` running / done / failed, the `display` label and a `descendants`
@@ -1968,7 +2000,8 @@ message sent into one that a person wrote: any other (a notification, another ag
 not be taken for a command of the agent's (`!ls`, `/login`) or for the answer to a card. One
 that declares `limits` lets its
 agent skip none of its own permission questions in such a conversation and puts every shell
-command to `harness::limits::check` before it runs. One that does not declare it gets no
+command to `harness::limits::check` before it runs (a call of `widgets::*` in one has to say this
+conversation's `session_id`: its function gets no more than the agent's word). One that does not declare it gets no
 message under a policy that asks: `limits_not_held`, whose message says which harnesses do.
 That is by what its worker declares when the message would reach it, so an older worker put
 back is seen too; a message that waited then fails its turn with that code, and goes first
@@ -2016,6 +2049,68 @@ rules judge it. It reads the text it is given: what a script file, an alias, a p
 SDK or a variable piped into a shell does is not in it, nor what an earlier command wrote. It
 keeps an agent to its word, and what keeps a hostile command from running is the agent's own
 permission question.
+
+### A call made for a conversation outside its turns
+
+A widget that the agent wrote reads while the person looks at it, and does something when
+they touch a button of it. No turn makes those calls, so the worker that runs the widget
+(`widgets`) hands each one to the harness, which holds it to what the conversation itself
+may do: the lists of its last turn's policy, its limits and what the person always allows
+in it, `approval::evaluate`, and the other `pre_call` and `post_call` hooks.
+
+| Function (internal; never an agent's) | Request | Response |
+|---|---|---|
+| `harness::outside::call` | `{ session_id, by, function_id, arguments, may_ask?, yes? }` | `{ outcome, value?, code?, message?, ask_id?, expires_ms?, duration_ms? }` |
+| `harness::outside::judge` | `{ session_id, function_id, arguments?, observe?, filters? }` | `{ decision: "allow" \| "ask" \| "deny", code?, reason? }`, and nothing runs. With `observe` it says what the agent's own `harness::observe` of `function_id` would be told, `arguments` and `filters` being the source's |
+| `harness::outside::asked` | `{ ask_id }` | `{ waiting, session_id?, by?, expires_ms?, card? }`: `card` is the permission object of a card, as in the conversation |
+| `harness::outside::answer` | `{ ask_id, allow }` | `{ kept }`, or `not_the_person` |
+
+`by` names what makes the call, one version of it (`widget:wg_1@3`). `outcome` is:
+
+- `done`, with the function's answer in `value`;
+- `failed`, with the function's `code` and `message`, `too_big` for an answer over the size
+  the harness passes on, or `held` when a `post_call` hook keeps the answer to itself;
+- `refused`, with `not_allowed` (a list, the gate or a hook says no, or the function is one
+  of the harness's own), `would_ask` (the person has to allow it, and `may_ask` says that
+  nobody is there), `gate_away` (approval-gate is installed and doesn't answer),
+  `yes_gone`, `no_conversation`, `no_turn`, `side_chat` or `another_harness` (its rules are
+  that harness's);
+- `asks`: the person has to allow this very call. Nothing is held and no card waits in the
+  conversation: `ask_id` ends by itself after five minutes.
+
+**The yes is the person's, never the worker's.** Their app reads the question from the
+harness (`asked`), shows it, and gives the answer to the harness (`answer`). The worker
+that asked for the call, a connection the engine doesn't name and an observer are refused
+there. The same call then goes again with `yes: <ask_id>`: it is good once, for the same
+conversation, `by`, function and arguments. The call is judged again as it runs, so a
+`deny` written meanwhile wins, and what a hook makes of the arguments after the yes runs
+only if it would without one.
+
+Such a call doesn't take the session's lock. A running tool doesn't keep it waiting, and it
+never keeps a turn waiting; a deletion of the conversation waits for it to end.
+
+What such a worker observes for the conversation, the harness observes in its place. It
+observes `harness::outside::feed` (private) with `{ session_id, by, function_id, args?,
+filters? }`, and gets `{ event }` for each event of `function_id`:
+
+- It is judged as the agent's own `harness::observe` is in a turn: what an observer may
+  read, the lists, the limits, the gate with the source and its args, and the hooks.
+  Nobody is asked: `would_ask` refuses it.
+- Every call the harness makes, for any conversation, is one of the source's too. What
+  another conversation was answered isn't passed on, by the rule that holds for what
+  agents observe: only the calls of this conversation and of its sub-agents are, and those
+  that aren't the harness's.
+- What the rules said holds for the next event until the harness hears of a change, and for
+  3 seconds at most: then they are asked again, right before the event goes out. It hears of
+  what it writes itself (the rules of the conversation, its turns), and of approval-gate's
+  mode, its "always" and its settings, once each is in force. A change it isn't told of (a
+  record written into `state` by another program, a policy hook that decides otherwise now)
+  counts within the 3 seconds. When they say no, or the conversation is gone, the observer
+  ends in `error` with the code. While the gate doesn't answer nothing is passed on, and
+  the observer stays.
+- An event over 64 KiB is dropped, and so are one more than 64 that wait, and a delivery of
+  iii that this harness can't read: whose call it was isn't known. A source that
+  waits for its observers' answer gets a yes at once, whatever comes of the event.
 
 ## Side chats
 

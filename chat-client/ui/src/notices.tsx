@@ -131,7 +131,7 @@ function reminderOf(item: LaterItem, people: State['people']): Notice {
 
 /** Under the title and the bookmarks of a chat that is on screen: a notice hides neither its name nor its buttons. */
 function below(): number {
-  const bars = [...document.querySelectorAll('.tc-page .tc-bar, .tc-page .tc-marks')].map(
+  const bars = [...document.querySelectorAll('.tc-page .tc-head, .tc-page .tc-marks')].map(
     (bar) => bar.getBoundingClientRect().bottom,
   )
   return Math.max(56, ...bars.map((bottom) => Math.min(bottom, window.innerHeight / 3) + 8))

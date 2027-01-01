@@ -1,268 +1,78 @@
 /* the list of conversations */
 
+[data-iii-ui="chat-client"] .tc-nav {
+  border-color: var(--color-edge);
+}
+[data-iii-ui="chat-client"] .tc-nav[data-narrow] {
+  border: 0;
+}
+/* The team's menu puts the list away. For the keyboard the button of the column is there, too. */
+[data-iii-ui="chat-client"] .tc-nav:not([data-collapsed]) > button[aria-controls]:not(:focus-visible) {
+  opacity: 0;
+  pointer-events: none;
+}
+[data-iii-ui="chat-client"] .tc-nav > button[aria-controls] {
+  top: 18px;
+  background: var(--color-bg);
+}
+/* The row the ADE keeps for a column's header is all of the header here. */
+[data-iii-ui="chat-client"] .tc-nav div:has(> .tc-head--list) {
+  min-height: 0;
+  padding: 0;
+}
 [data-iii-ui="chat-client"] .tc-nav__search {
   flex: 1;
   min-width: 0;
-}
-[data-iii-ui="chat-client"] .tc-nav {
-  border: 0;
-}
-[data-iii-ui="chat-client"] .tc-nav[data-narrow] .tc-nav__search {
-  padding: 12px 0 4px;
 }
 [data-iii-ui="chat-client"] .tc-nav__list {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 2px 8px 12px;
+  /* The line at its edge lies over it. */
+  padding: 8px 9px 8px 8px;
+  scrollbar-width: none;
+}
+[data-iii-ui="chat-client"] .tc-nav[data-narrow] .tc-nav__list {
+  padding: 6px 8px 20px;
 }
 [data-iii-ui="chat-client"] .tc-nav__loading {
   display: grid;
-  gap: 16px;
-  padding: 20px 10px;
+  gap: 24px;
+  padding: 12px 10px;
 }
 [data-iii-ui="chat-client"] .tc-nav__loading > * {
   height: 12px;
 }
-[data-iii-ui="chat-client"] .tc-nav__foot {
-  flex: none;
-  padding: 6px 8px;
-  border-top: 1px solid var(--color-edge);
-}
-[data-iii-ui="chat-client"] .tc-nav__foot .iii-ui-list-item {
-  gap: 10px;
-  padding: 4px 9px;
-}
-[data-iii-ui="chat-client"] .tc-section {
-  padding-top: 8px;
-}
 [data-iii-ui="chat-client"] .tc-section__head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  min-height: 28px;
-  padding: 0 6px 0 10px;
+  gap: 2px;
+  height: 36px;
+  padding: 8px 4px 0 10px;
 }
 [data-iii-ui="chat-client"] .tc-section__head h3 {
+  flex: 1;
+  min-width: 0;
   margin: 0;
-  color: var(--color-ink-faint);
-  font-size: var(--text-xs);
-  font-weight: var(--font-weight-medium);
+  line-height: 16px;
 }
-[data-iii-ui="chat-client"] .tc-row {
-  --iii-ui-tree-gap: 8px;
-  --iii-ui-tree-trailing: 8px;
-}
-[data-iii-ui="chat-client"] .tc-row .iii-ui-tree-item__icon {
-  width: 20px;
-  height: 20px;
-  color: var(--color-ink-faint);
-}
-/* The console's badge grows to a phone's text size, which a count beside a name does not need. */
-[data-iii-ui="chat-client"] .tc-page [data-badge-variant] {
-  padding: 1px 7px;
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-}
-[data-iii-ui="chat-client"] .tc-row .iii-ui-tree-item__trailing {
-  color: var(--color-ink-faint);
-}
-[data-iii-ui="chat-client"] .tc-row .iii-ui-tree-item__meta {
-  color: var(--color-ink-faint);
-}
-[data-iii-ui="chat-client"] .tc-row[data-strong] {
-  color: var(--color-ink);
-  font-weight: var(--font-weight-semibold);
-}
-[data-iii-ui="chat-client"] .tc-ask {
-  flex: none;
-  gap: 10px;
-  width: auto;
-  margin: 4px 8px;
-  padding: 8px 10px;
-  background: var(--color-warn-muted);
-}
-[data-iii-ui="chat-client"] .tc-ask:hover {
-  background:
-    linear-gradient(var(--color-surface-hover), var(--color-surface-hover)),
-    var(--color-warn-muted);
-}
-[data-iii-ui="chat-client"] .tc-ask .iii-ui-list-item__icon {
-  color: var(--color-warn-strong);
-}
-[data-iii-ui="chat-client"] .tc-ask .iii-ui-list-item__title {
-  line-height: 1.4;
-  white-space: normal;
-}
-[data-iii-ui="chat-client"] .tc-hint {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-  margin: 6px 8px;
-  padding: 10px;
-  font-size: var(--text-xs);
-  line-height: 1.4;
-}
-[data-iii-ui="chat-client"] .tc-hint > :last-child {
-  grid-column: 2;
-  justify-self: start;
-}
-[data-iii-ui="chat-client"] .tc-hit {
-  align-items: flex-start;
-  gap: 10px;
-  padding: 8px 10px;
-  font-size: var(--text-body);
-  font-weight: var(--font-weight-normal);
-  cursor: pointer;
-}
-[data-iii-ui="chat-client"] .tc-hit__body {
-  display: grid;
-  flex: 1;
-  gap: 2px;
-  min-width: 0;
-}
-[data-iii-ui="chat-client"] .tc-hit__head {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-  color: var(--color-ink-faint);
-  font-size: var(--text-xs);
-}
-[data-iii-ui="chat-client"] .tc-hit__head strong {
-  color: var(--color-ink);
-  font-size: var(--text-body);
-  font-weight: var(--font-weight-medium);
-}
-[data-iii-ui="chat-client"] .tc-hit__head span {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-[data-iii-ui="chat-client"] .tc-hit__text {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  color: var(--color-ink-faint);
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-[data-iii-ui="chat-client"] .tc-hit__title {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-[data-iii-ui="chat-client"] .tc-hit[data-strong] .tc-hit__title {
-  font-weight: var(--font-weight-semibold);
-}
-[data-iii-ui="chat-client"] .tc-hit__foot {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 2px;
-  color: var(--color-ink-faint);
-  font-size: var(--text-xs);
-}
-[data-iii-ui="chat-client"] .tc-threads {
-  display: grid;
-  gap: 4px;
-  margin: 0 -8px;
-}
-[data-iii-ui="chat-client"] .tc-hit__text mark {
-  border-radius: 2px;
-  background: var(--color-pick-wash);
-  color: var(--color-ink);
-}
-[data-iii-ui="chat-client"] .tc-nav__top {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-[data-iii-ui="chat-client"] .tc-nav__top > :first-child {
-  flex: 1;
-  min-width: 0;
-}
-[data-iii-ui="chat-client"] .tc-section__head {
-  gap: 2px;
-}
-[data-iii-ui="chat-client"] .tc-section__head h3 {
-  flex: 1;
-  min-width: 0;
+[data-iii-ui="chat-client"] .tc-nav[data-narrow] .tc-section__head {
+  height: 38px;
+  padding-top: 10px;
 }
 [data-iii-ui="chat-client"] .tc-section__fold {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   max-width: 100%;
   padding: 0;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
   cursor: pointer;
-}
-[data-iii-ui="chat-client"] .tc-section__fold svg {
-  flex: none;
-  opacity: 0;
-}
-[data-iii-ui="chat-client"] .tc-section__fold[aria-expanded="false"] svg {
-  opacity: 1;
-}
-[data-iii-ui="chat-client"] .tc-section__menu {
-  opacity: 0;
-}
-[data-iii-ui="chat-client"]
-  .tc-section__head:hover
-  :is(.tc-section__fold svg, .tc-section__menu),
-[data-iii-ui="chat-client"]
-  .tc-section__head:focus-within
-  :is(.tc-section__fold svg, .tc-section__menu) {
-  opacity: 1;
-}
-[data-iii-ui="chat-client"] .tc-row__after {
-  flex: none;
-  margin-left: 6px;
-  font-size: 13px;
-  font-weight: var(--font-weight-normal);
-  line-height: 1;
-}
-[data-iii-ui="chat-client"]
-  .tc-row
-  .iii-ui-tree-item__action[data-state="open"],
-[data-iii-ui="chat-client"]
-  .tc-row
-  .iii-ui-tree-item__action[aria-expanded="true"] {
-  opacity: 1;
-  background: var(--color-surface-active);
-  color: var(--color-ink);
-}
-[data-iii-ui="chat-client"] .tc-own__status {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-[data-iii-ui="chat-client"] .tc-only {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 2px 0 0;
-  min-height: 28px;
-  padding: 4px 10px;
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  color: var(--color-ink-faint);
-  font-size: var(--text-xs);
-}
-[data-iii-ui="chat-client"] .tc-only > span {
-  flex: 1;
 }
 [data-iii-ui="chat-client"] .tc-section__fold > span {
   overflow: hidden;
@@ -270,45 +80,262 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* The console puts the menu of a row where its count was. A row without a menu keeps its count under the pointer. */
+[data-iii-ui="chat-client"] .tc-section__fold svg {
+  flex: none;
+  opacity: 0;
+}
+[data-iii-ui="chat-client"] :is(.tc-section__menu, .tc-section__add) {
+  opacity: 0;
+}
+[data-iii-ui="chat-client"] .tc-section__fold[aria-expanded="false"] svg,
 [data-iii-ui="chat-client"]
-  .iii-ui-tree:not([data-narrow])
-  button.tc-row:is(:hover, :focus-within)
-  .iii-ui-tree-item__trailing
-  > :not(.iii-ui-tree-item__actions) {
-  position: static;
+  .tc-section__head:is(:hover, :focus-within, :has([aria-expanded="true"][aria-haspopup]))
+  :is(.tc-section__fold svg, .tc-section__menu, .tc-section__add) {
   opacity: 1;
 }
-/* While its menu is open a row looks as it did under the pointer. */
-[data-iii-ui="chat-client"] .tc-row[data-highlighted="true"] .iii-ui-tree-item__actions {
-  position: static;
-  transform: none;
+[data-iii-ui="chat-client"] .tc-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  min-height: 36px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: var(--radius-tc-row);
+  background: transparent;
+  color: var(--color-ink-faint);
+  font-size: 14px;
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
 }
-[data-iii-ui="chat-client"]
-  .tc-row[data-highlighted="true"]
-  .iii-ui-tree-item__trailing
-  > :not(.iii-ui-tree-item__actions) {
-  position: absolute;
-  opacity: 0;
+[data-iii-ui="chat-client"] .tc-row:is(:hover, [data-open]) {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui="chat-client"] .tc-row:active {
+  background: var(--color-surface-selected);
+}
+[data-iii-ui="chat-client"] .tc-row[aria-current="true"] {
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-row__glyph {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+}
+[data-iii-ui="chat-client"] .tc-row__body {
+  flex: 1;
+  min-width: 0;
+}
+[data-iii-ui="chat-client"] .tc-row__line {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+}
+[data-iii-ui="chat-client"] .tc-row__name {
+  overflow: hidden;
+  min-width: 0;
+  font-weight: var(--font-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui="chat-client"] .tc-row:is([data-strong], [aria-current="true"], [data-two]) .tc-row__name {
+  color: var(--color-ink);
+  font-weight: var(--font-weight-semibold);
+}
+[data-iii-ui="chat-client"] .tc-row[data-dim]:not([data-strong], [aria-current="true"]) {
+  color: var(--color-ink-ghost);
+}
+[data-iii-ui="chat-client"] .tc-row__after {
+  flex: none;
+  margin-left: 0.266em;
+}
+[data-iii-ui="chat-client"] .tc-row__line > time {
+  flex: none;
+  margin-left: auto;
+  padding-left: 8px;
+  color: var(--color-ink-ghost);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+[data-iii-ui="chat-client"] .tc-row[aria-current="true"] time {
+  color: var(--color-ink-faint);
+}
+/* On a phone: what was said last, under the name. */
+[data-iii-ui="chat-client"] .tc-row__under {
+  display: block;
+  overflow: hidden;
+  color: var(--color-ink-faint);
+  font-size: 13px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui="chat-client"] .tc-nav[data-narrow] .tc-row {
+  min-height: 44px;
+}
+[data-iii-ui="chat-client"] .tc-nav[data-narrow] .tc-row[data-two] {
+  min-height: 62px;
+}
+[data-iii-ui="chat-client"] .tc-row[data-two] .tc-row__glyph {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-full);
+}
+[data-iii-ui="chat-client"] .tc-row[data-two] .tc-row__glyph:has(> svg) {
+  background: var(--color-surface-selected);
+}
+[data-iii-ui="chat-client"] .tc-row[data-two] .tc-avatar {
+  --tc-face: 40px;
+}
+[data-iii-ui="chat-client"] .tc-row[data-two] .tc-avatar .tc-avatar__letters > span {
+  display: inline;
+  font-size: 13px;
+}
+[data-iii-ui="chat-client"] .tc-row__marks {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+[data-iii-ui="chat-client"] .tc-row__marks:empty {
+  display: none;
+}
+[data-iii-ui="chat-client"] .tc-row__named {
+  color: var(--color-tc-teal);
+}
+[data-iii-ui="chat-client"] .tc-row__meta {
+  color: var(--color-ink-ghost);
+  font-size: 12px;
+  line-height: 16px;
+}
+[data-iii-ui="chat-client"] .tc-count {
+  flex: none;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-tc-teal);
+  color: var(--color-tc-on-teal);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--font-weight-semibold);
+  line-height: 20px;
+  text-align: center;
+  white-space: nowrap;
+}
+[data-iii-ui="chat-client"] .tc-count[data-plain] {
+  padding: 0;
+  background: transparent;
+  color: var(--color-ink-ghost);
+  font-weight: var(--font-weight-normal);
+}
+/* Its menu comes where its count was, under the pointer or the keyboard. */
+[data-iii-ui="chat-client"] .tc-row__more {
+  display: none;
+  margin: -4px -4px -4px 0;
+}
+[data-iii-ui="chat-client"] .tc-row:is(:hover, :focus-within, [data-open]) > .tc-row__more {
+  display: block;
+}
+[data-iii-ui="chat-client"] .tc-row:is(:hover, :focus-within, [data-open]):has(> .tc-row__more) > .tc-row__marks {
+  display: none;
+}
+[data-iii-ui="chat-client"] .tc-presence,
+[data-iii-ui="chat-client"] .tc-row {
+  --tc-ground: var(--color-bg);
+}
+[data-iii-ui="chat-client"] .tc-row:is(:hover, [data-open]) {
+  --tc-ground: var(--color-surface-hover);
+}
+[data-iii-ui="chat-client"] .tc-row[aria-current="true"] {
+  --tc-ground: var(--color-surface-selected);
 }
 /* A finger rests on the row instead: there it has the room for what waits in it. */
 @media (hover: none) {
-  [data-iii-ui="chat-client"] .tc-row .iii-ui-tree-item__actions {
+  [data-iii-ui="chat-client"] .tc-row {
+    position: relative;
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+  [data-iii-ui="chat-client"] .tc-row > .tc-row__more,
+  [data-iii-ui="chat-client"] .tc-row:is(:hover, :focus-within, [data-open]) > .tc-row__more {
     position: absolute;
     right: 0;
+    display: block;
     width: 1px;
     opacity: 0;
     pointer-events: none;
   }
-  [data-iii-ui="chat-client"] .tc-row {
+  [data-iii-ui="chat-client"] .tc-row:is(:hover, :focus-within, [data-open]):has(> .tc-row__more) > .tc-row__marks {
+    display: flex;
+  }
+  [data-iii-ui="chat-client"] .tc-row:hover:not([aria-current="true"], [data-open]) {
+    background: transparent;
+  }
+  [data-iii-ui="chat-client"] .tc-section__head {
     -webkit-touch-callout: none;
     user-select: none;
   }
-  [data-iii-ui="chat-client"] .tc-row[data-highlighted="true"] .iii-ui-tree-item__trailing > :not(.iii-ui-tree-item__actions) {
-    position: static;
-    opacity: 1;
-  }
   [data-iii-ui="chat-client"] .tc-section__menu {
-    opacity: 1;
+    width: 1px;
+    pointer-events: none;
   }
+}
+/* What the list asks, before its own rows. */
+[data-iii-ui="chat-client"] .tc-ask {
+  flex: none;
+  gap: 11px;
+  width: auto;
+  margin: 8px 8px 0;
+  padding: 9px 10px;
+  border-radius: var(--radius-tc-card);
+  background: var(--color-warn-muted);
+  color: var(--color-warn);
+}
+[data-iii-ui="chat-client"] .tc-ask:hover {
+  background: color-mix(in oklab, var(--color-warn) 12%, var(--color-warn-muted));
+}
+[data-iii-ui="chat-client"] .tc-ask :is(.iii-ui-list-item__icon, .iii-ui-list-item__title, .iii-ui-list-item__meta) {
+  color: inherit;
+}
+[data-iii-ui="chat-client"] .tc-ask .iii-ui-list-item__title {
+  font-size: 13px;
+  line-height: 18px;
+  white-space: normal;
+}
+[data-iii-ui="chat-client"] .tc-hint {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  margin: 8px;
+  padding: 10px;
+  border-radius: var(--radius-tc-card);
+  font-size: 13px;
+  line-height: 18px;
+}
+[data-iii-ui="chat-client"] .tc-hint > :last-child {
+  grid-column: 2;
+  justify-self: start;
+}
+[data-iii-ui="chat-client"] .tc-only {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  margin: 0 0 4px;
+  padding: 4px 10px;
+  border-radius: var(--radius-tc-row);
+  background: var(--color-surface);
+  color: var(--color-ink-faint);
+  font-size: 13px;
+}
+[data-iii-ui="chat-client"] .tc-only > span {
+  flex: 1;
 }
