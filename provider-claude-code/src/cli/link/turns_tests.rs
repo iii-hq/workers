@@ -444,3 +444,23 @@ fn a_claude_that_is_gone_ends_what_ran_and_gives_back_what_waited() {
     told.take(steps);
     assert_eq!(told.all, ["m1 unread", "m2 unread"]);
 }
+
+#[test]
+fn stop_counts_while_an_end_waits_for_a_steer() {
+    for gone in [false, true] {
+        let mut told = Told::running();
+        told.steer("b").done(json!(["a"]));
+        told.turns.stop();
+        if gone {
+            let steps = told.turns.gone();
+            told.take(steps);
+        } else {
+            told.life("b", "cancelled");
+        }
+        assert_eq!(
+            told.all,
+            ["m1 says", "m2 unread", "m1 stopped by the person"]
+        );
+        assert!(!told.turns.stopping());
+    }
+}

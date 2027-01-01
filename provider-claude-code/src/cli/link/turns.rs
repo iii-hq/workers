@@ -195,13 +195,10 @@ impl Turns {
     pub fn gone(&mut self) -> Vec<Step> {
         let mut steps = Vec::new();
         if let Some(open) = &mut self.open {
-            let end = open.held.take().unwrap_or_else(|| {
-                if self.stopping.as_ref() == Some(&open.id) {
-                    End::Stopped { by_person: true }
-                } else {
-                    End::Failed(Failure::gone())
-                }
-            });
+            let end = open
+                .held
+                .take()
+                .unwrap_or_else(|| End::Failed(Failure::gone()));
             self.end(end, &mut steps);
         }
         self.stopping = None;
@@ -360,12 +357,14 @@ impl Turns {
         self.end(end, steps);
     }
 
-    fn end(&mut self, end: End, steps: &mut Vec<Step>) {
+    fn end(&mut self, mut end: End, steps: &mut Vec<Step>) {
         let Some(open) = self.open.take() else {
             return;
         };
         if self.stopping.as_ref() == Some(&open.id) {
             self.stopping = None;
+            // Stop may have come while the end waited for an unread message.
+            end = End::Stopped { by_person: true };
         }
         self.cut = false;
         steps.extend(open.unread.into_iter().map(Step::Unread));
