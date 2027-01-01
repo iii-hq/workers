@@ -281,8 +281,7 @@ function Booting({ children }: { children: () => React.ReactNode }) {
         replacement: 'blank',
         undo: () => {
           // As the store does it: listed and drawn first, active after that.
-          setList((now) => [draft, ...now])
-          flushSync(() => {})
+          flushSync(() => setList((now) => [draft, ...now]))
           select('draft')
         },
         commit: () => {},
