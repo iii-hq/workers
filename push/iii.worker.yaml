@@ -1,0 +1,22 @@
+iii: v1
+name: push
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: push
+tags: [push, notifications, apns, fcm, mobile]
+description: Push notifications through APNs (HTTP/2, provider JWT) and FCM HTTP v1 (service-account OAuth), with typed outcomes, a dead-token event and a mock mode for tests (push::*).
+config:
+  mode: live
+  request_timeout_ms: 10000
+
+runtime:
+  kind: rust
+
+scripts:
+  install: cargo build --release
+  start: ./target/release/push
+dependencies:
+  configuration: "latest"
