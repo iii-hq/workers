@@ -4,7 +4,8 @@
  */
 
 import { errorCode } from '@iii-dev/console-ui/format'
-import type { FileInfo, Message, PersonRef } from './api'
+import type { FileInfo, Message, PersonRef, Question, Spoken, Thing } from './api'
+import type { Asking } from './ask'
 
 export interface Outbound {
   id: string
@@ -16,6 +17,10 @@ export interface Outbound {
   also?: boolean
   text: string
   files: FileInfo[]
+  /** A question to answer by pressing. */
+  ask?: Asking
+  things?: readonly Thing[]
+  voice?: Spoken
   at: number
   /** Why the worker refused it. */
   error?: string
@@ -67,8 +72,30 @@ export function drop(id: string): void {
   }
 }
 
+/** A question that nobody answered yet. Whom it asks, the worker says once it has it. */
+const unanswered = ({ question, options, several, count }: Asking): Question => ({
+  question,
+  several,
+  count,
+  options: options.map((text) => ({ text, mine: false, my_number: null, people: [], total: 0 })),
+  waiting: [],
+  asked: 0,
+  answered: 0,
+})
+
+/** The sound of a voice message, which the worker has already. */
+const soundOf = ({ file }: Spoken): FileInfo => ({
+  id: file,
+  name: 'Voice message.wav',
+  mime: 'audio/wav',
+  size: 0,
+  width: null,
+  height: null,
+})
+
 /** As it looks in its conversation until the worker has it. */
 export function asMessage(out: Outbound, me: PersonRef): Message {
+  const sound = out.voice && soundOf(out.voice)
   return {
     id: out.id,
     conversation: out.conversation,
@@ -77,8 +104,12 @@ export function asMessage(out: Outbound, me: PersonRef): Message {
     mine: true,
     at: out.at,
     text: out.text,
+    said: out.text,
+    ask: out.ask ? unanswered(out.ask) : null,
+    things: [...(out.things ?? [])],
+    voice: out.voice && sound ? { ...out.voice, file: sound } : null,
     thread: out.thread,
-    files: out.files,
+    files: sound ? [...out.files, sound] : out.files,
     mentions_me: false,
     agent: false,
     edited: false,

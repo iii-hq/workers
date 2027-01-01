@@ -8,39 +8,48 @@
   outline: none;
 }
 [data-iii-ui="chat-client"] .tc-message:focus-visible {
-  outline: 2px solid var(--color-rule-focus);
+  outline: 2px solid var(--color-ink);
   outline-offset: -2px;
 }
-/* Under the line of what is new, its buttons do not lie on the line's own word. */
-[data-iii-ui="chat-client"] .tc-new-line + .tc-message .tc-message__tools {
-  top: 0;
-}
-
 [data-iii-ui="chat-client"] .tc-message {
   position: relative;
-  display: grid;
-  grid-template-columns: 32px minmax(0, 1fr);
+  display: flex;
   gap: 12px;
-  padding: 8px 20px 3px;
-  border-radius: var(--radius-md);
+  margin: 0 -12px;
+  padding: 9px 12px;
+  border-radius: var(--radius-tc-card);
 }
 [data-iii-ui="chat-client"] .tc-message[data-grouped] {
-  padding-block: 2px;
+  padding-top: 0;
+}
+[data-iii-ui="chat-client"] .tc-beside .tc-message {
+  gap: 10px;
+  margin: 0 -8px;
+  padding: 7px 8px;
+}
+[data-iii-ui="chat-client"] .tc-beside .tc-message[data-grouped] {
+  padding-top: 0;
 }
 [data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-message {
-  padding-inline: 12px;
+  gap: 10px;
+  margin: 0;
+  padding: 8px 0;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-message[data-grouped] {
+  padding-top: 0;
 }
 [data-iii-ui="chat-client"] .tc-message[data-open] {
-  background: var(--color-surface);
-}
-[data-iii-ui="chat-client"] .tc-message[data-mentions] {
-  background: var(--color-warn-muted);
+  background: var(--color-panel-raised);
 }
 [data-iii-ui="chat-client"] .tc-message[data-highlighted] {
   background: var(--color-pick-wash);
 }
 [data-iii-ui="chat-client"] .tc-message[data-waiting] .tc-text {
   color: var(--color-ink-faint);
+}
+[data-iii-ui="chat-client"] .tc-message__left {
+  flex: none;
+  width: var(--tc-face);
 }
 [data-iii-ui="chat-client"] .tc-message__left button {
   display: block;
@@ -52,10 +61,11 @@
 }
 [data-iii-ui="chat-client"] .tc-message__left time {
   display: block;
-  color: var(--color-ink-faint);
-  font-size: var(--text-meta);
+  color: var(--color-ink-ghost);
+  font-family: var(--font-mono);
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
-  line-height: 21px;
+  line-height: 23px;
   opacity: 0;
   text-align: center;
   white-space: nowrap;
@@ -63,49 +73,114 @@
 [data-iii-ui="chat-client"] .tc-message:hover .tc-message__left time {
   opacity: 1;
 }
+[data-iii-ui="chat-client"] .tc-message__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+}
+[data-iii-ui="chat-client"] .tc-message__main > * {
+  max-width: 100%;
+}
 [data-iii-ui="chat-client"] .tc-message__head {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 8px;
+  align-items: center;
+  gap: 8px;
+  height: 20px;
+  margin-bottom: -5px;
 }
 [data-iii-ui="chat-client"] .tc-message__head > * {
+  flex: none;
   white-space: nowrap;
 }
 [data-iii-ui="chat-client"] .tc-message__head > .tc-message__name {
-  max-width: 100%;
+  flex: 0 1 auto;
+  min-width: 56px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 [data-iii-ui="chat-client"] .tc-message__head time {
-  color: var(--color-ink-faint);
-  font-size: var(--text-meta);
+  color: var(--color-ink-ghost);
+  font-family: var(--font-mono);
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
+  line-height: 16px;
 }
 [data-iii-ui="chat-client"] .tc-message__name {
   padding: 0;
   border: 0;
   background: transparent;
   color: var(--color-ink);
-  font-size: var(--text-body);
+  font-size: 14px;
   font-weight: var(--font-weight-semibold);
+  line-height: 20px;
   cursor: pointer;
 }
 [data-iii-ui="chat-client"] .tc-message__name:hover {
   text-decoration: underline;
+  text-underline-offset: 3px;
+}
+[data-iii-ui="chat-client"] .tc-message__status {
+  margin-left: calc(0.252em - 8px);
+}
+/* What more there is to say of it, between the name and the time. */
+[data-iii-ui="chat-client"] .tc-message__tag {
+  flex: 0 1 auto;
+  overflow: hidden;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+}
+[data-iii-ui="chat-client"] .tc-message__mark {
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="chat-client"] .tc-message__due {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-ink-faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
 }
 [data-iii-ui="chat-client"] .tc-message__gone {
   margin: 0;
   color: var(--color-ink-faint);
+  font-size: 15px;
   font-style: italic;
-  line-height: 21px;
+  line-height: 23px;
 }
 [data-iii-ui="chat-client"] .tc-message__note {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  margin-top: -4px;
   color: var(--color-ink-faint);
-  font-size: var(--text-meta);
+  font-size: 12px;
+  line-height: 16px;
+}
+[data-iii-ui="chat-client"] .tc-message__note .tc-link {
+  margin-left: 6px;
+}
+[data-iii-ui="chat-client"] .tc-message__also > button {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+[data-iii-ui="chat-client"] .tc-message__also {
+  display: flex;
+  gap: 0.3em;
+  overflow: hidden;
+  margin: 0;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 [data-iii-ui="chat-client"] .tc-message__doubt,
 [data-iii-ui="chat-client"] .tc-message__failed {
@@ -113,9 +188,10 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin: 4px 0;
+  margin: 0;
   color: var(--color-warn-strong);
-  font-size: var(--text-xs);
+  font-size: 13px;
+  line-height: 18px;
 }
 [data-iii-ui="chat-client"] .tc-message__failed {
   color: var(--color-alert);
@@ -125,16 +201,24 @@
 }
 [data-iii-ui="chat-client"] .tc-message__tools {
   position: absolute;
-  top: -14px;
-  right: 16px;
-  z-index: 1;
+  top: -16px;
+  right: 12px;
+  z-index: 3;
   display: flex;
-  padding: 2px;
-  border-radius: var(--radius-lg);
-  background: var(--color-panel-raised);
-  box-shadow: var(--shadow-raised);
+  padding: 3px;
+  border: 1px solid var(--color-popover-edge);
+  border-radius: var(--radius-tc-bar);
+  background: var(--color-popover-surface);
+  box-shadow: var(--shadow-tc-menu);
   opacity: 0;
   pointer-events: none;
+}
+[data-iii-ui="chat-client"] .tc-beside .tc-message__tools {
+  top: -20px;
+}
+/* Where there is little room, its buttons would lie on the words of the line above it. */
+[data-iii-ui="chat-client"] .tc-beside .tc-day + .tc-message .tc-message__tools {
+  top: 0;
 }
 [data-iii-ui="chat-client"] .tc-message:hover .tc-message__tools,
 [data-iii-ui="chat-client"] .tc-message:focus-visible .tc-message__tools,
@@ -143,54 +227,50 @@
   opacity: 1;
   pointer-events: auto;
 }
+[data-iii-ui="chat-client"] .tc-message__tools .tc-tool {
+  width: 34px;
+  height: 32px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="chat-client"] .tc-message__tools .tc-tool--quick:not(:hover, [aria-expanded="true"]) {
+  background: transparent;
+}
+[data-iii-ui="chat-client"] .tc-message__tools .tc-tool svg {
+  width: 17px;
+  height: 17px;
+}
+[data-iii-ui="chat-client"] .tc-message__tools .tc-tool:is(:hover, [aria-expanded="true"]) {
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
+}
+/* Where the emoji to choose from open, asked for from the menu. */
+[data-iii-ui="chat-client"] .tc-tool--react {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+}
 @media (hover: hover) {
-  [data-iii-ui="chat-client"] .tc-message:hover {
-    background: var(--color-surface);
-  }
-  [data-iii-ui="chat-client"] .tc-message[data-mentions]:hover {
-    background: var(--color-warn-muted);
-  }
-  [data-iii-ui="chat-client"]
-    .tc-message:hover
-    :is(.tc-text pre, .tc-text :not(pre) > code) {
-    background: var(--color-surface-selected);
+  [data-iii-ui="chat-client"] .tc-message:not([data-highlighted]):hover {
+    background: var(--color-panel-raised);
   }
 }
+/* A finger rests on a message to open its menu. Who can not see it finds the button. */
 @media (hover: none) {
-  [data-iii-ui="chat-client"] .tc-message,
-  [data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-message {
-    padding-right: 48px;
+  [data-iii-ui="chat-client"] .tc-message {
     -webkit-touch-callout: none;
   }
-  [data-iii-ui="chat-client"] .tc-event {
-    padding-right: 12px;
-  }
-  [data-iii-ui="chat-client"] .tc-message__tools {
+  [data-iii-ui="chat-client"] .tc-message .tc-message__tools {
     top: 0;
-    right: 2px;
-    background: transparent;
-    box-shadow: none;
-    opacity: 1;
-    pointer-events: auto;
-  }
-  [data-iii-ui="chat-client"] .tc-message__tools > :not(.tc-tool--more) {
-    display: none;
-  }
-  /* Where the picker opens when it is asked for from the menu. */
-  [data-iii-ui="chat-client"]
-    .tc-message[data-open]
-    .tc-message__tools
-    > .tc-tool--react {
-    position: absolute;
-    inset: 0;
-    display: block;
-    width: auto;
-    height: auto;
-    visibility: hidden;
-  }
-  [data-iii-ui="chat-client"] .tc-tool--more {
-    width: 44px;
-    height: 44px;
+    right: 0;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    border: 0;
+    opacity: 0;
   }
 }
 [data-iii-ui="chat-client"] .tc-tool {
@@ -212,17 +292,21 @@
 }
 [data-iii-ui="chat-client"] .tc-tool:hover,
 [data-iii-ui="chat-client"] .tc-tool[aria-expanded="true"] {
-  background: var(--color-surface-hover);
+  background: var(--color-surface-selected);
   color: var(--color-ink);
 }
+/* What somebody changed in the conversation: a line in the middle, as the days are. */
 [data-iii-ui="chat-client"] .tc-event {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px;
-  padding: 3px 20px 3px 64px;
+  justify-content: center;
+  gap: 0 8px;
+  padding: 8px 0;
   color: var(--color-ink-faint);
-  font-size: var(--text-xs);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
 }
 [data-iii-ui="chat-client"] .tc-event > span {
   min-width: 0;
@@ -231,65 +315,13 @@
 [data-iii-ui="chat-client"] .tc-event .tc-message__doubt {
   flex-basis: 100%;
 }
-[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-event {
-  padding-left: 56px;
-}
 [data-iii-ui="chat-client"] .tc-event strong {
   font-weight: var(--font-weight-medium);
 }
 [data-iii-ui="chat-client"] .tc-event time {
-  color: var(--color-ink-faint);
-  font-size: var(--text-meta);
-}
-[data-iii-ui="chat-client"] .tc-message {
-  row-gap: 1px;
-}
-[data-iii-ui="chat-client"] .tc-message__pinned {
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: 32px minmax(0, 1fr);
-  align-items: center;
-  column-gap: 12px;
-  color: var(--color-ink-faint);
-  font-size: var(--text-meta);
-  line-height: 16px;
-}
-[data-iii-ui="chat-client"] .tc-message__pinned svg {
-  justify-self: end;
-}
-[data-iii-ui="chat-client"] .tc-message__status {
-  font-size: 13px;
-  line-height: 1;
-}
-[data-iii-ui="chat-client"] .tc-message__for {
-  color: var(--color-ink-faint);
-  font-size: var(--text-xs);
-}
-[data-iii-ui="chat-client"] .tc-message__mark {
-  align-self: center;
-  color: var(--color-ink-faint);
-}
-[data-iii-ui="chat-client"] .tc-message__due {
-  display: inline-flex;
-  align-items: center;
-  align-self: center;
-  gap: 4px;
-  color: var(--color-ink-faint);
-  font-size: var(--text-meta);
-  font-variant-numeric: tabular-nums;
-}
-[data-iii-ui="chat-client"] .tc-message__also {
-  margin: 0;
-  overflow: hidden;
-  color: var(--color-ink-faint);
-  font-size: var(--text-xs);
-  line-height: 18px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-[data-iii-ui="chat-client"] .tc-tile__emoji {
-  font-size: 18px;
-  line-height: 1;
+  color: var(--color-ink-ghost);
+  font-family: var(--font-mono);
+  font-size: 11px;
 }
 [data-iii-ui="chat-client"] .tc-text--me {
   color: var(--color-ink);
@@ -338,113 +370,118 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-[data-iii-ui="chat-client"] .tc-forward,
-[data-iii-ui="chat-client"] .tc-preview {
-  max-width: 100%;
-  margin: 4px 0;
-  border: 1px solid var(--color-card-edge);
-  border-radius: var(--radius-xl);
-  background: var(--color-panel-raised);
-}
-[data-iii-ui="chat-client"] .tc-forward {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 4px;
-  width: fit-content;
-  min-width: min(300px, 100%);
-  padding: 8px 12px 10px;
-}
-[data-iii-ui="chat-client"] .tc-forward__head {
+/* What was passed on: who wrote it and where, and the words beside it on one line. */
+[data-iii-ui="chat-client"] .tc-quote {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
+  max-width: 100%;
+  padding: 7px 11px;
+  border-radius: var(--radius-tc-row);
+  background: var(--color-surface-selected);
   color: var(--color-ink-faint);
-  font-size: var(--text-xs);
+  font-size: 13px;
+  line-height: 18px;
 }
-[data-iii-ui="chat-client"] .tc-forward__head strong {
-  color: var(--color-ink);
-  font-weight: var(--font-weight-medium);
-}
-[data-iii-ui="chat-client"] .tc-forward__head > span:not(.tc-avatar) {
+[data-iii-ui="chat-client"] .tc-quote__from,
+[data-iii-ui="chat-client"] .tc-quote__words {
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-[data-iii-ui="chat-client"] .tc-forward__head time {
-  font-size: var(--text-meta);
-  font-variant-numeric: tabular-nums;
-}
-[data-iii-ui="chat-client"] .tc-forward__from {
+  min-width: 0;
   padding: 0;
   border: 0;
   background: transparent;
   color: inherit;
-  font: inherit;
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  font-size: inherit;
+  line-height: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui="chat-client"] .tc-quote__from {
+  flex: none;
+  max-width: 100%;
+  color: var(--color-ink);
+  font-weight: var(--font-weight-semibold);
+}
+[data-iii-ui="chat-client"] .tc-quote button:is(.tc-quote__from, .tc-quote__words) {
   cursor: pointer;
 }
-[data-iii-ui="chat-client"] .tc-forward__text[data-folded] {
-  max-height: 168px;
-  overflow: hidden;
-  mask-image: linear-gradient(var(--color-ink) 60%, transparent);
+[data-iii-ui="chat-client"] button.tc-quote__from:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
-[data-iii-ui="chat-client"] .tc-forward > .tc-link {
-  justify-self: start;
+[data-iii-ui="chat-client"] button.tc-quote__words:hover {
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-quote[data-all] {
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+[data-iii-ui="chat-client"] .tc-quote[data-all] > .tc-text {
+  flex-basis: 100%;
+}
+[data-iii-ui="chat-client"] .tc-quote time {
+  font-family: var(--font-mono);
+  font-size: 11px;
 }
 [data-iii-ui="chat-client"] .tc-preview {
   position: relative;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 440px;
-  padding: 8px 8px 8px 12px;
+  width: 400px;
+  max-width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-tc-card);
+  background: var(--color-panel-raised);
 }
 [data-iii-ui="chat-client"] .tc-preview__open {
-  display: grid;
-  flex: 1;
-  gap: 1px;
-  min-width: 0;
-  color: inherit;
+  display: flex;
+  color: var(--color-ink-faint);
+  font-size: 13px;
+  line-height: 18px;
   text-decoration: none;
 }
-[data-iii-ui="chat-client"] .tc-preview__site {
-  color: var(--color-ink-faint);
-  font-size: var(--text-xs);
+[data-iii-ui="chat-client"] .tc-preview__open:hover {
+  background: var(--color-surface);
+}
+[data-iii-ui="chat-client"] .tc-preview__about {
+  flex: 1;
+  min-width: 0;
+  padding: 12px 14px;
 }
 [data-iii-ui="chat-client"] .tc-preview__title {
+  display: block;
   overflow: hidden;
-  font-weight: var(--font-weight-medium);
+  color: var(--color-ink);
+  font-size: 14px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 20px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 [data-iii-ui="chat-client"] .tc-preview__text {
   display: -webkit-box;
   overflow: hidden;
+  overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  color: var(--color-ink-faint);
-  font-size: var(--text-xs);
-  line-height: 1.4;
+  -webkit-line-clamp: 3;
 }
 [data-iii-ui="chat-client"] .tc-preview__picture {
+  position: relative;
   flex: none;
-  width: 64px;
-  height: 64px;
-  overflow: hidden;
-  border-radius: var(--radius-md);
+  width: 92px;
+  background: var(--color-surface-selected);
 }
 [data-iii-ui="chat-client"] .tc-preview__picture img {
-  display: block;
-  width: 64px;
-  height: 64px;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   object-fit: cover;
 }
 [data-iii-ui="chat-client"] .tc-preview__off {
   position: absolute;
-  top: 12px;
-  right: 12px;
+  top: 6px;
+  right: 6px;
   border-radius: var(--radius-md);
   background: var(--color-panel-raised);
   opacity: 0;
@@ -457,20 +494,24 @@
   --syntax-comment: var(--color-ink-faint);
   --syntax-punctuation: var(--color-ink-faint);
   position: relative;
-  margin: 4px 0;
+  max-width: 100%;
 }
 [data-iii-ui="chat-client"] .tc-code-block pre {
   margin: 0;
-  padding: 8px 40px 8px 10px;
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
+  padding: 10px 40px 10px 14px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  background: var(--color-panel-raised);
+  color: var(--color-ink);
+  font-size: 13px;
+  line-height: 20px;
 }
 [data-iii-ui="chat-client"] .tc-code-block__copy {
   position: absolute;
   top: 6px;
   right: 6px;
   border-radius: var(--radius-md);
-  background: var(--color-surface);
+  background: var(--color-panel-raised);
   opacity: 0;
 }
 [data-iii-ui="chat-client"] .tc-message:hover .tc-code-block__copy,

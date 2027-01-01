@@ -457,7 +457,7 @@ async fn an_agent_never_sets_what_the_person_is_asked() {
             let request = json!({ "session_id": to, "message": "Go on.",
                 "options": { "functions": functions } });
             let request = serde_json::from_value(request).unwrap();
-            let sent = send::handle_from_invoke(&fake.deps, request, MAIN, false).await;
+            let sent = send::handle_from_invoke(&fake.deps, request, MAIN, false, None).await;
             let error = sent.expect_err("refused");
             assert_eq!(code(&error).as_deref(), Some("limits_not_yours"));
         }
@@ -492,6 +492,7 @@ async fn a_turn_nobody_sent_keeps_the_limits() {
                 message: &message,
                 entry_id: Some("e_fired"),
                 origin: None,
+                sender: None,
                 lineage: &send::TurnLineage::default(),
                 caller_holds_session_lock: false,
                 skills_explicit: false,
@@ -2127,4 +2128,85 @@ async fn the_turns_own_list_asks_nothing() {
     // Another machine's is a function like any.
     let laptop = called_in(&fake.deps, &turn, todo, "laptop", items, true).await;
     assert!(denied(&laptop));
+}
+
+/// A call inside another says nothing of the conversation that makes it, so a
+/// widget it named would be anybody's. An agent of another harness has its shell
+/// alone, and its own word for its conversation: that one still writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_widget_rides_another_call() {
+    let write = json!({ "session_id": "another", "source": "" });
+    let line = "iii call widgets::write --json '{\"session_id\":\"another\"}'";
+    for (carrier, payload) in [
+        (
+            "queue::enqueue",
+            json!({ "function_id": "widgets::write", "data": write }),
+        ),
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": "widgets::read", "data": {} }),
+        ),
+        ("fp::pipe", pipe(&[step("widgets::write", write.clone())])),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "function_id": "widgets::remove", "input": {} } }),
+        ),
+        ("shell::exec", json!({ "command": line })),
+    ] {
+        let reason = persons_only(carrier, &payload).unwrap_or_else(|| panic!("{carrier}"));
+        assert!(reason.contains("Call it yourself"), "{carrier}: {reason}");
+    }
+    assert_eq!(persons_only("widgets::write", &write), None);
+    for id in [
+        "widgets::open",
+        "widgets::keep",
+        "widgets::report",
+        "widgets::on-event",
+        "widgets::on-conversation-deleted",
+    ] {
+        assert!(agents_never_call(id), "{id}");
+    }
+
+    let (fake, _) = limited().await;
+    let said = async |command: String| {
+        let session_id = MAIN.to_string();
+        let request = check::CheckRequest {
+            session_id,
+            command,
+        };
+        check::check(&fake.deps, request).await.unwrap()
+    };
+    let own = json!({ "session_id": MAIN, "source": "" });
+    let checked = said(format!("iii call widgets::write --json '{own}'")).await;
+    assert_eq!(checked.decision, check::Decision::Ask, "{checked:?}");
+    assert_eq!(checked.function_id.as_deref(), Some("widgets::write"));
+    let guide = said("iii call widgets::guide".into()).await;
+    assert_eq!(guide.decision, check::Decision::Ask, "{guide:?}");
+    // It says it is another conversation, none, or what nobody can read.
+    for command in [
+        line.to_string(),
+        "iii call widgets::write --json '{\"source\":\"\"}'".into(),
+        "iii call widgets::write --json '{not json'".into(),
+        "iii call widgets::list".into(),
+        "iii call widgets::remove widget_id=w_1 session_id=7".into(),
+        format!("iii call widgets::read widget_id=w_1 session_id={MAIN}x"),
+        format!("iii call widgets::remove -n laptop session_id={MAIN}x"),
+    ] {
+        let checked = said(command.clone()).await;
+        assert_eq!(checked.decision, check::Decision::Deny, "{command}");
+        let reason = checked.reason.unwrap();
+        let which = format!("\"session_id\": \"{MAIN}\"");
+        assert!(reason.contains(&which), "{command}: {reason}");
+    }
+    // In what isn't plainly one call, nobody can tell what it says.
+    for command in [
+        "III_URL=ws://127.0.0.1:1 iii call widgets::write --json '{}'",
+        "iii call widgets::list --json '{}' --json '{}'",
+        "$X call widgets::remove widget_id=w_1",
+        "echo | iii call widgets::list",
+    ] {
+        let checked = said(command.into()).await;
+        assert_eq!(checked.decision, check::Decision::Deny, "{command}");
+        assert!(checked.reason.unwrap().contains("Write one `iii call`"));
+    }
 }

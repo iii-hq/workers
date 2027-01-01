@@ -3,9 +3,13 @@
 
 mod support;
 
+use iii_chat_client::core::Core;
 use iii_chat_client::store::{NEWER_DATA, Store};
+use iii_chat_client::view;
 use iii_chat_protocol::conversation::{Conversation, Kind, Op, channel_id, direct_id};
+use iii_chat_protocol::keys::MachineKeys;
 use rusqlite::{Connection, params};
+use serde_json::{Value, json};
 use support::tables;
 
 /// What chat-client 0.1.0 and 0.1.1 made, word for word. They wrote no `user_version`.
@@ -237,4 +241,77 @@ fn nothing_that_was_said_is_left_when_the_machine_goes() {
             .count(),
         0
     );
+}
+
+/// What a machine had before there were questions, cards and voice messages: its database, and what the pages showed of
+/// it, both written by that version.
+const BEFORE: (&str, &str) = (
+    include_str!("before/questions.sql"),
+    include_str!("before/questions.json"),
+);
+
+/// Whether everything that was there is there as it was. What is new may stand beside it.
+fn still_there(path: &str, was: &Value, is: &Value) {
+    match (was, is) {
+        (Value::Object(was), Value::Object(is)) => {
+            for (name, was) in was {
+                still_there(&format!("{path}/{name}"), was, &is[name]);
+            }
+        }
+        (Value::Array(was), Value::Array(is)) if was.len() == is.len() => {
+            for (at, (was, is)) in was.iter().zip(is).enumerate() {
+                still_there(&format!("{path}/{at}"), was, is);
+            }
+        }
+        _ => assert_eq!(was, is, "{path}"),
+    }
+}
+
+#[test]
+fn the_data_of_the_version_before_reads_as_it_did() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = Connection::open(folder.path().join("chat.db")).unwrap();
+    db.execute_batch(BEFORE.0).unwrap();
+    let version = |db: &Connection| -> u32 {
+        db.pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap()
+    };
+    let was = version(&db);
+    drop(db);
+    let before: Value = serde_json::from_str(BEFORE.1).unwrap();
+
+    for _ in 0..2 {
+        let core = Core::new(
+            Store::open(folder.path()).unwrap(),
+            "ana".into(),
+            MachineKeys::generate(),
+        );
+        still_there(
+            "own",
+            &before["own"],
+            &json!(core.store.personals("").unwrap()),
+        );
+        let conversations = before["conversations"].as_object().unwrap();
+        assert_eq!(view::conversations(&core).unwrap().len(), 3);
+        for (id, was) in conversations {
+            let talk = core.store.talk(id).unwrap().unwrap();
+            let conversation = view::conversation(&core, &talk).unwrap().unwrap();
+            still_there(id, &was["conversation"], &json!(conversation));
+            let page = core.store.page(id, None, 1000).unwrap();
+            let threads = page.iter().map(|root| view::thread(&core, root).unwrap().1);
+            let threads: Vec<_> = threads.collect();
+            still_there(id, &was["threads"], &json!(threads));
+            let messages = view::page(&core, id, page, true).unwrap();
+            still_there(id, &was["messages"], &json!(messages));
+            // Nothing is taken for a question, an answer or a voice that was only written like one.
+            for message in messages.iter().chain(threads.iter().flatten()) {
+                assert_eq!(message.said, message.text);
+                assert!(message.ask.is_none() && message.voice.is_none());
+                assert!(message.things.is_empty());
+            }
+            let found = core.store.search("look again", Some(id), None, 10).unwrap();
+            assert!(!found.is_empty());
+        }
+        assert!(version(&Connection::open(folder.path().join("chat.db")).unwrap()) > was);
+    }
 }
