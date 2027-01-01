@@ -1,0 +1,88 @@
+{
+  "function_id": "session::tool-output::enable-nightly-deletion",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "What the rules would let go by one count. The function that switches the nightly clean-up on takes it as its arguments, as it is.",
+    "properties": {
+      "chats": {
+        "description": "Chats that would lose output.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "counted_at": {
+        "description": "When this was counted, in UTC. It can be used for a day.",
+        "type": "string"
+      },
+      "megabytes": {
+        "description": "What that output takes in the files, rounded up.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "results": {
+        "description": "Tool results whose output would go.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "since_compacted_days": {
+        "description": "Output goes when its chat was compacted past it more than this many days ago.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "unused_days": {
+        "description": "It also goes when its chat was not used for more than this many days.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "unused_days_sub_agents": {
+        "description": "The same for the chat of a sub-agent.",
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "chats",
+      "counted_at",
+      "megabytes",
+      "results",
+      "since_compacted_days",
+      "unused_days",
+      "unused_days_sub_agents"
+    ],
+    "title": "EnableRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "The state after the call.",
+    "properties": {
+      "note": {
+        "description": "Said when it is switched on while all chats together take too little space for anything to go.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "on": {
+        "description": "Whether old tool output is deleted each night.",
+        "type": "boolean"
+      },
+      "switched_at": {
+        "description": "When it was switched to that, epoch ms.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "on"
+    ],
+    "title": "NightlyDeletionResponse",
+    "type": "object"
+  }
+}

@@ -4,7 +4,7 @@
 //! optional fork branches) plus a small metadata record (`title`,
 //! `description`, coarse `status`, app-defined `metadata`). The worker
 //! is a **pure storage + notification surface**: it runs no agent logic,
-//! and observes only its own configuration entries, the main instance's event
+//! and observes only its own configuration entry, the main instance's event
 //! feed as a bridged instance, and a nightly cron tick while the clean-up of
 //! old tool output is switched on.
 //!
@@ -34,9 +34,9 @@
 //!   transcript readers (`session::messages-tail` / `messages-range`).
 //! - [`cleanup`] — which old tool results a clean-up may cut the output of
 //!   (`session::tool-output::report`).
-//! - [`nightly`] — the setting and the schedule of the clean-up that deletes
+//! - [`nightly`] — the switch and the schedule of the clean-up that deletes
 //!   them, off by default.
-//! - [`functions`] — the 38 `session::*` typed function handlers plus
+//! - [`functions`] — the 40 `session::*` typed function handlers plus
 //!   the internal `session::store::*` protocol.
 //! - [`runtime`] — the hot-swappable storage + event runtime built from
 //!   the `adapter` config, so an adapter change reloads live (no restart).

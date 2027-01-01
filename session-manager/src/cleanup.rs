@@ -1,6 +1,6 @@
 //! Which old tool results a clean-up may cut the output of, as pure functions
 //! over a chat's entries. `session::tool-output::report` counts by these rules,
-//! and the nightly pass, while its setting is on, deletes by them.
+//! and the nightly pass, while it is switched on, deletes by them.
 //!
 //! Only a result's `content` and `details` may ever go. The call, its
 //! result's place in the path and how it ended stay, and so do all messages
@@ -29,7 +29,7 @@ pub use waiting::{Others, Waiting, question_card, settled_cards};
 use std::collections::HashMap;
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::store::EntrySummary;
@@ -43,7 +43,7 @@ pub const MIN_OUTPUT_BYTES: u64 = 4 * 1024;
 /// Below this much of transcripts in all, a clean-up is not worth a loss.
 pub const MIN_TRANSCRIPT_BYTES: u64 = 1024 * 1024 * 1024;
 
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+pub const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Agents still look up output from just before a compaction for a while.
 const COMPACTED_MS: i64 = 2 * DAY_MS;
 const IDLE_MS: i64 = 30 * DAY_MS;
@@ -53,6 +53,34 @@ const SUBAGENT_IDLE_MS: i64 = 2 * DAY_MS;
 /// automation keep none: they are often one turn, and their messages and
 /// answers stay in any case.
 pub const KEPT_TURNS: usize = 2;
+
+/// The number of these rules. Whoever switches the deletion on says yes to one
+/// number. Count it up with every change that lets more go: the yes to the old
+/// number then no longer counts.
+pub const RULES: u32 = 1;
+
+/// The limits the rules go by, kept with that yes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    pub compacted_ms: i64,
+    pub idle_ms: i64,
+    pub subagent_idle_ms: i64,
+    pub kept_turns: usize,
+    pub min_output_bytes: u64,
+    pub min_transcript_bytes: u64,
+    pub max_accounts: usize,
+}
+
+pub const LIMITS: Limits = Limits {
+    compacted_ms: COMPACTED_MS,
+    idle_ms: IDLE_MS,
+    subagent_idle_ms: SUBAGENT_IDLE_MS,
+    kept_turns: KEPT_TURNS,
+    min_output_bytes: MIN_OUTPUT_BYTES,
+    min_transcript_bytes: MIN_TRANSCRIPT_BYTES,
+    max_accounts: cut_form::MAX_ACCOUNTS,
+};
 
 /// The custom type of the harness's compaction record.
 const COMPACTION: &str = "compaction";
@@ -514,6 +542,38 @@ mod tests {
     use serde_json::json;
 
     const NOW: i64 = 100 * DAY_MS;
+
+    /// Prevents: rules that let more go deleting by a yes to the old ones. When
+    /// this fails, count up [`RULES`], then write down here what is new.
+    #[test]
+    fn what_goes_belongs_to_the_number_of_the_rules() {
+        use sha2::{Digest, Sha256};
+
+        const CHANGED: &str = "what may go has changed: count up RULES";
+        assert_eq!(RULES, 1);
+        let limits = Limits {
+            compacted_ms: 172_800_000,
+            idle_ms: 2_592_000_000,
+            subagent_idle_ms: 172_800_000,
+            kept_turns: 2,
+            min_output_bytes: 4_096,
+            min_transcript_bytes: 1_073_741_824,
+            max_accounts: 20,
+        };
+        assert_eq!(LIMITS, limits, "{CHANGED}");
+        let base64 = (MIN_BASE64_CHARS, MIN_BASE64_RUN, MIN_CHARS_PER_SEPARATOR);
+        assert_eq!(base64, (512, 60, 10), "{CHANGED}");
+        assert_eq!(
+            GOOD_STATUSES.join(" "),
+            "completed finished ok succeeded success unset",
+            "{CHANGED}"
+        );
+        assert_eq!(
+            format!("{:x}", Sha256::digest(readers::READERS.join("\n"))),
+            "29043bfa8dd0720c50b121e29b1f3774267b26d5ed501a3c4aea008f42fc3b46",
+            "{CHANGED}"
+        );
+    }
 
     fn days_ago(days: i64) -> i64 {
         NOW - days * DAY_MS

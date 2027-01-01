@@ -1,7 +1,7 @@
-//! All domain logic. Every mutation returns the response **and** the
+//! Domain logic. Request handlers get the response **and** the
 //! events to emit ([`EmittableEvent`]), so emission stays at the edge
 //! (the function handlers) and the service is fully testable without an
-//! engine.
+//! engine. The nightly pass publishes through its sink under the session lock.
 //!
 //! Concurrency: the worker is the single writer of its state scopes;
 //! mutations are serialized **per session** with an async lock so
@@ -15,7 +15,7 @@ mod delete_output;
 
 pub use delete_output::Stop;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
@@ -66,9 +66,11 @@ use crate::functions::set_harness::{SetHarnessRequest, SetHarnessResponse};
 use crate::functions::set_meta::{SetMetaRequest, SetMetaResponse};
 use crate::functions::set_status::{SetStatusRequest, SetStatusResponse};
 use crate::functions::sizes::{SizesRequest, SizesResponse};
-use crate::functions::tool_output_report::{DeletionPass, LargeChat, ToolOutputReportResponse};
+use crate::functions::tool_output_deletion;
+use crate::functions::tool_output_report::{Count, LargeChat, ToolOutputReportResponse};
 use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageResponse};
 use crate::names;
+use crate::nightly::{Nightly, switch};
 use crate::pagination::{self, BlockKind};
 use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
 use crate::store::{ApartSession, EntrySummary, SessionStore, StoreError};
@@ -303,12 +305,16 @@ pub struct SessionService {
     /// alone misses an edit landing in the same millisecond as the build
     /// (`update_message` keeps `message_count` and may keep `updated_at`).
     search_generations: Mutex<HashMap<String, u64>>,
-    /// Held by what reads every chat's file, a `session::tool-output::report`
-    /// or the pass that deletes: one at a time.
-    whole_store: tokio::sync::Mutex<()>,
-    /// How the last pass that deletes went, for the report.
-    last_deletion: Mutex<Option<DeletionPass>>,
+    nightly: Arc<Nightly>,
+    /// What the reports of the last day counted, oldest first. They are of this
+    /// folder only, since another one gets a service of its own.
+    counts: Mutex<VecDeque<Count>>,
 }
+
+/// How long a count can be used to switch the nightly deletion on.
+const COUNT_GOOD_FOR_MS: i64 = cleanup::DAY_MS;
+/// More reports than anybody runs in a day; the oldest go first.
+const MAX_COUNTS: usize = 50;
 
 impl SessionService {
     pub fn new(store: Arc<dyn SessionStore>, cfg: &WorkerConfig) -> Self {
@@ -347,9 +353,14 @@ impl SessionService {
             locks: Mutex::new(HashMap::new()),
             search_docs: Mutex::new(SearchCache::default()),
             search_generations: Mutex::new(HashMap::new()),
-            whole_store: tokio::sync::Mutex::new(()),
-            last_deletion: Mutex::new(None),
+            nightly: Arc::default(),
+            counts: Mutex::default(),
         }
+    }
+
+    pub(crate) fn with_nightly(mut self, nightly: Arc<Nightly>) -> Self {
+        self.nightly = nightly;
+        self
     }
 
     async fn lock_session(&self, session_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
@@ -978,7 +989,7 @@ impl SessionService {
                     .into(),
             ));
         }
-        let Ok(_alone) = self.whole_store.try_lock() else {
+        let Ok(last_deletion) = self.nightly.whole_store.try_lock() else {
             return Err(SessionError::InvalidRequest(
                 "a session::tool-output::report or the nightly clean-up is already running".into(),
             ));
@@ -1001,14 +1012,56 @@ impl SessionService {
             };
             report.count(chat, found);
         }
-        report.finish();
-        report.last_deletion = self
-            .last_deletion
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone();
+        let counted_at = self.clock.now_ms();
+        report.finish(counted_at);
+        self.keep_count(Count {
+            numbers: report.to_enable.clone(),
+            at: counted_at,
+            large_enough: report.large_enough,
+        });
+        report.last_deletion = last_deletion.clone();
+        report.deletion_on_since = self
+            .store
+            .data_dir()
+            .and_then(switch::read)
+            .filter(|switch| switch.on)
+            .map(|switch| switch.switched_at);
+        report.deletion_on = report.deletion_on_since.is_some();
         crate::memory::release_free_memory();
         Ok(report)
+    }
+
+    fn keep_count(&self, count: Count) {
+        let mut counts = self
+            .counts
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        counts.push_back(count);
+        if counts.len() > MAX_COUNTS {
+            counts.pop_front();
+        }
+    }
+
+    /// The count of the last day whose numbers are exactly `agreed`, or why it
+    /// cannot be switched on with that. A newer count takes nothing from an older
+    /// one: a person may have read the older one.
+    pub fn agreed_count(&self, agreed: &serde_json::Value) -> Result<Count, SessionError> {
+        let now = self.clock.now_ms();
+        let counts = self
+            .counts
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let good: Vec<&Count> = counts
+            .iter()
+            .filter(|count| (0..=COUNT_GOOD_FOR_MS).contains(&now.saturating_sub(count.at)))
+            .collect();
+        good.iter()
+            .find(|count| serde_json::json!(count.numbers) == *agreed)
+            .map(|count| (*count).clone())
+            .ok_or_else(|| {
+                let last = good.last().copied();
+                SessionError::InvalidRequest(tool_output_deletion::refusal(last, agreed))
+            })
     }
 
     /// What the rules would let go in one chat.
@@ -3322,7 +3375,7 @@ mod tests {
         assert_eq!(refused.code(), "session/invalid_request");
 
         let service = SessionService::new(files, &WorkerConfig::default());
-        let running = service.whole_store.lock().await;
+        let running = service.nightly.whole_store.lock().await;
         let refused = service.report_tool_output().await.unwrap_err();
         assert_eq!(refused.code(), "session/invalid_request");
         drop(running);

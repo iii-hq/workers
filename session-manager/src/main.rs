@@ -15,12 +15,11 @@
 //!   5. Build the storage + event runtime from the `adapter` config
 //!      (`build_runtime`) and wrap it in the shared, hot-swappable `AppState`.
 //!   6. Register the `session::store::*` raw protocol (mode-gated: served only
-//!      while in fs mode), the 38 `session::*` functions (which read the live
+//!      while in fs mode), the 40 `session::*` functions (which read the live
 //!      runtime per call), the `session::on-config-change` handler with its
 //!      observer of `configuration::on-updated` (which rebuilds and swaps the
 //!      runtime on an adapter change), and `session::config-status`. Then
-//!      schedule the nightly clean-up if its setting is on. The setting has an
-//!      entry of its own, which never stops the boot.
+//!      follow the nightly deletion switch in the data folder.
 //!   7. Sweep the attachment uploads left idle, now and every 15 minutes, and
 //!      trim the session files that are mostly superseded lines, every 30
 //!      seconds.
@@ -137,7 +136,6 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("loading session-manager configuration")?;
-    nightly::register_setting(&iii).await;
 
     // The shared config snapshot the service reads list limits from per call.
     let config_cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg.clone())));
@@ -153,6 +151,7 @@ async fn main() -> Result<()> {
         iii: iii.clone(),
         local_url: cli.url.clone(),
         config_cell,
+        nightly: Default::default(),
     });
 
     // Build the initial runtime. An invalid bridge `config` (e.g. a self-
@@ -165,8 +164,8 @@ async fn main() -> Result<()> {
 
     // Raw store protocol (served only while in fs mode), then the public
     // functions (each reads the live runtime per call), then the nightly
-    // clean-up's target, the config-change observers and the config-status
-    // surface. Last, the clean-up is scheduled if its setting is on.
+    // clean-up's target, the config-change observer and the config-status
+    // surface. Last, the clean-up is scheduled if switched on.
     store_protocol::register_store_protocol(&iii, state.clone());
     functions::register_all(&iii, &state);
     nightly::register(&iii, &state);
@@ -174,10 +173,10 @@ async fn main() -> Result<()> {
     configuration::register_config_status(&iii, state.clone());
     tokio::spawn(sweep_uploads(state.clone()));
     tokio::spawn(trim_session_files(state.clone()));
-    state.nightly.follow_setting(&iii).await;
+    nightly::follow(&state).await;
 
     tracing::info!(
-        "session-manager ready: 38 session::* functions + 6 session::on-* event functions (adapter hot-reloadable)"
+        "session-manager ready: 40 session::* functions + 6 session::on-* event functions (adapter hot-reloadable)"
     );
 
     tokio::signal::ctrl_c().await?;

@@ -127,9 +127,13 @@ Two different "custom" things — don't conflate them:
 ### A result without its output
 
 A `function_result` can lose its output to save disk space, while the nightly
-clean-up is switched on (see the [README](../README.md)). No event is called for
-it, and neither the entry's `revision` nor the chat's `updated_at` changes. A
-chat that waits for a person is left alone. The clean-up asks the harness for
+clean-up is switched on (see the [README](../README.md)). The entry's `revision`
+increases by one. The `session::on-message-updated` snapshot carries the
+chat's unchanged `updated_at` as its timestamp. The removal time is
+`details.output_removed.at`. Keep the chat in place and replace the output
+on the matching call.
+
+A chat that waits for a person is left alone. The clean-up asks the harness for
 its questions and the approval gate for its held calls. The gate leaves out a
 held call it cannot read and does not say so; then the chat's status `working`
 usually still keeps it. The result keeps every other field; `content` is one text block, such as
@@ -217,21 +221,28 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // stored plus the attachment files, what harness::delete-session-tree frees. Never a replay.
 { session_ids: string[] } -> { sizes: { [session_id]: SessionSize } }
 
-// session::tool-output::report — internal, operators only. Reports what cutting old tool
-// output would free and changes nothing; no function deletes it, because agents may call
-// every function by default. deletion_on: whether the nightly clean-up, which does, is
-// switched on; last_deletion: its last pass, `stopped` being why it did nothing or ended
-// early. A chat whose file has a line that is no JSON is counted by the rest of it, but
-// the clean-up leaves it alone. Reads every chat's whole file: minutes to hours, so pass a long
-// timeout. One at a time; refused on a bridged instance.
+// session::tool-output::report reads the transcripts without changing them.
+// Allow a long timeout on large stores. Reports and passes run one at a time
+// on the main instance. The report counts readable entries in a damaged file
+// even though the nightly pass skips that file.
+// ToEnable = { chats, results, megabytes, since_compacted_days, unused_days,
+//              unused_days_sub_agents, counted_at }
 // Amount = { results, bytes }
 {} -> { checked, skipped: { working, awaiting_answer, parent_busy, e2e, unreadable, gone },
     transcript_bytes, large_enough: boolean, output: Amount,
     by_rule: { compacted: Amount, idle: Amount }, by_function: { [function_id]: Amount },
     unlisted: Amount, unlisted_by_function: { [function_id]: Amount },   // the ten largest
-    image_bytes, dead_bytes, deletion_on: boolean,
+    image_bytes, dead_bytes, deletion_on: boolean, deletion_on_since?: number, to_enable: ToEnable,
     last_deletion?: { at, chats, results, bytes, stopped?: string },
     largest: { session_id, transcript_bytes, dead_bytes, output: Amount, skipped?: string }[] }
+
+// session::tool-output::enable-nightly-deletion takes the exact to_enable
+// object from a report completed within the last day.
+ToEnable -> { on: boolean, switched_at?: number, note?: string }
+
+// session::tool-output::disable-nightly-deletion stops the current pass
+// before the next chat and cancels future passes.
+{} -> { on: boolean, switched_at?: number, note?: string }
 
 // session::tool-output::on-night — internal, the target of the worker's own nightly observer
 // of cron::on-tick. It acts only on a delivery of that observer; a call does nothing.

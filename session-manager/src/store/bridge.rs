@@ -857,7 +857,7 @@ mod tests {
         store.put_meta(&meta).await.unwrap();
         for (id, parent) in [("e_1", None), ("e_2", Some("e_1")), ("e_3", Some("e_2"))] {
             let entry: SessionEntry = serde_json::from_value(json!({
-                "kind": "message", "id": id, "parent_id": parent, "timestamp": 1,
+                "kind": "message", "id": id, "parent_id": parent, "timestamp": 1, "revision": 3,
                 "message": { "role": "user", "timestamp": 1,
                     "content": [{ "type": "text", "text": id }] }
             }))
@@ -889,6 +889,7 @@ mod tests {
             .await;
             summaries.sort_by(|a, b| a.id.cmp(&b.id));
 
+            assert!(summaries.iter().all(|s| s.revision == 3));
             let ids: Vec<&str> = summaries.iter().map(|s| &*s.id).collect();
             assert_eq!(ids, ["e_1", "e_2", "e_3"], "legacy: {legacy}");
             assert_eq!(

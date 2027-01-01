@@ -52,6 +52,7 @@ pub async fn register_all(iii: &Arc<IIIClient>) -> Arc<Shared> {
                 iii: iii.clone(),
                 local_url: super::engine::ws_url(),
                 config_cell,
+                nightly: Default::default(),
             });
             let runtime = build_runtime(&cfg, &ctx).expect("build main fs runtime");
             let state = AppState::new(runtime, ctx);

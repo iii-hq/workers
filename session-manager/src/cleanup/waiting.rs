@@ -40,9 +40,6 @@ const AWAITING: &str = "awaiting_answer";
 /// What a pass has to ask others, so that tests need no engine.
 #[async_trait]
 pub trait Others: Send + Sync {
-    /// What is stored for the setting now, or why that is not known.
-    async fn setting(&self) -> Result<Value, String>;
-
     /// The function's answer, or why there is none.
     async fn call(&self, function_id: &str, payload: Value) -> Result<Value, String>;
 
@@ -264,10 +261,6 @@ mod tests {
 
     #[async_trait]
     impl Others for Lists {
-        async fn setting(&self) -> Result<Value, String> {
-            Err("not asked here".into())
-        }
-
         async fn call(&self, function_id: &str, payload: Value) -> Result<Value, String> {
             self.asked_for
                 .lock()

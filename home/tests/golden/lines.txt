@@ -118,6 +118,7 @@ browser::sessions::stop  each time
 browser::sessions::take  each time
 browser::snapshot  each time
 browser::stealthy-fetch  each time
+browser::steps::read  each time
 browser::stream::answer  each time
 browser::stream::renew  each time
 browser::stream::start  each time
@@ -781,6 +782,8 @@ session::store::put-meta  never
 session::store::read-attachment  never
 session::store::set-active-leaf  never
 session::store::stored-sizes  never
+session::tool-output::disable-nightly-deletion  asks
+session::tool-output::enable-nightly-deletion  asks
 session::tool-output::on-night  asks
 session::tool-output::report  asks
 session::unarchive  asks

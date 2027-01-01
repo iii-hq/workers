@@ -236,6 +236,11 @@
   from a code-runner script or out of a queue is refused as well (`compact_not_yours`). The name
   decides on any machine: a function of another worker called `<name>::session::*` is refused to
   agents too, but for Devin's.
+- **Nightly deletion of old tool output requires a person's decision.**
+  Review `session::tool-output::report` and pass its `to_enable` object to
+  `session::tool-output::enable-nightly-deletion` within a day. Each cut
+  raises the message revision and updates open chats without changing the
+  chat's date. `session::tool-output::disable-nightly-deletion` stops the job.
 - **An `iii call` among other commands is held to what one alone on its line is.** In iii's shell,
   in every chat, `cd x && iii call …`, one in a pipe, a loop or `sh -c`, and one with `--engine` are
   read for the function and what it is given, and refused by this section's other entries as the

@@ -4,7 +4,8 @@
 //! them again gives it again, as it is now. Every other result stays. It can
 //! hold an answer, be the only record of a change, or come from a function
 //! nobody here knows. `session::tool-output::report` says what stays for that
-//! reason, so an entry is added on evidence.
+//! reason, so an entry is added on evidence, and with a new
+//! [`RULES`](super::RULES) number.
 //!
 //! Before adding one, check that
 //! - its failures are marked in a way the rules see. An ACP agent's result
@@ -17,7 +18,7 @@
 //!   or fetch.
 
 /// Function ids, as a result records them. Sorted.
-const READERS: [&str; 35] = [
+pub(super) const READERS: [&str; 35] = [
     "browser::auto-fetch",
     "browser::console::read",
     "browser::dom::read",

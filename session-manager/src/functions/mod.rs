@@ -1,7 +1,7 @@
-//! The 38 `session::*` functions: 34 session operations (among them
+//! The 40 `session::*` functions: 36 session operations (among them
 //! `session::read-attachment`, `session::search`, `session::archive`,
 //! `session::unarchive`, `session::sizes` and
-//! `session::tool-output::report`) plus the four functions of the two chat
+//! the tool output controls) plus the four functions of the two chat
 //! mention providers, `session::mention::*` (`@session`) and
 //! `session::attachments::mention::*` (`@attachment`).
 //!
@@ -41,6 +41,7 @@ pub mod set_meta;
 pub mod set_status;
 pub mod sizes;
 pub mod store_protocol;
+pub mod tool_output_deletion;
 pub mod tool_output_report;
 pub mod unarchive;
 pub mod update_message;
@@ -63,7 +64,6 @@ use serde_json::json;
 use crate::configuration::AppState;
 use crate::error::SessionError;
 use crate::events::EventSink;
-use crate::nightly;
 use crate::service::SessionService;
 
 /// Everything a function handler needs. Built fresh per call from the live
@@ -83,10 +83,10 @@ pub struct Deps {
 /// discoverable `engine::functions::list` (mutating/plumbing surface stays
 /// callable by id); see harness's iii-permissions.yaml.
 ///
-/// Every `session::*` function is registered with `trace_hidden: true`
-/// metadata: session bookkeeping fires on every agent turn and would drown
-/// trace timelines, so trace UIs hide these spans by default (users can
-/// unhide them from the span filter). See
+/// Every `session::*` function but the two that switch the nightly deletion is
+/// registered with `trace_hidden: true` metadata: session bookkeeping fires on
+/// every agent turn and would drown trace timelines, so trace UIs hide these
+/// spans by default (users can unhide them from the span filter). See
 /// workers/docs/sops/trace-hidden-functions.md.
 fn register<Req, Resp, F, Fut>(
     iii: &Arc<IIIClient>,
@@ -423,20 +423,37 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         false,
         |d, r| async move { sizes::handle(&d, r).await },
     );
-    let engine = Arc::new(nightly::Engine(iii.clone()));
     register(
         iii,
         state,
         tool_output_report::FUNCTION_ID,
-        "Internal: report what cutting old tool output would free, whether the nightly clean-up is on and how its last pass went. Changes nothing. Reads every chat's whole file, one after the other, so it can take minutes, or hours on a large store: call it with a long timeout. One at a time; refused on a bridged instance, whose chats are in its main.",
+        "Internal: report what cutting old tool output would free, whether the nightly clean-up is on and how its last pass went. `to_enable` in the answer is what session::tool-output::enable-nightly-deletion takes as its arguments, for a day. Deletes nothing and changes no file. Reads every chat's whole file, one after the other, so it can take minutes, or hours on a large store: call it with a long timeout. One at a time; refused on a bridged instance, whose chats are in its main.",
         true,
-        move |d, r| {
-            let engine = engine.clone();
-            async move {
-                let mut report = tool_output_report::handle(&d, r).await?;
-                report.deletion_on = nightly::is_on(engine.as_ref()).await;
-                Ok::<_, SessionError>(report)
-            }
+        |d, r| async move { tool_output_report::handle(&d, r).await },
+    );
+    let live = state.clone();
+    register_with_metadata(
+        iii,
+        state,
+        tool_output_deletion::ENABLE_FN,
+        tool_output_deletion::ENABLE_DESCRIPTION,
+        // A person's, by name: not in the list agents choose from.
+        json!({ "internal": true }),
+        move |_, r| {
+            let live = live.clone();
+            async move { tool_output_deletion::enable(&live, r).await }
+        },
+    );
+    let live = state.clone();
+    register_with_metadata(
+        iii,
+        state,
+        tool_output_deletion::DISABLE_FN,
+        tool_output_deletion::DISABLE_DESCRIPTION,
+        json!({ "internal": true }),
+        move |_, r| {
+            let live = live.clone();
+            async move { tool_output_deletion::disable(&live, r).await }
         },
     );
     // The chat mention provider: plumbing for the console's `@session:` menu

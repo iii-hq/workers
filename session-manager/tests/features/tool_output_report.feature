@@ -2,10 +2,10 @@
 Feature: session::tool-output::report reports what cutting old tool output would free
 
   Contract: it reads every chat's file, applies the rules of src/cleanup.rs and
-  reports; it writes nothing and calls no event function. No function deletes
-  the output: agents may call every function by default. The nightly pass that
-  does, while its setting is on, is pinned by tests/tool_output_deletion.rs,
-  and the rules themselves by the unit tests beside them.
+  reports; it writes nothing and calls no event function. The nightly pass that
+  deletes the output, while it is switched on, is pinned by
+  tests/tool_output_deletion.rs, and the rules themselves by the unit tests
+  beside them.
 
   Background:
     Given a session created with title "Old chat"
@@ -32,6 +32,10 @@ Feature: session::tool-output::report reports what cutting old tool output would
     When I call "session::tool-output::report" with "{}"
     Then the call succeeds
     And the response field "output.results" is 1
+    And the response field "to_enable.chats" is 1
+    And the response field "to_enable.results" is 1
+    And the response field "to_enable.megabytes" is 1
+    And the response field "to_enable.unused_days" is 30
     And the response field "by_rule.idle.results" is 1
     And the response field "by_rule.compacted.results" is 0
     And the response field "by_function.shell::exec.results" is 1

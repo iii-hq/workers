@@ -45,6 +45,13 @@
               "null"
             ]
           },
+          "revision": {
+            "default": 0,
+            "description": "The entry revision, zero for older stores.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "role": {
             "anyOf": [
               {

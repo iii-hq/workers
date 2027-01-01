@@ -520,6 +520,27 @@ fn configuration_set_is_denied() {
     ));
 }
 
+/// Prevents: an agent that switches on a deletion nobody can undo.
+#[test]
+fn the_nightly_deletion_of_old_output_is_a_persons() {
+    let permissions = repository_permissions();
+    for name in [
+        "report",
+        "enable-nightly-deletion",
+        "disable-nightly-deletion",
+        "on-night",
+    ] {
+        let id = format!("session::tool-output::{name}");
+        assert!(
+            matches!(
+                permissions.check(&id, &json!({}), PermissionMode::Manual),
+                Decision::Deny { .. }
+            ),
+            "{id}"
+        );
+    }
+}
+
 #[test]
 fn session_set_harness_is_denied() {
     assert!(matches!(

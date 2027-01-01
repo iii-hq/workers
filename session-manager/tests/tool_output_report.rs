@@ -247,3 +247,59 @@ async fn a_chat_with_a_line_of_another_version_is_left_out_and_the_others_are_no
     assert_eq!((report.checked, report.skipped.unreadable), (1, 1));
     assert_eq!(report.output.results, 1);
 }
+
+/// Prevents: a yes to numbers somebody read hours ago being refused for a newer
+/// count, and one to numbers of the day before being taken.
+#[tokio::test]
+async fn a_count_can_be_used_for_a_day() {
+    let dir = tempfile::tempdir().unwrap();
+    start(dir.path(), DAY_MS).chat("s_1").await;
+    let worker = start(dir.path(), 40 * DAY_MS);
+    let first = json!(worker.report().await.to_enable);
+    assert_eq!((&first["chats"], &first["results"]), (&json!(1), &json!(1)));
+    assert_eq!(first["megabytes"], 1);
+
+    // Another chat gets old, and another report counts it.
+    worker.clock.0.store(DAY_MS, Ordering::SeqCst);
+    worker.chat("s_2").await;
+    worker.clock.0.store(40 * DAY_MS + 60_000, Ordering::SeqCst);
+    let second = json!(worker.report().await.to_enable);
+    assert_eq!(second["results"], 2);
+    for numbers in [&first, &second] {
+        let count = worker.service.agreed_count(numbers).unwrap();
+        assert_eq!(json!(count.numbers), *numbers);
+        assert!(!count.large_enough);
+    }
+
+    worker.clock.0.store(41 * DAY_MS, Ordering::SeqCst);
+    assert!(worker.service.agreed_count(&first).is_ok());
+    worker.clock.0.store(41 * DAY_MS + 1, Ordering::SeqCst);
+    let why = worker.service.agreed_count(&first).unwrap_err().to_string();
+    assert!(why.contains("have to be counted again"), "{why}");
+    // It goes on with the count that can still be used.
+    assert!(why.contains("2 tool results in 2 chats"), "{why}");
+    assert!(worker.service.agreed_count(&second).is_ok());
+
+    worker.clock.0.store(42 * DAY_MS, Ordering::SeqCst);
+    let why = worker.service.agreed_count(&second).unwrap_err();
+    assert!(
+        why.to_string().contains("no count of the last day"),
+        "{why}"
+    );
+}
+
+/// Prevents: a list that grows for as long as the worker runs.
+#[tokio::test]
+async fn only_so_many_counts_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let worker = start(dir.path(), DAY_MS);
+    let mut counts = Vec::new();
+    for second in 0..51 {
+        let now = DAY_MS + second * 1_000;
+        worker.clock.0.store(now, Ordering::SeqCst);
+        counts.push(json!(worker.report().await.to_enable));
+    }
+    assert!(worker.service.agreed_count(&counts[0]).is_err());
+    assert!(worker.service.agreed_count(&counts[1]).is_ok());
+    assert!(worker.service.agreed_count(&counts[50]).is_ok());
+}

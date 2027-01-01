@@ -28,8 +28,8 @@ use crate::functions::{
     fork, get, get_attachment, get_message, list, list_attachments, mention, messages,
     messages_range, messages_tail, patch_meta, put_attachment, read_attachment, search,
     set_active_leaf, set_draft, set_harness, set_meta, set_status, sizes, store_protocol,
-    tool_output_report, unarchive, update_message, upload_abort, upload_chunk, upload_finish,
-    upload_start, upload_status,
+    tool_output_deletion, tool_output_report, unarchive, update_message, upload_abort,
+    upload_chunk, upload_finish, upload_start, upload_status,
 };
 use crate::nightly::{self, NightTick, NightTickResponse};
 use crate::store::{AppendedUpload, FinishedUpload, StartedUpload};
@@ -187,6 +187,12 @@ pub fn catalog() -> Vec<FunctionSpec> {
             tool_output_report::ToolOutputReportRequest,
             tool_output_report::ToolOutputReportResponse,
         >(tool_output_report::FUNCTION_ID),
+        spec::<tool_output_deletion::EnableRequest, tool_output_deletion::NightlyDeletionResponse>(
+            tool_output_deletion::ENABLE_FN,
+        ),
+        spec::<tool_output_deletion::DisableRequest, tool_output_deletion::NightlyDeletionResponse>(
+            tool_output_deletion::DISABLE_FN,
+        ),
         spec::<MentionSearchRequest, MentionSearchResponse>(mention::SEARCH_FN),
         spec::<MentionGetRequest, Option<MentionView>>(mention::GET_FN),
         spec::<MentionSearchRequest, MentionSearchResponse>(attachment_mention::SEARCH_FN),

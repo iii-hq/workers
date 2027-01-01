@@ -203,6 +203,59 @@
           "working"
         ],
         "type": "object"
+      },
+      "ToEnable": {
+        "additionalProperties": false,
+        "description": "What the rules would let go by one count. The function that switches the nightly clean-up on takes it as its arguments, as it is.",
+        "properties": {
+          "chats": {
+            "description": "Chats that would lose output.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "counted_at": {
+            "description": "When this was counted, in UTC. It can be used for a day.",
+            "type": "string"
+          },
+          "megabytes": {
+            "description": "What that output takes in the files, rounded up.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "results": {
+            "description": "Tool results whose output would go.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "since_compacted_days": {
+            "description": "Output goes when its chat was compacted past it more than this many days ago.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "unused_days": {
+            "description": "It also goes when its chat was not used for more than this many days.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "unused_days_sub_agents": {
+            "description": "The same for the chat of a sub-agent.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "chats",
+          "counted_at",
+          "megabytes",
+          "results",
+          "since_compacted_days",
+          "unused_days",
+          "unused_days_sub_agents"
+        ],
+        "type": "object"
       }
     },
     "properties": {
@@ -229,8 +282,16 @@
         "type": "integer"
       },
       "deletion_on": {
-        "description": "Whether the nightly clean-up is switched on. It reads the setting now.",
+        "description": "Whether the nightly clean-up is switched on now.",
         "type": "boolean"
+      },
+      "deletion_on_since": {
+        "description": "When it was switched on, epoch ms; absent while it is off.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
       },
       "image_bytes": {
         "description": "Inline picture data in tool results, which always stays. Counted on the active path of the chats checked, in results of 4 KB and more.",
@@ -258,7 +319,7 @@
             "type": "null"
           }
         ],
-        "description": "Its last pass since the worker or the storage adapter started; absent when there was none."
+        "description": "The last pass since the worker started, across storage reloads."
       },
       "output": {
         "allOf": [
@@ -270,6 +331,14 @@
       },
       "skipped": {
         "$ref": "#/definitions/SkippedChats"
+      },
+      "to_enable": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/ToEnable"
+          }
+        ],
+        "description": "The arguments that switch the nightly clean-up on, as they are."
       },
       "transcript_bytes": {
         "description": "The length of every chat's file, the skipped ones' included.",
@@ -304,6 +373,7 @@
       "largest",
       "output",
       "skipped",
+      "to_enable",
       "transcript_bytes",
       "unlisted",
       "unlisted_by_function"

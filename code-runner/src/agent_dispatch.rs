@@ -256,6 +256,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "engine::workers::register"
         || (function_id.starts_with("secrets::") && !SECRETS_READS.contains(&function_id))
         || (function_id.starts_with("identity::") && !IDENTITY_READS.contains(&function_id))
+        // On another machine too: what it deletes cannot be brought back.
+        || function_id.ends_with("::session::tool-output::enable-nightly-deletion")
         || (function_id.starts_with("session::")
             && !SESSION_READS.contains(&function_id)
             // Its events, which a guest may observe and only the

@@ -1060,6 +1060,7 @@ impl Trim {
 /// is never listed; the next start, rewrite or delete of the session removes it.
 pub struct Rewrite {
     trim: Trim,
+    cut: HashMap<String, AgentMessage>,
     copy: Option<TrimCopy>,
     /// The file the messages to cut were chosen from.
     judged: std::sync::Arc<std::fs::File>,
@@ -1067,6 +1068,23 @@ pub struct Rewrite {
 }
 
 impl Rewrite {
+    pub(crate) fn meta(&self) -> Option<&SessionMeta> {
+        self.trim.session.meta.as_ref()
+    }
+
+    /// Take the replacements with the revisions written into the copy.
+    /// Publish them only if the copy is put in place.
+    pub(crate) fn take_updates(&mut self) -> Vec<(String, u64, AgentMessage)> {
+        let entries = &self.trim.session.entries;
+        self.cut
+            .drain()
+            .filter_map(|(id, message)| {
+                let revision = entries.get(id.as_str())?.summary.revision;
+                Some((id, revision, message))
+            })
+            .collect()
+    }
+
     /// Put the new file in the old one's place; `false`, with nothing
     /// changed, when the store is retired, the engine is gone, or the old one
     /// is not to the byte the file the messages were chosen from. Every change of a session, by
@@ -1125,20 +1143,23 @@ impl Drop for Rewrite {
     }
 }
 
-/// `line`, an `entry` record, with the fields of `message` in the place of its
-/// message's. A field this version does not know stays.
-fn with_message(line: &[u8], message: &AgentMessage) -> Result<Vec<u8>, StoreError> {
+/// Replace the message and its revision, keeping unknown fields.
+fn with_message(line: &[u8], message: &AgentMessage, revision: u64) -> Result<Vec<u8>, StoreError> {
     let failed = |e: serde_json::Error| StoreError(format!("cut a stored message: {e}"));
     let mut record: JsonMap = serde_json::from_slice(line).map_err(failed)?;
-    let stored = record
+    let entry = record
         .get_mut("entry")
-        .and_then(|entry| entry.get_mut("message"))
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or_else(|| StoreError("cut a stored message: missing entry".into()))?;
+    let stored = entry
+        .get_mut("message")
         .and_then(serde_json::Value::as_object_mut);
     let message = serde_json::to_value(message).map_err(failed)?;
     let (Some(stored), serde_json::Value::Object(fields)) = (stored, message) else {
         return Err(StoreError("cut a stored message: it is none".into()));
     };
     stored.extend(fields);
+    entry.insert("revision".into(), revision.into());
     serde_json::to_vec(&record).map_err(failed)
 }
 
@@ -1188,19 +1209,19 @@ fn write_snapshot(
                 return Err(StoreError(format!("write {}: stopped", tmp.display())));
             }
             let mut line = entry_line_at(&source, indexed.loc, id).map_err(read_err)?;
+            // The old summary can still be in the live cache.
             if let Some(message) = cut.get(&**id) {
-                line = with_message(&line, message)?;
+                let revision = indexed
+                    .summary
+                    .revision
+                    .checked_add(1)
+                    .ok_or_else(|| StoreError(format!("revision overflow for {id}")))?;
+                line = with_message(&line, message, revision)?;
+                std::sync::Arc::make_mut(&mut indexed.summary).revision = revision;
             }
             indexed.loc = put(&line, &mut out)?;
-            // A cut line is shorter, as is an `append` line, which came back
-            // without its meta. The summary is shared with the live cache and
-            // with readers: swap in a new one, so a failed rewrite changes
-            // nothing.
             if indexed.summary.size != indexed.loc.len {
-                indexed.summary = std::sync::Arc::new(EntrySummary {
-                    size: indexed.loc.len,
-                    ..(*indexed.summary).clone()
-                });
+                std::sync::Arc::make_mut(&mut indexed.summary).size = indexed.loc.len;
             }
         }
     }
@@ -2631,8 +2652,8 @@ impl SessionStore for FsStore {
         .await
     }
 
-    fn holds_files(&self) -> bool {
-        true
+    fn data_dir(&self) -> Option<&Path> {
+        Some(self.dir())
     }
 
     fn is_retired(&self) -> bool {
@@ -2658,6 +2679,7 @@ impl SessionStore for FsStore {
             (cache.rewrites(session_id), cache.retired.clone())
         };
         let mut rewrite = Rewrite {
+            cut,
             trim: Trim {
                 session_id: session_id.to_string(),
                 tmp: path.with_extension("jsonl.cut"),
@@ -2678,7 +2700,7 @@ impl SessionStore for FsStore {
         };
         tokio::task::spawn_blocking(move || {
             let cache = std::sync::Arc::downgrade(&rewrite.cache);
-            rewrite.copy = Some(rewrite.trim.write(&cache, &cut)?);
+            rewrite.copy = Some(rewrite.trim.write(&cache, &rewrite.cut)?);
             Ok::<_, StoreError>(rewrite)
         })
         .await
@@ -3099,8 +3121,8 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), StoreError> {
 }
 
 /// Write `bytes` to `path` via a sibling temp file + rename, so a reader
-/// never observes a half-written attachment.
-pub(super) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+/// never observes a half-written file.
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     let tmp = temp_path(path);
     std::fs::write(&tmp, bytes).map_err(|e| StoreError(format!("write {}: {e}", tmp.display())))?;
     std::fs::rename(&tmp, path).map_err(|e| {
@@ -4779,6 +4801,22 @@ mod tests {
         assert!(names.iter().all(|n| !n.contains('/')), "{names:?}");
         assert!(store.get_attachment("s_1", id).await.unwrap().is_some());
         assert_eq!(store.attachment_owners(id).await.unwrap(), vec!["s_1"]);
+    }
+
+    // Prevents: a session or an attachment stored under the file name of the
+    // switch of the nightly deletion.
+    #[test]
+    fn no_id_has_the_file_name_of_the_deletion_switch() {
+        use crate::nightly::switch::FILE_NAME;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        for id in [FILE_NAME, "tool-output-deletion"] {
+            let (sidecar, bytes) = store.attachment_paths("s_1", id);
+            for path in [store.file_path(id), sidecar, bytes] {
+                assert_ne!(path.file_name().unwrap(), FILE_NAME, "{id}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -6605,8 +6643,18 @@ mod tests {
 
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.len() < old.len() - 8_000);
-        let expected = stored_result("r_1", "e_1", "gone").replace("{\"exit_code\":0}", "null");
+        let mut expected: serde_json::Value =
+            serde_json::from_str(&stored_result("r_1", "e_1", "gone")).unwrap();
+        expected["entry"]["message"]["details"] = serde_json::Value::Null;
+        expected["entry"]["revision"] = 1.into();
+        let expected = expected.to_string();
         assert!(text.lines().any(|line| line == expected), "{text}");
+        assert_eq!(
+            store.lock().slots["s_1"].session.entries["r_1"]
+                .summary
+                .revision,
+            1
+        );
         let after = readable(&store).await;
         assert_eq!((&after.meta, &after.leaf), (&before.meta, &before.leaf));
         assert_eq!(after.committed, before.committed);
@@ -6644,6 +6692,10 @@ mod tests {
             panic!("a message");
         };
         assert_eq!(**message, cut_message("gone"));
+        assert_eq!(after.entries[2].revision(), 1);
+        let summaries = store.list_entry_summaries("s_1").await.unwrap();
+        let cut = summaries.iter().find(|s| &*s.id == "r_1").unwrap();
+        assert_eq!(cut.revision, 1);
         let fresh = FsStore::new(dir.path()).unwrap();
         assert_eq!(readable(&fresh).await, after);
     }

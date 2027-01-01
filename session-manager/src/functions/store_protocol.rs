@@ -146,6 +146,9 @@ pub struct EntryIdsRequest {
 pub struct StoredEntrySummary {
     pub id: String,
     pub parent_id: Option<String>,
+    /// The entry revision, zero for older stores.
+    #[serde(default)]
+    pub revision: u64,
     /// The message's role; `null` for a `kind: "custom"` entry.
     pub role: Option<Role>,
     /// A `kind: "custom"` entry's type; `null` for a message.
@@ -161,6 +164,7 @@ impl From<&EntrySummary> for StoredEntrySummary {
         Self {
             id: summary.id.to_string(),
             parent_id: summary.parent_id.as_deref().map(str::to_string),
+            revision: summary.revision,
             role: summary.role,
             custom_type: summary.custom_type.clone(),
             run_member: summary.run_member,
@@ -174,6 +178,7 @@ impl From<StoredEntrySummary> for EntrySummary {
         Self {
             id: Arc::from(summary.id),
             parent_id: summary.parent_id.map(Arc::from),
+            revision: summary.revision,
             role: summary.role,
             custom_type: summary.custom_type,
             run_member: summary.run_member,
@@ -1000,6 +1005,7 @@ pub(crate) mod tests {
             iii,
             local_url: "ws://127.0.0.1:59641".to_string(),
             config_cell,
+            nightly: Default::default(),
         });
         let runtime = build_runtime(&cfg, &ctx).expect("bridge runtime builds");
         let state = AppState::new(runtime, ctx);

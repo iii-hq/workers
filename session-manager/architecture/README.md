@@ -25,14 +25,15 @@ conversations. A session is an append-only log of typed message entries
 (user / assistant / function_result / custom) linked by a parent chain that
 supports branching and copy-on-fork, plus a small metadata record (title,
 description, coarse status, app-defined metadata, parked composer draft).
-Thirty-seven `session::*`
+Forty `session::*`
 functions mutate and read it; six private event functions
 (`session::on-created`, `session::on-message-added`, ...) announce every
 mutation: each mutation calls the function for what changed, and every
 observer of that function whose filters match receives the event, so
 consumers render live without polling. It runs no agent logic, calls no
-LLMs, and observes only its own configuration entry and, on a bridged
-instance, the main instance's event feed. Storage is pluggable
+LLMs, and observes its own configuration entry, the nightly cron tick
+when old tool output deletion is on, and the main instance's event feed
+when bridged. Storage is pluggable
 behind one trait: a filesystem backend (one JSONL file per session) or a
 bridge backend that defers storage — and event fan-out — to a *main*
 session-manager on another iii instance, so many instances can share one
@@ -47,7 +48,7 @@ flowchart LR
     subs[observers]
   end
   subgraph worker [session-manager]
-    fns["38 session::* functions"]
+    fns["40 session::* functions"]
     svc["SessionService (domain logic, per-session locks)"]
     emit["Emitter (calls the 6 session::on-* functions while observed)"]
     storeTrait[SessionStore trait]

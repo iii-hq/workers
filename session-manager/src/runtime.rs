@@ -91,6 +91,8 @@ pub struct SessionBuildContext {
     /// defer storage to itself, so that is rejected.
     pub local_url: String,
     pub config_cell: ConfigCell,
+    /// One schedule and one pass at a time across adapter swaps.
+    pub nightly: Arc<crate::nightly::Nightly>,
 }
 
 /// Worker identity advertised on both the local and (bridge mode) remote
@@ -129,10 +131,10 @@ pub fn build_runtime(
             let emitter = Arc::new(Emitter::feeding_bridges(Arc::new(IiiDeliverer::new(
                 ctx.iii.clone(),
             ))));
-            let service = Arc::new(SessionService::with_config_cell(
-                store.clone(),
-                ctx.config_cell.clone(),
-            ));
+            let service = Arc::new(
+                SessionService::with_config_cell(store.clone(), ctx.config_cell.clone())
+                    .with_nightly(ctx.nightly.clone()),
+            );
             let sink: Arc<dyn EventSink> = emitter.clone();
             tracing::info!(data_dir = %data_dir.display(), "adapter: fs (main)");
             Ok(SessionRuntime {
@@ -175,10 +177,10 @@ pub fn build_runtime(
                 Arc::new(Emitter::new(Arc::new(IiiDeliverer::new(ctx.iii.clone()))));
             let relay = attach_bridge_relay(&remote, local_emitter.clone());
 
-            let service = Arc::new(SessionService::with_config_cell(
-                store.clone(),
-                ctx.config_cell.clone(),
-            ));
+            let service = Arc::new(
+                SessionService::with_config_cell(store.clone(), ctx.config_cell.clone())
+                    .with_nightly(ctx.nightly.clone()),
+            );
             let sink: Arc<dyn EventSink> =
                 Arc::new(RemotePublisher::new(remote.clone(), bridge_cfg.timeout_ms));
             tracing::info!(main = %bridge_cfg.url, relay = %relay.function_id, "adapter: bridge");
@@ -212,6 +214,7 @@ mod tests {
             iii,
             local_url: local_url.to_string(),
             config_cell,
+            nightly: Default::default(),
         }
     }
 

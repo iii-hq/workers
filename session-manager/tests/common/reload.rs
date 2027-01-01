@@ -44,6 +44,7 @@ impl ReloadableInstance {
             iii: engine.clone(),
             local_url: super::engine::ws_url(),
             config_cell,
+            nightly: Default::default(),
         });
         let runtime = build_runtime(&cfg, &ctx).expect("build reloadable fs runtime");
         Self {

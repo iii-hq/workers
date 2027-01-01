@@ -1,6 +1,6 @@
 //! The pass that deletes old tool output for good. It is the only code that
-//! does. No function starts it: [`crate::nightly`] does, once a night while the
-//! setting is on.
+//! does. No function starts it: [`crate::nightly`] does, once a night while it is
+//! switched on.
 //!
 //! What goes is what [`Plan::judge`](crate::cleanup::Plan::judge) and
 //! [`cut_output`] say, as in the report. This decides when nothing goes. A pass
@@ -21,9 +21,10 @@ use std::time::Duration;
 use super::{SessionService, size_chunks};
 use crate::archive::Forest;
 use crate::cleanup::{Others, Waiting, cut_output, question_card, settled_cards};
+use crate::events::{EmittableEvent, EventKind, EventSink, MessageUpdatedEvent, SessionEvent};
 use crate::functions::tool_output_report::{DeletionPass, OutputAmount};
-use crate::nightly;
-use crate::store::{ApartSession, StoreError};
+use crate::nightly::switch;
+use crate::store::{ApartSession, Connected, StoreError};
 use crate::types::{Role, SessionEntry};
 
 /// How long the whole of [`SessionService::may_still_cut`] may take. The chat
@@ -38,7 +39,7 @@ pub enum Stop {
     Bridged,
     #[error("a report or another pass is running")]
     Busy,
-    #[error("the setting is off, or could not be read")]
+    #[error("nightly deletion is off, or its switch could not be read")]
     SwitchedOff,
     #[error("the chats take too little space in all")]
     TooSmall,
@@ -57,23 +58,46 @@ impl From<StoreError> for Stop {
 }
 
 impl SessionService {
-    /// Go over every chat once and cut the output the rules let go, if the
-    /// setting is on and the transcripts take `min_transcript_bytes` in all.
+    /// Go over every chat once and cut the output the rules let go, if it is
+    /// switched on and the transcripts take `min_transcript_bytes` in all.
     /// It logs one line for each chat it cut, and the totals, which the report
     /// says too.
     pub async fn delete_old_tool_output(
         &self,
         others: &dyn Others,
+        sink: &dyn EventSink,
         min_transcript_bytes: u64,
+    ) -> DeletionPass {
+        self.delete_old_tool_output_since(
+            others,
+            sink,
+            min_transcript_bytes,
+            self.nightly.stop_count(),
+        )
+        .await
+    }
+
+    pub(crate) async fn delete_old_tool_output_since(
+        &self,
+        others: &dyn Others,
+        sink: &dyn EventSink,
+        min_transcript_bytes: u64,
+        stops: u64,
     ) -> DeletionPass {
         let mut pass = DeletionPass {
             at: self.clock.now_ms(),
             ..DeletionPass::default()
         };
-        let ended = self
-            .cut_all_chats(others, min_transcript_bytes, &mut pass)
-            .await;
-        pass.stopped = ended.err().map(|stop| stop.to_string());
+        match self.nightly.whole_store.try_lock() {
+            Ok(mut last_deletion) => {
+                let ended = self
+                    .cut_all_chats(others, sink, min_transcript_bytes, stops, &mut pass)
+                    .await;
+                pass.stopped = ended.err().map(|stop| stop.to_string());
+                *last_deletion = Some(pass.clone());
+            }
+            Err(_) => pass.stopped = Some(Stop::Busy.to_string()),
+        };
         tracing::info!(
             chats = pass.chats,
             results = pass.results,
@@ -81,10 +105,6 @@ impl SessionService {
             stopped = pass.stopped.as_deref().unwrap_or("no"),
             "deleted old tool output"
         );
-        *self
-            .last_deletion
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(pass.clone());
         crate::memory::release_free_memory();
         pass
     }
@@ -92,16 +112,15 @@ impl SessionService {
     async fn cut_all_chats(
         &self,
         others: &dyn Others,
+        sink: &dyn EventSink,
         min_transcript_bytes: u64,
+        stops: u64,
         pass: &mut DeletionPass,
     ) -> Result<(), Stop> {
         if !self.store.holds_files() {
             return Err(Stop::Bridged);
         }
-        let Ok(_alone) = self.whole_store.try_lock() else {
-            return Err(Stop::Busy);
-        };
-        self.may_go_on(others).await?;
+        self.may_go_on(stops)?;
         let metas = self.store.list_metas().await?;
         let ids: Vec<String> = metas.iter().map(|m| m.session_id.clone()).collect();
         let sizes = self.store.stored_sizes(&ids).await?;
@@ -112,12 +131,15 @@ impl SessionService {
         let waiting = Waiting::read(others).await.map_err(Stop::CannotAsk)?;
         let forest = Forest::new(&metas);
         for meta in &metas {
-            self.may_go_on(others).await?;
+            self.may_go_on(stops)?;
             let lineage = forest.lineage(meta);
             if lineage.iter().any(|id| waiting.has(id)) {
                 continue;
             }
-            if let Some(cut) = self.cut_chat(others, &lineage, &waiting).await? {
+            if let Some(cut) = self
+                .cut_chat(others, sink, &lineage, &waiting, stops)
+                .await?
+            {
                 // Which results: each says itself that its output is gone, and
                 // since when.
                 tracing::info!(
@@ -134,11 +156,11 @@ impl SessionService {
         Ok(())
     }
 
-    async fn may_go_on(&self, others: &dyn Others) -> Result<(), Stop> {
+    fn may_go_on(&self, stops: u64) -> Result<(), Stop> {
         if self.store.is_retired() {
             return Err(Stop::Closing);
         }
-        if !nightly::is_on(others).await {
+        if self.nightly.stop_count() != stops || !switch::is_on(self.store.data_dir()) {
             return Err(Stop::SwitchedOff);
         }
         Ok(())
@@ -150,8 +172,10 @@ impl SessionService {
     async fn cut_chat(
         &self,
         others: &dyn Others,
+        sink: &dyn EventSink,
         lineage: &[&str],
         waiting: &Waiting,
+        stops: u64,
     ) -> Result<Option<OutputAmount>, Stop> {
         let session_id = lineage[0];
         let now = self.clock.now_ms();
@@ -195,7 +219,7 @@ impl SessionService {
         if !all_closed(others, session_id, &cards, waiting).await? {
             return Ok(None);
         }
-        let rewrite = match self.store.rewrite(session_id, chat, cut).await {
+        let mut rewrite = match self.store.rewrite(session_id, chat, cut).await {
             Ok(rewrite) => rewrite,
             // Told to stop, the copy fails too.
             Err(_) if self.store.is_retired() => return Err(Stop::Closing),
@@ -203,7 +227,8 @@ impl SessionService {
         };
 
         // The text kept for search has no results in it, so it stays right.
-        let _guard = self.lock_session(session_id).await;
+        let session_guard = self.lock_session(session_id).await;
+        self.may_go_on(stops)?;
         let last_look = self.may_still_cut(others, lineage, &cards);
         match tokio::time::timeout(LAST_LOOK, last_look).await {
             Ok(Ok(true)) => {}
@@ -211,19 +236,62 @@ impl SessionService {
             Ok(Err(stop)) => return Err(stop),
             Err(_) => return Err(Stop::CannotAsk("no answer in time".to_string())),
         }
+        // The console orders chats by the event timestamp. A cut is not activity.
+        let updates = sink.wants(EventKind::MessageUpdated).then(|| {
+            let meta = rewrite.meta().expect("judge_chat requires metadata");
+            (
+                meta.updated_at,
+                meta.metadata.clone(),
+                rewrite.take_updates(),
+            )
+        });
         let connected = others.connected();
-        let placed = tokio::task::spawn_blocking(move || rewrite.put_in_place(&connected))
-            .await
-            .unwrap_or_else(|e| Err(StoreError(format!("replace {session_id}: {e}"))));
+        let nightly = self.nightly.clone();
+        let switch_lock = nightly.clone();
+        let store = self.store.clone();
+        // Keep the session locked even if the task waiting for the rename is cancelled.
+        let swap = tokio::task::spawn_blocking(move || {
+            let ready: Connected = std::sync::Arc::new(move || {
+                connected() && nightly.stop_count() == stops && switch::is_on(store.data_dir())
+            });
+            let _guard = switch_lock.observer.blocking_lock();
+            (rewrite.put_in_place(&ready), session_guard)
+        })
+        .await;
+        let (placed, _session_guard) = match swap {
+            Ok(done) => done,
+            Err(e) => return Ok(failed(StoreError(format!("replace {session_id}: {e}")))),
+        };
         Ok(match placed {
-            Ok(true) => Some(amount),
-            // Something was written to the chat since it was read.
-            Ok(false) => None,
+            Ok(true) => {
+                if let Some((timestamp, metadata, updates)) = updates {
+                    for (entry_id, revision, message) in updates {
+                        let update = MessageUpdatedEvent {
+                            session_id: session_id.to_string(),
+                            entry_id,
+                            message,
+                            revision,
+                            origin: None,
+                            timestamp,
+                        };
+                        sink.publish_all(&[EmittableEvent {
+                            event: SessionEvent::MessageUpdated(update),
+                            session_metadata: metadata.clone(),
+                        }])
+                        .await;
+                    }
+                }
+                Some(amount)
+            }
+            Ok(false) => {
+                self.may_go_on(stops)?;
+                None
+            }
             Err(error) => failed(error),
         })
     }
 
-    /// Ask everything again, right before the write: the setting, both lists for
+    /// After the switch check, ask again for both lists for
     /// the chat and those above it, the question `cards` in its transcript, and
     /// the state they are all in.
     async fn may_still_cut(
@@ -233,7 +301,6 @@ impl SessionService {
         cards: &[String],
     ) -> Result<bool, Stop> {
         let session_id = lineage[0];
-        self.may_go_on(others).await?;
         let waiting = Waiting::read_for(others, lineage)
             .await
             .map_err(Stop::CannotAsk)?;
@@ -293,34 +360,70 @@ mod tests {
     use std::sync::Arc;
 
     use async_trait::async_trait;
-    use serde_json::{Value, json};
+    use serde_json::Value;
 
     use super::*;
     use crate::config::WorkerConfig;
+    use crate::events::{Emitter, recording::RecordingDeliverer};
     use crate::store::counting::CountingStore;
     use crate::store::{FsStore, SessionStore};
 
-    /// The setting is on, and nobody else is there.
     struct Nobody;
 
     #[async_trait]
     impl Others for Nobody {
-        async fn setting(&self) -> Result<Value, String> {
-            Ok(json!({ "delete_old_tool_output": true }))
-        }
-
         async fn call(&self, function_id: &str, _payload: Value) -> Result<Value, String> {
             Err(format!("{function_id} is not registered"))
         }
     }
 
     async fn stopped(service: &SessionService) -> Option<String> {
-        service.delete_old_tool_output(&Nobody, 0).await.stopped
+        let sink = Emitter::new(RecordingDeliverer::observing(&[]));
+        service
+            .delete_old_tool_output(&Nobody, &sink, 0)
+            .await
+            .stopped
+    }
+
+    /// A new decision to enable must not revive the previous night's pass.
+    #[tokio::test]
+    async fn a_stop_survives_an_immediate_reenable() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::configuration::tests::fs_state(dir.path());
+        let service = state.runtime.read().await.service.clone();
+        let count = serde_json::json!(service.report_tool_output().await.unwrap().to_enable);
+        let by = iii_sdk::Caller {
+            worker_id: Some("w_1".into()),
+            ..Default::default()
+        };
+        crate::nightly::set(&state, Some(&count), &by)
+            .await
+            .unwrap();
+        let before = state.ctx.nightly.stop_count();
+        service.may_go_on(before).unwrap();
+        crate::nightly::set(&state, None, &by).await.unwrap();
+        crate::nightly::set(&state, Some(&count), &by)
+            .await
+            .unwrap();
+        service.may_go_on(state.ctx.nightly.stop_count()).unwrap();
+        assert_eq!(service.may_go_on(before), Err(Stop::SwitchedOff));
     }
 
     #[tokio::test]
     async fn a_pass_needs_the_files_and_runs_alone() {
         let dir = tempfile::tempdir().unwrap();
+        let mut report = crate::functions::tool_output_report::ToolOutputReportResponse::default();
+        report.finish(0);
+        switch::write(
+            dir.path(),
+            Some(report.to_enable),
+            0,
+            &iii_sdk::Caller {
+                worker_id: Some("w_1".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let service =
             |store: Arc<dyn SessionStore>| SessionService::new(store, &WorkerConfig::default());
 
@@ -331,7 +434,7 @@ mod tests {
 
         let files = Arc::new(FsStore::new(dir.path()).unwrap());
         let service = service(files.clone());
-        let running = service.whole_store.lock().await;
+        let running = service.nightly.whole_store.lock().await;
         assert_eq!(stopped(&service).await, Some(Stop::Busy.to_string()));
         drop(running);
 

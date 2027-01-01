@@ -9,11 +9,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use iii_sdk::Caller;
 use serde_json::{Value, json};
 
 use session_manager::cleanup::{MIN_TRANSCRIPT_BYTES, Others};
 use session_manager::config::WorkerConfig;
-use session_manager::functions::tool_output_report::DeletionPass;
+use session_manager::events::{EmittableEvent, EventKind, EventSink};
+use session_manager::functions::tool_output_report::{DeletionPass, ToolOutputReportResponse};
+use session_manager::nightly::switch;
 use session_manager::service::{Clock, SessionService, Stop, UuidIds};
 use session_manager::store::{FsStore, SessionStore};
 use session_manager::types::{SessionEntry, SessionMeta};
@@ -36,23 +39,27 @@ enum Meanwhile {
     Status(&'static str, &'static str),
     /// A line that changes nothing.
     SameMeta(&'static str),
-    Setting(Value),
+    /// It is switched on or off.
+    Switch(bool),
     Asks(Result<Value, String>),
     Holds(Result<Value, String>),
     /// Whoever is asked does not answer, ever.
     Silence,
 }
 
-/// The configuration worker, the harness and the approval gate.
+/// The harness, approval gate and a configuration worker that always says yes.
 struct World {
     store: Arc<FsStore>,
-    setting: Mutex<Value>,
+    configuration_asked: AtomicUsize,
+    observed: bool,
+    stop_after_update: bool,
+    stop_at_rename: Option<usize>,
+    updates: Mutex<Vec<Value>>,
     asks: Mutex<Result<Value, String>>,
     holds: Mutex<Result<Value, String>>,
     /// Of the chat `s_1`; no other has any.
     settlements: Value,
     meanwhile: Mutex<Option<Meanwhile>>,
-    asked: AtomicUsize,
     /// The chats a copy lay beside when something was asked. One that is copied
     /// is always seen: the last look comes after the copy.
     copied: Mutex<BTreeSet<String>>,
@@ -62,20 +69,38 @@ fn asks(rows: Value) -> Result<Value, String> {
     Ok(json!({ "entries": rows, "unreadable": 0 }))
 }
 
+fn switch_to(store: &FsStore, on: bool) {
+    let counted = on.then(|| {
+        let mut report = ToolOutputReportResponse::default();
+        report.finish(0);
+        report.to_enable
+    });
+    let by = Caller {
+        worker_id: Some("w_1".into()),
+        ..Caller::default()
+    };
+    switch::write(store.dir(), counted, 0, &by).unwrap();
+}
+
 fn ask(session_id: &str, state: &str) -> Value {
     json!({ "session_id": session_id, "question_id": "q", "state": state })
 }
 
 impl World {
+    /// It is switched on, and nobody waits for anything.
     fn quiet(store: &Arc<FsStore>) -> Self {
+        switch_to(store, true);
         Self {
             store: store.clone(),
-            setting: Mutex::new(json!({ "delete_old_tool_output": true })),
+            configuration_asked: AtomicUsize::new(0),
+            observed: true,
+            stop_after_update: false,
+            stop_at_rename: None,
+            updates: Mutex::default(),
             asks: Mutex::new(asks(json!([]))),
             holds: Mutex::new(Ok(json!({ "pending": [] }))),
             settlements: json!({ "settlements": [] }),
             meanwhile: Mutex::new(None),
-            asked: AtomicUsize::new(0),
             copied: Mutex::default(),
         }
     }
@@ -91,7 +116,7 @@ impl World {
                 let meta = self.meta(session_id).await;
                 self.store.put_meta(&meta).await.unwrap();
             }
-            Meanwhile::Setting(value) => *self.setting.lock().unwrap() = value,
+            Meanwhile::Switch(on) => switch_to(&self.store, on),
             Meanwhile::Asks(reply) => *self.asks.lock().unwrap() = reply,
             Meanwhile::Holds(reply) => *self.holds.lock().unwrap() = reply,
             Meanwhile::Silence => std::future::pending().await,
@@ -115,21 +140,54 @@ impl World {
 }
 
 #[async_trait]
+impl EventSink for World {
+    fn wants(&self, kind: EventKind) -> bool {
+        assert_eq!(kind, EventKind::MessageUpdated);
+        self.observed
+    }
+
+    async fn publish_all(&self, events: &[EmittableEvent]) {
+        assert!(self.observed);
+        for update in events {
+            assert_eq!(update.event.kind(), EventKind::MessageUpdated);
+            let payload = update.payload();
+            let session = payload["session_id"].as_str().unwrap();
+            let id = payload["entry_id"].as_str().unwrap();
+            let stored = self.store.get_entry(session, id).await.unwrap().unwrap();
+            let stored = json!(stored);
+            assert_eq!(payload["message"], stored["message"]);
+            assert_eq!(payload["revision"], stored["revision"]);
+            assert_eq!(payload["timestamp"], self.meta(session).await.updated_at);
+            self.updates.lock().unwrap().push(payload);
+        }
+        if self.stop_after_update {
+            switch_to(&self.store, false);
+        }
+    }
+}
+
+#[async_trait]
 impl Others for World {
-    /// Asked when a pass starts, before each chat, and first of all before a
-    /// write: that is the third time for the first chat.
-    async fn setting(&self) -> Result<Value, String> {
+    fn connected(&self) -> session_manager::store::Connected {
+        let store = self.store.clone();
+        let stop = self.stop_at_rename == Some(self.copied().len());
+        Arc::new(move || {
+            if stop {
+                switch_to(&store, false);
+            }
+            true
+        })
+    }
+
+    async fn call(&self, function_id: &str, payload: Value) -> Result<Value, String> {
+        // The filtered list is read after the copy, under the session lock.
         self.see_copies();
-        if self.asked.fetch_add(1, Ordering::SeqCst) == 2 {
+        if function_id == "harness::ask::list" && payload.get("session_id").is_some() {
             let change = self.meanwhile.lock().unwrap().take();
             if let Some(change) = change {
                 self.happen(change).await;
             }
         }
-        Ok(self.setting.lock().unwrap().clone())
-    }
-
-    async fn call(&self, function_id: &str, payload: Value) -> Result<Value, String> {
         // Only the rows of the chat that is asked for, if one is.
         let list = |reply: &Mutex<Result<Value, String>>, field: &str| -> Result<Value, String> {
             let mut reply = reply.lock().unwrap().clone()?;
@@ -140,6 +198,10 @@ impl Others for World {
             Ok(reply)
         };
         match function_id {
+            "configuration::get" => {
+                self.configuration_asked.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({ "value": { "delete_old_tool_output": true } }))
+            }
             "harness::ask::list" => list(&self.asks, "entries"),
             "approval::list-pending" => list(&self.holds, "pending"),
             "harness::ask::settlements" if payload["session_id"] == "s_1" => {
@@ -219,7 +281,7 @@ impl Stack {
     }
 
     async fn pass(&self, world: &World) -> DeletionPass {
-        self.service.delete_old_tool_output(world, 0).await
+        self.service.delete_old_tool_output(world, world, 0).await
     }
 
     /// Everything stored for a chat.
@@ -255,7 +317,7 @@ fn card() -> Value {
     card
 }
 
-/// Every file in `dir`, by path, with its bytes.
+/// Every file in `dir` but the switch, by path, with its bytes.
 fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     std::fs::read_dir(dir)
         .unwrap()
@@ -263,6 +325,7 @@ fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
             let path = entry.unwrap().path();
             (path.display().to_string(), std::fs::read(&path).unwrap())
         })
+        .filter(|(path, _)| !path.ends_with(switch::FILE_NAME))
         .collect()
 }
 
@@ -272,6 +335,7 @@ async fn old_chat(dir: &Path) -> Stack {
     start(dir, 40 * DAY_MS)
 }
 
+/// A cut must not change a chat's date, order, or unrelated entries.
 #[tokio::test]
 async fn old_output_goes_and_everything_else_stays() {
     let dir = tempfile::tempdir().unwrap();
@@ -308,7 +372,8 @@ async fn old_output_goes_and_everything_else_stays() {
         assert_eq!(removed["exit_code"], json!(0));
         old["message"]["content"] = new["message"]["content"].clone();
         old["message"]["details"] = new["message"]["details"].clone();
-        assert_eq!(new, old, "only the content and the details changed");
+        old["revision"] = json!(old["revision"].as_u64().unwrap() + 1);
+        assert_eq!(new, old, "only the output and revision changed");
     }
     let file = std::fs::read_to_string(dir.path().join("s_1.jsonl")).unwrap();
     assert!(
@@ -335,6 +400,165 @@ async fn old_output_goes_and_everything_else_stays() {
     assert_eq!(worker.stored("s_1").await.2.len(), entries.len() + 1);
 }
 
+/// A stale writer must not put deleted content back, even after restart.
+#[tokio::test]
+async fn a_cut_invalidates_the_previous_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let worker = old_chat(dir.path()).await;
+    let entry = worker.store.get_entry("s_1", "r1").await.unwrap().unwrap();
+    let stale = json!({
+        "session_id": "s_1", "entry_id": "r1", "expected_revision": entry.revision(),
+        "content": json!(entry)["message"]["content"],
+    });
+    let world = World::quiet(&worker.store);
+    assert_eq!(worker.pass(&world).await.results, 1);
+    let after = files(dir.path());
+    let restarted = start(dir.path(), 41 * DAY_MS);
+    for stack in [&worker, &restarted] {
+        let (answer, events) = stack
+            .service
+            .update_message(serde_json::from_value(stale.clone()).unwrap(), true)
+            .await
+            .unwrap();
+        assert!(!answer.updated);
+        assert_eq!(answer.revision, entry.revision() + 1);
+        assert!(events.is_empty());
+        assert_eq!(files(dir.path()), after);
+    }
+}
+
+/// Observers must see exactly the revised results, including earlier edits.
+#[tokio::test]
+async fn each_cut_publishes_the_stored_message_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = start(dir.path(), DAY_MS);
+    first.create("p", Value::Null).await;
+    let metadata = json!({ "parent_session_id": "p", "owner": "u_1" });
+    first.chat("s_1", metadata.clone()).await;
+    let edit = json!({
+        "session_id": "s_1", "entry_id": "r1", "expected_revision": 0,
+        "content": [{ "type": "text", "text": "edited ".repeat(900) }],
+    });
+    let (edited, _) = first
+        .service
+        .update_message(serde_json::from_value(edit).unwrap(), false)
+        .await
+        .unwrap();
+    assert_eq!(edited.revision, 1);
+
+    let worker = start(dir.path(), 40 * DAY_MS);
+    let world = World::quiet(&worker.store);
+    assert_eq!(worker.pass(&world).await.results, 2);
+    assert_eq!(worker.pass(&world).await.results, 0);
+    let mut updates = world.updates.lock().unwrap().clone();
+    updates.sort_by_key(|update| update["entry_id"].as_str().unwrap().to_string());
+    assert_eq!(updates.len(), 2);
+    for (update, (id, revision)) in updates.iter().zip([("r1", 2), ("r2", 1)]) {
+        assert_eq!(update["session_id"], "s_1");
+        assert_eq!(update["entry_id"], id);
+        assert_eq!(update["revision"], revision);
+        assert_eq!(update["session_metadata"], metadata);
+        assert_eq!(update["timestamp"], DAY_MS);
+        assert_eq!(
+            update["message"]["details"]["output_removed"]["at"],
+            40 * DAY_MS
+        );
+    }
+}
+
+/// An unobserved cut must still change the stored revision without publishing.
+#[tokio::test]
+async fn an_unobserved_cut_is_silent() {
+    let dir = tempfile::tempdir().unwrap();
+    let worker = old_chat(dir.path()).await;
+    let mut world = World::quiet(&worker.store);
+    world.observed = false;
+    assert_eq!(worker.pass(&world).await.results, 1);
+    assert!(world.updates.lock().unwrap().is_empty());
+    assert_eq!(
+        worker
+            .store
+            .get_entry("s_1", "r1")
+            .await
+            .unwrap()
+            .unwrap()
+            .revision(),
+        1
+    );
+}
+
+/// A stop at the last connection check must prevent the rename and its events.
+#[tokio::test]
+async fn the_switch_is_checked_at_the_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let worker = old_chat(dir.path()).await;
+    let before = files(dir.path());
+    let mut world = World::quiet(&worker.store);
+    world.stop_at_rename = Some(1);
+    let pass = worker.pass(&world).await;
+    assert_eq!(pass.stopped, Some(Stop::SwitchedOff.to_string()));
+    assert_eq!(pass.results, 0);
+    assert_eq!(world.copied(), ["s_1"]);
+    assert!(world.updates.lock().unwrap().is_empty());
+    assert_eq!(files(dir.path()), before);
+}
+
+/// The second prepared copy needs its own final check, even after a successful swap.
+#[tokio::test]
+async fn stopping_at_the_second_rename_discards_only_the_second_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = start(dir.path(), DAY_MS);
+    first.chat("s_1", Value::Null).await;
+    first.chat("s_2", Value::Null).await;
+    let worker = start(dir.path(), 40 * DAY_MS);
+    let before = files(dir.path());
+    let mut world = World::quiet(&worker.store);
+    world.stop_at_rename = Some(2);
+    let pass = worker.pass(&world).await;
+    assert_eq!(world.copied(), ["s_1", "s_2"]);
+    assert_eq!(pass.stopped, Some(Stop::SwitchedOff.to_string()));
+    assert_eq!((pass.chats, pass.results), (1, 1));
+    assert_eq!(world.updates.lock().unwrap().len(), 1);
+    let after = files(dir.path());
+    assert!(before.keys().eq(after.keys()), "no copy left");
+    assert_eq!(
+        before
+            .values()
+            .zip(after.values())
+            .filter(|(old, new)| old != new)
+            .count(),
+        1
+    );
+}
+
+/// Switching off during the first update must spare the next chat entirely.
+#[tokio::test]
+async fn a_pass_stops_between_two_chats() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = start(dir.path(), DAY_MS);
+    first.chat("s_1", Value::Null).await;
+    first.chat("s_2", Value::Null).await;
+    let worker = start(dir.path(), 40 * DAY_MS);
+    let mut world = World::quiet(&worker.store);
+    world.stop_after_update = true;
+    let pass = worker.pass(&world).await;
+    assert_eq!((pass.chats, pass.results), (1, 1));
+    assert_eq!(pass.stopped, Some(Stop::SwitchedOff.to_string()));
+    assert_eq!(world.copied().len(), 1);
+    assert_eq!(world.updates.lock().unwrap().len(), 1);
+    assert_eq!(
+        worker
+            .service
+            .report_tool_output()
+            .await
+            .unwrap()
+            .output
+            .results,
+        1
+    );
+}
+
+/// Retrying a pass must not bump an already cut message a second time.
 #[tokio::test]
 async fn a_second_pass_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -355,19 +579,22 @@ async fn a_pass_that_must_not_start_changes_nothing() {
     let world = World::quiet(&worker.store);
     let pass = worker
         .service
-        .delete_old_tool_output(&world, MIN_TRANSCRIPT_BYTES)
+        .delete_old_tool_output(&world, &world, MIN_TRANSCRIPT_BYTES)
         .await;
     assert_eq!(pass.stopped, Some(Stop::TooSmall.to_string()));
 
-    for setting in [
-        json!({ "delete_old_tool_output": false }),
-        json!({}),
-        Value::Null,
-    ] {
-        world.happen(Meanwhile::Setting(setting)).await;
+    let file = dir.path().join(switch::FILE_NAME);
+    for text in [Some("{}"), Some("true"), None] {
+        match text {
+            Some(text) => std::fs::write(&file, text).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
         let pass = worker.pass(&world).await;
         assert_eq!(pass.stopped, Some(Stop::SwitchedOff.to_string()));
     }
+    world.happen(Meanwhile::Switch(false)).await;
+    let pass = worker.pass(&world).await;
+    assert_eq!(pass.stopped, Some(Stop::SwitchedOff.to_string()));
 
     let missing = || Err("remote error (function_not_found): no such function".to_string());
     for change in [
@@ -381,6 +608,22 @@ async fn a_pass_that_must_not_start_changes_nothing() {
         let why = worker.pass(&world).await.stopped.expect("a reason");
         assert!(why.starts_with("it is not known which chats wait"), "{why}");
     }
+    assert_eq!(files(dir.path()), before);
+}
+
+/// A configuration value alone must never start deletion.
+#[tokio::test]
+async fn a_setting_that_says_yes_deletes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let worker = old_chat(dir.path()).await;
+    let before = files(dir.path());
+    let world = World::quiet(&worker.store);
+    std::fs::remove_file(dir.path().join(switch::FILE_NAME)).unwrap();
+    let report = worker.service.report_tool_output().await.unwrap();
+    assert!(!report.deletion_on);
+    let pass = worker.pass(&world).await;
+    assert_eq!(pass.stopped, Some(Stop::SwitchedOff.to_string()));
+    assert_eq!(world.configuration_asked.load(Ordering::SeqCst), 0);
     assert_eq!(files(dir.path()), before);
 }
 
@@ -480,7 +723,7 @@ async fn a_fork_with_a_card_stays_and_is_not_copied() {
     assert_eq!(world.copied(), ["s_1"]);
 }
 
-/// Everything is asked again right before the write.
+/// A lost swap or a late stop must leave entries intact and publish nothing.
 #[tokio::test]
 async fn what_changes_while_a_chat_is_read_keeps_it() {
     let gone = || Err("remote error (function_not_found): no such function".to_string());
@@ -497,7 +740,7 @@ async fn what_changes_while_a_chat_is_read_keeps_it() {
             Meanwhile::Holds(Ok(json!({ "pending": [{ "session_id": "s_1" }] }))),
             None,
         ),
-        (Meanwhile::Setting(json!({})), off),
+        (Meanwhile::Switch(false), off),
         (
             Meanwhile::Asks(gone()),
             unknown(&format!("harness::ask::list: {missing}")),
@@ -515,6 +758,7 @@ async fn what_changes_while_a_chat_is_read_keeps_it() {
         let pass = worker.pass(&world).await;
         assert!(world.meanwhile.lock().unwrap().is_none(), "it happened");
         assert_eq!((pass.chats, pass.stopped), (0, stopped));
+        assert!(world.updates.lock().unwrap().is_empty());
         assert_eq!(worker.stored("s_1").await.2, entries);
         assert_eq!(files(dir.path()).len(), 1, "the copy is gone");
     }

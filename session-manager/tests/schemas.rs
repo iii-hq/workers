@@ -110,6 +110,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "session::search",
             "session::sizes",
             "session::tool-output::report",
+            "session::tool-output::enable-nightly-deletion",
+            "session::tool-output::disable-nightly-deletion",
             "session::mention::search",
             "session::mention::get",
             "session::attachments::mention::search",

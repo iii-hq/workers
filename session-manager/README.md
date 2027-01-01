@@ -97,9 +97,8 @@ Streaming an assistant reply uses the same primitives: append an
 as tokens arrive — each update calls `session::on-message-updated` with an
 incremented `revision`.
 
-The full function surface (38 `session::*` functions: lifecycle,
-messages, branching/fork, attachments, archive) is documented in the spec and on each
-function's registered schema — see `iii call engine::workers::info name=session-manager`.
+For the schemas of all 40 `session::*` operations, run
+`iii call engine::workers::info name=session-manager`.
 
 Two functions write a session's title, description and metadata.
 `session::set-meta` replaces the whole metadata map with the one it is given.
@@ -174,14 +173,12 @@ frees; files a fork shares with its source on disk count in full for each. Sizes
 a log replay; a bridged instance asks its main
 (`session::store::stored-sizes`).
 
-`session::tool-output::report` (internal, no arguments) reports what cutting
-old tool output would free, and changes no file. No function deletes that
-output, because agents may call every function by default; a nightly job does,
-if you [switch it on](#deleting-old-tool-output). The report reads
-every chat's whole file, one after the other and apart from the index cache,
-so it can take minutes, or hours on a large store: call it with a long
-timeout. One runs at a time, and a bridged instance refuses it: call its
-main.
+`session::tool-output::report` takes no arguments and estimates how much
+space [nightly deletion](#deleting-old-tool-output) would free. It changes
+no file. Its `to_enable` field holds the exact arguments for switching
+deletion on. The report reads each chat's file in full, outside the index
+cache. Allow minutes or hours on a large store. Run it on the main instance.
+Only one report or deletion pass can run at a time.
 
 Only a function on a short list of functions that read or run a command
 (`src/cleanup/readers.rs`) can lose output. One that can send a POST, or
@@ -197,7 +194,8 @@ chats checked and skipped (by reason), the results and bytes that would go
 (by rule and by function), the same for what stays only because its function
 is not listed (the ten largest functions), the ten largest chats, the picture
 data in results, and the superseded lines still in the files. It also says
-whether the nightly job is on (`deletion_on`) and how its last pass went
+whether the nightly job is on (`deletion_on`), since when (`deletion_on_since`
+in epoch ms) and how its last pass went
 (`last_deletion`: chats, results and bytes cut, and in `stopped` why it did
 nothing or ended early). A chat whose file has a line that is no JSON is counted
 by what could be read of it, though the job leaves it alone.
@@ -406,7 +404,7 @@ deletion.
 |---|---|---|---|
 | `session::on-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A session is created (create / ensure / fork) | `{ session_id, title, description, status, forked_from?, harness?, earlier_harnesses?, created_at, session_metadata? }` |
 | `session::on-message-added` | none; filter on `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | An entry is appended | `{ session_id, entry_id, parent_id, message?, custom?, origin?, timestamp, session_metadata? }` |
-| `session::on-message-updated` | none; filter as `session::on-message-added` | A message's content changes (streaming deltas) | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
+| `session::on-message-updated` | none; filter as `session::on-message-added` | A message changes, including a streaming delta or removal of old tool output | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | Status moves between idle/working/done/error, or its reason changes | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
 | `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, earlier_harnesses?, timestamp, session_metadata? }` |
 | `session::on-deleted` | none; filter as `session::on-status-changed` | A session and its entries are removed | `{ session_id, timestamp, session_metadata? }` |
@@ -457,9 +455,9 @@ order; recover with a read-back (`session::messages`, `session::get`).
 - `configuration::on-updated`, filtered to the `configuration:updated`
   events of its own entry (`input.id`, `input.event_type`), with
   `session::on-config-change` as the target, which re-reads the entry and
-  applies it. A second observer does the same for the entry of the
-  [clean-up](#deleting-old-tool-output).
-- `cron::on-tick`, each night at 03:00 UTC, only while that clean-up is
+  applies it.
+- `cron::on-tick`, each night at 03:00 UTC, only while
+  [nightly deletion](#deleting-old-tool-output) is
   switched on, with `session::tool-output::on-night` as the target.
 - On a bridged instance, the main instance's `session::store::on-events`,
   with a relay function it registers on the main's engine
@@ -611,22 +609,54 @@ stored values are expanded by the configuration worker on every read.
 
 ### Deleting old tool output
 
-`delete_old_tool_output` is off by default. Switched on, it deletes the output
-of old tool results each night at 03:00 UTC. **This cannot be undone.** Call
-`session::tool-output::report` first to see what would go. A night the `cron`
-worker was not running is not made up for. If the computer was asleep, the job
-can run later, in the day.
+Nightly deletion is off by default. **Deleted output cannot be recovered.**
+Once you switch it on, the job runs every night at 03:00 UTC. If the computer
+sleeps, it can run later that day. The `cron` worker skips nights it missed
+while stopped.
 
-```yaml
-# configuration entry `session-manager-cleanup`
-delete_old_tool_output: true
+Run these commands on the main instance. First, count what would go. This can
+take hours on a large store.
+
+```sh
+iii call session::tool-output::report --timeout-ms 14400000
 ```
+
+Review `to_enable` in the answer. It gives the number of chats and results,
+the output size rounded up to whole MB, the age limits and the time of the
+count. **Each night the job removes all output that qualifies then.** The
+count puts no cap on future deletions.
+
+To switch it on, replace the example JSON below with your entire `to_enable`
+object, including the braces. Leave out the field name.
+
+```sh
+iii call session::tool-output::enable-nightly-deletion --json '{
+  "chats": 412, "results": 9130, "megabytes": 2210,
+  "since_compacted_days": 2, "unused_days": 30, "unused_days_sub_agents": 2,
+  "counted_at": "2026-12-26T12:40:00Z"
+}'
+```
+
+The worker checks for an exact match among the last 50 counts from the past
+24 hours. Count again after a restart or storage change. If the numbers do
+not match, the switch stays as it was.
+
+To stop the job, run the following command. Once the switch is off, a
+running pass discards any prepared copy before its next replacement.
+Replacements already made are permanent.
+
+```sh
+iii call session::tool-output::disable-nightly-deletion
+```
+
+Both switch commands return `on` and the time of the change (`switched_at`
+in epoch ms). Check `on` to confirm the result.
 
 - **What goes:** the output that the report counts, by the rules described with
   `session::tool-output::report` above. A one-line note stays in its place, with the
   original size. The call and its arguments, all messages and answers, and the
-  chat's date stay. No message event is called, so an open view shows the note
-  after its next read.
+  chat's date stay. Each changed result gets a higher `revision`. Open chats
+  can show the note through `session::on-message-updated`.
 - **What can go although you may want it:** the output of a command that
   changed something (a push, a new issue), of one that asked a model, and of
   one that failed without saying so, as in a pipe. The rules see functions, not
@@ -649,11 +679,11 @@ delete_old_tool_output: true
 - **What is not cut:** a fork with a copy of a question card, until somebody
   answers or dismisses the copy there, since the harness knows the card only as
   the source's; and a chat whose file has a line that cannot be read.
-- **The setting has an entry of its own**, named after the worker's
-  (`<entry>-cleanup`). Whoever may call `configuration::set` can switch it on. A
-  value that cannot be read, or a missing entry, is off, and never keeps the
-  worker from starting. It is read again before each chat: switched off, the job
-  stops there.
+- **Where the choice lives.** Each data folder has its own
+  `tool-output-deletion.switch` beside the sessions. It records the time,
+  connection, count, rules and limits. A missing or unreadable record, or one
+  for different rules or limits, means off. The worker checks it before each
+  pass, before each chat and just before replacing each file.
 
 Each pass writes one line to the log with the chats, results and bytes cut, and
 why it did nothing or stopped early.

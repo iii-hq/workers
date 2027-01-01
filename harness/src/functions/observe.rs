@@ -647,6 +647,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
         || function_id == crate::clients::session::SET_HARNESS_FN
+        || function_id == "session::tool-output::enable-nightly-deletion"
+        || function_id.ends_with("::session::tool-output::enable-nightly-deletion")
         || [
             "harness::state::",
             // The key that ties another harness's agent to its chat.
@@ -3505,6 +3507,8 @@ pub(crate) mod tests {
         "harness::switch",
         "harness::handoff::render",
         "harness::handoff::later",
+        "session::tool-output::enable-nightly-deletion",
+        "laptop::session::tool-output::enable-nightly-deletion",
         // They reach a foreign harness's adopt one hop later.
         "ade::conversations::import",
         "ade::conversations::attach",
@@ -4200,6 +4204,8 @@ pub(crate) mod tests {
             "provider::openai-codex::authenticate",
             "provider-openai-codex::state-info",
             "engine::observers::list",
+            "session::tool-output::report",
+            "session::tool-output::disable-nightly-deletion",
         ] {
             assert!(
                 !agent_call_forbidden(id),

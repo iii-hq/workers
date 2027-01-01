@@ -22,6 +22,7 @@ mod fs;
 mod uploads;
 
 pub use bridge::{BridgeStore, request_scope};
+pub(crate) use fs::write_atomically;
 pub use fs::{
     ApartSession, Connected, DEFAULT_INDEX_CACHE_BYTES, FsStore, Rewrite, decode_session_id,
     encode_session_id,
@@ -44,6 +45,8 @@ pub struct EntrySummary {
     /// Shared with the store's index (one string per entry id).
     pub id: std::sync::Arc<str>,
     pub parent_id: Option<std::sync::Arc<str>>,
+    /// The revision on the indexed line.
+    pub revision: u64,
     /// The message's role; `None` for a `kind: "custom"` entry.
     pub role: Option<Role>,
     /// A `kind: "custom"` entry's type; `None` for a message.
@@ -60,6 +63,7 @@ impl EntrySummary {
         Self {
             id: std::sync::Arc::from(entry.id()),
             parent_id: entry.parent_id().map(std::sync::Arc::from),
+            revision: entry.revision(),
             role: entry.role(),
             custom_type: match entry {
                 SessionEntry::Custom { custom_type, .. } => Some(custom_type.clone()),
@@ -299,10 +303,14 @@ pub trait SessionStore: Send + Sync {
     fn entry_read_chunk_bytes(&self) -> u64 {
         u64::MAX
     }
-    /// Whether this store holds the sessions' files itself. A bridged
-    /// instance's do not: its main does.
+    /// The folder with the sessions' files, if this store holds them itself. A
+    /// bridged instance's does not: its main does.
+    fn data_dir(&self) -> Option<&std::path::Path> {
+        None
+    }
+    /// Whether this store holds the sessions' files itself.
     fn holds_files(&self) -> bool {
-        false
+        self.data_dir().is_some()
     }
     /// Whether work on the files that can wait has to stop: the folder is
     /// left, or the process ends.

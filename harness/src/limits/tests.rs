@@ -844,6 +844,7 @@ fn chat_changes() -> Vec<(&'static str, Value)> {
     let carded = json!({ "session_id": "s_other", "ticket": "KAN-1" });
     let queued = |id: &str, data: &Value| json!({ "function_id": id, "data": data });
     vec![
+        ("session::tool-output::enable-nightly-deletion", json!({})),
         ("session::append", own.clone()),
         ("session::append-many", other.clone()),
         ("session::update-message", other.clone()),
