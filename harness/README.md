@@ -1412,21 +1412,35 @@ A link nobody asked for, with `source` `created` or `branch`, leaves them out an
 says so in `skipped`; a person (`manual`) or an agent (`agent`, also when
 `source` is left out) linking the item brings it back.
 
-**Linked by themselves.** A pull or merge request that the chat's agent, or a
-sub-agent of it, opens is linked with `source: "created"` right after the call:
+**Linked by themselves.** A function that opens a pull request, merge request
+or issue can set this flag in its registration metadata.
 
-- a result of `github::pr::create`, or of `gitlab::mr::create`,
-  `bitbucket::pr::create`, `forgejo::pr::create` or `gitea::pr::create` of a
-  worker that has one: its `url`, its `output` or its text;
-- a shell command that ran `gh pr create` or `glab mr create` (or `new`):
-  through `shell::exec` or `github::exec`, in a background job once
-  `shell::status` answers that it ended (the chat that asked gets it), and in
-  the chats of other harnesses (`agent::execute`, `claude-code::Bash`,
-  `pi::bash`).
+```json
+{ "linked_items": { "creates": true } }
+```
 
-Any other worker links what it opened itself, and nothing has to change here: the
-call the harness makes for a chat has the chat as `__harness_session` in its
-metadata, and `harness::link { session_id, source: "created", items }` takes the
+The harness links the new item to the chat with `source: "created"`, also
+when a sub-agent made the call. Return one address on a line of its own in
+`url`, `output` or the result text. A failed call, `unchanged: true`, or
+addresses of different items link nothing. The provider is the first part of
+the function id. A function of `github` can only link a GitHub item this way.
+For the shared `/owner/repo/issues/7` path a new service can use a host
+starting with its name, as in `quill::file` and `quill.example`.
+
+The harness follows the engine's function list as it changes. Copies of an
+id in different namespaces must agree because a result names only the id.
+For older workers, `github::pr::create`, `gitlab::mr::create`,
+`bitbucket::pr::create`, `forgejo::pr::create` and `gitea::pr::create`
+still link pull requests without the declaration.
+
+A shell command that ran `gh pr create` or `glab mr create` (or `new`) also
+links the pull request. This works through `shell::exec` or `github::exec`,
+in a background job once `shell::status` answers that it ended (the chat
+that asked gets it), and in the chats of other harnesses (`agent::execute`,
+`claude-code::Bash`, `pi::bash`).
+
+A worker can also link what it opened itself. The harness passes the chat
+as `__harness_session` in the call metadata, and `harness::link { session_id, source: "created", items }` takes the
 address, or `kind`, `provider` and `key` for one the harness doesn't know.
 
 For a shell the command has to run, not stand in quotes, a comment or a heredoc,

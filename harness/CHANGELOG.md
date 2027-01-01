@@ -22,6 +22,11 @@
   the rules of the agent's own `harness::observe`, asked again while it goes on; what
   another conversation was answered isn't passed on. No agent calls or observes any of them.
 
+- **Workers can flag functions that open a pull request or issue.** The
+  harness reads `linked_items.creates` from their metadata and links the
+  result to the chat. Changes take effect without a restart.
+  `harness::links::on-changed` now carries an `event_id` per change.
+
 - **An agent knows when to show a widget.** iii's own prompt, and iii's own profiles as they
   came, end with a few words on it in a conversation that can write one: `widgets::write` is
   on the engine and the policy offers it. The conversation's first prompt decides, for good.
