@@ -103,6 +103,8 @@ pub async fn handle(
         .await?;
     }
     crate::ask_store::purge(deps, &event.session_id).await?;
+    // After its cards: one still in the Needs-you index would be told of again.
+    crate::notices::chat_deleted(deps, &event.session_id);
     crate::chat_key::end(deps, &event.session_id).await?;
     super::ext_turn::forget(deps, &event.session_id).await?;
     crate::state::delete_turn(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;

@@ -28,7 +28,7 @@ use tokio::sync::RwLock;
 use crate::config::{CHAT_ENTRY_KEYS, ChatEntry, WorkerConfig};
 use crate::functions::sweep_pending::SWEEP_PENDING_ID;
 use crate::observers::Kept;
-use crate::subscriptions::ON_SESSION_DELETED_ID;
+use crate::subscriptions::{ON_SESSION_DELETED_ID, ON_SESSION_SETTLED_ID};
 
 /// Hot-swappable config snapshot shared with every handler.
 pub type ConfigCell = Arc<RwLock<Arc<WorkerConfig>>>;
@@ -448,6 +448,8 @@ pub async fn apply_config(cell: &ConfigCell, cfg: WorkerConfig) {
 const ON_TICK_FN: &str = "cron::on-tick";
 /// session-manager's deletion event.
 const ON_SESSION_DELETED_FN: &str = "session::on-deleted";
+/// session-manager's word that a conversation was settled or opened.
+pub(crate) const ON_SETTLED_CHANGED_FN: &str = "session::on-settled-changed";
 /// The engine's configuration change event.
 const ON_CONFIGURATION_UPDATED_FN: &str = "configuration::on-updated";
 
@@ -455,13 +457,15 @@ const ON_CONFIGURATION_UPDATED_FN: &str = "configuration::on-updated";
 pub struct LifecycleObservers {
     pub sweep: std::sync::Mutex<Kept>,
     _session_deleted: Kept,
+    _session_settled: Kept,
 }
 
 impl LifecycleObservers {
-    pub fn new(sweep: Kept, session_deleted: Kept) -> Self {
+    pub fn new(sweep: Kept, session_deleted: Kept, session_settled: Kept) -> Self {
         Self {
             sweep: std::sync::Mutex::new(sweep),
             _session_deleted: session_deleted,
+            _session_settled: session_settled,
         }
     }
 }
@@ -491,6 +495,19 @@ pub fn observe_session_deleted(iii: &IIIClient) -> Kept {
             ON_SESSION_DELETED_ID,
         );
         log_failure(&handle, ON_SESSION_DELETED_FN);
+        handle
+    })
+}
+
+/// Pending for as long as session-manager is one that settles nothing.
+pub fn observe_session_settled(iii: &IIIClient) -> Kept {
+    let iii = iii.clone();
+    crate::observers::keep(move || {
+        let handle = iii.observe(
+            Source::function(ON_SETTLED_CHANGED_FN).capture([Capture::Output]),
+            ON_SESSION_SETTLED_ID,
+        );
+        log_failure(&handle, ON_SETTLED_CHANGED_FN);
         handle
     })
 }
@@ -542,6 +559,7 @@ pub fn observe_config_changes(
     iii: &Arc<IIIClient>,
     cell: ConfigCell,
     handles: Arc<LifecycleObservers>,
+    functions: crate::discovery::FunctionsCell,
 ) -> Kept {
     let cell_for_fn = cell.clone();
     let handles_for_fn = handles.clone();
@@ -552,8 +570,9 @@ pub fn observe_config_changes(
             let cell = cell_for_fn.clone();
             let handles = handles_for_fn.clone();
             let engine = engine.clone();
+            let functions = functions.clone();
             async move {
-                on_config_change(&engine, &cell, &handles).await;
+                on_config_change(&engine, &cell, &handles, &functions).await;
                 Ok::<OnConfigChangeResponse, Error>(OnConfigChangeResponse { ok: true })
             }
         })
@@ -587,7 +606,12 @@ fn config_change_filters(id: &str, chat_id: &str) -> Value {
 
 /// Reload from the AUTHORITATIVE configuration. The delivered event is
 /// intentionally ignored: a direct call can never inject config.
-async fn on_config_change(iii: &IIIClient, cell: &ConfigCell, handles: &LifecycleObservers) {
+async fn on_config_change(
+    iii: &IIIClient,
+    cell: &ConfigCell,
+    handles: &LifecycleObservers,
+    functions: &crate::discovery::FunctionsCell,
+) {
     let cfg = match fetch_config(iii).await {
         Ok(cfg) => cfg,
         Err(e) => {
@@ -602,7 +626,13 @@ async fn on_config_change(iii: &IIIClient, cell: &ConfigCell, handles: &Lifecycl
         tracing::info!("harness pending-sweep observer replaced (sweep_expression changed)");
     }
 
-    let chat_settings_changed = crate::functions::chat_settings::ChatSettings::changed(&old, &cfg);
+    let mut chat_settings_changed =
+        crate::functions::chat_settings::ChatSettings::changed(&old, &cfg);
+    if let Some(event) = &mut chat_settings_changed {
+        let functions = functions.read().await.clone();
+        event["settings"]["notices"]["phone_available"] =
+            json!(crate::notices::phone_available(&cfg, &functions));
+    }
     apply_config(cell, cfg).await;
     tracing::info!("harness configuration reloaded");
     if let Some(event) = chat_settings_changed {

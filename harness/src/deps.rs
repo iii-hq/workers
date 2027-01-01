@@ -84,6 +84,9 @@ pub struct Deps {
     pub own_connection: crate::calling_chat::OwnConnection,
     /// What waits on a person, across sessions; see [`crate::needs_you`].
     pub needs_you: crate::needs_you::NeedsYou,
+    /// What the person is told when they aren't looking; see
+    /// [`crate::notices`].
+    pub notices: crate::notices::Notices,
     /// The private forms agents asked a person to fill in; see
     /// [`crate::private_form`].
     pub private_forms: crate::private_form::Forms,
@@ -148,6 +151,7 @@ impl Deps {
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
             own_connection: crate::calling_chat::OwnConnection::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
+            notices: crate::notices::Notices::default(),
             private_forms: crate::private_form::Forms::default(),
             background: crate::background::Background::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),

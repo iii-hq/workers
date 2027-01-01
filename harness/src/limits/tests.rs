@@ -952,6 +952,18 @@ fn chat_changes() -> Vec<(&'static str, Value)> {
             "fp::batch",
             json!({ "calls": [step("harness::link-card", carded)] }),
         ),
+        (
+            "fp::pipe",
+            json!({ "through": [step("harness::settle", json!({ "session_id": "s_other" }))] }),
+        ),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "function_id": "harness::settle", "input": other.clone() } }),
+        ),
+        (
+            SHELL,
+            json!({ "command": "iii call harness::settle session_id=s_other" }),
+        ),
     ]
 }
 
@@ -963,6 +975,7 @@ fn in_longer_commands() -> Vec<(&'static str, Value)> {
         "true && iii call harness::send session_id=s_other message=/compact",
         "iii call harness::send session_id=s_other message=/claude-compact | cat",
         "iii call harness::link-card session_id=s_other ticket=KAN-1; true",
+        "iii call harness::settle session_id=s_other settled=false; true",
         "iii call session::append --engine ws://127.0.0.1:1 session_id=s_other",
         "iii call session::delete $WHICH",
         "for id in a b; do iii call session::delete session_id=$id; done",

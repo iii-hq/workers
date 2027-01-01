@@ -241,6 +241,15 @@ rules:
   # these two to the policy. session::sizes is a read and follows session::list.
   - '!session::archive'
   - '!session::unarchive'
+  # Settling any of them (an agent settles its own with harness::settle),
+  # snoozing one and sorting them into groups are among those it refuses.
+  - '!session::settle'
+  - '!session::reopen'
+  - '!session::snooze'
+  - '!session::unsnooze'
+  - '!session::groups::save'
+  - '!session::groups::assign'
+  - '!session::groups::delete'
   - '!session::set-harness'
   - '!session::set-draft'
   - '!session::set-status'
@@ -360,6 +369,7 @@ rules:
   - '!harness::on-config-change'
   - '!harness::sweep-pending'
   - '!harness::on-session-deleted'
+  - '!harness::on-session-settled'
   # The target of every agent-created observer: iii delivers to it, agents
   # never call it. Agents name their real target in harness::observe's
   # `target`, which is checked against their own policy when they observe.
@@ -388,6 +398,10 @@ rules:
   # taking it back.
   - '!harness::filesystem::grant'
   - '!harness::filesystem::revoke'
+  # Notices: the person's consoles say that they are there and what they
+  # showed; an agent that could would silence what waits on the person. The
+  # change event and cron's word on a run are delivered by iii.
+  - '!harness::notices::*'
   # Chat harnesses: the change event of a harness's model list is delivered
   # by iii to the apps and the console, never called by agents.
   - '!harness::harnesses::on-models-changed'
@@ -762,6 +776,9 @@ rules:
   # harness::projects::list is a read; its description asks for `version: 2`
   # (without it, the D26 shim answers the saved folders).
   - harness::todo
+  # Says that the calling conversation is done: the harness stamps its id, and
+  # the next message opens it again.
+  - harness::settle
   - harness::projects::list
   # Writing to another chat's agent, and which chats there are. The harness asks
   # the person itself before the first message between two projects, and before

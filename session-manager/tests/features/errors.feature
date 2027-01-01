@@ -86,3 +86,17 @@ Feature: error codes — stable session/* codes on the bus
       { "order": "alphabetical" }
       """
     Then the call fails with code "invalid request"
+
+  # Prevents: two devices that change one group overwriting each other, or a
+  # client that can't tell this from a bad request.
+  Scenario: a change based on an old revision is a conflict
+    Given a bare session
+    When I call "session::groups::save" with:
+      """
+      { "group_id": "week", "name": "This week", "session_ids": ["s_001"] }
+      """
+    And I call "session::groups::save" with:
+      """
+      { "group_id": "week", "name": "Next week", "revision": 7 }
+      """
+    Then the call fails with code "session/conflict"

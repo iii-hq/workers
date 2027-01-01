@@ -372,9 +372,8 @@ harness::observe {
 ```
 
 Omit `target` to be notified in this session; name `target: { function_id,
-payload?, event_into? }` to have a plain function called with the event
-(never `harness::*`). `harness::on-timer { at | in_ms }` is the one-shot
-deadline.
+payload?, event_into? }` to have a plain function called with the event.
+`harness::on-timer { at | in_ms }` is the one-shot deadline.
 
 Observe a worker's event (`<worker>::on-<event>`) where it has one. Any other
 function is observable only while the approval gate allows it without asking a

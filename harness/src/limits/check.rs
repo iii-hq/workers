@@ -5,7 +5,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::judged::{Called, Judged, OTHER_WAY, UNNAMED, itself, judged, links_a_card};
+use super::judged::{Called, Judged, OTHER_WAY, UNNAMED, itself, judged, own_call_only};
 use super::shell::{self, COMMAND_LINE_NAMESPACE, Call, Reading};
 use super::{always, always_here, forget, keep_always, never, never_called};
 use crate::call_card::function_name;
@@ -146,7 +146,7 @@ pub async fn check(deps: &Deps, req: CheckRequest) -> Result<CheckResponse, Harn
             let ids = shell::named(&req.command);
             let refused = |id: &String| match never_called(id) {
                 true => Some(never(id)),
-                false => links_a_card(id),
+                false => own_call_only(id),
             };
             match ids.iter().find_map(refused) {
                 Some(reason) => CheckResponse::new(Decision::Deny, Some(reason)),
