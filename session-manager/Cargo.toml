@@ -45,7 +45,8 @@ sha2 = "0.10"
 miniz_oxide = "0.8"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 dirs = "5"
-# NFC, the form attachment names are stored and compared in.
+# NFC, the form attachment names are stored and compared in. And `session::search`
+# reads `café` and `cafe` as one word (src/search.rs).
 unicode-normalization = "0.1"
 
 [dev-dependencies]

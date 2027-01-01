@@ -240,23 +240,39 @@ and sends no `start_offset`, which is how a caller knows it read from the
 root.
 
 `session::search` finds chats by what was said in them: every query word
-must land in the session's title or the text of its user/assistant messages
-(function calls, their results and thinking are not indexed, but for the pull
-request a `github::pr::create` made, see below), as a whole word, a word's
-start, or a typo away (one edit from four letters, two from eight, first letter fixed). Hits rank title matches first, then a message
-holding the words as a phrase, then a message holding them all, then looser
-matches, newest first within each; each carries the title's matched ranges
-and, for a message match, a snippet of the best message with its matched
-words marked (UTF-16 ranges). `kinds` defaults to `["user"]`; `roots: true`
-leaves sub-agents out. A word of digits only never matches with a typo. A
-query is at most 256 characters and 16 words; longer is
-`session/invalid_request`. The per-session text is cached and
+must land in the session's title or the text of its user/assistant messages,
+as a whole word, a word's start, or a typo away (one edit from four letters,
+two from eight, first letter fixed; a number never matches with a typo).
+Function calls, their results and thinking are not indexed, but for the pull
+request a `github::pr::create` made (see below). A Markdown link
+counts by its words, not by the address behind them, a picture by its
+description and file name, and a line that only names an address,
+`[1]: https://…`, not at all.
+
+Accents don't count (`cafe` finds `café` and the other way round), and an
+umlaut may be spelled out (`ueber` finds `über`; all of a word's umlauts the
+same way). A typo doesn't count together with another spelling. A word in
+Chinese, Japanese or Thai is found anywhere in a run of text, and only its
+places are marked.
+
+Hits rank title matches first, then a message holding the words as a phrase,
+then a message holding them all, then looser matches, newest first within
+each; each carries the title's matched ranges and, for a message match, a
+snippet of the best message with its matched words marked (UTF-16 ranges).
+`kinds` defaults to `["user"]`; `roots: true` leaves sub-agents out. A query
+is at most 256 characters and 16 words; longer is `session/invalid_request`.
+
+What a search needs of a session is cached (see **Search cache** below) and
 rebuilt when the session's `updated_at` or `message_count` moves or this
-instance writes to its transcript.
+instance writes to its transcript. Searches at the same time share what one of
+them builds. A search box that asks on every letter names itself with
+`searcher`: its newer search then ends the older one, which answers no results
+and `superseded: true`. The transcripts the older one is reading by then are
+read to their end, for the newer one.
 
 A query that is only a pull request, as `#12`, `owner/repo#12` or its GitHub
 link, finds first the chats that created it with `github::pr::create`, then
-the ones whose messages link it. Such a hit has `matched_in: "pull_request"`,
+the ones whose messages link it, also behind other words. Such a hit has `matched_in: "pull_request"`,
 the `pull_request` it matched (`{ repo, number, url, source }`, `source` being
 `created` or `mentioned`) and, when a message links it, a snippet of the
 newest one that does. A fork or a side chat did not create what its source did:
@@ -286,8 +302,8 @@ those parents up to eight levels, a deleted parent or a cycle ending the walk
 where it is, else the hit itself), and `relation`: `subagent` when the
 metadata has `spawned_by` (the mark `roots: true` reads), else `side_chat`
 when it has `side_chat_of`, else absent. A message match adds `match_count`,
-how many of the session's messages hold every query word as a whole word or
-a word's start (typo matches are not counted), and the snippet's
+how many of the session's messages hold every query word as a whole word, a
+word's start or inside such a run (typo matches are not counted), and the snippet's
 `created_at` (ms).
 
 `origin` (for example `{"memory_bank": "notes"}`) narrows the search to
@@ -570,11 +586,13 @@ heap, with the same speed.
 `session::search` keeps per session: its list of words, and the text of its
 user and assistant messages, compressed. Past the cap the texts of the
 sessions that changed longest ago are dropped. Their lists of words stay, so a
-search reads only those of them again that hold every word it looks for; whole
-sessions are dropped last. A lowered cap applies on the next search. On a
-1,263-session data dir (111 MB of text) warm searches of every session took
-1.1-1.7 s at 64 MB, where all of it fits, and 6.6 s at 44 MB. The first search
-after a start reads the transcripts, four at a time.
+search reads only those of them again that hold every word it looks for, in any
+spelling; whole sessions are dropped last. A lowered cap applies on the next
+search. On a 1,263-session data dir (111 MB of text) warm searches of every
+session took 1.1-1.7 s at 64 MB, where all of it fits, and 6.6 s at 44 MB
+(measured before accents were matched, which adds work for each word that isn't
+plain ASCII). The first search after a start reads the transcripts, four at a
+time for all searches together.
 
 **First boot.** When no value is stored yet for id `session-manager`, the worker
 registers [`WorkerConfig::default()`](src/config.rs) as `initial_value`.

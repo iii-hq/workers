@@ -11,7 +11,7 @@
 //! name comes first, a start or part of one below the messages that hold the
 //! query as it stands.
 
-use super::{DocMatch, Query, SearchDoc, Tier, match_doc, words};
+use super::{DocMatch, Query, SearchDoc, Tier, match_doc, plain, words};
 use crate::types::SessionMeta;
 
 /// The session's branch. One that was read in another folder is not its own:
@@ -30,7 +30,7 @@ fn branch_of(meta: &SessionMeta) -> Option<&str> {
 /// one of its words starts with the query.
 fn tier_of(query: &Query, branch: &str) -> Option<Tier> {
     let asked = query.phrase.as_str();
-    let name = branch.to_lowercase();
+    let name = plain(&branch.to_lowercase());
     let mut starts = words(&name).into_iter().map(|(at, _)| at);
     if !name.starts_with(asked) && !starts.any(|at| name[at..].starts_with(asked)) {
         return None;

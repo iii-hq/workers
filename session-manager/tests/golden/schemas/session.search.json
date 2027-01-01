@@ -73,6 +73,14 @@
           "boolean",
           "null"
         ]
+      },
+      "searcher": {
+        "default": null,
+        "description": "Who asks, where only the newest answer counts: one search box in one window, say. A newer search with the same `searcher` ends this one, which then answers `superseded`. Absent: it runs to its end.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
@@ -379,6 +387,10 @@
           "$ref": "#/definitions/SearchHit"
         },
         "type": "array"
+      },
+      "superseded": {
+        "description": "A newer search of the same `searcher` ended this one: `results` is empty, and says nothing. Absent otherwise.",
+        "type": "boolean"
       }
     },
     "required": [
