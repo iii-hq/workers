@@ -2,6 +2,8 @@
 //! `acp-<key>::harness::options::*`: the options a person picks for one
 //! chat, the view the ADE shows, and the record kept in state.
 
+#[path = "options/engine.rs"]
+mod engine;
 mod support;
 
 use std::sync::Arc;
