@@ -270,6 +270,21 @@ fn what_an_agent_has_called_later_asks_and_what_is_the_persons_is_denied() {
     }
 }
 
+/// They can name private repositories, and only the person changes them.
+#[test]
+fn reading_saved_views_asks_and_changing_them_is_the_persons() {
+    let permissions = repository_permissions();
+    let check = |id: &str| permissions.check(id, &json!({}), PermissionMode::Manual);
+    assert!(matches!(
+        check("ade::saved-views::list"),
+        Decision::NeedsApproval
+    ));
+    for name in ["save", "change", "delete"] {
+        let id = format!("ade::saved-views::{name}");
+        assert!(matches!(check(&id), Decision::Deny { .. }), "{id}");
+    }
+}
+
 /// The rules as written, for a call in `namespace`.
 fn in_ns(permissions: &Permissions, namespace: &str, id: &str) -> Decision {
     permissions.check_in(Some(namespace), id, &json!({}), PermissionMode::Manual)

@@ -80,6 +80,11 @@ export interface Item {
     /** 1 is next. */
     queue?: { position: number; state: string } | null
   } | null
+  /**
+   * One of `WAITS_FOR`, or nothing to say. Left out by a worker that doesn't
+   * know the field.
+   */
+  waits_for?: string | null
   size?: { additions: number; deletions: number; files: number } | null
   private?: boolean | null
   fields?: { name: string; value: string }[] | null

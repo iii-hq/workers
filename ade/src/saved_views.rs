@@ -219,8 +219,11 @@ pub fn register(iii: &Arc<IIIClient>, place: Arc<WorkspaceStore>) {
                 Ok::<_, Error>(ListOutput { views })
             }
         })
-        .description("Internal: the saved views of the pull requests or the issues page.")
-        .metadata(internal()),
+        .description(
+            "The views the person saved under a name on the console's pull requests or issues \
+             page: what each one filters, sorts and groups by. Read only. They can name private \
+             repositories.",
+        ),
     );
 
     let views = place.clone();
