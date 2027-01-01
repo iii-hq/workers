@@ -136,6 +136,24 @@ describe('the hand-off chat', () => {
     expect(chat.startChat).not.toHaveBeenCalled()
   })
 
+  // Prevents: a page that says an agent is starting while its message waits unsent, or one sent into whatever chat was
+  // used last.
+  it('automatic: without a chat of its own the message waits, and the worker knows it', async () => {
+    const asked = (h: { calls: { id: string; payload?: unknown }[] }) =>
+      h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload
+    for (const missing of ['openDraft', 'requestWorkingDirectoryChange']) {
+      const { h, chat, calls } = draftHost(() => 'composed')
+      delete chat[missing]
+      await handOff(h.host, base, 'ready', undefined, undefined, undefined, { auto: true })
+      expect(calls.compose).toEqual([{ text: expect.stringContaining('[m]'), beside: 'ext:iii-cloud' }])
+      expect(asked(h)).toMatchObject({ draft: true })
+    }
+    const { h, calls } = draftHost(() => 'composed')
+    await handOff(h.host, base, 'ready', undefined, undefined, undefined, { auto: true })
+    expect(calls.compose).toEqual([expect.objectContaining({ sessionId: 'd1', submit: true })])
+    expect(asked(h)).not.toHaveProperty('draft')
+  })
+
   it('a click shows the draft and places nothing beside the page', async () => {
     const { h, chat, openScreen } = draftHost(() => 'composed')
     await handOff(h.host, base, 'ready')

@@ -511,16 +511,23 @@ pub fn cft_executable(platform: &str) -> Option<&'static str> {
 /// own (Ubuntu 23.10+ sets `apparmor_restrict_unprivileged_userns`; some
 /// distributions turn the namespaces off outright).
 pub fn userns_sandbox_blocked() -> bool {
+    sysctl_reads(
+        "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+        "1",
+    ) || userns_denied()
+}
+
+fn sysctl_reads(path: &str, value: &str) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|raw| raw.trim() == value)
+}
+
+/// [`userns_sandbox_blocked`] for every binary, also one that has an AppArmor
+/// profile of its own.
+pub fn userns_denied() -> bool {
     #[cfg(target_os = "linux")]
     {
-        let read = |path: &str| {
-            std::fs::read_to_string(path)
-                .ok()
-                .map(|raw| raw.trim().to_string())
-        };
-        read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").as_deref() == Some("1")
-            || read("/proc/sys/kernel/unprivileged_userns_clone").as_deref() == Some("0")
-            || read("/proc/sys/user/max_user_namespaces").as_deref() == Some("0")
+        sysctl_reads("/proc/sys/kernel/unprivileged_userns_clone", "0")
+            || sysctl_reads("/proc/sys/user/max_user_namespaces", "0")
             || !userns_creatable()
     }
     #[cfg(not(target_os = "linux"))]
@@ -531,31 +538,45 @@ pub fn userns_sandbox_blocked() -> bool {
 
 /// Whether this process may create a user namespace right now. The sysctls
 /// above are absent on EKS/amzn2023, where a seccomp profile denies
-/// `unshare(CLONE_NEWUSER)` instead, so ask the kernel. A forked child does
-/// does a `clone(CLONE_NEWUSER)` (the call Chromium makes) as a child that
-/// only `_exit`s, so no namespace is entered by a worker thread. Any answer
-/// but a clear denial keeps the sandbox. Cached: it does not change while the
-/// worker runs.
+/// `unshare(CLONE_NEWUSER)` instead, so ask the kernel. Any answer but a clear
+/// denial keeps the sandbox. Cached: it does not change while the worker runs.
 #[cfg(target_os = "linux")]
 fn userns_creatable() -> bool {
     static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CACHE.get_or_init(|| unsafe {
-        // clone(CLONE_NEWUSER) is what Chromium itself calls; seccomp filters per syscall.
-        let pid = libc::syscall(
-            libc::SYS_clone,
-            libc::CLONE_NEWUSER | libc::SIGCHLD,
-            0,
-            0,
-            0,
-            0,
-        );
+    // Any errno but these (ENOMEM...) cannot decide.
+    *CACHE.get_or_init(|| {
+        !matches!(
+            clone_refusal(libc::CLONE_NEWUSER),
+            Some(libc::EPERM | libc::EACCES | libc::ENOSYS | libc::EINVAL)
+        )
+    })
+}
+
+/// Whether the kernel makes a user namespace right now, but not together with
+/// the PID and the network one of Chromium's sandbox. Chromium asks for the
+/// first alone before it counts on all three, and then ends without a word.
+pub fn sandbox_namespaces_refused() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let all = libc::CLONE_NEWUSER | libc::CLONE_NEWPID | libc::CLONE_NEWNET;
+        clone_refusal(libc::CLONE_NEWUSER).is_none() && clone_refusal(all).is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// The errno with which the kernel refuses these `namespaces` right now, if it
+/// does. It does a `clone` (the call Chromium makes; seccomp filters per
+/// syscall) of a child that only `_exit`s, so no namespace is entered by a
+/// worker thread.
+#[cfg(target_os = "linux")]
+fn clone_refusal(namespaces: libc::c_int) -> Option<i32> {
+    unsafe {
+        let pid = libc::syscall(libc::SYS_clone, namespaces | libc::SIGCHLD, 0, 0, 0, 0);
         if pid < 0 {
-            // Denied outright: not creatable if the kernel said EPERM/EACCES/ENOSYS/EINVAL-ish
-            // from the namespace call; any other errno (ENOMEM...) cannot decide.
-            return !matches!(
-                std::io::Error::last_os_error().raw_os_error(),
-                Some(libc::EPERM | libc::EACCES | libc::ENOSYS | libc::EINVAL)
-            );
+            return std::io::Error::last_os_error().raw_os_error();
         }
         if pid == 0 {
             libc::_exit(0);
@@ -563,11 +584,11 @@ fn userns_creatable() -> bool {
         let mut status = 0;
         while libc::waitpid(pid as libc::pid_t, &mut status, 0) < 0 {
             if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                return true; // cannot probe; keep the sandbox, the relaunch fallback covers a real block
+                break; // cannot probe; keep the sandbox, the relaunch fallback covers a real block
             }
         }
-        true
-    })
+        None
+    }
 }
 
 /// Whether a Chromium from `source` must run with `--no-sandbox` when
@@ -597,6 +618,52 @@ pub fn mark_sandbox_failed() {
 /// sandbox (its stderr is part of the launch error).
 pub fn is_no_usable_sandbox(error: &str) -> bool {
     error.contains("No usable sandbox")
+}
+
+/// Linux only: Chromium starts no sandbox for root there.
+pub fn runs_as_root() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// Whether what a Chromium `said` as it ended is that it has no sandbox to
+/// start in, and then whether that lasts. It lasts only where this machine
+/// denies it user namespaces ([`userns_denied`]): Chromium turns to its setuid
+/// helper, and complains about it, after any failure to make a namespace,
+/// also a moment without a free one.
+pub fn sandbox_failure(said: &str, userns_denied: bool) -> Option<bool> {
+    const NAMESPACE: &str = "Failed to move to new namespace";
+    let mut failures = said
+        .lines()
+        .filter(|line| {
+            [
+                "No usable sandbox",
+                NAMESPACE,
+                "SUID sandbox helper binary was found, but is not configured correctly",
+                "setuid sandbox is not running as root",
+            ]
+            .iter()
+            .any(|text| line.contains(text))
+        })
+        .peekable();
+    if failures.peek().is_none() {
+        // The sandbox began and its first process did not get through it, as
+        // where `chroot` is denied. The words differ by version, the file doesn't.
+        return said
+            .lines()
+            .any(|line| line.contains("FATAL") && line.contains("zygote_host_impl_linux.cc"))
+            .then_some(false);
+    }
+    let denied =
+        failures.all(|line| !line.contains(NAMESPACE) || line.contains("Operation not permitted"));
+    Some(userns_denied && denied)
 }
 
 /// [`runs_without_sandbox`] for this machine.
@@ -905,6 +972,60 @@ mod tests {
         assert!(!is_no_usable_sandbox(
             "failed to launch Chromium: not found"
         ));
+    }
+
+    #[test]
+    fn a_sandbox_failure_is_told_from_any_other_and_from_a_passing_one() {
+        let namespace = "Failed to move to new namespace: PID namespaces supported, Network \
+                         namespace supported, but failed: errno = ";
+        let denied = format!("{namespace}Operation not permitted");
+        for said in [
+            "[7:7:1229/120000.1:FATAL:zygote_host_impl_linux.cc(132)] No usable sandbox! If this \
+             is a Debian system, please install the chromium-sandbox package",
+            "[7:7:1229/120000.1:FATAL:setuid_sandbox_host.cc(158)] The SUID sandbox helper binary \
+             was found, but is not configured correctly. Rather than run without sandboxing I'm \
+             aborting now.",
+            "The setuid sandbox is not running as root. Common causes:\n  * An unprivileged \
+             process using ptrace on it, like a debugger.",
+            &denied,
+        ] {
+            // Chromium tries its helper after any failure to make a namespace,
+            // so only a machine that blocks them makes the answer last.
+            let said = format!("Gtk-Message: something else\n{said}\nTrace/breakpoint trap");
+            assert_eq!(sandbox_failure(&said, true), Some(true), "{said}");
+            assert_eq!(sandbox_failure(&said, false), Some(false), "{said}");
+        }
+        for errno in [
+            "Resource temporarily unavailable",
+            "No space left on device",
+        ] {
+            let said = format!(
+                "The setuid sandbox is not running as root. Common causes:\n{namespace}{errno}\n\
+                 socket: Operation not permitted"
+            );
+            assert_eq!(sandbox_failure(&said, true), Some(false), "{said}");
+        }
+        // The sandbox began and could not be finished, as where `chroot` is
+        // denied: nothing here tells whether that lasts.
+        for said in [
+            "zygote_host_impl_linux.cc:221] Check failed: . : No such file or directory (2)",
+            "zygote_host_impl_linux.cc:267] Zygote process exited prematurely with exit code -1 \
+             (namespace sandbox)",
+            "zygote_host_impl_linux.cc:272] Failed to receive hello message from zygote",
+        ] {
+            let said = format!("[7:7:1229/120000.1:FATAL:content/browser/zygote_host/{said}");
+            assert_eq!(sandbox_failure(&said, true), Some(false), "{said}");
+            // It also follows a failure of the helper, which does tell.
+            let said = format!("{denied}\n{said}");
+            assert_eq!(sandbox_failure(&said, true), Some(true), "{said}");
+        }
+        for said in [
+            "",
+            "Missing X server or $DISPLAY\nOperation not permitted",
+            "[7:7:1229/120000.1:WARNING:zygote_host_impl_linux.cc:300] something else",
+        ] {
+            assert_eq!(sandbox_failure(said, true), None, "{said}");
+        }
     }
 
     #[test]

@@ -40,6 +40,8 @@ use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::holder::Deed;
+
 /// The extension's id: Chromium derives it from the public `key` in
 /// `live-view/manifest.json` (see the test below), so it is the same in
 /// every profile, which `--allowlisted-extension-id` needs.
@@ -182,7 +184,21 @@ pub enum HostEvent {
     },
     /// The viewer of a stream touched the page or pressed something, which
     /// goes to it right after this.
-    Pressed { stream_id: String },
+    Pressed {
+        stream_id: String,
+        #[serde(default)]
+        what: Pressed,
+    },
+    /// The viewer pressed the page there, as parts of its picture, and let go
+    /// without a move: a finger or a button of the mouse. The page had that size
+    /// as it was pressed.
+    Tapped {
+        stream_id: String,
+        x: f64,
+        y: f64,
+        width: u32,
+        height: u32,
+    },
     /// What the viewer wrote in a field (`crate::field`).
     Edit {
         stream_id: String,
@@ -200,6 +216,30 @@ pub enum HostEvent {
         #[serde(default)]
         encoder: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pressed {
+    /// A finger, or a button of the mouse.
+    Touch,
+    Key,
+    /// A wheel, now and then while it turns.
+    Wheel,
+    /// The end of one of them.
+    #[default]
+    Up,
+}
+
+impl Pressed {
+    pub fn deed(self) -> Deed {
+        match self {
+            Self::Touch => Deed::Touched,
+            Self::Key => Deed::Typed,
+            Self::Wheel => Deed::Scrolled,
+            Self::Up => Deed::Other,
+        }
+    }
 }
 
 /// Why a host call brought nothing.

@@ -364,7 +364,7 @@ function realWatchApprovals(
 
   let disposed = false
   let stop = () => {}
-  const seenPending = new Map<string, string>()
+  const seenPending = new Map<string, PendingApprovalRecord>()
   const emit = (event: TurnSourceEvent) => {
     if (disposed) return
     for (const streamEvent of translateTurnSource(event)) {
@@ -1020,17 +1020,24 @@ async function realResolveApproval(
   opts?: {
     accessDuration?: 'once' | 'session' | 'always'
     namespace?: string
+    pendingAt?: number
   },
 ): Promise<void> {
   const client = await getIiiClient()
-  await client.call('approval::resolve', {
+  const reply = await client.call<{ resolved?: boolean }>('approval::resolve', {
     session_id: sessionId,
     function_call_id: functionCallId,
     decision,
     // Only ride `access_duration` on filesystem_access resolutions.
     ...(opts?.accessDuration ? { access_duration: opts.accessDuration } : {}),
     ...(opts?.namespace !== undefined ? { namespace: opts.namespace } : {}),
+    ...(opts?.pendingAt !== undefined ? { pending_at: opts.pendingAt } : {}),
   })
+  if (reply?.resolved === false) {
+    throw new Error(
+      'This request is no longer waiting, so your answer changed nothing.',
+    )
+  }
 }
 
 async function realAbortRun(sessionId: string): Promise<void> {

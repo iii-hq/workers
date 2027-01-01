@@ -1,0 +1,175 @@
+/* panels */
+
+[data-iii-ui="chat-client"] .tc-panel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px 24px;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-panel {
+  padding: 14px 16px 24px;
+}
+[data-iii-ui="chat-client"] .tc-panel > * + * {
+  margin-top: 24px;
+}
+[data-iii-ui="chat-client"] .tc-talk ~ .tc-side .tc-panel,
+[data-iii-ui="chat-client"] .tc-side .tc-panel > * {
+  max-width: 560px;
+}
+[data-iii-ui="chat-client"] .tc-panel__text,
+[data-iii-ui="chat-client"] .tc-panel__faint {
+  margin: 0;
+  line-height: 1.5;
+}
+[data-iii-ui="chat-client"] .tc-panel__faint {
+  color: var(--color-ink-faint);
+  font-size: 13px;
+}
+[data-iii-ui="chat-client"] .tc-panel__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+[data-iii-ui="chat-client"] .tc-group {
+  gap: 8px;
+}
+[data-iii-ui="chat-client"] .tc-group > button {
+  align-self: flex-start;
+}
+[data-iii-ui="chat-client"] .tc-group > header {
+  align-items: center;
+  min-height: 28px;
+}
+[data-iii-ui="chat-client"] .tc-group .iii-ui-settings-section__title {
+  line-height: 16px;
+}
+/* The recipe takes any narrow column for a phone: a panel beside a conversation is not one. */
+[data-iii-ui="chat-client"] .tc-body:not([data-narrow]) .tc-group .iii-ui-settings-section__action button {
+  min-height: var(--spacing-control-sm);
+}
+[data-iii-ui="chat-client"] .tc-people {
+  display: grid;
+  gap: 1px;
+  margin: 0 -10px;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui="chat-client"] .tc-people li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+[data-iii-ui="chat-client"] .tc-person {
+  flex: 1;
+  gap: 10px;
+  min-height: 48px;
+  padding: 5px 10px;
+}
+[data-iii-ui="chat-client"] .tc-person .iii-ui-list-item__title {
+  font-size: 14px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 20px;
+}
+[data-iii-ui="chat-client"] .tc-person .iii-ui-list-item__description {
+  font-size: 13px;
+  line-height: 18px;
+}
+[data-iii-ui="chat-client"] .tc-person .iii-ui-list-item__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+[data-iii-ui="chat-client"] .tc-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+[data-iii-ui="chat-client"] .tc-card > div {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+}
+[data-iii-ui="chat-client"] .tc-card strong {
+  color: var(--color-ink);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
+}
+[data-iii-ui="chat-client"] .tc-card > div > * {
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="chat-client"] .tc-switch .iii-ui-settings-row__inner {
+  min-height: 0;
+  padding: 12px 14px;
+}
+[data-iii-ui="chat-client"] .tc-switch .iii-ui-settings-row__label {
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+[data-iii-ui="chat-client"] .tc-switch .iii-ui-settings-row__description {
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+[data-iii-ui="chat-client"] .tc-switch__said {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+[data-iii-ui="chat-client"] .tc-approve {
+  padding: 14px;
+  border-radius: var(--radius-xl);
+  background: var(--color-warn-muted);
+}
+[data-iii-ui="chat-client"] .tc-approve p {
+  margin: 0 0 10px;
+  line-height: 1.5;
+}
+[data-iii-ui="chat-client"] .tc-code,
+[data-iii-ui="chat-client"] .tc-safety {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+[data-iii-ui="chat-client"] .tc-code {
+  font-size: var(--text-lg);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="chat-client"] .tc-safety {
+  font-size: 15px;
+  line-height: 1.6;
+}
+[data-iii-ui="chat-client"] .tc-recovery {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  padding: 16px;
+}
+[data-iii-ui="chat-client"] .tc-secret {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 12px;
+}
+[data-iii-ui="chat-client"] .tc-secret > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+[data-iii-ui="chat-client"] .tc-secret code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui="chat-client"] .tc-secret p {
+  margin: 0;
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}

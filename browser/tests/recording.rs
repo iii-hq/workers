@@ -14,11 +14,16 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use browser::config::WorkerConfig;
 use browser::events::{Emitter, EventKind, EventSink};
+use browser::field::By;
 use browser::recorder::encoder::{Ffmpeg, Format, Size};
 use browser::recorder::keep::{Kept, Storage, keep};
 use browser::recorder::library::{Library, MAX_READ_BYTES, RecordingInfo, RecordingState};
+use browser::recorder::marks::Spot;
+use browser::recorder::moments::MomentKind;
+use browser::recorder::starter::{StartedBy, Starter, StarterKind};
 use browser::recorder::{Plan, Recording, check_path};
 use browser::session::LatestFrame;
+use browser::steps::{Doing, Element, Steps};
 use chromiumoxide::cdp::browser_protocol::page::{EventScreencastFrame, ScreencastFrameMetadata};
 use futures::future::BoxFuture;
 use iii_sdk::errors::Error;
@@ -163,6 +168,7 @@ impl Page {
             seq,
             timestamp: 0,
             density: 1.0,
+            url: String::new(),
         }));
     }
 
@@ -191,6 +197,11 @@ fn plan(format: Format, path: Option<PathBuf>) -> Plan {
         url: "http://localhost:3000/orders".to_string(),
         incognito: false,
         requested_by: None,
+        by: Starter::Person,
+        started_by: StartedBy {
+            kind: StarterKind::Person,
+            conversation: None,
+        },
     }
 }
 
@@ -316,7 +327,7 @@ async fn lasts_five_seconds(format: Format, moving: bool) {
         sleep(Duration::from_secs(5)).await;
     }
     let took = began.elapsed();
-    let info = recording.stop().await.expect("a whole video");
+    let info = recording.stop(true).await.expect("a whole video");
     assert_eq!(info.state, RecordingState::Ready);
     let probe = assert_true_to(&info);
     assert_lasts(&probe, took);
@@ -366,7 +377,7 @@ async fn an_encoder_that_stands_still_costs_pictures_and_no_time() {
     };
     tokio::join!(stall, page.scroll(css, &pictures, Duration::from_secs(6)));
     let took = began.elapsed();
-    let info = recording.stop().await.expect("a whole video");
+    let info = recording.stop(true).await.expect("a whole video");
     let probe = assert_true_to(&info);
     assert_lasts(&probe, took);
     assert!(probe.frames < 80, "nothing was left out: {probe:?}");
@@ -392,7 +403,7 @@ async fn a_resized_or_sharper_page_fits_into_the_first_size() {
         page.send((390, 844), &phone, 3);
         sleep(Duration::from_millis(1_500)).await;
         let took = began.elapsed();
-        let info = recording.stop().await.expect("a whole video");
+        let info = recording.stop(true).await.expect("a whole video");
         let probe = assert_true_to(&info);
         assert_eq!(probe.size, (1282, 802), "{format:?}");
         assert_lasts(&probe, took);
@@ -417,6 +428,190 @@ async fn a_resized_or_sharper_page_fits_into_the_first_size() {
     }
 }
 
+/// The page is pressed there, a quarter of it across and down.
+fn press(recording: &Recording, page: (f64, f64)) {
+    let marks = recording.marks.upgrade().expect("it is filmed");
+    marks.press(By::Agent, Spot::new(0.25, 0.25, page).unwrap());
+}
+
+/// Light inside a dark ring, over the page's blue.
+const MARK: [u8; 3] = [143, 171, 227];
+const RING: [u8; 3] = [28, 40, 66];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_press_is_in_the_film_where_and_when_it_was() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    for format in [Format::Mp4, Format::Webm] {
+        let dir = Dir::new();
+        let library = library(&dir);
+        let page = Page::new((640, 480));
+        let sharper = picture((640, 480), 2, 1);
+        let phone = picture((200, 400), 2, 1);
+        let recording = start(&library, &ffmpeg, plan(format, None), &page).await;
+        assert!(recording.info.taps_drawn);
+        let began = Instant::now();
+        let mut pressed = Vec::new();
+        for (css, jpeg) in [
+            ((640, 480), None),
+            ((640, 480), Some(&sharper)),
+            ((200, 400), Some(&phone)),
+        ] {
+            if let Some(jpeg) = jpeg {
+                page.send(css, jpeg, 2 + pressed.len() as u64);
+            }
+            sleep(Duration::from_millis(700)).await;
+            pressed.push(began.elapsed().as_secs_f64());
+            press(&recording, (f64::from(css.0), f64::from(css.1)));
+            sleep(Duration::from_millis(1_300)).await;
+        }
+        let info = recording.stop(true).await.expect("a whole video");
+        assert_true_to(&info);
+        assert!(info.taps_drawn);
+        // 200x400 in 480 of height is 240 wide, from 200 on.
+        let places: [(u32, u32, u32); 3] = [(160, 120, 20), (160, 120, 20), (260, 120, 24)];
+        for (at, (x, y, radius)) in pressed.into_iter().zip(places) {
+            let seen = |at, x, y| colour(&info.path, at, x - 1, y - 1);
+            for (at, colours) in [
+                (at - 0.2, [PAGE, PAGE]),
+                (at + 0.35, [MARK, RING]),
+                (at + 1.0, [PAGE, PAGE]),
+            ] {
+                let ring = y + radius * 9 / 10 + 1;
+                for (y, expected) in [(y, colours[0]), (ring, colours[1])] {
+                    let found = seen(at, x, y);
+                    let near = found.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 24);
+                    assert!(
+                        near,
+                        "{format:?} {at} s, {x} {y}: {found:?}, not {expected:?}"
+                    );
+                }
+                assert!(
+                    close(seen(at, x + radius + 8, y), PAGE),
+                    "{format:?} {at} s"
+                );
+            }
+        }
+        let shown = library.get(&info.recording_id).unwrap();
+        assert!(shown.taps_drawn);
+    }
+}
+
+/// An agent does this on the page now.
+fn tell(recording: &Recording, doing: Doing) {
+    let film = recording.marks.upgrade().expect("it is filmed");
+    let mut steps = Steps::default();
+    let (act, step) = steps.begins(doing, &None, 0);
+    film.moments.step(&step, Instant::now());
+    for step in steps.ends(act, true, 0) {
+        film.moments.step(&step, Instant::now());
+    }
+}
+
+/// Not even while nobody has the page: a hold ends by itself, and a PIN is typed on.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_person_presses_is_not_in_the_film_of_an_agent() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    let library = library(&dir);
+    let page = Page::new((640, 480));
+    let of_agent = Plan {
+        by: Starter::Agent(None),
+        ..plan(Format::Mp4, None)
+    };
+    let recording = start(&library, &ffmpeg, of_agent, &page).await;
+    sleep(Duration::from_millis(500)).await;
+    let film = recording.marks.upgrade().unwrap();
+    film.press(By::Person, Spot::new(0.25, 0.25, (640.0, 480.0)).unwrap());
+    drop(film);
+    sleep(Duration::from_millis(700)).await;
+    let info = recording.stop(true).await.expect("a whole video");
+    assert!(close(colour(&info.path, 0.8, 159, 119), PAGE));
+    assert_eq!(library.moments(&info.recording_id), []);
+}
+
+/// They are on disk while it is filmed, for a worker that ends then, and in the
+/// record of the video, which another worker reads.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_done_on_the_page_is_kept_with_its_film() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    let first = library(&dir);
+    let page = Page::new((640, 480));
+    let recording = start(&first, &ffmpeg, plan(Format::Mp4, None), &page).await;
+    let id = recording.info.recording_id.clone();
+    let on_disk = || std::fs::read_to_string(first.dir().join(format!("{id}.json"))).unwrap();
+    sleep(Duration::from_secs(1)).await;
+    tell(
+        &recording,
+        Doing::Click(Element::of("button", "Place order")),
+    );
+    sleep(Duration::from_secs(1)).await;
+    let film = recording.marks.upgrade().unwrap();
+    let spot = Spot::new(0.5, 0.5, (640.0, 480.0)).unwrap();
+    film.press(By::Person, spot);
+    assert_eq!(first.moments(&id).len(), 2, "at once");
+    let is_saved = || on_disk().contains("Pressed “Place order”");
+    wait_until(is_saved).await;
+    assert!(is_saved(), "while it is filmed");
+    let info = recording.stop(true).await.expect("a whole video");
+    film.press(By::Person, spot);
+    assert_eq!(film.moments.all().len(), 2, "it was stopped");
+
+    let (next, _) = library_with(&dir, WorkerConfig::default());
+    let moments = next.moments(&id);
+    assert_eq!(moments, first.moments(&id));
+    let told: Vec<_> = moments
+        .iter()
+        .map(|one| (one.kind, one.text.as_str()))
+        .collect();
+    let expected = [
+        (MomentKind::Click, "Pressed “Place order”"),
+        (MomentKind::Tap, "Pressed"),
+    ];
+    assert_eq!(told, expected);
+    // A later worker's, which this one can't tell, costs it no recording.
+    let record = first.dir().join(format!("{id}.json"));
+    let later = on_disk().replace("\"tap\"", "\"stare\"");
+    let later = later.replace("\"at_ms\"", "\"with\": 1, \"at_ms\"");
+    std::fs::write(record, later).unwrap();
+    let (next, _) = library_with(&dir, WorkerConfig::default());
+    assert!(next.get(&id).is_ok());
+    assert_eq!(next.moments(&id), moments[..1]);
+    for (moment, at) in moments.iter().zip([1_000, 2_000]) {
+        assert!((at - 100..at + 400).contains(&moment.at_ms), "{moment:?}");
+    }
+    assert!(info.duration_ms > 5_000);
+}
+
+/// The film goes on without marks, and says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_film_whose_marks_cannot_be_drawn_does_not_promise_them() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    let library = library(&dir);
+    let page = Page::new((640, 480));
+    let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
+    let id = recording.info.recording_id.clone();
+    let began = Instant::now();
+    sleep(Duration::from_millis(500)).await;
+    // ffmpeg leaves out what is no picture.
+    page.send((640, 480), b"no picture", 2);
+    press(&recording, (640.0, 480.0));
+    wait_until(|| !library.get(&id).unwrap().taps_drawn).await;
+    page.send((640, 480), &picture((640, 480), 1, 1), 3);
+    sleep(Duration::from_millis(300)).await;
+    press(&recording, (640.0, 480.0));
+    sleep(Duration::from_millis(1_000)).await;
+    let took = began.elapsed();
+    let info = recording.stop(true).await.expect("a whole video");
+    assert!(!info.taps_drawn);
+    assert_lasts(&assert_true_to(&info), took);
+    let found = colour(&info.path, took.as_secs_f64() - 0.7, 159, 119);
+    assert!(close(found, PAGE), "{found:?}");
+    let on_disk = std::fs::read_to_string(library.dir().join(format!("{id}.json"))).unwrap();
+    assert!(on_disk.contains("\"taps_drawn\": false"), "{on_disk}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_mp4_starts_with_its_index() {
     let Some(ffmpeg) = ffmpeg().await else { return };
@@ -425,7 +620,7 @@ async fn an_mp4_starts_with_its_index() {
     let page = Page::new((390, 844));
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
     sleep(Duration::from_millis(500)).await;
-    let info = recording.stop().await.unwrap();
+    let info = recording.stop(true).await.unwrap();
     let bytes = std::fs::read(&info.path).unwrap();
     let find = |name: &[u8]| bytes.windows(4).position(|w| w == name).unwrap();
     assert!(find(b"moov") < find(b"mdat"));
@@ -444,7 +639,7 @@ async fn a_killed_ffmpeg_is_an_error_and_what_it_wrote_is_kept() {
     // It ends by itself: nobody has to stop it for the tab to be let go.
     kill_ffmpeg(&recording).await;
     assert!(recording.over());
-    let error = recording.stop().await.unwrap_err();
+    let error = recording.stop(true).await.unwrap_err();
     assert!(error.contains("ffmpeg failed (signal: 9"), "{error}");
     assert!(error.contains(&id), "{error}");
     let info = library.get(&id).unwrap();
@@ -484,7 +679,7 @@ async fn an_error_repeats_ffmpegs_last_words() {
     let page = Page::new((640, 480));
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
     sleep(Duration::from_millis(500)).await;
-    let error = recording.stop().await.unwrap_err();
+    let error = recording.stop(true).await.unwrap_err();
     assert!(error.contains("No space left on device"), "{error}");
     assert!(error.contains("nothing was kept"), "{error}");
     assert!(library.list(None).is_empty());
@@ -501,7 +696,7 @@ async fn an_ffmpeg_that_makes_no_file_is_an_error() {
     let library = library(&dir);
     let page = Page::new((640, 480));
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
-    let error = recording.stop().await.unwrap_err();
+    let error = recording.stop(true).await.unwrap_err();
     assert!(error.contains("ffmpeg wrote nothing"), "{error}");
 }
 
@@ -523,7 +718,7 @@ async fn the_callers_own_path_gets_the_video_and_only_the_record_is_ours() {
     sleep(Duration::from_millis(500)).await;
     let id = recording.info.recording_id.clone();
     assert_eq!(std::fs::read(&path).unwrap(), b"an older take");
-    let info = recording.stop().await.unwrap();
+    let info = recording.stop(true).await.unwrap();
     assert_eq!(info.path, path.display().to_string());
     assert!(!info.in_worker);
     assert!(info.expires_ms.is_none());
@@ -598,11 +793,44 @@ async fn a_video_is_open_to_whom_the_file_it_replaces_was() {
         let asked = plan(Format::Mp4, Some(path.clone()));
         let recording = start(&library, &ffmpeg, asked, &page).await;
         sleep(Duration::from_millis(500)).await;
-        assert_true_to(&recording.stop().await.expect("a whole video"));
+        assert_true_to(&recording.stop(true).await.expect("a whole video"));
         assert_eq!(mode(&path), after, "{before:?}");
         let seen = std::fs::read_to_string(&seen).unwrap();
         assert!(seen.starts_with(during), "{seen}");
     }
+}
+
+/// ffmpeg is gone as the recording ends: how long the film is, nobody knows.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn moments_of_a_film_that_could_not_be_read_wait_for_its_video() {
+    if ffmpeg().await.is_none() {
+        return;
+    }
+    let dir = Dir::new();
+    let ffmpeg = false_ffmpeg(&dir, "exec ffmpeg \"$@\"").await;
+    let library = library(&dir);
+    let page = Page::new((640, 480));
+    let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
+    let id = recording.info.recording_id.clone();
+    sleep(Duration::from_millis(500)).await;
+    tell(
+        &recording,
+        Doing::Click(Element::of("button", "Place order")),
+    );
+    sleep(Duration::from_millis(500)).await;
+    let moments = library.moments(&id);
+    std::fs::remove_file(dir.0.join("ffmpeg")).unwrap();
+    recording.stop(true).await.unwrap_err();
+    let info = library.get(&id).unwrap();
+    assert_eq!(info.state, RecordingState::Unfinished);
+    assert_eq!((info.duration_ms, moments.len()), (0, 1));
+    assert_eq!(library.moments(&id), moments);
+
+    library.spawn_keeper();
+    wait_until(|| library.get(&id).unwrap().state == RecordingState::Ready).await;
+    assert!(library.get(&id).unwrap().duration_ms > 900);
+    assert_eq!(library.moments(&id), moments);
 }
 
 #[cfg(unix)]
@@ -636,7 +864,7 @@ async fn a_film_that_no_video_can_be_made_of_is_kept_and_finished_later() {
     let recording = start(&library, &ffmpeg, asked, &page).await;
     let id = recording.info.recording_id.clone();
     sleep(Duration::from_secs(2)).await;
-    let error = recording.stop().await.unwrap_err();
+    let error = recording.stop(true).await.unwrap_err();
     let film = library.film_path(&id);
     assert!(error.contains("No space left on device"), "{error}");
     assert!(error.contains(&film.display().to_string()), "{error}");
@@ -716,7 +944,7 @@ async fn an_unfinished_film_can_be_deleted() {
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
     let id = recording.info.recording_id.clone();
     sleep(Duration::from_millis(700)).await;
-    assert!(recording.stop().await.is_err());
+    assert!(recording.stop(true).await.is_err());
     // What a worker that ended during another try leaves.
     for half in [format!(".{id}.partial"), format!(".{id}.json.partial")] {
         std::fs::write(library.dir().join(half), "half").unwrap();
@@ -740,7 +968,7 @@ async fn why_a_film_was_cut_outlasts_why_it_could_not_be_finished() {
     let id = recording.info.recording_id.clone();
     film_something(&library, &recording).await;
     kill_ffmpeg(&recording).await;
-    let error = recording.stop().await.unwrap_err();
+    let error = recording.stop(true).await.unwrap_err();
     assert!(error.contains("signal: 9"), "{error}");
     assert!(error.contains("No space left on device"), "{error}");
 
@@ -774,7 +1002,7 @@ async fn a_recorder_that_breaks_down_is_over_and_its_film_is_finished() {
     .expect("the recording starts");
     let id = recording.info.recording_id.clone();
     film_something(&library, &recording).await;
-    let error = recording.stop().await.unwrap_err();
+    let error = recording.stop(true).await.unwrap_err();
     assert!(error.contains("broke down"), "{error}");
     let finished = || library.get(&id).is_ok_and(|info| info.ended_ms.is_some());
     wait_until(finished).await;
@@ -785,7 +1013,7 @@ async fn a_recorder_that_breaks_down_is_over_and_its_film_is_finished() {
     // Its place is free.
     let recording = start(&library, &ffmpeg, asked(), &page).await;
     sleep(Duration::from_millis(300)).await;
-    recording.stop().await.expect("a whole video");
+    recording.stop(true).await.expect("a whole video");
 }
 
 /// Record for 3 s, and longer on a machine so busy that nothing is on disk
@@ -822,7 +1050,7 @@ async fn only_a_whole_video_replaces_a_file_that_was_there() {
     let recording = start(&library, &ffmpeg, asked(), &page).await;
     film_something(&library, &recording).await;
     kill_ffmpeg(&recording).await;
-    let error = recording.stop().await.unwrap_err();
+    let error = recording.stop(true).await.unwrap_err();
     assert!(error.contains("signal: 9"), "{error}");
     assert!(error.contains("was there before"), "{error}");
     assert_eq!(std::fs::read(&path).unwrap(), b"an older take");
@@ -836,14 +1064,14 @@ async fn only_a_whole_video_replaces_a_file_that_was_there() {
     let id = recording.info.recording_id.clone();
     film_something(&library, &recording).await;
     kill_ffmpeg(&recording).await;
-    assert!(recording.stop().await.is_err());
+    assert!(recording.stop(true).await.is_err());
     let info = library.get(&id).unwrap();
     assert_eq!(info.path, path.display().to_string());
     assert_true_to(&info);
 
     let recording = start(&library, &ffmpeg, asked(), &page).await;
     sleep(Duration::from_millis(500)).await;
-    assert_true_to(&recording.stop().await.expect("a whole video"));
+    assert_true_to(&recording.stop(true).await.expect("a whole video"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -889,17 +1117,17 @@ async fn two_recordings_never_share_a_path_nor_touch_other_files() {
         assert!(refused.contains(&first), "{refused}");
     }
     assert_eq!(library.list(None).len(), 1, "nothing is left of it");
-    assert!(library.take_outcome("b2").is_none());
+    assert!(library.untold_outcome("b2", |_| false).is_none());
 
     sleep(Duration::from_millis(500)).await;
-    assert_true_to(&recording.stop().await.expect("the first one is whole"));
+    assert_true_to(&recording.stop(true).await.expect("the first one is whole"));
     for other in &others {
         assert_eq!(std::fs::read(other).unwrap(), b"somebody's");
     }
     // The place is free again.
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, Some(path)), &page).await;
     sleep(Duration::from_millis(300)).await;
-    recording.stop().await.expect("a whole video");
+    recording.stop(true).await.expect("a whole video");
 }
 
 /// A bus that never answers.
@@ -929,7 +1157,7 @@ async fn a_bus_that_does_not_answer_holds_no_start_and_no_stop() {
     let whole = async {
         let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
         sleep(Duration::from_millis(500)).await;
-        let info = recording.stop().await.expect("a whole video");
+        let info = recording.stop(true).await.expect("a whole video");
         library.delete(&info.recording_id).unwrap()
     };
     let done = tokio::time::timeout(Duration::from_secs(20), whole).await;
@@ -1021,7 +1249,7 @@ async fn record_unwritten(
     let refused = library.dir().join(format!(".{id}.json.partial"));
     std::fs::create_dir(&refused).unwrap();
     sleep(Duration::from_millis(500)).await;
-    (recording.stop().await.unwrap(), refused)
+    (recording.stop(true).await.unwrap(), refused)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1040,7 +1268,7 @@ async fn a_video_whose_record_was_not_written_is_found_at_the_next_start() {
     let asked = plan(Format::Mp4, Some(path.clone()));
     let recording = start(&first, &ffmpeg, asked, &page).await;
     sleep(Duration::from_millis(500)).await;
-    let later = recording.stop().await.unwrap();
+    let later = recording.stop(true).await.unwrap();
     assert!(first.get(&theirs.recording_id).unwrap().missing);
 
     let (next, changes) = library_with(&dir, WorkerConfig::default());
@@ -1094,16 +1322,57 @@ async fn a_recording_its_tab_ended_is_told_to_the_next_stop() {
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
     sleep(Duration::from_millis(500)).await;
     let info = recording.close().await.unwrap();
-    let mut told = library.take_outcome("b1").expect("an outcome");
-    let told = told.wait_for(Option::is_some).await.unwrap().clone();
-    assert_eq!(told, Some(Ok(info)));
-    assert!(library.take_outcome("b1").is_none(), "once");
+    let told = library.untold_outcome("b1", |_| false).expect("an outcome");
+    assert_eq!(*told.borrow(), Some(Ok(info.clone())));
+    assert!(library.untold_outcome("b1", |_| false).is_none(), "once");
+    // Whoever began it can still ask.
+    let told = library.own_outcome("b1", |by| *by == Starter::Person, None);
+    assert_eq!(*told.expect("theirs").borrow(), Some(Ok(info)));
+    assert!(library.own_outcome("b1", |_| true, None).is_none(), "once");
 
     // One that was stopped has told already.
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
     sleep(Duration::from_millis(300)).await;
-    recording.stop().await.unwrap();
-    assert!(library.take_outcome("b1").is_none());
+    recording.stop(true).await.unwrap();
+    assert!(library.untold_outcome("b1", |_| false).is_none());
+    assert!(library.own_outcome("b1", |_| true, None).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recording_somebody_else_stopped_waits_for_who_began_it() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    let library = library(&dir);
+    let page = Page::new((640, 480));
+    let agent = Starter::Agent(Some("s_1".to_string()));
+    let of_agent = || Plan {
+        by: agent.clone(),
+        ..plan(Format::Mp4, None)
+    };
+    let recording = start(&library, &ffmpeg, of_agent(), &page).await;
+    sleep(Duration::from_millis(300)).await;
+    let first = recording.stop(false).await.unwrap();
+    assert!(
+        library.untold_outcome("b1", |_| false).is_none(),
+        "they were told"
+    );
+
+    // The person begins one of their own meanwhile.
+    let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
+    let now = recording.info.recording_id.clone();
+    let of_person = |by: &Starter| *by == Starter::Person;
+    let own = library.own_outcome("b1", of_person, Some(&now));
+    assert!(own.is_none(), "it still runs");
+    let own = library.own_outcome("b1", |by| *by == agent, Some(&now));
+    assert_eq!(*own.expect("the agent's").borrow(), Some(Ok(first)));
+    recording.stop(true).await.unwrap();
+
+    // Another one of theirs takes its place: nobody asks for the first any more.
+    let recording = start(&library, &ffmpeg, of_agent(), &page).await;
+    recording.stop(false).await.unwrap();
+    let recording = start(&library, &ffmpeg, of_agent(), &page).await;
+    recording.stop(true).await.unwrap();
+    assert!(library.own_outcome("b1", |_| true, None).is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1120,7 +1389,7 @@ async fn a_new_recording_makes_room_for_itself() {
     let page = Page::new((640, 480));
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
     sleep(Duration::from_millis(500)).await;
-    let id = recording.stop().await.unwrap().recording_id;
+    let id = recording.stop(true).await.unwrap().recording_id;
     changes.first(3).await;
     let ids: Vec<String> = library
         .list(None)
@@ -1142,7 +1411,7 @@ async fn a_video_that_cannot_go_where_it_was_asked_stays_in_the_worker() {
     let recording = start(&library, &ffmpeg, asked, &page).await;
     sleep(Duration::from_millis(500)).await;
     std::fs::remove_dir(&folder).unwrap();
-    let error = recording.stop().await.unwrap_err();
+    let error = recording.stop(true).await.unwrap_err();
     assert!(error.contains("No such file or directory"), "{error}");
     let info = library.list(None).remove(0);
     assert!(info.in_worker);
@@ -1220,7 +1489,7 @@ async fn the_library_lists_reads_and_deletes_by_id() {
         assert!(error.contains("still being recorded"), "{error}");
     }
 
-    let info = recording.stop().await.unwrap();
+    let info = recording.stop(true).await.unwrap();
     let shown = library.get(&id).unwrap();
     assert_eq!(shown.title.as_deref(), Some("Orders"));
     assert_eq!(shown.url.as_deref(), Some("http://localhost:3000/orders"));
@@ -1265,6 +1534,39 @@ async fn the_library_lists_reads_and_deletes_by_id() {
     assert_eq!(changes.first(3).await, ["started", "finished", "deleted"]);
 }
 
+/// From 161 on, unless its field trials are off, Chromium writes a picture of a
+/// quality below 90 with a scan for each of its colours. Read up to the first of
+/// them, it is a green one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_with_a_scan_for_each_colour_keeps_them_all() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    let library = library(&dir);
+    let css = (120, 88);
+    let page = Page::new(css);
+    page.send(css, include_bytes!("support/chromium-161.jpg"), 2);
+    let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
+    let id = recording.info.recording_id.clone();
+    wait_until(|| library.get(&id).unwrap().has_poster).await;
+    sleep(Duration::from_millis(500)).await;
+    let info = recording.stop(true).await.unwrap();
+
+    let still = image::load_from_memory(&library.poster(&id).unwrap()).unwrap();
+    let still = still.into_rgb8();
+    for (across, down, painted) in [
+        (1, 1, [224, 32, 32]),
+        (3, 1, [32, 160, 64]),
+        (1, 3, [32, 80, 208]),
+        (3, 3, [240, 192, 32]),
+    ] {
+        let at = (still.width() * across / 4, still.height() * down / 4);
+        let kept = still.get_pixel(at.0, at.1).0;
+        assert!(close(kept, painted), "still: {kept:?}, not {painted:?}");
+        let filmed = colour(&info.path, 0.0, css.0 * across / 4, css.1 * down / 4);
+        assert!(close(filmed, painted), "video: {filmed:?}, not {painted:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_incognito_tab_leaves_the_video_and_nothing_about_the_page() {
     let Some(ffmpeg) = ffmpeg().await else { return };
@@ -1276,8 +1578,9 @@ async fn an_incognito_tab_leaves_the_video_and_nothing_about_the_page() {
         ..plan(Format::Mp4, None)
     };
     let recording = start(&library, &ffmpeg, asked, &page).await;
+    tell(&recording, Doing::Click(Element::of("button", "Orders")));
     sleep(Duration::from_millis(700)).await;
-    let info = recording.stop().await.unwrap();
+    let info = recording.stop(true).await.unwrap();
     assert!(info.incognito && info.title.is_none() && info.url.is_none());
     assert!(!info.has_poster);
     let mut names: Vec<String> = std::fs::read_dir(library.dir())
@@ -1289,6 +1592,7 @@ async fn an_incognito_tab_leaves_the_video_and_nothing_about_the_page() {
     assert_eq!(names, [format!("{id}.json"), format!("{id}.mp4")]);
     let record = std::fs::read_to_string(library.dir().join(&names[0])).unwrap();
     assert!(!record.contains("Orders") && !record.contains("localhost"));
+    assert_eq!(library.moments(id)[0].text, "Pressed on the page");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1334,7 +1638,7 @@ async fn a_film_a_crash_cut_is_finished_at_the_next_start() {
     assert_eq!(left, 3, "the video, its record and its still");
 
     recording
-        .stop()
+        .stop(true)
         .await
         .expect("the first one was never hurt");
 }

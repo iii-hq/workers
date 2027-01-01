@@ -53,6 +53,9 @@ pub struct Deps {
     /// The context pane's per-session transcript indexes
     /// (`harness::context-items`).
     pub context_items: crate::context_items::ContextIndex,
+    /// What the workers know of the conversations asked about
+    /// (`harness::context-widgets`).
+    pub context_widgets: crate::context_widgets::Hub,
     /// Handles of the binding observers this process created; see
     /// [`crate::bindings::ObserverHandles`].
     pub observer_handles: crate::bindings::ObserverHandles,
@@ -89,6 +92,9 @@ pub struct Deps {
     /// The spoken messages whose person stopped speaking; see
     /// [`crate::side_chat::consult::talk`].
     pub settled: crate::side_chat::consult::talk::Settled,
+    /// The calls made outside a turn that wait for the person's yes; see
+    /// [`crate::functions::outside`].
+    pub outside: crate::functions::outside::Asks,
 }
 
 impl Deps {
@@ -101,6 +107,7 @@ impl Deps {
         hooks: HookRegistry,
     ) -> Self {
         let deletion_events = crate::deletion_events::DeletionEvents::new(&iii);
+        let cancels = hooks.cancels.clone();
         Self {
             topology: Arc::new(tokio::sync::Mutex::new(())),
             takeovers: Arc::new(tokio::sync::Mutex::new(())),
@@ -116,12 +123,13 @@ impl Deps {
             events,
             hooks,
             locks: SessionLocks::new(),
-            cancels: TurnCancels::new(),
+            cancels,
             inflight: crate::inflight::InflightSteps::new(),
             deliveries: crate::inflight::InflightSteps::new(),
             folders: FolderStore::default(),
             projects: ProjectsStore::default(),
             context_items: crate::context_items::ContextIndex::default(),
+            context_widgets: crate::context_widgets::Hub::default(),
             observer_handles: crate::bindings::ObserverHandles::default(),
             observing_again: crate::bindings::ObservingAgain::default(),
             expiry_timers: crate::timer::OneShots::new(),
@@ -135,6 +143,7 @@ impl Deps {
             accounts_facade: crate::accounts_facade::Hub::default(),
             consults: crate::side_chat::consult::Consults::default(),
             settled: crate::side_chat::consult::talk::Settled::default(),
+            outside: crate::functions::outside::Asks::default(),
         }
     }
 
@@ -156,7 +165,7 @@ impl Deps {
         }
         crate::filesystem_scope::effective_boundary(
             self.cfg().await.filesystem_boundary,
-            self.hooks.filesystem_boundary(function_id),
+            self.hooks.filesystem_boundary(function_id).await,
         )
     }
 

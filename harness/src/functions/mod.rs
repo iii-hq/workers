@@ -24,6 +24,7 @@ pub mod observe;
 pub mod observer_deliver;
 pub mod observers_list;
 pub mod on_session_deleted;
+pub mod outside;
 pub mod projects;
 pub mod send;
 pub mod session_tree;
@@ -57,7 +58,7 @@ pub const COMPACT_ID: &str = "harness::compact";
 pub const COMPACT_DESC: &str = "Compact a session's conversation now and wait for the outcome: summarise its older \
      history with the session's (or the named) model, keep the recent tail verbatim, and tell \
      every client watching the session. `/compact` through harness::send starts the same \
-     compaction without waiting.";
+     compaction without waiting. Only a person does either: agents are refused.";
 
 pub const SPAWN_ID: &str = "harness::spawn";
 pub const SPAWN_DESC: &str = "Spawn a sub-agent in a child session (never an observer target) and return \
@@ -298,6 +299,7 @@ fn register_with_metadata_meta<Req, Resp, F, Fut>(
 
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     crate::child_report::register(iii, deps);
+    crate::chat_key::register_functions(iii, deps);
     register_internal(
         iii,
         deps,
@@ -761,6 +763,44 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { crate::side_chat::summarize(&d, r).await },
     );
 
+    // Calls made for a conversation outside its turns. Who calls is read in the
+    // handler, from the invocation the engine stamped.
+    register_internal(
+        iii,
+        deps,
+        outside::CALL_ID,
+        outside::CALL_DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            outside::call(&d, r, caller).await
+        },
+    );
+    register_internal(
+        iii,
+        deps,
+        outside::JUDGE_ID,
+        outside::JUDGE_DESC,
+        |d, r| async move { outside::judge(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        outside::ASKED_ID,
+        outside::ASKED_DESC,
+        |d, r| async move { outside::asked(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        outside::ANSWER_ID,
+        outside::ANSWER_DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            outside::answer(&d, r, caller).await
+        },
+    );
+    outside::feed::register(deps);
+
     // A conversation's limits (chat-harnesses Part 9).
     {
         use crate::limits::check;
@@ -985,6 +1025,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
 
     // harness-hub W1: the accounts of every agent harness.
     crate::accounts_facade::register(iii, deps);
+    crate::context_widgets::register_event(iii, deps);
+    crate::context_widgets::register(iii, deps);
     // Internal llm-router change observer — registered, kept off the catalog.
     register_internal(
         iii,
@@ -1138,6 +1180,8 @@ mod tests {
             "harness::mention::model::get",
             "harness::mention::project::search",
             "harness::mention::project::get",
+            "harness::context-widgets",
+            "harness::on-context-widget-of-changed",
             "harness::chat-settings::get",
             "harness::chat-settings::set",
             "harness::projects::on-changed",
@@ -1180,6 +1224,9 @@ mod tests {
             "harness::accounts::resolve",
             "harness::accounts::on-changed",
             "harness::accounts::on-tmux-changed",
+            crate::chat_key::REGISTER_ID,
+            crate::chat_key::REVOKE_ID,
+            crate::chat_key::CHECK_ID,
         ] {
             assert_eq!(
                 seen.get(id),
