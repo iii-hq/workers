@@ -132,6 +132,26 @@ async fn a_turn_that_ends_before_the_stop_is_written_keeps_the_name() {
     assert_eq!(stopped_by(&stack, "s").await, json!(by));
 }
 
+/// The stop is answered while a step still holds the session, and the harness
+/// starts again before it is written on the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_a_restart_finishes_still_names_the_chat() {
+    let stack = running().await;
+    let _step = stack.deps.locks.guard("s").await;
+    assert!(stop_as(&stack, "s", Some("other")).await);
+    assert_eq!(stopped_by(&stack, "s").await, Value::Null);
+
+    let next = Deps {
+        locks: Default::default(),
+        cancels: Default::default(),
+        ..stack.deps.clone()
+    };
+    let notes = stop::flag_cut_at_boot(&next).await;
+    assert_eq!(stopped_by(&stack, "s").await, other());
+    stop::finish_cut(&next, notes).await;
+    assert_eq!(stopped_by(&stack, "s").await, other());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_names_the_same_chat_on_the_whole_tree() {
     let stack = running().await;

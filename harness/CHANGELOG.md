@@ -920,6 +920,14 @@
   reply cut after it wrote text still ends the turn on that text. After a reply kept beside
   `harness::set-description`, a next step cut this way also goes on instead of ending on
   the kept reply, which is still the result if the turn then ends with no text.
+- **Stop answers at once, also while the turn prepares.** Before the model is
+  asked, a turn runs its hooks and reads the function list, and holds the
+  session's lock all that time. `harness::stop` waited for the lock, and the turn
+  noticed the stop only when everything had answered. Now a stop does not wait
+  for a lock that is taken: it is written down when the lock is free, and a turn
+  that prepares stops waiting for its hooks. Sessions without a running turn are
+  still dealt with before the answer, a stop that is answered early outlives a
+  restart, and deleting a session still waits for the confirmation.
 - **A new worker's functions are there at once.** The harness reads the engine's
   functions again when a worker announces itself, with every schema, and when
   functions change. When the first was slow and ended last, it put the older

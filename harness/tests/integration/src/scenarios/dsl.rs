@@ -532,6 +532,17 @@ impl Scenario {
         self
     }
 
+    /// Observe `function_id` with `target` before the send, and wait until the observer
+    /// is active.
+    pub(super) fn setup_observe(mut self, function_id: &str, args: Value, target: &str) -> Self {
+        self.setup_calls.push(crate::fixtures::SetupCall {
+            function_id: crate::fixtures::OBSERVE_ACTION.to_string(),
+            payload: json!({ "function_id": function_id, "args": args, "target": target }),
+            expected_output: None,
+        });
+        self
+    }
+
     pub(super) fn build(self) -> ScenarioFixture {
         let send = self.send.expect("scenario send is required");
         let system_prompt_template = system_prompt(&send.allowed_functions, &self.model.id);

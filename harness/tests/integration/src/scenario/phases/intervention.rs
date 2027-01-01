@@ -282,6 +282,7 @@ impl ScenarioRunner<'_> {
             "session_id": self.session_id,
             "turn_id": turn_id,
         });
+        let asked = std::time::Instant::now();
         let stop_response = services
             .client()
             .call_with_deadline(
@@ -306,16 +307,31 @@ impl ScenarioRunner<'_> {
                 format!("harness::stop did not acknowledge stopping=true: {stop_response}"),
             ));
         }
+        let answered_ms = asked.elapsed().as_millis();
 
         let status_while_held =
             wait_for_status(services.client(), &self.session_id, deadline, |status| {
                 status.get("status").and_then(Value::as_str) == Some("cancelled")
             })
             .await?;
+        // Told while the target is still held, and before a fault can cut it.
+        services
+            .probe()
+            .wait_for_completion_turns(1, deadline)
+            .await
+            .map_err(|error| {
+                RunError::with_source(
+                    phase,
+                    RunErrorKind::Contract,
+                    "hear of the stopped turn's end while its call is held",
+                    error,
+                )
+            })?;
         services.probe().release_target_response();
 
         let control = json!({
             "kind": "stop_held_call",
+            "answered_ms": u64::try_from(answered_ms).unwrap_or(u64::MAX),
             "turn_id": turn_id,
             "stop_request": stop_request,
             "stop_response": stop_response,

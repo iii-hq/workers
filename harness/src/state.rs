@@ -985,7 +985,7 @@ async fn claim_private_namespace(iii: &IIIClient, timeout_ms: u64) -> Result<(),
 }
 
 /// Claim the private namespace once at boot, before the first private read
-/// (`delete_session_tree::recover`). Without it that read targets a
+/// (`functions::stop::flag_cut_at_boot`). Without it that read targets a
 /// `harness::state::*` accessor the state worker has not registered yet: the
 /// engine logs the miss as a `Function not found` ERROR before
 /// [`with_private_namespace`] claims and retries. Best-effort: on failure the
@@ -1049,6 +1049,8 @@ const PRIVATE_SCOPES: [&str; 17] = [
     // Foreign turn records: a public state write could start or end a turn
     // that another harness runs.
     crate::functions::ext_turn::SCOPE,
+    // As above: a stop that is noted there ends a turn at the next start.
+    crate::functions::stop::SCOPE,
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
@@ -1078,6 +1080,7 @@ fn is_written_whole(scope: &str) -> bool {
             scope,
             crate::ask_store::SCOPE
                 | IDEM_SCOPE
+                | crate::functions::stop::SCOPE
                 | crate::todo::SCOPE
                 | crate::chat_key::SCOPE
                 | crate::chat_key::FINGERPRINT_SCOPE
@@ -1961,6 +1964,7 @@ mod tests {
             crate::ask_store::SCOPE,
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
+            crate::functions::stop::SCOPE,
             crate::todo::SCOPE,
             crate::chat_key::SCOPE,
             crate::chat_key::FINGERPRINT_SCOPE,

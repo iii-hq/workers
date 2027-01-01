@@ -75,17 +75,24 @@ impl ScenarioRunner<'_> {
     ) -> Result<(), RunError> {
         let phase = RunPhase::Observe;
         for call in &self.fixture.setup_calls {
-            discovery::wait_for_functions(
-                services.client(),
-                &[call.function_id.as_str()],
-                deadline,
-            )
-            .await
-            .map_err(|error| RunError::setup(phase, "wait for a setup function", error))?;
+            let observes = call.function_id == crate::fixtures::OBSERVE_ACTION;
+            if !observes {
+                discovery::wait_for_functions(
+                    services.client(),
+                    &[call.function_id.as_str()],
+                    deadline,
+                )
+                .await
+                .map_err(|error| RunError::setup(phase, "wait for a setup function", error))?;
+            }
             let mut payload = call.payload.clone();
             crate::expand::Placeholders::new(&self.run_id, &self.session_id)
                 .expand_value(&mut payload)
                 .map_err(|error| RunError::runner(phase, "expand setup-call payload", error))?;
+            if observes {
+                super::completion::observe_probe_action(services, &payload, deadline).await?;
+                continue;
+            }
             let output = services
                 .client()
                 .call_until_deadline(&call.function_id, payload, deadline)

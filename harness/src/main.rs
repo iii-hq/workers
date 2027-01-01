@@ -172,6 +172,8 @@ async fn main() -> Result<()> {
     // jobs', then recover), so that read never misses the not-yet-registered
     // `harness::state::*`.
     harness::state::claim_private_namespace_at_boot(&iii, cfg.session_timeout_ms).await;
+    // Before `harness::turn` is there to go on with a turn the person stopped.
+    let cut_stops = harness::functions::stop::flag_cut_at_boot(&deps).await;
     // The shells' background jobs, in their conversations: their notices, and
     // what they answer at boot and on each engine worker change. Before
     // harness::turn, as the turns it releases may start some.
@@ -226,6 +228,11 @@ async fn main() -> Result<()> {
     tracing::info!(
         "harness ready: harness::* functions + observers + turn events + hook points + reactive function-registry cache"
     );
+
+    {
+        let deps = deps.clone();
+        tokio::spawn(async move { harness::functions::stop::finish_cut(&deps, cut_stops).await });
+    }
 
     // Cards of the iii model the person already answered by a message, left
     // open by a harness that did not settle them then (or a settle a restart
