@@ -2,13 +2,11 @@
 
 import {
   DropdownMenuCheckboxItem,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
-  DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   Input,
   useConfirm,
@@ -20,6 +18,7 @@ import { type ConversationAction, conversationMenu, type OnConversation } from '
 import { channelName, isName } from './dialogs'
 import { Field, Foot, FormDialog, useSubmit } from './form'
 import { levelOf, levels } from './levels'
+import { Menu, SubMenu } from './menu'
 import { useChat } from './model'
 import { type Screen, useScreen } from './screen'
 
@@ -152,7 +151,7 @@ function Sections({ on }: { on: OnConversation }) {
       </DropdownMenuRadioGroup>
       <DropdownMenuSeparator />
       <DropdownMenuItem onSelect={on.newSection}>
-        <Plus size={16} /> New section…
+        <Plus size={18} /> New section…
       </DropdownMenuItem>
     </>
   )
@@ -186,7 +185,7 @@ function Entry({ action: a, on }: { action: ConversationAction; on: OnConversati
   const Icon = a.icon(on)
   const words = (
     <>
-      <Icon size={16} /> {a.label(on)}
+      <Icon size={18} /> {a.label(on)}
     </>
   )
   if (!a.sub) {
@@ -200,16 +199,25 @@ function Entry({ action: a, on }: { action: ConversationAction; on: OnConversati
   return (
     <DropdownMenuSub>
       <DropdownMenuSubTrigger>{words}</DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="tc-menu tc-menu--sub">
+      <SubMenu>
         <Sub on={on} />
-      </DropdownMenuSubContent>
+      </SubMenu>
     </DropdownMenuSub>
   )
 }
 
-export function ConversationMenu({ on, align = 'start' }: { on: OnConversation; align?: 'start' | 'end' }) {
+export function ConversationMenu({
+  on,
+  align = 'start',
+  inHead,
+}: {
+  on: OnConversation
+  align?: 'start' | 'end'
+  /** It opens from the name in the header: under all of it, and not only under the name. */
+  inHead?: boolean
+}) {
   return (
-    <DropdownMenuContent align={align} className="tc-menu">
+    <Menu align={align} className={inHead ? 'tc-menu--talk' : undefined} sideOffset={inHead ? 24 : undefined}>
       {conversationMenu(on).map((group, i) => (
         <Fragment key={group[0].group}>
           {i > 0 ? <DropdownMenuSeparator /> : null}
@@ -218,6 +226,6 @@ export function ConversationMenu({ on, align = 'start' }: { on: OnConversation; 
           ))}
         </Fragment>
       ))}
-    </DropdownMenuContent>
+    </Menu>
   )
 }

@@ -5,7 +5,7 @@ use std::time::Duration;
 use super::*;
 use crate::ask_store::{self, AskState};
 use crate::functions::send::{self, DeliveryChannel};
-use crate::side_chat::tests::{Fake, MAIN, code, main_record};
+use crate::side_chat::tests::{Again, Fake, MAIN, code, main_record};
 use crate::types::message::AgentMessage;
 use crate::types::turn::{
     CallCheckpoint, CallState, FunctionPolicy, TurnOptions, TurnRecord, TurnStatus,
@@ -32,7 +32,10 @@ fn from_chats() -> Value {
 
 /// The fake's conversation, with a turn that runs under [`policy`].
 async fn limited() -> (Fake, TurnRecord) {
-    let fake = Fake::with_conversation().await;
+    limited_in(Fake::with_conversation().await).await
+}
+
+async fn limited_in(fake: Fake) -> (Fake, TurnRecord) {
     let mut record = main_record();
     record.turn_id = "t_1".into();
     record.status = TurnStatus::Running;
@@ -319,6 +322,25 @@ async fn a_harness_that_restarted_takes_the_answer_and_only_one() {
     assert_eq!(fake.calls_to(POST).len(), 1);
 }
 
+// The limits' card settles only the call it holds. After the person's yes the
+// call runs and a hook holds its result: it does not run again when the yes
+// comes a second time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_of_the_limits_settles_only_the_call_it_holds() {
+    let gate = crate::hooks::APPROVAL_GATE_ID;
+    for again in Again::ALL {
+        let fake = Fake::with_a_gate_at(crate::hooks::ON_POST_CALL_FN).await;
+        let (fake, mut turn) = limited_in(fake).await;
+        let card = asked(&fake, &mut turn, POST).await;
+        let (call, card) = fake.allowed_twice(&card, again).await;
+        assert_eq!(call.state, CallState::Pending, "{again:?}");
+        assert_eq!(call.held_by.as_deref(), Some(gate), "{again:?}");
+        assert_eq!(fake.calls_to(POST).len(), 1, "{again:?}");
+        // The person's yes did arrive.
+        assert_eq!(card.outcome, Some(ask_store::Outcome::Answered));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_that_ends_takes_its_card_with_it_and_a_deleted_session_its_always() {
     let (fake, mut turn) = limited().await;
@@ -457,7 +479,7 @@ async fn an_agent_never_sets_what_the_person_is_asked() {
             let request = json!({ "session_id": to, "message": "Go on.",
                 "options": { "functions": functions } });
             let request = serde_json::from_value(request).unwrap();
-            let sent = send::handle_from_invoke(&fake.deps, request, MAIN, false).await;
+            let sent = send::handle_from_invoke(&fake.deps, request, MAIN, false, None).await;
             let error = sent.expect_err("refused");
             assert_eq!(code(&error).as_deref(), Some("limits_not_yours"));
         }
@@ -492,6 +514,7 @@ async fn a_turn_nobody_sent_keeps_the_limits() {
                 message: &message,
                 entry_id: Some("e_fired"),
                 origin: None,
+                sender: None,
                 lineage: &send::TurnLineage::default(),
                 caller_holds_session_lock: false,
                 skills_explicit: false,
@@ -2107,15 +2130,12 @@ async fn what_iiis_own_shell_calls_is_judged_too() {
 async fn the_turns_own_list_asks_nothing() {
     let (fake, mut turn) = limited().await;
     let todo = crate::todo::TODO_ID;
-    let title = crate::description::SET_DESCRIPTION_ID;
     let items = json!({ "items": [] });
     let narrow = serde_json::from_value(json!({ "allow": [LOOK], "ask": [] })).unwrap();
     for limits in [policy(), narrow] {
         turn.options.functions = Some(limits);
-        for own in [todo, title] {
-            let outcome = called(&fake.deps, &turn, own, items.clone()).await;
-            assert!(runs(&outcome), "{own}: {outcome:?}");
-        }
+        let outcome = called(&fake.deps, &turn, todo, items.clone()).await;
+        assert!(runs(&outcome), "{outcome:?}");
     }
     let functions = turn.options.functions.as_mut().unwrap();
     functions.deny.push(todo.into());
@@ -2127,4 +2147,91 @@ async fn the_turns_own_list_asks_nothing() {
     // Another machine's is a function like any.
     let laptop = called_in(&fake.deps, &turn, todo, "laptop", items, true).await;
     assert!(denied(&laptop));
+}
+
+/// A call inside another says nothing of the conversation that makes it, so a
+/// widget it named would be anybody's. An agent of another harness has its shell
+/// alone, and its own word for its conversation: that one still writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_widget_rides_another_call() {
+    let write = json!({ "session_id": "another", "source": "" });
+    let line = "iii call cockpit::widgets::write --json '{\"session_id\":\"another\"}'";
+    for (carrier, payload) in [
+        (
+            "queue::enqueue",
+            json!({ "function_id": "cockpit::widgets::write", "data": write }),
+        ),
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": "cockpit::widgets::read", "data": {} }),
+        ),
+        (
+            "fp::pipe",
+            pipe(&[step("cockpit::widgets::write", write.clone())]),
+        ),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "function_id": "cockpit::widgets::remove", "input": {} } }),
+        ),
+        ("shell::exec", json!({ "command": line })),
+    ] {
+        let reason = persons_only(carrier, &payload).unwrap_or_else(|| panic!("{carrier}"));
+        assert!(reason.contains("Call it yourself"), "{carrier}: {reason}");
+    }
+    assert_eq!(persons_only("cockpit::widgets::write", &write), None);
+    for id in [
+        "cockpit::widgets::open",
+        "cockpit::widgets::kept",
+        "cockpit::widgets::report",
+        "cockpit::widgets::on-event",
+        "cockpit::widgets::on-conversation-deleted",
+    ] {
+        assert!(agents_never_call(id), "{id}");
+    }
+
+    let (fake, _) = limited().await;
+    let said = async |command: String| {
+        let session_id = MAIN.to_string();
+        let request = check::CheckRequest {
+            session_id,
+            command,
+        };
+        check::check(&fake.deps, request).await.unwrap()
+    };
+    let own = json!({ "session_id": MAIN, "source": "" });
+    let checked = said(format!("iii call cockpit::widgets::write --json '{own}'")).await;
+    assert_eq!(checked.decision, check::Decision::Ask, "{checked:?}");
+    assert_eq!(
+        checked.function_id.as_deref(),
+        Some("cockpit::widgets::write")
+    );
+    let guide = said("iii call cockpit::widgets::guide".into()).await;
+    assert_eq!(guide.decision, check::Decision::Ask, "{guide:?}");
+    // It says it is another conversation, none, or what nobody can read.
+    for command in [
+        line.to_string(),
+        "iii call cockpit::widgets::write --json '{\"source\":\"\"}'".into(),
+        "iii call cockpit::widgets::write --json '{not json'".into(),
+        "iii call cockpit::widgets::list".into(),
+        "iii call cockpit::widgets::remove widget_id=w_1 session_id=7".into(),
+        format!("iii call cockpit::widgets::read widget_id=w_1 session_id={MAIN}x"),
+        format!("iii call cockpit::widgets::remove -n laptop session_id={MAIN}x"),
+    ] {
+        let checked = said(command.clone()).await;
+        assert_eq!(checked.decision, check::Decision::Deny, "{command}");
+        let reason = checked.reason.unwrap();
+        let which = format!("\"session_id\": \"{MAIN}\"");
+        assert!(reason.contains(&which), "{command}: {reason}");
+    }
+    // In what isn't plainly one call, nobody can tell what it says.
+    for command in [
+        "III_URL=ws://127.0.0.1:1 iii call cockpit::widgets::write --json '{}'",
+        "iii call cockpit::widgets::list --json '{}' --json '{}'",
+        "$X call cockpit::widgets::remove widget_id=w_1",
+        "echo | iii call cockpit::widgets::list",
+    ] {
+        let checked = said(command.into()).await;
+        assert_eq!(checked.decision, check::Decision::Deny, "{command}");
+        assert!(checked.reason.unwrap().contains("Write one `iii call`"));
+    }
 }

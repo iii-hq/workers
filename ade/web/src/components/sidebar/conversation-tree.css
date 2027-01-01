@@ -77,7 +77,8 @@
 
 /* A row that wants a look — working, waiting, failed, or finished unread —
    lifts its title to full ink above the rows at rest. */
-.conversation-tree .iii-ui-tree-item[data-attention] .iii-ui-tree-item__label {
+.conversation-tree .iii-ui-tree-item[data-attention]
+  .iii-ui-tree-item__label:not([data-title-writing]) {
   color: var(--color-ink);
 }
 

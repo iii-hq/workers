@@ -2,7 +2,7 @@
 // Changed for ADE.
 
 import { ArrowUp, ListPlus, Loader2, Square } from '@iii-workers/icons'
-import type { ReactNode } from 'react'
+import type { MouseEvent, ReactNode } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -11,8 +11,11 @@ import {
 } from '@/components/shadcn/tooltip'
 import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
 import { sendBinding, useSendKey } from '@/lib/send-key'
+import { isForSend, sendClicked } from '../../send-clicked'
 
 interface SendButtonProps {
+  /** The chat it sends into. */
+  chatId?: string
   streaming: boolean
   stopping: boolean
   hasContent: boolean
@@ -27,6 +30,7 @@ interface SendButtonProps {
 
 /** One round button: Stop while a turn runs, Send once there is something to send. */
 export function SendButton({
+  chatId,
   streaming,
   stopping,
   hasContent,
@@ -44,7 +48,9 @@ export function SendButton({
         tooltip={stopping ? 'Stopping' : 'Stop generating'}
         variant="destructive"
         disabled={stopping}
-        onClick={onStop}
+        onClick={(event) => {
+          if (!isForSend(event, chatId)) onStop()
+        }}
       >
         {stopping ? (
           <Loader2 aria-hidden className="animate-spin" />
@@ -71,7 +77,10 @@ export function SendButton({
       busy={waits}
       variant={hasContent ? 'default' : 'secondary'}
       disabled={disabled}
-      onClick={onSend}
+      onClick={(event) => {
+        sendClicked(event, chatId)
+        onSend()
+      }}
     >
       {waits ? (
         <Loader2 aria-hidden className="animate-spin" />
@@ -98,7 +107,7 @@ function Action({
   variant: 'default' | 'secondary' | 'destructive'
   disabled: boolean
   busy?: boolean
-  onClick: () => void
+  onClick: (event: MouseEvent) => void
   children: ReactNode
 }) {
   return (

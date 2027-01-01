@@ -266,7 +266,10 @@ async fn one(
             if !gated.is_empty() && pipe::approval_gate_running(&iii).await.unwrap_or(true) {
                 Err(("FORBIDDEN".to_string(), gated.join("; ")))
             } else {
-                iii.call(request).await.map_err(|e| error_parts(&e))
+                iii.call(request)
+                    .await
+                    .map(|answer| pipe::without_person_only(&function, answer))
+                    .map_err(|e| error_parts(&e))
             }
         }
     };
@@ -468,6 +471,17 @@ mod tests {
             "fs_scope": { "root": "/work/session-7" },
             "calls": [{ "function": "shell::exec", "namespace": namespace }],
         }))
+    }
+
+    /// A name with a machine in front is read as the harness reads it.
+    #[test]
+    fn a_batch_refuses_what_a_pipe_does_on_another_machine_too() {
+        for function in ["laptop::secrets::form::fill", "laptop::secrets::resolve"] {
+            let batch = parse(json!({ "calls": [{ "function": function, "payload": {} }] }));
+            let refused = validate_with_approval_gate(&batch, false, "own").unwrap_err();
+            assert!(refused.contains(function), "{refused}");
+            assert!(pipe::forbidden_step(function, false).is_some());
+        }
     }
 
     #[test]

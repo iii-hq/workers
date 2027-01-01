@@ -14,6 +14,7 @@ import {
   type Transaction,
 } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
+import type { DraftPlaces } from '@/lib/attachments/draft-attachments'
 import type { RichDocMap } from '@/lib/composer-editor/doc-runs'
 import type { ComposerListEdit } from '@/lib/composer-editor/list-continuation'
 import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-source-edits'
@@ -84,6 +85,36 @@ export function copiedDraft(
 ): SentDraft {
   const part = selectionAsDoc(doc, from, to)
   return sentDraft(part, copiedLength(doc, to, part))
+}
+
+/**
+ * Where each chip stands in `text`, what is saved for `doc`: until the person
+ * changes something that can lack blank lines the document's Markdown has.
+ */
+export function placesInDraft(
+  doc: ProseMirrorNode,
+  text: string,
+): DraftPlaces | undefined {
+  if (attachmentIds(doc).length === 0) return undefined
+  const { text: value, chips } = sentDraft(doc)
+  return new Map(
+    chips.map(({ id, offset }) => [id, savedOffset(text, value, offset)]),
+  )
+}
+
+/** The way back of `serializedMarkdownOffset`, by the same steps. */
+function savedOffset(text: string, value: string, offset: number): number {
+  if (text === value) return offset
+  let index = 0
+  let mapped = 0
+  let target = -1
+  while (index < text.length && mapped < value.length) {
+    if (mapped === offset) target = index
+    if (text[index] === value[mapped] || value[mapped] !== '\n') index += 1
+    mapped += 1
+  }
+  const aligned = index === text.length && mapped === value.length
+  return aligned && target >= 0 ? target : Math.min(offset, text.length)
 }
 
 /** Where an offset in the document's own Markdown is in the document. */

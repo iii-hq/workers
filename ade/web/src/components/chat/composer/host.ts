@@ -33,7 +33,10 @@
  *   ACP agent's own options stay open and apply from the next message.
  */
 import type { ReactNode } from 'react'
-import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
+import type {
+  DraftAttachmentChange,
+  DraftPlaces,
+} from '@/lib/attachments/draft-attachments'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
 import type { FileMentionRef } from '@/lib/file-mention-token'
@@ -96,14 +99,14 @@ export interface ComposerChatHost {
 export interface ComposerDraftHost {
   initialText?: string
   /**
-   * One with an `offset` goes back to that place in the text: a message that
-   * could not be sent. The place is for the mount only, so the composer then
-   * reports its files without it (reason `hydrate`).
+   * One with an `offset` goes back to that place in the text. The place is
+   * for the mount only: from then on `onTextChange` says where each stands.
    */
   initialAttachments?: Attachment[]
   /** What the host learned about chips since: server ids, bytes, thumbnails. */
   syncedAttachments?: Attachment[]
-  onTextChange: (text: string) => void
+  /** `places`: where each chip stands in `text` (UTF-16), by chip id. */
+  onTextChange: (text: string, places?: DraftPlaces) => void
   onAttachmentsChange: (
     attachments: Attachment[],
     change: DraftAttachmentChange,

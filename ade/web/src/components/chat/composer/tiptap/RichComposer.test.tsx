@@ -326,7 +326,7 @@ it('takes the place of a pasted file out when the file is gone', async () => {
     if (node.type.name === 'composer-attachment') chips += 1
   })
   expect(chips).toBe(0)
-  expect(onTextChange).toHaveBeenLastCalledWith('see it here')
+  expect(onTextChange).toHaveBeenLastCalledWith('see it here', undefined)
 })
 
 it('puts a file in once the word of an input method is done', async () => {
@@ -337,7 +337,10 @@ it('puts a file in once the word of an input method is done', async () => {
   expect(onAttachmentsChange).not.toHaveBeenCalled()
   await compose('end')
   expect(chips()).toEqual(['a.png'])
-  expect(onTextChange).toHaveBeenLastCalledWith('にほ ')
+  expect(onTextChange).toHaveBeenLastCalledWith(
+    'にほ ',
+    new Map([['a.png', 2]]),
+  )
 })
 
 it('takes the files of a pasted prompt in after the word too', async () => {
@@ -730,7 +733,10 @@ it('picks with the chord that sends while a menu is open', async () => {
   await type('use @engine')
   await press('Enter', { ctrlKey: true, metaKey: true })
   expect(onSubmit).not.toHaveBeenCalled()
-  expect(onTextChange).toHaveBeenLastCalledWith('use @fn(engine::echo) ')
+  expect(onTextChange).toHaveBeenLastCalledWith(
+    'use @fn(engine::echo) ',
+    undefined,
+  )
 })
 
 it('goes on at the first new row after "more"', async () => {
@@ -782,6 +788,31 @@ it('says nothing of the words when only a file goes', async () => {
   expect(onTextChange).toHaveBeenCalledOnce()
 })
 
+it('says nothing of them either when another file stays where it is', async () => {
+  const other = { ...plan, id: 'other', name: 'other.txt', offset: 4 }
+  await render({
+    initialText: 'mine',
+    initialAttachments: [other, { ...plan, offset: 4 }],
+  })
+  onTextChange.mockClear()
+  await click('remove plan.txt')
+  expect(onTextChange).not.toHaveBeenCalled()
+})
+
+it('says where a file went when the words are the same', async () => {
+  await render({
+    initialText: 'mine',
+    initialAttachments: [{ ...plan, offset: 0 }],
+  })
+  onTextChange.mockClear()
+  await act(async () => {
+    const { state, view } = editor()
+    const chip = state.doc.nodeAt(1)!
+    view.dispatch(state.tr.delete(1, 2).insert(5, chip))
+  })
+  expect(onTextChange).toHaveBeenLastCalledWith('mine', new Map([[plan.id, 4]]))
+})
+
 it('leaves a draft that is only a file alone when a queue is browsed', async () => {
   await render({
     initialAttachments: [plan],
@@ -803,7 +834,10 @@ it('keeps a reply whole that a page hands over line by line', async () => {
   await act(async () => {
     for (const line of lines) insertIntoComposer(line, { focus: false })
   })
-  expect(onTextChange).toHaveBeenLastCalledWith(['mine', ...lines].join('\n'))
+  expect(onTextChange).toHaveBeenLastCalledWith(
+    ['mine', ...lines].join('\n'),
+    undefined,
+  )
 })
 
 it.each([
@@ -813,7 +847,7 @@ it.each([
 ])('to %j a page adds %j behind it', async (initialText, text, all) => {
   await render({ initialText })
   await act(async () => insertIntoComposer(text, { inline: true }))
-  expect(onTextChange).toHaveBeenLastCalledWith(all)
+  expect(onTextChange).toHaveBeenLastCalledWith(all, undefined)
 })
 
 // `Composer.insert.test`, which runs on this box too, has the rest of it.
@@ -843,7 +877,10 @@ it.each([
     expect(blocks()).toEqual([...above, ['paragraph', '']])
     await type('next')
     expect(blocks()).toEqual([...above, ['paragraph', 'next']])
-    expect(onTextChange).toHaveBeenLastCalledWith(`mine\n${text}next`)
+    expect(onTextChange).toHaveBeenLastCalledWith(
+      `mine\n${text}next`,
+      undefined,
+    )
     expect(onSubmit).not.toHaveBeenCalled()
   },
 )
@@ -860,5 +897,5 @@ it('sends an answer alone that comes right after text for the draft', async () =
     text: 'the answer',
     attachments: [],
   })
-  expect(onTextChange).toHaveBeenLastCalledWith('a pick')
+  expect(onTextChange).toHaveBeenLastCalledWith('a pick', undefined)
 })

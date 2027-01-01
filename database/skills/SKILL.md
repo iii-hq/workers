@@ -31,7 +31,10 @@ Each configured connection has a name; pass it as `db` on every call.
 3. `database::query {db, sql, params?, max_rows?}` — reads. Pass `max_rows`
    (e.g. 100) for exploratory queries: the result says `truncated: true` when
    more rows existed, and the SQL is never rewritten. `elapsed_ms` is the
-   statement's time.
+   statement's time. When the rows are what the person asked for, add
+   `show: { title: "Orders by country" }`: the conversation shows them as bars
+   (a name and a number, 8 rows at most) or as a small table (8 rows, 4
+   columns), so select for that. Leave it out for your own reading.
 4. `database::execute {db, sql, params?}` — writes.
 
 A chat may mention a connection as `@database(id="shop")`: that is the
@@ -47,9 +50,16 @@ without a `folder` has nowhere to save one: say so. `database::saveQuery` is
 something else — a console-only snippet list in the `state` worker, not a
 file — so never answer "saved as t3_status.sql" after calling it.
 
+### A database the person has and this worker does not
+
+Never ask for its password in the conversation. Ask with a private form,
+`secrets::form::ask` with `for: "database"`: the description of
+`database::addPrivateConnection` says what it takes. When it is filled, call that
+function with the form's `ref`, and use the `name` you gave it as `db`.
+
 Connections are managed by people (the console, the iii app): agents cannot
-read a stored entry (`getConnection`), save, delete or test one. Never ask for or
-handle database passwords; connections reference them as `secret://NAME`.
+read a stored entry (`getConnection`), save, delete or test one. Never ask for a
+database password in the conversation; connections reference them as `secret://NAME`.
 
 ## When to Use
 

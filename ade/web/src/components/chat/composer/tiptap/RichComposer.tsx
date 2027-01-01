@@ -159,6 +159,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   )
   const sendButton = (
     <SendButton
+      chatId={chat.sessionId}
       streaming={send.streaming}
       stopping={send.stopping}
       hasContent={state.hasContent}

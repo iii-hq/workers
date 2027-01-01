@@ -209,7 +209,7 @@ it('reports a chip that is deleted and one that comes back', async () => {
   const editor = handle.editor()!
   await act(async () => editor.commands.selectAll())
   await act(async () => editor.commands.deleteSelection())
-  expect(onChange.mock.lastCall).toEqual(['', []])
+  expect(onChange.mock.lastCall).toEqual(['', [], undefined, false])
   await act(async () => editor.commands.undo())
   expect(onChange.mock.lastCall?.[1]).toEqual(['a'])
 })
@@ -756,7 +756,12 @@ it('takes chips out whose files are gone', async () => {
     { ...file('b'), offset: 4 },
   ])
   await act(async () => handle.removeChips(new Set(['b'])))
-  expect(onChange.mock.lastCall).toEqual(['one two', ['a']])
+  expect(onChange.mock.lastCall).toEqual([
+    'one two',
+    ['a'],
+    new Map([['a', 0]]),
+    false,
+  ])
 })
 
 const paste = (text: string) =>
@@ -1048,9 +1053,14 @@ it('replaces a chip with what is typed after Select All, until an undo', async (
   const handle = await open('see it', [{ ...file('a'), offset: 4 }])
   await act(async () => handle.editor()!.commands.selectAll())
   await type('(')
-  expect(onChange.mock.lastCall).toEqual(['(', []])
+  expect(onChange.mock.lastCall).toEqual(['(', [], undefined, false])
   await act(async () => handle.editor()!.commands.undo())
-  expect(onChange.mock.lastCall).toEqual(['see it', ['a']])
+  expect(onChange.mock.lastCall).toEqual([
+    'see it',
+    ['a'],
+    new Map([['a', 4]]),
+    true,
+  ])
 })
 
 it('reports nothing while the caret only steps into styled words', async () => {

@@ -195,9 +195,9 @@ fn at_depth(
 }
 
 /// [`persons_own`], of `call` and of what [`inside`] and [`among`] read of it,
-/// and what no agent calls among that. What can't be read is for the policy
-/// ([`judged`]), or for approval-gate. `in_folder`: the call carries the
-/// conversation's folder, without which none writes files.
+/// and among that what no agent calls and what has to say whose it is. What can't
+/// be read is for the policy ([`judged`]), or for approval-gate. `in_folder`: the
+/// call carries the conversation's folder, without which none writes files.
 pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Option<String> {
     let function_id = call.function_id;
     if let Some(reason) = persons_own(function_id, call.payload) {
@@ -217,6 +217,13 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
         let id = &inner.function_id;
         if agents_never_call(id) {
             return Some(never(id));
+        }
+        // It would be anybody's: fp and code-runner refuse it too.
+        if function_of("cockpit::widgets::", id).is_some() {
+            return Some(format!(
+                "{id} was not called: a call inside another doesn't say which conversation \
+                 makes it. Call it yourself."
+            ));
         }
         if let Some(reason) = links_a_card(id) {
             return Some(reason);

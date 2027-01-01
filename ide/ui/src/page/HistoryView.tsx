@@ -20,6 +20,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DiffSource } from './diff-source'
 import { gitCreateBranch, gitRevert } from './git-actions'
 import { type GitCommitDetails, type GitLogCommit, gitCommitDetails, gitLog, revisionParent } from './git-log'
+import { inTurn } from './in-turn'
 import { FileList, type Load } from './StashView'
 import { TextDialog } from './TextDialog'
 import { useSpin } from './use-spin'
@@ -70,14 +71,24 @@ export function HistoryView({
   const [refreshing, setRefreshing] = useState(false)
   const spinning = useSpin(refreshing)
   const seqRef = useRef(0)
+  /** The read that answers the Refresh button; null until it is asked. */
+  const refreshSeqRef = useRef<number | null>(0)
+  const readLog = useMemo(() => (root === null ? null : inTurn(() => gitLog(host, root))), [host, root])
+  const readLogRef = useRef(readLog)
+  readLogRef.current = readLog
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the epochs are reload triggers
   useEffect(() => {
-    if (root === null) return
+    if (readLog === null) return
     const seq = ++seqRef.current
-    gitLog(host, root)
+    const now = refreshSeqRef.current === null
+    if (now) refreshSeqRef.current = seq
+    const isRefreshed = () => refreshSeqRef.current !== null && seq >= refreshSeqRef.current
+    readLog({ now })
       .then((commits) => {
-        if (seqRef.current !== seq) return
-        setRefreshing(false)
+        // Of the folder before.
+        if (readLogRef.current !== readLog) return
+        if (isRefreshed()) setRefreshing(false)
         setLog({ kind: 'ready', value: commits })
         setSelected((current) =>
           commits.some((commit) => commit.sha === current) ? current : (commits[0]?.sha ?? null),
@@ -85,11 +96,13 @@ export function HistoryView({
         if (detailsRef.current?.kind === 'error') setRetry((value) => value + 1)
       })
       .catch((err: unknown) => {
+        if (readLogRef.current !== readLog) return
+        if (isRefreshed()) setRefreshing(false)
+        // A failure that a newer read follows is not worth the list it would replace.
         if (seqRef.current !== seq) return
-        setRefreshing(false)
         setLog({ kind: 'error', message: errorMessage(err) })
       })
-  }, [host, root, refreshEpoch, epoch])
+  }, [readLog, refreshEpoch, epoch])
 
   const commits = log.kind === 'ready' ? log.value : []
   const shown = useMemo(() => commits.filter((commit) => matchesCommit(commit, query)), [commits, query])
@@ -153,6 +166,7 @@ export function HistoryView({
           disabled={busy}
           aria-busy={spinning}
           onClick={() => {
+            refreshSeqRef.current = null
             setRefreshing(true)
             setEpoch((value) => value + 1)
           }}

@@ -158,14 +158,21 @@ pub fn is_run_member(entry: &SessionEntry) -> bool {
     }
 }
 
+/// An entry only the person sees: the harness's card about a message that waits
+/// for their answer, read from here however much the agent does after it.
+fn is_person_only(entry: &SessionEntry) -> bool {
+    let (SessionEntry::Message { origin, .. } | SessionEntry::Custom { origin, .. }) = entry;
+    origin_flag(origin.as_ref(), "person_only")
+}
+
 /// Which entries of a run the collapsed view still needs whole: the last
 /// assistant message that calls functions (the console shows its last call
-/// while collapsed), the results answering that message's calls, and the
-/// notification entries (tiny, and drawn as the phase's header). Returns one flag
-/// per entry of `run`, `true` = keep whole.
+/// while collapsed), the results answering that message's calls, the
+/// notification entries (tiny, and drawn as the phase's header), and what only
+/// the person sees. Returns one flag per entry of `run`, `true` = keep whole.
 pub fn kept_in_collapsed_run(run: &[&SessionEntry]) -> Vec<bool> {
     let last_call_idx = run.iter().rposition(|e| {
-        matches!(
+        !is_person_only(e) && matches!(
             e,
             SessionEntry::Message { message, .. }
                 if matches!(&**message, AgentMessage::Assistant { content, .. } if has_function_call(content))
@@ -185,7 +192,7 @@ pub fn kept_in_collapsed_run(run: &[&SessionEntry]) -> Vec<bool> {
     run.iter()
         .enumerate()
         .map(|(idx, entry)| {
-            if Some(idx) == last_call_idx {
+            if Some(idx) == last_call_idx || is_person_only(entry) {
                 return true;
             }
             match entry {
@@ -437,6 +444,28 @@ mod tests {
         let orphans = [result("r1", "c1"), user("e_fire_x_1")];
         let refs: Vec<&SessionEntry> = orphans.iter().collect();
         assert_eq!(kept_in_collapsed_run(&refs), vec![false, true]);
+    }
+
+    // Prevents: a person asked about a message whose text is gone from the page,
+    // because the agent went on working.
+    #[test]
+    fn collapsed_run_keeps_what_only_the_person_sees() {
+        let person_only = |mut entry: SessionEntry| {
+            if let SessionEntry::Message { origin, .. } = &mut entry {
+                *origin = serde_json::from_value(json!({ "person_only": true })).unwrap();
+            }
+            entry
+        };
+        let card = [
+            person_only(call("e_am_1_card", "am_1", None)),
+            person_only(result("e_am_1_waits", "am_1")),
+        ];
+        let work = [call("a1", "c1", None), result("r1", "c1")];
+        let after: Vec<&SessionEntry> = card.iter().chain(&work).collect();
+        assert_eq!(kept_in_collapsed_run(&after), vec![true; 4]);
+        // The agent's own last call is still the one drawn.
+        let before: Vec<&SessionEntry> = work.iter().chain(&card).collect();
+        assert_eq!(kept_in_collapsed_run(&before), vec![true; 4]);
     }
 
     #[test]
