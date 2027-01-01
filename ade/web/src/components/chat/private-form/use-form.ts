@@ -69,7 +69,9 @@ export function useForm(id: string, session: string) {
         if (request !== current.current) return false
         if (shown)
           setProblem({ message: 'Couldn’t check the form. Try again.' })
-        else setView('unavailable')
+        // What was typed stays while the form can't be read for a moment.
+        else
+          setView((now) => (typeof now === 'string' ? 'unavailable' : now))
       }
       return false
     },

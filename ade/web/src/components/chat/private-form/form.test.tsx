@@ -158,7 +158,7 @@ describe('private form', () => {
     expect(call).toHaveBeenCalledWith(GET, { form_id: 'f1' }, expect.anything())
     expect(pane.textContent).toContain('Connect Quay')
     expect(pane.textContent).toContain(
-      'For payments via Secrets, outside the chat · The agent asks for it “to take payments”',
+      'Goes to payments, not into the chat. The agent asks for it “to take payments”.',
     )
     expect(pane.textContent).not.toContain('Do not show')
     expect(pane.querySelector('select')).toBeNull()
@@ -185,6 +185,15 @@ describe('private form', () => {
     expect(pane.textContent).toContain('Withdrawn')
     act(() => root.render(null))
     expect(off).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps the form and what was typed when a read fails', async () => {
+    await mount()
+    await type(secret)
+    call.mockRejectedValueOnce(new Error('gone for a moment'))
+    await act(async () => change({ form_id: 'f1' }))
+    expect(input().value).toBe(secret)
+    expect(button('Save').disabled).toBe(false)
   })
 
   it('sends only fill on a real press, never on a scripted click, Enter or submit', async () => {

@@ -214,8 +214,8 @@ function Card({ id, session }: { id: string; session: string }) {
       </div>
       <div className="grid justify-items-start gap-1.5 px-2.5 pb-2 text-body text-ink-faint">
         <p>
-          For <bdi>{view.for}</bdi> via Secrets, outside the chat · The agent
-          asks for it “{view.why}”
+          Goes to <bdi>{view.for}</bdi>, not into the chat. The agent asks for
+          it “{view.why}”
         </p>
         <Summary view={view} />
         {form.problem && !edit && <p role="alert">{form.problem.message}</p>}
