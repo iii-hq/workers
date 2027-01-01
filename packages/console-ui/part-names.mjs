@@ -185,7 +185,7 @@ export const partNames = Object.freeze(Object.keys(partVersions))
  * `aria-current` counts. A pressed button counts as chosen.
  */
 export const chosenSelector =
-  ':is([aria-selected="true"]:not([data-iii-part="nav.item"]), [aria-checked="true"], [aria-pressed="true"], [aria-current="true"], [aria-current="page"], [data-selected]:not([data-selected="false"]))'
+  ':is([aria-selected="true"]:not([data-iii-part="nav.item"]), [aria-checked="true"], [aria-pressed="true"], [aria-current="true"], [aria-current="page"], [data-state="selected"], [data-selected]:not([data-selected="false"]))'
 
 /**
  * What a person has to see to decide or to stop something, written as

@@ -141,7 +141,7 @@ function SelectItem({
       data-slot="select-item"
       {...part('select.item')}
       className={cn(
-        "relative flex w-full cursor-default items-center gap-2.5 rounded-sm py-[calc((var(--spacing-row-lg)-1.25rem)/2)] pr-8 pl-2.5 text-sm ink-row weight-row data-selected:[--row-ink:var(--selected-ink)] data-selected:[--row-weight:var(--selected-weight)] outline-hidden select-none focus:bg-surface-hover focus:text-foreground data-highlighted:bg-surface-hover data-highlighted:text-foreground not-data-[variant=destructive]:focus:**:text-foreground data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
+        "relative flex w-full cursor-default items-center gap-2.5 rounded-sm py-[calc((var(--spacing-row-lg)-1.25rem)/2)] pr-8 pl-2.5 text-sm ink-row weight-row data-selected:[--row-ink:var(--selected-ink)] data-selected:[--row-weight:var(--selected-weight)] outline-hidden select-none focus:bg-surface-hover focus:text-foreground data-highlighted:bg-surface-hover data-highlighted:text-foreground not-data-[variant=destructive]:focus:**:text-foreground data-selected:focus:ink-selected-foreground data-selected:data-highlighted:ink-selected-foreground data-selected:focus:**:ink-selected-foreground data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
         className,
       )}
       {...props}

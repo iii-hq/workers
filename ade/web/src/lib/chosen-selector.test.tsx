@@ -26,6 +26,12 @@ import {
 } from '@/components/shadcn/select'
 import { Switch } from '@/components/shadcn/switch'
 import {
+  Table as ShadcnTable,
+  TableBody as ShadcnTableBody,
+  TableCell as ShadcnTableCell,
+  TableRow as ShadcnTableRow,
+} from '@/components/shadcn/table'
+import {
   Tabs as FilledTabs,
   TabsList as FilledTabsList,
   TabsTrigger as FilledTabsTrigger,
@@ -94,6 +100,18 @@ const parts: Record<string, ReactElement> = {
         </TableRow>
       </TableBody>
     </Table>
+  ),
+  'table.row, the plain one': (
+    <ShadcnTable>
+      <ShadcnTableBody>
+        <ShadcnTableRow data-state="selected">
+          <ShadcnTableCell>yes</ShadcnTableCell>
+        </ShadcnTableRow>
+        <ShadcnTableRow>
+          <ShadcnTableCell>no</ShadcnTableCell>
+        </ShadcnTableRow>
+      </ShadcnTableBody>
+    </ShadcnTable>
   ),
   'segmented.item': (
     <SegmentedControl value="yes" onChange={none} options={options} />

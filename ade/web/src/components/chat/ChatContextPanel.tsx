@@ -2918,6 +2918,12 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
   return (
     <div
       data-iii-part="tree.item"
+      // The row is the part, so it says "chosen" too: `chosenSelector`.
+      data-selected={
+        isAriaTrue(rest['aria-current']) || isAriaTrue(rest['aria-selected'])
+          ? ''
+          : undefined
+      }
       className={cn(uiClasses.treeItem, className)}
       style={description ? { ...TWO_LINE_ROW, ...style } : style}
     >
@@ -2938,6 +2944,9 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
     </div>
   )
 })
+
+const isAriaTrue = (value: unknown) =>
+  value !== undefined && value !== false && value !== 'false'
 
 function CopyAction({ text, label }: { text: string; label: string }) {
   return (
