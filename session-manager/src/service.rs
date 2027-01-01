@@ -5201,6 +5201,7 @@ mod tests {
             set: set.as_object().cloned(),
             unset,
             touch: None,
+            expected_title: None,
         };
         let is = |meta: &SessionMeta, metadata: serde_json::Value| {
             assert_eq!(serde_json::json!(meta.metadata), metadata);
