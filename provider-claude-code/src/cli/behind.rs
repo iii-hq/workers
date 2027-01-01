@@ -324,6 +324,7 @@ impl Worker {
                 entry_id: entry_id.clone(),
                 turn_id: turn_id.clone(),
                 text: None,
+                typed: None,
                 held: false,
             });
             let (me, id, message) = (self.clone(), id.to_string(), first.message);

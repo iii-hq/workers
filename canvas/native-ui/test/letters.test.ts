@@ -130,7 +130,7 @@ describe('no button is cut with the largest letters', () => {
       {},
       [tap('see-unsent'), tap('stop'), tap('next'), tap('next'), tap('good'), tap('round-4')],
     ],
-    ['the first drawing', 'drawn', 0, 'canvas', {}, [tap('watch-here')]],
+    ['the first drawing', 'drawn', 0, 'canvas', {}, [tap('watch-here'), tap('add-note'), point, type]],
     ['an earlier round', 'calm', 0, 'canvas', {}, [tap('round-1')]],
     ['the page of a round', 'done', 0, 'round', { round: 4 }, [tap('near'), tap('turn'), tap('next')]],
     ['giving it to somebody', 'draft', 2, 'agent', {}, [tap('hand')]],

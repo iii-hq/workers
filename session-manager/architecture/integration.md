@@ -89,9 +89,13 @@ type AgentMessage =
 
 type SessionEntry =                       // what get_message returns
   | { kind: "message"; id: string; parent_id: string | null; timestamp: number;
-      revision: number; origin?: Record<string, unknown>; message: AgentMessage }
+      revision: number; origin?: Record<string, unknown>; sender?: MessageSender;
+      message: AgentMessage }
   | { kind: "custom";  id: string; parent_id: string | null; timestamp: number;
       revision: number; origin?: Record<string, unknown>; custom_type: string; data: unknown };
+
+// Who sent a message that no person at this chat did. Ignore an unknown kind.
+type MessageSender = { kind: "session"; session_id: string; title?: string };
 
 type SessionKind = "user" | "automation" | "e2e";
 
@@ -103,6 +107,9 @@ type SessionMeta = {
   harness?: string;                       // the harness that runs it ("iii", "claude-code"); set at
                                           // creation, changed only by session::set-harness;
                                           // absent = metadata.agent, else "iii"
+  earlier_harnesses?: { harness: string; message_count: number }[];
+                                          // the harnesses that ran it before a set-harness, each once,
+                                          // last run last, at most 8; may name the current one
   metadata?: Record<string, unknown>;     // app-defined; THE tenancy hook
   forked_from?: string;                   // set on sessions created by fork
   fork_point?: {                          // the entry fork cut at, under both ids: what follows
@@ -170,7 +177,8 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //   archive date changed between calls (dedupe by id)
 
 // session::set-meta — supplied fields replace; metadata replaces WHOLESALE, all but
-// metadata.archived_at, which keeps its stored value (only archive/unarchive write it).
+// metadata.archived_at (only archive/unarchive write it) and metadata.context_kept (written
+// with patch-meta), which keep their stored value or their absence.
 // Calls session::on-meta-updated (all-fields-absent request is a silent no-op).
 // Never touches SessionMeta.draft (that is session::set-draft's field) nor
 // SessionMeta.kind (fixed at creation).
@@ -194,6 +202,8 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 
 // session::set-harness — internal (harness::switch). Validates harness like create, removes the
 // `unset` metadata keys, bumps updated_at, calls session::on-meta-updated; a no-op writes nothing.
+// Records the harness it replaces in earlier_harnesses when messages were added since the last
+// recorded move.
 { session_id, harness, unset? } -> { meta }
 
 // session::set-draft — text and attachment ids; park (or clear) the session's unsent composer input,
@@ -220,8 +230,9 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // new entry (also with an explicit parent_id — that starts a branch).
 // IDEMPOTENT on entry_id: an existing id returns the existing entry, fires
 // nothing, moves nothing. Calls session::on-message-added.
+// sender: who sent `message` when no person at this chat did.
 { session_id, message?: AgentMessage, custom?: { custom_type, data },
-  parent_id?, entry_id?, origin? }
+  parent_id?, entry_id?, origin?, sender?: MessageSender }
   -> { entry_id, parent_id: string | null, timestamp }
 
 // session::append-many — ordered batch, chained; one session::on-message-added
@@ -252,7 +263,7 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // data of image blocks that carry an attachment_id (see Attachments).
 // content: "usage" (default "full") keeps each message's shape but not its
 // bulk: assistant content is only its function_call blocks (arguments: null),
-// other roles' content is [] and details null, origin is left out — what
+// other roles' content is [] and details null, origin and sender are left out — what
 // harness::metrics reads. kind:"custom" entries come back as stored.
 // start_at opens the first page at the latest / first entry of a custom
 // type (none on the path: the root) or at an entry (off the path: the
@@ -264,7 +275,8 @@ name=session-manager` / `get function info`); the shapes below are the contract.
   custom_types?, include_image_data?, content?: "full" | "usage",
   start_at?: { latest_custom_type } | { first_custom_type } | { entry_id } }
   -> { messages: [{ entry_id, message?: AgentMessage,
-                    custom?: { custom_type, data } }], next_cursor?, start_offset? }
+                    custom?: { custom_type, data }, origin?, sender? }],
+       next_cursor?, start_offset? }
 
 // session::get-message — null when session or entry is unknown.
 // include_image_data as for session::messages.
@@ -293,7 +305,7 @@ result, or half of what the UI collapses as one group.
 ```typescript
 // One item of either reader: session::messages' item shape plus `elided`.
 type TailItem = { entry_id, message?: AgentMessage, custom?: { custom_type, data },
-                  origin?, elided?: true };
+                  origin?, sender?, elided?: true };
 
 // session::messages-tail — the newest page, then backwards. `limit` counts
 // BLOCKS (default 50, clamped). before_entry_id = the oldest entry the caller
@@ -525,11 +537,11 @@ match.
 
 | Function | Called when | Filter on | Event |
 |---|---|---|---|
-| `session::on-created` | create / ensure-created / fork | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, status, forked_from?, created_at, session_metadata? }` |
-| `session::on-message-added` | an entry was appended | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, parent_id, message?, custom?, origin?, timestamp, session_metadata? }` |
+| `session::on-created` | create / ensure-created / fork | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, status, forked_from?, harness?, earlier_harnesses?, created_at, session_metadata? }` |
+| `session::on-message-added` | an entry was appended | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, parent_id, message?, custom?, origin?, sender?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | a message's content changed | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | status (or its reason) actually changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
-| `session::on-meta-updated` | title/description/metadata or harness changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
+| `session::on-meta-updated` | title/description/metadata or harness changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, metadata?, harness?, earlier_harnesses?, timestamp, session_metadata? }` |
 | `session::on-deleted` | session removed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, timestamp, session_metadata? }` |
 
 Filters (iii's filter language; every clause must hold):

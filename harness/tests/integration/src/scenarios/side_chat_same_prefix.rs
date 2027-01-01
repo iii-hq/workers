@@ -7,8 +7,9 @@
 //! included, the conversation's session id line and all, so the request
 //! matches the same `{{system_prompt_sha256}}` — and the same system
 //! sections and tools; its history starts with the conversation's up to the
-//! reply. That is the prefix a provider's prompt cache keys on. Nothing is
-//! written into the conversation.
+//! reply. That is the prefix a provider's prompt cache keys on. A notice after
+//! it tells the side chat's agent where it is. Nothing is written into the
+//! conversation.
 
 use serde_json::{Value, json};
 
@@ -23,6 +24,8 @@ pub(super) const SET_DESCRIPTION: &str = "harness::set-description";
 pub(super) const MESSAGE: &str = "The webhook retries five times before it gives up; explain why.";
 pub(super) const REPLY: &str = "Five attempts cover the provider's usual outage window.";
 pub(super) const SIDE_MESSAGE: &str = "Why five attempts and not eight?";
+/// How the harness's `side-chat` notice begins.
+const PLACE: &str = "You are in a side chat that the person opened";
 pub(super) const SIDE_REPLY: &str = "Eight would outlast the delivery receipt's expiry.";
 
 /// The conversation's generation: its only turn answers [`REPLY`].
@@ -63,6 +66,11 @@ pub(super) fn side_chat_generation() -> Generation {
 /// then [`SIDE_MESSAGE`]; nothing of the side chat reached the conversation;
 /// exactly two generations ran.
 pub(super) fn verify_side_chat(run: &RunEvidence) -> anyhow::Result<()> {
+    verify_copy(run, 1)
+}
+
+/// A fork has the same prefix but no side-chat notice.
+pub(super) fn verify_copy(run: &RunEvidence, expected_notices: usize) -> anyhow::Result<()> {
     anyhow::ensure!(
         run.generations_consumed == 2 && run.generations_total == 2,
         "expected the conversation's and the side chat's router calls, got {} of {}",
@@ -129,6 +137,14 @@ pub(super) fn verify_side_chat(run: &RunEvidence) -> anyhow::Result<()> {
                 .any(|text| text.contains(SIDE_MESSAGE)),
         "the side chat's history is not the conversation's up to the reply, then its \
          message: {side_texts:?}"
+    );
+    // Only a side chat gets the notice, after the shared history.
+    let places = |texts: &[String]| texts.iter().filter(|t| t.contains(PLACE)).count();
+    anyhow::ensure!(
+        places(&side_texts) == expected_notices
+            && places(&side_texts[..2]) == 0
+            && places(&texts(main)) == 0,
+        "expected {expected_notices} side-chat notices in the copy alone: {side_texts:?}"
     );
     // Nothing of the side chat reached the conversation.
     let leaked = run.transcript.iter().any(|item| {

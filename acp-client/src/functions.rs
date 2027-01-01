@@ -217,7 +217,7 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
             entry,
             "fork",
             // Names no agent, so a rename keeps it registered.
-            "Before the first turn of a Chat session that is a copy of another one (session::fork), give it what this worker keeps for the original: the mode and the other options picked there. Its first turn starts a new agent session, which gets the earlier messages as text. Answers {status: forked}, or an error, and then no turn may run in the copy. Refuses a chat that session::fork did not make from from_session_id, and one that has run. An option picked or reset in the copy already stays as it is there.".to_string(),
+            "Before the first turn of a Chat session that is a copy of another one (session::fork), give it what this worker keeps for the original: the mode and the other options picked there. Its first turn starts a new agent session, which gets the earlier messages as text, or with last_turn_id (the original's last turn, when the copy holds all its messages) a copy of the agent's own session, where the agent can make one. Answers {status: forked}, or an error, and then no turn may run in the copy. Refuses a chat that session::fork did not make from from_session_id, and one that has run. An option picked or reset in the copy already stays as it is there.".to_string(),
             serde_json::to_value(schemars::schema_for!(ForkRequest)).expect("a schema serializes"),
             handler(manager, &entry.key, |m, key, input| async move {
                 let request: ForkRequest = serde_json::from_value(input)
@@ -279,7 +279,7 @@ fn options_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet {
         wanted(
             entry,
             "options::get",
-            format!("This ACP agent's mode and other options as one chat has them, else the settings' defaults: {VIEW}. rev grows with each change; chosen: the chat picked something; asks: a mode was picked, so its permission requests are shown, whatever auto_allow says; auto_allow: a boolean, true when the settings allow any request with no card, so for \"edits\" too; auto_allow_level: true, \"edits\" or false, as in the settings."),
+            format!("This ACP agent's mode and other options as one chat has them, else the settings' defaults: {VIEW}. rev grows with each change; chosen: the chat picked something; asks: a mode was picked, so its permission requests are shown, whatever auto_allow says; auto_allow: a boolean, true when any request is allowed with no card, so for \"edits\" too, and for \"chat\" when the chat's permission mode was full; auto_allow_level: true, \"edits\", \"chat\" or false, as in the settings."),
             serde_json::to_value(schemars::schema_for!(OptionsGet)).expect("a schema serializes"),
             handler(manager, &entry.key, |m, key, input| async move {
                 let request: OptionsGet = serde_json::from_value(input)
@@ -312,7 +312,7 @@ fn options_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet {
         wanted(
             entry,
             "options::on-changed",
-            "Called by acp-client, for windows to observe, when a chat's options changed: {session_id, ...view}. Does nothing.".to_string(),
+            "Called by acp-client, for windows to observe, when a chat's options or the settings' auto_allow changed: {session_id, ...view}. Does nothing.".to_string(),
             // Windows filter on it.
             json!({"type": "object", "required": ["session_id"], "properties": {"session_id": {"type": "string"}}}),
             handler(manager, &entry.key, |_, _, _| async move { Ok(json!({})) }),

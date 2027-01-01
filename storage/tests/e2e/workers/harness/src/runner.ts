@@ -24,6 +24,7 @@ import { buildProviderQuirkCases } from './cases-provider.ts';
 import { buildConcurrencyCases } from './cases-concurrency.ts';
 import { buildBucketCases, buildRangeCases } from './cases-buckets.ts';
 import { buildReadOnlyCases, buildWriteCases } from './cases-writes.ts';
+import { buildLatestCases, buildThumbnailCases } from './cases-latest.ts';
 
 interface CaseResult {
   case: string;
@@ -498,6 +499,15 @@ export class Runner {
       if (!accept(c)) continue;
       if (c.provider && downProviders.has(c.provider)) { recordSkip(c); continue; }
       record(await this.runCase(c));
+    }
+
+    // 2f. The newest files and thumbnails.
+    for (const build of [buildLatestCases, buildThumbnailCases]) {
+      for (const c of build(providers)) {
+        if (!accept(c)) continue;
+        if (c.provider && downProviders.has(c.provider)) { recordSkip(c); continue; }
+        record(await this.runCase(c));
+      }
     }
 
     // 3. Object-event suite (per-provider). Skip providers whose RPC probe

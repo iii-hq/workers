@@ -56,6 +56,10 @@
 //! - `delete` (default false): the default `initialize` answer advertises
 //!   `sessionCapabilities.delete` (v2: `capabilities.session.delete`), and
 //!   `session/delete` is answered `{}`; without it, it is not found.
+//! - `fork` (default false): the default `initialize` answer advertises
+//!   `sessionCapabilities.fork` (v2: `capabilities.session.fork`), and
+//!   `session/fork` opens `<the session>-copy`, whose updates `before` names;
+//!   without it, it is not found.
 //! - `protocol`: `2` makes the agent speak ACP v2 when an `initialize`
 //!   offers 2 (`protocolVersion` 2 or more); a v1 offer is answered as
 //!   without it. On v2 the default `initialize` answer is v2-shaped (`info`,
@@ -367,11 +371,11 @@ impl Agent {
     }
 
     fn request(&self, id: &Value, method: &str, params: &Value) {
-        self.updates(
-            &params["sessionId"],
-            &self.script["before"][method],
-            Duration::ZERO,
-        );
+        let session = match (method, params["sessionId"].as_str()) {
+            ("session/fork", Some(from)) => json!(format!("{from}-copy")),
+            _ => params["sessionId"].clone(),
+        };
+        self.updates(&session, &self.script["before"][method], Duration::ZERO);
         let scripted = match self.script["answers"].get(method) {
             Some(Value::Array(list)) => {
                 let mut calls = self.calls.lock().unwrap();
@@ -485,6 +489,10 @@ impl Agent {
             | "session/set_config_option"
             | "session/set_model"
             | "session/set_mode" => json!({}),
+            "session/fork" if self.script["fork"] == json!(true) => {
+                let from = params["sessionId"].as_str().unwrap_or_default();
+                json!({"sessionId": format!("{from}-copy"), "configOptions": config_options(v2)})
+            }
             "session/delete" if self.script["delete"] == json!(true) => json!({}),
             _ => {
                 let message = format!("Method not found: {method}");
@@ -508,6 +516,9 @@ impl Agent {
         }
         if self.script["delete"] == json!(true) {
             session["delete"] = json!({});
+        }
+        if self.script["fork"] == json!(true) {
+            session["fork"] = json!({});
         }
         let mut auth = json!({});
         if self.script["auth_status"] == json!(true) {
@@ -551,6 +562,9 @@ impl Agent {
         }
         if self.script["delete"] == json!(true) {
             caps["delete"] = json!({});
+        }
+        if self.script["fork"] == json!(true) {
+            caps["fork"] = json!({});
         }
         caps
     }

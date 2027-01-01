@@ -115,11 +115,11 @@ class ComposerArgsTests(unittest.TestCase):
 
     def test_manifest_and_changelog_ship_0103(self):
         manifest = [line.strip() for line in (KIT / "iii.kit.yaml").read_text().splitlines()]
-        self.assertHasAll(manifest, ["version: 0.10.3", f"harness: ^{HARNESS_FLOOR}",
+        self.assertHasAll(manifest, ["version: 0.10.4", f"harness: ^{HARNESS_FLOOR}",
                                      f'iii-directory: ">={DIRECTORY_FLOOR}"'])
         changelog = (KIT / "CHANGELOG.md").read_text()
         self.assertTrue(changelog.startswith(
-            "# Changelog\n\n## 0.10.3\n\n- **The agents speak of observers, not wakes.**"))
+            "# Changelog\n\n## 0.10.4\n\n- **A card shows on the board what it waits for.**"))
 
 
 if __name__ == "__main__":

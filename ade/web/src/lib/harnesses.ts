@@ -39,6 +39,12 @@ export interface HarnessCapabilities {
   /** Attaching files and images. */
   attachments: boolean
   /**
+   * Its agent reads `@attachment(id="…")` in a message's words as the file's
+   * name (`lib/attachments/marks.ts`). A worker that leaves it out would hand
+   * the mark on as it is written.
+   */
+  attachment_mentions?: boolean
+  /**
    * `/compact` in the composer: iii runs it as its compaction; another
    * harness gets it as its turn's message, and its agent compacts (H21).
    */
@@ -147,6 +153,7 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     effort: row.effort === true,
     profiles: row.profiles === true,
     attachments: row.attachments === true,
+    ...(row.attachment_mentions === true ? { attachment_mentions: true } : {}),
     compact: row.compact === true,
     stop: row.stop === true,
     switch_from: row.switch_from === true,

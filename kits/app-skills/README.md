@@ -1,6 +1,6 @@
 # app-skills
 
-Claude Code skills for building on iii and for bringing an agent's work to the **iii app**, and **iii base**, an agent
+Skills for building on iii and for bringing an agent's work to the **iii app**, and **iii base**, an agent
 profile that hands work to Claude Code, Codex and other harnesses as sub-agents. `iii-backend` teaches a Claude Code
 agent how to build a backend from the registry's workers, and `iii-cloud-deploy` how to take it to iii cloud with the
 person; the other three teach an agent running on the engine's machine how to put what it made where the app shows
@@ -13,6 +13,7 @@ it.
 | [`iii-storage`](skills/claude-code/iii-storage/SKILL.md) | Uploads a file to the engine's storage and gives the user an `iii://storage/<bucket>/<key>` link, which opens the file in the app's Storage when tapped in the app's terminal or chat, and a signed download link valid for 24 hours. |
 | [`iii-database`](skills/claude-code/iii-database/SKILL.md) | Reads and changes the engine's databases through its `database` worker, so writes show up in the app's Database (an open table says "Table changed", the connection's Logs list each query), and saves queries as `.sql` files in the connection's queries folder, which the app lists under Queries. |
 | [`iii-native-ui`](skills/claude-code/iii-native-ui/SKILL.md) | Gives a worker its own native screen in the app: the app (TSX with the iii native UI SDK) and its tests, the `<ns>::native-ui` function that serves it, hot reload, and a check of the descriptor and the bundle exactly as the app reads them. |
+| [`native-ui`](skills/native-ui.md) | The same for agents that call functions (iii's own): a screen that holds at every width, written with `coder::*`, seen and used with `ui-simulator::*`, and added to the project with `compose::add` on the person's yes. An iii skill only: Claude Code has `iii-native-ui`. |
 
 The skills are plain Markdown: the exact `iii`, `jq`, `curl`, `git` and `pnpm` commands to run, and for
 `iii-native-ui` the files to write; no scripts. `iii-backend` is a design guide: it runs nothing and points to the
@@ -30,8 +31,8 @@ engine's machine), and also as an iii skill, like any kit skill. An older iii-di
 
 ## What the skills need
 
-- The `iii` CLI and `jq` on the engine's machine, plus `curl` for `iii-storage` and Node 22 or later, pnpm 10 or
-  later and `git` for `iii-native-ui`. The skills check for them and tell the user how to install what is missing.
+- The `iii` CLI and `jq` on the engine's machine, plus `curl` for `iii-storage` and Node 22 or later and pnpm 10 or
+  later for `iii-native-ui`. The skills check for them and tell the user how to install what is missing.
   They call `iii trigger`, which every CLI from 0.25 on knows (0.26 renamed it `iii call` and kept `trigger` as its
   alias).
 - `iii-backend` needs nothing: it guides the design and the code, and the project adds the workers it chooses with
@@ -41,8 +42,11 @@ engine's machine), and also as an iii skill, like any kit skill. An older iii-di
   with the person's yes, never in the project's compose file. Docker only for the optional run on this machine.
 - The worker each other skill uses, already running on the engine: `storage`, with at least one bucket, for
   `iii-storage`; `database`, with a connection the user set up, for `iii-database`. `iii-native-ui` needs none: the
-  worker is the user's own. The kit installs **no worker** (`workers: {}`): installing it never changes a project's
-  compose file. When the worker is missing, the skill says so and stops.
+  worker is the user's own. When the worker is missing, the skill says so and stops.
+- The kit brings **one worker**, `ui-simulator`: installing the kit adds it to the project's compose file. It draws a
+  worker's screen with the iii app's own code, without a display and without calling the worker, for macOS and Linux. On a
+  computer it has no build for, the kit installs without it (iii-directory with `worker_no_build`; an older one refuses the
+  kit) and the skills say that nobody has seen the screen.
 
 ## How a skill finds the engine
 
@@ -137,12 +141,10 @@ in this order:
 
 ## `iii-native-ui` in short
 
-- **SDK:** `@iii-dev/native-ui` is copied from the public `github.com/iii-hq/workers` (`packages/native-ui`) at one
-  pinned commit, the one the templates were built and tested with (fetched by its id and checked, recorded in
-  `vendor/native-ui/SOURCE`, with the repository's license), with a `pnpm-workspace.yaml` that carries that commit's
-  catalog. A folder that already is a pnpm workspace is left alone (the agent is told what to add), and a
-  `vendor/native-ui` that differs (edits, another commit; its `node_modules/` does not count) is replaced only after
-  the user's yes.
+- **SDK:** `@iii-dev/native-ui` comes from npm, the latest, and `pnpm-lock.yaml` keeps the version the app got. The
+  worker's `pnpm-workspace.yaml` exempts it from pnpm's minimum release age, which would take an older SDK without a
+  word. A folder that already is a pnpm workspace is left alone (the agent is told what to add). A worker that holds a
+  copy of the SDK, from kits up to 0.3.2, keeps it until the user says otherwise.
 - **App:** templates for a complete small app (a list, a field, a button, a change event observed), its build
   (`buildNativeUi`: type check, 256 KiB limit, a smoke run) and its tests in the SDK's test host.
 - **Worker:** `serveNativeUi` registers the internal `<ns>::native-ui` with the descriptor (title, icon, blurb, the
@@ -200,8 +202,8 @@ and collisions, refused secrets, the size check and the `iii://` links (checked 
 `tests/storage-links-format.tsv`); the iii cloud blocks (the worker's engine never picked for holding the folder, the
 copy of a found project on the environment the person named, and a replaced deployment followed to its successor); the database blocks (connections, schema, reads and repeated column names,
 writes, the confirmation gate on a set of destructive statements, failures with and without a statement, a write
-that timed out, saved query files and a dangling link); the native UI blocks (the pinned SDK copy with a stand-in
-`git`, the namespace check, the descriptor rules as the host applies them, icons, and the bundle check), that the
+that timed out, saved query files and a dangling link); the native UI blocks (the workspace, the SDK's version, the
+namespace check, the descriptor rules as the host applies them, icons, and the bundle check), that the
 app templates parse, and that no block assigns a zsh or bash special parameter. CI runs them on Linux (bash 5, zsh,
 GNU tools); they also pass on macOS (bash 3.2, zsh, BSD tools), which CI does not run. Building the app templates
 needs the network (`pnpm install`), so the tests do not; the skill's proof did.

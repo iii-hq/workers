@@ -138,9 +138,11 @@ jobs:
         run: |
           set -euo pipefail
           pip install --quiet pytest pyyaml
-          # The app-skills tests run the skills' shell blocks under bash and zsh too.
+          # The app-skills tests run the skills' shell blocks under bash and zsh too, and those ask pnpm.
+          npm install --global --silent pnpm@11
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh
-          python -m pytest tests -q
+          # III_KIT_NPM: a skill isn't published before the npm package it teaches.
+          III_KIT_NPM=1 python -m pytest tests -q
       - name: Install the registry CLI
         env:
           REGISTRY_CI: 'true'

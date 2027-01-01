@@ -334,17 +334,24 @@ async fn a_card_is_merged_only_when_its_answer_can_be_read() {
         "function_id": ASK_FUNCTION,
         "arguments": { "questions": [{ "header": "Flag", "question": "Lax or Strict?" }] } }]);
     add(&stack, "fork", &[card]);
-    stack.data.lock().unwrap().state.insert(
-        (crate::ask_store::SCOPE.into(), "fork/q1".into()),
-        json!({ "session_id": "fork", "question_id": "q1", "turn_id": "t", "questions": [],
-            "about": {}, "asked_at": 0, "on_expiry": "block", "state": "answered",
-            "outcome": "answered", "answer_text": "Flag: Lax" }),
-    );
+    let question = |more: Value| {
+        let mut question = json!({ "session_id": "fork", "question_id": "q1", "turn_id": "t",
+            "questions": [], "about": {}, "asked_at": 0, "on_expiry": "block" });
+        let fields = question.as_object_mut().unwrap();
+        fields.extend(more.as_object().unwrap().clone());
+        let key = (crate::ask_store::SCOPE.into(), "fork/q1".into());
+        stack.data.lock().unwrap().state.insert(key, question);
+    };
+    question(json!({ "state": "open" }));
     let (reason, message) = refusal(&stack).await;
     assert_eq!(reason, "answers_unreadable");
     assert!(message.contains("nothing was merged"), "{message}");
 
+    // It can be read, and nobody has answered yet.
     stack.data.lock().unwrap().fail_ask_list = false;
+    assert_eq!(refusal(&stack).await.0, "question_waits");
+
+    question(json!({ "state": "answered", "outcome": "answered", "answer_text": "Flag: Lax" }));
     assert_eq!(merge(&stack).await.unwrap().messages, 1);
     let text = merged(&stack)["text"].as_str().unwrap().to_string();
     assert!(

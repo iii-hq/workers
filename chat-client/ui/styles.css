@@ -1,0 +1,31 @@
+/*
+ * The stylesheet of the chat-client worker's page. Controls come from @iii-dev/console-ui; the colours, corners and
+ * shadows of the chat are in theme.css, by name, and nowhere else. A pane decides its own shape (`data-narrow`), never
+ * the window.
+ *
+ * One file for each area of the page. They are in the folder that the worker's build looks at, and their order counts:
+ * of two rules as strong as each other the later one wins.
+ */
+
+@import './src/styles/theme.css';
+@import './src/styles/page.css';
+@import './src/styles/head.css';
+@import './src/styles/list.css';
+@import './src/styles/faces.css';
+@import './src/styles/conversation.css';
+@import './src/styles/message.css';
+@import './src/styles/text.css';
+@import './src/styles/files.css';
+@import './src/styles/reactions.css';
+@import './src/styles/composer.css';
+@import './src/styles/ask.css';
+@import './src/styles/menu.css';
+@import './src/styles/things.css';
+@import './src/styles/voice.css';
+@import './src/styles/agents.css';
+@import './src/styles/emoji.css';
+@import './src/styles/panels.css';
+@import './src/styles/views.css';
+@import './src/styles/forms.css';
+@import './src/styles/notices.css';
+@import './src/styles/focus.css';

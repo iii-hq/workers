@@ -11,6 +11,7 @@
  * | `projects`       | `harness::projects::create` | no projects UI; the list groups by folder     |
  * | `setDescription` | `harness::set-description`  | descriptions by hand; no agent switch         |
  * | `contextItems`   | `harness::context-items`    | the pane parses the loaded transcript         |
+ * | `links`          | `harness::link`             | no "Link" button; links are shown, not written |
  * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
  * | `fork`           | `harness::fork`             | no Fork button and no `/fork`                 |
@@ -57,6 +58,8 @@ export interface ChatCapabilities {
   projects: boolean
   setDescription: boolean
   contextItems: boolean
+  /** `harness::link`: pull requests and issues linked to a chat by hand. */
+  links: boolean
   chatSettings: boolean
   sideChats: boolean
   /** `harness::fork`: a chat can be copied into a chat of its own. */
@@ -120,6 +123,7 @@ export const CAPABILITY_FUNCTIONS = {
   projects: 'harness::projects::create',
   setDescription: 'harness::set-description',
   contextItems: 'harness::context-items',
+  links: 'harness::link',
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
   fork: 'harness::fork',
@@ -140,6 +144,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   projects: false,
   setDescription: false,
   contextItems: false,
+  links: false,
   chatSettings: false,
   sideChats: false,
   fork: false,
@@ -231,6 +236,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     projects: ids.has(CAPABILITY_FUNCTIONS.projects),
     setDescription: ids.has(CAPABILITY_FUNCTIONS.setDescription),
     contextItems: ids.has(CAPABILITY_FUNCTIONS.contextItems),
+    links: ids.has(CAPABILITY_FUNCTIONS.links),
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
     fork: ids.has(CAPABILITY_FUNCTIONS.fork),

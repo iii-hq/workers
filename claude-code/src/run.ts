@@ -13,7 +13,6 @@ import type { Config } from './config.js';
 import type { Emit } from './agent-feed.js';
 import { fetchIiiContext } from './iii-context.js';
 import { headlessPlugin } from './iii-plugin/headless.js';
-import { pluginLoaded } from './iii-plugin/install.js';
 import { headlessTools } from './iii-plugin/shared/mode.js';
 import {
   lastAssistant,
@@ -43,6 +42,34 @@ const MessageSchema = z.object({
   role: z.string(),
   content: z.union([z.string(), z.array(ContentBlockSchema)]),
 });
+
+/**
+ * The Agent SDK options a caller may set: the conversation, the model, its
+ * limits and what the turn reports. The rest of what a turn runs with is the
+ * worker's to set, or has a named field, so a name a later SDK adds is refused
+ * until it is listed here.
+ */
+export const CALLER_OPTIONS = [
+  'resumeSessionAt',
+  'forkSession',
+  'persistSession',
+  'title',
+  'model',
+  'fallbackModel',
+  'effort',
+  'thinking',
+  'maxThinkingTokens',
+  'betas',
+  'outputFormat',
+  'maxTurns',
+  'maxBudgetUsd',
+  'taskBudget',
+  'includePartialMessages',
+  'includeHookEvents',
+  'forwardSubagentText',
+  'agentProgressSummaries',
+  'promptSuggestions',
+] as const satisfies readonly (keyof Options)[];
 
 const RunPayloadSchema = z.object({
   session_id: z
@@ -80,8 +107,14 @@ const RunPayloadSchema = z.object({
     .enum(['default', 'acceptEdits', 'plan', 'bypassPermissions'])
     .optional()
     .describe('Claude Code permission mode for this turn'),
-  allowed_tools: z.array(z.string()).optional().describe('Allow rules, e.g. "Bash(git *)"'),
-  disallowed_tools: z.array(z.string()).optional().describe('Deny rules'),
+  allowed_tools: z
+    .array(z.string())
+    .optional()
+    .describe('Allow rules, e.g. "Bash(git *)"; ignored with the approval gate on'),
+  disallowed_tools: z
+    .array(z.string())
+    .optional()
+    .describe("Deny rules, added to the operator's own"),
   max_turns: z.number().int().positive().optional().describe('Cap on agentic turns'),
   iii_context: z
     .boolean()
@@ -93,15 +126,12 @@ const RunPayloadSchema = z.object({
     .positive()
     .optional()
     .describe('Reserved for callers; not forwarded'),
-  /** Raw Agent SDK options, spread over everything the worker derives.
-   *  This is the pure pass-through: any Options field the SDK accepts
-   *  (fork_session, include_partial_messages, betas, add dirs, mcp
-   *  servers, ...) goes through untouched, camelCase as in the SDK. */
+  /** Spread over what the worker derives, camelCase as in the SDK. */
   options: z
-    .record(z.string(), z.unknown())
+    .strictObject(Object.fromEntries(CALLER_OPTIONS.map((name) => [name, z.unknown().optional()])))
     .optional()
     .describe(
-      'Raw Agent SDK options forwarded verbatim (camelCase), e.g. forkSession, includePartialMessages',
+      'Agent SDK options (camelCase), e.g. forkSession, includePartialMessages. Only the listed names; any other is refused',
     ),
 });
 
@@ -265,15 +295,9 @@ function gatedCanUseTool(iii: IIIClient, session_id: string) {
   };
 }
 
-function callerOptions(payload: RunPayload, cfg: Config): Partial<Options> {
-  const opts = { ...(payload.options as Partial<Options> | undefined) };
-  if (cfg.approval_gate) {
-    // enforcement keys must not shadow the gate
-    delete (opts as Record<string, unknown>).canUseTool;
-    delete (opts as Record<string, unknown>).permissionMode;
-  }
-  return opts;
-}
+/** Not every call asks: the operator's allowed tools and the read-only iii MCP ones do not. */
+const GATE_NOTE =
+  'An approval gate decides the tool calls that need permission in this session, `iii` CLI commands among them. When it denies one, say so in your answer; do not try to get the same thing done another way.';
 
 export async function executeRun(
   iii: IIIClient,
@@ -479,12 +503,11 @@ async function runReserved(
   // worker keeps no copy of the prompt or of the skills index.
   const iiiContext = payload.iii_context ?? cfg.iii_context;
   const context = iiiContext ? await fetchIiiContext(iii) : null;
-  // The published `iii` plugin, installed in the folder the turn runs in when
-  // it is not (iii-plugin/headless.ts), and the turn's environment read now:
+  // The published `iii` plugin, by its path in the worker's own install
+  // (iii-plugin/headless.ts), and the turn's environment read now:
   // III_MCP_URL (the http worker's current address plus /mcp) and III_CLI.
-  const plugin = await headlessPlugin(iii, cfg, record.cwd, iiiContext);
+  const plugin = await headlessPlugin(iii, cfg, iiiContext);
   if (plugin.detail) console.warn(`claude-code: ${plugin.detail}`);
-  const loaded = pluginLoaded(plugin.status);
   const withMcp = plugin.mcp.available;
   {
     // The default profile is appended to Claude Code's own system prompt: an agent
@@ -492,7 +515,8 @@ async function runReserved(
     // The runtime text teaches the `iii` CLI as the only way in: with
     // mcp-server, the default profile and its engine guide (both ways in) take its place.
     const runtime = iiiContext && withMcp ? '' : (context?.text ?? '');
-    const append = [runtime, plugin.mode, userAppend].filter(Boolean).join('\n\n');
+    const gateNote = iiiContext && cfg.approval_gate ? GATE_NOTE : '';
+    const append = [runtime, plugin.mode, gateNote, userAppend].filter(Boolean).join('\n\n');
     const options: Options = {
       env: plugin.env,
       ...(record.model ? { model: record.model } : {}),
@@ -505,27 +529,30 @@ async function runReserved(
       permissionMode: cfg.approval_gate
         ? 'default'
         : (payload.permission_mode ?? d.permission_mode),
+      // An allowed tool never reaches canUseTool, so with the gate on only the
+      // operator's list and the read-only iii MCP tools are allowed beforehand.
       allowedTools: [
-        ...(payload.allowed_tools ?? d.allowed_tools),
+        ...((cfg.approval_gate ? undefined : payload.allowed_tools) ?? d.allowed_tools),
         // the iii context teaches discovery through the CLI; the matching
         // allow rule is what lets those calls run headless
-        ...(iiiContext ? ['Bash(iii *)'] : []),
+        ...(iiiContext && !cfg.approval_gate ? ['Bash(iii *)'] : []),
         // With mcp-server, the iii MCP tools run without a prompt nobody would
         // answer: rbac-proxy is what bounds them.
         ...(iiiContext && withMcp ? headlessTools(cfg.approval_gate) : []),
       ],
-      disallowedTools: payload.disallowed_tools ?? d.disallowed_tools,
+      disallowedTools: [...new Set([...d.disallowed_tools, ...(payload.disallowed_tools ?? [])])],
       systemPrompt: payload.system_prompt
         ? payload.system_prompt
         : { type: 'preset', preset: 'claude_code', ...(append ? { append } : {}) },
-      // The plugin is installed in the folder's local settings: read them
-      // only when it is there, so a turn without it reads no settings.
-      settingSources: loaded ? ['local'] : [],
+      // None of the folder's settings: what a turn may do comes from the call
+      // and this worker's configuration, the plugin from the worker's install.
+      settingSources: [],
+      ...(plugin.path ? { plugins: [{ type: 'local' as const, path: plugin.path }] } : {}),
       ...(cfg.claude_executable ? { pathToClaudeCodeExecutable: cfg.claude_executable } : {}),
       // A child session renders its turn live: ask for the stream. Before the
       // caller's options, so a caller can still turn it off.
       ...(sink?.streaming ? { includePartialMessages: true } : {}),
-      ...callerOptions(payload, cfg),
+      ...(payload.options as Partial<Options> | undefined),
       ...(cfg.approval_gate ? { canUseTool: gatedCanUseTool(iii, session_id) } : {}),
     };
 
@@ -700,7 +727,7 @@ export function register(
   // A turn resumes its conversation beside any process that has it open, and
   // both would write one transcript. `live` only knows the runs of this worker.
   const refuse = async (session_id: string | undefined, options: RunPayload['options']) => {
-    if (!session_id || options?.resume || options?.forkSession) return undefined;
+    if (!session_id || options?.forkSession) return undefined;
     try {
       const record = await loadSession(iii, session_id);
       if (record?.claude_session_id && (await heldElsewhere(record.claude_session_id))) {
@@ -721,7 +748,7 @@ export function register(
     },
     {
       description:
-        'Run one Claude Code turn and wait for the result. Accepts `prompt` or a `messages` array plus a raw SDK `options` pass-through; publishes raw Claude Code messages on claude::on-raw-event and AgentEvent frames on claude::on-agent-event (observe with args { session_id }), writes the turn settle to state scope `claude_turns` (key: session_id), and returns {session_id, turn_id, result, usage, total_cost_usd}.',
+        'Run one Claude Code turn and wait for the result. Accepts `prompt` or a `messages` array plus Agent SDK `options` from a fixed list of names; publishes raw Claude Code messages on claude::on-raw-event and AgentEvent frames on claude::on-agent-event (observe with args { session_id }), writes the turn settle to state scope `claude_turns` (key: session_id), and returns {session_id, turn_id, result, usage, total_cost_usd}.',
       request_format: RUN_REQUEST_FORMAT,
       response_format: RUN_RESPONSE_FORMAT,
     },

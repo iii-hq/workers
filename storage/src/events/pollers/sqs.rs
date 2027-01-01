@@ -130,7 +130,10 @@ where
         let count = poller
             .poll_once(Duration::from_secs(60), |ev| {
                 let d = dispatcher.clone();
-                async move { d.dispatch(ev).await }
+                async move {
+                    d.heard(&ev);
+                    d.dispatch(ev).await
+                }
             })
             .await;
         if count == 0 {
@@ -163,6 +166,7 @@ mod tests {
             created_at: None,
             deleted_at: None,
             event_kind: EventKind::Created,
+            old_version: false,
             raw_event_id: "".into(),
         };
         assert!(matches_direction(&ev, EventKind::Created));

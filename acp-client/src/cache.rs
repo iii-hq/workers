@@ -51,6 +51,10 @@ pub struct AgentCaps {
     /// before this reads false.
     #[serde(default)]
     pub delete: bool,
+    /// The agent copies a session on `session/fork`; a cache stored before
+    /// this reads false.
+    #[serde(default)]
+    pub fork: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -368,6 +372,7 @@ impl AgentCache {
             ),
             prompt_image: prompt.get("image") == Some(&Value::Bool(true)),
             delete: advertised(session.get("delete").filter(|v| !v.is_null())),
+            fork: advertised(session.get("fork").filter(|v| !v.is_null())),
             // `advertised` counts `null` as present, so it is dropped first.
             auth_status: advertised(
                 agent
@@ -400,10 +405,11 @@ impl AgentCache {
             system_prompt: marked("/session/systemPrompt"),
             logout: false,
             delete: marked("/session/delete"),
+            fork: marked("/session/fork"),
         };
     }
 
-    /// A `session/new`, `session/load` or `session/resume` result. A field it
+    /// A `session/new`, `load`, `resume` or `fork` result. A field it
     /// leaves out keeps what is known.
     pub fn absorb_session(&mut self, result: &Value) {
         self.absorb_config_options(result);
@@ -812,6 +818,7 @@ mod tests {
                 system_prompt: false,
                 logout: false,
                 delete: false,
+                fork: false,
             }
         );
         assert_eq!(
@@ -852,6 +859,7 @@ mod tests {
                 system_prompt: false,
                 logout: false,
                 delete: true,
+                fork: false,
             }
         );
 
@@ -912,6 +920,7 @@ mod tests {
                 system_prompt: false,
                 logout: false,
                 delete: true,
+                fork: false,
             }
         );
         assert_eq!(cache.auth_methods[0]["methodId"], "chat-gpt");

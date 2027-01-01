@@ -391,7 +391,11 @@ pub async fn handle(deps: &Deps, req: MergeForkRequest) -> Result<MergeForkRespo
 
     let (added, again) = added(&session, &fork, &source_id).await?;
     let answers = if added.iter().any(has_card) {
-        crate::ask_store::answer_texts(deps, id)
+        let read = async {
+            let open = crate::ask_store::open_count(deps, id).await?;
+            Ok::<_, HarnessError>((open, crate::ask_store::answer_texts(deps, id).await?))
+        };
+        let (open, answers) = read
             .await
             // The next merge starts after what this one takes, so a card
             // merged without its answer would stay without it.
@@ -402,7 +406,16 @@ pub async fn handle(deps: &Deps, req: MergeForkRequest) -> Result<MergeForkRespo
                     "The answers given in this chat can't be read right now, so nothing was merged. Try again in a moment.",
                     id,
                 )
-            })?
+            })?;
+        // For the same reason: an answer given later would stay behind.
+        if open > 0 {
+            return Err(refused(
+                "question_waits",
+                "A question in this chat still waits for an answer. Answer or dismiss it first, then merge.",
+                id,
+            ));
+        }
+        answers
     } else {
         HashMap::new()
     };

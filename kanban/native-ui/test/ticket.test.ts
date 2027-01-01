@@ -525,6 +525,8 @@ describe('editing', () => {
     expect(callsOf(host, 'ticket::update').at(-1)).toEqual({
       id: 't4',
       description: 'New body, see KAN-1.',
+      // The text is written over what was read, and nothing newer.
+      if_unchanged_since: expect.any(String),
       actor: 'user',
     })
     expect(descriptionOf(host)).toContain('New body, see [KAN-1](#kanban-ticket/KAN-1')
@@ -536,12 +538,12 @@ describe('editing', () => {
     await fromTicketMenu(started, 'Edit description')
     await host.type(onTop(host, 'text-field'), 'Mine')
     fake.answer('kanban::ticket::update', { id: 't4', description: 'Theirs', actor: 'backend-engineer' })
-    answers.confirms.push(false)
+    answers.menus.push('Go on editing mine')
     await host.press(onTop(host, 'text-save'))
     await host.settle()
-    expect(host.requests.filter((r) => r.method === 'confirm').at(-1)?.args).toMatchObject({
-      title: 'Somebody changed the description',
-      message: expect.stringContaining('It says now: Theirs'),
+    expect(host.requests.filter((r) => r.method === 'actionMenu').at(-1)?.args).toMatchObject({
+      title: 'Backend Engineer changed the description while you were writing',
+      subtitle: 'Theirs',
     })
     // Not now: nothing is written, and what was typed is still there.
     expect(callsOf(host, 'ticket::update').filter((c) => c.actor === 'user')).toEqual([])
@@ -598,7 +600,7 @@ describe('editing', () => {
     await host.type(onTop(host, 'text-field'), 'Search index v2')
     await host.submit(onTop(host, 'text-field'))
     await host.settle()
-    expect(callsOf(host, 'ticket::update')).toEqual([{ id: 't4', title: 'Search index v2', actor: 'user' }])
+    expect(callsOf(host, 'ticket::update')).toMatchObject([{ id: 't4', title: 'Search index v2', actor: 'user' }])
     expect(host.prop('title', 'text')).toBe('Search index v2')
     expect(cards(host, 'in_review')[0]).toMatchObject({ title: 'Search index v2' })
   })

@@ -17,7 +17,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
@@ -105,6 +105,29 @@ pub struct SessionRow {
     /// Absent: the agent's own (`~/.codex`), as every row before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
+    /// The folder whose own Codex settings the conversation was told stay out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<String>,
+    /// The last turn accepted here, running or over. A row stored before this
+    /// has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn: Option<String>,
+    /// The chat is a whole copy of another one and has no agent session yet: its
+    /// first turn copies that one's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_of: Option<CopyOf>,
+}
+
+/// A chat as it was when it was copied.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CopyOf {
+    pub session_id: String,
+    /// Its last turn then. One more, and its agent knows what the copy doesn't
+    /// hold.
+    pub turn_id: String,
+    /// The entry the copy ends with. An agent whose sub-agents worked on writes
+    /// more behind it without a turn.
+    pub entry_id: String,
 }
 
 impl SessionRow {
@@ -123,6 +146,7 @@ impl SessionRow {
             adopted: false,
             note_in_system: false,
             home: None,
+            copy_of: None,
             ..self
         }
     }
@@ -493,10 +517,41 @@ pub(crate) enum Phase {
 pub(crate) struct TurnHandle {
     pub(crate) turn_id: String,
     pub(crate) phase: Phase,
-    events: UnboundedSender<TurnEvent>,
+    events: TurnSender,
     task: JoinHandle<()>,
     /// The turn's process, which outlives the task when it is aborted.
     live: Arc<tokio::sync::Mutex<Option<Live>>>,
+}
+
+/// The way into a running turn. A stop is also flagged as it is sent, for a
+/// wait inside the turn that reads no events.
+#[derive(Clone)]
+pub(crate) struct TurnSender {
+    events: UnboundedSender<TurnEvent>,
+    stopping: watch::Sender<bool>,
+}
+
+impl TurnSender {
+    fn channel() -> (TurnSender, UnboundedReceiver<TurnEvent>) {
+        let (events, receiver) = mpsc::unbounded_channel();
+        let stopping = watch::Sender::new(false);
+        (TurnSender { events, stopping }, receiver)
+    }
+
+    /// False when the turn reads no more events.
+    pub(crate) fn send(&self, event: TurnEvent) -> bool {
+        if event.stops() {
+            self.stopping.send_replace(true);
+        }
+        self.events.send(event).is_ok()
+    }
+
+    /// Waits until the turn is told to stop.
+    pub(crate) async fn stopped(&self) {
+        let mut stopping = self.stopping.subscribe();
+        // `self` holds the sender, so the channel never closes here.
+        let _ = stopping.wait_for(|stop| *stop).await;
+    }
 }
 
 pub(crate) enum TurnEvent {
@@ -515,6 +570,12 @@ pub(crate) enum TurnEvent {
     Steer(Vec<Value>, Write, oneshot::Sender<Result<(), &'static str>>),
 }
 
+impl TurnEvent {
+    pub(crate) fn stops(&self) -> bool {
+        !matches!(self, TurnEvent::Answer(..) | TurnEvent::Steer(..))
+    }
+}
+
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -524,7 +585,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 fn superseded(h: TurnHandle) -> JoinHandle<()> {
     match h.phase {
         Phase::Running => {
-            let _ = h.events.send(TurnEvent::Stale);
+            h.events.send(TurnEvent::Stale);
         }
         Phase::Reporting => h.task.abort(),
     }
@@ -573,7 +634,7 @@ impl Manager {
         }
         let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
         let (conv, replaced) = self.runs.conversation(&session_id, key)?;
-        let (events, events_rx) = mpsc::unbounded_channel();
+        let (events, events_rx) = TurnSender::channel();
         // The task waits for its row, so the slot is claimed before the
         // first await and a second call cannot slip in.
         let (go, row_rx) = oneshot::channel();
@@ -632,10 +693,15 @@ impl Manager {
             } else {
                 row.released()
             };
+            // Only the first turn copies the original's session. One that came to
+            // nothing left a message that this session never hears of.
+            let first = row.last_turn.as_ref().is_none_or(|last| *last == turn_id);
             let row = SessionRow {
                 session_id: session_id.clone(),
                 agent: key.to_string(),
+                copy_of: row.copy_of.clone().filter(|_| first),
                 turn_id: Some(turn_id.clone()),
+                last_turn: Some(turn_id.clone()),
                 assistant_entry_id: None,
                 question_id: None,
                 report: None,
@@ -724,7 +790,11 @@ impl Manager {
     /// Between turns, stops the session's processes, whatever agent ran it,
     /// and forgets its agent session, so another harness can take the chat.
     /// `key` is the agent asked.
-    pub async fn release(&self, key: &str, req: ReleaseRequest) -> Result<ReleaseResponse, String> {
+    pub async fn release(
+        self: &Arc<Self>,
+        key: &str,
+        req: ReleaseRequest,
+    ) -> Result<ReleaseResponse, String> {
         // One that arrives after the chat moved on would stop the next
         // agent's process and empty what the chat picked there. Asked before
         // anything is stopped: one that cannot tell leaves the agent session.
@@ -856,10 +926,13 @@ impl Manager {
 
     /// Whether the chat ever ran in this worker.
     pub(crate) async fn has_run(&self, session_id: &str) -> Result<bool, String> {
-        // Any row counts: a release clears the session and the turn but keeps the row.
-        let ran = lock(&self.runs.conversations).contains_key(session_id)
-            || load_row(self.host().as_ref(), session_id).await?.is_some();
-        Ok(ran)
+        if lock(&self.runs.conversations).contains_key(session_id) {
+            return Ok(true);
+        }
+        // Any row counts: a release clears the session and the turn but keeps the
+        // row. Only a copy's is there before its first turn.
+        let row = load_row(self.host().as_ref(), session_id).await?;
+        Ok(row.is_some_and(|row| row.copy_of.is_none() || row.last_turn.is_some()))
     }
 
     /// `started` or `in_use`, when either applies.
@@ -923,7 +996,7 @@ impl Manager {
             .cloned();
         conv.is_some_and(|conv| {
             lock(&conv.turn).as_ref().is_some_and(|h| {
-                h.phase == Phase::Running && h.turn_id == turn_id && h.events.send(event).is_ok()
+                h.phase == Phase::Running && h.turn_id == turn_id && h.events.send(event)
             })
         })
     }
@@ -939,7 +1012,7 @@ impl Manager {
             if let Some(h) = lock(&conv.turn).as_ref()
                 && h.phase == Phase::Running
             {
-                let _ = h.events.send(TurnEvent::Remove(why.clone()));
+                h.events.send(TurnEvent::Remove(why.clone()));
             }
         }
         stop_idle(&gone).await;
@@ -1102,7 +1175,10 @@ fn spawn_idle_stops(convs: &[Arc<Conversation>], stops: &mut JoinSet<()>) {
     }
 }
 
-async fn load_row(host: &dyn Host, session_id: &str) -> Result<Option<SessionRow>, String> {
+pub(crate) async fn load_row(
+    host: &dyn Host,
+    session_id: &str,
+) -> Result<Option<SessionRow>, String> {
     let Some(value) = state_get(host, SESSION_SCOPE, session_id).await? else {
         return Ok(None);
     };

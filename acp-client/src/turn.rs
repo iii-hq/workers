@@ -2,7 +2,7 @@
 //! session, apply the model, effort and mode, prompt, stream what the agent
 //! says into the transcript, and report the end to the harness.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::future::Future;
 use std::path::Path;
 use std::pin::{Pin, pin};
@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::allow::{self, ChatFolder, Named};
@@ -32,8 +32,8 @@ use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::runtime::{
-    Conversation, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest, clear_turn, lock,
-    save_row, stop_idle,
+    Conversation, CopyOf, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest, TurnSender,
+    clear_turn, load_row, lock, save_row, stop_idle,
 };
 use crate::subagents::Subagents;
 use crate::transcript::{
@@ -113,6 +113,8 @@ It connects to the engine over the local network: if your shell runs in a sandbo
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List the connected workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
 - This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation, such as `harness::observe`.
+- Name another chat in your reply as @session(id="<its iii session id>"), never by a bare or guessed id: the person sees its title and can open it.
+- Write to the agent of another conversation, when its work touches yours: `iii call harness::tell --json '{{"to": "<its id>", "message": "..."}}'`, as a command of its own. `iii call harness::peers` lists the last active ones of this project, with `all=true` of every one; `search=<words>` finds the others. iii adds which conversation writes. The reply comes to you as a message in this conversation: never poll for it.
 - Run a sub-agent on iii's own harness: call `harness::spawn` with `task`, `model`, `parent_session_id` set to `$III_SESSION_ID` and `display` `{{"name": "<two or three words>"}}`, the name the person sees it by. It answers at once; when its `report` is `all`, the sub-agent's final reply comes back to you as a new message in this conversation when it ends. Otherwise no message comes: it already runs, so observe it as below now (on `capacity`, `harness::unobserve` one you no longer need first), then read its `harness::status` once the way below; if that read is final, use it and remove the observer as below, else wait for the observer's notification.
 - To be notified when the turn of another session on iii's own harness ends (one you started with `harness::send`, say), call `harness::observe` before the send with `session_id` set to `$III_SESSION_ID`, `function_id` `session::on-status-changed` and `filters` `{{"input.session_id": {{"$eq": "<that session>"}}, "input.previous_status": {{"$eq": "working"}}, "input.status": {{"$in": ["done", "error"]}}}}`: that change is the end of its turn, success or error. Then read its reply with `iii call harness::status session_id=<that session> verbose=true`, field `result` (a failed turn's reason is in `result_error` and `failure`). It is final only when `status` there is `completed`, `failed` or `cancelled` and `observing` is false; otherwise observe the same way again, then read it once more. When a read right after observing is final, remove that observer: `iii call harness::unobserve session_id=$III_SESSION_ID id=<its observer_id>`.
 - Wait for something to happen: `iii observe <function::id> --once --timeout-ms <ms>` prints the next call of that function as one JSON line and exits (`--filter` picks which call: `iii observe --help`). Use it instead of calling a function again and again, and wait for it in the same turn: a command left in the background does not bring you back once you have answered. This turn ends when you send nothing for {limit} ms, so keep `--timeout-ms` at most {bound} and run it again when it times out. If your `iii` has no `observe` command, poll with a pause instead.
@@ -197,8 +199,9 @@ struct Turn {
     pictures: Pictures,
     context: Option<Context>,
     last_progress: Option<Instant>,
-    /// For the progress reports, which learn first that the turn is stale.
-    events: UnboundedSender<TurnEvent>,
+    /// For the progress reports, which learn first that the turn is stale,
+    /// and for a wait that a stop ends.
+    events: TurnSender,
     /// The harness ended this turn already: nothing more is written, saved
     /// or reported.
     stale: bool,
@@ -208,6 +211,9 @@ struct Turn {
     unshown_questions: u32,
     /// The card waiting for the person; one at a time.
     question: Option<OpenQuestion>,
+    /// Permission requests that needed a card while one was open, in order:
+    /// each is judged again and shown once no card is open.
+    waiting: VecDeque<Waiting>,
     /// The turn was stopped, or its agent exited: a permission request is
     /// answered `cancelled` and a question `cancel`, never shown.
     cancelling: bool,
@@ -226,6 +232,8 @@ struct Turn {
     placed: crate::account::Placed,
     /// Why the turn runs on the built-in account, still to be said (D479).
     fallback_notice: Option<String>,
+    /// What stays out of the chat's folder, still to be said.
+    folder_notice: Option<String>,
     /// The failure the turn's report carries, when its words alone don't
     /// say it may be tried again.
     failure: Option<crate::report::Failure>,
@@ -247,6 +255,14 @@ struct OpenQuestion {
     rpc: RpcClient,
 }
 
+/// A permission request that waits behind an open card, not answered yet.
+struct Waiting {
+    /// The agent's request id.
+    id: Value,
+    params: Value,
+    rpc: RpcClient,
+}
+
 enum Asked {
     Permission { card: Card, reject: Option<String> },
     Form(Form),
@@ -259,7 +275,7 @@ pub(crate) async fn run(
     req: TurnRequest,
     row: SessionRow,
     held: Arc<tokio::sync::Mutex<Option<Live>>>,
-    (sender, mut events): (UnboundedSender<TurnEvent>, UnboundedReceiver<TurnEvent>),
+    (sender, mut events): (TurnSender, UnboundedReceiver<TurnEvent>),
 ) {
     let writer = TranscriptWriter::new(
         manager.host().clone(),
@@ -281,12 +297,14 @@ pub(crate) async fn run(
         requests: 0,
         unshown_questions: 0,
         question: None,
+        waiting: VecDeque::new(),
         cancelling: false,
         held_notice: None,
         early_stop: None,
         said_before_prompt: 0,
         placed: Default::default(),
         fallback_notice: None,
+        folder_notice: None,
         failure: None,
         manager,
         entry,
@@ -298,7 +316,7 @@ pub(crate) async fn run(
     let mut live = held.lock().await;
     let result = turn.drive(&conv, &mut live, &mut events).await;
     // A request read after the prompt ended may have opened one.
-    turn.withdraw().await;
+    turn.withdraw_all().await;
     // A progress report may have learned it after the prompt answered.
     while let Ok(event) = events.try_recv() {
         turn.note(&event);
@@ -489,6 +507,17 @@ impl Turn {
         self.writer.apply(writes).await;
     }
 
+    /// Says what stays out of the chat's folder, once for a folder.
+    async fn write_folder(&mut self) {
+        let Some(message) = self.folder_notice.take() else {
+            return;
+        };
+        let data = json!({"reason": "folder_not_trusted", "message": message, "tone": "warn"});
+        let writes = self.mapper.notice("folder_not_trusted", data);
+        self.writer.apply(writes).await;
+        self.row.left_out = Some(self.row.cwd.clone());
+    }
+
     /// A stale turn writes and saves nothing more.
     fn note(&mut self, event: &TurnEvent) {
         if let TurnEvent::Stale = event {
@@ -609,6 +638,35 @@ impl Turn {
         Live::stop(slot, self.timings().stop_grace).await;
     }
 
+    /// Puts the conversation in what `iii call` sends to the functions that
+    /// take the caller's own (`iii_caller_session`), with the entry's own
+    /// defaults in `env`; an entry that sets them empty wants none. An engine
+    /// that doesn't list its functions in `WITHIN` leaves the agent to say it,
+    /// as the note tells it to.
+    async fn say_whose(&self, env: &mut std::collections::BTreeMap<String, String>) {
+        use iii_caller_session::{ENV, LIST, Takers, WITHIN, request};
+        if env.get(ENV).is_some_and(|own| own.trim().is_empty()) {
+            return;
+        }
+        let host = self.manager.host();
+        let listed = host.call(LIST, request(), WITHIN.as_millis() as u64);
+        let takers = match tokio::time::timeout(WITHIN, listed).await {
+            Ok(Ok(list)) => Takers::in_list(&list),
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "which functions take the caller's conversation was not read");
+                Takers::default()
+            }
+            Err(_) => {
+                tracing::debug!("which functions take the caller's conversation came too late");
+                Takers::default()
+            }
+        };
+        let there = env.get(ENV).map(String::as_str);
+        if let Some(defaults) = takers.defaults(&self.req.session_id, there) {
+            env.insert(ENV.to_string(), defaults);
+        }
+    }
+
     /// `None` when the turn was stopped before the agent was ready; its
     /// process is stopped then.
     async fn start(
@@ -627,6 +685,7 @@ impl Turn {
         if let Some((variable, folder)) = &self.placed.home {
             env.insert(variable.to_string(), folder.clone());
         }
+        self.say_whose(&mut env).await;
         let (process, inbound, opened, folder) = loop {
             let entry = &self.entry;
             // Before the process starts: `cwd` can lead elsewhere later. The
@@ -799,8 +858,17 @@ impl Turn {
                 }
             })
             .await;
+        let left_out = process.check_folder(values.agent_info.as_ref());
+        let left_out = left_out.map_err(Failure::Other)?;
         let reopened = match self.row.acp_session_id.clone() {
-            None => None,
+            None => match self.row.copy_of.clone() {
+                Some(of) => {
+                    let copied = self.copy(process, inbound, &mut values, &of, cwd).await?;
+                    self.row.copy_of = None;
+                    copied
+                }
+                None => None,
+            },
             // Never offered to an agent started another way.
             Some(_) if self.row.fingerprint != fingerprint => {
                 let name = &self.entry.name;
@@ -908,7 +976,117 @@ impl Turn {
             self.row.cwd = cwd.to_string();
             self.save().await;
         }
+        self.folder_notice = left_out.filter(|_| self.row.left_out.as_deref() != Some(cwd));
         Ok((id, values, new.is_some()))
+    }
+
+    /// Copies the agent session of the chat this one is a copy of. `None` when
+    /// the agent can't, or when its session isn't what the copy holds: a new
+    /// session gets the messages as text then.
+    async fn copy(
+        &mut self,
+        process: &AgentProcess,
+        inbound: &mut UnboundedReceiver<Inbound>,
+        values: &mut AgentCache,
+        of: &CopyOf,
+        cwd: &str,
+    ) -> Result<Option<String>, Failure> {
+        if !values.caps.fork {
+            return Ok(None);
+        }
+        let Some(original) = self.as_copied(of, cwd).await else {
+            return Ok(None);
+        };
+        let Some(from) = original.acp_session_id else {
+            return Ok(None);
+        };
+        let method = "session/fork";
+        let mut params = wire::reopen_params(process.rpc.wire(), &from, cwd, false);
+        self.allow_uploads(values, &mut params);
+        if original.note_in_system && values.caps.system_prompt && self.manager.iii_url().is_some()
+        {
+            params["systemPrompt"] = self.system_note().await;
+        }
+        let answer = self
+            .replay(process, inbound, values, method, None, params)
+            .await;
+        let error = match answer {
+            Ok(result) => match result["sessionId"].as_str() {
+                // Its own id for the original's session is no copy.
+                Some(id) if !id.is_empty() && id != from => {
+                    // The original may have gone on while the agent copied.
+                    if self.as_copied(of, cwd).await.is_none() {
+                        return Ok(None);
+                    }
+                    values.absorb_session(&result);
+                    self.row = SessionRow {
+                        copy_of: None,
+                        acp_session_id: Some(id.to_string()),
+                        fingerprint: original.fingerprint,
+                        cwd: original.cwd,
+                        home: original.home,
+                        note_in_system: original.note_in_system,
+                        ..self.row.clone()
+                    };
+                    self.save().await;
+                    return Ok(Some(id.to_string()));
+                }
+                _ => "it answered without the copy's id".to_string(),
+            },
+            // An agent may answer this code for another reason. One that wants a
+            // sign-in says so again to the new session.
+            Err(Failure::SignIn) => "it asked for a sign-in".to_string(),
+            Err(failure) if process.rpc.is_closed() => {
+                // An agent that exits over it would do so with every message.
+                self.row.copy_of = None;
+                self.save().await;
+                return Err(failure);
+            }
+            Err(Failure::Other(error) | Failure::InUse(error)) => error,
+            Err(Failure::Agent { reason, .. }) => reason,
+        };
+        tracing::warn!(session_id = %self.req.session_id, %error, "the agent could not copy its session");
+        let name = &self.entry.name;
+        self.no_resume(
+            format!(
+                "{name} could not copy its session, so it does not remember the earlier messages."
+            ),
+            format!(
+                "{name} could not copy its session, so a new one gets the earlier messages as text."
+            ),
+        );
+        Ok(None)
+    }
+
+    /// The row of the chat this one is a copy of, while the agent finds its session
+    /// from here and that holds what the copy holds: no turn since, and nothing the
+    /// agent said by itself.
+    async fn as_copied(&self, of: &CopyOf, cwd: &str) -> Option<SessionRow> {
+        let host = self.manager.host();
+        let row = load_row(host.as_ref(), &of.session_id).await;
+        let row = row.unwrap_or_else(|error| {
+            tracing::warn!(session_id = %of.session_id, %error, "could not read the row of the chat this one was copied from");
+            None
+        })?;
+        let same = row.agent == self.row.agent
+            && row.fingerprint == self.entry.fingerprint()
+            && row.cwd == cwd
+            && row.home.as_deref() == self.placed.folder()
+            && row.last_turn.as_ref() == Some(&of.turn_id)
+            && row.turn_id.is_none()
+            && !row.context_owed
+            && !row.adopted;
+        if !same {
+            return None;
+        }
+        let since = json!({"session_id": of.session_id, "after_entry_id": of.entry_id,
+            "limit": 1, "include_custom": false, "content": "usage"});
+        let since = host
+            .call("session::messages", since, WRITE_TIMEOUT_MS)
+            .await;
+        let nothing =
+            since.is_ok_and(|since| since["messages"].as_array().is_some_and(Vec::is_empty));
+        nothing.then_some(row)
     }
 
     /// Names the folder of the person's attached files in `params` as one
@@ -956,7 +1134,7 @@ impl Turn {
                 params["systemPrompt"] = self.system_note().await;
             }
             match self
-                .replay(process, inbound, values, method, &id, params)
+                .replay(process, inbound, values, method, Some(&id), params)
                 .await
             {
                 Ok(result) => {
@@ -983,14 +1161,16 @@ impl Turn {
 
     /// Sends `method` for the ACP session `id` and, until it answers, drops
     /// what the agent replays of the conversation and its sub-agents: the
-    /// transcripts already hold it. A v2 notice is new, and is written.
+    /// transcripts already hold it. A v2 notice is new, and is written. Without
+    /// an `id` the answer names the session, and all before it is dropped but
+    /// what it says of its options.
     async fn replay(
         &mut self,
         process: &AgentProcess,
         inbound: &mut UnboundedReceiver<Inbound>,
         values: &mut AgentCache,
         method: &str,
-        id: &str,
+        id: Option<&str>,
         params: Value,
     ) -> Result<Value, Failure> {
         let limit = self.timings().resume;
@@ -1003,7 +1183,9 @@ impl Turn {
             tokio::select! {
                 Some(message) = inbound.recv(), if !fenced => match message {
                     Inbound::Fence(_) => fenced = true,
-                    message => if let Some(n) = replayed(&process.rpc, values, id, message) {
+                    message => if let Some(n) = replayed(&process.rpc, values, id, message)
+                        && id.is_some()
+                    {
                         self.write_replayed(&n).await;
                     },
                 },
@@ -1016,7 +1198,9 @@ impl Turn {
                 match message {
                     Inbound::Fence(_) => break,
                     message => {
-                        if let Some(n) = replayed(&process.rpc, values, id, message) {
+                        if let Some(n) = replayed(&process.rpc, values, id, message)
+                            && id.is_some()
+                        {
                             self.write_replayed(&n).await;
                         }
                     }
@@ -1397,7 +1581,7 @@ impl Turn {
         self.mapper.take_compactions(live.between.mapper());
         // A turn stopped before its prompt never prompts.
         let pending =
-            raced.or_else(|| std::iter::from_fn(|| events.try_recv().ok()).find_map(stops));
+            raced.or_else(|| std::iter::from_fn(|| events.try_recv().ok()).find(TurnEvent::stops));
         if let Some(event) = pending {
             return self.stopped_before_prompt(slot, event).await;
         }
@@ -1413,6 +1597,7 @@ impl Turn {
         };
         self.write_no_resume(earlier.is_some()).await;
         self.write_fallback().await;
+        self.write_folder().await;
         let sent_context = earlier.is_some();
         if let Some(error) = failed {
             tracing::warn!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, %error, "could not render the earlier messages; they stay owed");
@@ -1605,6 +1790,7 @@ impl Turn {
                         };
                         // Answered first (the harness waits under its lock); the row before the agent has it, so no reply lands above it.
                         if reply.send(refusal.map_or(Ok(()), Err)).is_ok() && refusal.is_none() {
+                            self.mapper.forget_notice();
                             self.write(vec![row]).await;
                             let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
                             let (id, answer) = rpc.send_fenced("session/prompt", params);
@@ -1627,13 +1813,17 @@ impl Turn {
                         }
                         // ACP: the client answers a cancelled prompt's
                         // pending permission request `cancelled`.
-                        self.withdraw().await;
+                        self.withdraw_all().await;
                         // v2: the first end candidate ends a stopped turn.
                         if v2 && let Some(end) = tracker.cancel() {
                             break Ended::Idle(v2_end(end, failed.take()));
                         }
                     }
                 },
+                // One per pass, so a stop can come in between.
+                () = std::future::ready(()), if self.question.is_none() && !self.waiting.is_empty() => {
+                    self.show_waiting(live).await;
+                }
                 () = kill, if kill_at.is_some() => break Ended::Killed,
                 // A pending cancel has its own deadline; a card waits for
                 // the person, not the agent.
@@ -1673,7 +1863,7 @@ impl Turn {
             }
         }
         // While the process lives.
-        self.withdraw().await;
+        self.withdraw_all().await;
         let idled = matches!(ended, Ended::Idle(_));
         let answer = match ended {
             Ended::Answer(Err(RpcError::Closed))
@@ -1870,12 +2060,16 @@ impl Turn {
                 }
                 return None;
             }
-            // The agent stopped waiting for the open card's request.
+            // The agent stopped waiting for the open card's request, or for
+            // one that waits behind it.
             Inbound::Notification { method, params } if method == "$/cancel_request" => {
                 let id = params.get("requestId");
                 if self.question.as_ref().is_some_and(|q| Some(&q.id) == id) {
                     self.withdraw().await;
                     self.save().await;
+                } else if let Some(at) = self.waiting.iter().position(|w| Some(&w.id) == id) {
+                    let taken = self.waiting.remove(at).expect("just found");
+                    let _ = taken.rpc.respond(taken.id, Ok(permission::cancelled()));
                 }
                 return None;
             }
@@ -2001,8 +2195,9 @@ impl Turn {
     /// The agent asks before a tool call. A request the chat's `auto_allow`
     /// level allows (`"edits"`: a read, or a file change in the chat's
     /// folder) is answered with its allow option at once, with no card.
-    /// Otherwise the person answers on a card; a request that cannot be one, or that comes
-    /// while a card is open, is declined, never allowed on the person's behalf.
+    /// Otherwise the person answers on a card; one that comes while a card is
+    /// open waits for its own, and one that cannot be a card is declined,
+    /// never allowed on the person's behalf.
     async fn permission(
         &mut self,
         rpc: &RpcClient,
@@ -2026,13 +2221,27 @@ impl Turn {
             let _ = rpc.respond(id, Ok(permission::cancelled()));
             return;
         }
-        let mut level = (self.manager).allows_alone(&self.req.session_id, &self.entry.key);
-        let mut said = None;
-        if self.held() {
-            level = AutoAllow::Off;
-            let host = self.manager.host().as_ref();
-            said = limits::say(host, &self.req.session_id, &params).await;
-        }
+        let held = self.held();
+        let (manager, session_id, key) = (&self.manager, &self.req.session_id, &self.entry.key);
+        // The limits decide where there are some, whatever the chat's mode is.
+        let judged = async {
+            match held {
+                true => {
+                    let said = limits::say(manager.host().as_ref(), session_id, &params);
+                    (AutoAllow::Off, said.await)
+                }
+                false => (manager.level_now(session_id, key).await, None),
+            }
+        };
+        // The turn reads no event meanwhile, so a stop shows here first.
+        let (level, said) = tokio::select! {
+            biased;
+            () = self.events.stopped() => {
+                let _ = rpc.respond(id, Ok(permission::cancelled()));
+                return;
+            }
+            judged = judged => judged,
+        };
         // The folder the agent was started in: the stored row's can be an older one.
         let allow = allow::answer(level, &params, folder, named);
         named.note(params["sessionId"].as_str(), &params["toolCall"]);
@@ -2052,7 +2261,11 @@ impl Turn {
                 let refusal = reject.as_deref().map(permission::selected);
                 let _ = rpc.respond(id, Ok(refusal.unwrap_or_else(permission::cancelled)));
                 let what = permission::title(&params).unwrap_or("a command");
-                let message = format!("{name} may not run “{what}” here. {why}");
+                let verb = match limits::asks_for_access(&params) {
+                    true => "have",
+                    false => "run",
+                };
+                let message = format!("{name} may not {verb} “{what}” here. {why}");
                 let data =
                     json!({"reason": "not_allowed_here", "message": message, "tone": "warn"});
                 let writes = self.mapper.notice(&format!("refused_{n}"), data);
@@ -2062,12 +2275,14 @@ impl Turn {
             Some(Said::Ask(said)) => limits::card(&params, name, said),
             // It offers no "once" to allow with.
             Some(Said::Allow) => limits::card(&params, name, &Value::Null),
-            None if self.held() => limits::card(&params, name, &Value::Null),
+            None if held => limits::card(&params, name, &Value::Null),
             None => permission::card(&params, name),
         };
-        if self.question.is_none()
-            && let Some(card) = card
-        {
+        if let Some(card) = card {
+            if self.question.is_some() {
+                self.wait(rpc, id, params);
+                return;
+            }
             let asked = Asked::Permission {
                 card,
                 reject: reject.clone(),
@@ -2092,6 +2307,19 @@ impl Turn {
         let data = json!({"reason": "permission_declined", "message": message, "tone": "warn"});
         let writes = self.mapper.notice(&format!("declined_{n}"), data);
         self.writer.apply(writes).await;
+    }
+
+    fn wait(&mut self, rpc: &RpcClient, id: Value, params: Value) {
+        let rpc = rpc.clone();
+        self.waiting.push_back(Waiting { id, params, rpc });
+    }
+
+    /// The next request that waited, judged now: the chat's mode may have changed.
+    async fn show_waiting(&mut self, live: &mut Live) {
+        if let Some(Waiting { id, params, rpc }) = self.waiting.pop_front() {
+            self.permission(&rpc, live.folder.as_ref(), &mut live.named, id, params)
+                .await;
+        }
     }
 
     /// The agent asks the person a question (a form); `auto_allow` never
@@ -2251,6 +2479,15 @@ impl Turn {
         true
     }
 
+    /// The turn ends or is stopped: the open card goes, and the agent is told
+    /// `cancelled` for each request that waited behind it.
+    async fn withdraw_all(&mut self) {
+        for Waiting { id, rpc, .. } in std::mem::take(&mut self.waiting) {
+            let _ = rpc.respond(id, Ok(permission::cancelled()));
+        }
+        self.withdraw().await;
+    }
+
     /// The turn ends, or the agent takes its request back, with the card
     /// open: the request is answered `cancelled` (a question `cancel`) and
     /// the card is withdrawn.
@@ -2308,7 +2545,7 @@ impl Turn {
             match report::send_once(host.as_ref(), &report).await {
                 Ok(Delivery::Ok) => {}
                 Ok(Delivery::Stale { .. }) => {
-                    let _ = events.send(TurnEvent::Stale);
+                    events.send(TurnEvent::Stale);
                 }
                 Err(error) => {
                     tracing::warn!(session_id = %report.session_id, turn_id = %report.turn_id, %error, "a progress report failed");
@@ -2322,6 +2559,7 @@ impl Turn {
         use TurnOutcome::{Cancelled, Completed, Failed};
         self.write_no_resume(false).await;
         self.write_fallback().await;
+        self.write_folder().await;
         // An agent that refuses quietly (a free tier that turned the request
         // down, say) ends its turn normally having said nothing.
         // A notice the agent sent after the prompt went out said something;
@@ -2439,10 +2677,13 @@ impl Turn {
     }
 }
 
-/// The next event that stops the turn.
+/// The next event that stops the turn, before its prompt. No card is open
+/// there, so an answer finds none: its reply, dropped, says not delivered. A
+/// steer has no prompt to join: its dropped reply refuses it.
 async fn next_stop(events: &mut UnboundedReceiver<TurnEvent>) -> Option<TurnEvent> {
     loop {
-        if let Some(event) = stops(events.recv().await?) {
+        let event = events.recv().await?;
+        if event.stops() {
             return Some(event);
         }
     }
@@ -2462,16 +2703,6 @@ fn v2_end(end: wire::End, answer: Option<Result<Value, RpcError>>) -> Result<Val
     }
 }
 
-/// No card is open before the prompt, so an answer there finds none: its
-/// reply, dropped, says not delivered. A steer there has no prompt to join:
-/// its dropped reply refuses it.
-fn stops(event: TurnEvent) -> Option<TurnEvent> {
-    match event {
-        TurnEvent::Answer(..) | TurnEvent::Steer(..) => None,
-        event => Some(event),
-    }
-}
-
 /// A `user_message_chunk` of the conversation's own session `session`.
 fn is_echo(message: &Inbound, session: &str) -> bool {
     matches!(message, Inbound::Notification { method, params }
@@ -2480,14 +2711,14 @@ fn is_echo(message: &Inbound, session: &str) -> bool {
             && params["update"]["sessionUpdate"] == "user_message_chunk")
 }
 
-/// Keeps what a replayed message says about the session `session`'s
-/// options and window, not a sub-agent's; answers what it asks, a
+/// Keeps what a replayed message says about the session `session`'s (without
+/// one, any session's) options and window, not a sub-agent's; answers what it asks, a
 /// permission request or a question, as unseen. Hands back the session's name,
 /// or a notice to write.
 fn replayed(
     rpc: &RpcClient,
     values: &mut AgentCache,
-    session: &str,
+    session: Option<&str>,
     message: Inbound,
 ) -> Option<Value> {
     match message {
@@ -2495,7 +2726,8 @@ fn replayed(
             let _ = rpc.respond(id, Ok(elicitation::unshown(&method)));
         }
         Inbound::Notification { method, params }
-            if method == "session/update" && params["sessionId"] == session =>
+            if method == "session/update"
+                && session.is_none_or(|session| params["sessionId"] == session) =>
         {
             let update = &params["update"];
             let kind = update.get("sessionUpdate").and_then(Value::as_str);

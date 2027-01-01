@@ -50,9 +50,46 @@ describe("Deployments: iii cloud's list", () => {
     // Without a record there is no record to open.
     expect(rowOf(6)?.querySelector('button')).toBeNull()
     // Its link goes to that deployment's own page in iii cloud, not to the list.
-    expect(rowOf(6)?.querySelector('a')?.getAttribute('href')).toBe(
+    expect(rowOf(6)?.querySelector('.iii-cloud-dep-acts a')?.getAttribute('href')).toBe(
       'https://cloud.iii.dev/iii/registry/dev/deployments/6',
     )
+    // Its commit opens on GitHub: on a branch of its own it is in no `git log` of the default one.
+    const sha = devList.deployments.find((d) => d.number === 6)?.commit?.sha
+    expect(rowOf(6)?.querySelector('.iii-cloud-dep-text a')?.getAttribute('href')).toBe(
+      `https://github.com/iii-hq/registry/commit/${sha}`,
+    )
+  })
+
+  it('MOT-6333: an environment on its own branch says so, with what the default branch lacks', async () => {
+    const on = (branch: string): Status => ({
+      ...envPageStatus,
+      project: {
+        ...envPageStatus.project!,
+        default_branch: 'main',
+        environments: envPageStatus.project!.environments.map((e) => (e.id === DEV.id ? { ...e, branch } : e)),
+      },
+    })
+    await mount(on('iii-cloud/dev'), ctx({ at: 'deployments', env: DEV.id }), cloud)
+    await settle()
+    expect(text()).toContain('deploys from its own branch, iii-cloud/dev, not from main.')
+    expect(byText('a', "See what main doesn't have")?.getAttribute('href')).toBe(
+      'https://github.com/iii-hq/registry/compare/main...iii-cloud/dev',
+    )
+    // A branch name may hold what a URL reads as its own.
+    const odd = on('iii-cloud/dev')
+    await mount(
+      { ...odd, project: { ...odd.project!, default_branch: 'release#1' } },
+      ctx({ at: 'deployments', env: DEV.id }),
+      cloud,
+    )
+    await settle()
+    expect(byText('a', "See what release#1 doesn't have")?.getAttribute('href')).toBe(
+      'https://github.com/iii-hq/registry/compare/release%231...iii-cloud/dev',
+    )
+    // One that follows the default branch, or a branch the person chose, needs no such line.
+    await mount(on('main'), ctx({ at: 'deployments', env: DEV.id }), cloud)
+    await settle()
+    expect(text()).not.toContain('deploys from its own branch')
   })
 
   it("a read that fails leaves this machine's records, and says so", async () => {

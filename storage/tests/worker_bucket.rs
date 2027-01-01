@@ -20,8 +20,9 @@ use storage::configuration::StorageRuntime;
 use storage::events::dispatcher::EngineDispatcher;
 use storage::handlers::{
     AppState, copy_object, delete_object, delete_objects, get_object, head_object, list_buckets,
-    list_objects, move_object, presign_url, put_object, test_bucket, upload,
+    list_objects, move_object, presign_url, put_object, test_bucket, thumbnail, upload,
 };
+use storage::thumbnail::Thumbnails;
 use tokio::sync::RwLock;
 
 /// The engine as a provider worker sees it: `<worker>::storage::<op>` calls
@@ -67,7 +68,10 @@ async fn state_with(config: Value, engine: Engine) -> AppState {
 async fn runtime_with(config: Value, engine: Engine) -> (AppState, Arc<StorageRuntime>) {
     let state = AppState::new(HashMap::new()).with_caller(Arc::new(engine));
     let runtime = StorageRuntime::new(
-        Arc::new(EngineDispatcher::new(IIIClient::new("ws://127.0.0.1:1"))),
+        Arc::new(EngineDispatcher::new(
+            IIIClient::new("ws://127.0.0.1:1"),
+            state.latest.clone(),
+        )),
         &state,
         Arc::new(RwLock::new(HashSet::new())),
     );
@@ -626,6 +630,54 @@ async fn a_bucket_whose_worker_is_not_running_is_unavailable() {
         .await
         .unwrap();
     assert!(buckets.buckets.iter().all(|b| b.error.is_none()));
+}
+
+/// The provider contract does not say whether an object is encrypted with a
+/// key of its own, so the bytes are asked for before a kept thumbnail.
+#[tokio::test]
+async fn a_kept_thumbnail_is_not_for_who_can_no_longer_read_the_object() {
+    let provider = Arc::new(MemoryProvider::default());
+    let engine = Engine {
+        provider: provider.clone(),
+        worker: "drive",
+        copy: true,
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let state = state_with(
+        json!({ "buckets": { "drive": { "provider": "worker", "worker": "drive" } } }),
+        engine,
+    )
+    .await
+    .with_thumbnails(Thumbnails::new(folder.path().join("thumbnails")));
+    let mut picture = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(400, 200)
+        .write_to(&mut picture, image::ImageFormat::Png)
+        .unwrap();
+    put_object::handle(
+        &state,
+        req(json!({
+            "bucket": "drive", "key": "a.png", "content_type": "image/png",
+            "body_base64": B64.encode(picture.into_inner()),
+        })),
+    )
+    .await
+    .unwrap();
+    let ask = || thumbnail::handle(&state, req(json!({ "bucket": "drive", "key": "a.png" })));
+    let first = ask().await.unwrap();
+    assert_eq!((first.width, first.height), (400, 200));
+    provider.calls.lock().unwrap().clear();
+    assert_eq!(ask().await.unwrap(), first);
+    let calls = std::mem::take(&mut *provider.calls.lock().unwrap());
+    let asked: Vec<_> = calls
+        .iter()
+        .map(|(operation, call)| (operation.as_str(), &call["length"]))
+        .collect();
+    assert_eq!(
+        asked,
+        [("headObject", &json!(null)), ("getObject", &json!(1))]
+    );
+    *provider.refuse_reads.lock().unwrap() = true;
+    assert_eq!(code(&ask().await.unwrap_err()), "PROVIDER_AUTH_FAILED");
 }
 
 #[test]

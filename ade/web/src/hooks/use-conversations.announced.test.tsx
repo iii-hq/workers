@@ -2,8 +2,8 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { onComposerRefill } from '@/lib/composer-refills'
 import { getIiiClient } from '@/lib/iii-client'
+import { onDraftReplaced } from '@/lib/live-drafts'
 import { getSession, listSessions, setSessionDraft } from '@/lib/sessions/api'
 import {
   type SessionDirectoryHandlers,
@@ -77,7 +77,7 @@ beforeEach(async () => {
     new Promise((resolve) => (answer = resolve)),
   )
   vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
-  forget = onComposerRefill('copy', refill)
+  forget = onDraftReplaced('copy', refill)
   await act(async () => root.render(<Probe />))
   await pass(0)
   await act(async () =>

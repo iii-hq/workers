@@ -149,6 +149,7 @@ describe('the conversation', () => {
   const who: Who = {
     name: (id) => (id === 'user' ? 'You' : 'Tech Lead'),
     hue: () => 'purple',
+    person: () => false,
     asker: () => 'Backend Engineer',
   }
   const talk = (t: Ticket, unfolded: string[] = []) => conversation(t, COLUMNS, who, true, new Set(unfolded))

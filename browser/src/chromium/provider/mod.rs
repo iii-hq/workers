@@ -18,7 +18,8 @@
 //! header and environment values are never logged or shown: they may carry
 //! a licence key.
 //!
-//! Scrapling's browser tiers never ask the provider.
+//! Scrapling's browser tiers and `browser::render-html` never ask the
+//! provider.
 
 mod reply;
 mod status;
@@ -541,7 +542,7 @@ mod tests {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        let (url, served) = slow_server(archive, std::time::Duration::from_millis(600)).await;
+        let (url, served) = slow_server(archive, std::time::Duration::from_secs(3)).await;
         let mut reply = good_reply();
         reply["build"] = json!({
             "id": "slow-1", "url": url, "sha256": sha256,
@@ -560,6 +561,7 @@ mod tests {
             &fake,
             &provider(),
             true,
+            None,
             root.clone(),
             std::time::Duration::from_millis(50),
             crate::chromium::provided::Timings::default(),
@@ -572,6 +574,26 @@ mod tests {
             Some("install_pending"),
             "{status:?}"
         );
+        // A launch given up while it waits says so. Not a test of its own: the
+        // status is the whole process's.
+        let cancelled = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            status::prepare_with(
+                &fake,
+                &provider(),
+                true,
+                None,
+                root.clone(),
+                std::time::Duration::from_secs(60),
+                crate::chromium::provided::Timings::default(),
+            ),
+        )
+        .await;
+        assert!(cancelled.is_err());
+        let status = latest().unwrap();
+        assert_eq!(status.state, ProviderState::Failed, "{status:?}");
+        assert_eq!(status.code.as_deref(), Some("launch_cancelled"));
+        assert_eq!(status.build.as_deref(), Some("slow-1"));
         // The download went on: the next launch gets the build it installed.
         let launch = ask(&fake, &provider(), true).await.unwrap();
         let exe = crate::chromium::provided::ensure_with(

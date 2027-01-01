@@ -13,6 +13,8 @@
 //! draft, open questions and approvals, observers, budgets. Files stay as
 //! they are; both chats work in the same folder.
 
+mod mode;
+
 use std::collections::BTreeSet;
 
 use schemars::JsonSchema;
@@ -20,13 +22,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::ask_store::AskState;
-use crate::clients::session::{MetaPatch, SessionClient, SessionSummary};
+use crate::clients::session::{MetaPatch, SessionClient, SessionSummary, is_person_only};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn;
 use crate::functions::harnesses::{III, Route, resolve_route};
 use crate::functions::send::is_read_only;
 use crate::side_chat::{self, Base};
+use crate::stack::boxed;
 use crate::titles;
 use crate::types::message::AgentMessage;
 use crate::types::turn::{IdemRecord, TurnRecord};
@@ -114,6 +117,11 @@ fn title_of_copy(title: &str) -> String {
     }
 }
 
+/// Whether `title` is the name that the chat called `copy` was forked from.
+pub(crate) fn is_the_originals(copy: &str, title: &str) -> bool {
+    copy != title && title_of_copy(title) == copy
+}
+
 pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, HarnessError> {
     let from = req.session_id.trim();
     if from.is_empty() {
@@ -133,9 +141,13 @@ pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, Harne
         Some(_) => Some(deps.locks.guard(&format!("fork:{from}")).await),
         None => None,
     };
+    // The record is written before the copy is let go, so it alone doesn't say that
+    // the copy can go on.
     if let Some(key) = &key
         && let Some(made) = crate::state::get_idem(&deps.iii, key, timeout).await?
         && let Some(meta) = record_of(&session, &made.session_id).await?
+        && meta["forked_from"] == from
+        && crate::functions::delete_session_tree::is_free(deps, &made.session_id).await?
     {
         return Ok(ForkResponse {
             session_id: made.session_id,
@@ -199,15 +211,17 @@ pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, Harne
         ));
     }
     let (copy, _, _unready) =
-        side_chat::copy_session(deps, from, harness, &end, &title, draft.as_deref()).await?;
+        side_chat::copy_session(deps, from, harness, &end.entry_id, &title, draft.as_deref())
+            .await?;
     let made = async {
         let meta = ready(deps, &session, &original, base, &copy, &end, provisional).await?;
+        boxed(|| mode::keep(deps, from, &copy)).await?;
         // A copy its key doesn't lead to would be made twice.
         if let Some(key) = &key {
             let made = IdemRecord {
                 session_id: copy.clone(),
                 turn_id: String::new(),
-                entry_id: end.clone(),
+                entry_id: end.entry_id.clone(),
                 ts: AgentMessage::now_ms(),
                 person: false,
             };
@@ -234,11 +248,17 @@ pub(crate) fn wrote(running: Option<&str>, entry_id: &str) -> bool {
     running.is_some_and(|turn_id| entry_id.starts_with(&format!("e_{turn_id}_")))
 }
 
-/// Whether `entry` is of the turn `turn_id`, by its id or, for a worker that
-/// names its entries otherwise, by what it says of itself.
+/// Whether `entry` is of the turn `turn_id`: what it says of itself counts, and
+/// only for an entry that names none the turn that its id is named after.
 fn is_of(turn_id: &str, entry: &Value) -> bool {
-    let entry_id = entry["entry_id"].as_str().unwrap_or_default();
-    wrote(Some(turn_id), entry_id) || entry["origin"]["turn_id"] == turn_id
+    let named = entry["origin"]["turn_id"].as_str();
+    match named.filter(|of| !of.is_empty()) {
+        Some(of) => of == turn_id,
+        None => wrote(
+            Some(turn_id),
+            entry["entry_id"].as_str().unwrap_or_default(),
+        ),
+    }
 }
 
 /// What of the chat isn't finished, so that no copy may hold it.
@@ -269,6 +289,14 @@ impl Unfinished {
     }
 }
 
+/// The last entry of a copy.
+struct End {
+    entry_id: String,
+    /// It is written to its end and nothing comes after it, so an agent's own
+    /// session holds the same.
+    whole: bool,
+}
+
 /// Where the copy is cut, with the turn it goes on from. Read again when a
 /// turn began or ended meanwhile: its first words would pass for a reply.
 async fn cut(
@@ -276,14 +304,15 @@ async fn cut(
     session: &SessionClient,
     id: &str,
     wanted: Option<&str>,
-) -> Result<(Option<Base>, String), HarnessError> {
+) -> Result<(Option<Base>, End), HarnessError> {
     let (_, mut unfinished) = state_of(deps, id).await?;
     for _ in 0..3 {
         let reply = reply(session, id, wanted, &unfinished).await?;
         let end = end_of(session, id, &reply).await?;
         let (base, now) = state_of(deps, id).await?;
         if now == unfinished {
-            return Ok((base, end));
+            let whole = end.whole && now.running.is_none();
+            return Ok((base, End { whole, ..end }));
         }
         unfinished = now;
     }
@@ -374,7 +403,8 @@ async fn reply(
                 found = None;
                 continue;
             }
-            let is_reply = entry["message"]["role"] == "assistant";
+            // A card for the person alone is no reply: no agent knows of it.
+            let is_reply = entry["message"]["role"] == "assistant" && !is_person_only(entry);
             if named && !is_reply {
                 return Err(refused(
                     "cannot_fork",
@@ -416,23 +446,49 @@ async fn reply(
 
 /// The last result of the calls `reply` made, else `reply`: a turn that was
 /// stopped or failed ends with them, and without them the copy would hold
-/// calls nothing answered. `usage` leaves out what the results say.
-async fn end_of(session: &SessionClient, id: &str, reply: &str) -> Result<String, HarnessError> {
-    let after = session
+/// calls nothing answered.
+async fn end_of(session: &SessionClient, id: &str, reply: &str) -> Result<End, HarnessError> {
+    // An agent can speak after its turn, with nothing running: what it still writes
+    // is longer there than in the copy.
+    let written = session
         .call_raw(
-            "session::messages",
-            json!({ "session_id": id, "after_entry_id": reply, "limit": 500,
-                    "include_custom": false, "content": "usage" }),
+            "session::get-message",
+            json!({ "session_id": id, "entry_id": reply, "include_image_data": false }),
         )
         .await?;
-    let results = after["messages"].as_array().into_iter().flatten();
-    let last = results
+    let written = written["entry"]["message"]["streaming"] != true;
+    let (mut last, mut seen) = (reply.to_string(), reply.to_string());
+    for _ in 0..PAGES {
+        // Whole entries: the short form leaves out whom an entry is for.
+        let page = session
+            .call_raw(
+                "session::messages",
+                json!({ "session_id": id, "after_entry_id": seen, "limit": 20,
+                        "include_custom": false, "include_image_data": false }),
+            )
+            .await?;
+        let entries: Vec<&Value> = page["messages"].as_array().into_iter().flatten().collect();
         // A session-manager that predates it may list records too.
-        .filter(|entry| !entry["message"].is_null())
-        .take_while(|entry| entry["message"]["role"] == "function_result")
-        .last()
-        .and_then(|entry| entry["entry_id"].as_str());
-    Ok(last.unwrap_or(reply).to_string())
+        let counts = |entry: &&&Value| !entry["message"].is_null() && !is_person_only(entry);
+        for entry in entries.iter().filter(counts) {
+            if entry["message"]["role"] != "function_result" {
+                let whole = false;
+                return Ok(End {
+                    entry_id: last,
+                    whole,
+                });
+            }
+            last = entry["entry_id"].as_str().unwrap_or(&last).to_string();
+        }
+        match entries.last().and_then(|entry| entry["entry_id"].as_str()) {
+            Some(newest) if newest != seen => seen = newest.to_string(),
+            _ => break,
+        }
+    }
+    Ok(End {
+        entry_id: last,
+        whole: written,
+    })
 }
 
 /// Make the copied session a chat of its own that can go on; its record.
@@ -442,7 +498,7 @@ async fn ready(
     original: &SessionSummary,
     base: Option<&Base>,
     copy: &str,
-    end: &str,
+    end: &End,
     provisional: bool,
 ) -> Result<Value, HarnessError> {
     let mut patch = MetaPatch {
@@ -456,7 +512,7 @@ async fn ready(
                 depth: 0,
                 ..TurnRecord::clone(last)
             };
-            side_chat::seed_turn(deps, &last, copy, end).await?;
+            side_chat::seed_turn(deps, &last, copy, &end.entry_id).await?;
             // It says of itself that it only reads, as a side chat does.
             let said = original.meta_str(side_chat::HELD_TO_READS);
             if last.options.keeps_to_folder() && said == Some(original.session_id.as_str()) {
@@ -469,7 +525,11 @@ async fn ready(
             if let Some(last) = last {
                 ext_turn::seed_copy(deps, last, copy).await?;
             }
-            side_chat::fork_in_worker(deps, target, &original.session_id, copy).await?;
+            let mut known = json!({ "entry_id": end.entry_id });
+            if let Some(turn_id) = base.and_then(Base::last_turn).filter(|_| end.whole) {
+                known["last_turn_id"] = json!(turn_id);
+            }
+            side_chat::fork_in_worker(deps, target, &original.session_id, copy, known).await?;
             // The agent may name it; iii would name it after its first
             // message, which is the original's.
             if provisional {
@@ -513,5 +573,20 @@ mod tests {
         assert!(!wrote(Some("t_1"), "e_t_10_0_assistant"));
         assert!(!wrote(Some("t_1"), "e_u1"));
         assert!(!wrote(None, "e_t_1_0_assistant"));
+    }
+
+    #[test]
+    fn what_an_entry_says_of_its_turn_counts_before_its_id() {
+        let entry = |id: &str, origin: Value| json!({ "entry_id": id, "origin": origin });
+        let by_id = entry("e_t_1_0_assistant", Value::Null);
+        assert!(is_of("t_1", &by_id));
+        assert!(!is_of("t_2", &by_id));
+        let says = entry("e_t_1_0_assistant", json!({ "turn_id": "t_2" }));
+        assert!(!is_of("t_1", &says));
+        assert!(is_of("t_2", &says));
+        assert!(is_of("t_3", &entry("cc_1", json!({ "turn_id": "t_3" }))));
+        for none in [json!({ "turn_id": "" }), json!({ "turn_id": 7 }), json!({})] {
+            assert!(is_of("t_1", &entry("e_t_1_0_assistant", none)));
+        }
     }
 }

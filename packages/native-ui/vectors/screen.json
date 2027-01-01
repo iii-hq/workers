@@ -1,0 +1,1227 @@
+{
+  "drags": [
+    {
+      "name": "up",
+      "slop": 8,
+      "path": [[0, [200, 600]], [20, [200, 590]], [40, [200, 580]], [60, [200, 560]], [80, [200, 500]], [100]],
+      "says": [[40, "up"]]
+    },
+    {
+      "name": "down",
+      "slop": 8,
+      "path": [[0, [200, 300]], [20, [200, 310]], [40, [200, 320]], [60, [200, 340]], [80, [200, 400]], [100]],
+      "says": [[40, "down"]]
+    },
+    {
+      "name": "16 dp to the dot",
+      "slop": 8,
+      "path": [[0, [200, 600]], [20, [200, 591]], [40, [200, 584]], [60]],
+      "says": [[40, "up"]]
+    },
+    {
+      "name": "less than 16 dp says nothing",
+      "slop": 8,
+      "path": [[0, [200, 600]], [20, [200, 591]], [40, [200, 585]], [60]],
+      "says": []
+    },
+    {
+      "name": "one jump past both",
+      "slop": 8,
+      "path": [[0, [200, 600]], [20, [200, 540]], [40]],
+      "says": [[20, "up"]]
+    },
+    {
+      "name": "back by 16 from the farthest, not from where it said its way",
+      "slop": 8,
+      "path": [
+        [0, [200, 600]],
+        [20, [200, 580]],
+        [40, [200, 500]],
+        [60, [200, 480]],
+        [80, [200, 495]],
+        [100, [200, 496]],
+        [120, [200, 520]],
+        [140]
+      ],
+      "says": [[20, "up"], [100, "down"]]
+    },
+    {
+      "name": "back by less, again and again",
+      "slop": 8,
+      "path": [
+        [0, [200, 600]],
+        [20, [200, 500]],
+        [40, [200, 515]],
+        [60, [200, 500]],
+        [80, [200, 515]],
+        [100, [200, 480]],
+        [120, [200, 495]],
+        [140, [200, 470]],
+        [160]
+      ],
+      "says": [[20, "up"]]
+    },
+    {
+      "name": "up, down and up in one gesture",
+      "slop": 8,
+      "path": [
+        [0, [200, 600]],
+        [20, [200, 560]],
+        [40, [200, 500]],
+        [60, [200, 520]],
+        [80, [200, 560]],
+        [100, [200, 550]],
+        [120, [200, 544]],
+        [140, [200, 500]],
+        [160]
+      ],
+      "says": [[20, "up"], [60, "down"], [120, "up"]]
+    },
+    {
+      "name": "the farthest counts between two points of the same way",
+      "slop": 8,
+      "path": [
+        [0, [200, 600]],
+        [20, [200, 580]],
+        [40, [200, 570]],
+        [60, [200, 560]],
+        [80, [200, 575]],
+        [100, [200, 577]],
+        [120]
+      ],
+      "says": [[20, "up"], [100, "down"]]
+    },
+    {
+      "name": "a little up, then down: from where it came down",
+      "slop": 8,
+      "path": [
+        [0, [200, 600]],
+        [20, [200, 588]],
+        [40, [200, 600]],
+        [60, [200, 612]],
+        [80, [200, 615]],
+        [100, [200, 616]],
+        [120, [200, 640]],
+        [140]
+      ],
+      "says": [[100, "down"]]
+    },
+    {
+      "name": "sideways first: nothing to its end",
+      "slop": 8,
+      "path": [[0, [200, 600]], [20, [209, 600]], [40, [260, 600]], [60, [260, 500]], [80, [260, 300]], [100]],
+      "says": []
+    },
+    {
+      "name": "as far sideways as up: no scroll",
+      "slop": 8,
+      "path": [[0, [200, 600]], [20, [207, 593]], [40, [207, 500]], [60, [207, 400]], [80]],
+      "says": []
+    },
+    {
+      "name": "up, and a little sideways",
+      "slop": 8,
+      "path": [[0, [200, 600]], [20, [205, 592]], [40, [208, 580]], [60, [240, 560]], [80]],
+      "says": [[40, "up"]]
+    },
+    {
+      "name": "sideways after it began: still a scroll",
+      "slop": 8,
+      "path": [[0, [200, 600]], [20, [200, 580]], [40, [320, 578]], [60, [320, 595]], [80, [320, 620]], [100]],
+      "says": [[20, "up"], [60, "down"]]
+    },
+    {
+      "name": "sideways within the slop, then up",
+      "slop": 8,
+      "path": [[0, [200, 600]], [20, [206, 600]], [40, [206, 594]], [60, [206, 580]], [80]],
+      "says": []
+    },
+    {
+      "name": "a slop wider than 16 dp",
+      "slop": 24,
+      "path": [[0, [200, 600]], [20, [200, 582]], [40, [200, 581]], [60, [200, 575]], [80]],
+      "says": [[60, "up"]]
+    },
+    {
+      "name": "past a wide slop, the way at once",
+      "slop": 24,
+      "path": [[0, [200, 600]], [20, [200, 582]], [40, [200, 575]], [60, [200, 560]], [80]],
+      "says": [[40, "up"]]
+    },
+    {
+      "name": "the next gesture says its first way again",
+      "slop": 8,
+      "path": [
+        [0, [200, 600]],
+        [20, [200, 560]],
+        [40, [200, 500]],
+        [60],
+        [400, [200, 600]],
+        [420, [200, 560]],
+        [440, [200, 500]],
+        [460]
+      ],
+      "says": [[20, "up"], [420, "up"]]
+    },
+    {
+      "name": "two gestures, two ways",
+      "slop": 8,
+      "path": [
+        [0, [200, 600]],
+        [20, [200, 560]],
+        [40, [200, 500]],
+        [60],
+        [400, [200, 300]],
+        [420, [200, 340]],
+        [440, [200, 400]],
+        [460]
+      ],
+      "says": [[20, "up"], [420, "down"]]
+    },
+    {
+      "name": "one that ends before it says a way changes nothing",
+      "slop": 8,
+      "path": [[0, [200, 600]], [20, [200, 560]], [40], [400, [200, 600]], [420, [200, 590]], [440]],
+      "says": [[20, "up"]]
+    },
+    {
+      "name": "a second finger: nothing from then on, also when it is off again",
+      "slop": 8,
+      "path": [
+        [0, [200, 600]],
+        [20, [200, 590]],
+        [40, [200, 580]],
+        [60, [200, 570], [260, 600]],
+        [80, [200, 620], [260, 600]],
+        [100, [200, 640]],
+        [120, [200, 700]],
+        [140, [200, 600]],
+        [160]
+      ],
+      "says": [[40, "up"]]
+    },
+    {
+      "name": "a second finger before the first says its way",
+      "slop": 8,
+      "path": [
+        [0, [200, 600]],
+        [20, [200, 595]],
+        [40, [200, 594], [260, 600]],
+        [60, [200, 560], [260, 566]],
+        [80, [200, 500]],
+        [100]
+      ],
+      "says": []
+    },
+    {
+      "name": "two at once",
+      "slop": 8,
+      "path": [[0, [200, 600], [260, 600]], [20, [200, 560], [260, 560]], [40, [200, 500], [260, 500]], [60]],
+      "says": []
+    },
+    {
+      "name": "after a long press",
+      "slop": 8,
+      "hold": 500,
+      "path": [[0, [200, 600]], [300, [200, 602]], [700, [200, 580]], [720, [200, 500]], [740]],
+      "says": []
+    },
+    {
+      "name": "nobody listens to a long press",
+      "slop": 8,
+      "path": [[0, [200, 600]], [300, [200, 602]], [700, [200, 580]], [720, [200, 500]], [740]],
+      "says": [[700, "up"]]
+    },
+    {
+      "name": "a scroll that rests is no long press",
+      "slop": 8,
+      "hold": 500,
+      "path": [[0, [200, 600]], [100, [200, 580]], [900, [200, 580]], [920, [200, 600]], [940]],
+      "says": [[100, "up"], [920, "down"]]
+    }
+  ],
+  "feet": [
+    {
+      "name": "a bar",
+      "foot": 64,
+      "height": 700,
+      "is": 64
+    },
+    {
+      "name": "half of the node at most",
+      "foot": 500,
+      "height": 700,
+      "is": 350
+    },
+    {
+      "name": "exactly half",
+      "foot": 350,
+      "height": 700,
+      "is": 350
+    },
+    {
+      "name": "none",
+      "foot": 0,
+      "height": 700,
+      "is": 0
+    },
+    {
+      "name": "below 0",
+      "foot": -40,
+      "height": 700,
+      "is": 0
+    },
+    {
+      "name": "no number",
+      "foot": "64",
+      "height": 700,
+      "is": 0
+    },
+    {
+      "name": "nothing",
+      "foot": null,
+      "height": 700,
+      "is": 0
+    },
+    {
+      "name": "in a node that is lower than two of it",
+      "foot": 64,
+      "height": 100,
+      "is": 50
+    }
+  ],
+  "rows": [
+    {
+      "name": "a page that fills its box",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": null,
+      "place": {
+        "row": 1151,
+        "pixels": [0, 719],
+        "at": [0, 360]
+      }
+    },
+    {
+      "name": "one with a pixel to a dp",
+      "box": [360, 576],
+      "picture": [360, 576],
+      "region": null,
+      "place": {
+        "row": 575,
+        "pixels": [0, 359],
+        "at": [0, 360]
+      }
+    },
+    {
+      "name": "bars above and below: none",
+      "box": [360, 576],
+      "picture": [1280, 800],
+      "region": null,
+      "place": null
+    },
+    {
+      "name": "1 dp of ground under it still counts",
+      "box": [400, 302],
+      "picture": [800, 600],
+      "region": null,
+      "place": {
+        "row": 599,
+        "pixels": [0, 799],
+        "at": [0, 400]
+      }
+    },
+    {
+      "name": "more than that: none",
+      "box": [400, 304],
+      "picture": [800, 600],
+      "region": null,
+      "place": null
+    },
+    {
+      "name": "bars on both sides: as wide as the page",
+      "box": [800, 576],
+      "picture": [720, 1152],
+      "region": null,
+      "place": {
+        "row": 1151,
+        "pixels": [0, 719],
+        "at": [220, 580]
+      }
+    },
+    {
+      "name": "enlarged, its middle in view",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": [0.25, 0.25, 0.5, 0.5],
+      "place": {
+        "row": 863,
+        "pixels": [180, 539],
+        "at": [0, 360]
+      }
+    },
+    {
+      "name": "enlarged, its end in view",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": [0.5, 0.5, 0.5, 0.5],
+      "place": {
+        "row": 1151,
+        "pixels": [360, 719],
+        "at": [0, 360]
+      }
+    },
+    {
+      "name": "enlarged, its beginning in view",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": [0, 0, 0.5, 0.5],
+      "place": {
+        "row": 575,
+        "pixels": [0, 359],
+        "at": [0, 360]
+      }
+    },
+    {
+      "name": "a wide page enlarged until it reaches the end",
+      "box": [360, 540],
+      "picture": [1200, 800],
+      "region": [0, 0, 0.25, 1],
+      "place": {
+        "row": 799,
+        "pixels": [0, 533],
+        "at": [0, 360]
+      }
+    },
+    {
+      "name": "a wide page enlarged, and not enough",
+      "box": [360, 540],
+      "picture": [1200, 800],
+      "region": [0, 0, 0.8, 1],
+      "place": null
+    },
+    {
+      "name": "part of a pixel in view is that pixel",
+      "box": [300, 300],
+      "picture": [100, 100],
+      "region": [0.105, 0.105, 0.5, 0.5],
+      "place": {
+        "row": 60,
+        "pixels": [10, 60],
+        "at": [0, 300]
+      }
+    }
+  ],
+  "inks": [
+    {
+      "name": "one colour",
+      "pixels": ["#f4f4f0", "#f4f4f0", "#f4f4f0", "#f4f4f0", "#f4f4f0", "#f4f4f0", "#f4f4f0", "#f4f4f0"],
+      "colours": ["#f4f4f0", "#f4f4f0", "#f4f4f0", "#f4f4f0", "#f4f4f0", "#f4f4f0", "#f4f4f0", "#f4f4f0"],
+      "drawn": [
+        [0, "#f4f4f0"],
+        [0.0625, "#f4f4f0"],
+        [0.125, "#f4f4f0"],
+        [0.3, "#f4f4f0"],
+        [0.5, "#f4f4f0"],
+        [0.8, "#f4f4f0"],
+        [0.9375, "#f4f4f0"],
+        [1, "#f4f4f0"]
+      ]
+    },
+    {
+      "name": "a pixel to a part",
+      "pixels": ["#e63c3c", "#e68c3c", "#dcd246", "#5ac85a", "#46bec8", "#4664dc", "#9650d2", "#e664aa"],
+      "colours": ["#e63c3c", "#e68c3c", "#dcd246", "#5ac85a", "#46bec8", "#4664dc", "#9650d2", "#e664aa"],
+      "drawn": [
+        [0, "#e63c3c"],
+        [0.0625, "#e63c3c"],
+        [0.125, "#e6643c"],
+        [0.3, "#ddcb45"],
+        [0.5, "#50c391"],
+        [0.8, "#8e52d3"],
+        [0.9375, "#e664aa"],
+        [1, "#e664aa"]
+      ]
+    },
+    {
+      "name": "three pixels to a part",
+      "pixels": [
+        "#e63c3c",
+        "#e63c3c",
+        "#e63c3c",
+        "#e68c3c",
+        "#e68c3c",
+        "#e68c3c",
+        "#dcd246",
+        "#dcd246",
+        "#dcd246",
+        "#5ac85a",
+        "#5ac85a",
+        "#5ac85a",
+        "#46bec8",
+        "#46bec8",
+        "#46bec8",
+        "#4664dc",
+        "#4664dc",
+        "#4664dc",
+        "#9650d2",
+        "#9650d2",
+        "#9650d2",
+        "#e664aa",
+        "#e664aa",
+        "#e664aa"
+      ],
+      "colours": ["#e63c3c", "#e68c3c", "#dcd246", "#5ac85a", "#46bec8", "#4664dc", "#9650d2", "#e664aa"],
+      "drawn": [
+        [0, "#e63c3c"],
+        [0.0625, "#e63c3c"],
+        [0.125, "#e6643c"],
+        [0.3, "#ddcb45"],
+        [0.5, "#50c391"],
+        [0.8, "#8e52d3"],
+        [0.9375, "#e664aa"],
+        [1, "#e664aa"]
+      ]
+    },
+    {
+      "name": "words on a page: neither the ground nor the ink",
+      "pixels": [
+        "#f4f4f0",
+        "#f4f4f0",
+        "#f4f4f0",
+        "#f4f4f0",
+        "#f4f4f0",
+        "#f4f4f0",
+        "#f4f4f0",
+        "#f4f4f0",
+        "#f4f4f0",
+        "#202124",
+        "#f4f4f0",
+        "#202124",
+        "#f4f4f0",
+        "#202124",
+        "#f4f4f0",
+        "#202124",
+        "#f4f4f0",
+        "#202124",
+        "#f4f4f0",
+        "#202124",
+        "#f4f4f0",
+        "#202124",
+        "#f4f4f0",
+        "#202124",
+        "#f4f4f0",
+        "#f4f4f0",
+        "#f4f4f0",
+        "#f4f4f0",
+        "#f4f4f0",
+        "#f4f4f0",
+        "#f4f4f0",
+        "#f4f4f0"
+      ],
+      "colours": ["#f4f4f0", "#f4f4f0", "#8a8b8a", "#8a8b8a", "#8a8b8a", "#8a8b8a", "#f4f4f0", "#f4f4f0"],
+      "drawn": [
+        [0, "#f4f4f0"],
+        [0.0625, "#f4f4f0"],
+        [0.125, "#f4f4f0"],
+        [0.3, "#959694"],
+        [0.5, "#8a8b8a"],
+        [0.8, "#e9eae6"],
+        [0.9375, "#f4f4f0"],
+        [1, "#f4f4f0"]
+      ]
+    },
+    {
+      "name": "black on the left, white on the right",
+      "pixels": [
+        "#000000",
+        "#000000",
+        "#000000",
+        "#000000",
+        "#000000",
+        "#000000",
+        "#000000",
+        "#000000",
+        "#ffffff",
+        "#ffffff",
+        "#ffffff",
+        "#ffffff",
+        "#ffffff",
+        "#ffffff",
+        "#ffffff",
+        "#ffffff"
+      ],
+      "colours": ["#000000", "#000000", "#000000", "#000000", "#ffffff", "#ffffff", "#ffffff", "#ffffff"],
+      "drawn": [
+        [0, "#000000"],
+        [0.0625, "#000000"],
+        [0.125, "#000000"],
+        [0.3, "#000000"],
+        [0.5, "#808080"],
+        [0.8, "#ffffff"],
+        [0.9375, "#ffffff"],
+        [1, "#ffffff"]
+      ]
+    },
+    {
+      "name": "the mean is of the numbers as they are written",
+      "pixels": [
+        "#ff0000",
+        "#00ff00",
+        "#ff0000",
+        "#00ff00",
+        "#ff0000",
+        "#00ff00",
+        "#ff0000",
+        "#00ff00",
+        "#ff0000",
+        "#00ff00",
+        "#ff0000",
+        "#00ff00",
+        "#ff0000",
+        "#00ff00",
+        "#ff0000",
+        "#00ff00"
+      ],
+      "colours": ["#808000", "#808000", "#808000", "#808000", "#808000", "#808000", "#808000", "#808000"],
+      "drawn": [
+        [0, "#808000"],
+        [0.0625, "#808000"],
+        [0.125, "#808000"],
+        [0.3, "#808000"],
+        [0.5, "#808000"],
+        [0.8, "#808000"],
+        [0.9375, "#808000"],
+        [1, "#808000"]
+      ]
+    },
+    {
+      "name": "fewer pixels than parts",
+      "pixels": ["#202124", "#f4f4f0"],
+      "colours": ["#202124", "#202124", "#202124", "#202124", "#f4f4f0", "#f4f4f0", "#f4f4f0", "#f4f4f0"],
+      "drawn": [
+        [0, "#202124"],
+        [0.0625, "#202124"],
+        [0.125, "#202124"],
+        [0.3, "#202124"],
+        [0.5, "#8a8b8a"],
+        [0.8, "#f4f4f0"],
+        [0.9375, "#f4f4f0"],
+        [1, "#f4f4f0"]
+      ]
+    },
+    {
+      "name": "one pixel",
+      "pixels": ["#4664dc"],
+      "colours": ["#4664dc", "#4664dc", "#4664dc", "#4664dc", "#4664dc", "#4664dc", "#4664dc", "#4664dc"],
+      "drawn": [
+        [0, "#4664dc"],
+        [0.0625, "#4664dc"],
+        [0.125, "#4664dc"],
+        [0.3, "#4664dc"],
+        [0.5, "#4664dc"],
+        [0.8, "#4664dc"],
+        [0.9375, "#4664dc"],
+        [1, "#4664dc"]
+      ]
+    },
+    {
+      "name": "as many as eight doesn't divide",
+      "pixels": [
+        "#000000",
+        "#000000",
+        "#000000",
+        "#000000",
+        "#000000",
+        "#000000",
+        "#c0c0c0",
+        "#c0c0c0",
+        "#c0c0c0",
+        "#c0c0c0",
+        "#c0c0c0",
+        "#c0c0c0"
+      ],
+      "colours": ["#000000", "#000000", "#000000", "#000000", "#c0c0c0", "#c0c0c0", "#c0c0c0", "#c0c0c0"],
+      "drawn": [
+        [0, "#000000"],
+        [0.0625, "#000000"],
+        [0.125, "#000000"],
+        [0.3, "#000000"],
+        [0.5, "#606060"],
+        [0.8, "#c0c0c0"],
+        [0.9375, "#c0c0c0"],
+        [1, "#c0c0c0"]
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "name": "a page at rest",
+      "news": [0],
+      "reads": [0]
+    },
+    {
+      "name": "one picture long after another",
+      "news": [0, 1000, 5000],
+      "reads": [0, 1000, 5000]
+    },
+    {
+      "name": "30 a second, and what came last",
+      "news": [0, 33, 66, 99, 132, 165, 198, 231, 264, 297, 330, 363, 396, 429, 462, 495, 528, 561, 594],
+      "reads": [0, 250, 500, 750]
+    },
+    {
+      "name": "60 a second",
+      "news": [0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288],
+      "reads": [0, 250, 500]
+    },
+    {
+      "name": "two at once",
+      "news": [0, 3],
+      "reads": [0, 250]
+    },
+    {
+      "name": "one while the next reading waits",
+      "news": [0, 100, 200],
+      "reads": [0, 250]
+    },
+    {
+      "name": "as slow as it reads",
+      "news": [0, 260, 520, 780],
+      "reads": [0, 260, 520, 780]
+    },
+    {
+      "name": "a little faster",
+      "news": [0, 240, 480, 720],
+      "reads": [0, 250, 500, 750]
+    },
+    {
+      "name": "a rest between two moves",
+      "news": [0, 40, 80, 900, 940],
+      "reads": [0, 250, 900, 1150]
+    }
+  ],
+  "marks": [
+    {
+      "name": "a button",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": null,
+      "mark": [0.25, 0.5, 0.5, 0.125],
+      "part": [0.25, 0.5, 0.5, 0.125],
+      "line": [87, 285, 186, 78],
+      "open": false
+    },
+    {
+      "name": "the whole picture",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": null,
+      "mark": [0, 0, 1, 1],
+      "part": [0, 0, 1, 1],
+      "line": [-3, -3, 366, 582],
+      "open": false
+    },
+    {
+      "name": "between bars",
+      "box": [400, 600],
+      "picture": [1200, 900],
+      "region": null,
+      "mark": [0.5, 0.5, 0.25, 0.25],
+      "part": [0.5, 0.5, 0.25, 0.25],
+      "line": [197, 297, 106, 81],
+      "open": false
+    },
+    {
+      "name": "past the right and the end: cut",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": null,
+      "mark": [0.75, 0.875, 0.5, 0.5],
+      "part": [0.75, 0.875, 0.25, 0.125],
+      "line": [267, 501, 96, 78],
+      "open": false
+    },
+    {
+      "name": "past the left and the top: cut",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": null,
+      "mark": [-0.25, -0.5, 0.5, 0.75],
+      "part": [0, 0, 0.25, 0.25],
+      "line": [-3, -3, 96, 150],
+      "open": false
+    },
+    {
+      "name": "enlarged: the line is as far from it as before",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": [0.25, 0.25, 0.5, 0.5],
+      "mark": [0.375, 0.375, 0.25, 0.125],
+      "part": [0.375, 0.375, 0.25, 0.125],
+      "line": [87, 141, 186, 150],
+      "open": false
+    },
+    {
+      "name": "enlarged, and cut by the end of the box: open",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": [0.25, 0.25, 0.5, 0.5],
+      "mark": [0.375, 0.625, 0.25, 0.25],
+      "part": [0.375, 0.625, 0.25, 0.25],
+      "line": [87, 429, 186, 294],
+      "open": true
+    },
+    {
+      "name": "at the end of the picture: not open",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": null,
+      "mark": [0.25, 0.875, 0.5, 0.125],
+      "part": [0.25, 0.875, 0.5, 0.125],
+      "line": [87, 501, 186, 78],
+      "open": false
+    },
+    {
+      "name": "out of view, still a mark",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": [0, 0, 0.5, 0.5],
+      "mark": [0.75, 0.75, 0.125, 0.125],
+      "part": [0.75, 0.75, 0.125, 0.125],
+      "line": [537, 861, 96, 150],
+      "open": true
+    },
+    {
+      "name": "no width",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": null,
+      "mark": [0.5, 0.5, 0, 0.25],
+      "part": null
+    },
+    {
+      "name": "a height below 0",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": null,
+      "mark": [0.5, 0.5, 0.25, -0.25],
+      "part": null
+    },
+    {
+      "name": "all off the right",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": null,
+      "mark": [1, 0.5, 0.25, 0.25],
+      "part": null
+    },
+    {
+      "name": "all above",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": null,
+      "mark": [0.25, -0.5, 0.25, 0.5],
+      "part": null
+    },
+    {
+      "name": "three numbers",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": null,
+      "mark": [0.25, 0.25, 0.5],
+      "part": null
+    },
+    {
+      "name": "five numbers",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": null,
+      "mark": [0.25, 0.25, 0.5, 0.5, 1],
+      "part": null
+    },
+    {
+      "name": "a word among them",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": null,
+      "mark": [0.25, 0.25, "0.5", 0.5],
+      "part": null
+    },
+    {
+      "name": "null among them",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": null,
+      "mark": [0.25, null, 0.5, 0.5],
+      "part": null
+    },
+    {
+      "name": "an object",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": null,
+      "mark": {
+        "x": 0.25,
+        "y": 0.25,
+        "w": 0.5,
+        "h": 0.5
+      },
+      "part": null
+    },
+    {
+      "name": "a string",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": null,
+      "mark": "0.25,0.25,0.5,0.5",
+      "part": null
+    },
+    {
+      "name": "nothing",
+      "box": [360, 576],
+      "picture": [720, 1152],
+      "region": null,
+      "mark": null,
+      "part": null
+    }
+  ],
+  "sights": [
+    {
+      "name": "in view from the first",
+      "steps": [
+        {
+          "t": 0,
+          "box": [0, 100, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": true
+        }
+      ],
+      "runs": [[0, true]]
+    },
+    {
+      "name": "a row that peeks in",
+      "steps": [
+        {
+          "t": 0,
+          "box": [0, 790, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": true
+        }
+      ],
+      "runs": [[0, true]]
+    },
+    {
+      "name": "the row under the edge",
+      "steps": [
+        {
+          "t": 0,
+          "box": [0, 810, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": true
+        }
+      ],
+      "runs": [[0, true]]
+    },
+    {
+      "name": "120 dp under the edge",
+      "steps": [
+        {
+          "t": 0,
+          "box": [0, 920, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": true
+        }
+      ],
+      "runs": [[0, true]]
+    },
+    {
+      "name": "farther: it never starts",
+      "steps": [
+        {
+          "t": 0,
+          "box": [0, 921, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": false
+        }
+      ],
+      "runs": []
+    },
+    {
+      "name": "120 dp over the list, not over the window",
+      "steps": [
+        {
+          "t": 0,
+          "box": [0, -260, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": true
+        }
+      ],
+      "runs": [[0, true]]
+    },
+    {
+      "name": "and farther",
+      "steps": [
+        {
+          "t": 0,
+          "box": [0, -261, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": false
+        }
+      ],
+      "runs": []
+    },
+    {
+      "name": "it comes near, and goes",
+      "steps": [
+        {
+          "t": 0,
+          "box": [0, 1400, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": false
+        },
+        {
+          "t": 100,
+          "box": [0, 1000, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": false
+        },
+        {
+          "t": 200,
+          "box": [0, 900, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": true
+        },
+        {
+          "t": 600,
+          "box": [0, 300, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": true
+        },
+        {
+          "t": 700,
+          "box": [0, -300, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": false
+        },
+        {
+          "t": 2000,
+          "box": [0, -900, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": false
+        }
+      ],
+      "runs": [[200, true], [950, false]]
+    },
+    {
+      "name": "past and back within 250 ms: it never stopped",
+      "steps": [
+        {
+          "t": 0,
+          "box": [0, 300, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": true
+        },
+        {
+          "t": 1000,
+          "box": [0, -400, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": false
+        },
+        {
+          "t": 1200,
+          "box": [0, -100, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": true
+        },
+        {
+          "t": 3000,
+          "box": [0, -100, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": true
+        }
+      ],
+      "runs": [[0, true]]
+    },
+    {
+      "name": "past and back after that",
+      "steps": [
+        {
+          "t": 0,
+          "box": [0, 300, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": true
+        },
+        {
+          "t": 1000,
+          "box": [0, -400, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": false
+        },
+        {
+          "t": 1300,
+          "box": [0, -100, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": true
+        }
+      ],
+      "runs": [[0, true], [1250, false], [1300, true]]
+    },
+    {
+      "name": "the 250 ms are from when it left, whatever moves meanwhile",
+      "steps": [
+        {
+          "t": 0,
+          "box": [0, 300, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": true
+        },
+        {
+          "t": 1000,
+          "box": [0, -300, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": false
+        },
+        {
+          "t": 1100,
+          "box": [0, -400, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": false
+        },
+        {
+          "t": 1200,
+          "box": [0, -500, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": false
+        },
+        {
+          "t": 1300,
+          "box": [0, -600, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": false
+        }
+      ],
+      "runs": [[0, true], [1250, false]]
+    },
+    {
+      "name": "no scroller: the window alone",
+      "steps": [
+        {
+          "t": 0,
+          "box": [0, 700, 175, 200],
+          "within": [[0, 0, 360, 800]],
+          "near": true
+        },
+        {
+          "t": 500,
+          "box": [0, 921, 175, 200],
+          "within": [[0, 0, 360, 800]],
+          "near": false
+        }
+      ],
+      "runs": [[0, true], [750, false]]
+    },
+    {
+      "name": "a row that goes sideways in the list",
+      "steps": [
+        {
+          "t": 0,
+          "box": [170, 100, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740], [0, 100, 360, 200]],
+          "near": true
+        },
+        {
+          "t": 500,
+          "box": [481, 100, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740], [0, 100, 360, 200]],
+          "near": false
+        },
+        {
+          "t": 2000,
+          "box": [480, 100, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740], [0, 100, 360, 200]],
+          "near": true
+        }
+      ],
+      "runs": [[0, true], [750, false], [2000, true]]
+    },
+    {
+      "name": "in view of its row, and the row is out of the list",
+      "steps": [
+        {
+          "t": 0,
+          "box": [10, 1100, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740], [0, 1100, 360, 200]],
+          "near": false
+        }
+      ],
+      "runs": []
+    },
+    {
+      "name": "near on one side and far on the other",
+      "steps": [
+        {
+          "t": 0,
+          "box": [900, 850, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": false
+        }
+      ],
+      "runs": []
+    },
+    {
+      "name": "larger than what it is in",
+      "steps": [
+        {
+          "t": 0,
+          "box": [-100, -500, 900, 2400],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": true
+        }
+      ],
+      "runs": [[0, true]]
+    },
+    {
+      "name": "the window is made larger",
+      "steps": [
+        {
+          "t": 0,
+          "box": [700, 700, 175, 200],
+          "within": [[0, 0, 360, 800]],
+          "near": false
+        },
+        {
+          "t": 400,
+          "box": [700, 700, 175, 200],
+          "within": [[0, 0, 900, 800]],
+          "near": true
+        }
+      ],
+      "runs": [[400, true]]
+    },
+    {
+      "name": "back just before the 250 ms are over",
+      "steps": [
+        {
+          "t": 0,
+          "box": [0, 300, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": true
+        },
+        {
+          "t": 400,
+          "box": [0, 2000, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": false
+        },
+        {
+          "t": 640,
+          "box": [0, 810, 175, 200],
+          "within": [[0, 0, 360, 800], [0, 60, 360, 740]],
+          "near": true
+        }
+      ],
+      "runs": [[0, true]]
+    }
+  ]
+}

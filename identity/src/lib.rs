@@ -9,6 +9,7 @@
 pub mod client;
 pub mod config;
 pub mod configuration;
+pub mod door;
 pub mod functions;
 pub mod provider;
 pub mod team;

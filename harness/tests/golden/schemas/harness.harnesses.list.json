@@ -16,6 +16,11 @@
             "description": "Each turn runs on a Claude Code account (tmux's): the harness resolves it as it does for iii's `claude-code` turns (D139) and hands it to the worker as the turn's `account`, so the Chat's account controls, usage limit card and \"Continue in\" apply to the conversation.",
             "type": "boolean"
           },
+          "attachment_mentions": {
+            "default": false,
+            "description": "A message's words can hold `@attachment(id=\"…\")` where the person put a file, and its agent reads the file's name there. Without it an app leaves the token out of the words it sends.",
+            "type": "boolean"
+          },
           "attachments": {
             "default": false,
             "description": "Images and files attached to a message.",
@@ -23,7 +28,7 @@
           },
           "background": {
             "default": false,
-            "description": "The conversation's background shells and monitors, in `<id>::background::list|read|stop|on-changed` with acp-client's wire (chat-harnesses H26): the Chat shows its background tray when the four are listed. This harness keeps the flag and passes it on; iii's own loop has none.",
+            "description": "The conversation's background shells and monitors, in `<id>::background::list|read|stop|on-changed` with acp-client's wire (chat-harnesses H26): the Chat shows its background tray when the four are listed. This harness keeps the flag and passes it on; iii's own are the jobs of `shell::exec_bg` ([`crate::background`]).",
             "type": "boolean"
           },
           "compact": {
@@ -43,7 +48,7 @@
           },
           "fork": {
             "default": false,
-            "description": "A copy of one of its chats (`session::fork`) goes on in it, knowing the messages up to there: its worker answers `<namespace>::harness::fork {session_id, from_session_id}`, called before the copy's first turn, with `{status: \"forked\"}` once the copy has what the worker keeps for the original, the options picked there among it. A harness that does not declare `side_chats` runs its side chats in such copies.",
+            "description": "A copy of one of its chats (`session::fork`) goes on in it, knowing the messages up to there: its worker answers `<namespace>::harness::fork {session_id, from_session_id}`, called before the copy's first turn, with `{status: \"forked\"}` once the copy has what the worker keeps for the original, the options picked there among it. `last_turn_id` comes with a copy of the whole chat: the original's last turn, up to which an agent that can copies its own session; `entry_id` is the original's entry the copy ends with, for one that can cut its session there. A harness that does not declare `side_chats` runs its side chats in such copies.",
             "type": "boolean"
           },
           "instructions": {

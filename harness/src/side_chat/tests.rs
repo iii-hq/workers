@@ -21,7 +21,7 @@ type OnFork = Box<dyn Fn(&str) + Send>;
 
 #[derive(Default)]
 pub(crate) struct Data {
-    state: BTreeMap<(String, String), Value>,
+    pub(crate) state: BTreeMap<(String, String), Value>,
     pub(crate) sessions: BTreeMap<String, Value>,
     pub(crate) entries: BTreeMap<String, Vec<Value>>,
     pub(crate) calls: Vec<(String, Value)>,
@@ -48,6 +48,23 @@ pub(crate) struct Data {
     pub(crate) allowed: BTreeMap<String, Value>,
     /// How many reads of a turn's record fail before one answers.
     pub(crate) unread_turns: usize,
+    /// How many `state::list` fail before one answers.
+    pub(crate) unread_lists: usize,
+    /// What approval-gate denies, whatever the conversation: a function, or
+    /// one of another namespace as `namespace/function`.
+    pub(crate) denied: std::collections::BTreeSet<String>,
+    /// What it lets every conversation call.
+    pub(crate) open: std::collections::BTreeSet<String>,
+    /// It answers what the harness can't read.
+    pub(crate) unread_verdicts: bool,
+    /// Its permission modes by chat, and under "default" a new chat's; unset, the
+    /// project has no gate.
+    pub(crate) modes: Option<BTreeMap<String, String>>,
+    /// Functions that never answer.
+    pub(crate) silent: std::collections::BTreeSet<String>,
+    /// The background jobs the shell worker has; `None`: it is not there, or
+    /// too old to answer.
+    pub(crate) shell: Option<Vec<Value>>,
 }
 
 impl Data {
@@ -102,6 +119,10 @@ impl Data {
             "state::delete" | "harness::state::delete" => {
                 self.state.remove(&(scope, key));
                 json!({})
+            }
+            "state::list" | "harness::state::list" if self.unread_lists > 0 => {
+                self.unread_lists -= 1;
+                return Err(("adapter_error".into(), "the store is away".into()));
             }
             "state::list" | "harness::state::list" => Value::Array(
                 self.state
@@ -245,7 +266,21 @@ impl Data {
                 let entries = self.entries.get(&sid).cloned().unwrap_or_default();
                 let after = &p["after_entry_id"];
                 let start = entries.iter().position(|e| e["entry_id"] == *after);
-                json!({ "messages": entries[start.map_or(0, |at| at + 1)..] })
+                let mut page = entries[start.map_or(0, |at| at + 1)..].to_vec();
+                // The short form says neither whom an entry is for nor who wrote it.
+                if p["content"] == "usage" {
+                    for entry in page.iter_mut().filter_map(Value::as_object_mut) {
+                        entry.remove("origin");
+                        entry.remove("sender");
+                    }
+                }
+                page.truncate(p["limit"].as_u64().unwrap_or(50) as usize);
+                json!({ "messages": page })
+            }
+            "session::get-message" => {
+                let entries = self.entries.get(&sid).into_iter().flatten();
+                let entry = entries.clone().find(|e| e["entry_id"] == p["entry_id"]);
+                json!({ "entry": entry })
             }
             "session::append" => {
                 let now = self.tick();
@@ -331,12 +366,76 @@ impl Data {
                     }
                 }
             }
+            shell if shell.starts_with("shell::background::") => self.shell_answers(shell, p)?,
             READ => read_as_the_ide(p)?,
+            "approval::get-settings" | "approval::set-mode" if self.modes.is_none() => {
+                return Err(("function_not_found".into(), function.into()));
+            }
+            "approval::get-settings" => {
+                let modes = self.modes.as_ref().unwrap();
+                json!({ "settings": { "mode": modes.get(&sid).unwrap_or(&modes["default"]) } })
+            }
+            "approval::set-mode" => {
+                let mode = p["mode"].as_str().unwrap().to_string();
+                self.modes.as_mut().unwrap().insert(sid, mode);
+                json!({})
+            }
+            "approval::evaluate" if self.unread_verdicts => json!({}),
+            "approval::evaluate"
+                if {
+                    let [function, namespace] =
+                        ["function_id", "namespace"].map(|field| p[field].as_str().unwrap());
+                    let there = format!("{namespace}/{function}");
+                    self.denied.contains(function) || self.denied.contains(&there)
+                } =>
+            {
+                json!({ "verdict": "deny", "reason": "Permission denied by a rule." })
+            }
             // Its default mode, where the person left the asking to the limits.
-            "approval::evaluate" if p["limited"] == true => json!({ "verdict": "allow" }),
+            "approval::evaluate"
+                if p["limited"] == true
+                    || self.open.contains(p["function_id"].as_str().unwrap()) =>
+            {
+                json!({ "verdict": "allow" })
+            }
             "approval::evaluate" => json!({ "verdict": "needs_approval" }),
             _ => Value::Null,
         })
+    }
+}
+
+impl Data {
+    fn shell_answers(&self, function: &str, p: &Value) -> Result<Value, (String, String)> {
+        let jobs = self.shell.as_ref().ok_or((
+            "function_not_found".to_string(),
+            format!("Function {function} not found"),
+        ))?;
+        let mut asked = jobs.iter().filter(|job| {
+            let sessions = p["session_ids"].as_array().unwrap();
+            sessions.contains(&job["session_id"])
+        });
+        if function == "shell::background::list" {
+            return Ok(json!({ "jobs": asked.collect::<Vec<_>>(), "now_ms": 1 }));
+        }
+        let job = asked.find(|job| job["id"] == p["id"]).ok_or((
+            "S211".to_string(),
+            format!("no such background job: {}", p["id"]),
+        ))?;
+        let state = job["state"].as_str().unwrap();
+        match function {
+            "shell::background::read" => {
+                let from = p["after"].as_u64().unwrap_or(0);
+                Ok(
+                    json!({ "id": job["id"], "state": state, "exit_code": job["exit_code"],
+                    "rev": job["rev"], "from": from, "next": 8, "text": "one\ntwo\n",
+                    "more": false, "truncated": false }),
+                )
+            }
+            _ if ["running", "stopping"].contains(&state) => {
+                Ok(json!({ "id": job["id"], "state": "stopping", "via": "signal" }))
+            }
+            _ => Err(("S210".into(), format!("already ended ({state})"))),
+        }
     }
 }
 
@@ -468,7 +567,8 @@ impl Fake {
                     revision += 1;
                     // Events somebody observes, called through this engine so
                     // that it sees them.
-                    let seen = [RETURNED, NEEDS_YOU].contains(&request["id"].as_str().unwrap());
+                    let seen = [RETURNED, NEEDS_YOU, crate::background::ON_CHANGED_ID]
+                        .contains(&request["id"].as_str().unwrap());
                     let observers = seen.then(|| json!({ "id": "o_1", "target": "test::app" }));
                     let observers: Vec<_> = observers.into_iter().collect();
                     json!({ "type": "functionregistered", "id": request["id"],
@@ -481,7 +581,8 @@ impl Fake {
                             .lock()
                             .unwrap()
                             .rpc(function, &request["data"], &request["action"]);
-                    if request["invocation_id"].is_null() {
+                    let silent = shared.lock().unwrap().silent.contains(function);
+                    if request["invocation_id"].is_null() || silent {
                         continue;
                     }
                     let mut reply = json!({ "type": "invocationresult",
@@ -619,10 +720,37 @@ impl Fake {
         req["session_id"] = json!(session_id);
         send::handle(&self.deps, serde_json::from_value(req).unwrap()).await
     }
+
+    /// The last answer in `sid` failed and is tried again: the new turn.
+    pub(crate) async fn tried_again(&self, sid: &str) -> TurnRecord {
+        let mut failed = self.turn(sid).await.unwrap();
+        failed.status = TurnStatus::Failed;
+        self.put_turn(&failed).await;
+        let request = serde_json::from_value(json!({ "session_id": sid })).unwrap();
+        crate::accounts::retry(&self.deps, request).await.unwrap();
+        let turn = self.turn(sid).await.unwrap();
+        assert_ne!(turn.turn_id, failed.turn_id);
+        turn
+    }
 }
 
 pub(crate) fn code(error: &HarnessError) -> Option<String> {
     error.rejected_code()
+}
+
+// Prevents: a side chat forked at a card that shows another chat's message, an
+// entry its own reads leave out: it took the whole conversation for its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn open_does_not_fork_at_what_only_the_person_sees() {
+    let fake = Fake::with_conversation().await;
+    let card = json!({ "entry_id": "e_am_1_card", "message": assistant("a card"),
+        "origin": { "person_only": true } });
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.entries.get_mut(MAIN).unwrap().push(card);
+    }
+    fake.open().await;
+    assert_eq!(fake.calls_to("session::fork")[0]["entry_id"], "e_a2");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1098,6 +1226,27 @@ async fn close_deletes_an_empty_side_chat_and_keeps_one_with_messages() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn close_keeps_what_was_written_and_not_sent() {
+    let fake = Fake::with_conversation().await;
+    let file = json!([{ "attachment_id": "att_1", "name": "log.txt" }]);
+    for (key, value, deleted) in [
+        ("draft", json!("Why 5?"), false),
+        ("draft_attachments", file, false),
+        ("draft", json!("  "), true),
+        ("draft_attachments", json!([]), true),
+    ] {
+        let sid = fake.open().await.session_id;
+        {
+            let mut data = fake.data.lock().unwrap();
+            data.sessions.get_mut(&sid).unwrap()[key] = value.clone();
+        }
+        let request = SideChatRequest { session_id: sid };
+        let closed = close(&fake.deps, request).await.unwrap();
+        assert_eq!(closed.deleted, deleted, "{key}: {value}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn close_reads_an_old_side_chats_transcript_after_its_fork_point() {
     let fake = Fake::with_conversation().await;
     {
@@ -1194,6 +1343,46 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
         .await
         .unwrap_err();
     assert_eq!(code(&again).as_deref(), Some("not_side_chat"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_knows_what_its_session_is_and_what_was_told_there() {
+    let fake = Fake::with_conversation().await;
+    let mut main = main_record();
+    main.told_side_chat = true;
+    fake.put_turn(&main).await;
+    let sid = fake.open().await.session_id;
+    let session = fake.deps.session().await;
+    let is_side_chat = async |id: &str| {
+        let mut record = main_record();
+        record.session_id = id.into();
+        record.parent = None;
+        crate::autocompact::for_turn(&fake.deps, &session, &record)
+            .await
+            .1
+    };
+    assert_eq!(is_side_chat(MAIN).await, Some(false));
+    assert_eq!(is_side_chat(&sid).await, Some(true));
+    assert_eq!(is_side_chat("s_gone").await, None);
+
+    // Told in a turn before; then kept, and written to again.
+    let mut record = fake.turn(&sid).await.unwrap();
+    assert!(!record.told_side_chat, "not what its conversation was told");
+    record.side_chat = Some(true);
+    record.told_side_chat = true;
+    fake.put_turn(&record).await;
+    keep_and_finish(&fake, &sid).await;
+    let next = fake.turn(&sid).await.unwrap();
+    assert_ne!(next.turn_id, record.turn_id);
+    assert_eq!((next.side_chat, next.told_side_chat), (None, true));
+    assert_eq!(is_side_chat(&sid).await, Some(false));
+
+    // A copy of a pending decision names a conversation too.
+    for (key, value) in [(SIDE_CHAT_OF, MAIN), (DECISION_KEY, "s_main/q_1")] {
+        let patch = MetaPatch::set(key, json!(value));
+        session.patch_meta(&sid, &patch).await.unwrap();
+    }
+    assert_eq!(is_side_chat(&sid).await, None);
 }
 
 /// The text a session gets from one read.
@@ -1652,6 +1841,26 @@ async fn words_said_in_an_ordinary_conversation_come_back_too() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_spoken_message_stays_a_spoken_one_in_an_ordinary_conversation() {
+    let fake = Fake::with_conversation().await;
+    fake.data
+        .lock()
+        .unwrap()
+        .sessions
+        .insert("s_home".into(), meta("s_home", "Home", json!({}), 0));
+    let mut said = aloud("k-0", "Refund it.");
+    said["model"] = json!("gpt-5");
+    said["provider"] = json!("openai");
+    fake.send("s_home", said).await.unwrap();
+    let metadata = fake.tried_again("s_home").await.options.metadata.unwrap();
+    assert_eq!(
+        metadata[voice::VOICE_KEY],
+        json!({ "entry_id": "e_idem_k-0" })
+    );
+    assert!(metadata.get(consult::SIDE_CHAT_CONSULTS).is_none());
+}
+
 const RETURNED: &str = crate::events::ON_MESSAGE_RETURNED_FN;
 const NEEDS_YOU: &str = crate::events::ON_NEEDS_YOU_FN;
 
@@ -1763,6 +1972,7 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             message: &message,
             entry_id: Some("e_idem_c_1-2"),
             origin: None,
+            sender: None,
             lineage: &send::TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -2403,4 +2613,17 @@ async fn context_items_reads_the_turn_log_and_ledger_once_while_nothing_changes(
         (3, 3),
         "working: read once, then served for a moment"
     );
+}
+
+/// Prevents: a side chat that says another chat stopped it before its first
+/// message, because its conversation was.
+#[test]
+fn a_side_chat_was_not_stopped_by_who_stopped_its_conversation() {
+    let mut parent = crate::types::turn::tests::record();
+    parent.status = TurnStatus::Cancelled;
+    parent.abort = true;
+    parent.stopped_by = Some(crate::calling_chat::Sender::session("s_2", None));
+    let seeded = seeded_record(&parent, "side");
+    assert_eq!(seeded.status, TurnStatus::Completed);
+    assert_eq!(seeded.stopped_by, None);
 }

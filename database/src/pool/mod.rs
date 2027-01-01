@@ -3,6 +3,7 @@
 //! is wired in by `handlers::*` via `match pool { ... }`.
 
 pub(crate) mod mysql;
+pub(crate) mod pg_session;
 pub(crate) mod postgres;
 pub(crate) mod sqlite;
 pub(crate) mod tls;

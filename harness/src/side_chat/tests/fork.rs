@@ -153,6 +153,102 @@ async fn a_fork_ends_with_a_finished_reply() {
     assert_eq!(fake.cut_at(), "e_t_run_call_1");
 }
 
+// Prevents: a copy that ends with a card that shows another chat's message, which its
+// agent never hears of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_does_not_end_with_what_only_the_person_sees() {
+    let fake = Fake::with_conversation().await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        let entries = data.entries.get_mut(MAIN).unwrap();
+        for (id, message) in [
+            ("e_am_1_card", assistant("a card")),
+            ("e_am_1_waits", json!({ "role": "function_result" })),
+        ] {
+            entries.push(json!({ "entry_id": id, "message": message,
+                                 "origin": { "person_only": true } }));
+        }
+    }
+    fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+    assert_eq!(fake.cut_at(), "e_a2");
+    let card = json!({ "session_id": MAIN, "entry_id": "e_am_1_card" });
+    let card = fake.fork(card).await.unwrap_err();
+    assert_eq!(code(&card).as_deref(), Some("cannot_fork"));
+    // Nor with a result of theirs that comes right after the reply.
+    fake.data
+        .lock()
+        .unwrap()
+        .entries
+        .get_mut(MAIN)
+        .unwrap()
+        .retain(|e| e["entry_id"] != "e_am_1_card");
+    fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+    assert_eq!(fake.cut_at(), "e_a2");
+}
+
+// Prevents: calls without their answers in the copy, where a reply made more of them
+// than one page holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_ends_with_the_last_of_many_results() {
+    let fake = Fake::with_conversation().await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        let entries = data.entries.get_mut(MAIN).unwrap();
+        for at in 1..=45 {
+            entries.push(json!({ "entry_id": format!("e_r{at}"),
+                                 "message": { "role": "function_result" } }));
+        }
+    }
+    fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+    assert_eq!(fake.cut_at(), "e_r45");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_has_the_stricter_of_the_originals_mode_and_the_default() {
+    for (original, default, copy) in [
+        ("manual", "full", "manual"),
+        ("auto", "full", "auto"),
+        ("full", "manual", "manual"),
+        ("full", "auto", "auto"),
+        ("full", "full", "full"),
+        // One the harness doesn't know.
+        ("something", "full", "manual"),
+    ] {
+        let fake = Fake::with_conversation().await;
+        let modes = [(MAIN, original), ("default", default)];
+        let modes = modes.map(|(chat, mode)| (chat.to_string(), mode.to_string()));
+        fake.data.lock().unwrap().modes = Some(modes.into());
+        let made = fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+        let now = fake.data.lock().unwrap().modes.clone().unwrap();
+        let of_copy = now.get(&made.session_id).unwrap_or(&now["default"]);
+        assert_eq!(of_copy, copy, "{original}, by default {default}");
+        assert_eq!(now[MAIN], original, "the original keeps its own");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_asks_about_everything_when_no_mode_can_be_read() {
+    let fake = Fake::with_conversation().await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.modes = Some([("default".to_string(), "full".to_string())].into());
+        data.broken = vec!["approval::get-settings".into()];
+    }
+    let made = fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+    let now = fake.data.lock().unwrap().modes.clone().unwrap();
+    assert_eq!(now[&made.session_id], "manual");
+
+    // And there is none when it can't be set either.
+    fake.data
+        .lock()
+        .unwrap()
+        .broken
+        .push("approval::set-mode".into());
+    let before = fake.sessions();
+    fake.fork(json!({ "session_id": MAIN })).await.unwrap_err();
+    assert_eq!(fake.sessions(), before);
+}
+
 // Prevents: one question in two chats, and an answer given in the copy that
 // goes to the original.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -571,6 +667,22 @@ async fn the_same_click_twice_makes_one_fork() {
     assert_ne!(fake.fork(other).await.unwrap().session_id, again.session_id);
 }
 
+// Prevents: a fork reported as made that takes no message, as the harness stopped
+// between writing the click down and letting the copy go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_same_click_never_answers_a_copy_that_is_still_held() {
+    let fake = Fake::with_conversation().await;
+    let click = json!({ "session_id": MAIN, "idempotency_key": "click-1" });
+    let made = fake.fork(click.clone()).await.unwrap();
+    delete_session_tree::give_up(&fake.deps, &made.session_id)
+        .await
+        .unwrap();
+    let again = fake.fork(click).await.unwrap();
+    assert_ne!(again.session_id, made.session_id);
+    let on = json!({ "message": "Go on" });
+    fake.send(&again.session_id, on).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chat_that_can_not_go_on_in_a_copy_is_refused_in_words() {
     let fake = Fake::with_conversation().await;
@@ -609,7 +721,11 @@ async fn a_fork_in_another_harness_is_made_by_its_worker_or_not_at_all() {
     let forked = fake.fork(main.clone()).await.unwrap();
     assert_eq!(
         fake.calls_to("acp-codex::harness::fork"),
-        [json!({ "session_id": forked.session_id, "from_session_id": MAIN })]
+        // The copy holds the whole chat, so Codex may copy its own session.
+        [
+            json!({ "session_id": forked.session_id, "from_session_id": MAIN,
+                    "last_turn_id": "t_codex", "entry_id": "e_t_codex_0" })
+        ]
     );
     assert_eq!(forked.meta["harness"], "acp-codex");
     // The agent may give it a better name, but not where a person named it.
@@ -657,6 +773,52 @@ async fn a_reply_being_written_is_known_by_its_origin_too() {
     }
     fake.fork(json!({ "session_id": MAIN })).await.unwrap();
     assert_eq!(fake.cut_at(), "e_a1");
+}
+
+// Prevents: a copy whose agent knows what the copy doesn't show, because it got the
+// agent's whole session: a cut further up, words nobody answered yet or that are still
+// being written, a running turn,
+// or a side chat, which starts from what its conversation shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_copy_of_the_whole_chat_may_get_the_agents_own_session() {
+    let whole = |fake: &Fake| {
+        let asked = fake.calls_to("acp-codex::harness::fork");
+        asked.last().unwrap().get("last_turn_id").cloned()
+    };
+    let main = || json!({ "session_id": MAIN });
+    let fake = Fake::with_codex(TurnStatus::Completed).await;
+    let earlier = json!({ "session_id": MAIN, "entry_id": "e_a1" });
+    fake.fork(earlier).await.unwrap();
+    assert_eq!(whole(&fake), None, "a cut further up");
+    fake.try_open().await.unwrap();
+    assert_eq!(whole(&fake), None, "a side chat");
+    fake.fork(main()).await.unwrap();
+    assert_eq!(whole(&fake), Some(json!("t_codex")));
+
+    // What it says by itself after its turn is still being written.
+    let streaming = |on: bool| {
+        let mut data = fake.data.lock().unwrap();
+        let entry = data.entries.get_mut(MAIN).unwrap().last_mut().unwrap();
+        entry["message"]["streaming"] = json!(on);
+    };
+    streaming(true);
+    fake.fork(main()).await.unwrap();
+    assert_eq!(whole(&fake), None, "half a message");
+    streaming(false);
+
+    let unanswered = json!({ "entry_id": "e_u9", "message": { "role": "user",
+        "content": [{ "type": "text", "text": "And?" }], "timestamp": 9 } });
+    let push = |fake: &Fake| {
+        let mut data = fake.data.lock().unwrap();
+        data.entries.get_mut(MAIN).unwrap().push(unanswered.clone());
+    };
+    push(&fake);
+    fake.fork(main()).await.unwrap();
+    assert_eq!(whole(&fake), None, "words nobody answered");
+
+    let fake = Fake::with_codex(TurnStatus::Running).await;
+    fake.fork(main()).await.unwrap();
+    assert_eq!(whole(&fake), None, "a running turn");
 }
 
 // Prevents: a fork whose agent does without a question what its original has to ask the

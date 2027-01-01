@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 
 use crate::board::{self, UpdatePatch, same_name};
 use crate::functions::{self, CommentCreateInput, Ctx, Outcome};
-use crate::store::{Board, Pill, Ticket, config_snapshot};
+use crate::store::{Board, Claim, Pill, Ticket, config_snapshot};
 
 pub const ACTOR: &str = "kanban-dispatch";
 pub const SESSION_PREFIX: &str = "dispatch-";
@@ -214,9 +214,15 @@ fn assigned(ticket: &Ticket, assignee: &str) -> bool {
 }
 
 /// A card is the rule's when it is assigned to the rule's assignee, or to its
-/// agent (deepwork rewrites its run ticket's assignee to `deepwork`).
+/// agent (deepwork rewrites its run ticket's assignee to `deepwork`). On a
+/// team board an agent of the same name can be a member's, working on their
+/// machine: its cards are the rule's only when `actors` names that member.
 pub(crate) fn assigned_to_rule(ticket: &Ticket, rule: &DispatchRule) -> bool {
-    assigned(ticket, &rule.assignee) || assigned(ticket, rule.agent())
+    (assigned(ticket, &rule.assignee) || assigned(ticket, rule.agent()))
+        && ticket
+            .assignee_owner
+            .as_ref()
+            .is_none_or(|owner| rule.actors.contains(owner))
 }
 
 /// The actor of the write that made the card eligible: its newest create, or
@@ -288,6 +294,17 @@ pub(crate) fn runs_card(ticket: &Ticket, session: &str, seq: u64) -> bool {
 
 pub fn session_id(key: &str, seq: u64) -> String {
     format!("{SESSION_PREFIX}{}-{seq}", key.to_ascii_lowercase())
+}
+
+/// The session of this card's claim: as the claim says, since the card may
+/// have another key by now.
+fn card_session(ticket: &Ticket, seq: u64) -> String {
+    ticket
+        .claim
+        .as_ref()
+        .and_then(|claim| claim.session_id.clone())
+        .filter(|session| parse_session_id(session).is_some_and(|(_, claimed)| claimed == seq))
+        .unwrap_or_else(|| session_id(&ticket.key, seq))
 }
 
 /// `dispatch-kan-12-7` → (`KAN-12`, 7).
@@ -442,7 +459,7 @@ pub fn send_request(
     resume: bool,
     seq: u64,
 ) -> Value {
-    let session = session_id(&ticket.key, seq);
+    let session = card_session(ticket, seq);
     let title: String = format!("{} · {}", ticket.key, ticket.title)
         .chars()
         .take(80)
@@ -593,12 +610,29 @@ async fn update(
     guard: impl Fn(&Ticket) -> bool,
     patch: UpdatePatch,
 ) -> Option<Ticket> {
+    write(ctx, key, guard, patch, |_| {}).await
+}
+
+/// [`update`], with something of the dispatcher's own to set on the ticket.
+async fn write(
+    ctx: &Ctx,
+    key: &str,
+    guard: impl Fn(&Ticket) -> bool,
+    patch: UpdatePatch,
+    then: impl Fn(&mut Ticket),
+) -> Option<Ticket> {
     let result = functions::apply(ctx, "ticket.updated", |board, context, at| {
         let before = board::find_ticket(board, key).cloned();
         if !before.as_ref().is_some_and(&guard) {
             return Ok(Outcome::silent(None));
         }
-        let updated = board::update_ticket(board, key, &patch, ACTOR, context, at)?;
+        let mut updated = board::update_ticket(board, key, &patch, ACTOR, context, at)?;
+        if let Some(result) = &mut updated {
+            then(&mut result.ticket);
+            board
+                .tickets
+                .insert(result.ticket.id.clone(), result.ticket.clone());
+        }
         let related = updated
             .as_ref()
             .map(|r| r.related.clone())
@@ -657,7 +691,17 @@ async fn start(
             && assigned_to_rule(t, rule)
             && t.project_id.as_deref() == Some(project_id)
     };
-    let Some(ticket) = update(ctx, key, eligible, claim).await else {
+    // The others see who has it, and the session may claim it as its own.
+    let taken = |t: &mut Ticket| {
+        t.claim = claim_seq(t).map(|seq| Claim {
+            by: rule.assignee.clone(),
+            owner: None,
+            session_id: Some(session_id(&t.key, seq)),
+            status: t.status.clone(),
+            at: t.updated_at.clone(),
+        });
+    };
+    let Some(ticket) = write(ctx, key, eligible, claim, taken).await else {
         return; // moved, reassigned or gone meanwhile
     };
     send(ctx, rule, &ticket, project_id, root, resume).await;
@@ -709,7 +753,7 @@ async fn send(
     let Some(seq) = claim_seq(ticket) else {
         return;
     };
-    let session = session_id(&ticket.key, seq);
+    let session = card_session(ticket, seq);
     let payload = send_request(rule, ticket, project_id, root, resume, seq);
     let request = CallRequest {
         function_id: "harness::send".into(),
@@ -914,7 +958,7 @@ async fn sweep(ctx: &Arc<Ctx>) {
         let Some(seq) = claim_seq(ticket) else {
             continue;
         };
-        let session = session_id(&ticket.key, seq);
+        let session = card_session(ticket, seq);
         if !runs_card(ticket, &session, seq) {
             continue;
         }
@@ -1003,6 +1047,7 @@ mod tests {
             seq,
             kind: kind.into(),
             actor: actor.into(),
+            owner: None,
             at: "t".into(),
             changes: Some(
                 changes
@@ -1124,6 +1169,17 @@ mod tests {
             ticket("KAN-7", 7, "todo", "deepwork", Some("p1"), "some-agent"),
         ]);
         assert!(plan(&b, &[rule(5)]).is_empty());
+    }
+
+    #[test]
+    fn an_agent_of_a_member_starts_here_only_for_a_member_the_rule_names() {
+        let mut hers = ticket("KAN-1", 1, "todo", "deepwork", Some("p1"), "user");
+        hers.assignee_owner = Some("ana".into());
+        let b = board(vec![hers]);
+        assert!(plan(&b, &[rule(1)]).is_empty());
+        let mut named = rule(1);
+        named.actors.push("ana".into());
+        assert_eq!(keys(&plan(&b, &[named])), vec!["start KAN-1"]);
     }
 
     #[test]

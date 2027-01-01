@@ -71,6 +71,9 @@ pub struct ScenarioFixture {
     pub stand_in_functions: Vec<StandInFunction>,
     /// Calls the runner makes once the harness is ready, before the send.
     pub setup_calls: Vec<SetupCall>,
+    /// Run the real acp-client beside the stack, with the runner's own
+    /// scripted agent ([`crate::acp_agent`]) as its only one.
+    pub acp_agent: bool,
 }
 
 /// A function of a worker the stack does not run (the tmux worker's
@@ -124,6 +127,12 @@ pub const OBSERVE_ACTION: &str = "probe::observe";
 /// session, so the completion observers never see its turn.
 pub const SIDE_CHAT_ACTION: &str = "probe::side-chat";
 
+/// The probe action that holds a conversation with the scripted ACP agent,
+/// picks a mode in it and asks in a side chat of it. Its payload names the
+/// two messages: `{ message, side_message }`. Needs
+/// [`ScenarioFixture::acp_agent`].
+pub const ACP_SIDE_CHAT_ACTION: &str = "probe::acp-side-chat";
+
 /// The probe action that forks the run's session at its last reply and then,
 /// for each list of texts in the payload's `added`, writes them into the fork
 /// as messages and merges the fork back (`harness::merge-fork`), with one more
@@ -132,6 +141,12 @@ pub const SIDE_CHAT_ACTION: &str = "probe::side-chat";
 /// merges again. Its output is what each merge answered, in order: the
 /// answer, or `{ "refused": <reason> }`.
 pub const MERGE_FORK_ACTION: &str = "probe::merge-fork";
+
+/// The probe action that forks the run's session (`harness::fork`) with its
+/// payload's `draft` waiting in the copy, checks what came along and what
+/// stayed, sends the payload's `message` in the copy and waits until that turn
+/// is terminal. Like a side chat's, no completion observer sees that turn.
+pub const FORK_ACTION: &str = "probe::fork";
 
 /// Race two identical human answers and require one winner and one refusal.
 pub const ANSWER_RACE_ACTION: &str = "probe::answer-race";
