@@ -16,17 +16,22 @@ export interface Revision {
   change: MessageChange
 }
 
+/** A text and the model that got the material for it, as `provider::model`. */
+export interface Written {
+  text: string
+  model: string
+}
+
 /** Writes a text, or changes `revision`. An error's message is for the person. */
-export type Write = (revision?: Revision) => Promise<string>
+export type Write = (revision?: Revision) => Promise<Written>
 
 /** A name needs far less of a diff than a commit message does. */
 const DIFF_BUDGET = 10_000
 const RECENT_BRANCHES = 12
 
-async function ask(host: Host, root: string, id: string, text: string, revision?: Revision): Promise<string> {
+async function ask(host: Host, root: string, id: string, text: string, revision?: Revision): Promise<Written> {
   const scope = await writingScope(host, root)
-  const out = await host.iii.call<{ text: string }>(id, { text, scope, ...revision }, { timeoutMs: 130_000 })
-  return out.text
+  return host.iii.call<Written>(id, { text, scope, ...revision }, { timeoutMs: 130_000 })
 }
 
 /** Everything uncommitted, outside the open folder too: a stash and a new
@@ -47,7 +52,7 @@ export async function writeStashMessage(
   root: string,
   what: readonly Entry[] | { untracked: boolean },
   revision?: Revision,
-): Promise<string> {
+): Promise<Written> {
   const changes =
     'untracked' in what
       ? await describeAll(host, root, what.untracked)
@@ -69,18 +74,18 @@ async function recentBranches(host: Host, root: string): Promise<string> {
   return names.length === 0 ? '' : `Recent branch names in this repository:\n${names.map((n) => `- ${n}\n`).join('')}\n`
 }
 
-async function writeBranchName(host: Host, root: string, about: string, revision?: Revision): Promise<string> {
+async function writeBranchName(host: Host, root: string, about: string, revision?: Revision): Promise<Written> {
   const recent = await recentBranches(host, root)
   return ask(host, root, 'shell::scm::branch-name', `${recent}What the branch is for:\n${about}`, revision)
 }
 
 /** For a branch that starts here and takes the uncommitted changes along. */
-export async function writeBranchForChanges(host: Host, root: string, revision?: Revision): Promise<string> {
+export async function writeBranchForChanges(host: Host, root: string, revision?: Revision): Promise<Written> {
   const changes = await describeAll(host, root, true)
   return writeBranchName(host, root, changes, revision)
 }
 
-export function writeBranchForCommit(host: Host, root: string, subject: string, revision?: Revision): Promise<string> {
+export function writeBranchForCommit(host: Host, root: string, subject: string, revision?: Revision): Promise<Written> {
   return writeBranchName(host, root, subject, revision)
 }
 
@@ -90,7 +95,7 @@ export async function writeBranchForStash(
   root: string,
   stash: Pick<GitStash, 'sha' | 'message'>,
   revision?: Revision,
-): Promise<string> {
+): Promise<Written> {
   const files = await gitStashFiles(host, root, stash.sha)
   const names = files.slice(0, 50).map(({ path }) => `- ${path}`)
   return writeBranchName(host, root, [stash.message, 'Its files:', ...names].join('\n'), revision)
@@ -114,7 +119,7 @@ export async function writeBranchForItsCommits(
   branch: string,
   defaultBranch: string | null,
   revision?: Revision,
-): Promise<string> {
+): Promise<Written> {
   const out = await git(host, root, [
     READ_ONLY,
     'log',

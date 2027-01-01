@@ -6,12 +6,14 @@
 import { type Host, IconButton } from '@iii-dev/console-ui'
 import { X } from '@iii-workers/icons'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { Message } from './api'
+import type { LaterItem, Message } from './api'
 import { type ChatModel, type News, type State, waitingFor } from './model'
-import { plain } from './plain'
+import { ring } from './sound'
+import { laterWords, wordsOf } from './telling'
 
 export const PAGE_ID = 'chat-client'
 const STAYS = 8_000
+const PLACED_EVERY = 250
 const MOST = 3
 const DISMISSED = 'chat-client:notify-dismissed'
 
@@ -65,21 +67,21 @@ interface Notice {
   headline: string
   words: string
   /** What the page opens on. */
-  context: { conversation?: string; message?: string; thread?: string | null; machines?: boolean }
+  context: { conversation?: string; message?: string; thread?: string | null; machines?: boolean; view?: string }
   /** Read meanwhile, here or on another machine: no news any more. */
   over(state: State): boolean
   /** It stays until the person did something about it. */
   stays: boolean
 }
 
-function words(message: Message): string {
-  const text = plain(message.text)
+function words(message: Message, people: State['people']): string {
+  const text = message.text.trim() ? wordsOf({ text: message.text, files: [] }, people) : ''
   if (text) return text.length > 160 ? `${text.slice(0, 160)}…` : text
   const [file, ...more] = message.files
   return file ? `Sent ${file.name}${more.length ? ` and ${more.length} more` : ''}` : 'Sent a message'
 }
 
-function noticeOf(event: News): Notice {
+function noticeOf(event: News, people: State['people']): Notice {
   if (event.type === 'machine') {
     const { name, waiting } = event
     return {
@@ -91,13 +93,14 @@ function noticeOf(event: News): Notice {
       stays: true,
     }
   }
+  if (event.type === 'reminded') return reminderOf(event.item, people)
   const { conversation, title, message } = event
   const who = message.person.display_name
   return {
     key: message.id,
     // `#general` and who wrote, or only who wrote when the conversation is with them.
     headline: title === who ? title : `${who} in ${title}`,
-    words: words(message),
+    words: words(message, people),
     context: { conversation, message: message.id, thread: message.thread },
     over: (state) => {
       if (message.thread) return state.mine.find((t) => t.message.id === message.thread)?.message.replies?.unread === 0
@@ -108,9 +111,29 @@ function noticeOf(event: News): Notice {
   }
 }
 
-/** Under the title of a chat that is on screen, so that a notice hides neither its name nor its buttons. */
+const reminderKey = (id: string) => `remind:${id}`
+
+function reminderOf(item: LaterItem, people: State['people']): Notice {
+  const { id, message, conversation, person, title, kind, text } = item
+  const where =
+    person && title ? `${person.display_name} ${kind === 'direct' ? 'in a direct message' : `in ${title}`}` : ''
+  return {
+    key: reminderKey(id),
+    headline: where ? `Reminder: ${where}` : 'Reminder',
+    words: message ? words(message, people) : laterWords(item, people),
+    context:
+      message && conversation ? { conversation, message: message.id, thread: message.thread } : { view: 'later' },
+    // Done or set to another time meanwhile: see `onPersonal` below.
+    over: () => false,
+    stays: false,
+  }
+}
+
+/** Under the title and the bookmarks of a chat that is on screen: a notice hides neither its name nor its buttons. */
 function below(): number {
-  const bars = [...document.querySelectorAll('.tc-page .tc-bar')].map((bar) => bar.getBoundingClientRect().bottom)
+  const bars = [...document.querySelectorAll('.tc-page .tc-head, .tc-page .tc-marks')].map(
+    (bar) => bar.getBoundingClientRect().bottom,
+  )
   return Math.max(56, ...bars.map((bottom) => Math.min(bottom, window.innerHeight / 3) + 8))
 }
 
@@ -141,7 +164,8 @@ export function createNotices(host: Host, model: ChatModel) {
         // The list beside them says it already, and a card would cover what they read.
         if (event.type === 'arrived' && document.hasFocus() && document.querySelector('.tc-page .tc-nav')) return
         if (event.type === 'machine' && model.isWatched('machines')) return
-        const n = noticeOf(event)
+        const n = noticeOf(event, model.state.people)
+        if (event.type !== 'machine' && event.sound) void ring()
         if (!document.hasFocus() && notifyState() === 'on') {
           // The same `tag` from every open tab is one notification.
           const shown = new Notification(n.headline, { body: n.words, tag: n.key })
@@ -165,8 +189,12 @@ export function createNotices(host: Host, model: ChatModel) {
         clearTimeout(gone.get(n.key))
         gone.set(n.key, setTimeout(leave, STAYS))
       })
+      const offPersonal = model.onPersonal((keys) =>
+        setNotices((all) => (all.some((n) => keys.includes(n.key)) ? all.filter((n) => !keys.includes(n.key)) : all)),
+      )
       return () => {
         off()
+        offPersonal()
         for (const timer of gone.values()) clearTimeout(timer)
       }
     }, [])
@@ -180,9 +208,13 @@ export function createNotices(host: Host, model: ChatModel) {
     const drop = (key: string) => setNotices((all) => all.filter((n) => n.key !== key))
     const news = notices.filter((n) => !n.over(state))
     const showing = news.length
-    // biome-ignore lint/correctness/useExhaustiveDependencies: measured again for every notice that comes
+    // A page can open, or go, under a notice that is there.
     useLayoutEffect(() => {
-      if (showing > 0) setTop(below())
+      if (showing === 0) return
+      const place = () => setTop(below())
+      place()
+      const timer = setInterval(place, PLACED_EVERY)
+      return () => clearInterval(timer)
     }, [showing])
     // It is there before the first notice: a reader hears only what comes into it.
     return (

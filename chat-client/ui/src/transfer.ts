@@ -7,7 +7,7 @@ const PART = 1024 * 1024
 /** Bytes of opened pictures and files kept for scrolling back. */
 const KEEP = 96 * 1024 * 1024
 
-function toBase64(bytes: Uint8Array): string {
+export function toBase64(bytes: Uint8Array): string {
   let text = ''
   for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
   return btoa(text)

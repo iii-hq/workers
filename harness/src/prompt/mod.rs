@@ -3,12 +3,14 @@
 //! engine functions and the discovery loop (list, info, call); everything
 //! else the agent discovers from the live engine.
 
+mod lines;
 mod stored;
 mod variants;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub use lines::{with_lines, with_lines_of};
 pub use stored::{EffectiveDefault, STORED_DEFAULT_PROMPT_NAME, effective_default};
 pub use variants::DEFAULT;
 

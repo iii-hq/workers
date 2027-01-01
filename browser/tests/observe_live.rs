@@ -6,8 +6,9 @@
 //!   observer with `{ session_id }` receives that tab's frames only, one
 //!   without args every tab's, and `is_observed_for` is false for a tab
 //!   nobody watches.
-//! - `browser::cookies::list`, `browser::cookies::set` and
-//!   `browser::render-html`, registered by the worker binary, refuse every
+//! - An agent's observer is refused the live picture, the picks and the field
+//!   that has the focus; a viewer's own target gets them.
+//! - The functions of [`CLOSED`], registered by the worker binary, refuse every
 //!   observer (`NOT_OBSERVABLE`).
 //!
 //! Self-skips when `iii` is not on PATH. Needs no Chromium. Scratch files
@@ -32,17 +33,39 @@ use tokio::time::{Instant, sleep, timeout};
 #[path = "support/required.rs"]
 mod required;
 
-/// What carries credentials, or somebody's documents.
-const CLOSED: [&str; 9] = [
+/// What carries credentials, what is typed in a page or read from it, or
+/// somebody's documents.
+const CLOSED: [&str; 24] = [
+    "browser::act",
     "browser::ask::answer",
     "browser::ask::file",
     "browser::ask::get",
+    "browser::auto-fetch",
     "browser::cookies::list",
     "browser::cookies::set",
+    "browser::crawl",
+    "browser::dom::read",
+    "browser::dynamic-fetch",
+    "browser::elements",
+    "browser::fetch",
     "browser::field::edit",
     "browser::field::get",
     "browser::field::step",
+    "browser::find-in-page",
+    "browser::frame",
     "browser::render-html",
+    "browser::run",
+    "browser::screenshot-url",
+    "browser::session-fetch",
+    "browser::session-open",
+    "browser::snapshot",
+    "browser::stealthy-fetch",
+];
+/// Neither a cookie's value nor what is typed is in these.
+const OPEN: [&str; 3] = [
+    "browser::cookies::clear",
+    "browser::crawl::items",
+    "browser::map",
 ];
 
 /// An engine with only the worker manager, and the worker binary when a test
@@ -274,6 +297,67 @@ async fn frame_observers_receive_their_tab_or_every_tab() {
 }
 
 #[tokio::test]
+async fn agents_are_refused_the_live_picture_the_picks_and_the_field() {
+    let Some(live) = Live::boot().await else {
+        eprintln!("skipping: `iii` not available");
+        return;
+    };
+    let provider = Arc::new(connect(&live.engine_ws, "agentstest-provider"));
+    browser::events::register_event_functions(&provider);
+    let emitter = Emitter::for_iii(provider.clone());
+    let consumer = connect(&live.engine_ws, "agentstest-consumer");
+    // Every observer an agent sets up delivers there.
+    let agents = "harness::observer::deliver";
+    consumer.register_function(
+        agents,
+        RegisterFunction::new(|_: Value| Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true }))),
+    );
+    // A page's own target, which nobody observes.
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sink = seen.clone();
+    consumer.register_function(
+        "agentstest::viewer",
+        RegisterFunction::new(move |envelope: Value| {
+            sink.lock().unwrap().push(envelope["output"].clone());
+            Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true }))
+        })
+        .observable(false),
+    );
+
+    let watched = [
+        (EventKind::FrameEvent, "browser::on-frame-event"),
+        (EventKind::Picked, "browser::on-picked"),
+        (EventKind::FieldEvent, "browser::on-field-event"),
+    ];
+    for (kind, id) in watched {
+        let refused = consumer.observe(Source::function(id), agents);
+        let err = timeout(Duration::from_secs(10), refused.ready())
+            .await
+            .expect("refusal in time")
+            .expect_err("it refuses an agent's observer");
+        assert!(format!("{err}").contains("NOT_FOR_AGENTS"), "{id}: {err}");
+        let _ = refused.dispose().await;
+
+        let viewer = consumer.observe(
+            Source::function(id).capture([Capture::Output]),
+            "agentstest::viewer",
+        );
+        await_active(&viewer).await;
+        eventually(id, || emitter.is_observed(kind, "A")).await;
+        let event = json!({ "session_id": "A", "of": id });
+        emitter.emit(kind, "A", &event).await;
+        eventually(id, || seen.lock().unwrap().contains(&event)).await;
+        viewer.dispose().await.expect("dispose");
+    }
+    // The events that agents react to stay theirs.
+    let navigated = consumer.observe(Source::function("browser::on-navigated"), agents);
+    await_active(&navigated).await;
+
+    consumer.shutdown_async().await;
+    provider.shutdown_async().await;
+}
+
+#[tokio::test]
 async fn functions_with_secrets_or_documents_refuse_observers() {
     let Some(mut live) = Live::boot().await else {
         eprintln!("skipping: `iii` not available");
@@ -315,11 +399,9 @@ async fn functions_with_secrets_or_documents_refuse_observers() {
     for id in CLOSED {
         assert_eq!(entry(id)["observable"], false, "{id}: {}", entry(id));
     }
-    assert_ne!(
-        entry("browser::cookies::clear")["observable"],
-        false,
-        "clear carries no cookie value"
-    );
+    for id in OPEN {
+        assert_ne!(entry(id)["observable"], false, "{id}: {}", entry(id));
+    }
 
     client.register_function(
         "cookietest::sink",
@@ -334,12 +416,11 @@ async fn functions_with_secrets_or_documents_refuse_observers() {
         assert!(format!("{err}").contains("NOT_OBSERVABLE"), "{id}: {err}");
         let _ = observer.dispose().await;
     }
-    let clear = client.observe(
-        Source::function("browser::cookies::clear"),
-        "cookietest::sink",
-    );
-    await_active(&clear).await;
-    clear.dispose().await.expect("dispose");
+    for id in OPEN {
+        let observer = client.observe(Source::function(id), "cookietest::sink");
+        await_active(&observer).await;
+        observer.dispose().await.expect("dispose");
+    }
 
     client.shutdown_async().await;
 }
