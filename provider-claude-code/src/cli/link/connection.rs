@@ -98,29 +98,35 @@ impl Link {
         self.requests.lock().is_none()
     }
 
-    /// A request of this worker's, and its answer.
-    pub async fn ask(
+    /// Queues the request now. Only the answer waits.
+    pub fn ask(
         &self,
         subtype: &str,
         fields: Map<String, Value>,
         limit: Duration,
-    ) -> Result<Value, Failed> {
+    ) -> impl Future<Output = Result<Value, Failed>> + use<> {
         let id = uuid::Uuid::new_v4().to_string();
         let (sender, answer) = oneshot::channel();
-        match self.requests.lock().as_mut() {
-            Some(waiting) => waiting.insert(id.clone(), sender),
-            None => return Err(Failed::Gone),
+        let requests = self.requests.clone();
+        let queued = {
+            let mut guard = requests.lock();
+            guard.as_mut().ok_or(Failed::Gone).and_then(|waiting| {
+                waiting.insert(id.clone(), sender);
+                self.write(message::request(&id, subtype, fields))
+                    .inspect_err(|_| {
+                        waiting.remove(&id);
+                    })
+            })
         };
-        if let Err(gone) = self.write(message::request(&id, subtype, fields)) {
-            self.requests.take(&id);
-            return Err(gone);
-        }
-        match tokio::time::timeout(limit, answer).await {
-            Ok(Ok(answer)) => answer.map_err(Failed::Refused),
-            Ok(Err(_)) => Err(Failed::Gone),
-            Err(_) => {
-                self.requests.take(&id);
-                Err(Failed::Silent)
+        async move {
+            queued?;
+            match tokio::time::timeout(limit, answer).await {
+                Ok(Ok(answer)) => answer.map_err(Failed::Refused),
+                Ok(Err(_)) => Err(Failed::Gone),
+                Err(_) => {
+                    requests.take(&id);
+                    Err(Failed::Silent)
+                }
             }
         }
     }

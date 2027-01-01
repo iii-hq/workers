@@ -399,9 +399,8 @@ impl Open {
         for sent in course.sent.values_mut() {
             sent.stopped = sent.turn.is_some();
         }
-        let link = self.link.clone();
         let fields = Map::from_iter([("cancel_queued".to_string(), Value::Bool(true))]);
-        async move { link.ask("interrupt", fields, STOP).await }
+        self.link.ask("interrupt", fields, STOP)
     }
 
     /// Whether what [`Open::stop`] was called for still runs, or waits.
@@ -648,6 +647,20 @@ mod tests {
             [News::Ended(Some("t2".into()), End::Done)]
         );
         assert!(!claude.open.waits("t2") && !claude.open.at_work());
+    }
+
+    #[tokio::test]
+    async fn a_message_after_stop_cannot_pass_the_interrupt() {
+        let mut claude = Claude::new();
+        claude.open.say(Some("t1"), "bake", || true).unwrap();
+        claude.heard().await;
+        let stop = claude.open.stop();
+        claude.open.say(None, "with rye", || true).unwrap();
+        let line = claude.said.next_line().await.unwrap().unwrap();
+        let line: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(line["request"]["subtype"], "interrupt");
+        assert_eq!(claude.heard().await.1, "with rye");
+        drop(stop);
     }
 
     // Prevents: a Stop before Claude began sending the stopped message again.
