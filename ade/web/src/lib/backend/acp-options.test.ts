@@ -82,6 +82,8 @@ describe('parseAgentOptions', () => {
         ?.autoAllow
     expect(level(true, true)).toBe(true)
     expect(level(true, 'edits')).toBe('edits')
+    expect(level(false, 'chat')).toBe('chat')
+    expect(level(true, 'chat')).toBe('chat')
     expect(level(false, false)).toBe(false)
     // An older acp-client sends the boolean alone.
     expect(

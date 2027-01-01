@@ -1,7 +1,8 @@
 /**
  * Claude Code's own plugin commands, as far as the worker uses them:
  * `claude plugin list --json`, `claude plugin marketplace list|add|update`,
- * `claude plugin install|enable|update`, plus `pwd -P` for the real folder.
+ * `claude plugin install|enable|update`, plus `mkdir -p` and `pwd -P` for the
+ * real folder.
  * The state is what Claude Code keeps per user: the known marketplaces, every
  * install with its scope, project and version, and the version the local
  * copy of the marketplace offers (`catalog`), which only moves to the
@@ -74,6 +75,7 @@ export function fakeClaude(
       if (fake.missing.has(cwd)) return err(`cd: ${cwd}: No such file or directory`, 2);
       const real = fake.realpaths[cwd] ?? cwd;
       if (program === 'pwd') return ok(`${real}\n`);
+      if (program === 'mkdir') return ok('');
       if (!isClaude(program)) return err(`${program}: not found`, 127);
       const sub = args
         .filter((a) => !a.startsWith('-'))

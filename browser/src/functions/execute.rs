@@ -21,7 +21,7 @@ pub struct ExecuteInput {
     pub timeout_ms: Option<u64>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct ExecuteOutput {
     pub ok: bool,
     /// The script's return value when `ok`.

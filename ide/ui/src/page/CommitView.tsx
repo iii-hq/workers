@@ -26,7 +26,7 @@ import { ChangesTree } from './ChangesTree'
 import { CommitBox } from './CommitBox'
 import { useContextMenu } from './ContextMenu'
 import { type ChangeGroup, changeRows, changeSummary, expandableKeys } from './commit-tree'
-import type { GitComparisonEntry } from './git'
+import { type GitComparisonEntry, isConflicted } from './git'
 import { basename } from './paths'
 import { RepoSetup } from './RepoSetup'
 import { gitRemotes } from './repo-setup'
@@ -37,6 +37,7 @@ import { readScmShowUnversioned, readScmViewMode, writeScmShowUnversioned, write
 import { TextDialog } from './TextDialog'
 import type { SourceControlState } from './use-source-control'
 import { useSpin } from './use-spin'
+import { writeStashMessage } from './written-texts'
 
 interface CommitViewProps {
   host: Host
@@ -129,7 +130,8 @@ export function CommitView({
 
   const groups = useMemo<ChangeGroup[]>(
     () => [
-      { id: 'changes', label: 'Changes', entries: scm.changes },
+      { id: 'conflicts', label: 'Conflicts', entries: scm.changes.filter(isConflicted) },
+      { id: 'changes', label: 'Changes', entries: scm.changes.filter((entry) => !isConflicted(entry)) },
       ...(showUnversioned
         ? [{ id: 'unversioned' as const, label: 'Unversioned files', entries: scm.unversioned }]
         : []),
@@ -461,6 +463,11 @@ export function CommitView({
           label="Message"
           placeholder="WIP: login form"
           allowEmpty
+          write={
+            stashEntries === null || root === null
+              ? undefined
+              : (revision) => writeStashMessage(host, root, stashEntries, revision)
+          }
           confirmLabel="Stash"
           onCancel={() => setStashEntries(null)}
           onConfirm={(message) => {

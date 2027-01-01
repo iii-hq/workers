@@ -25,6 +25,17 @@ export function useBox(el: HTMLElement | null): Size {
   return size
 }
 
+/** Where a pointer is in an element, and the element's size, in its own px: as {@link useBox}, whatever scale it is drawn at. */
+export function pointIn(
+  e: { clientX: number; clientY: number },
+  el: Element,
+): { x: number; y: number; w: number; h: number } {
+  const r = el.getBoundingClientRect()
+  const own = (el as HTMLElement).offsetWidth
+  const scale = r.width && own ? r.width / own : 1
+  return { x: (e.clientX - r.left) / scale, y: (e.clientY - r.top) / scale, w: r.width / scale, h: r.height / scale }
+}
+
 export interface Shown<T> {
   /** What came last: it stays until what the prop names now is there. */
   value: T | null

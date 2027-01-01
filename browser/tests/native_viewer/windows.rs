@@ -167,7 +167,7 @@ impl Opening {
 
     async fn tap(&self, button: &str) {
         let at = self.at(button).await;
-        let tap = json!({ "session_id": self.id, "action": "click", "x": at[0], "y": at[1], "ghost_cursor": false });
+        let tap = json!({ "session_id": self.id, "action": "click", "x": at[0], "y": at[1], "by": "person" });
         call(&self.client, "browser::act", tap).await;
     }
 
@@ -582,7 +582,7 @@ async fn a_window_has_video_beside_the_tab_that_opened_it() {
         }
         wait_for(&on.client, &second, "window.wide === 412").await;
         for tab in [&on.id, &id] {
-            let shot = json!({ "session_id": tab, "ghost_cursor": false });
+            let shot = json!({ "session_id": tab, "by": "person" });
             let shot = call(&on.client, "browser::screenshot", shot).await;
             assert!(shot.to_string().len() > 1000, "{button}");
         }

@@ -1,0 +1,165 @@
+{
+  "description": "List the kinds of text router::draft knows: those of the running workers, and those that only have saved settings (running: false). refused names the writing_kind declarations that don't count, and why. complete: false means that the engine didn't answer and the list may be old.",
+  "function_id": "router::kinds",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "KindsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "KindRow": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "description": "What a person calls it. The id while its worker is stopped.",
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "settings": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/KindSettings"
+              }
+            ],
+            "description": "Its saved settings outside every scope."
+          },
+          "worker": {
+            "description": "The worker that brings it, `null` while that is stopped.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "running",
+          "settings"
+        ],
+        "type": "object"
+      },
+      "KindSettings": {
+        "additionalProperties": false,
+        "description": "What is left out follows the more general settings, then the worker that brings the kind.",
+        "properties": {
+          "instructions": {
+            "description": "Your own rules for this kind. They win over the built-in ones.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_chars": {
+            "description": "The longest text, in characters. `router::title` never goes over 60.",
+            "format": "uint",
+            "minimum": 1.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "The model that writes this kind, as `provider::model`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "template": {
+            "description": "A text whose structure every draft follows.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thinking": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Thinking"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How hard the model thinks."
+          }
+        },
+        "type": "object"
+      },
+      "Refused": {
+        "description": "A `writing_kind` that doesn't count, for the worker's author.",
+        "properties": {
+          "function": {
+            "description": "The function that has it in its metadata.",
+            "type": "string"
+          },
+          "id": {
+            "description": "The kind it is about, when that much can be read.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "problem": {
+            "description": "Why not, such as a field that doesn't exist or an id that is taken.",
+            "type": "string"
+          },
+          "worker": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "function",
+          "problem",
+          "worker"
+        ],
+        "type": "object"
+      },
+      "Thinking": {
+        "enum": [
+          "default",
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "complete": {
+        "description": "`false` when the engine didn't answer: these are the last ones it named, and one with `running: false` may well run.",
+        "type": "boolean"
+      },
+      "kinds": {
+        "description": "Every kind a running worker brings or the settings name, by id.",
+        "items": {
+          "$ref": "#/definitions/KindRow"
+        },
+        "type": "array"
+      },
+      "refused": {
+        "description": "The `writing_kind` declarations that don't count, and why.",
+        "items": {
+          "$ref": "#/definitions/Refused"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "complete",
+      "kinds",
+      "refused"
+    ],
+    "title": "KindsResponse",
+    "type": "object"
+  }
+}
