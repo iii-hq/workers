@@ -24,7 +24,7 @@ use super::tests::{TWO_MINUTES, later, listed, reset};
 use super::vectors::{
     ANSWERS, address, broken, cases, holds, schema, tells_right_from_wrong, vectors,
 };
-use crate::reads::demo::{Day, asked};
+use crate::reads::demo::{Day, asked, at};
 use crate::reads::gh::{args, coded};
 
 fn value(answer: impl Serialize) -> Value {
@@ -167,7 +167,7 @@ fn job(n: usize, how: &str) -> Option<Value> {
         other => panic!("teach this test a job that {other}"),
     };
     let mut job = json!({ "name": format!("Job {n}"), "run": 482_009, "seconds": seconds,
-        "startedAt": "2026-12-18T16:00:00Z", "conclusion": conclusion });
+        "startedAt": at("16:00:00"), "conclusion": conclusion });
     if how == "waits" {
         job["status"] = json!("WAITING");
     }
@@ -339,7 +339,7 @@ async fn a_failure_is_said_and_costs_no_page() {
 #[test]
 fn an_observer_hears_what_it_chose() {
     for case in cases("observers") {
-        let mut event = json!({ "event_id": "1", "at": "2026-12-18T17:26:00Z", "by": "worker" });
+        let mut event = json!({ "event_id": "1", "at": at("17:26:00"), "by": "worker" });
         for field in ["items", "places"] {
             event[field] = case["event"][field].clone();
         }

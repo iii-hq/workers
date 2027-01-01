@@ -10,7 +10,7 @@ use super::format::ProblemCode;
 use super::me::me;
 use super::parts::turn;
 use super::tests::{TWO_MINUTES, labels, later, listed, spent};
-use crate::reads::demo::Day;
+use crate::reads::demo::{Day, at};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -25,7 +25,7 @@ async fn checks_that_run_are_read_once_for_all_windows() {
     let ask = || listed(&day, shop());
     ask().await.unwrap();
     // Two minutes after the last checks of #482 started.
-    day.change(|state| state["now"] = json!("2026-12-18T16:50:00Z"));
+    day.change(|state| state["now"] = json!(at("16:50:00")));
     later(TWO_MINUTES).await;
     let (requests, points) = spent(&day);
     let five = || async {
@@ -138,11 +138,11 @@ async fn whoever_is_told_gets_new_checks() {
         (checks.passed, checks.failed, checks.running)
     };
     checks().await;
-    day.change(|state| state["now"] = json!("2026-12-18T16:50:00Z"));
+    day.change(|state| state["now"] = json!(at("16:50:00")));
     later(TWO_MINUTES).await;
     assert_eq!(checks().await, (3, 0, 2));
     // One of the two that run is done.
-    day.change(|state| state["now"] = json!("2026-12-18T16:51:00Z"));
+    day.change(|state| state["now"] = json!(at("16:51:00")));
     later(Duration::from_secs(30)).await;
     assert_eq!(checks().await, (3, 0, 2), "nobody was told");
     super::forget();
@@ -168,7 +168,7 @@ async fn a_check_that_failed_is_not_old_news_for_an_hour() {
     assert_eq!(checks().await, (2, 0));
     day.change(|state| {
         let check = &mut state["items"][0]["checks"][0];
-        check["startedAt"] = json!("2026-12-18T17:25:00Z");
+        check["startedAt"] = json!(at("17:25:00"));
         check["seconds"] = json!(1_000_000);
     });
     later(MINUTE * 10).await;
@@ -176,7 +176,7 @@ async fn a_check_that_failed_is_not_old_news_for_an_hour() {
     // Through this worker it is known at once.
     day.change(|state| {
         let check = &mut state["items"][0]["checks"][4];
-        check["startedAt"] = json!("2026-12-18T17:25:00Z");
+        check["startedAt"] = json!(at("17:25:00"));
         check["seconds"] = json!(1_000_000);
     });
     super::forget();
@@ -282,7 +282,7 @@ async fn a_host_that_went_silent_is_asked_once_for_a_list() {
         listed(&day, json!({ "kind": "pull_request", "sources": [source] }))
     };
     far().await.unwrap();
-    day.change(|state| state["now"] = json!("2026-12-18T16:50:00Z"));
+    day.change(|state| state["now"] = json!(at("16:50:00")));
     later(TWO_MINUTES).await;
     let running = far().await.unwrap().items[0].checks.clone().unwrap();
     assert!(running.running > 0);
