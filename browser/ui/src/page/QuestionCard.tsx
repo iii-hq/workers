@@ -143,6 +143,7 @@ export function QuestionCard({ question }: { question: Question }) {
   async function send(answer: Answer) {
     if (disabled) return
     // Keep what the person typed only in the field and the outgoing call.
+    const typed = value.current?.value ?? empty
     if (value.current) value.current.value = empty
     answered.current = true
     setSending(true)
@@ -151,6 +152,7 @@ export function QuestionCard({ question }: { question: Question }) {
       await question.answer(answer)
     } catch {
       answered.current = false
+      if (value.current) value.current.value = typed
       setError('The answer didn’t get through. Try again.')
     } finally {
       setSending(false)

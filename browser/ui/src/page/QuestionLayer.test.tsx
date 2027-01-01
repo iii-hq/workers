@@ -156,7 +156,8 @@ it('keeps a prompt out of errors, logs and the next question', async () => {
   call.mockRejectedValueOnce(new Error(input.value))
   await click('OK')
   expect(sent()).toEqual([answer({ ok: true, value: 'private reply' })])
-  expect(input.value).toBe('')
+  // It didn't get through: what they wrote is there to send again.
+  expect(input.value).toBe('private reply')
   expect(one('[role=alert]').textContent).not.toContain('private reply')
   expect(JSON.stringify(logs.flatMap((log) => log.mock.calls))).not.toContain('private reply')
   show(ask('prompt', { id: 'next' }))
