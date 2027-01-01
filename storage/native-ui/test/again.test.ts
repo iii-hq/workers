@@ -88,6 +88,18 @@ describe('a file written again while it is shown', () => {
   })
 })
 
+describe.each([
+  ['a picture', 'a.png', 'picture', 'file'],
+  ['a film', 'a.mp4', 'video', 'src'],
+])('%s written again', (_, key, piece, prop) => {
+  it('is shown as it is now', async () => {
+    const { h } = await shop({ files: [file('reports', key, 1, { etag: '"new"' })] })
+    await h.mount('file', { bucket: 'reports', key, etag: '"old"', size: 40, at: '2026-12-30T18:00:00Z' })
+    await h.emit(piece, 'error', CHANGED)
+    expect(h.find(piece).props?.[prop]).toMatchObject({ key: '"new"', payload: { etag: '"new"' } })
+  })
+})
+
 describe('the arrows of a file whose folder has a new one before it', () => {
   const before = async () => {
     const { h, s } = await shop({ files: files() })

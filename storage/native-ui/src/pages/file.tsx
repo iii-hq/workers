@@ -188,12 +188,21 @@ function Whole(props: {
           weight={1}
           width={-1}
           a11yLabel={nameOf(f().key)}
-          onError={() => setFailed(idOf(f()))}
+          onError={(why: string) => {
+            setFailed(idOf(f()))
+            props.onWrong(why)
+          }}
         />
       </Match>
       <Match when={as() === 'video'}>
         <Column weight={1} justify="center" padding={16}>
-          <Video testTag="video" src={whole(f())} label={nameOf(f().key)} width={-1} />
+          <Video
+            testTag="video"
+            src={whole(f())}
+            label={nameOf(f().key)}
+            width={-1}
+            onError={(why: string) => props.onWrong(why)}
+          />
         </Column>
       </Match>
     </Switch>
