@@ -3,7 +3,8 @@
 One TSX file that you write and the iii app draws where your message is, on the person's phone or computer. Use one when
 the person will look at it again, try something in it or press something: a thing that is running, numbers to compare, a
 choice to play with, a switch. For an answer that is read once, write words, or a Markdown table. One widget for one
-question.
+question. When the person means to come back to it, or the answers are several and belong together, write a page:
+`widgets::guide { "of": ["page"] }` says how.
 
 ## The file
 
@@ -20,10 +21,12 @@ question.
 
 - `useCall('orders::by-day', () => ({ weeks: 4 }))` reads when it opens and when what it is given changes.
   `iii.call(fn, payload)` calls from a handler. `useObserve(fn, () => ({}), handler)` hears each call of an event
-  function: use it in place of a timer or a button that reads again. `engine::functions::list { "prefix": "orders::" }`
-  shows whether a worker has one, `engine::functions::info` what it takes. Only of one that does nothing but tell:
-  `state::on-changed`, `kanban::on-change` and the like, or one with `tells_only: true` in its metadata.
-  `http::on-request`, `queue::on-message` and others that make something as they are observed are refused.
+  function: wherever there is one, observe it and don't read again, by a timer or a button; what comes from a service
+  outside, like GitHub, is read at most once a minute, and `useCall` shows the last answer meanwhile.
+  `engine::functions::list { "prefix": "orders::" }` shows whether a worker has one, `engine::functions::info` what it
+  takes. Only of one that does nothing but tell: `state::on-changed`, `kanban::on-change` and the like, or one with
+  `tells_only: true` in its metadata. `http::on-request`, `queue::on-message` and others that make something as they are
+  observed are refused.
 - List every function in `calls`, and what it observes in `observes`, each by its whole name written out in the file.
   Read their schemas first, and call one once to see what it answers. Not the names in the examples: they are invented.
 - By itself a widget only reads. A function that changes something runs from `onPress`, within 5 seconds of the touch, and

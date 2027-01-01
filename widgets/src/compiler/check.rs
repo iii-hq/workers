@@ -139,6 +139,8 @@ struct Check<'s> {
     /// It has a name that is known only when it runs.
     computed: [bool; 2],
     functions: usize,
+    /// Some part of it has a name of its own.
+    tagged: bool,
     wrong: Vec<Diag>,
     warnings: Vec<Diag>,
 }
@@ -164,12 +166,14 @@ pub fn check(
         named: Default::default(),
         computed: [false; 2],
         functions: 0,
+        tagged: false,
         wrong: Vec::new(),
         warnings: Vec::new(),
     };
     check.imports(program);
     check.visit_program(program);
     check.unused();
+    check.blocks();
     wrong.append(&mut check.wrong);
     warnings.append(&mut check.warnings);
     check.catalog
@@ -338,7 +342,23 @@ impl Check<'_> {
         }
     }
 
+    /// A part of a page is spoken of by its `testTag`.
+    fn blocks(&mut self) {
+        if self.options.page && !self.tagged {
+            let diag = Diag::about("no block of this page has a `testTag`.").help(
+                "Give each one its own, like <Card testTag=\"orders\">: it is the block's name in what the person \
+                 asks for later.",
+            );
+            self.warnings.push(diag);
+        }
+    }
+
     fn props(&mut self, element: &JSXOpeningElement, children: &[JSXChild]) {
+        self.tagged |= element.attributes.iter().any(|attribute| match attribute {
+            JSXAttributeItem::Attribute(attribute) => jsx::attr_name(attribute) == "testTag",
+            // It may bring one.
+            JSXAttributeItem::SpreadAttribute(_) => true,
+        });
         let JSXElementName::IdentifierReference(id) = &element.name else {
             return;
         };
@@ -362,8 +382,13 @@ impl Check<'_> {
             let prop = jsx::attr_name(attribute);
             self.needs(self.since.prop(&name, &prop));
             let Some(known) = component.props.get(&prop) else {
-                let help = Self::takes(&name, component, &prop);
-                let what = format!("{name} has no {prop}.");
+                let left_out = TABLE.left_out.get(&format!("{name}.{prop}"));
+                let (whose, help) = match left_out.or_else(|| TABLE.left_out.get(&prop)) {
+                    // The SDK's own documentation has it.
+                    Some(why) => ("a widget's ", why.clone()),
+                    None => ("", Self::takes(&name, component, &prop)),
+                };
+                let what = format!("{whose}{name} has no {prop}.");
                 self.wrong(attribute.name.span(), what, Some(help));
                 continue;
             };

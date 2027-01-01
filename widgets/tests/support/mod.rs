@@ -16,7 +16,7 @@ use iii_widgets::error::{Res, codes, refuse};
 use iii_widgets::others::{
     Called, Decision, Function, Harness, Judged, Made, Others, Outcome, Talk,
 };
-use iii_widgets::worker::{Worker, Writing};
+use iii_widgets::worker::{App, Worker, Writing};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::Semaphore;
@@ -76,8 +76,14 @@ impl Fake {
             more_with: more_with.clone(),
             ..Function::default()
         });
+        let spends = Function {
+            read_only: true,
+            spends_quota: true,
+            ..Function::default()
+        };
         let functions = functions.into_iter().chain(
             [
+                ("parcels::where-is", spends),
                 ("orders::on-new", tells),
                 ("orders::list", reads),
                 ("orders::on-each", tells_more),
@@ -129,6 +135,7 @@ pub fn done(value: Value) -> Called {
         message: None,
         ask_id: None,
         expires_ms: None,
+        retry_ms: None,
     }
 }
 
@@ -217,13 +224,21 @@ impl Bench {
     }
 }
 
+/// An app that draws widgets up to the catalogue `draws`, and has no pages.
+pub fn draws(draws: u32) -> App {
+    App {
+        draws,
+        pages: false,
+    }
+}
+
 /// The app of the bench, which draws widgets.
 pub const PHONE: &str = "phone";
 
 fn start(folder: &TempDir, fake: &Arc<Fake>) -> Arc<Worker> {
     let compiler = Compiler::new(env!("CARGO_BIN_EXE_widgets").into());
     let worker = Worker::new(folder.path().join("widgets"), compiler, fake.clone()).unwrap();
-    worker.app_came(PHONE, 10);
+    worker.app_came(PHONE, draws(10));
     worker
 }
 

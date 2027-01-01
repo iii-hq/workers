@@ -258,13 +258,15 @@ impl IconCache {
     /// The outer `None`: nobody looked, or too long ago, or with another list
     /// of what is denied.
     fn kept(&self, folder: &str, cfg: &ShellConfig, now: Instant) -> Option<Option<Arc<Icon>>> {
+        let denied = cfg.fs.denied_paths();
         let folders = lock(&self.folders);
         let kept = folders.get(folder)?;
-        let counts = kept.until > now && kept.denied == cfg.fs.denylist_paths;
+        let counts = kept.until > now && kept.denied == denied;
         counts.then(|| kept.icon.clone())
     }
 
     fn keep(&self, folder: String, icon: Option<Arc<Icon>>, cfg: &ShellConfig, now: Instant) {
+        let denied = cfg.fs.denied_paths();
         let mut folders = lock(&self.folders);
         folders.retain(|_, kept| kept.until > now);
         if folders.len() >= MAX_KEPT {
@@ -275,7 +277,6 @@ impl IconCache {
         }
         let time = if icon.is_some() { KEPT } else { KEPT_WITHOUT };
         let until = now + time;
-        let denied = cfg.fs.denylist_paths.clone();
         let kept = Kept {
             icon,
             until,

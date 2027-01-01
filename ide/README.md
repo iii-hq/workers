@@ -446,9 +446,17 @@ Errors carry `{ code, message }`:
 this one worker under ONE policy: the same jail (`fs.host_roots`), the same
 unjailed opt-in (`fs.allow_unjailed`), the same protected globs
 (`code.non_accessible_globs`), the same operator denylist
-(`fs.denylist_paths`), and — since 0.10.0 — the same error-code semantics
+(`fs.denylist_paths`, and what the `secrets` worker keeps), and — since 0.10.0 — the same error-code semantics
 (equal digits, equal meaning) and the same existence redaction (a denied path
 reads exactly like a missing one on both surfaces).
+
+Where the `secrets` worker keeps its values (`data/secrets` in the project),
+their keys and the manager token (`${XDG_CONFIG_HOME:-~/.config}/iii/secrets`)
+is denied on both, whatever `fs.denylist_paths` holds: a list of your own does
+not lose it. A `data_dir` or `key_file` set elsewhere has to be in the list. A
+denied folder is also passed over by a search that begins above it, and a
+folder that holds one is not moved. None of this holds a command back:
+`shell::exec` runs as you, and reads what you can.
 
 They differ in ergonomics, and each operation has a twin:
 

@@ -74,3 +74,54 @@ test('seats: works by itself, and calls nothing', async () => {
   expect(drawn()).not.toBe(before)
   expect(calls).toBe(0)
 })
+
+test('sale: a page of three blocks, and one number in its card', async () => {
+  const answer = {
+    sold: 1946,
+    hoped: 2400,
+    days: [
+      { name: 'Thu', sold: 280 },
+      { name: 'Fri', sold: 392 },
+      { name: 'Sat', sold: 371 },
+    ],
+    steps: [
+      { name: 'Cart', people: 3910 },
+      { name: 'Address', people: 3480 },
+      { name: 'Paid', people: 1946 },
+    ],
+  }
+  await shown('sale', { 'shop::sale': answer })
+  expect(drawn()).toContain('1,946')
+  expect(drawn()).not.toContain('sold 392')
+  const page = await host.mount('root', { place: 'page' })
+  const all = () => JSON.stringify(host.tree(page))
+  for (const tag of ['sold', 'days', 'steps']) expect(all(), tag).toContain(`"testTag":"${tag}"`)
+  expect(all()).toContain('454')
+  expect(all()).toContain('Fri sold 392')
+  // 1,534 of the 3,480 who got to it didn't pay.
+  expect(all()).toContain('Most leave at “Address”')
+  await host.select({ type: 'Chart', labels: ['Thu', 'Fri', 'Sat'] }, 0)
+  expect(all()).toContain('Thu sold 280')
+  await host.emitObserved('widget::feed', { event: { ...answer, sold: 1950 } } as never)
+  expect(all()).toContain('1,950')
+  expect(host.errors).toEqual([])
+})
+
+test('sale: a shop that is new has no best day, and no step where people leave', async () => {
+  const none = { sold: 0, hoped: 2400, days: [], steps: [] }
+  const went = (...people: number[]) => ['Cart', 'Address', 'Paid'].map((name, at) => ({ name, people: people[at] }))
+  for (const [answer, day, step] of [
+    [none, 'No day yet', 'Nobody left on the way yet'],
+    [{ ...none, days: [{ name: 'Thu', sold: 0 }], steps: went(0, 0, 0) }, 'Thu sold 0', 'Nobody left on the way yet'],
+    [{ ...none, steps: went(10, 0, 0) }, 'No day yet', 'Most leave at “Cart”'],
+  ] as const) {
+    await shown('sale', { 'shop::sale': answer })
+    const page = await host.mount('root', { place: 'page' })
+    const all = JSON.stringify(host.tree(page))
+    expect(all).toContain(day)
+    expect(all).toContain(step)
+    expect(all).not.toMatch(/undefined|Infinity|NaN|“”/)
+    expect(host.errors).toEqual([])
+    host.dispose()
+  }
+})
