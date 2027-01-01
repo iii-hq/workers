@@ -18,14 +18,10 @@ function parts({ snoozed, ...rest }: Metadata) {
  */
 export function onlyMoved(
   held: Conversation,
-  event: Pick<
-    MetaUpdatedEvent,
-    'title' | 'description' | 'metadata' | 'harness'
-  >,
+  event: Pick<MetaUpdatedEvent, 'title' | 'metadata' | 'harness'>,
 ): boolean {
   if (
     event.title !== held.title ||
-    (event.description || undefined) !== held.description ||
     (event.harness !== undefined &&
       event.harness !== conversationHarnessId(held))
   )
