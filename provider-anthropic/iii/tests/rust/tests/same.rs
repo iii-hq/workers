@@ -916,8 +916,12 @@ fn a_list(r: &mut Rng) -> Value {
     json!({"data": rows, "has_more": false})
 }
 
+/// One test after the other: the environment that they set is that of the whole process.
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test(flavor = "multi_thread")]
 async fn both_ask_and_say_the_same() {
+    let _turn = TURN.lock().await;
     let n: usize = std::env::var("SAME")
         .ok()
         .and_then(|n| n.parse().ok())
@@ -1152,6 +1156,7 @@ fn whole() -> Reply {
 /// What takes time, all on two engines: who stops it, who leaves, and who says nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn both_stop_and_wait_the_same() {
+    let _turn = TURN.lock().await;
     let dir = std::env::temp_dir().join(format!("capture-{}", std::process::id()));
     let dirs = [dir.join("rust"), dir.join("iii")];
     // Each worker gets its own folder: the Rust one reads the environment when it is asked, and the other one when it starts.
