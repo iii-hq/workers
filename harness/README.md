@@ -381,14 +381,30 @@ capability-walled out of the orchestration surface (`harness::spawn`,
 `options: { orchestrator: true }`; spawn `options.system_prompt` remains the
 identity escape hatch.
 
-iii's own prompt ends with a few words on widgets ("Showing something") where the
-conversation can write them: `widgets::write` is on the engine and the policy offers it.
+After the prompt come a few words on a function, where that function is on the engine and the
+policy offers it:
+
+| Words | Function | Goes under |
+|---|---|---|
+| "Asking for a key" | `secrets::form::ask` | iii's own prompt, and every profile |
+| "Showing something" | `widgets::write` | iii's own prompt and profiles |
+
+iii's own words are the embedded prompt and a profile that the directory marks as built in, or
+as the `iii/base` kit's and not modified, and that extends nothing. A profile that a person or
+another kit wrote gets the first line and no other, also when it speaks of private forms
+itself: an agent that wasn't told asks for a password in words, and then the password is in
+the conversation. The profile does not change. Its file, what `directory::agents::get` answers
+and a kit made from it stay as their author left them; the line is added to the prompt that
+the conversation begins with. `harness::system-prompt::get { session_id }` shows that prompt,
+once the conversation has begun.
+
 The first prompt of the conversation decides, and later ones repeat it, so a worker that
-comes or goes changes no prompt that a provider has cached. iii's own words are the embedded
-prompt and a profile that the directory marks as built in, or as the `iii/base` kit's and not
-modified, and that extends nothing. A prompt or a profile that a person wrote or edited stays
-as it is, and a sub-agent has no such words. They are a fixed table of the harness
-(`src/prompt/lines.rs`): a worker can't add a sentence there.
+comes or goes changes no prompt that a provider has cached. A conversation that begins with a
+turn that owes a JSON value has no words on private forms, as nobody is there to fill one in;
+in a later turn of that kind the harness refuses the form. A sub-agent has none of these
+words, and neither has a prompt that a caller sends with `override`, nor the person's own
+`system-prompts/default`. They are a fixed table of the harness (`src/prompt/lines.rs`): a
+worker can't add a sentence there.
 
 A spawn may also give its child a display-only identity with
 `display: { name, icon?, color? }`. `name` is trimmed, cut to its first 48
@@ -525,8 +541,9 @@ resolves it ONCE via `directory::agents::get` and freezes the result onto the
 turn: the profile's RESOLVED system prompt — the directory composes `extends`
 chains root-first, so `tech-lead` extending the bundled `iii` base arrives as
 the full iii doctrine followed by the tech-lead body — IS the session
-identity. Nothing built-in sits underneath it and no prefix is added (only iii's own
-profiles may end with the words on widgets, see [System prompt](#system-prompt)); the
+identity. Nothing built-in sits underneath it and no prefix is added (after it come the
+words on private forms, and under iii's own profiles those on widgets, see
+[System prompt](#system-prompt)); the
 usual per-step runtime context (session id, working directory, response language, composer args, policy aid,
 skills index, hook injections) follows it. A profile whose `extends` chain does not resolve is refused as an
 invalid request with the directory's D415 text. The profile's `skills` are
@@ -1298,7 +1315,7 @@ through a console/operator surface answers.
 An agent that needs a key, a password or an address asks for it with a
 [private form](https://github.com/iii-hq/workers/tree/main/secrets#private-forms)
 of the `secrets` worker, never in the conversation and never with
-`harness::ask`; the system prompt says so. Like `harness::ask`, the call is
+`harness::ask`; [the prompt says so](#system-prompt), under every profile. Like `harness::ask`, the call is
 answered by the turn loop: it shares the "one per step" rule, needs a person
 (no sub-agent, no JSON output contract), and ends the turn. The harness says
 which conversation asks and when it began, whatever the arguments say, and

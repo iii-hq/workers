@@ -1,21 +1,32 @@
-//! What iii's own prompt says only where a function is there for it
+//! What the harness says in a prompt only where a function is there for it
 //! (`prompt::with_lines`): where it goes, and that it stays as it was.
 use super::*;
 use crate::clients::FunctionDescriptor;
 use crate::types::turn::TurnOptions;
 
-const LINE: &str = "\n\n# Showing something\n\n";
+const ASK: &str = crate::private_form::ASK_ID;
+const WRITE: &str = "widgets::write";
 
-/// The engine has the worker `widgets`, or not.
-async fn widgets(stack: &Stack, here: bool) {
-    let write = FunctionDescriptor {
-        function_id: "widgets::write".into(),
+/// The engine has these functions, and no other.
+async fn engine(stack: &Stack, functions: &[&str]) {
+    let functions = functions.iter().map(|id| FunctionDescriptor {
+        function_id: (*id).into(),
         namespace: "default".into(),
         description: None,
         parameters: None,
-    };
-    let functions = here.then_some(write).into_iter().collect();
-    *stack.deps.functions.write().await = Arc::new(crate::discovery::snapshot_of(functions));
+    });
+    *stack.deps.functions.write().await =
+        Arc::new(crate::discovery::snapshot_of(functions.collect()));
+}
+
+/// The engine has the workers `secrets` and `widgets`, or neither.
+async fn workers(stack: &Stack, here: bool) {
+    engine(stack, if here { &[ASK, WRITE] } else { &[] }).await;
+}
+
+/// `words`, and after them what is said of `functions`.
+fn with(words: &str, functions: &[&str]) -> String {
+    crate::prompt::with_lines(words, |line| functions.contains(&line.function))
 }
 
 /// What a turn runs with after a message with these `options`.
@@ -42,30 +53,38 @@ async fn prompt(stack: &Stack, session: &str, options: Value) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_line_goes_where_widgets_are_offered() {
+async fn a_line_goes_where_its_function_is_offered() {
     let stack = Stack::new().await;
     let all = json!({ "allow": ["*"] });
+    let both = [ASK, WRITE];
     for (session, here, functions, goes) in [
-        ("offered", true, all.clone(), true),
+        ("offered", &both[..], all.clone(), &both[..]),
+        ("no-widgets", &[ASK], all.clone(), &[ASK]),
+        ("no-secrets", &[WRITE], all.clone(), &[WRITE]),
+        ("none", &[], all.clone(), &[]),
         (
             "asked",
-            true,
-            json!({ "allow": ["*"], "ask": ["widgets::*"] }),
-            true,
+            &both,
+            json!({ "allow": ["*"], "ask": ["widgets::*", "secrets::*"] }),
+            &both,
         ),
-        ("no-worker", false, all.clone(), false),
-        ("not-allowed", true, json!({ "allow": ["shop::*"] }), false),
+        ("not-allowed", &both, json!({ "allow": ["shop::*"] }), &[]),
         (
-            "denied",
-            true,
-            json!({ "allow": ["*"], "deny": ["widgets::write"] }),
-            false,
+            "no-write",
+            &both,
+            json!({ "allow": ["*"], "deny": [WRITE] }),
+            &[ASK],
+        ),
+        (
+            "no-form",
+            &both,
+            json!({ "allow": ["*"], "deny": ["secrets::*"] }),
+            &[WRITE],
         ),
     ] {
-        widgets(&stack, here).await;
+        engine(&stack, here).await;
         let prompt = prompt(&stack, session, json!({ "functions": functions })).await;
-        assert!(prompt.starts_with(crate::prompt::DEFAULT), "{session}");
-        assert_eq!(prompt.contains(LINE), goes, "{session}");
+        assert_eq!(prompt, with(crate::prompt::DEFAULT, goes), "{session}");
     }
 }
 
@@ -73,37 +92,43 @@ async fn the_line_goes_where_widgets_are_offered() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_that_comes_or_goes_changes_no_prompt() {
     let stack = Stack::new().await;
+    let all = json!({ "functions": { "allow": ["*"] } });
     for (session, here) in [("with", true), ("without", false)] {
-        widgets(&stack, here).await;
-        let all = json!({ "functions": { "allow": ["*"] } });
+        workers(&stack, here).await;
         let first = prompt(&stack, session, all.clone()).await;
-        assert_eq!(first.contains(LINE), here);
+        let goes: &[&str] = if here { &[ASK, WRITE] } else { &[] };
+        assert_eq!(first, with(crate::prompt::DEFAULT, goes));
         for (here, options) in [
             (!here, all.clone()),
             (here, json!({ "functions": { "allow": ["shop::*"] } })),
+            // One turn that no person answers: the harness refuses its form.
+            (here, json!({ "output": { "type": "json" } })),
             // Back to the prompt that is the default.
             (
                 !here,
                 json!({ "system_prompt_strategy": "enrich", "functions": { "allow": ["*"] } }),
             ),
         ] {
-            widgets(&stack, here).await;
+            workers(&stack, here).await;
             assert_eq!(prompt(&stack, session, options).await, first, "{session}");
         }
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_profile_has_the_line_where_its_words_are_iiis() {
+async fn every_profile_has_the_form_and_iiis_alone_have_the_rest() {
     let stack = Stack::new().await;
-    widgets(&stack, true).await;
-    let profile =
-        |source: Value| json!({ "name": "P", "system_prompt": "Core.", "source": source });
+    workers(&stack, true).await;
+    let words = |words: &str, source: Value| json!({ "name": "P", "system_prompt": words, "source": source });
+    let profile = |source: Value| words("Core.", source);
     let kit = |kit: &str, modified: Value| {
         profile(json!({ "kind": "kit", "kit": kit, "modified": modified }))
     };
+    let local = json!({ "kind": "local" });
     let mut extends = profile(json!({ "kind": "builtin" }));
     extends["extends"] = json!("default");
+    // It says something of its own: what is added isn't guessed from that.
+    let speaks = "Ask for keys with `secrets::form::ask`.";
     let cases = [
         ("builtin", profile(json!({ "kind": "builtin" })), true),
         ("of-the-kit", kit("iii/base", json!(false)), true),
@@ -113,34 +138,59 @@ async fn a_profile_has_the_line_where_its_words_are_iiis() {
         ("another-kit", kit("acme/base", json!(false)), false),
         ("extends", extends, false),
         // The name says nothing, and an older directory doesn't either.
-        ("default", profile(json!({ "kind": "local" })), false),
+        ("default", profile(local.clone()), false),
         ("iii", profile(Value::Null), false),
+        ("speaks", words(speaks, local), false),
     ];
-    stack.data.lock().unwrap().profiles = cases
+    let profiles: Value = cases
         .iter()
         .map(|(id, profile, _)| (id.to_string(), profile.clone()))
         .collect();
-    for (id, _, goes) in &cases {
+    stack.data.lock().unwrap().profiles = profiles.clone();
+    for (id, profile, iiis) in &cases {
+        let goes: &[&str] = if *iiis { &[ASK, WRITE] } else { &[ASK] };
+        let words = profile["system_prompt"].as_str().unwrap();
         let options = json!({ "agent": id, "functions": { "allow": ["*"] } });
-        let prompt = prompt(&stack, id, options).await;
-        assert!(prompt.starts_with("Core."), "{id}: {prompt}");
-        assert_eq!(prompt.contains(LINE), *goes, "{id}");
+        assert_eq!(prompt(&stack, id, options).await, with(words, goes), "{id}");
+
+        let shut = json!({ "agent": id, "functions": { "allow": ["shop::*"] } });
+        assert_eq!(prompt(&stack, &format!("{id}-shut"), shut).await, words);
     }
-    let shut = json!({ "agent": "builtin", "functions": { "allow": ["shop::*"] } });
-    assert_eq!(prompt(&stack, "shut", shut).await, "Core.");
+
+    // The profile is as its author left it: it is read, and nothing else.
+    let data = stack.data.lock().unwrap();
+    assert_eq!(data.profiles, profiles);
+    let asked = |id: &&str| id.starts_with("directory::agents::");
+    let mut calls = data.calls.iter().map(|(id, _)| id.as_str()).filter(asked);
+    assert!(calls.all(|id| id == "directory::agents::get"));
+}
+
+/// Nobody is there to fill a form in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_that_begins_with_a_json_turn_has_no_form() {
+    let stack = Stack::new().await;
+    workers(&stack, true).await;
+    stack.data.lock().unwrap().profiles =
+        json!({ "mine": { "name": "P", "system_prompt": "Core.", "source": { "kind": "local" } } });
+    let mut options = json!({ "functions": { "allow": ["*"] }, "output": { "type": "json" } });
+    let first = prompt(&stack, "default", options.clone()).await;
+    assert_eq!(first, with(crate::prompt::DEFAULT, &[WRITE]));
+    options["agent"] = json!("mine");
+    assert_eq!(prompt(&stack, "profile", options).await, "Core.");
 }
 
 /// The words of a caller, of the person's default, of no prompt at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn words_that_are_not_iiis_are_left_alone() {
+async fn words_that_are_no_profiles_nor_iiis_are_left_alone() {
     let stack = Stack::new().await;
-    widgets(&stack, true).await;
-    let with = |prompt: Value, strategy: &str| json!({ "system_prompt": prompt, "system_prompt_strategy": strategy, "functions": { "allow": ["*"] } });
-    let own = prompt(&stack, "own", with(json!("Be brief."), "override")).await;
+    workers(&stack, true).await;
+    let said = |prompt: Value, strategy: &str| json!({ "system_prompt": prompt, "system_prompt_strategy": strategy, "functions": { "allow": ["*"] } });
+    let own = prompt(&stack, "own", said(json!("Be brief."), "override")).await;
     assert_eq!(own, "Be brief.");
-    let added = prompt(&stack, "added", with(json!("Be brief."), "enrich")).await;
-    assert!(added.contains(LINE) && added.ends_with("needs none.\n\nBe brief."));
-    let none = say(&stack, "none", with(Value::Null, "disabled")).await;
+    let added = prompt(&stack, "added", said(json!("Be brief."), "enrich")).await;
+    let iiis = with(crate::prompt::DEFAULT, &[ASK, WRITE]);
+    assert_eq!(added, format!("{iiis}\n\nBe brief."));
+    let none = say(&stack, "none", said(Value::Null, "disabled")).await;
     assert_eq!(none.system_prompt, None);
 
     stack.data.lock().unwrap().stored_prompt = Some("Mine.");
@@ -152,24 +202,26 @@ async fn words_that_are_not_iiis_are_left_alone() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sub_agent_has_no_line() {
     let stack = Stack::new().await;
-    widgets(&stack, true).await;
-    stack.data.lock().unwrap().profiles = json!({ "builtin": { "name": "P", "system_prompt": "Core.", "source": { "kind": "builtin" } } });
+    workers(&stack, true).await;
+    let profile =
+        |kind: &str| json!({ "name": "P", "system_prompt": "Core.", "source": { "kind": kind } });
+    stack.data.lock().unwrap().profiles =
+        json!({ "builtin": profile("builtin"), "mine": profile("local") });
     let mut parent = crate::types::turn::tests::record();
     parent.session_id = "parent".into();
     parent.options.functions = Some(serde_json::from_value(json!({ "allow": ["*"] })).unwrap());
     crate::state::put_turn(&stack.deps.iii, &parent, 1000)
         .await
         .unwrap();
-    for (task, prompt) in [
-        (
-            json!({ "task": "look", "model": "m" }),
-            crate::prompt::DEFAULT,
-        ),
-        (
-            json!({ "task": "look", "model": "m", "agent": "builtin" }),
-            "Core.",
-        ),
+    for (agent, prompt) in [
+        (Value::Null, crate::prompt::DEFAULT),
+        (json!("builtin"), "Core."),
+        (json!("mine"), "Core."),
     ] {
+        let mut task = json!({ "task": "look", "model": "m" });
+        if !agent.is_null() {
+            task["agent"] = agent;
+        }
         stack
             .data
             .lock()
@@ -187,25 +239,37 @@ async fn a_sub_agent_has_no_line() {
     }
 }
 
-/// What is shown as the prompt is the one that a conversation has, or would have.
+/// What is shown as the prompt is the one that a conversation has, or would
+/// have: also what was added to a person's profile.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_preview_has_the_line_where_the_prompt_has() {
+async fn the_preview_has_the_lines_where_the_prompt_has() {
     let stack = Stack::new().await;
     let shown = async |request: Value| {
         let request = serde_json::from_value(request).unwrap();
         let preview = crate::functions::system_prompt::handle(&stack.deps, request)
             .await
             .unwrap();
-        preview.parts[0].body.contains(LINE)
+        preview.parts[0].body.clone()
     };
-    let all = json!({ "functions": { "allow": ["*"] } });
+    let iiis = with(crate::prompt::DEFAULT, &[ASK, WRITE]);
     let again =
         json!({ "session_id": "had", "selected_prompt": { "name": "mine", "body": "Mine." } });
-    widgets(&stack, true).await;
-    prompt(&stack, "had", all).await;
-    assert!(shown(json!({ "session_id": "new" })).await);
-    widgets(&stack, false).await;
-    assert!(!shown(json!({ "session_id": "new" })).await);
-    assert!(shown(json!({ "session_id": "had" })).await);
-    assert!(shown(again).await);
+    stack.data.lock().unwrap().profiles =
+        json!({ "mine": { "name": "P", "system_prompt": "Core.", "source": { "kind": "local" } } });
+    workers(&stack, true).await;
+    let all = json!({ "allow": ["*"] });
+    prompt(&stack, "had", json!({ "functions": all })).await;
+    prompt(&stack, "own", json!({ "agent": "mine", "functions": all })).await;
+    assert_eq!(shown(json!({ "session_id": "new" })).await, iiis);
+    workers(&stack, false).await;
+    assert_eq!(
+        shown(json!({ "session_id": "new" })).await,
+        crate::prompt::DEFAULT
+    );
+    assert_eq!(shown(json!({ "session_id": "had" })).await, iiis);
+    assert_eq!(shown(again).await, iiis);
+    assert_eq!(
+        shown(json!({ "session_id": "own" })).await,
+        with("Core.", &[ASK])
+    );
 }

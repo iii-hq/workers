@@ -1208,11 +1208,19 @@ async fn start_with_delivery_lock(
     let inherits_prompt = prev.is_some() && prompt_fields_omitted(req.options.as_ref());
     // A profile IS the identity, so the stored/embedded default is only
     // fetched (a directory round trip) when no profile is set.
+    let json = (req.options.as_ref())
+        .and_then(|options| options.output.as_ref())
+        .is_some_and(OutputContract::is_json);
     let identity = match agent.as_mut() {
         Some(agent) => {
-            if agent.iiis_words {
-                agent.prompt = with_lines(deps, functions.as_ref(), None, &agent.prompt).await;
-            }
+            agent.prompt = first_prompt(
+                deps,
+                functions.as_ref(),
+                agent.iiis_words,
+                json,
+                &agent.prompt,
+            )
+            .await;
             String::new()
         }
         None => {
@@ -1220,7 +1228,7 @@ async fn start_with_delivery_lock(
             let prev = prev.as_ref().map(|turn| &turn.options);
             match default.stored {
                 true => default.identity,
-                false => with_lines(deps, functions.as_ref(), prev, &default.identity).await,
+                false => with_lines(deps, functions.as_ref(), prev, json, &default.identity).await,
             }
         }
     };
@@ -3206,14 +3214,35 @@ pub(super) async fn with_lines(
     deps: &Deps,
     functions: Option<&FunctionPolicy>,
     prev: Option<&TurnOptions>,
+    json: bool,
     prompt: &str,
 ) -> String {
-    if let Some(prev) = prev {
-        return prompt::with_lines_of(prompt, prev.system_prompt.as_deref());
+    match prev {
+        Some(prev) => prompt::with_lines_of(prompt, prev.system_prompt.as_deref()),
+        None => first_prompt(deps, functions, true, json, prompt).await,
     }
+}
+
+/// The first prompt of a conversation: `prompt`, and what the harness says of
+/// the functions that the engine has and `functions` offers. `iiis`: the words
+/// are iii's own. Under a profile that a person or another kit wrote goes only
+/// what is for every profile. `json`: the turn owes a JSON value, so no person
+/// answers it.
+async fn first_prompt(
+    deps: &Deps,
+    functions: Option<&FunctionPolicy>,
+    iiis: bool,
+    json: bool,
+    prompt: &str,
+) -> String {
     let registry = deps.functions().await;
     let policy = crate::policy::CompiledPolicy::from(functions);
-    prompt::with_lines(prompt, |id| registry.lists(id) && policy.offers(id))
+    prompt::with_lines(prompt, |line| {
+        (iiis || line.every_profile)
+            && !(json && line.asks)
+            && registry.lists(line.function)
+            && policy.offers(line.function)
+    })
 }
 
 /// Resolve `options.agent` for this send, or `None` when absent, clamping
