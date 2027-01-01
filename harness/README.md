@@ -3436,7 +3436,8 @@ function allows counts as one it asks about (`approval::evaluate`). A call it do
 not allow is held back, with one entry in the timeline that says why, and the
 observer stays. So is a call whose arguments are not known, because they are a list
 or a plain value or because the source delivers itself (`onObservationDeliver`),
-unless the project has no gate. `workflow::start`
+unless the project has no gate; a worker gives such a source an `on-<event>` name
+to be heard. `workflow::start`
 is refused as a target, and a stored binding that names it does not fire: a
 delivered call skips the pre-call hook that stamps the caller's folder. Allowing a
 private event source (`state::on-changed`, `shell::on-job-finished`,

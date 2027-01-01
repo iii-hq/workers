@@ -338,8 +338,11 @@ async fn hears_source(
             Ok(Verdict::Withheld { verdict, .. }) => Err(format!(
                 "a call of `{function_id}` is `{verdict}` for this session. {SOURCE_ADVICE}"
             )),
+            // What to do goes with it: the entry is all the agent and the person see.
             Err(problem) => Err(format!(
-                "could not check whether a call of `{function_id}` needs approval ({problem})"
+                "could not check whether a call of `{function_id}` needs approval ({problem}). \
+                 The next call is asked about again. To hear this worker without that, observe \
+                 its event (`<worker>::on-<event>`)."
             )),
         }
     };
