@@ -1626,7 +1626,11 @@ describe('the new chat across a browser restart', () => {
   it('keeps text, files and model when its project changes', async () => {
     await boot()
     const { id } = newChat()
-    const file = { id: 'a', name: 'a.txt' } as never
+    const file = {
+      id: 'a',
+      name: 'a.txt',
+      file: new File(['a'], 'a.txt'),
+    } as never
     await act(async () => {
       api.setDraftText(id, 'half a thought')
       api.setDraftAttachments(id, [file])
