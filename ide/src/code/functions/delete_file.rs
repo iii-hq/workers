@@ -110,7 +110,7 @@ async fn handle_impl(
     let scope_anchor = crate::fs::scope_anchor(fs_scope);
     let mut entries = Vec::with_capacity(req.paths.len());
     for p in req.paths {
-        match resolver.require_writable_scope(fs_scope, &p) {
+        match resolver.require_changeable_scope(fs_scope, &p, true) {
             Ok(abs) => entries.push((p, Ok(abs))),
             Err(e) if is_jail_scope_error(&e) => return Err(err_to_string(e)),
             Err(e) => entries.push((p, Err(e))),

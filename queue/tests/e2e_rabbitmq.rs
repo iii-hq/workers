@@ -195,7 +195,7 @@ async fn basic_delivery_connect_or_skip() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     adapter
-        .enqueue(&topic, json!({"hello": "world"}), None, None)
+        .enqueue(&topic, json!({"hello": "world"}), None, None, None)
         .await;
 
     wait_until(
@@ -264,6 +264,7 @@ async fn function_queue_retry_then_dlq_then_redrive_connect_or_skip() {
             None,
             None,
             Some("my-harness-ns".to_string()),
+            None,
             None,
         )
         .await
@@ -362,11 +363,13 @@ async fn a_published_message_never_comes_to_a_named_queue_connect_or_skip() {
         format!("__fn_queue::{queue}"),
         format!("__fn_queue::{queue}::retry"),
     ] {
-        adapter.enqueue(&topic, forged.clone(), None, None).await;
+        adapter
+            .enqueue(&topic, forged.clone(), None, None, None)
+            .await;
     }
     adapter
         .publish_to_function_queue(
-            &queue, "sent", forged, "msg-1", 1, 200, None, None, None, None,
+            &queue, "sent", forged, "msg-1", 1, 200, None, None, None, None, None,
         )
         .await
         .expect("publish_to_function_queue should succeed");
@@ -410,7 +413,9 @@ async fn what_waits_for_a_function_nobody_runs_is_counted_connect_or_skip() {
     for i in 0..4 {
         let (id, data) = (format!("m-{i}"), json!({"n": i}));
         adapter
-            .publish_to_function_queue(&queue, "nobody", data, &id, 1, 1, None, None, None, None)
+            .publish_to_function_queue(
+                &queue, "nobody", data, &id, 1, 1, None, None, None, None, None,
+            )
             .await
             .expect("publish should succeed");
     }
@@ -466,6 +471,7 @@ async fn queue_with_dead_letters(adapter: &RabbitMQAdapter, n: usize) -> String 
                 &id,
                 0,
                 1,
+                None,
                 None,
                 None,
                 None,
@@ -1248,7 +1254,13 @@ async fn priority_ordering_connect_or_skip() {
 
     for p in [1u64, 9, 5] {
         adapter
-            .enqueue(&topic, json!({"marker": p, "priority": p}), None, None)
+            .enqueue(
+                &topic,
+                json!({"marker": p, "priority": p}),
+                None,
+                None,
+                None,
+            )
             .await;
     }
 
@@ -1317,7 +1329,9 @@ async fn unsubscribe_keeps_backlog_for_same_id_resubscribe_connect_or_skip() {
     // Give the consumer task a beat to attach before the first publish --
     // same as basic_delivery.
     tokio::time::sleep(Duration::from_millis(300)).await;
-    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+    adapter
+        .enqueue(&topic, json!({"n": 1}), None, None, None)
+        .await;
     wait_until(
         || {
             let invoker = invoker.clone();
@@ -1331,8 +1345,12 @@ async fn unsubscribe_keeps_backlog_for_same_id_resubscribe_connect_or_skip() {
     // Published while detached: both enqueues are broker-confirmed
     // (`Publisher::publish` awaits the confirm), so they are already in the
     // still-bound queue when we assert nothing got delivered.
-    adapter.enqueue(&topic, json!({"n": 2}), None, None).await;
-    adapter.enqueue(&topic, json!({"n": 3}), None, None).await;
+    adapter
+        .enqueue(&topic, json!({"n": 2}), None, None, None)
+        .await;
+    adapter
+        .enqueue(&topic, json!({"n": 3}), None, None, None)
+        .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
         invoker.deliveries.lock().await.len(),
@@ -1417,7 +1435,9 @@ async fn fifo_mode_preserves_order_connect_or_skip() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     for n in 0..10u64 {
-        adapter.enqueue(&topic, json!({"n": n}), None, None).await;
+        adapter
+            .enqueue(&topic, json!({"n": n}), None, None, None)
+            .await;
     }
 
     wait_until(
@@ -1527,6 +1547,7 @@ async fn a_dropped_connection_is_noticed_and_publish_fails_clearly_connect_or_sk
             None,
             None,
             None,
+            None,
         )
         .await
         .expect_err("publishing on a dropped connection must fail");
@@ -1579,7 +1600,9 @@ async fn failing_topic_job_backs_off_then_shows_in_stats_and_dlq() {
         .subscribe(&topic, "sub-1", Subscriber::new("fail-fn"), Some(config))
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+    adapter
+        .enqueue(&topic, json!({"n": 1}), None, None, None)
+        .await;
 
     wait_until(
         || {
@@ -1655,7 +1678,9 @@ async fn redrive_goes_to_the_failing_subscription_only() {
         .subscribe(&topic, "bad", Subscriber::new("fail-fn"), Some(fast))
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+    adapter
+        .enqueue(&topic, json!({"n": 1}), None, None, None)
+        .await;
     wait_until(
         || {
             let adapter = &adapter;
@@ -1739,7 +1764,9 @@ async fn stop_lets_an_in_flight_job_finish() {
         .subscribe(&topic, "sub", Subscriber::new("slow"), None)
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+    adapter
+        .enqueue(&topic, json!({"n": 1}), None, None, None)
+        .await;
     wait_until(
         || {
             let invoker = invoker.clone();
@@ -1784,7 +1811,9 @@ async fn stop_past_the_drain_requeues_the_job_with_its_attempts() {
         .subscribe(&topic, "sub", Subscriber::new("f"), fast_retry(50))
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+    adapter
+        .enqueue(&topic, json!({"n": 1}), None, None, None)
+        .await;
     wait_until(
         || {
             let stuck = stuck.clone();
@@ -1832,7 +1861,9 @@ async fn stop_while_a_job_waits_for_its_retry() {
         .subscribe(&topic, "sub", Subscriber::new("f"), fast_retry(1500))
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    adapter.enqueue(&topic, json!({"n": 1}), None, None).await;
+    adapter
+        .enqueue(&topic, json!({"n": 1}), None, None, None)
+        .await;
     wait_until(
         || {
             let failing = failing.clone();

@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{title}}</title>
+<style nonce="{{nonce}}">
+:root { --ink: #0a0a0a; --soft: #595959; --page: #fff; --sunk: #f5f5f5; --edge: #e0e0e0; --act: #155dfc; --on-act: #fff; }
+@media (prefers-color-scheme: dark) {
+  :root { --ink: #fafafa; --soft: #a8a8a8; --page: #0a0a0a; --sunk: #1a1a1a; --edge: #333; --act: #2b6bff; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 30rem; margin: 0 auto; padding: clamp(2rem, 14vh, 8rem) 1.25rem 3rem; }
+h1 { margin: 0 0 .5rem; font-size: 1.625rem; line-height: 1.25; font-weight: 600; letter-spacing: -.01em; text-wrap: balance; overflow-wrap: anywhere; }
+h2 { margin: 2.5rem 0 .25rem; font-size: 1rem; font-weight: 600; }
+p { margin: 0; color: var(--soft); text-wrap: pretty; }
+a { color: inherit; }
+.open, .send, button { display: inline-flex; align-items: center; justify-content: center; border-radius: .5rem; font: inherit; font-weight: 500; cursor: pointer; text-decoration: none; }
+.open, .send { width: 100%; min-height: 3rem; margin: 1.5rem 0 .625rem; background: var(--act); color: var(--on-act); }
+button { flex: none; min-height: 2.75rem; padding: 0 1rem; border: 1px solid var(--edge); background: var(--page); color: var(--ink); font-size: .875rem; }
+.send { border: 0; font-size: 1rem; }
+.send:hover { background: var(--act); }
+.open:hover, .send:hover { filter: brightness(1.08); }
+button:hover { background: var(--sunk); }
+:focus-visible { outline: 2px solid var(--act); outline-offset: 2px; }
+.said { font-size: .875rem; }
+ul { margin: 0; padding: 0; list-style: none; }
+li { padding: .875rem 0; border-bottom: 1px solid var(--edge); }
+li:last-child { border-bottom: 0; }
+.copy { display: flex; gap: .5rem; align-items: center; margin-top: .5rem; }
+code { flex: 1; min-width: 0; padding: .625rem .75rem; border-radius: .5rem; background: var(--sunk); font: .8125rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+li > button { margin-top: .5rem; }
+[hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <section id="whole">
+    <h1>{{title}}</h1>
+    <p>This opens your own iii, where you press Join. The board you have there stays as it is.</p>
+    <a class="open" id="open" target="_blank" rel="noopener noreferrer">Open in my iii</a>
+    <p class="said" id="said" role="status">It opens at localhost:3113, on this computer.</p>
+    <h2>Nothing opened?</h2>
+    <ul>
+      <li><p>Start iii on this computer and press the button again. If you don’t have it yet, <a href="https://iii.dev" target="_blank" rel="noopener noreferrer">get iii</a> first.</p></li>
+      <li>
+        <p>No Kanban in your iii, or no Join button there? Run this, then press the button again:</p>
+        <div class="copy"><code id="add">iii call compose::add worker=kanban</code><button type="button" data-copy="add">Copy</button></div>
+      </li>
+      <li>
+        <p>Using the iii app, or iii at another address? Copy the invite and paste it in Kanban, under Team.</p>
+        <button type="button" data-copy="invite">Copy the invite</button>
+      </li>
+    </ul>
+  </section>
+  <section id="phone" hidden>
+    <h1>{{title}}</h1>
+    <p>In the iii app, open Kanban, then Team, and paste this invite there.</p>
+    <button class="send" type="button" data-copy="invite">Copy the invite</button>
+    <p class="said">On the computer where your iii runs, open this link itself: it takes you there.</p>
+  </section>
+  <section id="broken" hidden>
+    <h1>Part of this link is missing</h1>
+    <p>Copy all of it, up to the last letter, and open it again. If that does not help, ask for a new one.</p>
+  </section>
+</main>
+<script nonce="{{nonce}}">
+(() => {
+  const get = (id) => document.getElementById(id)
+  const show = (id) => { for (const section of document.querySelectorAll('section')) section.hidden = section.id !== id }
+  const code = location.hash.slice(1)
+  if (!/^id[il]_[0-9a-f]{64}$/.test(code)) {
+    show('broken')
+    document.title = 'Part of this link is missing'
+    return
+  }
+  const socket = location.protocol === 'http:' ? 'ws:' : 'wss:'
+  const invite = `${socket}//${location.host}${location.pathname.replace(/\/+$/, '')}#${code}`
+  const mine = `http://localhost:3113/#/worker/kanban/kanban-board?context=${encodeURIComponent(JSON.stringify({ join: invite }))}`
+  const said = get('said')
+  const where = said.textContent
+  get('open').href = mine
+
+  const texts = { add: get('add').textContent, invite }
+  for (const button of document.querySelectorAll('[data-copy]')) {
+    const label = button.textContent
+    button.addEventListener('click', async () => {
+      const copied = await navigator.clipboard.writeText(texts[button.dataset.copy]).then(() => true, () => false)
+      button.textContent = copied ? 'Copied' : 'Copy failed'
+      setTimeout(() => { button.textContent = label }, 2000)
+    })
+  }
+
+  // An iii on this device would not be at localhost.
+  if (!matchMedia('(any-pointer: fine)').matches) return show('phone')
+
+  // The first time on a computer it opens by itself. A browser that finds no iii there shows an error instead of this
+  // page, so whoever comes back to the link stays here, with what to do about it.
+  let first = false
+  try {
+    const seen = `iii-invite-${code.slice(4, 12)}`
+    first = !localStorage.getItem(seen)
+    localStorage.setItem(seen, '1')
+  } catch {}
+  if (!first) return
+  said.textContent = 'Opening your iii… If you get an error, come back to this link.'
+  const opening = setTimeout(() => { location.href = mine }, 1500)
+  const stay = () => { clearTimeout(opening); said.textContent = where }
+  addEventListener('pagehide', () => { said.textContent = where })
+  for (const event of ['pointerdown', 'keydown']) addEventListener(event, stay, { once: true })
+})()
+</script>
+</body>
+</html>

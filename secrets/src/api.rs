@@ -75,11 +75,6 @@ pub struct SecretMeta {
     /// Masked value, e.g. `sk-ant…9f2c`; `••••` under 12 characters. Empty
     /// for an environment variable that is not set.
     pub hint: String,
-    /// First 16 hex characters of HMAC-SHA256(master key, value). Changes on
-    /// rotation. Vault only: an environment value can change outside this
-    /// worker.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fingerprint: Option<String>,
     /// Env store: where the variable's value is read from now (the `.env`
     /// path, or this worker's environment); absent when it is not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -286,7 +281,7 @@ pub struct DetectedSource {
     pub location: String,
     /// Masked value found there.
     pub hint: String,
-    /// The value equals the stored one (same fingerprint).
+    /// The value equals the stored one.
     pub matches_stored: bool,
 }
 

@@ -3,7 +3,9 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { registerExtPage } from '@/lib/ui-slots'
+import { EngineHost } from '@/components/engine/EngineHost'
+import { engineUi } from '@/components/engine/engine-ui'
+import { registerExtPage, setWorkerPagesOff } from '@/lib/ui-slots'
 import {
   extPageIdForScreen,
   parseWorkspaceTabs,
@@ -53,4 +55,43 @@ describe('ExtPage missing-worker state', () => {
       expect(container.textContent).not.toContain('Waiting for worker page')
     },
   )
+
+  it('says when worker pages are off on this engine, and opens Engines', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('{}')),
+    )
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    cleanups.push(() => {
+      act(() => {
+        root.unmount()
+        engineUi.reset()
+        setWorkerPagesOff(false)
+      })
+      container.remove()
+      vi.unstubAllGlobals()
+    })
+    setWorkerPagesOff(true)
+    await act(async () =>
+      root.render(
+        <>
+          <ExtPage pageId="ide" />
+          <EngineHost />
+        </>,
+      ),
+    )
+    expect(container.textContent).toContain(
+      'Worker pages are off on this engine',
+    )
+    expect(container.textContent).toContain('Trust this engine')
+    expect(container.textContent).not.toContain('Waiting for worker')
+
+    const open = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Open Engines',
+    )
+    await act(async () => open?.click())
+    expect(document.querySelector('[data-engines-dialog]')).not.toBeNull()
+  })
 })

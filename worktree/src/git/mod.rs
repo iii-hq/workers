@@ -2,10 +2,16 @@
 //! prompts disabled, user-controlled transports disabled, `ext::` transport
 //! never allowed, every call bounded by a tokio timeout, and every
 //! caller-supplied value guarded against argument injection.
+//!
+//! A worktree is a folder agents write in, and its settings can name
+//! programs. [`run_git`] starts none of them. [`run_git_writing`] is for what
+//! changes files or fetches: filters, merge drivers, the signature program and
+//! the way to a remote work as set up there, but no hook runs.
 
 pub mod ops;
 pub mod porcelain;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -28,17 +34,121 @@ impl GitOutput {
     }
 }
 
-/// The single hardened spawn point: prompts disabled, ext transport never
-/// allowed, bounded by one timeout, output captured whatever the exit code.
+/// Goes before every subcommand. Tidying up runs a hook of its own, so that
+/// is left to whoever works in the repository.
+const QUIET: [&str; 16] = [
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "core.fsmonitor=",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "submodule.recurse=false",
+    "-c",
+    "status.submoduleSummary=false",
+    "-c",
+    "diff.submodule=short",
+    "-c",
+    "gc.auto=0",
+    "-c",
+    "maintenance.auto=false",
+];
+
+/// What git may start of the programs a repository's settings name.
+#[derive(Clone, Copy, PartialEq)]
+enum Programs {
+    None,
+    ToWrite,
+}
+
+/// Filters, merge drivers and hooks have names of their own in a repository,
+/// so git is asked for them before it runs `args`.
+///
+/// shortcut: one that is added between the two still runs, until git has a
+/// setting that switches all of them off at once.
 async fn run_git_inner(
     dir: &Path,
     args: &[&str],
     stdin_data: Option<&[u8]>,
     timeout_ms: u64,
+    programs: Programs,
+) -> Result<GitOutput, WError> {
+    let names = r"^(filter|merge|hook)\.";
+    let list = ["config", "--name-only", "-z", "--get-regexp", names];
+    let listed = spawn_git(dir, &[], &list, None, timeout_ms, Programs::None).await?;
+    // 1 is none at all. Settings git cannot parse fail `args` the same way.
+    if !matches!(listed.exit_code, 0 | 1) {
+        return Ok(listed);
+    }
+    let off = switched_off(&listed.stdout, programs)?;
+    spawn_git(dir, &off, args, stdin_data, timeout_ms, programs).await
+}
+
+/// The settings that switch off what `listed` names. A merge driver that
+/// fails is a conflict, so nothing passes for merged without it.
+fn switched_off(listed: &str, programs: Programs) -> Result<Vec<String>, WError> {
+    let mut seen = BTreeSet::new();
+    let mut switched = Vec::new();
+    for key in listed.split('\0') {
+        // `filter.<name>.clean`, where the name can hold dots too;
+        // `merge.conflictStyle` has none.
+        let Some((named, setting)) = key.rsplit_once('.').filter(|(n, _)| n.contains('.')) else {
+            continue;
+        };
+        let off: &[&str] = if named.starts_with("hook.") {
+            &["enabled=false"]
+        } else if programs == Programs::ToWrite {
+            continue;
+        } else if named.starts_with("filter.") {
+            &["clean=", "smudge=", "process=", "required=false"]
+        } else if setting == "driver" {
+            &["driver=false"]
+        } else {
+            continue;
+        };
+        if !seen.insert(named) {
+            continue;
+        }
+        // `-c` ends a name at its first `=`, and U+FFFD stands for bytes that
+        // were not UTF-8: neither name can be told to git.
+        if named.contains(['=', '\u{FFFD}']) {
+            return Err(WError::new(
+                codes::GIT_NONZERO,
+                format!(
+                    "git was not run: this repository's settings have {named:?}, a name that \
+                     cannot be switched off"
+                ),
+            ));
+        }
+        for setting in off {
+            switched.extend(["-c".to_string(), format!("{named}.{setting}")]);
+        }
+    }
+    Ok(switched)
+}
+
+/// The single hardened spawn point: prompts disabled, ext transport never
+/// allowed, bounded by one timeout, output captured whatever the exit code.
+async fn spawn_git(
+    dir: &Path,
+    off: &[String],
+    args: &[&str],
+    stdin_data: Option<&[u8]>,
+    timeout_ms: u64,
+    programs: Programs,
 ) -> Result<GitOutput, WError> {
     let mut cmd = Command::new("git");
-    cmd.arg("-c")
-        .arg("protocol.ext.allow=never")
+    if programs == Programs::None {
+        // Nothing is fetched to answer a read. git before 2.45 does not know
+        // the first; no transport is called `none`. Nor is the index written:
+        // with the filters off git would put their files down as changed.
+        cmd.env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "none")
+            .env("GIT_OPTIONAL_LOCKS", "0");
+    }
+    cmd.args(QUIET)
+        .args(off)
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -91,7 +201,16 @@ async fn run_git_inner(
 /// captured output regardless of exit code; use [`run_git_ok`] when nonzero
 /// is an error.
 pub async fn run_git(dir: &Path, args: &[&str], timeout_ms: u64) -> Result<GitOutput, WError> {
-    run_git_inner(dir, args, None, timeout_ms).await
+    run_git_inner(dir, args, None, timeout_ms, Programs::None).await
+}
+
+/// Like [`run_git`], for a git that changes files or fetches.
+pub async fn run_git_writing(
+    dir: &Path,
+    args: &[&str],
+    timeout_ms: u64,
+) -> Result<GitOutput, WError> {
+    run_git_inner(dir, args, None, timeout_ms, Programs::ToWrite).await
 }
 
 /// Like [`run_git`], but feeds `stdin_data` to the child (used for the
@@ -102,13 +221,25 @@ pub async fn run_git_with_stdin(
     stdin_data: &[u8],
     timeout_ms: u64,
 ) -> Result<GitOutput, WError> {
-    run_git_inner(dir, args, Some(stdin_data), timeout_ms).await
+    run_git_inner(dir, args, Some(stdin_data), timeout_ms, Programs::None).await
 }
 
 /// Like [`run_git`], but a nonzero exit is a `W102` error carrying the
 /// trimmed stderr.
 pub async fn run_git_ok(dir: &Path, args: &[&str], timeout_ms: u64) -> Result<GitOutput, WError> {
-    let out = run_git(dir, args, timeout_ms).await?;
+    ok(args, run_git(dir, args, timeout_ms).await?)
+}
+
+/// [`run_git_writing`] with [`run_git_ok`]'s error.
+pub async fn run_git_writing_ok(
+    dir: &Path,
+    args: &[&str],
+    timeout_ms: u64,
+) -> Result<GitOutput, WError> {
+    ok(args, run_git_writing(dir, args, timeout_ms).await?)
+}
+
+fn ok(args: &[&str], out: GitOutput) -> Result<GitOutput, WError> {
     if out.exit_code != 0 {
         return Err(WError::new(
             codes::GIT_NONZERO,
@@ -242,6 +373,33 @@ mod tests {
         assert!(validate_ref_name("branch", "/lead").is_err());
         assert!(validate_ref_name("branch", "trail/").is_err());
         assert!(validate_ref_name("branch", "x.lock").is_err());
+    }
+
+    #[test]
+    fn names_are_switched_off_once() {
+        let listed = "filter.a.b.clean\0filter.a.b.smudge\0merge.conflictstyle\0merge.m.name\0\
+                      merge.m.driver\0hook.h.command\0hook.h.event\0";
+        let read = [
+            "filter.a.b.clean=",
+            "filter.a.b.smudge=",
+            "filter.a.b.process=",
+            "filter.a.b.required=false",
+            "merge.m.driver=false",
+            "hook.h.enabled=false",
+        ];
+        for (programs, expected) in [(Programs::None, &read[..]), (Programs::ToWrite, &read[5..])] {
+            let off = switched_off(listed, programs).unwrap();
+            let settings: Vec<_> = off.iter().filter(|arg| *arg != "-c").collect();
+            assert_eq!(settings, expected);
+        }
+        for listed in ["filter.a=b.clean\0", "hook.a\u{FFFD}.command\0"] {
+            assert!(switched_off(listed, Programs::None).is_err(), "{listed}");
+        }
+        // A write leaves filters alone, whatever they are called.
+        assert_eq!(
+            switched_off("filter.a=b.clean\0", Programs::ToWrite).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[tokio::test(start_paused = true)]

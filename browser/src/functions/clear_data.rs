@@ -22,7 +22,7 @@ pub struct ClearDataInput {
     pub storage: Option<bool>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct ClearDataOutput {
     pub ok: bool,
     /// What was cleared, for the confirmation message.
@@ -32,7 +32,7 @@ pub struct ClearDataOutput {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ClearBrowserDataInput {}
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct ClearBrowserDataOutput {
     pub ok: bool,
     /// Tabs whose page was closed to release the profile; they reopen on

@@ -4077,6 +4077,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
             }),
     };
     let pushes_directly = env.is_some_and(|e| !e.production);
+    let agents_deploy = env.is_some_and(|e| s.agents_may_deploy(e));
     // Every kind but the import works in the worktree: on an assisted environment, none opens a pull request.
     let asks = h.kind == HandoffKind::Ask;
     let next_step = if pushes_directly && h.kind == HandoffKind::Auto {
@@ -4087,6 +4088,11 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         )
     } else if h.kind == HandoffKind::LiveFix {
         crate::live::next_step(crate::power::Reach::of(h), !pushes_directly)
+    } else if agents_deploy && h.kind != HandoffKind::Import && !asks {
+        let env = env.map(|e| e.name.as_str()).unwrap_or("the environment");
+        format!(
+            "Fix what is yours in the worktree, commit, push only your fix branch, run `iii-cloud::check {{}}`, then `iii-cloud::check {{run: true}}` until it is ready. No pull request: {env} is not production. Never push a branch an environment deploys from. The person lets agents deploy to {env}: once `iii-cloud::check {{run: true}}` says ready, deploy that check with `iii-cloud::auto::deploy {{check_id}}`, never with `iii-cloud::deploy`, then `iii-cloud::watch` it."
+        )
     } else if pushes_directly && h.kind != HandoffKind::Import && !asks {
         let env = env.map(|e| e.name.as_str()).unwrap_or("the environment");
         format!(
@@ -4238,6 +4244,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
             .and_then(|c| context_line(s, h, c, secrets)),
         moment: h.live.moment.as_ref().map(crate::moment::Moment::facts),
         evidence: h.live.evidence.clone(),
+        agents_deploy,
         auto: (h.kind == HandoffKind::Auto).then(|| {
             let may_deploy = crate::auto::may_deploy(h);
             AutoBrief {

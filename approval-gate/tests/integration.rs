@@ -13,13 +13,10 @@ async fn hold_writes_record_emits_once_and_is_idempotent() {
     with_stack(BootOpts::needs_approval(), |stack| async move {
         let iii = &stack.iii;
 
-        let out = call(
-            iii,
-            "approval::gate",
-            hook_input("s_1", "c_1", "shell::run"),
-        )
-        .await
-        .expect("gate call");
+        let mut held = hook_input("s_1", "c_1", "shell::run");
+        held["call"]["arguments"]["clientSecret"] = json!("cs_live_secret");
+        held["call"]["arguments"]["headers"] = json!({ "x-api-key": "hk_live_secret" });
+        let out = call(iii, "approval::gate", held).await.expect("gate call");
         assert_eq!(out["decision"], json!("hold"));
         assert!(out.get("pending_timeout_ms").is_none());
 
@@ -31,7 +28,16 @@ async fn hold_writes_record_emits_once_and_is_idempotent() {
         .await
         .expect("state get");
         assert_eq!(record["function_id"], json!("shell::run"));
-        assert_eq!(record["arguments_excerpt"]["api_key"], json!("<redacted>"));
+        assert_eq!(
+            record["arguments_excerpt"],
+            json!({
+                "cmd": "ls",
+                "api_key": "<redacted>",
+                "clientSecret": "<redacted>",
+                "headers": { "x-api-key": "<redacted>" }
+            })
+        );
+        assert!(!record.to_string().contains("_live_secret"), "{record}");
         assert_eq!(record["session_title"], json!("Integration session"));
 
         let again = call(

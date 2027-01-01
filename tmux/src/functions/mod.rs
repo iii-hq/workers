@@ -103,11 +103,14 @@ pub async fn ports_list(ctx: &Ctx, _input: EmptyInput) -> Result<PortsSnapshot, 
 /// Register `$handler` as function `$id`. With `internal: true` the
 /// function is registered internal (`{"internal": true}` metadata): the
 /// engine lists it only with `include_internal`, and it stays out of
-/// [`catalog`] (see [`internal_catalog`]).
+/// [`catalog`] (see [`internal_catalog`]). With `observable: false` nobody
+/// observes it: a call's input or answer holds a token, or a sign-in's link or
+/// code.
 macro_rules! register_fn {
-    ($iii:expr, $ctx:expr, $id:expr, $desc:expr, $input:ty, $handler:path $(, internal: $internal:literal)?) => {{
+    ($iii:expr, $ctx:expr, $id:expr, $desc:expr, $input:ty, $handler:path $(, internal: $internal:literal)? $(, observable: $observable:literal)?) => {{
+        use iii_quiet_traces::Quiet;
         let ctx = $ctx.clone();
-        let registration = iii_sdk::RegisterFunction::new_async(move |input: $input| {
+        let registration = iii_sdk::RegisterFunction::new_async(move |Quiet(input): Quiet<$input>| {
             let ctx = ctx.clone();
             async move {
                 $handler(&ctx, input)
@@ -119,6 +122,9 @@ macro_rules! register_fn {
         $(
             let registration =
                 registration.metadata(serde_json::json!({ "internal": $internal }));
+        )?
+        $(
+            let registration = registration.observable($observable);
         )?
         $iii.register_function($id, registration);
     }};

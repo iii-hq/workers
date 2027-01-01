@@ -72,6 +72,29 @@ describe('allowScheduleCalls', () => {
     await allowScheduleCalls(host, 's1')
     expect(call.mock.calls.filter(([id]) => id === 'approval::approve-always')).toHaveLength(2)
   })
+
+  it('releases a held call with the listed pending_at', async () => {
+    const gate = ['approval::approve-always', 'approval::list-pending', 'approval::resolve']
+    const { host, call } = fakeHost({
+      'engine::functions::list': () => ({ functions: gate.map((function_id) => ({ function_id })) }),
+      'approval::approve-always': () => ({}),
+      'approval::list-pending': () => ({
+        pending: [
+          { function_id: 'harness::observe', function_call_id: 'c1', pending_at: 7 },
+          // An older gate sends no pending_at.
+          { function_id: 'harness::observe', function_call_id: 'c2' },
+        ],
+      }),
+      'approval::resolve': () => ({ resolved: true }),
+    })
+    await allowScheduleCalls(host, 's1')
+    const answers = call.mock.calls.filter(([id]) => id === 'approval::resolve')
+    const allow = { session_id: 's1', decision: 'allow' }
+    expect(answers.map(([, payload]) => payload)).toEqual([
+      { ...allow, function_call_id: 'c1', pending_at: 7 },
+      { ...allow, function_call_id: 'c2' },
+    ])
+  })
 })
 
 describe('listAllSchedules', () => {

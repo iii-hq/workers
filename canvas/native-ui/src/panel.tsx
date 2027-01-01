@@ -107,7 +107,6 @@ function HoldButton(props: { desk: Desk; round: Round; beside?: boolean }) {
     if (!before) return say(sideRoom(), ['As it was before', 'As it was'])
     return say(sideRoom(), [`As after ${before.title}`, `As after round ${before.round}`, `Round ${before.round}`])
   }
-  const watch = () => (props.beside ? undefined : roomyIcon('rotate-ccw'))
   const side = () => (props.beside ? undefined : 'stretch')
   return (
     <Show
@@ -115,13 +114,13 @@ function HoldButton(props: { desk: Desk; round: Round; beside?: boolean }) {
       fallback={
         <Button
           testTag="watch-here"
-          icon={watch()}
+          icon={roomyIcon('rotate-ccw')}
           a11yLabel="Watch it again"
-          alignSelf={side()}
+          alignSelf="stretch"
           enabled={!desk.watching()}
           onPress={desk.watch}
         >
-          {props.beside ? 'Watch it again' : say(sideRoom(), ['Watch it again', 'Watch again'], { icon: !!watch() })}
+          {say(sideRoom(), ['Watch it again', 'Watch again'], { icon: !!roomyIcon('rotate-ccw') })}
         </Button>
       }
     >
@@ -1101,7 +1100,16 @@ function PhoneDone(props: { desk: Desk }) {
           place={place()}
           of={desk.current()?.id}
         >
-          <Pair first={<HoldButton desk={desk} round={r()} beside />}>
+          <Pair
+            first={
+              // Nothing was there before the first drawing: what one does with it is say what should change.
+              <Show when={desk.canWatch()} fallback={<HoldButton desk={desk} round={r()} beside />}>
+                <Button testTag="add-note" icon={roomyIcon('plus')} onPress={desk.startNote}>
+                  Add a note
+                </Button>
+              </Show>
+            }
+          >
             <Show
               when={isLast()}
               fallback={

@@ -1184,6 +1184,14 @@ pub fn dialog_shows_call(dialog: &str, tool: &str, input: &Value) -> bool {
     !command.trim().is_empty() && solid(&shown) == solid(command)
 }
 
+/// How the line begins that Claude Code (2.1.358) draws under the path of a file
+/// behind a link: inside its working folder, outside of it, or not known where.
+const LINK_NOTES: [&str; 3] = [
+    "Symlink target:",
+    "This will modify",
+    "Could not check where this path leads",
+];
+
 /// Whether the permission dialog `dialog` surely asks about another call than
 /// that of `tool` with `input`: one of another kind, or one that shows
 /// another command, file or address. Claude Code asks for several calls at
@@ -1223,7 +1231,11 @@ pub fn dialog_is_anothers(dialog: &str, tool: &str, input: &Value) -> bool {
         }
         Kind::File => {
             let path = told("file_path").replace('\\', "/");
-            let title: String = lines.take_while(|l| !is_dashes(l)).collect();
+            // Under the path of a file behind a link stands where it is.
+            let about_link = |l: &str| LINK_NOTES.iter().any(|n| l.trim_start().starts_with(n));
+            let title: String = lines
+                .take_while(|l| !is_dashes(l) && !about_link(l))
+                .collect();
             // From the folder Claude Code works in, or from the home folder.
             let drawn = ascii(&title).replace('\\', "/");
             let from = drawn.trim_start_matches("../").trim_start_matches("~/");
@@ -2554,6 +2566,21 @@ pub(crate) mod tests {
             "Bash",
             &bash("sed -i s/3/5/ src/billing.ts")
         ));
+        // A file behind a link.
+        for note in [
+            "Symlink target: /w/shared/billing.ts",
+            "This will modify /srv/a-shared-folder/billing.ts\n (outside working directory) via a symlink",
+            "This will modify\n /srv/a-shared-folder/billing.ts (outside working directory) via a symlink",
+            "Could not check where this path leads on disk",
+        ] {
+            let linked = dialog(
+                &format!("Edit file\n src/billing.ts\n {note}"),
+                " 5 -const A = 3;",
+            );
+            let of = |path| of(&linked, "Edit", &file(path));
+            assert_eq!(of("/w/src/billing.ts"), MAY, "{note}");
+            assert_eq!(of("/w/src/retry.ts"), NOT, "{note}");
+        }
         // An edit of a file that is not there creates it.
         let create = dialog("Create file\n src/new.ts", "  1 export {};");
         assert_eq!(of(&create, "Write", &file("/w/src/new.ts")), MAY);

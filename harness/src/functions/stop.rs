@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::stack::boxed;
 use crate::types::message::AgentMessage;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -206,7 +207,7 @@ async fn kill_jobs_in(deps: &Deps, namespace: Option<String>, payload: serde_jso
     }
 }
 
-const KILL_SESSION_JOBS: &str = "shell::kill-session-jobs";
+pub(crate) const KILL_SESSION_JOBS: &str = "shell::kill-session-jobs";
 
 /// The kill only flags jobs and notifies their drain tasks; it never waits on
 /// process exit, so a slow answer means the shell worker is unhealthy.
@@ -308,7 +309,7 @@ pub(crate) async fn stop_one_at(
                         turn_id: Some(next.turn_id),
                         ..req
                     };
-                    return Box::pin(stop_one_at(deps, req, asked_at)).await;
+                    return boxed(|| stop_one_at(deps, req, asked_at)).await;
                 }
                 _ => {}
             }

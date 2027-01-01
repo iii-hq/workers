@@ -263,13 +263,15 @@ pub enum ConfirmAction {
     FullMode,
 }
 
-/// An approval's identity: its session and function call.
-pub type ApprovalKey = (String, String);
+/// An approval's identity: its session, its function call and when it was
+/// held. The same call can be held again, as another request.
+pub type ApprovalKey = (String, String, i64);
 
 pub fn approval_key(approval: &Approval) -> ApprovalKey {
     (
         approval.session_id.clone(),
         approval.function_call_id.clone(),
+        approval.pending_at,
     )
 }
 
@@ -314,9 +316,6 @@ fn decided_text(decision: Decision, approval: &Approval, answer: &Value) -> Stri
     let function_id = &approval.function_id;
     let late = answer.get("resolved").and_then(Value::as_bool) == Some(false);
     match (decision, approval.folder()) {
-        (Decision::AllowForSession, _) if late => {
-            format!("Saved the allow rule; this {function_id} call was already decided elsewhere")
-        }
         _ if late => format!("This {function_id} call was already decided elsewhere"),
         (Decision::Allow, Some(folder)) => {
             format!("Allowed {function_id} to open {folder} for this call")
@@ -329,7 +328,8 @@ fn decided_text(decision: Decision, approval: &Approval, answer: &Value) -> Stri
 
 /// What `approval::approve-always`, when `decision` is for the session, and
 /// `approval::resolve` are called with. The gate takes an allow for a call in
-/// another namespace only from a client that names it, as the card does.
+/// another namespace only from a client that names it, as the card does, and
+/// an answer only for the hold it names.
 fn decision_payloads(approval: &Approval, decision: Decision) -> (Option<Value>, Value) {
     let mut resolve = json!({
         "session_id": approval.session_id,
@@ -342,11 +342,42 @@ fn decision_payloads(approval: &Approval, decision: Decision) -> (Option<Value>,
         resolve["namespace"] = json!(namespace);
         always["namespace"] = json!(namespace);
     }
+    // An older gate sends none.
+    if approval.pending_at != 0 {
+        resolve["pending_at"] = json!(approval.pending_at);
+    }
     if approval.asks_for_access() && decision != Decision::Deny {
         resolve["access_duration"] = json!("once");
     }
     let always = (decision == Decision::AllowForSession).then_some(always);
     (always, resolve)
+}
+
+/// Send a decision through `call`, and give what to tell the person. The rule
+/// for the session follows only an answer that counted.
+async fn answer<F>(
+    approval: &Approval,
+    decision: Decision,
+    call: impl Fn(&'static str, Value) -> F,
+) -> Result<String, String>
+where
+    F: Future<Output = anyhow::Result<Value>>,
+{
+    let (always, resolve) = decision_payloads(approval, decision);
+    let answer = call("approval::resolve", resolve).await.map_err(err)?;
+    if let Some(payload) = always
+        && answer["resolved"] != false
+    {
+        let saved = call("approval::approve-always", payload).await;
+        saved.map_err(|e| {
+            let function_id = &approval.function_id;
+            format!(
+                "Allowed {function_id} once; the rule was not saved: {}",
+                err(e)
+            )
+        })?;
+    }
+    Ok(decided_text(decision, approval, &answer))
 }
 
 /// A live approval event, kept while an `approval::list-pending` read is in
@@ -1294,9 +1325,7 @@ impl App {
     }
 
     pub fn approval_index(&self, key: &ApprovalKey) -> Option<usize> {
-        self.approvals
-            .iter()
-            .position(|a| is_approval(a, &key.0, &key.1))
+        self.approvals.iter().position(|a| approval_key(a) == *key)
     }
 
     /// Answer the approval card: 0 allows once, 1 allows the function for
@@ -1367,32 +1396,14 @@ impl App {
             approval.session_id.clone(),
             approval.function_call_id.clone(),
         ));
-        let (always, resolve) = decision_payloads(&approval, decision);
-        let session_id = approval.session_id.clone();
-        let function_call_id = approval.function_call_id.clone();
         let engine = self.engine.clone();
         self.spawn(async move {
-            if let Some(payload) = always
-                && let Err(e) = engine.call("approval::approve-always", payload).await
-            {
-                return Reply::Decided {
-                    session_id,
-                    function_call_id,
-                    result: Err(err(e)),
-                };
-            }
-            let result = match engine.call("approval::resolve", resolve).await {
-                Ok(answer) => Ok(decided_text(decision, &approval, &answer)),
-                // The rule is stored; only this call is still undecided.
-                Err(e) if decision == Decision::AllowForSession => {
-                    Err(format!("Saved the allow rule, but {}", err(e)))
-                }
-                Err(e) => Err(err(e)),
-            };
+            // The gate answers an allow when the call it let run is over.
+            let call = |id, payload| engine.call_with_timeout(id, payload, SLOW_CALL_TIMEOUT_MS);
             Reply::Decided {
-                session_id,
-                function_call_id,
-                result,
+                result: answer(&approval, decision, call).await,
+                session_id: approval.session_id,
+                function_call_id: approval.function_call_id,
             }
         });
     }
@@ -1587,7 +1598,7 @@ impl App {
                     continue;
                 };
                 let detail = hit.snippet.as_ref().map_or_else(
-                    || "Title match".into(),
+                    || hit.reason(),
                     |snippet| {
                         self.browse
                             .search_entries
@@ -4140,6 +4151,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_press_after_the_same_call_is_held_again_decides_nothing() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        let held = |pending_at| Approval {
+            pending_at,
+            ..approval("s", "c")
+        };
+        // On the card, and in the list.
+        for listed in [false, true] {
+            app.approvals = vec![held(1)];
+            app.popup = listed.then(|| Popup::Approvals {
+                key: app.approvals.first().map(approval_key),
+            });
+            frame(&mut app, 100, 40);
+            // The call is held again before the next frame.
+            app.record_approval_event(ApprovalEvent::Created(held(2)));
+            press(&mut app, KeyCode::Char('y'));
+            assert!(app.deciding.is_empty(), "in the list: {listed}");
+        }
+        frame(&mut app, 100, 40);
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.deciding.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn only_an_answer_that_counted_makes_a_rule() {
+        let held = approval("s", "c");
+        let sent = std::cell::RefCell::new(Vec::new());
+        let press = async |resolved: anyhow::Result<Value>, rule: anyhow::Result<Value>| {
+            sent.borrow_mut().clear();
+            let answers = std::cell::RefCell::new((Some(resolved), Some(rule)));
+            let call = |id, _payload| {
+                sent.borrow_mut().push(id);
+                let mut answers = answers.borrow_mut();
+                let answer = match id {
+                    "approval::resolve" => answers.0.take(),
+                    _ => answers.1.take(),
+                };
+                std::future::ready(answer.unwrap())
+            };
+            answer(&held, Decision::AllowForSession, call).await
+        };
+        let fails = || Err(anyhow::anyhow!("away"));
+
+        let late = press(Ok(json!({ "resolved": false })), Ok(Value::Null)).await;
+        assert_eq!(*sent.borrow(), ["approval::resolve"]);
+        assert_eq!(
+            late.unwrap(),
+            "This shell::exec call was already decided elsewhere"
+        );
+
+        assert!(press(fails(), Ok(Value::Null)).await.is_err());
+        assert_eq!(*sent.borrow(), ["approval::resolve"]);
+
+        let counted = json!({ "resolved": true });
+        let told = press(Ok(counted.clone()), Ok(Value::Null)).await;
+        assert_eq!(told.unwrap(), "Allowed shell::exec for this session");
+        assert_eq!(
+            *sent.borrow(),
+            ["approval::resolve", "approval::approve-always"]
+        );
+
+        let told = press(Ok(counted), fails()).await.unwrap_err();
+        assert!(told.starts_with("Allowed shell::exec once"), "{told}");
+    }
+
+    #[tokio::test]
     async fn the_list_allows_a_folder_only_while_it_shows_it() {
         let (mut app, _rx) = reopened_empty(Some(true));
         let mut held = folder_approval("/srv/data");
@@ -4218,6 +4295,15 @@ mod tests {
         assert_eq!(always.unwrap()["namespace"], "laptop");
         let (always, resolve) = decision_payloads(&held, Decision::Deny);
         assert_eq!((always, &resolve["decision"]), (None, &json!("deny")));
+    }
+
+    #[test]
+    fn a_decision_names_the_hold_on_the_card() {
+        let (_, resolve) = decision_payloads(&folder_approval("/srv/data"), Decision::Deny);
+        assert_eq!(resolve["pending_at"], 1);
+        // An older gate sends none.
+        let (_, resolve) = decision_payloads(&approval("s", "c"), Decision::Deny);
+        assert!(resolve.get("pending_at").is_none());
     }
 
     #[test]
@@ -4308,8 +4394,8 @@ mod tests {
 
     #[test]
     fn decision_keys_after_the_card_changed_resolve_nothing() {
-        let drawn = ("s".to_string(), "a".to_string());
-        let replacement = ("s".to_string(), "b".to_string());
+        let drawn = ("s".to_string(), "a".to_string(), 0);
+        let replacement = ("s".to_string(), "b".to_string(), 0);
         let mut card = Some(drawn);
         // Two keys of one batch, both after `a` gave way to `b`.
         let first = card_allows(&mut card, &replacement);
@@ -4458,7 +4544,7 @@ mod tests {
             event.apply(&mut snapshot);
         }
         let keys: Vec<ApprovalKey> = snapshot.iter().map(approval_key).collect();
-        assert_eq!(keys, vec![("s".to_string(), "b".to_string())]);
+        assert_eq!(keys, vec![("s".to_string(), "b".to_string(), 0)]);
     }
 
     /// The tree read of conversation "r": its first id is the root, the

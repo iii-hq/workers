@@ -28,6 +28,9 @@ databases:
   #   url: postgres://user:pass@localhost:5432/analytics
   #   tls: { mode: disable }      # a local server without TLS (default: require)
   #   capture: native
+  #   # Postgres: keep statements prepared. Not behind a pooler in transaction
+  #   # mode; see "What a Postgres call costs" in the README.
+  #   pool: { statement_cache: 128 }
   # events:
   #   url: sqlite:./data/events.db
   #   capture: native
