@@ -3,7 +3,7 @@ import { type RefObject, useEffect, useId, useRef, useState } from 'react'
 import { type Draft, Fold, ModelFields, TextField } from './fields'
 import { KindCard } from './kinds'
 import type { Kind, Project } from './live'
-import { PLACE_KINDS, type Place, type PlaceKind, asSaved, placeOf, scopeFor, scopeOf } from './places'
+import { asSaved, PLACE_KINDS, type Place, type PlaceKind, placeOf, scopeFor, scopeOf } from './places'
 import { AS_USUAL } from './rules'
 import { asObject, at, errorAt, put, textAt } from './value'
 

@@ -24,8 +24,9 @@ it('gives the model the text as it was written, whether the variable is set or n
   // As the engine replaces them, in one pass.
   const engine = (text: string, set: Record<string, string>) =>
     text.replace(/\$\{([^}:]+)(?::([^}]*))?\}/g, (_, name, fallback) => set[name] ?? fallback)
+  const sets: Record<string, string>[] = [{}, { USER: 'ada', one: '1' }]
   for (const text of ['Sign as ${USER}', '$${USER}, ${a${USER}', '${one}${two}']) {
     expect(variablesIn(keepAsText(text))).toEqual([])
-    for (const set of [{}, { USER: 'ada', one: '1' }]) expect(engine(keepAsText(text), set)).toBe(text)
+    for (const set of sets) expect(engine(keepAsText(text), set)).toBe(text)
   }
 })
