@@ -1,10 +1,11 @@
 import type { Host } from '@iii-dev/console-ui'
 import { describe, expect, it, vi } from 'vitest'
 import {
-  allowScheduleCalls,
   createSchedule,
   listAllSchedules,
+  releaseScheduleCalls,
   scheduleSessionAllow,
+  sendToSession,
   waitForSchedule,
 } from './api'
 
@@ -38,8 +39,9 @@ describe('createSchedule', () => {
     expect(scheduleSessionAllow()).toEqual(['harness::observe', 'harness::unobserve', 'cron::on-tick'])
     expect(scheduleSessionAllow('state::get')).toContain('state::get')
 
-    const { host, call } = fakeHost({ 'harness::send': () => ({ session_id: 's1' }) })
-    await createSchedule(host, { title: 't', instruction: 'i', model: 'm', target: 'state::get' })
+    const { host, call } = fakeHost({ 'harness::send': () => ({ session_id: 's1', turn_id: 't1' }) })
+    const sent = await createSchedule(host, { title: 't', instruction: 'i', model: 'm', target: 'state::get' })
+    expect(sent).toEqual({ sessionId: 's1', turnId: 't1' })
     const payload = call.mock.calls[0][1] as { options: { functions: { allow: string[] } } }
     expect(payload.options.functions.allow).toEqual([
       'harness::observe',
@@ -50,50 +52,212 @@ describe('createSchedule', () => {
   })
 })
 
-describe('allowScheduleCalls', () => {
-  it('calls nothing of the approval gate when no worker provides it', async () => {
+describe('sendToSession', () => {
+  it.each([
+    [{}, 't1'],
+    [{ merged: true }, undefined],
+    [{ queued: true }, undefined],
+    [{ deduplicated: true }, undefined],
+  ])('names the turn it started, not one it joined: %j', async (how, turnId) => {
+    const { host } = fakeHost({ 'harness::send': () => ({ session_id: 's1', turn_id: 't1', ...how }) })
+    expect(await sendToSession(host, 's1', 'later, please')).toEqual({ sessionId: 's1', turnId })
+  })
+})
+
+describe('releaseScheduleCalls', () => {
+  const sent = { sessionId: 's1', turnId: 't1' }
+  type Held = Record<string, unknown> & { function_call_id: string }
+  const held = (id: string, function_id: string, args?: Record<string, unknown>, turn_id = 't1'): Held => ({
+    session_id: 's1',
+    function_call_id: id,
+    turn_id,
+    function_id,
+    arguments_excerpt: args,
+    pending_at: 7,
+  })
+  const schedule = (id: string, turn_id?: string) => held(id, 'harness::observe', { function_id: 'cron::on-tick' }, turn_id)
+  const observing = (id: string, rest: Record<string, unknown>) =>
+    held(id, 'harness::observe', { function_id: 'cron::on-tick', ...rest })
+  const registered =
+    (...ids: string[]) =>
+    () => ({ functions: ids.map((function_id) => ({ function_id })) })
+
+  /** A gate that already holds `waiting`, and a harness whose turn `turn_id` is
+      `status`. `hold` and `end` are the events the two send. */
+  function stack({ waiting = [] as Held[], turn_id = 't1', status = 'running' } = {}) {
     const { host, call } = fakeHost({
-      'engine::functions::list': () => ({ functions: [{ function_id: 'state::get' }] }),
+      'engine::functions::list': registered('approval::approve-always', 'approval::list-pending', 'approval::resolve'),
+      'approval::list-pending': () => ({ pending: waiting }),
+      'approval::resolve': () => ({ resolved: true }),
+      'harness::status': () => ({ turn_id, status }),
     })
-    await allowScheduleCalls(host, 's1')
+    const handlers = new Map<string, (event: unknown) => void>()
+    const observed = new Map<string, string>()
+    Object.assign(host.iii, {
+      browserId: 'b1',
+      on: (id: string, handler: (event: unknown) => void) => {
+        handlers.set(`${id}::b1`, handler)
+        return () => handlers.delete(`${id}::b1`)
+      },
+      observe: (source: { function_id: string; filters: unknown }, target: string) => {
+        expect(source.filters).toEqual({ 'input.session_id': { $eq: 's1' } })
+        observed.set(source.function_id, target)
+        return () => observed.delete(source.function_id)
+      },
+    })
+    const send = (id: string, event: unknown) => handlers.get(observed.get(id) ?? '')?.(event)
+    return {
+      host,
+      call,
+      observed,
+      hold: (row: Held) => send('approval::on-pending-created', { ...row, status: 'pending' }),
+      end: (turn: string) =>
+        send('harness::on-turn-completed', { session_id: 's1', turn_id: turn, status: 'completed', terminal: false }),
+      answers: () => call.mock.calls.filter(([id]) => id === 'approval::resolve').map(([, payload]) => payload),
+      released: () =>
+        call.mock.calls.filter(([id]) => id === 'approval::resolve').map(([, payload]) => payload?.function_call_id),
+    }
+  }
+  const listening = (observed: Map<string, string>) =>
+    vi.waitFor(() =>
+      expect([...observed.keys()].sort()).toEqual(['approval::on-pending-created', 'harness::on-turn-completed']),
+    )
+
+  it('calls nothing of the approval gate when no worker provides it', async () => {
+    const { host, call } = fakeHost({ 'engine::functions::list': registered('state::get') })
+    await releaseScheduleCalls(host, sent, {})
     expect(call.mock.calls.map(([id]) => id)).toEqual(['engine::functions::list'])
   })
 
-  it('grants both calls when the gate is there', async () => {
-    const { host, call } = fakeHost({
-      'engine::functions::list': () => ({
-        functions: ['approval::approve-always', 'approval::list-pending', 'approval::resolve'].map((function_id) => ({
-          function_id,
-        })),
-      }),
-      'approval::approve-always': () => ({}),
-      'approval::list-pending': () => ({ pending: [] }),
-    })
-    await allowScheduleCalls(host, 's1')
-    expect(call.mock.calls.filter(([id]) => id === 'approval::approve-always')).toHaveLength(2)
+  it('releases the call that makes the schedule as the gate reports it, and grants nothing for good', async () => {
+    const { host, call, observed, hold, end, answers } = stack()
+    const done = releaseScheduleCalls(host, sent, {})
+    await listening(observed)
+    hold(schedule('c1'))
+    end('t1')
+    await done
+    expect(answers()).toEqual([{ session_id: 's1', function_call_id: 'c1', decision: 'allow', pending_at: 7 }])
+    // One read of each, not a poll, and no lasting grant.
+    expect(call.mock.calls.map(([id]) => id).sort()).toEqual([
+      'approval::list-pending',
+      'approval::resolve',
+      'engine::functions::list',
+      'harness::status',
+    ])
+    expect(observed.size).toBe(0)
   })
 
-  it('releases a held call with the listed pending_at', async () => {
-    const gate = ['approval::approve-always', 'approval::list-pending', 'approval::resolve']
-    const { host, call } = fakeHost({
-      'engine::functions::list': () => ({ functions: gate.map((function_id) => ({ function_id })) }),
-      'approval::approve-always': () => ({}),
-      'approval::list-pending': () => ({
-        pending: [
-          { function_id: 'harness::observe', function_call_id: 'c1', pending_at: 7 },
-          // An older gate sends no pending_at.
-          { function_id: 'harness::observe', function_call_id: 'c2' },
-        ],
-      }),
-      'approval::resolve': () => ({ resolved: true }),
-    })
-    await allowScheduleCalls(host, 's1')
-    const answers = call.mock.calls.filter(([id]) => id === 'approval::resolve')
-    const allow = { session_id: 's1', decision: 'allow' }
-    expect(answers.map(([, payload]) => payload)).toEqual([
-      { ...allow, function_call_id: 'c1', pending_at: 7 },
-      { ...allow, function_call_id: 'c2' },
-    ])
+  it('releases a call that was held before the page listened', async () => {
+    const { host, end, released } = stack({ waiting: [schedule('c1')] })
+    const done = releaseScheduleCalls(host, sent, {})
+    await vi.waitFor(() => expect(released()).toEqual(['c1']))
+    end('t1')
+    await done
+  })
+
+  it('answers an older gate, which lists no pending_at', async () => {
+    const { pending_at: _, ...older } = schedule('c1')
+    const { host, end, answers } = stack({ waiting: [older as Held] })
+    const done = releaseScheduleCalls(host, sent, {})
+    await vi.waitFor(() =>
+      expect(answers()).toEqual([{ session_id: 's1', function_call_id: 'c1', decision: 'allow' }]),
+    )
+    end('t1')
+    await done
+  })
+
+  it('releases the asked target, and the observer that is replaced', async () => {
+    const { host, observed, hold, end, released } = stack()
+    const done = releaseScheduleCalls(host, sent, { target: 'state::set', replaces: 'sub_1' })
+    await listening(observed)
+    hold(held('new', 'harness::observe', { function_id: 'cron::on-tick', target: { function_id: 'state::set' } }))
+    hold(held('old', 'harness::unobserve', { id: 'sub_1' }))
+    end('t1')
+    await done
+    expect(released()).toEqual(['new', 'old'])
+  })
+
+  it('leaves every call the person did not ask for to the person', async () => {
+    const others = [
+      held('source', 'harness::observe', { function_id: 'session::on-message-added' }),
+      observing('target', { target: { function_id: 'shell::exec' } }),
+      // A target the page cannot read is not "no target".
+      observing('target-list', { target: ['shell::exec', {}] }),
+      observing('condition', { conditions: [{ function_id: 'shell::exec' }] }),
+      held('other', 'harness::unobserve', { id: 'sub_other' }),
+      held('call', 'shell::exec', {}),
+      held('unread', 'harness::observe'),
+      schedule('turn', 't0'),
+    ]
+    const { host, observed, hold, end, released } = stack({ waiting: others })
+    const done = releaseScheduleCalls(host, sent, { replaces: 'sub_1' })
+    await listening(observed)
+    others.forEach(hold)
+    end('t1')
+    await done
+    expect(released()).toEqual([])
+  })
+
+  it("releases the form's schedule only as the form gave it", async () => {
+    const target = { function_id: 'state::set' }
+    const args = { expression: '0 0 9 * * *' }
+    const { host, observed, hold, end, released } = stack()
+    const done = releaseScheduleCalls(host, sent, { target: 'state::set', expression: '0 0 9 * * *' })
+    await listening(observed)
+    hold(observing('other-time', { target, args: { expression: '* * * * * *' } }))
+    hold(observing('no-time', { target }))
+    hold(observing('no-target', { args }))
+    hold(observing('other-target', { args, target: { function_id: 'shell::exec' } }))
+    hold(observing('target-list', { args, target: ['state::set', {}] }))
+    hold(observing('condition', { args, target, conditions: [{ function_id: 'shell::exec' }] }))
+    hold(observing('as-given', { args, target, conditions: [], label: 'Daily', once: false }))
+    end('t1')
+    await done
+    expect(released()).toEqual(['as-given'])
+  })
+
+  it('listens through the end of another turn, and to nothing after its own', async () => {
+    const { host, observed, hold, end, released } = stack()
+    const done = releaseScheduleCalls(host, sent, {})
+    await listening(observed)
+    end('t0')
+    hold(schedule('during'))
+    end('t1')
+    await done
+    hold(schedule('after'))
+    expect(released()).toEqual(['during'])
+  })
+
+  it.each([
+    ['ended before the page listened', { status: 'completed' }],
+    ['was followed by another', { turn_id: 't2' }],
+  ])('stops when the turn %s', async (_, turn) => {
+    const { host, observed } = stack(turn)
+    await releaseScheduleCalls(host, sent, {})
+    expect(observed.size).toBe(0)
+  })
+
+  it('releases nothing when the message joined a turn that was running', async () => {
+    const { host, call } = stack({ waiting: [schedule('c1')] })
+    await releaseScheduleCalls(host, { sessionId: 's1' }, {})
+    expect(call).not.toHaveBeenCalled()
+  })
+
+  it('goes on to the next call where the gate does not take its word for one', async () => {
+    const { host, observed, hold, end, released } = stack()
+    const answer = host.iii.call
+    host.iii.call = (async (id: string, payload?: Record<string, unknown>) => {
+      const response = await answer(id, payload)
+      if (payload?.function_call_id === 'c1') throw new Error('not yours to answer')
+      return response
+    }) as typeof answer
+    const done = releaseScheduleCalls(host, sent, {})
+    await listening(observed)
+    hold(schedule('c1'))
+    hold(schedule('c2'))
+    end('t1')
+    await done
+    expect(released()).toEqual(['c1', 'c2'])
   })
 })
 

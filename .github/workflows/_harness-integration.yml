@@ -331,6 +331,7 @@ jobs:
           CRON_BIN: ${{ github.workspace }}/target/harness-stack/bin/cron
           STATE_BIN: ${{ github.workspace }}/target/harness-stack/bin/state
           DATABASE_BIN: ${{ github.workspace }}/target/harness-stack/bin/database
+          APPROVAL_GATE_BIN: ${{ github.workspace }}/target/harness-stack/bin/approval-gate
           CONSOLE_E2E_ARTIFACTS_DIR: ${{ github.workspace }}/target/console-e2e
           LLVM_PROFILE_FILE: ${{ inputs.coverage && format('{0}/target/coverage/profraw/%m_%p%c.profraw', github.workspace) || '' }}
         run: pnpm test:e2e --shard=${{ matrix.shard }}/3

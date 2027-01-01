@@ -60,6 +60,9 @@ INTEGRATION_WORKERS = {
     "iii-directory",
     "state",
     "ade",
+    # The Cron page's calls through the gate: ade/web/e2e/cron-schedule-calls.spec.ts.
+    "cron",
+    "approval-gate",
 }
 INTEGRATION_DOC_GLOBS = (
     "README.md",

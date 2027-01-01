@@ -1,4 +1,4 @@
-import type { Host } from '@iii-dev/console-ui'
+import type { Host, ObserveSource } from '@iii-dev/console-ui'
 
 /** The function every schedule observes; its args are `{ expression }`. */
 export const ON_TICK_FN = 'cron::on-tick'
@@ -66,6 +66,29 @@ function targetFunctionId(value: unknown): string | undefined {
   return isRecord(value) ? stringValue(value.function_id) : stringValue(value)
 }
 
+/** Observe a function with a browser-local handler, following the console's
+    own convention: `on()` registers under `<fn>::<browserId>`, so the observer
+    must target that id, and the observer is disposed before the handler. */
+export function subscribe<T>(
+  host: Host,
+  handlerId: string,
+  source: ObserveSource,
+  onEvent: (event: T) => void,
+): () => void {
+  const offHandler = host.iii.on<T>(handlerId, onEvent)
+  const offObserver = host.iii.observe(
+    source,
+    `${handlerId}::${host.iii.browserId}`,
+  )
+  return () => {
+    try {
+      offObserver()
+    } finally {
+      offHandler()
+    }
+  }
+}
+
 async function listSessionCronTasks(host: Host, sessionId: string): Promise<SessionCronTask[]> {
   const response = await host.iii.call('harness::observers::list', {
     session_id: sessionId,
@@ -124,12 +147,26 @@ export function resolveModel(host: Host, conversationId?: string | null): string
   }
 }
 
-export async function sendToSession(host: Host, sessionId: string, message: string, model?: string): Promise<void> {
-  await host.iii.call('harness::send', {
+/** Where a message went, and the turn it started. None when it joined one that
+    was already running. */
+export interface Sent {
+  sessionId: string
+  turnId?: string
+}
+
+function startedTurn(response: unknown): string | undefined {
+  if (!isRecord(response)) return undefined
+  if (response.merged === true || response.queued === true || response.deduplicated === true) return undefined
+  return stringValue(response.turn_id)
+}
+
+export async function sendToSession(host: Host, sessionId: string, message: string, model?: string): Promise<Sent> {
+  const response = await host.iii.call('harness::send', {
     session_id: sessionId,
     message,
     ...(model ? { model } : {}),
   })
+  return { sessionId, turnId: startedTurn(response) }
 }
 
 /** Marks a session as one this page created to own a schedule, so the list
@@ -305,7 +342,8 @@ export async function listAllSchedules(host: Host, conversationId?: string): Pro
 
 /** The agent's observe surface: `harness::observe` creates the schedule's
     observer, `harness::unobserve` retires the one it replaces. */
-const SCHEDULE_CALLS = ['harness::observe', 'harness::unobserve']
+const OBSERVE_FN = 'harness::observe'
+const UNOBSERVE_FN = 'harness::unobserve'
 
 /** What a schedule session's policy must allow. The harness refuses to
     observe a function the session's policy does not allow ("an observer
@@ -313,16 +351,16 @@ const SCHEDULE_CALLS = ['harness::observe', 'harness::unobserve']
     target must be callable by the observer too — without both, the agent's
     one `harness::observe` is refused and nothing is scheduled. */
 export function scheduleSessionAllow(target?: string): string[] {
-  return [...SCHEDULE_CALLS, ON_TICK_FN, ...(target ? [target] : [])]
+  return [OBSERVE_FN, UNOBSERVE_FN, ON_TICK_FN, ...(target ? [target] : [])]
 }
 
 /** Create a schedule in a session of its own. The policy is exactly the two
-    calls a schedule needs, and the gate is set to accept them, because the
-    operator asked for this by pressing the button. */
+    calls a schedule needs; one the approval gate holds is released by
+    `releaseScheduleCalls`. */
 export async function createSchedule(
   host: Host,
   input: { title: string; instruction: string; model: string; target?: string },
-): Promise<string> {
+): Promise<Sent> {
   const response = await host.iii.call('harness::send', {
     message: input.instruction,
     model: input.model,
@@ -342,18 +380,17 @@ export async function createSchedule(
   if (!sessionId) {
     throw new Error('Harness accepted the request without naming a session')
   }
-  return sessionId
+  return { sessionId, turnId: startedTurn(response) }
 }
 
 /** The approval gate's functions, when a worker provides them. */
-const APPROVE_ALWAYS_FN = 'approval::approve-always'
 const LIST_PENDING_FN = 'approval::list-pending'
 const RESOLVE_FN = 'approval::resolve'
 
 /** Whether every one of `functionIds` is registered. A call to a missing
     function is logged by the engine as an error, and Sentinel turns each into
     an issue: a new user's stack without the approval gate was filling up with
-    "approval::approve-always: Function not found". */
+    "Function not found". */
 export async function functionsRegistered(host: Host, functionIds: readonly string[]): Promise<boolean> {
   try {
     const response = await host.iii.call('engine::functions::list', {
@@ -370,55 +407,90 @@ export async function functionsRegistered(host: Host, functionIds: readonly stri
   }
 }
 
-/** Grant exactly the two calls a schedule makes, rather than putting the
-    session in full-permission mode: the schedule session stays a real chat the
-    operator can type into, and a blanket grant would outlive this turn.
-
-    Sequential, not concurrent: both grants edit one settings record, and
-    issued together the second read starts before the first write lands, so one
-    grant disappears.
-
-    A turn that reached the gate before the grants did leaves a held call, so
-    anything already waiting for these two functions is released here — the
-    operator asked for this schedule by pressing the button.
-
-    Only when the approval gate is deployed: with none there is nothing to
-    grant (no call is held), and calling it anyway logs an engine error. */
-export async function allowScheduleCalls(host: Host, sessionId: string): Promise<void> {
-  if (!(await functionsRegistered(host, [APPROVE_ALWAYS_FN, LIST_PENDING_FN, RESOLVE_FN]))) return
-  for (const functionId of SCHEDULE_CALLS) {
-    try {
-      await host.iii.call(APPROVE_ALWAYS_FN, {
-        session_id: sessionId,
-        function_id: functionId,
-      })
-    } catch {
-      return
-    }
-  }
-  await releaseHeldScheduleCalls(host, sessionId)
+/** What the person asked for by pressing the button. */
+export interface AskedSchedule {
+  /** The function a call delivery runs; none notifies the conversation. */
+  target?: string
+  /** The form's expression. A request in words has none to compare. */
+  expression?: string
+  /** The observer the new schedule takes the place of. */
+  replaces?: string
 }
 
-async function releaseHeldScheduleCalls(host: Host, sessionId: string): Promise<void> {
-  try {
-    const response = await host.iii.call(LIST_PENDING_FN, {
-      session_id: sessionId,
-    })
-    for (const row of rows(response, 'pending')) {
-      if (!isRecord(row)) continue
-      const functionId = stringValue(row.function_id)
-      const callId = stringValue(row.function_call_id)
-      if (!callId || !functionId || !SCHEDULE_CALLS.includes(functionId)) continue
-      await host.iii.call(RESOLVE_FN, {
-        session_id: sessionId,
-        function_call_id: callId,
-        decision: 'allow',
-        ...(typeof row.pending_at === 'number' ? { pending_at: row.pending_at } : {}),
-      })
-    }
-  } catch {
-    // Nothing held: the turn proceeds either way.
+/** Every tick calls the target and each condition, so a call with one the person
+    did not ask for, or that the page cannot read, is left to them. */
+function isAskedFor(held: Record<string, unknown>, asked: AskedSchedule): boolean {
+  const args = isRecord(held.arguments_excerpt) ? held.arguments_excerpt : {}
+  if (held.function_id === OBSERVE_FN) {
+    const { target, conditions, args: schedule } = args
+    return (
+      args.function_id === ON_TICK_FN &&
+      (asked.target ? isRecord(target) && target.function_id === asked.target : target == null) &&
+      (conditions == null || (Array.isArray(conditions) && conditions.length === 0)) &&
+      (!asked.expression || (isRecord(schedule) && schedule.expression === asked.expression))
+    )
   }
+  return held.function_id === UNOBSERVE_FN && asked.replaces !== undefined && args.id === asked.replaces
+}
+
+/** The statuses of a turn that is over. */
+const ENDED: unknown[] = ['completed', 'cancelled', 'failed']
+
+/** Release the calls a schedule needs where the approval gate holds them, one by
+    one, until the turn the button started has ended. Only that turn's: what else
+    waits in the chat, or comes later, is for the person. No lasting grant either:
+    the session stays a real chat the operator can type into.
+
+    Not compared: the time of a schedule asked for in words, the label, and what a
+    target is given. Nor are they counted: every call of that turn that matches is
+    released, so an agent can try again after a refused expression.
+
+    Without an approval gate nothing is held, and calling it anyway logs an engine
+    error. Where the gate does not take the page's word, the call stays held and
+    its card is in the chat. */
+export async function releaseScheduleCalls(
+  host: Host,
+  { sessionId, turnId }: Sent,
+  asked: AskedSchedule,
+): Promise<void> {
+  if (!turnId || !(await functionsRegistered(host, [LIST_PENDING_FN, RESOLVE_FN]))) return
+  const session = { session_id: sessionId }
+  const release = (held: unknown) => {
+    if (!isRecord(held) || held.turn_id !== turnId || !isAskedFor(held, asked)) return
+    void host.iii
+      .call(RESOLVE_FN, {
+        ...session,
+        function_call_id: held.function_call_id,
+        decision: 'allow',
+        ...(typeof held.pending_at === 'number' ? { pending_at: held.pending_at } : {}),
+      })
+      .catch(() => {})
+  }
+  const inSession = (function_id: string): ObserveSource => ({
+    function_id,
+    filters: { 'input.session_id': { $eq: sessionId } },
+  })
+  const offs: (() => void)[] = []
+  await new Promise<void>((ended) => {
+    offs.push(
+      subscribe(host, `iii::cron_ui_call_held_${turnId}`, inSession('approval::on-pending-created'), release),
+      subscribe<unknown>(host, `iii::cron_ui_turn_ended_${turnId}`, inSession('harness::on-turn-completed'), (event) => {
+        if (isRecord(event) && event.turn_id === turnId) ended()
+      }),
+    )
+    // Once, for what happened before the page listened.
+    host.iii.call(LIST_PENDING_FN, session).then(
+      (response) => rows(response, 'pending').forEach(release),
+      () => {},
+    )
+    host.iii.call('harness::status', session).then(
+      (turn) => {
+        if (isRecord(turn) && (turn.turn_id !== turnId || ENDED.includes(turn.status))) ended()
+      },
+      () => {},
+    )
+  })
+  for (const off of offs) off()
 }
 
 export type ScheduleOutcome =

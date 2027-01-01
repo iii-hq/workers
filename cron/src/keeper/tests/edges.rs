@@ -581,7 +581,11 @@ fn daily_since(ago: TimeDelta) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_long_after_the_last_fire_starts_from_now() {
     let hours = |hours: i64| TimeDelta::hours(hours);
-    let yearly = || wanted("0 0 0 1 1 *");
+    // Half a year from now: a fixed date fires in these hours once a year.
+    let yearly = || {
+        let far = Utc::now() + TimeDelta::days(180);
+        wanted(&far.format("0 0 0 1 %-m *").to_string())
+    };
     let hourly = || wanted(&hourly_away_from_now());
     let at = |expression: String| Wanted {
         expression: Some(expression),
