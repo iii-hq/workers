@@ -1063,12 +1063,14 @@ async fn start_with_delivery_lock(
                 cap_side_chat_functions(&mut narrowed, &cfg.side_chat_functions);
                 narrowed
             };
-            Box::pin(change_running_policy(
-                deps,
-                &previous.session_id,
-                caller_holds_target_session_lock,
-                narrow,
-            ))
+            boxed(|| {
+                change_running_policy(
+                    deps,
+                    &previous.session_id,
+                    caller_holds_target_session_lock,
+                    narrow,
+                )
+            })
             .await?;
         }
     }
@@ -1137,15 +1139,17 @@ async fn start_with_delivery_lock(
         let mut next = options.clone();
         next.stay_held_as(&prev.options);
         // Boxed: a send's future is deep, and few of them get here.
-        Box::pin(change_running_policy(
-            deps,
-            &prev.session_id,
-            caller_holds_target_session_lock,
-            |running| {
-                next.keep_asking_as(running.as_ref());
-                next.functions
-            },
-        ))
+        boxed(|| {
+            change_running_policy(
+                deps,
+                &prev.session_id,
+                caller_holds_target_session_lock,
+                |running| {
+                    next.keep_asking_as(running.as_ref());
+                    next.functions
+                },
+            )
+        })
         .await?;
     }
     if req.options.as_ref().and_then(|o| o.parallel) == Some(true) {
@@ -3454,8 +3458,7 @@ pub(crate) async fn seed_new(
         }
     }
     // Boxed: every way to start a turn wraps this future.
-    let mark = crate::side_chat::consult::keep_mark(deps, session_id, prior, &mut options);
-    Box::pin(mark).await?;
+    boxed(|| crate::side_chat::consult::keep_mark(deps, session_id, prior, &mut options)).await?;
     if let Some(hold) = options.hold() {
         say_what_holds(deps, session_id, &hold).await;
     }

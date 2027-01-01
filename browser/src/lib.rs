@@ -29,5 +29,6 @@ pub mod session;
 pub mod sharp;
 pub mod snapshot;
 pub mod ssrf;
+pub mod steps;
 pub mod ui;
 pub mod wrong;

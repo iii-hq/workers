@@ -57,7 +57,7 @@ async fn open(dir: &Path) -> FileStore {
 async fn failed_ack_is_reported_and_keeps_the_job_in_flight() {
     let dir = temp_dir();
     let store = open(&dir).await;
-    let id = store.enqueue(TOPIC, json!({"job": 1})).await.unwrap();
+    let id = store.enqueue(TOPIC, json!({"job": 1}), None).await.unwrap();
     assert_eq!(store.dequeue(TOPIC).await.unwrap().unwrap().id, id);
 
     let broken = BrokenJournal::new(&dir);
@@ -80,7 +80,7 @@ async fn failed_ack_is_reported_and_keeps_the_job_in_flight() {
 async fn ack_retried_after_a_failed_append_is_durable() {
     let dir = temp_dir();
     let store = open(&dir).await;
-    let id = store.enqueue(TOPIC, json!({"job": 1})).await.unwrap();
+    let id = store.enqueue(TOPIC, json!({"job": 1}), None).await.unwrap();
     store.dequeue(TOPIC).await.unwrap().unwrap();
 
     let broken = BrokenJournal::new(&dir);
@@ -100,7 +100,7 @@ async fn ack_retried_after_a_failed_append_is_durable() {
 async fn failed_dequeue_hands_out_no_job() {
     let dir = temp_dir();
     let store = open(&dir).await;
-    let id = store.enqueue(TOPIC, json!({"job": 1})).await.unwrap();
+    let id = store.enqueue(TOPIC, json!({"job": 1}), None).await.unwrap();
 
     let broken = BrokenJournal::new(&dir);
     assert!(store.dequeue(TOPIC).await.is_err());
@@ -116,7 +116,7 @@ async fn failed_dequeue_hands_out_no_job() {
 async fn failed_nack_does_not_dead_letter_the_job() {
     let dir = temp_dir();
     let store = open(&dir).await;
-    store.enqueue(TOPIC, json!({"job": 1})).await.unwrap();
+    store.enqueue(TOPIC, json!({"job": 1}), None).await.unwrap();
     let job = store.dequeue(TOPIC).await.unwrap().unwrap();
 
     let broken = BrokenJournal::new(&dir);
@@ -135,7 +135,7 @@ async fn failed_nack_does_not_dead_letter_the_job() {
 async fn failed_dlq_operations_leave_the_dlq_intact() {
     let dir = temp_dir();
     let store = open(&dir).await;
-    let id = store.enqueue(TOPIC, json!({"job": 1})).await.unwrap();
+    let id = store.enqueue(TOPIC, json!({"job": 1}), None).await.unwrap();
     let job = store.dequeue(TOPIC).await.unwrap().unwrap();
     store.nack(TOPIC, job, 1, 1).await.unwrap();
 
