@@ -89,3 +89,16 @@ async fn half_an_hour_without_events() {
         Outcome::Ok
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_last_look_is_before_the_deadline() {
+    let mut saved = schedule(None, None);
+    saved.timeout_ms = 30 * 60 * 1000;
+    let harness = Harness::with(&[json!({"status": "running"})]);
+    let start = Instant::now();
+    let outcome = run(&harness, &saved).await;
+    assert!(matches!(outcome, Outcome::Failed(_)));
+    assert_eq!(start.elapsed(), Duration::from_secs(30 * 60));
+    // 31 looks through 28:15, then nine closer together as time runs out.
+    assert_eq!(looks(&harness), 40);
+}
