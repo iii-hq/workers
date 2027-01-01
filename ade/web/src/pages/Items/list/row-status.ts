@@ -46,7 +46,7 @@ export function rowStatus(row: ItemRow): RowStatus | null {
     case 'changes_requested':
       return reviewLook('changes_requested')
     case 'draft':
-      return stateLook(row)
+      return stateLook({ ...row, state: { ...row.state, category: 'draft' } })
     case 'my_review':
       return { ...quiet, label: 'Your review', Icon: Eye }
     case 'running_checks':
@@ -71,6 +71,7 @@ export function rowStatus(row: ItemRow): RowStatus | null {
       }
     case 'blocked':
       return { ...quiet, label: "Can't be merged yet" }
+    // Nothing it waits for is known; what is known of it is said.
     case null:
       if (row.state.category !== 'open') return null
       if (review) return review

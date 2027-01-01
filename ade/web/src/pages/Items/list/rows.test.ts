@@ -160,7 +160,7 @@ describe('the one word of a row', () => {
       ].map(said),
     ).toEqual([
       'Has conflicts',
-      'Open',
+      'Draft',
       'Your review',
       'Review required',
       'Behind main',
@@ -171,6 +171,8 @@ describe('the one word of a row', () => {
     // It knows the field and has nothing to say, or a word from later.
     expect(said(null)).toBeUndefined()
     expect(said('tide')).toBeUndefined()
+    const known = { review: { state: 'approved' as const }, waits_for: null }
+    expect(rowStatus(row('1', known))?.label).toBe('Approved')
     // It doesn't know the field.
     expect(said(undefined)).toBe('Checks failing')
   })
@@ -230,6 +232,31 @@ describe('order', () => {
     expect(keys(sortRows(rows, 'ready', false))[0]).toBe('2')
     // Mine: what waits for me comes before what goes in by itself.
     expect(keys(sortRows(rows, 'blocked', true))[0]).toBe('3')
+  })
+
+  it('goes by the worker’s word before the details of it are read', () => {
+    const rows = [
+      row('1', { state: { category: 'draft' }, waits_for: 'draft' }),
+      row('2', { waits_for: 'failed_checks' }),
+      row('3', { waits_for: 'changes_requested' }),
+      row('4', { waits_for: 'queue' }),
+    ]
+    expect(keys(sortRows(rows, 'blocked', true))).toEqual(['3', '2', '1', '4'])
+  })
+
+  it('keeps one that can go in first, and one in the queue last, whatever else they wait for', () => {
+    const queue = { position: 1, state: 'queued' }
+    const rows = [
+      row('1', { checks: passed, merge: { state: 'blocked' } }),
+      row('2', {
+        checks: passed,
+        merge: { state: 'ready' },
+        review: { state: 'waiting', wants_me: true },
+      }),
+      row('3', { checks: running, merge: { state: 'waiting', queue } }),
+    ]
+    expect(keys(sortRows(rows, 'ready', false))[0]).toBe('2')
+    expect(keys(sortRows(rows, 'blocked', true)).at(-1)).toBe('3')
   })
 
   it('puts a row of unknown size last, whichever way it goes', () => {

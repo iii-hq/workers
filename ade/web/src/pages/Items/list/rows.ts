@@ -153,24 +153,38 @@ export function waitsOn(row: ItemRow): WaitsFor | null {
     : (WAITS_FOR.find((word) => word === row.waits_for) ?? null)
 }
 
+/** The service would take it, also one that waits for my review. */
+function canGoIn(row: ItemRow): boolean {
+  const checks = checksState(row.checks)
+  return (
+    waitsOn(row) === 'ready' ||
+    (row.merge?.state === 'ready' &&
+      checks !== 'failed' &&
+      checks !== 'running')
+  )
+}
+
 function readiness(row: ItemRow): number {
   if (!isOpen(row)) return 3
-  const word = waitsOn(row)
-  if (word === 'conflict') return 4
+  if (waitsOn(row) === 'conflict') return 4
   if (row.state.category === 'draft') return 2
-  if (word === 'ready') return 0
+  if (canGoIn(row)) return 0
   return checksState(row.checks) === 'passed' ? 1 : 2
 }
 
-/** What an author has to do comes first. */
+/**
+ * What an author has to do comes first. The word is one of several things, or
+ * known before its details are, so both count.
+ */
 function authorsTurn(row: ItemRow): number {
   if (!isOpen(row)) return 6
   const word = waitsOn(row)
   if (word === 'conflict') return 0
-  if (row.review?.state === 'changes_requested') return 1
-  if (checksState(row.checks) === 'failed') return 2
+  if (word === 'changes_requested' || row.review?.state === 'changes_requested')
+    return 1
+  if (word === 'failed_checks' || checksState(row.checks) === 'failed') return 2
   if (row.state.category === 'draft') return 3
-  return word === 'ready' || word === 'queue' ? 5 : 4
+  return word === 'ready' || word === 'queue' || isQueued(row) ? 5 : 4
 }
 
 const sizeOf = ({ size }: ItemRow) =>
