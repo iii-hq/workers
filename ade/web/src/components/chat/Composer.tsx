@@ -916,7 +916,7 @@ export function Composer({
     setBrowse(null)
     textRef.current = text
     setHasText(text.trim().length > 0)
-    setAttachments(files.map(withoutOffset))
+    setAttachments(files.map(withoutPlace))
     if (!text && files.length === 0) {
       setClearToken((t) => t + 1)
       return
