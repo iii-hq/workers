@@ -534,6 +534,18 @@ mod tests {
         let m = models(&entry(), Some(&cache));
         assert_eq!(m["models"][0]["context_window"], 950_000);
         assert_eq!(m["models"][1]["context_window"], 258_400);
+        // So does what it measured: an update gave the current model another.
+        let mut cache = probed();
+        cache.keep_model_lists(&old);
+        let m = models(&entry(), Some(&cache));
+        assert_eq!(m["models"][0]["context_window"], 950_000);
+        assert_eq!(m["models"][1]["context_window"], 200_000);
+        // One that measured nothing keeps what is known.
+        let mut cache = probed();
+        cache.context_size = None;
+        cache.keep_model_lists(&old);
+        let m = models(&entry(), Some(&cache));
+        assert_eq!(m["models"][1]["context_window"], 1);
     }
 
     #[test]

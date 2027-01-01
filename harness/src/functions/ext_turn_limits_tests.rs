@@ -640,7 +640,7 @@ async fn the_worker_knows_which_messages_a_person_wrote() {
     end(&stack).await;
     let agent: SendRequest = request(json!({ "session_id": "s1", "message": "!ls",
         "idempotency_key": "k4", "options": chats() }));
-    crate::functions::send::handle_from_invoke(&stack.deps, agent, "s_other", false)
+    crate::functions::send::handle_from_invoke(&stack.deps, agent, "s_other", false, None)
         .await
         .unwrap();
     assert_eq!(person(last_turn(&stack)), Some(json!(false)));
