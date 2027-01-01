@@ -24,6 +24,7 @@ pub const ON_ACTIVITY_FN: &str = "computer::on-activity";
 pub const ON_ACTED_FN: &str = "computer::on-acted";
 pub const ON_SESSION_CHANGED_FN: &str = "computer::on-session-changed";
 pub const ON_POINTER_FN: &str = "computer::on-pointer";
+pub const ON_SNAPSHOT_FN: &str = "computer::on-snapshot";
 pub const SESSION_STARTED_DESC: &str =
     "A desktop session connected and is ready to drive. No args; filter on input.session_id.";
 pub const SESSION_STOPPED_DESC: &str =
@@ -41,6 +42,11 @@ pub const SESSION_CHANGED_DESC: &str = "Something about a computer changed that 
 pub const POINTER_DESC: &str = "A person who uses the live picture as a trackpad moved the pointer: where it is now, up to 30 \
      times a second. For the app that draws it; an agent's observer is refused. No args; filter \
      on input.session_id.";
+pub const SNAPSHOT_DESC: &str = "A person took a SnapShot of a window: its id, for the console page that puts it into the draft \
+     of a chat. An agent's observer is refused. No args; it belongs to no session, so there is \
+     nothing to filter on.";
+const SNAPSHOTS_NOT_FOR_AGENTS: &str = "a SnapShot is the person's own until they send it; an agent \
+     gets it with their message";
 const NOT_FOR_AGENTS: &str = "the pointer is for the app that draws it while a person moves it; \
      observe computer::on-acted";
 
@@ -52,6 +58,7 @@ pub enum EventKind {
     Acted,
     SessionChanged,
     Pointer,
+    SnapShot,
 }
 
 impl EventKind {
@@ -63,6 +70,7 @@ impl EventKind {
             EventKind::Acted => ON_ACTED_FN,
             EventKind::SessionChanged => ON_SESSION_CHANGED_FN,
             EventKind::Pointer => ON_POINTER_FN,
+            EventKind::SnapShot => ON_SNAPSHOT_FN,
         }
     }
 
@@ -74,10 +82,11 @@ impl EventKind {
             EventKind::Acted => ACTED_DESC,
             EventKind::SessionChanged => SESSION_CHANGED_DESC,
             EventKind::Pointer => POINTER_DESC,
+            EventKind::SnapShot => SNAPSHOT_DESC,
         }
     }
 
-    pub fn all() -> [EventKind; 6] {
+    pub fn all() -> [EventKind; 7] {
         [
             EventKind::SessionStarted,
             EventKind::SessionStopped,
@@ -85,6 +94,7 @@ impl EventKind {
             EventKind::Acted,
             EventKind::SessionChanged,
             EventKind::Pointer,
+            EventKind::SnapShot,
         ]
     }
 }
@@ -163,6 +173,17 @@ pub struct PointerEvent {
     pub timestamp: i64,
 }
 
+/// What `computer::on-snapshot` returns. Neither the picture nor the window's
+/// title: traces and observers get none of it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SnapShotEvent {
+    /// The SnapShot's `id`: it is told once, and keeps this when it is delivered
+    /// again.
+    pub event_id: String,
+    pub id: String,
+    pub timestamp: i64,
+}
+
 // ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
@@ -200,17 +221,28 @@ pub fn register(iii: &IIIClient) {
             .description(SESSION_CHANGED_DESC)
             .private(),
     );
-    // Before it is registered, so that the hook sees every observer.
-    iii.on_observer_added_for(ON_POINTER_FN, |observer: Observer| async move {
-        if observer.target() == AGENTS_TARGET {
-            return Err(ObserveRejection::new("NOT_FOR_AGENTS", NOT_FOR_AGENTS));
-        }
-        Ok(())
-    });
+    // Before they are registered, so that the hook sees every observer.
+    for (function_id, why) in [
+        (ON_POINTER_FN, NOT_FOR_AGENTS),
+        (ON_SNAPSHOT_FN, SNAPSHOTS_NOT_FOR_AGENTS),
+    ] {
+        iii.on_observer_added_for(function_id, move |observer: Observer| async move {
+            if observer.target() == AGENTS_TARGET {
+                return Err(ObserveRejection::new("NOT_FOR_AGENTS", why));
+            }
+            Ok(())
+        });
+    }
     iii.register_function(
         ON_POINTER_FN,
         RegisterFunction::new(|event: PointerEvent| Ok::<_, Error>(event))
             .description(POINTER_DESC)
+            .private(),
+    );
+    iii.register_function(
+        ON_SNAPSHOT_FN,
+        RegisterFunction::new(|event: SnapShotEvent| Ok::<_, Error>(event))
+            .description(SNAPSHOT_DESC)
             .private(),
     );
     for kind in EventKind::all() {
@@ -354,11 +386,15 @@ mod tests {
                 ON_ACTED_FN,
                 ON_SESSION_CHANGED_FN,
                 ON_POINTER_FN,
+                ON_SNAPSHOT_FN,
             ]
         );
         for kind in EventKind::all() {
             assert!(kind.function_id().starts_with("computer::on-"));
-            assert!(kind.description().contains("input.session_id"));
+            assert_eq!(
+                kind.description().contains("input.session_id"),
+                kind != EventKind::SnapShot
+            );
         }
     }
 

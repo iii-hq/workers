@@ -150,6 +150,12 @@ pub async fn handle(
     bus: &dyn Bus,
     req: ReadAttachmentRequest,
 ) -> Result<Option<ReadAttachmentResponse>, SessionError> {
+    if deps
+        .withholds(&req.attachment_id, req.session_id.as_deref())
+        .await?
+    {
+        return Ok(None);
+    }
     read(&deps.service, bus, req).await
 }
 

@@ -12,7 +12,7 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 
 use computer::config::WorkerConfig;
-use computer::events::{self, IiiEventSink};
+use computer::events::{self, EventKind, IiiEventSink, SnapShotEvent};
 use computer::journal::Journal;
 use computer::session::Sessions;
 use computer::{configuration, functions, manifest};
@@ -154,7 +154,7 @@ async fn run() -> Result<()> {
 
     let sessions = Sessions::new(
         shared.clone(),
-        emitter,
+        emitter.clone(),
         frames.clone(),
         journal.clone(),
         iii.clone(),
@@ -166,7 +166,19 @@ async fn run() -> Result<()> {
     sessions.restore().await;
 
     computer::frames::register(&iii, &frames);
-    functions::register_all(&iii, &sessions, &shared);
+    let shelf = functions::register_all(&iii, &sessions, &shared);
+    let runtime = tokio::runtime::Handle::current();
+    computer::snapshots::listen(shared.clone(), shelf, move |id| {
+        let emitter = emitter.clone();
+        runtime.spawn(async move {
+            let event = SnapShotEvent {
+                event_id: id.clone(),
+                id,
+                timestamp: computer::clock::now_ms(),
+            };
+            emitter.emit(EventKind::SnapShot, &event).await;
+        });
+    });
 
     configuration::observe_config_changes(&iii, shared.clone(), journal.clone());
 

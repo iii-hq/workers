@@ -614,6 +614,8 @@ dependencies = [
  "iii-worker-paths",
  "image",
  "judge-contract",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "opentelemetry",
  "schemars",
  "serde",

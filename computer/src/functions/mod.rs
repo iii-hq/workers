@@ -12,6 +12,7 @@ pub mod resize;
 pub mod run;
 pub mod screenshot;
 pub mod sessions;
+pub mod snapshots;
 
 use std::sync::Arc;
 
@@ -23,6 +24,7 @@ use crate::config::SharedConfig;
 use crate::journal::Conversation;
 use crate::presence::{DEFAULT_LEASE_MS, LEASE_MS};
 use crate::session::{Session, Sessions};
+use crate::snapshots::shelf::Shelf;
 
 pub const SESSIONS_START_ID: &str = "computer::sessions::start";
 pub const SESSIONS_START_DESC: &str = "Start a computer-use session and return its session_id. Pass `image` to boot a fresh desktop \
@@ -126,6 +128,21 @@ pub const JOURNAL_KEEP_DESC: &str = "Say what the journal keeps: picture_days on
      those there and keeps pictures in memory only), and enabled (false forgets everything). \
      Changes the worker's configuration. For people, not agents.";
 
+pub const SNAPSHOTS_WAITING_ID: &str = "computer::snapshots::waiting";
+pub const SNAPSHOTS_WAITING_DESC: &str = "The ids of the SnapShots no console page has yet, the oldest first. A person takes one with \
+     a shortcut, in any app: a picture of its front window, for the draft of a chat. For the \
+     person's own pages; a conversation is refused.";
+pub const SNAPSHOTS_CLAIM_ID: &str = "computer::snapshots::claim";
+pub const SNAPSHOTS_CLAIM_DESC: &str = "Ask for a SnapShot, as a console page that hears of a new one. The page the person used last \
+     gets it: app, title, size and, if wanted, the window's text. For the person's own pages; a \
+     conversation is refused.";
+pub const SNAPSHOTS_READ_ID: &str = "computer::snapshots::read";
+pub const SNAPSHOTS_READ_DESC: &str = "A part of the picture of a SnapShot the asking page claimed (base64). `not_found` when it is \
+     gone, or another page has it. For the person's own pages; a conversation is refused.";
+pub const SNAPSHOTS_DONE_ID: &str = "computer::snapshots::done";
+pub const SNAPSHOTS_DONE_DESC: &str = "The SnapShot is in a draft: forget it here. For the person's own pages; a conversation is \
+     refused.";
+
 /// One wire-surface entry: everything the golden schema test pins.
 pub struct FunctionSpec {
     pub function_id: &'static str,
@@ -190,10 +207,25 @@ pub fn catalog() -> Vec<FunctionSpec> {
             JOURNAL_PICTURE_DESC,
         ),
         spec::<journal::KeepInput, crate::journal::Keeps>(JOURNAL_KEEP_ID, JOURNAL_KEEP_DESC),
+        spec::<snapshots::WaitingInput, snapshots::WaitingOutput>(
+            SNAPSHOTS_WAITING_ID,
+            SNAPSHOTS_WAITING_DESC,
+        ),
+        spec::<snapshots::ClaimInput, snapshots::ClaimOutput>(
+            SNAPSHOTS_CLAIM_ID,
+            SNAPSHOTS_CLAIM_DESC,
+        ),
+        spec::<snapshots::ReadInput, snapshots::ReadOutput>(SNAPSHOTS_READ_ID, SNAPSHOTS_READ_DESC),
+        spec::<snapshots::DoneInput, snapshots::DoneOutput>(SNAPSHOTS_DONE_ID, SNAPSHOTS_DONE_DESC),
     ]
 }
 
-pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>, config: &SharedConfig) {
+/// Answers where the SnapShots go, for who takes them.
+pub fn register_all(
+    iii: &Arc<IIIClient>,
+    sessions: &Arc<Sessions>,
+    config: &SharedConfig,
+) -> Arc<Shelf> {
     register_sessions_start(iii, sessions);
     register_sessions_list(iii, sessions);
     register_sessions_stop(iii, sessions);
@@ -212,6 +244,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>, config: &Sha
     register_screencast_stop(iii, sessions);
     register_frame(iii, sessions);
     register_journal(iii, sessions, config);
+    register_snapshots(iii)
 }
 
 // ---------------------------------------------------------------------------
@@ -713,6 +746,47 @@ fn register_journal(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>, config: &Sha
         })
         .description(JOURNAL_KEEP_DESC),
     );
+}
+
+/// None can be observed: a picture and a title are for the page that asks.
+fn register_snapshots(iii: &Arc<IIIClient>) -> Arc<Shelf> {
+    let shelf = Arc::new(Shelf::default());
+    let kept = shelf.clone();
+    iii.register_function(
+        SNAPSHOTS_WAITING_ID,
+        RegisterFunction::new(move |_req: snapshots::WaitingInput| snapshots::waiting(&kept))
+            .description(SNAPSHOTS_WAITING_DESC)
+            .metadata(serde_json::json!({ "internal": true }))
+            .observable(false),
+    );
+    let kept = shelf.clone();
+    iii.register_function(
+        SNAPSHOTS_CLAIM_ID,
+        RegisterFunction::new_async(move |req: snapshots::ClaimInput| {
+            let kept = kept.clone();
+            async move { snapshots::claim(&kept, req).await }
+        })
+        .description(SNAPSHOTS_CLAIM_DESC)
+        .metadata(serde_json::json!({ "internal": true }))
+        .observable(false),
+    );
+    let kept = shelf.clone();
+    iii.register_function(
+        SNAPSHOTS_READ_ID,
+        RegisterFunction::new(move |req: snapshots::ReadInput| snapshots::read(&kept, req))
+            .description(SNAPSHOTS_READ_DESC)
+            .metadata(serde_json::json!({ "internal": true }))
+            .observable(false),
+    );
+    let kept = shelf.clone();
+    iii.register_function(
+        SNAPSHOTS_DONE_ID,
+        RegisterFunction::new(move |req: snapshots::DoneInput| snapshots::done(&kept, req))
+            .description(SNAPSHOTS_DONE_DESC)
+            .metadata(serde_json::json!({ "internal": true }))
+            .observable(false),
+    );
+    shelf
 }
 
 #[cfg(test)]

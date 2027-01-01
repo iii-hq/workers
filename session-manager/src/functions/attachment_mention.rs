@@ -58,7 +58,9 @@ pub async fn search(
     {
         return Ok(MentionSearchResponse { items: Vec::new() });
     }
-    let attachments = deps.service.session_attachments(session_id).await?;
+    let mut attachments = deps.service.session_attachments(session_id).await?;
+    let withheld = deps.withheld(session_id).await?;
+    attachments.retain(|meta| !withheld.contains(&meta.attachment_id));
     Ok(MentionSearchResponse {
         items: search_attachments(&attachments, req.trimmed_query(), req.effective_limit())
             .into_iter()
@@ -68,6 +70,9 @@ pub async fn search(
 }
 
 pub async fn get(deps: &Deps, req: MentionGetRequest) -> Result<Option<MentionView>, SessionError> {
+    if deps.withholds(&req.id, None).await? {
+        return Ok(None);
+    }
     Ok(deps
         .service
         .find_attachment_meta(&req.id, None)

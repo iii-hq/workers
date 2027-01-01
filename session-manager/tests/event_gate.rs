@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use session_manager::config::WorkerConfig;
 use session_manager::events::{EmittableEvent, EventKind, EventSink, SessionEvent};
 use session_manager::functions::{Deps, append, append_many, create, get_message, update_message};
+use session_manager::reader::Reader;
 use session_manager::service::SessionService;
 use session_manager::store::FsStore;
 
@@ -56,6 +57,7 @@ fn stack(wants: bool) -> Stack {
         deps: Deps {
             service,
             sink: sink.clone(),
+            reader: Reader::Anybody,
         },
         sink,
         _dir: dir,

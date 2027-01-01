@@ -19,5 +19,8 @@ pub struct GetResponse {
 }
 
 pub async fn handle(deps: &Deps, req: GetRequest) -> Result<Option<GetResponse>, SessionError> {
-    deps.service.get(req).await
+    let resp = deps.service.get(req).await?;
+    Ok(resp.map(|GetResponse { meta }| GetResponse {
+        meta: deps.told(meta),
+    }))
 }

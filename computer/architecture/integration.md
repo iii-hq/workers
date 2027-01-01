@@ -120,7 +120,11 @@ called.
 `computer::act`, `computer::run` and `computer::run::status` cannot be observed
 (`NOT_OBSERVABLE`): what they are called with can be a password. Observe
 `computer::on-acted`. Nor can `computer::frame`, `computer::look` and
-`computer::journal::picture`: they answer with somebody's screen.
+`computer::journal::picture`: they answer with somebody's screen. The same goes
+for `computer::snapshots::*`, with which a console page fetches a person's own
+pictures of their windows. They refuse conversations, observers and workers that
+call for others. `computer::on-snapshot`, which tells the page that there is a
+new one, refuses conversations.
 
 None takes args; select a session with a filter on `input.session_id`
 (`{ "input.session_id": { "$eq": "c1" } }`). Observe them instead of polling

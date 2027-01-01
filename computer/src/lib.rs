@@ -20,6 +20,7 @@ pub mod pointer;
 pub mod presence;
 pub mod semantic;
 pub mod session;
+pub mod snapshots;
 pub mod typed;
 pub mod ui;
 

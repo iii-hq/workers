@@ -47,6 +47,7 @@ refs in which the optional judge worker classifies each step.
 | `events.rs` | `computer::on-session-started` / `on-session-stopped` / `on-session-changed` / `on-activity` / `on-acted` / `on-pointer`: private observable functions, called only while observed |
 | `frames.rs` | `computer::on-frame-changed`: observers matched by session, at most 64, and per-observer coalescing delivery that tries again what failed; `computer::on-frame-event`: the same, with the newest frame inside |
 | `typed.rs` | What is typed: read from the wire without naming a character in an error, printed as a count |
+| `snapshots/` | A person's pictures of their own windows, from the shortcut to a console page: the keys, the window in front, and the shelf they wait on |
 | `journal.rs` | What was done on each computer, with the pictures from before and after: in memory, and on disk as far as it is told to keep |
 | `desktop.rs` | What every session on the same screen shares: the act lock, and the wheel |
 | `motion.rs` | Whether an act changed the screen, on one that also changes by itself |

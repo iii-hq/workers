@@ -830,6 +830,8 @@ fn forbidden_unprefixed_step(
     if function_id.starts_with("shell::scm::")
         || function_id.starts_with("github::webhooks::")
         || function_id.starts_with("ade::conversations::")
+        // A person's pictures of their own windows, until they send them.
+        || function_id.starts_with("computer::snapshots::")
         || matches!(
             function_id,
             "directory::pre-generate"
@@ -2390,6 +2392,7 @@ pub(crate) mod tests {
             ("computer::resize", "policy denies"),
             ("computer::run::stop", "policy denies"),
             ("computer::journal::keep", "policy denies"),
+            ("computer::snapshots::read", "policy denies"),
             ("voice::choices::set", "hears the person"),
             ("voice::choices::remove", "hears the person"),
             ("voice::choices::check", "hears the person"),

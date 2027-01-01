@@ -1099,3 +1099,73 @@
     opacity var(--motion-duration-panel) var(--motion-ease-enter),
     filter var(--motion-duration-panel) var(--motion-ease-enter);
 }
+
+/* ── where a SnapShot goes (overlay `computer-snapshot`) ─────────────── */
+
+[data-iii-ui="computer"].cp-ui-snap {
+  position: fixed;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  z-index: 60;
+  display: grid;
+  gap: 8px;
+  width: min(320px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  pointer-events: none;
+}
+
+[data-iii-ui="computer"] .cp-ui-snap-card {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  box-shadow: var(--shadow-floating);
+  pointer-events: auto;
+}
+
+[data-iii-ui="computer"] .cp-ui-snap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+[data-iii-ui="computer"] .cp-ui-snap-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: var(--font-weight-semibold);
+}
+
+[data-iii-ui="computer"] .cp-ui-snap-picture {
+  justify-self: center;
+  max-width: 100%;
+  max-height: 160px;
+  border: 1px solid var(--color-edge);
+}
+
+[data-iii-ui="computer"] .cp-ui-snap-of,
+[data-iii-ui="computer"] .cp-ui-snap-problem {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+[data-iii-ui="computer"] .cp-ui-snap-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* A worker's title and name can be long: they wrap instead of being cut off. */
+[data-iii-ui="computer"] .cp-ui-snap-choices > button {
+  flex-shrink: 1;
+  max-width: 100%;
+  height: auto;
+  min-height: 28px;
+  padding-block: 4px;
+  overflow-wrap: anywhere;
+  text-align: left;
+  white-space: normal;
+}

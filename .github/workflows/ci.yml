@@ -417,9 +417,10 @@ jobs:
       # (tests/support/engine.rs). provider-claude-code: so does its test of
       # who receives an install's status (src/register.rs). widgets: a widget
       # from the agent that writes it to the finger that touches it
-      # (tests/whole.rs). Under CI=true they fail without it.
-      - name: Install pinned iii engine (iii-cloud, harness, provider-claude-code, widgets)
-        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness' || matrix.worker == 'provider-claude-code' || matrix.worker == 'widgets'
+      # (tests/whole.rs). computer: so does tests/snapshots_engine.rs. Under
+      # CI=true they fail without it.
+      - name: Install pinned iii engine (iii-cloud, harness, provider-claude-code, widgets, computer)
+        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness' || matrix.worker == 'provider-claude-code' || matrix.worker == 'widgets' || matrix.worker == 'computer'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           III_RELEASE_TAG: ${{ matrix.worker == 'harness' && 'iii/v0.28.0' || env.III_RELEASE_TAG }}
@@ -928,9 +929,9 @@ jobs:
   # and, on Windows (hosted runners have an interactive desktop, so UI
   # Automation works), the semantic e2e against the AccessKit fixture. Linux:
   # the rust job already lints and tests, so only the e2e runs here, on a
-  # private Xvfb + D-Bus + AT-SPI stack (tests/run-linux-live.sh). macOS e2e
-  # stays manual: TCC grants to cargo-hashed test binaries are not reliable on
-  # hosted runners.
+  # private Xvfb + D-Bus + AT-SPI stack (tests/run-linux-live.sh). On macOS
+  # the SnapShots e2e runs too; the semantic e2e stays manual there: TCC grants
+  # to cargo-hashed test binaries are not reliable on hosted runners.
   # ──────────────────────────────────────────────────────────────
   computer-native:
     name: "computer: native build + semantic e2e (${{ matrix.os }})"
@@ -1001,6 +1002,12 @@ jobs:
       - name: Vendored xa11y-macos patch tests (computer)
         if: runner.os == 'macOS'
         run: cargo test --locked --manifest-path vendor/xa11y-macos/Cargo.toml --lib vendored_patches
+
+      # Both Shift keys over a real window, up to the picture and its text.
+      - name: SnapShots e2e (computer)
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        run: cargo test --locked --all-features --test snapshots_live -- --ignored
 
       - name: Linux desktop runtime (Xvfb, D-Bus, AT-SPI, the fixture's X libraries)
         if: runner.os == 'Linux'

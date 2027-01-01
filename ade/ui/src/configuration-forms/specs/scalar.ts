@@ -187,6 +187,34 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           ),
         ],
       },
+      {
+        title: 'SnapShots',
+        fields: [
+          toggle(
+            'snapshots',
+            'SnapShots',
+            'A shortcut in any Mac app puts a picture of its front window into your chat’s draft. macOS asks for Screen Recording, which it needs to see the window.',
+          ),
+          select(
+            'snapshots_shortcut',
+            'Shortcut',
+            [
+              choice('shift', 'Both Shift keys'),
+              choice('control', 'Both Control keys'),
+              choice('option', 'Both Option keys'),
+              choice('command', 'Both Command keys'),
+            ],
+            'Press the left and the right one together.',
+            { placeholder: 'Both Shift keys' },
+          ),
+          toggle(
+            'snapshots_text',
+            'With the window’s text',
+            'Adds what the window says as a text file, without its password fields. Needs Accessibility in macOS’s settings.',
+          ),
+          stringList('snapshots_never', 'Never capture', 'More apps, by name. Known password managers never are.'),
+        ],
+      },
     ],
     expectedFields: [
       'default_endpoint',
@@ -207,6 +235,10 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'sandbox_idle_timeout_secs',
       'screen_capture_preflight',
       'judge_provider',
+      'snapshots',
+      'snapshots_shortcut',
+      'snapshots_text',
+      'snapshots_never[]',
     ],
   },
   {

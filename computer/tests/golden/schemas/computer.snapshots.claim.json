@@ -1,0 +1,88 @@
+{
+  "description": "Ask for a SnapShot, as a console page that hears of a new one. The page the person used last gets it: app, title, size and, if wanted, the window's text. For the person's own pages; a conversation is refused.",
+  "function_id": "computer::snapshots::claim",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "used_ms_ago": {
+        "default": null,
+        "description": "How long ago the person last used the asking page (ms). The page used last gets it; one never used leaves this out.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "title": "ClaimInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Claimed": {
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "claim": {
+            "description": "What `computer::snapshots::read` asks for: this page has it, no other.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "size": {
+            "description": "Bytes of the picture (`computer::snapshots::read`).",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "What the window says, if the person wants that too.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "The window's title. Can be empty.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "app",
+          "claim",
+          "mime",
+          "size",
+          "title"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "snapshot": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Claimed"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The SnapShot, if the asking page gets it. It has a minute from one read to the next, and to say `computer::snapshots::done`."
+      }
+    },
+    "title": "ClaimOutput",
+    "type": "object"
+  }
+}

@@ -37,7 +37,8 @@ pub struct EnsureResponse {
 }
 
 pub async fn handle(deps: &Deps, req: EnsureRequest) -> Result<EnsureResponse, SessionError> {
-    let (resp, events) = deps.service.ensure(req).await?;
+    let (mut resp, events) = deps.service.ensure(req).await?;
     deps.sink.publish_all(&events).await;
+    resp.meta = deps.told(resp.meta);
     Ok(resp)
 }

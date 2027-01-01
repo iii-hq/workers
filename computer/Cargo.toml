@@ -63,6 +63,10 @@ image = "0.25"
 [target.'cfg(target_os = "macos")'.dependencies]
 # xa11y-macos 0.15.2 vendored with our patches M1-M4 (vendor/xa11y-macos/PATCHES.md).
 xa11y-macos = { path = "vendor/xa11y-macos" }
+# The window list for SnapShots, with the versions and features xcap has, so no
+# new crate enters the graph.
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGGeometry", "CGWindow"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 xa11y-windows = "=0.15.2"

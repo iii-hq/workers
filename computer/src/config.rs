@@ -10,6 +10,8 @@ use arc_swap::ArcSwap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::snapshots::keys::Shortcut;
+
 pub type SharedConfig = Arc<ArcSwap<WorkerConfig>>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -103,6 +105,18 @@ pub struct WorkerConfig {
     /// Folder of the journal: relative to the project, or absolute. Read when
     /// the worker starts.
     pub data_dir: String,
+    /// SnapShots: press the shortcut in any app of this Mac, and a picture of
+    /// its front window lands in your chat's draft. Never sent by itself. macOS
+    /// asks for Screen Recording at the first one. Off, no key is looked at.
+    pub snapshots: bool,
+    /// The key to press on both sides at once, left and right.
+    pub snapshots_shortcut: Shortcut,
+    /// Add what the window says as a text file, without its password fields.
+    /// Needs Accessibility; without it the picture comes alone.
+    pub snapshots_text: bool,
+    /// More apps a SnapShot is never taken of, by name. Known password
+    /// managers never are, without being on this list.
+    pub snapshots_never: Vec<String>,
 }
 
 impl Default for WorkerConfig {
@@ -131,6 +145,10 @@ impl Default for WorkerConfig {
             journal_picture_days: 0,
             journal_picture_mb: 512,
             data_dir: "./data/computer".to_string(),
+            snapshots: false,
+            snapshots_shortcut: Shortcut::default(),
+            snapshots_text: false,
+            snapshots_never: Vec::new(),
         }
     }
 }
@@ -194,6 +212,19 @@ mod tests {
         assert_eq!(c.journal_picture_days, 0, "pictures stay in memory");
         assert_eq!(c.journal_picture_mb, 512);
         assert_eq!(c.data_dir, "./data/computer");
+        assert!(!c.snapshots && !c.snapshots_text, "off until turned on");
+        assert_eq!(c.snapshots_shortcut, Shortcut::Shift);
+    }
+
+    #[test]
+    fn the_shortcut_is_written_in_small_letters() {
+        let v = serde_json::json!({ "snapshots": true, "snapshots_shortcut": "option" });
+        let c = WorkerConfig::from_json(&v).unwrap();
+        assert!(c.snapshots);
+        assert_eq!(c.snapshots_shortcut, Shortcut::Option);
+        assert_eq!(c.to_json()["snapshots_shortcut"], "option");
+        let typed = serde_json::json!({ "snapshots_shortcut": "f5" });
+        assert!(WorkerConfig::from_json(&typed).is_err());
     }
 
     #[test]

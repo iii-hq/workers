@@ -2,7 +2,8 @@
 //! the SDK runs: `computer::on-frame-changed` (its added, removed, match and
 //! deliver hooks, and the `is_observed_for` gate of the screencast pump),
 //! `computer::on-frame-event` (the same hooks, and the picture they add), and
-//! the registration of what cannot be observed.
+//! the registration of what cannot be observed. And who gets a SnapShot, by the
+//! name the engine gives a caller.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use computer::frames::{
 use computer::functions::{self, catalog};
 use computer::journal::Journal;
 use computer::session::{LatestFrame, Sessions};
+use computer::snapshots::shelf::{Picture, Shelf, SnapShot};
 use futures_util::{SinkExt, StreamExt};
 use iii_sdk::{IIIClient, InitOptions, register_worker};
 use serde_json::{Value, json};
@@ -510,17 +512,98 @@ async fn a_frame_goes_only_to_those_who_asked_for_that_computer() {
     iii.shutdown_async().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn what_carries_typed_text_cannot_be_observed() {
-    let (address, _wire, mut captured) = engine().await;
-    let iii: Arc<IIIClient> = Arc::new(register_worker(&address, InitOptions::default()));
+/// Every `computer::*` function, registered as `main` does it.
+fn register_everything(address: &str) -> (Arc<IIIClient>, Arc<Shelf>) {
+    let iii: Arc<IIIClient> = Arc::new(register_worker(address, InitOptions::default()));
     let emitter = Arc::new(Emitter::new(Arc::new(IiiEventSink::new(iii.clone()))));
     let notifier = FrameNotifier::new((*iii).clone());
     frames::register(&iii, &notifier);
     let config = WorkerConfig::default().into_shared();
     let journal = Journal::new(config.clone(), emitter.clone(), None);
     let sessions = Sessions::new(config.clone(), emitter, notifier, journal, iii.clone());
-    functions::register_all(&iii, &sessions, &config);
+    let shelf = functions::register_all(&iii, &sessions, &config);
+    (iii, shelf)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_snapshot_is_for_a_page_and_not_for_who_calls_in_an_agents_name() {
+    let (address, wire, mut captured) = engine().await;
+    let (iii, shelf) = register_everything(&address);
+    next_matching(&mut captured, |v| {
+        v["type"] == "registerfunction" && v["id"] == functions::SNAPSHOTS_DONE_ID
+    })
+    .await;
+    let id = shelf.add(SnapShot {
+        app: "Notes".to_string(),
+        title: "Shopping".to_string(),
+        picture: Picture {
+            bytes: vec![1, 2, 3],
+            mime: "image/png",
+        },
+        text: Some("Bread".to_string()),
+    });
+    let mut calls = 0;
+    let mut call = |caller: Value, observer: Option<&str>, function: &str, claim: &Value| {
+        calls += 1;
+        let invocation_id = format!("00000000-0000-4000-8000-{calls:012}");
+        let mut frame = json!({
+            "type": "invokefunction",
+            "invocation_id": invocation_id,
+            "function_id": function,
+            "data": { "id": id, "claim": claim },
+            "caller": caller,
+        });
+        if let Some(observer) = observer {
+            frame["activation"] = json!({ "observer_id": observer, "activation_id": "a1" });
+        }
+        wire.send(frame).unwrap();
+        invocation_id
+    };
+    let named = |worker: &str| json!({ "worker_id": "w1", "worker_name": worker });
+    let all = [
+        functions::SNAPSHOTS_WAITING_ID,
+        functions::SNAPSHOTS_CLAIM_ID,
+        functions::SNAPSHOTS_READ_ID,
+        functions::SNAPSHOTS_DONE_ID,
+    ];
+    for (caller, observer, why) in [
+        (named("code-runner"), None, "person's own"),
+        (named("mcp-server"), None, "person's own"),
+        (named("sandbox-code-runner:run"), None, "person's own"),
+        // A page's name, for whoever made the observer.
+        (named("browser:4f2c"), Some("o1"), "person's own"),
+        (json!({ "worker_id": "w1" }), None, "ask again"),
+        (named(""), None, "ask again"),
+    ] {
+        for function in all {
+            let call = call(caller.clone(), observer, function, &json!(1));
+            let answer = next_matching(&mut captured, |v| v["invocation_id"] == call).await;
+            let error = answer["error"]["message"].as_str().unwrap_or_default();
+            assert!(
+                error.contains(why),
+                "{caller} {observer:?} {function}: {answer}"
+            );
+        }
+    }
+    // It was neither claimed nor forgotten: the person's page still gets it.
+    let mut claim = json!(0);
+    for function in all {
+        let call = call(named("browser:4f2c"), None, function, &claim);
+        let answer = next_matching(&mut captured, |v| v["invocation_id"] == call).await;
+        assert!(answer["error"].is_null(), "{function}: {answer}");
+        if function == functions::SNAPSHOTS_CLAIM_ID {
+            assert_eq!(answer["result"]["snapshot"]["text"], "Bread", "{answer}");
+            claim = answer["result"]["snapshot"]["claim"].clone();
+        }
+    }
+
+    iii.shutdown_async().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_carries_typed_text_cannot_be_observed() {
+    let (address, _wire, mut captured) = engine().await;
+    let (iii, _shelf) = register_everything(&address);
 
     let ids: Vec<&str> = catalog().iter().map(|spec| spec.function_id).collect();
     let mut registrations = BTreeMap::new();
@@ -545,6 +628,10 @@ async fn what_carries_typed_text_cannot_be_observed() {
             functions::JOURNAL_PICTURE_ID,
             functions::FRAME_ID,
             functions::LOOK_ID,
+            functions::SNAPSHOTS_WAITING_ID,
+            functions::SNAPSHOTS_CLAIM_ID,
+            functions::SNAPSHOTS_READ_ID,
+            functions::SNAPSHOTS_DONE_ID,
         ];
         if private.contains(&id) {
             assert_eq!(registration["observable"], false, "{registration}");

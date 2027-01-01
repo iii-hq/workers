@@ -1,5 +1,9 @@
 {
   "extends": "@iii-dev/console-ui/tsconfig.worker-ui.json",
+  "compilerOptions": {
+    // `node --test` runs src/lib as it is, and needs the endings.
+    "allowImportingTsExtensions": true
+  },
   "include": ["page.tsx", "src"],
   "exclude": ["src/**/*.test.ts"]
 }

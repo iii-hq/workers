@@ -1,0 +1,48 @@
+{
+  "description": "A part of the picture of a SnapShot the asking page claimed (base64). `not_found` when it is gone, or another page has it. For the person's own pages; a conversation is refused.",
+  "function_id": "computer::snapshots::read",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "claim": {
+        "description": "From the answer of `computer::snapshots::claim`.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "id": {
+        "type": "string"
+      },
+      "offset": {
+        "default": null,
+        "description": "First byte wanted. Default 0.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "claim",
+      "id"
+    ],
+    "title": "ReadInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "data": {
+        "description": "The picture's bytes from there on, at most 1 MiB of them, in base64.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "data"
+    ],
+    "title": "ReadOutput",
+    "type": "object"
+  }
+}

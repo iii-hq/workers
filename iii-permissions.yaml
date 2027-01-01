@@ -619,6 +619,8 @@ rules:
   - '!computer::resize'
   - '!computer::journal::picture'
   - '!computer::journal::keep'
+  # SnapShots: a person's pictures of their own windows, until they send them.
+  - '!computer::snapshots::*'
   # ios-simulator: touch/watch/frame feed the console's live iPhone; agents
   # use gesture/screenshot. tenants::list is operator-only (it names every
   # consumer on a shared Mac). The device surface stays at needs_approval.

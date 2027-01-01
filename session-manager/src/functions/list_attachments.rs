@@ -22,5 +22,10 @@ pub async fn handle(
     deps: &Deps,
     req: ListAttachmentsRequest,
 ) -> Result<ListAttachmentsResponse, SessionError> {
-    deps.service.list_attachments(req).await
+    let session_id = req.session_id.clone();
+    let mut resp = deps.service.list_attachments(req).await?;
+    let withheld = deps.withheld(&session_id).await?;
+    resp.attachments
+        .retain(|meta| !withheld.contains(&meta.attachment_id));
+    Ok(resp)
 }

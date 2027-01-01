@@ -2277,13 +2277,7 @@ impl SessionService {
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
         // In id order, a chunk at a time: the first holder by id, as before.
-        let mut ids: Vec<(String, u64)> = self
-            .store
-            .list_entry_summaries(&req.session_id)
-            .await?
-            .into_iter()
-            .map(|summary| (summary.id.to_string(), summary.size))
-            .collect();
+        let mut ids = self.entry_ids(&req.session_id).await?;
         ids.sort_unstable();
         let mut holder: Option<String> = None;
         self.for_each_entry(&req.session_id, &ids, |entry| {
@@ -2322,6 +2316,52 @@ impl SessionService {
             }
         }
         Ok(DeleteAttachmentResponse { deleted })
+    }
+
+    /// Every entry's id and stored size, for [`Self::for_each_entry`].
+    async fn entry_ids(&self, session_id: &str) -> Result<Vec<(String, u64)>, SessionError> {
+        Ok(self
+            .store
+            .list_entry_summaries(session_id)
+            .await?
+            .into_iter()
+            .map(|summary| (summary.id.to_string(), summary.size))
+            .collect())
+    }
+
+    /// The attachments parked with the draft that no message holds: attached
+    /// in the composer and not sent. A sent file can be parked again, in an
+    /// edited message say, and stays part of the history. `only` asks for one
+    /// file. The transcript is read only while something asked for is parked.
+    pub async fn unsent_attachments(
+        &self,
+        session_id: &str,
+        only: Option<&str>,
+    ) -> Result<HashSet<String>, SessionError> {
+        let parked = self
+            .store
+            .get_meta(session_id)
+            .await?
+            .and_then(|meta| meta.draft_attachments)
+            .unwrap_or_default();
+        let mut unsent: HashSet<String> = parked
+            .into_iter()
+            .map(|meta| meta.attachment_id)
+            .filter(|id| only.is_none_or(|only| id == only))
+            .collect();
+        if unsent.is_empty() {
+            return Ok(unsent);
+        }
+        let ids = self.entry_ids(session_id).await?;
+        self.for_each_entry(session_id, &ids, |entry| {
+            for id in referenced_attachment_ids(&[&entry]) {
+                unsent.remove(&id);
+            }
+            !unsent.is_empty()
+        })
+        .await?;
+        crate::memory::release_free_memory();
+        Ok(unsent)
     }
 
     pub async fn list_attachments(

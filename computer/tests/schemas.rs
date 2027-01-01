@@ -60,6 +60,10 @@ fn catalog_lists_all_functions_in_registration_order() {
             "computer::journal::list",
             "computer::journal::picture",
             "computer::journal::keep",
+            "computer::snapshots::waiting",
+            "computer::snapshots::claim",
+            "computer::snapshots::read",
+            "computer::snapshots::done",
         ]
     );
 }
@@ -109,9 +113,10 @@ fn every_function_has_typed_request_and_response_schemas() {
 fn event_functions_match_golden() {
     use computer::events::{
         ACTED_DESC, ACTIVITY_DESC, ActivityEvent, ON_ACTED_FN, ON_ACTIVITY_FN, ON_POINTER_FN,
-        ON_SESSION_CHANGED_FN, ON_SESSION_STARTED_FN, ON_SESSION_STOPPED_FN, POINTER_DESC,
-        PointerEvent, SESSION_CHANGED_DESC, SESSION_STARTED_DESC, SESSION_STOPPED_DESC,
-        SessionChangedEvent, SessionStartedEvent, SessionStoppedEvent,
+        ON_SESSION_CHANGED_FN, ON_SESSION_STARTED_FN, ON_SESSION_STOPPED_FN, ON_SNAPSHOT_FN,
+        POINTER_DESC, PointerEvent, SESSION_CHANGED_DESC, SESSION_STARTED_DESC,
+        SESSION_STOPPED_DESC, SNAPSHOT_DESC, SessionChangedEvent, SessionStartedEvent,
+        SessionStoppedEvent, SnapShotEvent,
     };
     use computer::frames::{
         FrameArgs, FrameChange, FrameEvent, ON_FRAME_CHANGED_DESC, ON_FRAME_CHANGED_FN,
@@ -160,6 +165,12 @@ fn event_functions_match_golden() {
             POINTER_DESC,
             serde_json::Value::Null,
             schema::<PointerEvent>(),
+        ),
+        (
+            ON_SNAPSHOT_FN,
+            SNAPSHOT_DESC,
+            serde_json::Value::Null,
+            schema::<SnapShotEvent>(),
         ),
         (
             ON_FRAME_EVENT_FN,

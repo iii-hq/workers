@@ -1,0 +1,30 @@
+{
+  "args_format": null,
+  "description": "A person took a SnapShot of a window: its id, for the console page that puts it into the draft of a chat. An agent's observer is refused. No args; it belongs to no session, so there is nothing to filter on.",
+  "event_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "What `computer::on-snapshot` returns. Neither the picture nor the window's title: traces and observers get none of it.",
+    "properties": {
+      "event_id": {
+        "description": "The SnapShot's `id`: it is told once, and keeps this when it is delivered again.",
+        "type": "string"
+      },
+      "id": {
+        "type": "string"
+      },
+      "timestamp": {
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "event_id",
+      "id",
+      "timestamp"
+    ],
+    "title": "SnapShotEvent",
+    "type": "object"
+  },
+  "function_id": "computer::on-snapshot",
+  "private": true
+}

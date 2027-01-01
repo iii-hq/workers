@@ -1,0 +1,26 @@
+{
+  "description": "The ids of the SnapShots no console page has yet, the oldest first. A person takes one with a shortcut, in any app: a picture of its front window, for the draft of a chat. For the person's own pages; a conversation is refused.",
+  "function_id": "computer::snapshots::waiting",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "WaitingInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "ids": {
+        "description": "The ids of those no page has yet, the oldest first.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "ids"
+    ],
+    "title": "WaitingOutput",
+    "type": "object"
+  }
+}

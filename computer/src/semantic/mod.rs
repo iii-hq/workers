@@ -14,6 +14,7 @@ pub mod platform;
 mod refs;
 mod selector;
 mod walk;
+mod window_text;
 
 pub use engine::{Query, Row, Scope, SnapshotOut, Target, Verb};
 pub use error::{Code, SemanticError, map_act_error, map_read_error};
@@ -21,6 +22,7 @@ pub use executor::SemanticSession;
 pub use outline::label;
 pub use selector::parse_selector;
 pub use walk::{is_secret, secure_role};
+pub use window_text::window_text;
 
 use std::sync::Arc;
 use std::time::Duration;
