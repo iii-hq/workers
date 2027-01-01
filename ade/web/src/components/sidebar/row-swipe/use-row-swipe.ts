@@ -27,7 +27,8 @@ const SCROLL_PX = 10
 const STAYS_OPEN = 0.42
 /** Of the row's width: let go past it, the first button is run. */
 const FULL = 0.58
-/** At the latest here, so that a narrow list has a long swipe too. */
+/** At the latest here, so that a narrow list has a long swipe too; not for a
+ *  row that stood open, whose buttons reach nearly as far. */
 const FULL_AT_MOST = 0.85
 /** Seconds the finger's speed carries the row on, unless it rested first. */
 const TOSS_S = 0.05
@@ -164,12 +165,12 @@ export function useRowSwipe({
   )
 
   /** The first button runs when the finger lets go here. */
-  const isFull = ({ width }: Drag) =>
+  const isFull = ({ width, from }: Drag) =>
     now.current.onFull !== undefined &&
     reveal.current >=
       Math.min(
         Math.max(now.current.buttons * SWIPE_BUTTON_PX + 44, width * FULL),
-        width * FULL_AT_MOST,
+        from > 0 ? Number.POSITIVE_INFINITY : width * FULL_AT_MOST,
       )
 
   /* Its list scrolling, a tap elsewhere or Escape closes it. */
