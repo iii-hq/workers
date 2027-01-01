@@ -219,9 +219,7 @@ describe('what is sent to a page', () => {
     const event = requestPanelOpen({ pageId: 'ide', context: 'readme' })
     let owner: string | null = null
     let ready = false
-    const pane = renderHook(() =>
-      useFreshContext('ide-a', event, owner, ready),
-    )
+    const pane = renderHook(() => useFreshContext('ide-a', event, owner, ready))
     owner = 'a'
     pane.rerender()
     ready = true
@@ -233,9 +231,7 @@ describe('what is sent to a page', () => {
     const event = requestPanelOpen({ pageId: 'ide', context: 'readme' })
     let owner: string | null = null
     let ready = true
-    const pane = renderHook(() =>
-      useFreshContext('ide-a', event, owner, ready),
-    )
+    const pane = renderHook(() => useFreshContext('ide-a', event, owner, ready))
     expect(pane.result.current).toBe(event)
     ready = false
     pane.rerender()

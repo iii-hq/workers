@@ -618,7 +618,10 @@ describe('the panels of a chat’s sub-agents and side chats', () => {
     const seen = projectTab(full, state.chatPanels, showing('root').home)
     expect(tabPaneIds(seen)).toEqual(paneIds)
     const after = inChatView(
-      (now) => ({ ...now, tabs: now.tabs.map((t) => withPaneRemoved(t, 'p0')) }),
+      (now) => ({
+        ...now,
+        tabs: now.tabs.map((t) => withPaneRemoved(t, 'p0')),
+      }),
       { shown: showing('root'), asking: 'root', isShared },
     )(state)
     expect(after.chatPanels).toEqual(state.chatPanels)

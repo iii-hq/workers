@@ -1752,7 +1752,7 @@ export function WorkspacePanes({
     return () => {
       if (commandsRef.current === commands) commandsRef.current = null
     }
-  }, [activeTab.id, commandsRef, dispatchPanelCommand])
+  }, [activeTab, commandsRef, dispatchPanelCommand])
 
   useEffect(() => {
     // A no-op command still increments this revision so the queue advances.
