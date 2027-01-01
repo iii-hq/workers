@@ -40,7 +40,10 @@ pub struct TracesFilter {
     /// Only the last so many minutes, up to 7 days (10080).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_minutes: Option<u32>,
-    /// Open this one trace: 32 hex digits. To show several, leave it out and
+    /// Open this one trace: 32 hex digits. For when the person asks for one
+    /// certain message, or the one in which something happened: look its id up
+    /// first, with `engine::traces::list`. A filter that leaves another trace
+    /// beside it doesn't show them that one. To show several, leave it out and
     /// filter for what they have in common.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_id: Option<String>,
