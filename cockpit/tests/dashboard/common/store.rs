@@ -32,7 +32,13 @@ struct Has {
     /// What another worker writes just before the next write.
     first: Option<(String, Value)>,
     claimed: bool,
+    /// State keeps scopes for `home`, which ran here.
+    home: bool,
     away: bool,
+    /// After so many calls State starts again, and for so many more it gave
+    /// its scopes back to `cockpit` alone.
+    half_back: (usize, usize),
+    calls: usize,
     /// Of the next writes, in order.
     faults: VecDeque<Fault>,
     writes: usize,
@@ -61,6 +67,17 @@ impl Store {
         has.records = has.disk.clone();
     }
 
+    /// State starts again after `calls` more, with all it had. It gives the
+    /// workers their scopes back one after the other, and then has functions
+    /// of its own: for `half` calls it came as far as `cockpit`.
+    pub fn starts_again(&self, calls: usize, half: usize) {
+        self.has().half_back = (calls, half);
+    }
+
+    pub fn calls(&self) -> usize {
+        self.has().calls
+    }
+
     /// Reads of the record at `scope/key` fail, until this is called again.
     pub fn hides(&self, at: Option<&str>) {
         self.has().hidden = at.map(str::to_string);
@@ -85,6 +102,37 @@ impl Store {
         has.disk.insert(at.to_string(), value);
     }
 
+    /// What there is becomes what a `home` of before kept, with its names.
+    pub fn was_of_home(&self) {
+        let mut has = self.has();
+        let named = |text: String| {
+            let text = text.replace("cockpit_", "home_");
+            text.replace("COCKPIT_", "HOME_")
+        };
+        let records = std::mem::take(&mut has.records).into_iter();
+        let records = records.map(|(at, value)| {
+            let value = serde_json::from_str(&named(value.to_string())).unwrap();
+            (named(at), value)
+        });
+        has.records = records.collect();
+        has.disk = has.records.clone();
+        has.home = true;
+    }
+
+    /// Whether State knows that the scopes of `home` are its own.
+    pub fn knows_home(&self, known: bool) {
+        self.has().home = known;
+    }
+
+    /// Beside what there is, what `home` keeps in `other`.
+    pub fn was_of_home_too(&self, other: &Store) {
+        let other = other.records();
+        let mut has = self.has();
+        has.records.extend(other.clone());
+        has.disk.extend(other);
+        has.home = true;
+    }
+
     /// Another worker writes this after whoever writes next has read what is
     /// there.
     pub fn is_overtaken_by(&self, at: &str, value: Value) {
@@ -98,7 +146,19 @@ impl Store {
             message: format!("{} not found", call.function_id),
             stacktrace: None,
         };
-        if has.away {
+        has.calls += 1;
+        let half_back = match &mut has.half_back {
+            (0, 0) => false,
+            (0, half) => {
+                *half -= 1;
+                true
+            }
+            (calls, _) => {
+                *calls -= 1;
+                false
+            }
+        };
+        if has.away || (half_back && !call.function_id.starts_with("cockpit::")) {
             return Err(absent());
         }
         let ask = &call.payload;
@@ -107,17 +167,32 @@ impl Store {
             ask["scope"].as_str().unwrap_or_default(),
             ask["key"].as_str().unwrap_or_default()
         );
-        match call.function_id.as_str() {
-            "state::claim-namespace" => {
-                assert_eq!(ask["functions_prefix"], "cockpit");
-                has.claimed = true;
-                Ok(json!({ "claimed": true }))
+        if call.function_id == "state::claim-namespace" {
+            assert_eq!(ask["functions_prefix"], "cockpit");
+            has.claimed = true;
+            return Ok(json!({ "claimed": true }));
+        }
+        if call.function_id == "state::get" {
+            let of = |worker: &str| at.starts_with(&format!("{worker}_"));
+            if (of("home") && has.home) || (of("cockpit") && has.claimed) {
+                return Err(Error::Remote {
+                    code: "invocation_failed".into(),
+                    message: "RESERVED_SCOPE: it is private worker bookkeeping".into(),
+                    stacktrace: None,
+                });
             }
-            id if id.starts_with("cockpit::state::") && !has.claimed => Err(absent()),
-            "cockpit::state::get" if has.hidden.as_ref() == Some(&at) => Err(Error::Timeout),
-            "cockpit::state::get" => Ok(has.records.get(&at).cloned().unwrap_or_default()),
-            "cockpit::state::compare-and-set" => {
-                assert_eq!(ask["durable"], true);
+            return Ok(has.records.get(&at).cloned().unwrap_or_default());
+        }
+        let (worker, what) = match call.function_id.split_once("::state::") {
+            Some(("cockpit", what)) if has.claimed => ("cockpit", what),
+            Some(("home", what)) if has.home => ("home", what),
+            _ => return Err(absent()),
+        };
+        assert!(at.starts_with(&format!("{worker}_")), "{at}");
+        match what {
+            "get" if has.hidden.as_ref() == Some(&at) => Err(Error::Timeout),
+            "get" => Ok(has.records.get(&at).cloned().unwrap_or_default()),
+            "compare-and-set" => {
                 if let Some((at, value)) = has.first.take() {
                     has.records.insert(at, value);
                 }
@@ -138,15 +213,24 @@ impl Store {
                         stacktrace: None,
                     });
                 }
-                // Also when it did not swap.
-                if let Some(value) = has.records.get(&at).cloned() {
-                    has.disk.insert(at, value);
+                // Also when it did not swap. A whole scope at a time.
+                let durable = ask["durable"] == true;
+                if durable {
+                    let scope = at.split('/').next().unwrap_or_default();
+                    let of_scope =
+                        |(at, _): &(&String, &Value)| at.split('/').next() == Some(scope);
+                    let written: Vec<_> = has.records.iter().filter(of_scope).collect();
+                    let written: Vec<_> = written
+                        .into_iter()
+                        .map(|(at, value)| (at.clone(), value.clone()))
+                        .collect();
+                    has.disk.extend(written);
                 }
                 match (fault, swapped) {
                     (Fault::Unheard, _) => Err(Error::Timeout),
-                    (_, true) => Ok(json!({ "swapped": true, "durable": true })),
+                    (_, true) => Ok(json!({ "swapped": true, "durable": durable })),
                     (_, false) => {
-                        Ok(json!({ "swapped": false, "current": current, "durable": true }))
+                        Ok(json!({ "swapped": false, "current": current, "durable": durable }))
                     }
                 }
             }

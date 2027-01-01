@@ -15,6 +15,7 @@ use crate::dashboard::catalog::{Catalog, Widget};
 use crate::dashboard::change::{Answer, Changed};
 use crate::dashboard::chat::{self, Chat, Chats};
 use crate::dashboard::context::{self, Contexts};
+use crate::dashboard::gate::Gate;
 use crate::dashboard::keeper::{Asked, Keeper, Stored, now_ms, print};
 use crate::dashboard::look;
 use crate::dashboard::model::{Board, By, DeviceName, PAGE, View, Who};
@@ -286,6 +287,7 @@ pub struct Shown {
 
 pub struct Home {
     pub bus: Arc<dyn Bus>,
+    pub gate: Gate,
     pub keeper: Arc<Keeper>,
     pub catalog: Arc<Catalog>,
     pub presence: Presence,
@@ -303,6 +305,7 @@ impl Home {
             callers: Callers::new(bus.clone()),
             chats: Chats::new(bus.clone()),
             contexts: Contexts::new(bus.clone()),
+            gate: Gate::default(),
             bus,
         })
     }

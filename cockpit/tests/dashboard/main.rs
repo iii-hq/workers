@@ -12,5 +12,7 @@ mod keeper;
 mod permissions;
 mod random;
 mod schema;
+mod takeover;
+mod takeover_e2e;
 mod titles;
 mod undo;

@@ -390,7 +390,7 @@ fn new_id() -> String {
     (0..8).map(letter).collect()
 }
 
-fn unavailable(error: Unavailable) -> Refusal {
+pub(crate) fn unavailable(error: Unavailable) -> Refusal {
     let Unavailable { why, perhaps_done } = error;
     let message = match perhaps_done {
         true => format!(

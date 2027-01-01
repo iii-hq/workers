@@ -1390,6 +1390,11 @@ async fn killed_between_the_record_and_the_board_it_did_nothing() {
         "state::claim-namespace",
         RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({ "claimed": true }))),
     );
+    // No worker keeps a scope for `home`.
+    state.register_function(
+        "state::get",
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(Value::Null)),
+    );
     let records = has.clone();
     state.register_function(
         "cockpit::state::get",
@@ -1434,7 +1439,10 @@ async fn killed_between_the_record_and_the_board_it_did_nothing() {
     let reached = tokio::time::timeout(Duration::from_secs(20), stopped.notified()).await;
     reached.expect("the board is being written");
     let kept = has.lock().unwrap().len();
-    assert_eq!(kept, 3, "the board, and the records of both changes");
+    assert_eq!(
+        kept, 4,
+        "the board, the records of both changes, and that there was nothing to move"
+    );
     live.kill_home();
     assert!(lost.await.unwrap().is_err());
 

@@ -71,6 +71,11 @@ fn before(code: &str) -> String {
     code.replacen(CODES.0, CODES.1, 1)
 }
 
+/// The code of now, of one that was stored before.
+pub fn code_of_now(code: &str) -> String {
+    code.replacen(CODES.1, CODES.0, 1)
+}
+
 /// What goes over the wire, as JSON, with the schema of `T`. A request is read
 /// in the handler: one that does not parse is refused with what is wrong, in a
 /// sentence.
@@ -141,11 +146,13 @@ impl Served<'_> {
             RegisterFunction::new_async(move |sent: Wire<Request>| {
                 let (home, work) = (home.clone(), work.clone());
                 async move {
-                    let answer = match sent.read() {
-                        Ok(request) => work(home, request).await,
-                        Err(refusal) => Err(refusal),
+                    let answer = async {
+                        let request = sent.read()?;
+                        home.gate.passed().await?;
+                        let reply = work(home, request).await?;
+                        Ok(Wire::<Reply>(json!(reply), PhantomData))
                     };
-                    names.answer(answer.map(|reply| Wire::<Reply>(json!(reply), PhantomData)))
+                    names.answer(answer.await)
                 }
             })
             .description(description)

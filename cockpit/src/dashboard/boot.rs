@@ -1,7 +1,7 @@
-//! Boot sequence: the functions, which answer at once, and four tasks: the
-//! keeper of the board, the reader of the widgets there are, the observer of
-//! the engine's functions, which tells both when to look again, and the
-//! observer of deleted chats.
+//! Boot sequence: five tasks. One takes over from an older `home`, which
+//! registers the functions; the others are the keeper of the board, the reader
+//! of the widgets there are, the observer of the engine's functions, which
+//! tells these three when to look again, and the observer of deleted chats.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,8 +16,8 @@ use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
 use crate::dashboard::bus::EngineBus;
-use crate::dashboard::functions::{self, Home};
-use crate::dashboard::served::Names;
+use crate::dashboard::functions::Home;
+use crate::dashboard::takeover::{Ids, Takeover};
 
 /// Called by the engine when a worker brings functions or takes them with it.
 /// (`engine::on-workers-changed` is called for each `iii call` too.)
@@ -60,31 +60,52 @@ struct Heard {
 }
 
 pub struct BootHandle {
-    functions: Vec<FunctionRef>,
+    home: Arc<Home>,
+    ids: Arc<Ids>,
+    /// Those that no person and no agent calls.
+    internal: Vec<FunctionRef>,
     /// Stopped with the handle.
     _tasks: JoinSet<()>,
 }
 
 impl BootHandle {
+    /// The Dashboard is this worker's: no older `home` runs, and what one kept
+    /// is here.
+    pub async fn opened(&self) {
+        self.home.gate.opened().await;
+    }
+
     pub fn shutdown(&self) {
-        for function in &self.functions {
+        self.ids.withdraw();
+        for function in &self.internal {
             function.unregister();
         }
     }
 }
 
-/// Registers this worker's functions and starts to look for State.
+/// What the engine's news wakes, besides the keeper.
+#[derive(Default)]
+pub struct Wakes {
+    catalog: Arc<Notify>,
+    takeover: Arc<Notify>,
+}
+
+/// Starts to look for an older `home`, and for State.
 pub fn start(iii: Arc<IIIClient>) -> BootHandle {
-    let home = Home::new(Arc::new(EngineBus::new(iii.clone())));
-    let mut functions = functions::register(&iii, &home, Names::Now);
-    functions.extend(functions::register(&iii, &home, Names::Before));
-    let changed = Arc::new(Notify::new());
-    functions.push(register_engine_change(&iii, &home, &changed));
-    functions.push(register_session_deleted(&iii, &home));
+    let bus = Arc::new(EngineBus::new(iii.clone()));
+    let home = Home::new(bus.clone());
+    let wakes = Wakes::default();
+    let ids = Arc::new(Ids::default());
+    let takeover = Takeover::new(iii.clone(), home.clone(), bus, ids.clone());
+    let internal = register_internal(&iii, &home, &wakes);
 
     let mut tasks = JoinSet::new();
-    let keeper = home.keeper.clone();
-    tasks.spawn(async move { keeper.tend().await });
+    tasks.spawn(takeover.tend(wakes.takeover));
+    let here = home.clone();
+    tasks.spawn(async move {
+        here.gate.opened().await;
+        here.keeper.tend().await;
+    });
     let catalog = home.catalog.clone();
     tasks.spawn(async move {
         loop {
@@ -92,7 +113,7 @@ pub fn start(iii: Arc<IIIClient>) -> BootHandle {
                 tracing::debug!(%error, "the widgets are not read yet");
                 tokio::time::sleep(RETRY).await;
             }
-            changed.notified().await;
+            wakes.catalog.notified().await;
             tokio::time::sleep(SETTLE).await;
         }
     });
@@ -104,20 +125,32 @@ pub fn start(iii: Arc<IIIClient>) -> BootHandle {
     // Without it the app finds out as it sends, and begins another chat.
     tasks.spawn(observe(iii, deleted, ON_SESSION_DELETED_FN));
     BootHandle {
-        functions,
+        home,
+        ids,
+        internal,
         _tasks: tasks,
     }
 }
 
+/// The functions that the engine and session-manager call.
+pub fn register_internal(iii: &IIIClient, home: &Arc<Home>, wakes: &Wakes) -> Vec<FunctionRef> {
+    vec![
+        register_engine_change(iii, home, wakes),
+        register_session_deleted(iii, home),
+    ]
+}
+
 /// Not a private function, as the events are: the engine takes none for the
 /// target of an observer. Whoever else calls it makes this worker read twice.
-fn register_engine_change(iii: &IIIClient, home: &Arc<Home>, changed: &Arc<Notify>) -> FunctionRef {
-    let (home, changed) = (home.clone(), changed.clone());
+fn register_engine_change(iii: &IIIClient, home: &Arc<Home>, wakes: &Wakes) -> FunctionRef {
+    let home = home.clone();
+    let (catalog, takeover) = (wakes.catalog.clone(), wakes.takeover.clone());
     iii.register_function(
         ON_ENGINE_CHANGE_FN,
         RegisterFunction::new(move |_change: EngineChange| {
             home.keeper.look_again();
-            changed.notify_one();
+            catalog.notify_one();
+            takeover.notify_one();
             Ok::<_, Error>(Heard { ok: true })
         })
         .description(
@@ -138,6 +171,7 @@ fn register_session_deleted(iii: &IIIClient, home: &Arc<Home>) -> FunctionRef {
             let home = home.clone();
             async move {
                 if let Some(session) = deleted.output {
+                    home.gate.passed().await?;
                     home.chats.deleted(&session.session_id).await?;
                 }
                 Ok::<_, Error>(Heard { ok: true })

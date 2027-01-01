@@ -109,19 +109,26 @@ async fn run(cli: Cli) -> Result<()> {
     ));
     let folder = iii_worker_paths::resolve_path(&cli.data_dir);
     let dashboard = dashboard::boot::start(iii.clone());
-    let widgets = Compiler::own()
-        .map_err(|error| error.to_string())
-        .and_then(|compiler| {
-            let started = widgets::boot::start(&iii, folder.clone(), compiler);
-            started.map_err(|refusal| refusal.to_string())
-        });
-    // The Dashboard needs no folder, and goes on without them.
-    if let Err(error) = &widgets {
-        tracing::error!(folder = %folder.display(), %error, "the widgets that agents write are off");
-    }
+    let widgets = async {
+        // There are none beside an older `home`.
+        dashboard.opened().await;
+        let started = Compiler::own()
+            .map_err(|error| error.to_string())
+            .and_then(|compiler| {
+                let started = widgets::boot::start(&iii, folder.clone(), compiler);
+                started.map_err(|refusal| refusal.to_string())
+            });
+        // The Dashboard needs no folder, and goes on without them.
+        if let Err(error) = &started {
+            tracing::error!(folder = %folder.display(), %error, "the widgets that agents write are off");
+        }
+        std::future::pending::<()>().await;
+        drop(started);
+    };
     tracing::info!(folder = %folder.display(), "cockpit ready");
 
     let ended = tokio::select! {
+        () = widgets => Ok(()),
         signal = wait_for_shutdown_signal() => {
             tracing::info!("cockpit shutting down");
             signal.map_err(anyhow::Error::new)

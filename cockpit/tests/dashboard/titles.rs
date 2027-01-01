@@ -2,8 +2,7 @@
 
 #[tokio::test]
 async fn every_public_function_has_a_title() {
-    let functions =
-        iii_function_titles::registered(async |iii| cockpit::dashboard::boot::start(iii)).await;
+    let functions = crate::common::every_function().await;
     assert!(
         functions.contains_key("cockpit::dashboard::on-changed"),
         "{functions:?}"

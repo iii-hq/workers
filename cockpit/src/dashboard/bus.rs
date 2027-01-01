@@ -1,9 +1,10 @@
 //! What this worker needs of the engine, behind a trait so that the tests can
 //! stop any part of it: calls, and its own events.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use iii_renamed_functions::other_name;
@@ -70,13 +71,26 @@ pub trait Bus: Send + Sync + 'static {
 pub struct EngineBus {
     iii: Arc<IIIClient>,
     events: mpsc::UnboundedSender<(Instant, Event)>,
+    before: Arc<RwLock<BTreeSet<String>>>,
 }
 
 impl EngineBus {
     pub fn new(iii: Arc<IIIClient>) -> Self {
         let (events, queue) = mpsc::unbounded_channel();
-        tokio::spawn(tell(iii.clone(), queue));
-        Self { iii, events }
+        let before = Arc::default();
+        tokio::spawn(tell(iii.clone(), queue, Arc::clone(&before)));
+        Self {
+            iii,
+            events,
+            before,
+        }
+    }
+
+    /// The ids of before that are this worker's now. An event is told under its
+    /// own as well: the apps of before observe it. Another worker that has it
+    /// tells its own.
+    pub fn tells_before(&self, ids: BTreeSet<String>) {
+        *self.before.write().unwrap_or_else(PoisonError::into_inner) = ids;
     }
 }
 
@@ -88,14 +102,20 @@ fn connected(iii: &IIIClient) -> bool {
 /// in the order of the changes: a void call of a function of this same worker
 /// runs beside the next one. No observer is waited for, as the answer is this
 /// worker's own.
-async fn tell(iii: Arc<IIIClient>, mut queue: mpsc::UnboundedReceiver<(Instant, Event)>) {
+async fn tell(
+    iii: Arc<IIIClient>,
+    mut queue: mpsc::UnboundedReceiver<(Instant, Event)>,
+    before: Arc<RwLock<BTreeSet<String>>>,
+) {
     // When the engine was found away last. No absence goes unseen while events
     // wait: the SDK connects again after 2 seconds at the earliest, and no
     // delivery takes longer.
     let mut away = None;
     while let Some((said, event)) = queue.recv().await {
-        // The apps of before observe the id of before.
-        let before = other_name(event.function_id);
+        let before = other_name(event.function_id).filter(|id| {
+            let before = before.read().unwrap_or_else(PoisonError::into_inner);
+            before.contains(id)
+        });
         for function_id in [Some(event.function_id), before.as_deref()]
             .into_iter()
             .flatten()

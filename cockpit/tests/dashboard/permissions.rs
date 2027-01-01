@@ -89,9 +89,7 @@ fn the_ids_of_before_have_the_same_rules() {
 /// Every function there is, is decided above.
 #[tokio::test]
 async fn no_function_is_forgotten() {
-    let functions =
-        iii_function_titles::registered(async |iii| cockpit::dashboard::boot::start(iii)).await;
-    for id in functions.keys() {
+    for id in crate::common::every_function().await.keys() {
         let decided = FREE.iter().chain(&REFUSED).chain(&NO_RULE);
         assert!(decided.clone().any(|known| known == id), "{id}");
     }

@@ -15,31 +15,36 @@ use serde_json::{Value, json};
 
 use crate::dashboard::bus::{Bus, Outgoing};
 
+/// A scope and a key.
+pub type Key<'a> = (&'a str, &'a str);
+
 /// The scope and the key of the board.
-const BOARD: (&str, &str) = ("cockpit_board", "board");
+pub const BOARD: Key<'static> = ("cockpit_board", "board");
 /// Where a board goes that cannot be read.
-const UNREADABLE: (&str, &str) = ("cockpit_board", "unreadable");
+const UNREADABLE: Key<'static> = ("cockpit_board", "unreadable");
 /// The Dashboard's chat: which conversation it is, who runs it and what it may
 /// do. Apart from the board, which it does not wait for.
-const CHAT: (&str, &str) = ("cockpit_chat", "chat");
+pub const CHAT: Key<'static> = ("cockpit_chat", "chat");
 /// What the person chose for the widgets beside a conversation.
-pub const CONTEXT: (&str, &str) = ("cockpit_context", "choices");
+pub const CONTEXT: Key<'static> = ("cockpit_context", "choices");
+/// That what was kept under the name of before is here.
+pub const MOVED: Key<'static> = ("cockpit_board", "moved");
 /// What each change was, in as many places as changes are kept. Apart from
 /// the board, and in several scopes, because State's `kv` adapter writes a
 /// whole scope at a time.
 const CHANGES: &str = "cockpit_changes";
-const CHANGE_SCOPES: u64 = 16;
+pub const CHANGE_SCOPES: u64 = 16;
 /// How many changes are kept: a repeated one is answered as the first time,
 /// and any of them can be undone.
 pub const KEPT: u64 = 200;
 /// One place more than changes are kept: the next one goes where none of those
 /// is that the stored board names, and nothing is lost when the board that
 /// names the next one is not written.
-const PLACES: u64 = KEPT + 1;
+pub const PLACES: u64 = KEPT + 1;
 
 /// The namespace is named after this worker: State gives it to no other.
 const PREFIX: &str = "cockpit";
-const TIMEOUT: Duration = Duration::from_secs(10);
+pub const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// State did not do what it was asked, or did not say so.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +71,7 @@ fn absent(error: &Error) -> bool {
 }
 
 /// State does not know the scope for one of ours.
-fn unclaimed(error: &Error) -> bool {
+pub fn unclaimed(error: &Error) -> bool {
     matches!(error, Error::Remote { code, message, .. }
         if code == "function_not_found" || message.contains("INVALID_SCOPE"))
 }
@@ -110,7 +115,7 @@ fn scopes() -> Vec<String> {
 
 /// Where the `n`th change is kept: over the one [`PLACES`] before it. Written
 /// in State: neither this nor the constants may change.
-fn place(n: u64) -> (String, String) {
+pub fn place(n: u64) -> (String, String) {
     let slot = n % PLACES;
     (scope(slot % CHANGE_SCOPES), format!("{slot:03}"))
 }
@@ -119,18 +124,16 @@ fn scope(nth: u64) -> String {
     format!("{CHANGES}_{nth:02}")
 }
 
+/// State said that nothing it has is on a disk, and that was logged.
+static FORGETS: AtomicBool = AtomicBool::new(false);
+
 pub struct Records {
     bus: Arc<dyn Bus>,
-    /// State said that nothing it has is on a disk, and that was logged.
-    forgets: AtomicBool,
 }
 
 impl Records {
     pub fn new(bus: Arc<dyn Bus>) -> Self {
-        Self {
-            bus,
-            forgets: AtomicBool::new(false),
-        }
+        Self { bus }
     }
 
     async fn call(&self, function_id: &str, payload: Value) -> Result<Value, Error> {
@@ -157,7 +160,7 @@ impl Records {
         Ok(self.call(function_id, payload).await?)
     }
 
-    pub async fn get(&self, (scope, key): (&str, &str)) -> Result<Value, Unavailable> {
+    pub async fn get(&self, (scope, key): Key<'_>) -> Result<Value, Unavailable> {
         self.ask("cockpit::state::get", json!({ "scope": scope, "key": key }))
             .await
     }
@@ -167,18 +170,29 @@ impl Records {
     /// whose answer was lost makes it durable.
     pub async fn swap(
         &self,
-        (scope, key): (&str, &str),
+        at: Key<'_>,
         expected: &Value,
         value: &Value,
     ) -> Result<Swap, Unavailable> {
-        let mut request = json!({ "scope": scope, "key": key, "value": value, "durable": true });
+        self.write(at, expected, value, true).await
+    }
+
+    /// Without `durable` it is on disk with the next that is, of the same scope.
+    pub async fn write(
+        &self,
+        (scope, key): Key<'_>,
+        expected: &Value,
+        value: &Value,
+        durable: bool,
+    ) -> Result<Swap, Unavailable> {
+        let mut request = json!({ "scope": scope, "key": key, "value": value, "durable": durable });
         if !expected.is_null() {
             request["expected"] = expected.clone();
         }
         let answer = self.ask("cockpit::state::compare-and-set", request).await?;
         // The Dashboard works all the same: that is how somebody set State up.
         let kept = answer["durable"] == true && answer["volatile"] != true;
-        if !kept && !self.forgets.swap(true, Ordering::Relaxed) {
+        if durable && !kept && !FORGETS.swap(true, Ordering::Relaxed) {
             tracing::warn!(
                 "State keeps everything in memory: the Dashboard is lost when both stop"
             );
