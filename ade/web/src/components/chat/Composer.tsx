@@ -61,6 +61,7 @@ import {
 import { requestsRule } from '@/lib/backend/acp-options'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
+import { beginChatSend, type HeldSend } from '@/lib/chat-sends'
 import {
   markComposerUsed,
   onComposerAttach,
@@ -308,6 +309,9 @@ interface PendingSubmit {
 const WAITS_TO_SEND = 'Goes out as soon as the chat can send'
 
 /** The project row chevron folds the editor away on phones. */
+const ANSWER_WAITS =
+  'an answer waits beside your draft until this chat can take it. Try again once it is sent.'
+
 interface ComposerProps {
   model: ModelId | null
   modelOptions: ModelOption[]
@@ -409,7 +413,7 @@ interface ComposerProps {
    * Where inserts that send themselves wait beside a draft while the
    * composer cannot send. The host's, so a remount does not lose them.
    */
-  heldSends?: { readonly current: string[] }
+  heldSends?: { readonly current: HeldSend[] }
   /**
    * Claims a send someone already decided for this chat's draft (see
    * `sendDraftWhenReady`), answering the text it was decided for. Asked the
@@ -740,7 +744,7 @@ export function Composer({
   // is the person's again, and only they send it.
   const pendingSubmitRef = useRef<PendingSubmit | null>(null)
   // Texts of pages that wait beside the draft.
-  const ownHeldSendsRef = useRef<string[]>([])
+  const ownHeldSendsRef = useRef<HeldSend[]>([])
   const heldSendsRef = heldSends ?? ownHeldSendsRef
   // The person's own send that waits, for the button to show it.
   const [waits, setWaits] = useState(false)
@@ -761,12 +765,15 @@ export function Composer({
   // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only initializer, matching LexicalShell's one-shot initialConfig semantics.
   const resolvedInitialContent = useMemo(() => {
     const chips = initialAttachments ?? []
+    // Each chip ahead of the words brings its own space: those of the last
+    // time would be there twice.
+    const words = initialText?.replace(new RegExp(`^ {0,${chips.length}}`), '')
     const seedText = initialContent
       ? initialContent
-      : initialText
+      : words
         ? // The draft was saved as composer markdown, so its lists and code
           // blocks come back as the blocks they were.
-          () => $fillComposerMarkdown(initialText)
+          () => $fillComposerMarkdown(words)
         : undefined
     if (chips.length === 0) return seedText
     // A message that could not be sent knows where its chips sat.
@@ -780,6 +787,23 @@ export function Composer({
       $insertAttachmentNodes(chips, 'start')
     }
   }, [])
+
+  // The draft as the host has it, in the editor's own spelling. A caret that
+  // moves is no change of it, nor is what filling the editor makes of it (the
+  // space after a chip, a fence that becomes a block).
+  const reportedRef = useRef<string | null>(null)
+  useEffect(() => {
+    reportedRef.current ??=
+      lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ?? null
+  }, [])
+  const reportText = useCallback(
+    (text: string) => {
+      if (text === reportedRef.current) return
+      reportedRef.current = text
+      onTextChange?.(text)
+    },
+    [onTextChange],
+  )
 
   // The places were for this mount only: the text can change from here on.
   // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only, like the initializer above.
@@ -1045,7 +1069,7 @@ export function Composer({
     setHasText(false)
     // The submitted text is no longer a draft; report the clear even if the
     // editor-clear update below is tag-filtered by the change plugin.
-    onTextChange?.('')
+    reportText('')
     // Same for the chips — and say WHY they went, so the draft store does not
     // mistake a send for the user throwing them away. `setBrowse(null)` above
     // means this always reports (the browse gate below is open).
@@ -1060,7 +1084,7 @@ export function Composer({
     browseId,
     onEditQueued,
     setBrowse,
-    onTextChange,
+    reportText,
     updateAttachments,
     setPending,
   ])
@@ -1375,7 +1399,12 @@ export function Composer({
             $attachmentIdsInDraft().size > 0,
         )
       if (!editor || drafting || insertsWaitRef.current) {
-        heldSendsRef.current.push(text)
+        // Without a host to keep them for there is nobody to wait either.
+        const settled =
+          heldSends && sessionId
+            ? beginChatSend(sessionId, ANSWER_WAITS)
+            : () => {}
+        heldSendsRef.current.push({ text, settled })
         return
       }
       editor.update(
@@ -1394,7 +1423,14 @@ export function Composer({
         own: false,
       })
     }, composerId)
-  }, [externalInput, composerId, heldSendsRef, setPending])
+  }, [
+    externalInput,
+    composerId,
+    sessionId,
+    heldSends,
+    heldSendsRef,
+    setPending,
+  ])
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.
@@ -1402,8 +1438,9 @@ export function Composer({
     if (submitDisabled) return
     const pending = pendingSubmitRef.current
     const held = model ? heldSendsRef.current.splice(0) : []
-    for (const text of held.splice(0, pending?.behind ?? 0)) {
+    for (const { text, settled } of held.splice(0, pending?.behind ?? 0)) {
       onSubmit({ text, attachments: [] })
+      settled()
     }
     // Without a model the person's own goes too: the chat says what is
     // missing, as for any Enter then.
@@ -1411,8 +1448,9 @@ export function Composer({
       setPending(null)
       handleSubmit()
     }
-    for (const text of held) {
+    for (const { text, settled } of held) {
       onSubmit({ text, attachments: [] })
+      settled()
     }
   }, [submitDisabled, model, onSubmit, handleSubmit, heldSendsRef, setPending])
 
@@ -1584,7 +1622,7 @@ export function Composer({
         onChange={(text) => {
           textRef.current = text
           setHasText(text.trim().length > 0)
-          if (browseIdRef.current === null) onTextChange?.(text)
+          if (browseIdRef.current === null) reportText(text)
           if (pendingSubmitRef.current?.text !== text) setPending(null)
         }}
         onSubmit={handleSubmit}

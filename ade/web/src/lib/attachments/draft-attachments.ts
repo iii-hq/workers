@@ -19,7 +19,12 @@
  *   server id and name, its rebuilt bytes) back into the composer's own list.
  */
 
-import { deleteAttachment } from '@/lib/sessions/api'
+import { errText } from '@/lib/errors'
+import {
+  deleteAttachment,
+  getAttachment,
+  setSessionDraft,
+} from '@/lib/sessions/api'
 import type { SessionMeta } from '@/lib/sessions/types'
 import type { Attachment } from '@/types/chat'
 import { readMarks } from './marks'
@@ -42,6 +47,7 @@ export interface DraftAttachmentChange {
 
 /** One conversation's live chips, keyed by conversation id. */
 export interface DraftAttachmentStore {
+  has(id: string): boolean
   get(id: string): Attachment[] | undefined
   /**
    * Record the composer's list. Fields the store already learned for a chip
@@ -56,7 +62,15 @@ export interface DraftAttachmentStore {
     id: string,
     chipId: string,
     patch: Partial<
-      Pick<Attachment, 'attachmentId' | 'name' | 'file' | 'dataUrl'>
+      Pick<
+        Attachment,
+        | 'attachmentId'
+        | 'name'
+        | 'lostAttachmentId'
+        | 'notInDraft'
+        | 'file'
+        | 'dataUrl'
+      >
     >,
   ): Attachment[] | undefined
   delete(id: string): void
@@ -65,6 +79,7 @@ export interface DraftAttachmentStore {
 export function createDraftAttachmentStore(): DraftAttachmentStore {
   const lists = new Map<string, Attachment[]>()
   return {
+    has: (id) => lists.has(id),
     get: (id) => lists.get(id),
     set: (id, attachments) => {
       const merged = mergeSyncedAttachments(attachments, lists.get(id) ?? [])
@@ -238,10 +253,10 @@ export async function releaseRemovedDraftAttachments(
  * Fold what is known about each chip into the composer's own list.
  *
  * The composer is the source of truth for WHICH chips there are; the hook
- * learns things about them later — the server id and name once the upload
- * lands, the bytes and thumbnail once a restored chip is hydrated. Those
- * fields are copied onto the matching chip only where the composer's copy lacks them;
- * chips are never added or removed here. Returns `current` itself when
+ * learns the server id and name after upload, and the bytes and thumbnail
+ * after hydration. A refused server id is replaced or cleared; bytes are
+ * copied only where the composer lacks them.
+ * Chips are never added or removed here. Returns `current` itself when
  * nothing changed, so an effect can bail out without a re-render.
  */
 export function mergeSyncedAttachments(
@@ -255,10 +270,13 @@ export function mergeSyncedAttachments(
     const known = byId.get(a.id)
     if (!known) return a
     const patch: Partial<Attachment> = {}
-    if (known.attachmentId && !a.attachmentId) {
+    const lost = known.lostAttachmentId
+    if (lost && lost !== a.lostAttachmentId) patch.lostAttachmentId = lost
+    if (a.attachmentId ? a.attachmentId === lost : known.attachmentId) {
       patch.attachmentId = known.attachmentId
       patch.name = known.name
     }
+    if (known.notInDraft !== a.notInDraft) patch.notInDraft = known.notInDraft
     if (known.file && !a.file) patch.file = known.file
     if (known.dataUrl && !a.dataUrl) patch.dataUrl = known.dataUrl
     if (Object.keys(patch).length === 0) return a
@@ -266,4 +284,54 @@ export function mergeSyncedAttachments(
     return { ...a, ...patch }
   })
   return changed ? next : current
+}
+
+/**
+ * Save a draft. The session refuses a list that names a file it does not have
+ * (any more), and the words along with it: they go again without the list, and
+ * `refused` has the files it lacks. Throws when that stays unknown, as after a
+ * save without an answer: the words are saved, the list has yet to get there.
+ */
+export async function saveDraftWithFiles(
+  id: string,
+  text: string,
+  attachmentIds?: string[],
+): Promise<{ refused?: string[] }> {
+  try {
+    await setSessionDraft(id, text || null, attachmentIds)
+    return {}
+  } catch (error) {
+    const why = errText(error)
+    if (!attachmentIds || !why.includes('session/invalid_request')) throw error
+    await setSessionDraft(id, text || null)
+    const named = /unknown attachment ([^\s;]+)/.exec(why)?.[1]
+    const refused = named ? [named] : await missingFiles(id, attachmentIds)
+    if (refused.length === 0)
+      throw new Error('No file of the draft is missing.')
+    return { refused }
+  }
+}
+
+/** Those of `ids` the session does not have, as it says itself. */
+async function missingFiles(id: string, ids: string[]): Promise<string[]> {
+  const files = await Promise.all(
+    ids.map((attachment_id) =>
+      getAttachment({ session_id: id, attachment_id, include_data: false }),
+    ),
+  )
+  return ids.filter((_, i) => files[i] === null)
+}
+
+/** Why the page can't go before the person has seen to a file, or `null`. */
+export function fileInTheWay(
+  chat: string,
+  attachments: readonly Attachment[],
+): string | null {
+  const file = attachments.find(
+    (a) => !a.attachmentId && (a.file || a.notInDraft),
+  )
+  if (!file) return null
+  return file.file
+    ? `a file in “${chat}” is not stored yet. Send it or remove it first.`
+    : `“${file.name}” is not in the draft of “${chat}” any more. Remove it, and attach it again if you need it.`
 }

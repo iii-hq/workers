@@ -35,6 +35,9 @@
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
+- **The browser's tab says which chat is open.** Its name stands first, then "iii ADE", so tabs and
+  the list of windows can be told apart. Without a chat on screen, or before it has a
+  name, it is "iii ADE" as before.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
@@ -104,6 +107,13 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **A chat in its own browser window.** "Open in its own window" is in a chat row's menu, the chat's
+  header menu and the command palette. Meanwhile the main window shows "This chat is in its own
+  window" with **Bring back here** and **Show window**. What was typed and attached but not sent
+  goes along in both directions, and a message still on its way out is waited for. A draft written in
+  one window of the browser shows in the others that have the same chat open. Links to other
+  chats, a new chat and pages open in the main window, or in this one when there is no main window.
+  It opens at 1080 × 800 or the last size used. Not offered on a phone.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
@@ -112,6 +122,12 @@
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
   or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
   next key saved that over the newer text.
+- **A chat has an address of its own.** `#/chat/<session id>` opens the ADE around that one chat:
+  no chat list and no workspace tabs, the chat's name as the page's title. It survives a reload and
+  works as a bookmark. Files, terminals and side chats open beside the chat there and never touch
+  the shared workspace layout. A link to another chat goes to that chat's address, and Back returns.
+  "Return to main window" is in the chat's header menu. The page changes only once a message on its
+  way out, a file and the draft have arrived, and says so when they don't.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
@@ -121,6 +137,10 @@
   The X on its row discards it, with five seconds to undo.
 - **A chat with something unsent in its composer says so in the list,** with a pen and a light
   yellow tint. The open chat isn't marked.
+- **A file that is not in the saved draft says so.** When a file could not be stored, or the session
+  has lost its copy and the page no longer has the bytes, its chip in the composer reads "not saved"
+  or "attach it again", with the reason on hover. A page that is about to change waits until such a
+  file is removed. Before, the draft went on without it and the chip looked as if it were there.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its

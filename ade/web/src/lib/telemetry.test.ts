@@ -277,6 +277,16 @@ describe('scrubEvent', () => {
     expect(event?.properties.screens).toEqual(['chat'])
   })
 
+  it('leaves out the page’s title, which can name a chat', async () => {
+    const { scrubEvent } = await import('./telemetry')
+    const event = scrubEvent({
+      uuid: 'u',
+      event: '$pageview',
+      properties: { title: 'Fix the login page', screens: ['chat'] },
+    })
+    expect(event?.properties).toEqual({ screens: ['chat'] })
+  })
+
   it('drops the query string from URLs nested in web vitals', async () => {
     const { scrubEvent } = await import('./telemetry')
     const url = 'http://127.0.0.1:3113/?token=secret#/traces'
