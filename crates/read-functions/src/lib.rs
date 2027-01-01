@@ -283,6 +283,10 @@ pub const TELLS: &[&str] = &[
 /// Whether the metadata a function was registered with says that it only reads.
 /// It is its worker's own word, which binds nobody: whoever trusts it still asks
 /// the rules of the conversation.
+///
+/// Who says it answers for it: the function has no effect at all, also when it is
+/// called once a second for hours, with nobody at work. A read that spends the quota
+/// of a service outside doesn't say it without a cache of its own.
 pub fn says_it_reads(metadata: &Value) -> bool {
     metadata["read_only"] == true && names(&metadata["more_with"]).is_some()
 }

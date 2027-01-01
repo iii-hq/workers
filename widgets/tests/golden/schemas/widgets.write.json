@@ -64,7 +64,7 @@
       },
       "places": {
         "default": null,
-        "description": "Where it was made to be drawn. Leave it out: the conversation, unless the person asked for another place.",
+        "description": "Where it was made to be drawn. Leave it out for the conversation. `[\"page\"]`: a page beside it, for which `widgets::guide` has `{ of: [\"page\"] }`. Another only when the person asked for it.",
         "items": {
           "$ref": "#/definitions/Place"
         },
@@ -182,6 +182,39 @@
             "type": "string"
           }
         ]
+      },
+      "Place": {
+        "description": "Where a widget may be drawn.",
+        "oneOf": [
+          {
+            "description": "In the conversation.",
+            "enum": [
+              "message"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "In the pane beside it.",
+            "enum": [
+              "context"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A cell of the Dashboard.",
+            "enum": [
+              "dashboard"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A page of its own.",
+            "enum": [
+              "page"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "properties": {
@@ -189,6 +222,13 @@
         "description": "What the person is told that it can do.",
         "items": {
           "$ref": "#/definitions/Can"
+        },
+        "type": "array"
+      },
+      "places": {
+        "description": "Where it is drawn.",
+        "items": {
+          "$ref": "#/definitions/Place"
         },
         "type": "array"
       },
@@ -214,6 +254,7 @@
     },
     "required": [
       "can",
+      "places",
       "title",
       "version",
       "warnings",
