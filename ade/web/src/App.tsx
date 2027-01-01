@@ -24,6 +24,7 @@ import { ExtOverlays } from '@/components/ExtOverlays'
 import { EngineHost } from '@/components/engine/EngineHost'
 import { PaletteHost, type PaletteWorkspace } from '@/components/PaletteHost'
 import { ShortcutsDialog } from '@/components/ShortcutsDialog'
+import { TitleNotice } from '@/components/TitleNotice'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Sheet } from '@/components/ui/Sheet'
 import { EmptyPane } from '@/components/workspace/EmptyPane'
@@ -674,6 +675,7 @@ export function App({
             decisionCaller.current = { tabId: activeTabId, paneId }
           }}
         />
+        <TitleNotice />
         <ExtOverlays />
         <EngineDisconnectOverlay />
         <EngineHost />

@@ -109,22 +109,25 @@ impl Engine {
         let mut options = test_init_options();
         options.metadata.as_mut().context("worker metadata")?.name = "secrets".into();
         let iii = Arc::new(register_worker(&self.url, options));
+        let store = Arc::new(secrets::Store::new(
+            secrets::StorePaths {
+                data_dir: self._directory.path().join("secrets"),
+                key_file: None,
+                key_dir: None,
+                project_dir: None,
+                dotenv: None,
+            },
+            secrets::keys::EnvKey::from_value(Some(
+                secrets::crypto::MasterKey::from_bytes([41; 32])
+                    .to_base64()
+                    .to_string(),
+            )),
+        ));
+        let caller = Arc::new(secrets::backend::EngineCaller(iii.clone()));
         let ctx = Arc::new(secrets::Ctx {
             iii: iii.clone(),
-            store: Arc::new(secrets::Store::new(
-                secrets::StorePaths {
-                    data_dir: self._directory.path().join("secrets"),
-                    key_file: None,
-                    key_dir: None,
-                    project_dir: None,
-                    dotenv: None,
-                },
-                secrets::keys::EnvKey::from_value(Some(
-                    secrets::crypto::MasterKey::from_bytes([41; 32])
-                        .to_base64()
-                        .to_string(),
-                )),
-            )),
+            forms: secrets::form::forms::Forms::new(store.clone(), caller),
+            store,
             callers: secrets::access::CallerDirectory::new(iii.clone()),
             manager: Default::default(),
             detector: secrets::detect::Detector {
@@ -135,7 +138,7 @@ impl Engine {
             },
             env_watch: Default::default(),
         });
-        secrets::register(&ctx);
+        secrets::register(&ctx).await;
         self.secrets = Some(ctx);
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {

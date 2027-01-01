@@ -1635,7 +1635,7 @@ fn the_workers_that_call_for_an_agent_refuse_what_is_the_persons() {
     for file in [
         "../fp/src/pipe.rs",
         "../code-runner/src/agent_dispatch.rs",
-        "../home/src/chat/lines.rs",
+        "../cockpit/src/dashboard/chat/lines.rs",
     ] {
         let source = std::fs::read_to_string(file).unwrap();
         assert!(source.contains("\"kanban::team::"), "{file}");

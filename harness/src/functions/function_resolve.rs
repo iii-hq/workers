@@ -45,8 +45,9 @@ pub struct FunctionResolveRequest {
     #[serde(skip)]
     #[schemars(skip)]
     pub by_card: bool,
-    /// The holder whose worker [`handle`] saw calling. A call another one holds
-    /// by the time it is settled is not theirs. Never from the wire.
+    /// The holder whose worker [`handle`] saw calling, or whose card the person
+    /// answered. A call another one holds by the time it is settled is not
+    /// theirs. Never from the wire.
     #[serde(skip)]
     #[schemars(skip)]
     pub checked_holder: Option<String>,
