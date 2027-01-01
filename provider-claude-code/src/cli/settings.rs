@@ -689,10 +689,19 @@ esac
         assert_eq!(told(&w).as_deref(), Some(one));
         w.save_now().await.unwrap();
         w.stop();
-        // Claude Code goes on while the worker starts again, elsewhere.
+        // Claude Code goes on while the worker starts again, elsewhere: its
+        // file has the new address, for its next start.
+        let file = w.config.conversation_settings_file("s_ana");
+        let in_file = || {
+            let settings: Value = serde_json::from_str(&read(file.clone())).unwrap();
+            settings["env"]["III_URL"].clone()
+        };
         let w = on(&w, two);
         w.load_state().await;
+        let settings = json!({ "env": { "III_URL": two } });
+        w.settings.set(settings).unwrap();
         w.refresh_conversation_settings();
+        assert_eq!(in_file(), two);
         assert_eq!(told(&w).as_deref(), Some(one));
         end(&w, &root, "s_ana");
         say(&w, &root, "s_ana", "two", "opus").await;

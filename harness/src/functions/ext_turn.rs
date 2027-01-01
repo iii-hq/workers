@@ -1037,12 +1037,7 @@ pub(crate) async fn inject(
     };
     // Not the transcript: an entry appended before a failed launch never ran.
     if let Some(id) = entry_id
-        && let Some(first) = crate::state::get_idem(
-            &deps.iii,
-            &launched_key(session_id, id),
-            cfg.session_timeout_ms,
-        )
-        .await?
+        && let Some(first) = launched(deps, session_id, id).await?
     {
         return Ok(outcome(first.turn_id, false, true));
     }
@@ -1277,9 +1272,19 @@ fn launched_key(session_id: &str, entry_id: &str) -> String {
     format!("launched:{session_id}:{entry_id}")
 }
 
+/// What [`mark_launched`] noted of `entry_id`.
+pub(crate) async fn launched(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: &str,
+) -> Result<Option<IdemRecord>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    crate::state::get_idem(&deps.iii, &launched_key(session_id, entry_id), timeout).await
+}
+
 /// Record that a notification's turn was launched, so a repeat of its entry
 /// id runs nothing new. Best effort, as a send's idempotency record is.
-async fn mark_launched(deps: &Deps, session_id: &str, entry_id: &str, turn_id: &str) {
+pub(crate) async fn mark_launched(deps: &Deps, session_id: &str, entry_id: &str, turn_id: &str) {
     let record = IdemRecord {
         session_id: session_id.to_string(),
         turn_id: turn_id.to_string(),
@@ -1366,16 +1371,13 @@ async fn steer_locked(
     }
     // The worker has it: an append that fails now fails the send, and the
     // message reached the agent without a transcript row.
-    let mut written = append_user(deps, &record.session_id, message, entry_id, marks).await;
+    let written = append_user(deps, &record.session_id, message, entry_id, marks).await;
     if marks.at_once && written.is_err() {
         // Its agent sends it again when told it failed, and this one has it.
-        written = append_user(deps, &record.session_id, message, entry_id, marks).await;
-        if let Err(error) = &written {
-            tracing::error!(session_id = %record.session_id, entry_id, %error, "an agent read a message the transcript does not show");
-            written = Ok(());
-        }
+        append_later(deps, &record.session_id, message, entry_id, marks);
+    } else {
+        written?;
     }
-    written?;
     if said {
         crate::said::told(deps, &record.session_id).await;
     }
@@ -1442,6 +1444,46 @@ async fn append_user(
         )
         .await?;
     Ok(())
+}
+
+/// How long the chat of a message its agent has is left alone each time.
+const APPEND_AGAIN_SECS: [u64; 10] = [1, 2, 5, 10, 30, 60, 60, 60, 60, 60];
+
+/// Write in the chat what its running turn took already, when the chat can be
+/// written again. Nothing of it reaches the agent from here.
+// ponytail: in-process, as the asks' retries; a restart before it is written
+// leaves the chat without the entry, which the agent has read.
+fn append_later(
+    deps: &Deps,
+    session_id: &str,
+    message: &AgentMessage,
+    entry_id: &str,
+    marks: Marks<'_>,
+) {
+    let (deps, message) = (deps.clone(), message.clone());
+    let (session_id, entry_id) = (session_id.to_string(), entry_id.to_string());
+    let (origin, sender) = (marks.origin.cloned(), marks.sender.cloned());
+    tokio::spawn(async move {
+        let marks = Marks {
+            origin: origin.as_ref(),
+            sender: sender.as_ref(),
+            at_once: true,
+        };
+        for wait in APPEND_AGAIN_SECS {
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            match append_user(&deps, &session_id, &message, &entry_id, marks).await {
+                Ok(()) => return,
+                Err(error) => {
+                    tracing::warn!(session_id, entry_id, %error, "a message its agent read is not in the chat yet");
+                }
+            }
+        }
+        tracing::error!(
+            session_id,
+            entry_id,
+            "an agent read a message the chat does not show"
+        );
+    });
 }
 
 /// Write the running record, mark the session working, announce the turn

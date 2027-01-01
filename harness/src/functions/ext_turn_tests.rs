@@ -37,6 +37,8 @@ pub(crate) struct Data {
     pub(crate) fail_scope: Option<&'static str>,
     /// `session::append` answers an error.
     pub(crate) fail_append: bool,
+    /// Nothing can be put on a queue.
+    pub(crate) fail_enqueue: bool,
     /// `session::messages` answers an error.
     pub(crate) fail_messages: bool,
     /// A state row written when `session::messages` answers: what changed
@@ -104,6 +106,9 @@ impl Data {
             cancels.fire(turn);
         }
         if action["type"] == "enqueue" {
+            if self.fail_enqueue {
+                return Err("queue unavailable".into());
+            }
             return Ok(json!({"message_receipt_id":"inert"}));
         }
         let scope = p["scope"].as_str().unwrap_or_default();

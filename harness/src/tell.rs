@@ -308,6 +308,10 @@ async fn route(
             None,
         ));
     }
+    // Whatever brought the question up may be gone: the no holds.
+    if pair.refuses(from) {
+        return Ok(held::refused());
+    }
     let (from_free, to_free) = (
         chat::runs_without_asking(deps, &from.chat, false).await,
         chat::runs_without_asking(deps, to, true).await,
@@ -321,8 +325,10 @@ async fn route(
 
 /// [`inject_from`](send::inject_from), once for one entry id: an answer is
 /// carried out again after an error or a restart. A chat of another harness
-/// tells its repeats itself, by the turns it launched: its transcript does not
-/// say whether the agent got the entry.
+/// tells its repeats itself, by the turns it launched, and one of iii's is told
+/// apart by the same note: an entry can stand in its transcript though the turn
+/// that was to read it never began. A crash before the note gives it twice
+/// rather than never.
 async fn inject_once(
     deps: &Deps,
     to: &str,
@@ -332,24 +338,15 @@ async fn inject_once(
 ) -> Result<StartOutcome, HarnessError> {
     let session = deps.session().await;
     let stored = session.stored(to).await?;
-    if wanted_harness(None, Some(to), stored.as_ref())? == III {
-        let timeout = deps.cfg().await.session_timeout_ms;
-        // The queue first: what leaves it is in the transcript by then.
-        let queue = crate::state::list_queued(&deps.iii, to, timeout).await?;
-        let queued = queue.iter().any(|row| row.entry_id == entry_id);
-        if queued || session.entry(to, entry_id).await?.is_some() {
-            let turn = crate::state::get_turn(&deps.iii, to, timeout).await?;
-            return Ok(StartOutcome {
-                session_id: to.to_string(),
-                turn_id: turn.map(|turn| turn.turn_id).unwrap_or_default(),
-                merged: false,
-                queued,
-                deduplicated: true,
-                reasoning: None,
-            });
-        }
+    let own = wanted_harness(None, Some(to), stored.as_ref())? == III;
+    if own && let Some(before) = ext_turn::launched(deps, to, entry_id).await? {
+        return Ok(StartOutcome::deduplicated(&before));
     }
-    boxed(|| send::inject_from(deps, to, message, Some(entry_id), marks)).await
+    let sent = boxed(|| send::inject_from(deps, to, message, Some(entry_id), marks)).await?;
+    if own {
+        ext_turn::mark_launched(deps, to, entry_id, &sent.turn_id).await;
+    }
+    Ok(sent)
 }
 
 /// Give `message` to the chat `to`: once, however often it is tried.

@@ -31,9 +31,11 @@ impl Chat {
         let folder = get(crate::types::turn::FS_SCOPE_KEY)
             .and_then(|scope| scope.get(crate::types::turn::FS_SCOPE_ROOT_KEY))
             .and_then(|root| root.as_str())
-            .map(|root| root.trim_end_matches('/'))
             .filter(|root| !root.is_empty())
-            .map(str::to_string);
+            .map(|root| match root.trim_end_matches('/') {
+                "" => "/".to_string(),
+                root => root.to_string(),
+            });
         let closed = if marked("parent_session_id") || marked("spawned_by") {
             Some("is a sub-agent's: only the agent that started it talks to it")
         } else if marked(crate::side_chat::SIDE_CHAT_OF) || marked(crate::side_chat::DECISION_KEY) {
@@ -72,7 +74,11 @@ impl Chat {
     }
 
     pub fn folder_name(&self) -> Option<&str> {
-        self.folder.as_deref()?.rsplit('/').next()
+        let folder = self.folder.as_deref()?;
+        match folder.rsplit('/').next() {
+            Some("") => Some(folder),
+            name => name,
+        }
     }
 
     /// The same project; for two chats of no project, the same folder.
@@ -230,6 +236,12 @@ mod tests {
         let loose = chat(json!({ "fs_scope": { "root": "/work/shop/" } }));
         assert!(loose.same_project(&in_project("none", "/work/shop")));
         assert!(!loose.same_project(&in_project("none", "/work")));
+        let top = chat(json!({ "fs_scope": { "root": "/" } }));
+        assert!(top.same_project(&in_project("none", "//")));
+        assert_eq!(
+            (top.folder_name(), loose.folder_name()),
+            (Some("/"), Some("shop"))
+        );
         assert!(
             !chat(json!({})).same_project(&chat(json!({}))),
             "no folder says nothing"

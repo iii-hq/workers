@@ -350,7 +350,7 @@ pub struct StartOutcome {
 
 impl StartOutcome {
     /// The answer to a send that was already taken in.
-    fn deduplicated(first: &IdemRecord) -> Self {
+    pub(crate) fn deduplicated(first: &IdemRecord) -> Self {
         Self {
             session_id: first.session_id.clone(),
             turn_id: first.turn_id.clone(),

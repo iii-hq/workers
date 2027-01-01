@@ -300,6 +300,16 @@ async fn a_declined_message_is_told_and_not_sent_again_in_that_turn() {
     let again = tell(&stack, "shop", "docs", "Please").await;
     assert_eq!((again.state, again.message_id), (State::Refused, None));
     assert_eq!(cards(&stack).await.len(), 1);
+    // Nor when the two would not be asked about any more.
+    set(&stack, "docs", "project_id", json!("prj_shop"));
+    let again = tell(&stack, "shop", "docs", "Please").await;
+    assert_eq!((again.state, again.message_id), (State::Refused, None));
+    assert!(agent_reads(&stack, "docs").is_empty());
+    set(&stack, "docs", "project_id", json!("prj_docs"));
+    // A restart before the card was closed: the no was carried out.
+    let told = agent_reads(&stack, "shop").len();
+    assert!(held::answered(&stack.deps, &card).await.unwrap());
+    assert_eq!(agent_reads(&stack, "shop").len(), told);
 
     // The person writes again: a new turn may ask.
     ends(&stack, "shop").await;
@@ -387,12 +397,7 @@ async fn a_yes_is_carried_out_again_until_it_is_done_and_arrives_once() {
     assert_eq!(cards(&stack).await[0].state, AskState::Answering);
     assert!(agent_reads(&stack, "docs").is_empty());
     stack.data.lock().unwrap().fail_scope = None;
-    for _ in 0..100 {
-        if cards(&stack).await[0].state == AskState::Answered {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+    until(async || cards(&stack).await[0].state == AskState::Answered).await;
     let card = cards(&stack).await.remove(0);
     assert_eq!(card.outcome, Some(crate::ask_store::Outcome::Answered));
     assert_eq!(stack.calls(TURN).len(), 2);
@@ -401,7 +406,7 @@ async fn a_yes_is_carried_out_again_until_it_is_done_and_arrives_once() {
     {
         let mut data = stack.data.lock().unwrap();
         let pair = json!({ "allowed": true, "chats": waiting.chats, "waiting": waiting.waiting });
-        let key = (held::SCOPE.to_string(), "docs|shop".to_string());
+        let key = (held::SCOPE.to_string(), held::key("docs", "shop"));
         assert!(data.state.insert(key, pair).is_some());
     }
     ends(&stack, "docs").await;
@@ -497,6 +502,105 @@ async fn a_yes_to_one_chat_does_not_undo_the_no_to_the_other() {
     assert_eq!(again.state, State::Refused);
 }
 
+// Prevents: a message delivered though the person said no to it while their
+// yes to the other chat's was carried out, and one lost, or a card left open,
+// because a call failed then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_closes_the_other_chats_card_before_its_message_goes() {
+    let stack = stack().await;
+    works(&stack, "shop", "k1").await;
+    works(&stack, "docs", "k2").await;
+    tell(&stack, "shop", "docs", "From the shop").await;
+    let other = open_card(&stack).await;
+    tell(&stack, "docs", "shop", "From the docs").await;
+    let yes = {
+        let mut both = cards(&stack).await;
+        both.retain(|card| card.question_id != other.question_id);
+        let open = both.remove(0);
+        let mut yes = open.clone();
+        yes.state = AskState::Answering;
+        yes.outcome = Some(crate::ask_store::Outcome::Answered);
+        yes.answers =
+            serde_json::from_value(json!([{ "header": "Message", "choice": "Deliver" }])).unwrap();
+        replace(&stack, &open, &yes);
+        yes
+    };
+    let read = |chat: &str| json!(agent_reads(&stack, chat)).to_string();
+    // The first try can't reach the cards: nothing is given up.
+    stack.data.lock().unwrap().fail_scope = Some(crate::ask_store::SCOPE);
+    assert!(held::answered(&stack.deps, &yes).await.is_err());
+    stack.data.lock().unwrap().fail_scope = None;
+    assert!(!read("docs").contains("From the shop"));
+    let pair = held::pair(&stack.deps, "docs", "shop").await.unwrap();
+    assert_eq!(pair.waiting.len(), 2);
+
+    // The chat that gets it is busy, and the person looks at its card.
+    let busy = stack.deps.locks.guard("docs").await;
+    let answering = held::answered(&stack.deps, &yes);
+    let declining = async {
+        let card = async || {
+            let all = cards(&stack).await;
+            all.into_iter()
+                .find(|card| card.question_id == other.question_id)
+                .unwrap()
+        };
+        until(async || !card().await.is_open()).await;
+        assert!(!read("docs").contains("From the shop"));
+        let closed = card().await;
+        assert_eq!(closed.state, AskState::Withdrawn);
+        assert_eq!(
+            closed.withdraw.unwrap().detail.as_deref(),
+            Some("delivered")
+        );
+        let no = json!({ "session_id": "docs", "question_id": other.question_id,
+            "answers": [{ "header": "Message", "choice": "Decline" }], "by": { "channel": "chat" } });
+        let no = serde_json::from_value(no).unwrap();
+        assert!(crate::ask_store::answer(&stack.deps, no).await.is_err());
+        drop(busy);
+    };
+    let (answered, ()) = tokio::join!(answering, declining);
+
+    assert!(answered.unwrap());
+    assert!(read("docs").contains("From the shop") && read("shop").contains("From the docs"));
+    // Cut before its last write: the withdrawn card still says yes.
+    let mut pair = held::pair(&stack.deps, "docs", "shop").await.unwrap();
+    assert!(pair.allowed && pair.waiting.is_empty(), "{pair:?}");
+    let steers = stack.calls(STEER).len();
+    let mut late = agent_message("shop", "Never given");
+    late.id = "msg_late".into();
+    pair.waiting.push(held::Waiting {
+        to: "docs".into(),
+        question_id: other.question_id.clone(),
+        message: late,
+    });
+    let key = (held::SCOPE.to_string(), held::key("docs", "shop"));
+    stack.data.lock().unwrap().state.insert(key, json!(pair));
+    held::answered(&stack.deps, &yes).await.unwrap();
+    assert!(read("docs").contains("Never given"));
+    assert_eq!(stack.calls(STEER).len(), steers + 1);
+}
+
+fn agent_message(from: &str, text: &str) -> Message {
+    let chat = Chat {
+        session_id: from.into(),
+        ..Chat::default()
+    };
+    let from = Caller {
+        chat,
+        turn_id: "t".into(),
+        verified: false,
+    };
+    written(&from, text, None)
+}
+
+// Prevents: the yes of two chats given to two others whose ids spell the same.
+#[test]
+fn two_chats_have_a_row_of_their_own() {
+    assert_eq!(held::key("a", "b"), held::key("b", "a"));
+    assert_ne!(held::key("a|b", "c"), held::key("a", "b|c"));
+    assert_ne!(held::key("a\",\"b", "c"), held::key("a", "b\",\"c"));
+}
+
 // Prevents: two chats that write to each other waiting for one another: the
 // answer waits for a chat's lock, and a call that writes holds its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -535,7 +639,7 @@ fn what_an_agent_lists_has_no_text_of_a_held_message() {
         { "deliver_to": "claude-code", "held_message": { "body": "its own" } },
         { "questions": [] },
     ] });
-    held::keep_from_agents("harness::ask::list", &mut asks);
+    held::keep_from_agents(&mut asks);
     assert_eq!(
         asks,
         json!({ "entries": [
@@ -544,26 +648,35 @@ fn what_an_agent_lists_has_no_text_of_a_held_message() {
             { "questions": [] },
         ] })
     );
+    // What `harness::on-ask` says is the card itself.
+    let mut event = asks["entries"][0].clone();
+    event["held_message"]["body"] = json!("secret");
+    held::keep_from_agents(&mut event);
+    assert_eq!(event, asks["entries"][0]);
     let shown = json!({ "entry_id": "e_1", "origin": { "person_only": true } });
-    let said = json!({ "entry_id": "e_2" });
-    for function in ["session::messages", "session::messages-tail"] {
-        let mut page = json!({ "messages": [shown, said] });
-        held::keep_from_agents(function, &mut page);
-        assert_eq!(page, json!({ "messages": [said] }));
-    }
+    let said = json!({ "entry_id": "e_2", "origin": { "notification": true } });
+    let mut page = json!({ "messages": [shown, said] });
+    held::keep_from_agents(&mut page);
+    assert_eq!(page, json!({ "messages": [said] }));
     let mut one = json!({ "entry": shown });
-    held::keep_from_agents("session::get-message", &mut one);
-    assert_eq!(one, Value::Null);
-    for mut other in [json!("text"), json!(null), json!([1])] {
+    held::keep_from_agents(&mut one);
+    assert_eq!(one, json!({ "entry": null }));
+    // A call in another one's answer.
+    let mut nested = json!({ "result": { "details": [{ "messages": [said, shown] }] } });
+    held::keep_from_agents(&mut nested);
+    assert_eq!(
+        nested,
+        json!({ "result": { "details": [{ "messages": [said] }] } })
+    );
+    for mut other in [json!("text"), json!(null), json!([1]), said] {
         let before = other.clone();
-        held::keep_from_agents("session::messages", &mut other);
-        held::keep_from_agents("harness::ask::list", &mut other);
+        held::keep_from_agents(&mut other);
         assert_eq!(other, before);
     }
 }
 
 // Prevents: an agent told that a message failed, so that it sends it again to
-// one that has read it.
+// one that has read it, and a chat that never shows what its agent read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_taken_in_a_turn_is_delivered_though_the_chat_can_not_be_written() {
     let stack = stack().await;
@@ -572,7 +685,67 @@ async fn a_message_taken_in_a_turn_is_delivered_though_the_chat_can_not_be_writt
     stack.data.lock().unwrap().fail_append = true;
     let told = tell(&stack, "shop", "api", "In cents?").await;
     assert_eq!(told.state, State::ReadNext, "{told:?}");
+    let shown = || {
+        let mut entries = agent_reads(&stack, "api");
+        entries.retain(|entry| entry["origin"]["peer_message"].is_object());
+        entries
+    };
+    assert!(shown().is_empty());
+
+    stack.data.lock().unwrap().fail_append = false;
+
+    until(async || !shown().is_empty()).await;
+    let entries = shown();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["sender"]["session_id"], "shop");
     assert_eq!(stack.calls(STEER).len(), 1);
+}
+
+// Prevents: a chat of iii's own harness that has what it was told and never
+// reads it, because the turn that was to read it could not begin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_no_turn_began_to_read_is_given_again_and_once() {
+    let stack = stack().await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.sessions.get_mut("api").unwrap()["harness"] = json!("iii");
+        data.fail_enqueue = true;
+    }
+    let mut before = crate::types::turn::tests::record();
+    before.session_id = "api".into();
+    before.status = crate::types::turn::TurnStatus::Completed;
+    crate::state::put_turn(&stack.deps.iii, &before, 1_000)
+        .await
+        .unwrap();
+    let say = async || {
+        let text = AgentMessage::user_text("The person declined".to_string());
+        inject_once(&stack.deps, "api", text, "e_msg_1_told", Marks::default()).await
+    };
+    // Beside it, the chat says that the turn failed.
+    let said = || {
+        let mut entries = stack.appended("api");
+        entries.retain(|entry| entry["entry_id"] == "e_msg_1_told");
+        entries.len()
+    };
+    let turn = async || {
+        let turn = crate::state::get_turn(&stack.deps.iii, "api", 1_000).await;
+        turn.unwrap().unwrap()
+    };
+
+    assert!(say().await.is_err());
+    assert_eq!(said(), 1);
+    assert!(turn().await.status.is_terminal());
+
+    stack.data.lock().unwrap().fail_enqueue = false;
+    let given = say().await.unwrap();
+    assert!(!given.deduplicated);
+    assert_eq!(turn().await.turn_id, given.turn_id);
+    assert!(!turn().await.status.is_terminal());
+
+    let again = say().await.unwrap();
+    assert!(again.deduplicated);
+    assert_eq!(again.turn_id, given.turn_id);
+    assert_eq!(said(), 1);
 }
 
 // Prevents: a person asked to let through a message they can't read.
