@@ -51,6 +51,7 @@ import {
   registerExtSessionTurnSummary,
   setUiAssetsStatus,
   setWorkerPagesOff,
+  setWorkerScriptFailed,
   WORKER_PAGES_OFF,
 } from '@/lib/ui-slots'
 import { requestWorkingDirectoryChange } from '@/lib/working-directory-request'
@@ -632,6 +633,8 @@ export function startUiLoader(
   const loaded = new Map<string, Loaded>()
   /** `module` asset hashes by path; never imported at mount. */
   const modules = new Map<string, string>()
+  /** Scripts that failed: they are in no other list, and go with their worker. */
+  const failedPaths = new Set<string>()
   let active = true
   let receivedInitialSync = false
   setUiAssetsStatus('loading')
@@ -726,6 +729,8 @@ export function startUiLoader(
   function dispose(path: string) {
     releaseBlob(path)
     modules.delete(path)
+    failedPaths.delete(path)
+    setWorkerScriptFailed(path, false)
     const entry = loaded.get(path)
     if (!entry) return
     loaded.delete(path)
@@ -761,11 +766,14 @@ export function startUiLoader(
       const teardown = await mod.default(host)
       if (typeof teardown === 'function') cleanups.push(teardown)
       loaded.set(path, entry)
+      setWorkerScriptFailed(path, false)
       if (previous) disposeEntry(previous)
     } catch (err) {
       // Non-fatal and atomic: discard only the failed candidate. The last
       // good version stays registered until a replacement finishes setup.
       disposeEntry(entry)
+      setWorkerScriptFailed(path, active && previous?.kind !== 'script')
+      failedPaths.add(path)
       console.error(`[iii-ui] failed to load ${path}@${hash}`, err)
     }
   }
@@ -855,7 +863,7 @@ export function startUiLoader(
 
   async function applySync(assets: UiAssetRef[]) {
     const advertised = new Set(assets.map((a) => a.path))
-    for (const path of [...loaded.keys(), ...modules.keys()]) {
+    for (const path of [...loaded.keys(), ...modules.keys(), ...failedPaths]) {
       if (!advertised.has(path)) dispose(path)
     }
     // Modules first, so a script's setup can import them; styles before
@@ -937,7 +945,7 @@ export function startUiLoader(
     )
     .then((manifest) => {
       if (active && !receivedInitialSync && manifest.disabled) {
-        setUiAssetsStatus('unavailable')
+        setUiAssetsStatus('unavailable', { disabled: true })
       }
     })
     .catch((err) => {
@@ -950,7 +958,7 @@ export function startUiLoader(
     active = false
     offObserver()
     offHandler()
-    for (const path of [...loaded.keys()]) dispose(path)
+    for (const path of [...loaded.keys(), ...failedPaths]) dispose(path)
     for (const path of [...blobs.keys()]) releaseBlob(path)
     setWorkerPagesOff(false)
     setUiAssetsStatus('unavailable')

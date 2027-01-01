@@ -528,8 +528,8 @@ export async function deleteAttachment(input: {
  * blocks without one (sent before the store existed) keep their bytes, since
  * there is nowhere else to get them. A session-manager that predates the
  * option ignores it and answers with everything, which renders as before.
- * Readers that hand the transcript to a model or write it to disk need the
- * bytes and ask for them.
+ * A reader that hands the transcript to a model needs the bytes and asks for
+ * them.
  */
 export async function fetchTranscript(
   sessionId: string,

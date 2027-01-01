@@ -31,7 +31,7 @@ export function formatTimestamp(ms: number): string {
 }
 
 /** Best-effort pretty JSON; falls back to `String(value)` on circular refs / BigInt. */
-function formatJson(value: unknown): string {
+export function formatJson(value: unknown): string {
   try {
     return JSON.stringify(value, null, 2)
   } catch {
@@ -39,21 +39,32 @@ function formatJson(value: unknown): string {
   }
 }
 
-function renderAttachments(attachments: readonly Attachment[]): string {
+function renderAttachments(
+  label: string,
+  attachments: readonly Attachment[],
+): string {
   // dataUrl is intentionally omitted — base64 payloads would balloon the
   // markdown and aren't useful for an AI doing transcript analysis.
+  // A picture read without its bytes has no size.
   const items = attachments.map(
-    (a) => `\`${a.name}\` (${a.type || 'unknown'}, ${formatBytes(a.size)})`,
+    (a) =>
+      `\`${a.name}\` (${a.type || 'unknown'}${a.size ? `, ${formatBytes(a.size)}` : ''})`,
   )
-  return `**Attachments:** ${items.join(', ')}`
+  return `**${label}:** ${items.join(', ')}`
 }
+
+/**
+ * Takes out what workers keep out of the raw view of their calls and observers
+ * (`redactRaw`). A file or the clipboard must not hold more than the screen.
+ */
+export type RedactMessages = (messages: Message[]) => Message[]
 
 function renderMessage(message: Message): string {
   switch (message.role) {
     case 'user': {
       const parts: string[] = ['## User', message.content || '_(empty)_']
       if (message.attachments && message.attachments.length > 0) {
-        parts.push('', renderAttachments(message.attachments))
+        parts.push('', renderAttachments('Attachments', message.attachments))
       }
       return parts.join('\n')
     }
@@ -62,7 +73,11 @@ function renderMessage(message: Message): string {
       if (message.model) meta.push(message.model)
       const header =
         meta.length > 0 ? `## Assistant (${meta.join(', ')})` : '## Assistant'
-      return `${header}\n${message.content || '_(empty)_'}`
+      const parts = message.content ? [message.content] : []
+      if (message.pictures?.length) {
+        parts.push(renderAttachments('Pictures', message.pictures))
+      }
+      return `${header}\n${parts.join('\n\n') || '_(empty)_'}`
     }
     case 'thought': {
       return `## Thought\n${message.content || '_(empty)_'}`
@@ -111,9 +126,14 @@ function renderFunctionCall(message: FunctionCallMessage): string {
   }
   return parts.join('\n')
 }
+
 /** Transcript body shared by the single-session and sub-agent exporters. */
-export function messagesToMarkdown(messages: Message[]): string {
-  return messages.map(renderMessage).join('\n\n')
+export function messagesToMarkdown(
+  messages: Message[],
+  redact?: RedactMessages,
+): string {
+  const shown = redact ? redact(messages) : messages
+  return shown.map(renderMessage).join('\n\n')
 }
 
 /** One connected worker as reported by `engine::workers::list`. */
@@ -184,6 +204,7 @@ export function conversationToMarkdown(
   conversation: Conversation,
   workers?: WorkerVersion[] | null,
   subagentCount?: number | null,
+  redact?: RedactMessages,
 ): string {
   const header: string[] = [
     `# Session: ${conversation.title}`,
@@ -210,7 +231,7 @@ export function conversationToMarkdown(
     return `${header.join('\n')}_(no messages)_\n`
   }
 
-  const body = messagesToMarkdown(conversation.messages)
+  const body = messagesToMarkdown(conversation.messages, redact)
   return `${header.join('\n')}${body}\n`
 }
 
@@ -267,42 +288,41 @@ export function startMarkdownDownload(
  * newest page, scrolling up loads more, and collapsed function-call runs arrive
  * as placeholders with no arguments or results (`unloaded`). An export from
  * that window would be a file with a hole at the top and empty calls in the
- * middle. When the window is partial — pages above it, or a placeholder in
- * it — the whole active path is read again, pictures included, since a
- * markdown file cannot fetch a thumbnail later. A window that already holds
- * everything is used as is, and a failed read falls back to it rather than
- * failing the download.
+ * middle. The window can't tell either: after a failed read it counts as
+ * loaded. So the whole active path is always read, and a failed read fails the
+ * export: a file with a hole in it looks like the whole chat. Only a draft is
+ * nowhere else than here.
  */
 export async function conversationForExport(
   conversation: Conversation,
 ): Promise<Conversation> {
-  const partial =
-    conversation.history?.hasMore === true ||
-    conversation.messages.some(
-      (m) => m.role === 'function-call' && m.unloaded === true,
-    )
-  if (!partial) return conversation
-  try {
-    const items = await fetchTranscript(conversation.id, {
-      includeImageData: true,
-    })
-    return {
-      ...conversation,
-      messages: transcriptToMessages(items, conversation.id),
-    }
-  } catch {
-    return conversation
+  if (conversation.draft) return conversation
+  const items = await fetchTranscript(conversation.id)
+  return {
+    ...conversation,
+    messages: transcriptToMessages(items, conversation.id, {
+      working: conversation.status === 'working',
+    }),
   }
+}
+
+/** The whole chat as Markdown, as its file has it. */
+export async function exportAsMarkdown(
+  conversation: Conversation,
+  redact?: RedactMessages,
+): Promise<string> {
+  const [whole, workers] = await Promise.all([
+    conversationForExport(conversation),
+    fetchWorkerVersions(),
+  ])
+  return conversationToMarkdown(whole, workers, undefined, redact)
 }
 
 export async function downloadConversationAsMarkdown(
   conversation: Conversation,
+  redact?: RedactMessages,
 ): Promise<string> {
-  const workers = await fetchWorkerVersions()
-  const markdown = conversationToMarkdown(
-    await conversationForExport(conversation),
-    workers,
-  )
+  const markdown = await exportAsMarkdown(conversation, redact)
   const filename = buildExportFilename(conversation)
   startMarkdownDownload(markdown, filename)
   return filename

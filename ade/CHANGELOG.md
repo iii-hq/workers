@@ -89,6 +89,10 @@
 
 ### Added
 
+- **A chat prints as a chat.** The browser's Print puts every loaded message on paper, and nothing of
+  the console around it: light also from the dark theme, with long code wrapped and wide tables in
+  full. It is the chat you used last; a page beside it prints as before. If older messages aren't
+  loaded, the first line says so.
 - **A Claude Code session that starts in a terminal can go on in the chat.** Above the usage at the
   end of the chat list, the ADE says that Claude Code is open in a terminal, with what the session is
   about, and asks once: **Continue here** opens it as a chat, **Not now** leaves it. With the list
@@ -104,6 +108,28 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **Select all, then copy, takes the whole chat.** Every loaded message lands on the clipboard, not
+  only those near the view, and nothing of the console around the chat. If older messages aren't
+  loaded, the first line says so.
+- **A whole chat can be copied or saved.** "Export" in a chat's menu copies it as Markdown, downloads
+  it, or downloads it with its sub-agents; the command palette has the first two. It is the whole chat,
+  also what isn't loaded, and what a worker keeps out of the raw view of its calls stays out here.
+  An export needs the workers' pages, since they say what stays out of a view: where they didn't load,
+  it stops and asks to reload. Where one worker's page is missing it goes on, leaves out the values of
+  calls and events that no other page speaks for, and says so. On an engine whose worker pages are off
+  it says that values can be in it that a worker would hide.
+- **A marked part of a chat is copied as Markdown.** Links keep their address, lists their numbers,
+  code its fence, and tables, mentions and pictures what they mean; a mail or a document gets clean
+  HTML. Words marked inside one line stay just those words, and lines inside one code block just those
+  lines. Across several messages the names, times and buttons stay out. The bar over marked text
+  copies the same.
+- **A table in a reply can be copied.** Point at it (or reach it with the keyboard; on a touch screen
+  the button is always there) and a button under its last column copies it as Markdown, CSV or HTML,
+  or as aligned text for chat apps. Markdown and HTML keep links, bold and code; CSV and the aligned
+  text hold the words, and what a spreadsheet would run as a formula arrives in CSV as text. Works in
+  worker pages' Markdown too.
+- **And as a picture.** The same menu copies a table as a PNG, as it's drawn. Over plain http, where a
+  page can't put a picture on the clipboard, it saves the file instead.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.

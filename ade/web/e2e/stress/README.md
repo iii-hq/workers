@@ -42,6 +42,16 @@ It proves in a real layout what jsdom cannot: the mounted rows stay bounded whil
 a session grows, and scrolling, history landing and jumps keep the reader's
 place. The same page with `?sidebar=300` does the same for `ConversationSidebar`.
 It asserts behaviour, not timings, so it has no budgets.
+`transcript-print.spec.ts` does it for a print, which draws every loaded row, and
+`transcript-copy.spec.ts` for Select all and copy, which does too.
+
+`pnpm test:taking` runs what takes something out of a chat, `transcript-print.spec.ts`,
+`transcript-copy.spec.ts` and `table-picture.spec.ts`; CI's `ade-web` job runs it and `test:marks`.
+
+`pnpm test:marks` runs `transcript-marks.spec.ts`: it copies marked parts of
+replies (`?say=`) with the mouse and the keyboard. Browsers mark differently, so
+it runs in Chromium and Firefox, against a production build of the page
+(`pnpm exec playwright install chromium firefox` once before). CI runs it too.
 
 ## Cold start
 

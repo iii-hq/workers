@@ -35,6 +35,8 @@ import {
   getExtObserverActivityRenderers,
   getExtPage,
   getExtProviderConfigForm,
+  getFailedWorkers,
+  getUiAssetsDisabled,
   getUiAssetsStatus,
   getWorkerPagesOff,
   setUiAssetsStatus,
@@ -323,8 +325,44 @@ describe('injectable UI loader readiness', () => {
 
     expect(getUiAssetsStatus()).toBe('loading')
     await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('unavailable'))
+    expect(getUiAssetsDisabled()).toBe(true)
 
     harness.stop()
+    expect(getUiAssetsDisabled()).toBe(false)
+  })
+
+  it('says which worker is missing, until its script comes or goes', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const good = setupForm('custom form')
+    const importModule = vi.fn(async (url: string) => {
+      if (url.includes('broken')) throw new Error('404')
+      return good
+    })
+    const harness = createHarness({ importModule })
+    const send = async (...assets: [path: string, hash: string][]) => {
+      const calls = importModule.mock.calls.length
+      harness.emit({
+        op: 'sync',
+        assets: assets.map(([path, hash]) => ({ path, kind: 'script', hash })),
+      })
+      await vi.waitFor(() =>
+        expect(importModule.mock.calls.length).toBe(calls + 1),
+      )
+      await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    }
+
+    await send(['cloud/page.js', 'broken-1'])
+    await vi.waitFor(() => expect(getFailedWorkers()).toEqual(['cloud']))
+    await send(['cloud/page.js', 'two'])
+    await vi.waitFor(() => expect(getFailedWorkers()).toEqual([]))
+    // The version before still stands, and what it said does.
+    await send(['cloud/page.js', 'broken-3'])
+    expect(getFailedWorkers()).toEqual([])
+    // A worker that left is missed by nobody.
+    await send(['cloud/page.js', 'two'], ['mail/page.js', 'broken-4'])
+    await vi.waitFor(() => expect(getFailedWorkers()).toEqual(['mail']))
+    harness.stop()
+    expect(getFailedWorkers()).toEqual([])
   })
 })
 

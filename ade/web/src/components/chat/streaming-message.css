@@ -62,7 +62,7 @@
  */
 [data-assistant-stream-surface][data-streaming]
   > :first-child
-  > :last-child:not(ul, ol, pre, table)::after,
+  > :last-child:not(ul, ol, pre, [data-markdown-table])::after,
 [data-assistant-stream-surface][data-streaming]
   > :first-child
   > :is(ul, ol):last-child
@@ -86,7 +86,7 @@
 @media (prefers-reduced-motion: reduce) {
   [data-assistant-stream-surface][data-streaming]
     > :first-child
-    > :last-child:not(ul, ol, pre, table)::after,
+    > :last-child:not(ul, ol, pre, [data-markdown-table])::after,
   [data-assistant-stream-surface][data-streaming]
     > :first-child
     > :is(ul, ol):last-child

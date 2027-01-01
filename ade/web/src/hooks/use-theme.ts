@@ -34,9 +34,13 @@ export function resolveTheme(preference: ThemePreference): Theme {
   return preference === 'system' ? systemTheme() : preference
 }
 
+/** A choice this tab could not store: it counts all the same while it is open. */
+let unsaved: ThemePreference | null = null
+
 /** The stored preference; nothing stored means "follow the system", which
  *  is also what index.html paints before the app loads. */
 export function readThemePreference(): ThemePreference {
+  if (unsaved) return unsaved
   try {
     const stored = localStorage.getItem(KEY)
     return stored === 'dark' || stored === 'light' ? stored : 'system'
@@ -70,8 +74,9 @@ function paintTheme(theme: Theme): void {
 export function applyThemePreference(preference: ThemePreference): void {
   try {
     localStorage.setItem(KEY, preference)
+    unsaved = null
   } catch {
-    /* best-effort */
+    unsaved = preference
   }
   const theme = resolveTheme(preference)
   paintTheme(theme)

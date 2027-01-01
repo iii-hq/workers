@@ -150,6 +150,7 @@ import {
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { syncEditorWorkspace } from '@/lib/editor-sync'
 import { errText } from '@/lib/errors'
+import { exportChat } from '@/lib/export-chat'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import { expandFileMentions, parseFileMentions } from '@/lib/file-mentions'
 import { ChatFileNavigation, openChatFile } from '@/lib/file-navigation'
@@ -4513,6 +4514,8 @@ export function ChatView({
       : null
   }, [agentProfileName])
   const working = conversation.status === 'working'
+  const conversationRef = useRef(conversation)
+  conversationRef.current = conversation
   // The row last clicked or focused, waiting or not: the only one the approve,
   // deny and always commands answer, wherever the focus went since. The click
   // counts by itself, since Safari does not focus a button on one.
@@ -4528,6 +4531,7 @@ export function ChatView({
   }
   useEffect(() => {
     if (!commands) return
+    const hasMessages = () => messagesRef.current.length > 0
     const messageNodes = () =>
       Array.from(
         viewRef.current?.querySelectorAll<HTMLElement>('[data-message-row]') ??
@@ -4651,6 +4655,22 @@ export function ChatView({
         detail: 'Copy the focused message to the clipboard',
         keywords: ['clipboard'],
         run: () => actOnFocused('copy'),
+      },
+      {
+        id: 'copy-chat',
+        title: 'Copy whole chat',
+        detail: 'Copy every message as Markdown',
+        keywords: ['clipboard', 'export', 'transcript', 'conversation'],
+        enabled: hasMessages,
+        run: () => void exportChat('copy', conversationRef.current),
+      },
+      {
+        id: 'download-chat',
+        title: 'Download chat',
+        detail: 'Save every message as a Markdown file',
+        keywords: ['export', 'save', 'file', 'transcript', 'conversation'],
+        enabled: hasMessages,
+        run: () => void exportChat('download', conversationRef.current),
       },
       {
         id: 'model',

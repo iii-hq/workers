@@ -1246,3 +1246,24 @@
   padding-top: env(safe-area-inset-top);
   padding-bottom: env(safe-area-inset-bottom);
 }
+
+/* A button can't be selected, nor can a pill. In a reply they are words: the
+   browser's copy of a whole chat (`use-copy-chat.ts`) would leave them out. */
+[data-message-list][data-copying]
+  [data-markdown]
+  :is(
+    button[data-markdown-href],
+    span[data-markdown-copy],
+    span[data-markdown-copy] *
+  ) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+[data-message-list][data-copying]
+  [data-markdown]
+  span[data-markdown-copy]
+  :is([aria-hidden="true"], .sr-only) {
+  -webkit-user-select: none;
+  user-select: none;
+}

@@ -31,6 +31,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/shadcn/dialog'
+import { ExportToast } from '@/components/sidebar/ExportMenu'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Sheet } from '@/components/ui/Sheet'
 import { EmptyPane } from '@/components/workspace/EmptyPane'
@@ -673,6 +674,7 @@ export function App({
           }}
         />
         <ExtOverlays />
+        <ExportToast />
         <EngineDisconnectOverlay />
         <EngineHost />
         <ConfirmDialog

@@ -351,10 +351,14 @@ describe('ConversationRow menu', () => {
     vi.unstubAllGlobals()
   })
 
-  function mount(props: {
+  function mount({
+    draft,
+    ...props
+  }: {
     onRemove: () => void
     onTogglePin: () => void
     onSelect: () => void
+    draft?: boolean
     pinned?: boolean
     reorder?: Parameters<typeof ConversationRow>[0]['reorder']
   }) {
@@ -363,7 +367,7 @@ describe('ConversationRow menu', () => {
     act(() =>
       root?.render(
         <ConversationRow
-          conversation={conversation('Mobile chat')}
+          conversation={conversation('Mobile chat', { draft })}
           active={false}
           onRename={vi.fn()}
           {...props}
@@ -412,6 +416,22 @@ describe('ConversationRow menu', () => {
     ).toBe('Delete')
     // Opening the menu is not opening the chat.
     expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('offers Export on a chat, not on a draft', () => {
+    const props = { onRemove: vi.fn(), onTogglePin: vi.fn(), onSelect: vi.fn() }
+    const exports = () =>
+      document.querySelector('[data-slot="dropdown-menu-sub-trigger"]')
+        ?.textContent
+    mount(props)
+    open()
+    expect(exports()).toBe('Export')
+    act(() => root?.unmount())
+    document.body.innerHTML = ''
+    mount({ ...props, draft: true })
+    open()
+    expect(items()).toContain('Delete')
+    expect(exports()).toBeUndefined()
   })
 
   it('opens the chat from a tap on its time, which touch keeps on show', () => {

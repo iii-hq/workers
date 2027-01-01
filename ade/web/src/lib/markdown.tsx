@@ -30,13 +30,13 @@ import { WorkerMentionPill } from '@/components/chat/mentions/WorkerMentionPill'
 import { PlacedChip } from '@/components/chat/PlacedChips'
 import { Button } from '@/components/shadcn/button'
 import { CodeBlock } from '@/components/ui/CodeBlock'
+import { MarkdownTable } from '@/components/ui/MarkdownTable'
 import {
   MermaidDiagram,
   MermaidStreamingContext,
 } from '@/components/ui/MermaidDiagram'
 import { Pressable } from '@/components/ui/Pressable'
 import {
-  Table,
   TableBody,
   TableCaption,
   TableCell,
@@ -44,7 +44,6 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-  TableViewport,
 } from '@/components/ui/Table'
 import {
   CHIP_MARK_CLASS,
@@ -57,6 +56,7 @@ import {
 } from '@/lib/file-mention-token'
 import { useOpenMessageFile } from '@/lib/file-navigation'
 import { inlineCodeKind, inlineFileIconSvg } from '@/lib/inline-code-kind'
+import { pictureMarkdown } from '@/lib/markdown-copy'
 import {
   markdownFileLinkError,
   parseMarkdownFileLink,
@@ -244,6 +244,7 @@ const linkClassName =
 function FileReferenceButton({
   reference,
   problem,
+  href = '',
   look,
   className,
   children,
@@ -251,6 +252,8 @@ function FileReferenceButton({
 }: {
   reference?: FileMentionRef | null
   problem?: string | null
+  /** The address the Markdown wrote; none for a file name in inline code. */
+  href?: string
   look: 'link' | 'inline-file' | 'mention'
   className?: string
   children: ReactNode
@@ -270,6 +273,7 @@ function FileReferenceButton({
             'inline-flex cursor-pointer rounded-xs align-middle hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
           className,
         )}
+        data-markdown-href={href}
         title={title}
         aria-describedby={error ? id : undefined}
         onClick={async () => {
@@ -309,11 +313,14 @@ function FileReferenceButton({
  */
 function StorageLinkButton({
   link,
+  href = '',
   look,
   className,
   children,
 }: {
   link: StorageLink
+  /** The address the Markdown wrote; none for a reference in inline code. */
+  href?: string
   look: 'link' | 'inline-file'
   className?: string
   children: ReactNode
@@ -329,6 +336,7 @@ function StorageLinkButton({
           look === 'inline-file' && 'chat-inline-file-button',
           className,
         )}
+        data-markdown-href={href}
         title={`open ${storageLinkLabel(link)} in Storage`}
         aria-describedby={error ? id : undefined}
         onClick={(event) => {
@@ -411,7 +419,12 @@ function LinkTarget({
   const storage = href ? parseStorageLink(href) : null
   if (storage) {
     return (
-      <StorageLinkButton link={storage} look="link" className={className}>
+      <StorageLinkButton
+        link={storage}
+        href={href}
+        look="link"
+        className={className}
+      >
         {children}
       </StorageLinkButton>
     )
@@ -423,6 +436,7 @@ function LinkTarget({
       <FileReferenceButton
         reference={ref}
         problem={problem}
+        href={href}
         look="link"
         className={className}
         title={
@@ -513,6 +527,7 @@ function InlineCode({
         rel="noopener noreferrer"
         title={`open ${kind.href}`}
         className="chat-inline-code-link"
+        data-markdown-href=""
       >
         <code className={cn(INLINE_CODE_CLASS, className)} {...rest}>
           {children}
@@ -679,6 +694,8 @@ function MarkdownImage({
     <span
       className={cn('chat-prose-image-chip', from && 'flex-wrap')}
       data-image-chip=""
+      data-markdown-copy={pictureMarkdown(alt, src ?? '')}
+      data-copy-text={alt || name}
       role="img"
       aria-label={from ? `${alt || name}, ${from}` : alt || name}
       // Its own address when it is held, not what the text calls it.
@@ -769,6 +786,12 @@ function MarkdownImage({
 const MARKDOWN_CELL_CLASS = 'whitespace-normal'
 const MARKDOWN_CELL_CONTENT_CLASS =
   'inline-block w-max max-w-[32ch] align-top break-words'
+
+/** The text a mention's marker span carries (see `splitMention`). */
+const mentionPayload = (children: ReactNode): string => {
+  const text = Array.isArray(children) ? children[0] : children
+  return typeof text === 'string' ? text : ''
+}
 
 const components: Components = {
   h1: ({ className, ...rest }) => (
@@ -937,28 +960,38 @@ const components: Components = {
       const name = data['data-mention-name']
       const id = data['data-mention-id']
       if (typeof name === 'string' && typeof id === 'string') {
-        return <WorkerMentionPill name={name} id={id} openOnClick />
+        return (
+          <span data-markdown-copy={mentionPayload(children)}>
+            <WorkerMentionPill name={name} id={id} openOnClick />
+          </span>
+        )
       }
     }
-    if (
-      classes.includes('fn-mention') ||
-      classes.includes('file-mention') ||
-      classes.includes('skill-mention')
-    ) {
-      const payload =
-        typeof children === 'string'
-          ? children
-          : Array.isArray(children) && typeof children[0] === 'string'
-            ? children[0]
-            : ''
-      if (classes.includes('fn-mention')) {
-        return <FunctionMentionPill functionId={payload} />
-      }
-      if (classes.includes('skill-mention')) {
-        return <SlashCommandPill command={`${SKILL_PREFIX}${payload}`} />
-      }
-      const ref = parseFileMentionInner(payload)
-      return <MarkdownFileMention path={ref.path} range={ref.range} />
+    if (classes.includes('fn-mention')) {
+      const id = mentionPayload(children)
+      return (
+        <span data-markdown-copy={`@fn(${id})`} data-copy-text={id}>
+          <FunctionMentionPill functionId={id} />
+        </span>
+      )
+    }
+    if (classes.includes('skill-mention')) {
+      const id = mentionPayload(children)
+      const command = `${SKILL_PREFIX}${id}`
+      return (
+        <span data-markdown-copy={command} data-copy-text={`/${id}`}>
+          <SlashCommandPill command={command} />
+        </span>
+      )
+    }
+    if (classes.includes('file-mention')) {
+      const file = mentionPayload(children)
+      const ref = parseFileMentionInner(file)
+      return (
+        <span data-markdown-copy={`#file(${file})`} data-copy-text={file}>
+          <MarkdownFileMention path={ref.path} range={ref.range} />
+        </span>
+      )
     }
     return (
       <span className={className} {...rest}>
@@ -966,32 +999,7 @@ const components: Components = {
       </span>
     )
   },
-  /* The card's border and corners sit on the viewport, which stays the
-     column's width, so all four edges show while a wide table scrolls under
-     them. Inside, the table grows with its content (`inline-block
-     min-w-full`) rather than losing its last columns; cells wrap their text
-     at a bounded width, so one long column cannot crowd out the others. */
-  table: ({ className, ...rest }) => (
-    <TableViewport
-      variant="framed"
-      className="my-4"
-      // A keyboard stop: Safari focuses no scroll container on its own.
-      tabIndex={0}
-    >
-      <div
-        data-slot="table-frame"
-        className="inline-block min-w-full align-top"
-      >
-        <Table
-          density="compact"
-          inset
-          variant="data"
-          className={className}
-          {...rest}
-        />
-      </div>
-    </TableViewport>
-  ),
+  table: ({ node: _node, ...rest }) => <MarkdownTable {...rest} />,
   thead: ({ className, ...rest }) => (
     <TableHeader className={className} {...rest} />
   ),
@@ -1179,7 +1187,9 @@ export const Markdown = memo(function Markdown({
   )
   return (
     <MermaidStreamingContext.Provider value={streaming}>
-      <div className={cn('text-ink', className)}>{tree}</div>
+      <div data-markdown="" className={cn('text-ink', className)}>
+        {tree}
+      </div>
     </MermaidStreamingContext.Provider>
   )
 })

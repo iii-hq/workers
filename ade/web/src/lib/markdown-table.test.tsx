@@ -41,6 +41,7 @@ describe('Markdown tables', () => {
     expect(html).toMatch(
       /<td [^>]*class="[^"]*\bwhitespace-normal\b[^"]*"[^>]*><span class="[^"]*\bmax-w-\[32ch\][^"]*">Run a command/,
     )
-    expect(html).not.toContain('whitespace-nowrap')
+    // Up to the table's end: the button after it is one word.
+    expect(html.split('</table>')[0]).not.toContain('whitespace-nowrap')
   })
 })

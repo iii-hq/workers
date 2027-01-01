@@ -1,4 +1,4 @@
-ADE third-party notices: the logos in the console
+ADE third-party notices: the logos and copied code in the console
 
 The logos of harnesses and model services belong to their companies and are
 used to name them. iii's own is iii's.
@@ -10,7 +10,18 @@ Anthropic, Google Antigravity, Cursor, OpenCode, Pi, Kiro, Muse, fx, xAI and
 Grok, ElevenLabs, OpenRouter and Ollama. The drawings and their colours for
 light and dark are unchanged; Grok shows xAI's, where T3 Code shows Cursor's.
 OpenRouter, Ollama and Anthropic are Simple Icons' drawings
-(https://simpleicons.org, CC0 1.0). T3 Code is under this license:
+(https://simpleicons.org, CC0 1.0).
+
+web/src/components/ui/MarkdownTable.tsx, web/src/lib/table-copy.ts,
+web/src/lib/markdown-copy.ts, web/src/lib/markdown-html.ts,
+web/src/lib/markdown-selection.ts and their tests are adapted from T3 Code
+(commit 80e9d12fb79): apps/web/src/components/chat/MarkdownTable.tsx,
+packages/shared/src/markdownClipboard.ts, apps/web/src/markdown-clipboard.test.ts,
+apps/web/src/markdown-clipboard.browser.test.ts and
+apps/web/src/components/ChatMarkdown.browser.test.tsx. web/src/lib/table-png.ts is
+adapted from its apps/web/src/components/chat/tablePng.ts (commit 5cfcc9c3e3e).
+
+T3 Code is under this license:
 
 MIT License
 
