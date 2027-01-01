@@ -60,6 +60,7 @@ import {
 import { requestOnboardingWizard } from '@/lib/onboarding/open'
 import { filterAllowlistCandidates } from '@/lib/permissions/allowlist-filter'
 import { type SendKey, saveSendKey, useSendKey } from '@/lib/send-key'
+import { requestShortcutsDialog } from '@/lib/shortcuts-request'
 import {
   loadUiSoundsEnabled,
   playUiSound,
@@ -696,6 +697,16 @@ export function ConsoleSettingsTab({
                 render={<a href={TAB_LIMIT_CONFIG_HASH} />}
               >
                 Edit limit
+              </Button>
+            }
+          />
+          <SettingsRow
+            id={GENERAL_ANCHOR.shortcuts}
+            label="Keyboard shortcuts"
+            description="See every key of the ADE, and choose your own."
+            action={
+              <Button variant="outline" onClick={requestShortcutsDialog}>
+                Change keys
               </Button>
             }
           />

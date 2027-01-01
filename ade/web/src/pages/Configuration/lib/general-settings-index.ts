@@ -31,6 +31,7 @@ export const GENERAL_ANCHOR = {
   workspace: 'settings-general-workspace',
   newChat: 'settings-general-new-chat',
   tabLimit: 'settings-general-tab-limit',
+  shortcuts: 'settings-general-shortcuts',
   providers: 'settings-general-providers',
   setup: 'settings-general-setup',
   modelProviders: 'settings-general-model-providers',
@@ -313,6 +314,14 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     description: 'The most tabs you can have open.',
     keywords: ['tabs', 'maximum'],
     anchor: A.tabLimit,
+  },
+  {
+    key: 'shortcuts',
+    label: 'Keyboard shortcuts',
+    trail: ['Workspace'],
+    description: 'See every key of the ADE, and choose your own.',
+    keywords: ['keys', 'keybindings', 'hotkeys', 'chord', 'remap'],
+    anchor: A.shortcuts,
   },
   {
     key: 'providers',

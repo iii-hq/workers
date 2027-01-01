@@ -25,7 +25,7 @@
   },
   "src/components/ShortcutsDialog.tsx": {
     "shadcn/no-restyle": {
-      "count": 32
+      "count": 12
     }
   },
   "src/components/chat/AgentPicker.tsx": {

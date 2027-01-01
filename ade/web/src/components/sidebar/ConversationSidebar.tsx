@@ -32,12 +32,14 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import { useBindingsFor, useHoverTitle } from '@/hooks/use-bindings-for'
 import type { SingleConversations } from '@/hooks/use-single-conversations'
 import { useUnsentRows, useUnsentTexts } from '@/hooks/use-unsent-rows'
 import type { ChatProject } from '@/lib/backend/projects'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { moveBeside, useChatListArrangement } from '@/lib/chat-list-arrangement'
+import { registerChatOrder } from '@/lib/chat-order'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import {
   ARCHIVED_GROUP_KEY,
@@ -66,17 +68,14 @@ import {
 } from '@/lib/conversation-view'
 import { harnessEntry, useHarnessCatalog } from '@/lib/harnesses'
 import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
-import {
-  bindingsFor,
-  hoverTitle,
-  type KeybindingActionId,
-} from '@/lib/keybindings/registry'
+import type { KeybindingActionId } from '@/lib/keybindings/registry'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
+import { ChatNumber } from './ChatNumber'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
 import { ConversationGroupHeader } from './ConversationGroupHeader'
 import { ConversationRow } from './ConversationRow'
@@ -219,7 +218,7 @@ const NAV_ROW = cn(
  */
 function ShortcutHint({ id }: { id: KeybindingActionId }) {
   const platform = shortcutPlatform()
-  const binding = bindingsFor(id, platform)[0]
+  const binding = useBindingsFor(id, platform)[0]
   if (!binding) return null
   const caps = formatBinding(binding, platform)
   return (
@@ -294,6 +293,11 @@ export function ConversationSidebar({
   onEditProject,
   finishedUnseen,
 }: ConversationSidebarProps) {
+  const titles = {
+    create: useHoverTitle('New chat', 'chat.new'),
+    folder: useHoverTitle('Add folder', 'project.add'),
+    search: useHoverTitle('Search and commands', 'palette.toggle'),
+  }
   /* Per-node tree collapse state, persisted so a folded sub-agent subtree
  stays folded across reloads. Default expanded. */
   const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(() =>
@@ -803,6 +807,37 @@ export function ConversationSidebar({
     ],
     [unsent, sections, headers, isFolded, projectsExpanded],
   )
+  // Keys and actions that go to the next chat go by what stands here.
+  const stops = useMemo(
+    () =>
+      items.flatMap((item) =>
+        item.kind === 'row' &&
+        !isInactiveToggle(item.row) &&
+        item.row.depth === 0 &&
+        // One whose parent isn't loaded stands at the top as well.
+        !item.row.conversation.parentId &&
+        !item.group.archived
+          ? [{ key: item.key, id: item.row.conversation.id }]
+          : [],
+      ),
+    [items],
+  )
+  const listedRef = useRef({ stops, activeId })
+  listedRef.current = { stops, activeId }
+  useEffect(
+    () =>
+      registerChatOrder(() => ({
+        open: listedRef.current.activeId,
+        order: listedRef.current.stops.map(({ id }) => id),
+      })),
+    [],
+  )
+  // "Go to chat 1–9", by row.
+  const numbers = useMemo(
+    () =>
+      new Map(stops.slice(0, 9).map(({ key }, at) => [key, at + 1] as const)),
+    [stops],
+  )
   const [focusedKey, setFocusedKey] = useState<string | null>(null)
   const heldIndexes = useMemo(() => {
     const held = new Set<number>()
@@ -1106,11 +1141,10 @@ export function ConversationSidebar({
       data-flip-key={item.key}
       ref={windowed ? virtualizer.measureElement : undefined}
       data-index={index}
-      className={
-        item.kind === 'row' && item.project
-          ? 'conversation-project-rows'
-          : undefined
-      }
+      className={cn(
+        'relative',
+        item.kind === 'row' && item.project && 'conversation-project-rows',
+      )}
       data-stacked={item.kind === 'row' && item.stacked ? '' : undefined}
       onFocusCapture={() => setFocusedKey(item.key)}
     >
@@ -1143,6 +1177,7 @@ export function ConversationSidebar({
       ) : (
         renderRow(item)
       )}
+      <ChatNumber at={numbers.get(item.key)} />
     </div>
   )
 
@@ -1164,7 +1199,7 @@ export function ConversationSidebar({
             {onCreate ? (
               <Pressable
                 onClick={onCreate}
-                title={hoverTitle('New chat', 'chat.new')}
+                title={titles.create}
                 className={cn(
                   NAV_ROW,
                   'min-w-0 flex-1',
@@ -1207,7 +1242,7 @@ export function ConversationSidebar({
         {onAddProject && !(onNewProject && projectsMode) ? (
           <Pressable
             onClick={onAddProject}
-            title={hoverTitle('Add folder', 'project.add')}
+            title={titles.folder}
             className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
           >
             <Plus className="size-4 shrink-0" aria-hidden />
@@ -1220,7 +1255,7 @@ export function ConversationSidebar({
         <Pressable
           onClick={() => requestPaletteOpen()}
           aria-label="Search and commands"
-          title={hoverTitle('Search and commands', 'palette.toggle')}
+          title={titles.search}
           className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
         >
           <Search className="size-4 shrink-0" aria-hidden />

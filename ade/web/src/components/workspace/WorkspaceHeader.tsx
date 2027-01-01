@@ -16,10 +16,13 @@ import { MobileWorkspaceMenu } from '@/components/workspace/MobileWorkspaceMenu'
 import { TabLimitNotice } from '@/components/workspace/TabLimitNotice'
 import { TabStrip } from '@/components/workspace/TabStrip'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
+import {
+  useBindingsFor,
+  useHoverTitle,
+  useShortcutChord,
+} from '@/hooks/use-bindings-for'
 import type { ThemePreference } from '@/hooks/use-theme'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
-import { shortcutChord } from '@/lib/keybindings/chord'
-import { bindingsFor, hoverTitle } from '@/lib/keybindings/registry'
 import { requestShortcutsDialog } from '@/lib/shortcuts-request'
 import { tabLimitReachedTitle } from '@/lib/tab-limit'
 import { cn } from '@/lib/utils'
@@ -74,8 +77,10 @@ export function WorkspaceHeader({
   )
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const columns = tabColumns(workspace.activeTab)
-  const paletteBinding = bindingsFor('palette.toggle')[0] ?? 'Mod+K'
-  const paletteTitle = hoverTitle('Search and commands', 'palette.toggle')
+  const paletteBinding = useBindingsFor('palette.toggle')[0]
+  const sheetKeys = useShortcutChord('app.shortcuts')
+  const settingsKeys = useShortcutChord('app.settings')
+  const paletteTitle = useHoverTitle('Search and commands', 'palette.toggle')
   const limitTitle = tabLimitReachedTitle(workspace.tabLimit)
 
   return (
@@ -233,7 +238,7 @@ export function WorkspaceHeader({
             />
             <span className="min-w-0 flex-1 truncate text-left">Search</span>
             {/* Each key in its own hairline box, like the palette's caps. */}
-            <KeyHint binding={paletteBinding} />
+            {paletteBinding ? <KeyHint binding={paletteBinding} /> : null}
           </Button>
           <span aria-hidden className="mx-1.5 h-4 w-px bg-border" />
           {/* Light, System, Dark: one pill, the choice under a sliding disc. */}
@@ -255,7 +260,7 @@ export function WorkspaceHeader({
               }
             />
             <TooltipContent side="bottom">
-              Keyboard shortcuts<Kbd>{shortcutChord('app.shortcuts')}</Kbd>
+              Keyboard shortcuts<Kbd>{sheetKeys}</Kbd>
             </TooltipContent>
           </Tooltip>
           <Tooltip>
@@ -277,7 +282,7 @@ export function WorkspaceHeader({
               }
             />
             <TooltipContent side="bottom">
-              Settings<Kbd>{shortcutChord('app.settings')}</Kbd>
+              Settings<Kbd>{settingsKeys}</Kbd>
             </TooltipContent>
           </Tooltip>
         </div>

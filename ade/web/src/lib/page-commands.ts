@@ -19,6 +19,7 @@ import {
   shortcutClaimReason,
 } from '@/lib/keybindings/registry'
 import type { PageCommand } from '@/types/injectable-ui'
+import { ownKeysFor, subscribeOwnKeys } from './keybindings/own-keys'
 
 export type PageCommandSource = 'worker' | 'page'
 
@@ -89,8 +90,13 @@ export function registerPageCommands(
   }
 }
 
+/** What the person's own keys for a command are kept under: a chat in a panel
+ *  of its own (`chat:<session>`) has those of the chat. */
+export const actionOf = (pageId: string, commandId: string) =>
+  `${pageId.split(':')[0]}.${commandId}`
+
 function claimedBindings(
-  registration: PageCommandRegistration,
+  registration: Omit<PageCommandRegistration, 'commands'>,
   command: PageCommand,
   platform: ReturnType<typeof shortcutPlatform>,
 ): readonly string[] {
@@ -99,11 +105,13 @@ function claimedBindings(
   // stays the console's.
   if (registration.source !== 'page' || registration.paneId === undefined)
     return []
-  if (command.shortcut === undefined) return []
+  const own = ownKeysFor(actionOf(registration.pageId, command.id), platform)
+  if (own === undefined && command.shortcut === undefined) return []
   const wanted =
-    typeof command.shortcut === 'string'
+    own ??
+    (typeof command.shortcut === 'string'
       ? [command.shortcut]
-      : resolveBindings(command.shortcut, platform)
+      : resolveBindings(command.shortcut ?? [], platform))
   return wanted.filter((binding) => {
     const reason = shortcutClaimReason(binding, platform)
     if (reason) {
@@ -130,6 +138,16 @@ function toEntry(
     command,
   }
 }
+
+// Also when a key of the ADE's own changes: it can free one, or take it.
+subscribeOwnKeys(() => {
+  const platform = shortcutPlatform()
+  snapshot = snapshot.map((entry) => ({
+    ...entry,
+    bindings: claimedBindings(entry, entry.command, platform),
+  }))
+  emit()
+})
 
 export function getPageCommands(): readonly RegisteredPageCommand[] {
   return snapshot

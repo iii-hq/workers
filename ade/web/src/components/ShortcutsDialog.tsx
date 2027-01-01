@@ -6,7 +6,6 @@
  */
 
 import { Keyboard } from '@iii-workers/icons'
-import { Fragment } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
   Dialog,
@@ -17,28 +16,28 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/shadcn/dialog'
-import { KeyCombo } from '@/components/ui/KeyCombo'
+import { KeyHint } from '@/components/ui/KeyHint'
+import { useSaveKeys } from '@/hooks/use-own-keys'
 import { type Platform, shortcutPlatform } from '@/lib/keybindings/bindings'
+import { useOwnKeys } from '@/lib/keybindings/own-keys'
 import {
   bindingsFor,
   type KeybindingDefinition,
   keybindingGroups,
   resolveBindings,
 } from '@/lib/keybindings/registry'
+import { actionOf, usePageCommands } from '@/lib/page-commands'
+import { ShortcutKeys, unreadText } from './ShortcutKeys'
 
 /** Reading order, and a line under each heading saying where the keys
  *  work. A group the registry adds later lands at the end, undescribed. */
 const GROUPS: ReadonlyArray<{ group: string; detail: string }> = [
   { group: 'ADE', detail: 'From anywhere in the console' },
-  { group: 'Chat', detail: 'Start work, from anywhere' },
+  { group: 'Chat', detail: 'Start and switch chats, from anywhere' },
   { group: 'Go to', detail: 'Jump straight to a page' },
   { group: 'Workspace', detail: 'Tabs and the panels inside them' },
   { group: 'Search', detail: 'While the ⌘K palette is open' },
 ]
-
-/** A key cap: a flat hairline box, no shadow, so it reads as a label. */
-const KEYCAP =
-  'h-6 min-w-6 rounded-md border border-border bg-muted px-1.5 font-inter text-meta font-medium text-foreground shadow-none'
 
 export function orderedShortcutGroups(
   platform: Platform,
@@ -70,10 +69,108 @@ export interface ShortcutsDialogProps {
   onOpenChange: (open: boolean) => void
 }
 
+interface ShortcutRow {
+  id: string
+  title: string
+  bindings: readonly string[]
+  digitIndex?: boolean
+  /** The palette's keys belong to its list, as the arrows do. */
+  fixed?: boolean
+  /** Commands with one key are one row, as Archive and Unarchive are. */
+  commands?: string[]
+}
+
+interface PaneShortcut extends ShortcutRow {
+  commands: string[]
+}
+
+/** What the open pages offer while their pane has the keyboard, each once. */
+function usePaneShortcuts(
+  platform: Platform,
+): Array<{ page: string; entries: PaneShortcut[] }> {
+  const commands = usePageCommands()
+  const pages = new Map<string, Map<string, PaneShortcut>>()
+  for (const entry of commands) {
+    if (entry.paneId === undefined) continue
+    const page = entry.pageTitle ?? entry.pageId
+    const rows = pages.get(page) ?? new Map<string, PaneShortcut>()
+    pages.set(page, rows)
+    const { shortcut, title } = entry.command
+    const byDefault =
+      typeof shortcut === 'string' || shortcut === undefined
+        ? shortcut
+        : resolveBindings(shortcut, platform).join(' or ')
+    const action = actionOf(entry.pageId, entry.command.id)
+    const row = rows.get(byDefault || action)
+    if (row?.commands.includes(action)) continue
+    if (row) {
+      row.commands.push(action)
+      row.title += `, ${title}`
+    } else
+      rows.set(byDefault || action, {
+        id: action,
+        title,
+        bindings: entry.bindings,
+        commands: [action],
+      })
+  }
+  return [...pages].map(([page, rows]) => ({
+    page,
+    entries: [...rows.values()],
+  }))
+}
+
 export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
   const platform = shortcutPlatform()
-  const groups = orderedShortcutGroups(platform)
-  const own = bindingsFor('app.shortcuts', platform)[0]
+  const own = useOwnKeys()
+  const save = useSaveKeys()
+  const panes = usePaneShortcuts(platform)
+  const offered = panes.flatMap(({ entries }) => entries)
+  const change = (id: string, keys: readonly string[] | null) => {
+    const { commands = [id] } = offered.find((row) => row.id === id) ?? {}
+    for (const command of commands) save?.(command, keys)
+  }
+  const groups: Array<{
+    group: string
+    detail: string
+    entries: readonly ShortcutRow[]
+  }> = [
+    ...orderedShortcutGroups(platform).map(({ entries, ...group }) => ({
+      ...group,
+      entries: entries.map(({ id, title, digitIndex, scope }) => ({
+        id,
+        title,
+        digitIndex,
+        bindings: bindingsFor(id, platform),
+        fixed: scope !== 'global',
+      })),
+    })),
+    ...panes.map(({ page, entries }) => ({
+      group: `In ${page}`,
+      detail: 'While its panel has the keyboard',
+      entries,
+    })),
+  ]
+  const noteOf = ({ id, commands = [id], fixed }: ShortcutRow) => {
+    if (fixed)
+      return own[id] && 'These keys are fixed. The settings can’t change them.'
+    const unread = commands.flatMap(
+      (command) => own[command]?.unread?.[platform] ?? [],
+    )
+    return unread.length > 0 ? unreadText([...new Set(unread)]) : undefined
+  }
+  // A page that isn't open has no row, and a mistyped name never gets one.
+  const listed = new Set(
+    groups.flatMap(({ entries }) =>
+      entries.flatMap(({ id, commands = [id] }) => commands),
+    ),
+  )
+  const withoutRow = Object.entries(own).flatMap(([id, keys]) =>
+    listed.has(id) || !keys.unread?.[platform]
+      ? []
+      : [{ id, unread: keys.unread[platform] }],
+  )
+  const opens = bindingsFor('app.shortcuts', platform)[0]
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[min(46rem,calc(100dvh-2rem))] flex-col gap-0 p-0 [--dialog-max-width:46rem]">
@@ -88,15 +185,15 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
             <DialogTitle>Keyboard shortcuts</DialogTitle>
             <DialogDescription>
               Every shortcut in the ADE, spelled for your keyboard.
-              {own ? (
+              {opens ? (
                 <>
                   {' '}
                   Press{' '}
-                  <KeyCombo
-                    binding={own}
+                  <KeyHint
+                    binding={opens}
                     platform={platform}
                     className="align-text-bottom"
-                    capClassName={KEYCAP}
+                    tone="sheet"
                   />{' '}
                   anywhere to open this list.
                 </>
@@ -112,6 +209,11 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
           tabIndex={0}
           className="@container min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         >
+          {withoutRow.map(({ id, unread }) => (
+            <p key={id} className="mb-4 px-0.5 text-xs text-alert">
+              {id}: {unreadText(unread)}
+            </p>
+          ))}
           <div className="grid gap-x-6 gap-y-6 @xl:grid-cols-2">
             {groups.map(({ group, detail, entries }) => (
               <section
@@ -136,32 +238,25 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
                   {entries.map((entry) => (
                     <li
                       key={entry.id}
-                      className="flex min-h-9 items-center justify-between gap-4 px-3 py-1 text-body"
+                      className="flex min-h-9 flex-wrap items-center justify-between gap-x-4 px-3 py-1 text-body"
                     >
-                      <span className="min-w-0 truncate text-foreground">
+                      <span className="min-w-0 flex-1 truncate text-foreground">
                         {entry.title}
                       </span>
-                      {/* Alternatives, not one chord: without a separator `tab`
- and `shift tab` read as a single four-key press. */}
-                      <span className="flex shrink-0 items-center gap-1.5">
-                        {resolveBindings(entry.bindings, platform).map(
-                          (binding, index) => (
-                            <Fragment key={binding}>
-                              {index > 0 ? (
-                                <span className="text-meta text-muted-foreground">
-                                  or
-                                </span>
-                              ) : null}
-                              <KeyCombo
-                                binding={binding}
-                                platform={platform}
-                                digitRange={entry.digitIndex}
-                                capClassName={KEYCAP}
-                              />
-                            </Fragment>
-                          ),
-                        )}
-                      </span>
+                      <ShortcutKeys
+                        id={entry.id}
+                        title={entry.title}
+                        bindings={entry.bindings}
+                        platform={platform}
+                        digitIndex={entry.digitIndex}
+                        own={
+                          own[entry.id]?.[platform] !== undefined ||
+                          noteOf(entry) !== undefined
+                        }
+                        note={noteOf(entry)}
+                        pages={offered}
+                        onChange={entry.fixed || !save ? undefined : change}
+                      />
                     </li>
                   ))}
                 </ul>
@@ -172,7 +267,9 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
 
         <DialogFooter className="mx-0 mb-0 items-center justify-between gap-3 border-border px-5 py-3">
           <p className="text-xs text-muted-foreground">
-            Rows in the ⌘K palette show their keys too.
+            {save
+              ? 'Press a row’s keys to change them, on every device with this engine.'
+              : 'Rows in the ⌘K palette show their keys too.'}
           </p>
           <DialogClose render={<Button variant="outline" size="sm" />}>
             Done

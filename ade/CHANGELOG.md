@@ -3,7 +3,6 @@
 ## Unreleased
 
 ### Changed
-
 - **A story preview has an origin of its own**, as has every page a worker serves under `/ui-files`.
   It is no longer a page of the console, so `localStorage`, `sessionStorage`, cookies and IndexedDB
   are not available inside a story; one that uses them without a guard shows an error or stays
@@ -27,6 +26,7 @@
   an ADE page and the ADE doesn't draw a native screen, and the skills said neither. When the person
   didn't say, the agent looks at where the conversation comes from: in the iii app it makes the native
   screen, and in the ADE it lets the person choose.
+
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **Update `ide` together with the ADE.** The chat's side panel asks the `ide` worker which repository
@@ -93,6 +93,7 @@
   first turn.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
+
 - **A closed call shows its command without the passwords and tokens in it.** Its row reads
   `API_KEY=••• make`, and so do the background list, a running monitor's card and the preview of a
   chat to import. An argument named `password` or `api_key` reads `•••` too. The common forms are left
@@ -123,6 +124,12 @@
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
+
+- **Go through the chats by keyboard.** Ctrl+Shift+] and Ctrl+Shift+[ open the next and the
+  previous chat of the list, Alt+Shift+1 to 9 the first nine. On a Mac they are ⌃⌘], ⌃⌘[ and
+  ⌃⇧1 to 9, because ⇧⌘] and ⌘1 belong to the browser there. They also work while you type, and
+  the first two are in the palette. Hold Alt+Shift (⌃⇧) for a moment and the numbers stand on the
+  rows.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
@@ -165,6 +172,13 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **Your own keyboard shortcuts.** The shortcuts sheet (⌘/ or Ctrl+/, also under Settings › General ›
+  Keyboard shortcuts) changes them: press a row's keys, then the new ones. It says so when they are
+  taken, belong to the browser or would only type a letter; backspace takes the keys away, the arrow
+  puts the default back. It also lists what the open pages offer, those without keys too. They are
+  kept in the ADE's configuration entry (`keybindings`), so every device with this engine has them
+  and the file can be edited by hand (`Mod+Up`, `Mod+Return` and `Mod+Del` too). What can't be read
+  there, a word that is no key included, is said in the sheet, and the default stands.
 - **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by

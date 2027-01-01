@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   bindingMatchesEvent,
   conflictIdentity,
+  digitFromEvent,
   formatBinding,
   isBareKey,
   isBrowserReserved,
@@ -36,6 +37,47 @@ describe('parseBinding', () => {
 
   it('keeps a named key as written', () => {
     expect(parseBinding('ArrowDown')?.key).toBe('ArrowDown')
+  })
+
+  it.each([
+    ['Mod+Up', 'ArrowUp', '↑'],
+    ['Mod+down', 'ArrowDown', '↓'],
+    ['Mod+Left', 'ArrowLeft', '←'],
+    ['Mod+Right', 'ArrowRight', '→'],
+    ['Mod+Return', 'Enter', '↵'],
+    ['Mod+Del', 'Delete', 'del'],
+    ['Mod+Esc', 'Escape', 'esc'],
+    ['Mod+pagedown', 'PageDown', 'PageDown'],
+    ['Mod+home', 'Home', 'Home'],
+    ['Mod+f5', 'F5', 'F5'],
+  ])('%s, as people write it, is the key %s', (written, key, printed) => {
+    const event = press(key, { ctrlKey: true })
+    expect(bindingMatchesEvent(written, event, 'other')).toBe(true)
+    expect(formatBinding(written, 'other')).toEqual(['ctrl', printed])
+    expect(conflictIdentity(written, 'other')).toBe(
+      conflictIdentity(`Ctrl+${key}`, 'other'),
+    )
+  })
+
+  it('matches the space bar in lower case too', () => {
+    const event = press(' ', { ctrlKey: true })
+    expect(bindingMatchesEvent('Mod+space', event, 'other')).toBe(true)
+  })
+
+  it('keeps the extra keys some keyboards have', () => {
+    const event = press('MediaPlayPause', { ctrlKey: true })
+    expect(bindingMatchesEvent('Mod+MediaPlayPause', event, 'other')).toBe(true)
+  })
+
+  it('refuses a word that is no key, which no press would ever match', () => {
+    for (const binding of ['Mod+Upp', 'Mod+F25', 'Mod+Plus', 'constructor'])
+      expect([binding, parseBinding(binding)]).toEqual([binding, null])
+  })
+
+  it('tells an F key with Shift from the same one without', () => {
+    const shifted = press('F2', { shiftKey: true })
+    expect(bindingMatchesEvent('F2', shifted, 'other')).toBe(false)
+    expect(bindingMatchesEvent('Shift+F2', shifted, 'other')).toBe(true)
   })
 
   it('refuses an unknown modifier', () => {
@@ -358,5 +400,48 @@ describe('isBareKey', () => {
     expect(isBareKey('Q L')).toBe(true)
     expect(isBareKey('Ctrl+G C')).toBe(false)
     expect(isBareKey('Hyper+Q')).toBe(false)
+  })
+})
+
+describe('keyboards that put the characters elsewhere', () => {
+  const press = (key: string, code: string, extra = {}) => ({
+    key,
+    code,
+    metaKey: false,
+    ctrlKey: true,
+    altKey: false,
+    shiftKey: false,
+    ...extra,
+  })
+
+  it('takes a digit from its key, whatever AZERTY or Shift types there', () => {
+    const one = press('&', 'Digit1')
+    expect(bindingMatchesEvent('Ctrl+1', one, 'mac')).toBe(true)
+    expect(digitFromEvent(one)).toBe('1')
+    const shifted = press('!', 'Digit1', { shiftKey: true })
+    expect(bindingMatchesEvent('Ctrl+Shift+1', shifted, 'mac')).toBe(true)
+    expect(bindingMatchesEvent('Ctrl+1', shifted, 'mac')).toBe(false)
+    expect(digitFromEvent({ ...one, ctrlKey: false })).toBeNull()
+  })
+
+  it('takes a bracket by its character before its position (JIS)', () => {
+    const left = press('[', 'BracketRight', { metaKey: true })
+    expect(bindingMatchesEvent('Ctrl+Cmd+]', left, 'mac')).toBe(false)
+    expect(bindingMatchesEvent('Ctrl+Cmd+[', left, 'mac')).toBe(true)
+    const right = press('}', 'Backslash', { shiftKey: true })
+    expect(bindingMatchesEvent('Ctrl+Shift+]', right, 'other')).toBe(true)
+    expect(bindingMatchesEvent('Ctrl+Shift+[', right, 'other')).toBe(false)
+    // Where neither is typed, the position still counts (German).
+    const german = press('Ü', 'BracketLeft', { shiftKey: true })
+    expect(bindingMatchesEvent('Ctrl+Shift+[', german, 'other')).toBe(true)
+  })
+
+  it('leaves a page the bracket without Shift', () => {
+    expect(conflictIdentity('Ctrl+Shift+]', 'other')).not.toBe(
+      conflictIdentity('Ctrl+]', 'other'),
+    )
+    expect(conflictIdentity('Shift+?', 'other')).toBe(
+      conflictIdentity('?', 'other'),
+    )
   })
 })

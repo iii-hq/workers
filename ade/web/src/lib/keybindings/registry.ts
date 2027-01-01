@@ -27,6 +27,7 @@ import {
   shortcutPlatform,
   splitSequence,
 } from './bindings'
+import { ownKeysFor } from './own-keys'
 
 export type { Platform }
 
@@ -37,6 +38,9 @@ export type KeybindingActionId =
   | 'app.settings'
   | 'app.shortcuts'
   | 'chat.new'
+  | 'chat.next'
+  | 'chat.previous'
+  | 'chat.selectByIndex'
   | 'chat.undo'
   | 'project.add'
   | 'page.chat'
@@ -82,6 +86,11 @@ export type KeybindingDefinition = {
    * leave wherever you are.
    */
   firesWhileTyping?: boolean
+  /**
+   * Stands down while a dialog has the keyboard, although it fires while
+   * typing: what it changes lies behind the dialog.
+   */
+  outsideDialogs?: boolean
   /** Extra words the palette should match on. */
   keywords?: readonly string[]
   /**
@@ -278,6 +287,42 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     firesWhileTyping: true,
     keywords: ['conversation', 'session', 'create', 'start'],
   },
+  // T3 Code's pair is Mod+Shift+] and [. On a Mac those switch the browser's
+  // tabs, as Ctrl+Tab does everywhere, so there the pair sits on the go-to
+  // keys' tier (⌃⌘). The digits are the workspaces' own with Shift: ⌘1–9 is the
+  // browser's, and ⌃⌘1 and 2 open Safari's sidebars. They all fire while typing:
+  // the caret waits in the composer of every chat they open.
+  {
+    id: 'chat.next',
+    title: 'Go to next chat',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Cmd+]'], other: ['Ctrl+Shift+]'] },
+    firesWhileTyping: true,
+    outsideDialogs: true,
+    keywords: ['conversation', 'switch', 'cycle', 'down'],
+  },
+  {
+    id: 'chat.previous',
+    title: 'Go to previous chat',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Cmd+['], other: ['Ctrl+Shift+['] },
+    firesWhileTyping: true,
+    outsideDialogs: true,
+    keywords: ['conversation', 'switch', 'cycle', 'up'],
+  },
+  {
+    id: 'chat.selectByIndex',
+    title: 'Go to chat 1–9',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Shift+1'], other: ['Alt+Shift+1'] },
+    digitIndex: true,
+    firesWhileTyping: true,
+    outsideDialogs: true,
+    keywords: ['conversation', 'switch', 'jump'],
+  },
   {
     id: 'chat.undo',
     title: 'Undo the last change to the chat list',
@@ -359,11 +404,16 @@ export function resolveBindings(
       ]
 }
 
+/** The keys an action has now: the person's own, else the default. */
 export function bindingsFor(
   id: KeybindingActionId,
   platform: Platform = shortcutPlatform(),
 ): readonly string[] {
-  return resolveBindings(keybinding(id).bindings, platform)
+  const definition = keybinding(id)
+  // The palette's keys belong to its list, as the arrows do.
+  const own =
+    definition.scope === 'global' ? ownKeysFor(id, platform) : undefined
+  return own ?? resolveBindings(definition.bindings, platform)
 }
 
 /** A hover title that teaches the key: `New workspace (t)`, `Close (⇧ W)`. */
@@ -387,6 +437,8 @@ export function hoverTitle(
 export function shortcutClaimReason(
   binding: string,
   platform: Platform = shortcutPlatform(),
+  /** The action the keys are for, which may have them already. */
+  except?: string,
 ): string | null {
   if (!parseSequence(binding)) return 'it does not parse'
   if (isBareKey(binding)) return 'it has no modifier'
@@ -394,8 +446,8 @@ export function shortcutClaimReason(
   const identity = conflictIdentity(binding, platform)
   const head = conflictIdentity(splitSequence(binding)[0] ?? binding, platform)
   for (const definition of KEYBINDINGS) {
-    if (definition.scope !== 'global') continue
-    for (const own of resolveBindings(definition.bindings, platform)) {
+    if (definition.scope !== 'global' || definition.id === except) continue
+    for (const own of bindingsFor(definition.id, platform)) {
       const variants = definition.digitIndex
         ? DIGITS.map((digit) => own.replace(/[1-9]$/, digit))
         : [own]

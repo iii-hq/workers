@@ -52,7 +52,7 @@ export function parseArrangement(value: unknown): ChatListArrangement {
   }
 }
 
-function load(): ChatListArrangement {
+export function loadArrangement(): ChatListArrangement {
   if (typeof window === 'undefined') return EMPTY_ARRANGEMENT
   try {
     const raw = window.localStorage.getItem(CHAT_LIST_ARRANGEMENT_KEY)
@@ -120,7 +120,7 @@ const withOrWithout = (
   return listed ? [id, ...list] : list.filter((x) => x !== id)
 }
 
-const state = browserListState(CHAT_LIST_ARRANGEMENT_KEY, load, save)
+const state = browserListState(CHAT_LIST_ARRANGEMENT_KEY, loadArrangement, save)
 
 const archiveChat = (id: string, archived: boolean) =>
   state.update((a) => ({

@@ -73,8 +73,13 @@ import {
   type UseWorkspaceTabsReturn,
   useWorkspaceTabs,
 } from '@/hooks/use-workspace-tabs'
+import { chatOrder } from '@/lib/chat-order'
 import { chatPaneKey } from '@/lib/chat-pane-selection'
-import { requestChatDialog } from '@/lib/chat-requests'
+import {
+  type ChatMove,
+  requestChatDialog,
+  requestChatMove,
+} from '@/lib/chat-requests'
 import { armCompletionBell } from '@/lib/completion-bell'
 import {
   ConversationsProvider,
@@ -593,6 +598,18 @@ export function App({
     ],
   )
 
+  // The chat pane first: it knows its list, and the chat opens in it.
+  const moveToChat = useCallback(
+    (move: ChatMove) => {
+      // No such chat: nothing opens for it, as with the workspaces.
+      const order = chatOrder()
+      if ('index' in move && order && move.index >= order.length) return
+      openWorkspaceScreen(CHAT_SCREEN)
+      requestChatMove(move)
+    },
+    [openWorkspaceScreen],
+  )
+
   /* Every global shortcut the console has, dispatched from the registry.
  Which keys reach here while the caret is in a field, and which stand
  down, is the registry's call — not this component's. */
@@ -616,6 +633,9 @@ export function App({
       openWorkspaceScreen(CHAT_SCREEN)
       requestChatDialog('add-project')
     },
+    'chat.next': () => moveToChat({ step: 1 }),
+    'chat.previous': () => moveToChat({ step: -1 }),
+    'chat.selectByIndex': (index) => moveToChat({ index }),
     'page.chat': () => openWorkspaceScreen(CHAT_SCREEN),
     'page.workers': () => openWorkspaceScreen('workers'),
     'page.traces': () => openWorkspaceScreen('traces'),
@@ -708,6 +728,7 @@ export function App({
           workspace={paletteWorkspace}
           onOpenSettings={openSettings}
           onOpenShortcuts={() => setShortcutsOpen(true)}
+          onMoveToChat={moveToChat}
           theme={theme}
           onThemeChange={setThemePreference}
           initialQuery={paletteQuery}

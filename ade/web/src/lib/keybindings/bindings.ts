@@ -34,6 +34,48 @@ const NAMED_KEYS: Record<string, string> = {
   ArrowDown: 'ArrowDown',
   ArrowLeft: 'ArrowLeft',
   ArrowRight: 'ArrowRight',
+  ...Object.fromEntries(
+    [
+      'Home',
+      'End',
+      'PageUp',
+      'PageDown',
+      'Insert',
+      'Clear',
+      'Pause',
+      'PrintScreen',
+      'ScrollLock',
+      'ContextMenu',
+      'Help',
+      ...Array.from({ length: 24 }, (_, index) => `F${index + 1}`),
+    ].map((key) => [key, key]),
+  ),
+}
+
+/** What people write by hand for a named key, in lower case. The short names
+ *  are T3 Code's `KEY_TOKEN_ALIASES`. */
+const KEY_NAMES: ReadonlyMap<string, string> = new Map([
+  ...Object.keys(NAMED_KEYS).map((key) => [key.toLowerCase(), key] as const),
+  ['esc', 'Escape'],
+  ['up', 'ArrowUp'],
+  ['down', 'ArrowDown'],
+  ['left', 'ArrowLeft'],
+  ['right', 'ArrowRight'],
+  ['return', 'Enter'],
+  ['del', 'Delete'],
+])
+
+/** The extra keys of some keyboards, as a press names them: `MediaPlayPause`,
+ *  `BrowserBack`. */
+const EXTRA_KEY = /^(?:Audio|Browser|Launch|Media)[A-Z]\w*$/
+
+/** The key as this file knows it; null for a word that is none (`Mod+Upp`),
+ *  which no press would ever match. */
+function keyToken(written: string): string | null {
+  if (isAlphanumericToken(written)) return written.toUpperCase()
+  if ([...written].length === 1) return written
+  const named = KEY_NAMES.get(written.toLowerCase())
+  return named ?? (EXTRA_KEY.test(written) ? written : null)
 }
 
 /** How each token prints. Modifiers differ per platform; keys do not. */
@@ -62,7 +104,7 @@ function isAlphanumericToken(key: string): boolean {
 }
 
 function isNamedToken(key: string): boolean {
-  return key in NAMED_KEYS
+  return Object.hasOwn(NAMED_KEYS, key)
 }
 
 /**
@@ -111,15 +153,17 @@ export function parseSequence(binding: string): ParsedBinding[] | null {
 export function parseBinding(binding: string): ParsedBinding | null {
   if (isSequence(binding)) return null
   const tokens = binding.split('+').filter((token) => token !== '')
-  const key = tokens.pop()
-  if (!key) return null
+  const last = tokens.pop()
+  // Also null for a modifier in the key's place (`Mod+Shift`).
+  const key = last === undefined ? null : keyToken(last)
+  if (key === null) return null
   const parsed: ParsedBinding = {
     mod: false,
     meta: false,
     ctrl: false,
     alt: false,
     shift: false,
-    key: isAlphanumericToken(key) ? key.toUpperCase() : key,
+    key,
   }
   for (const token of tokens) {
     if (!(MODIFIERS as readonly string[]).includes(token)) return null
@@ -129,17 +173,21 @@ export function parseBinding(binding: string): ParsedBinding | null {
     if (token === 'Alt') parsed.alt = true
     if (token === 'Shift') parsed.shift = true
   }
-  // A modifier token in the key position (`Mod+Shift`) parses as a key named
-  // `Shift`, which no event will ever carry. Refuse it outright.
-  if ((MODIFIERS as readonly string[]).includes(key)) return null
   return parsed
+}
+
+export type ModifierState = {
+  meta: boolean
+  ctrl: boolean
+  alt: boolean
+  shift: boolean
 }
 
 /** `Mod` resolved: the modifier each platform's own menus use. */
 function resolveModifiers(
   parsed: ParsedBinding,
   platform: Platform,
-): { meta: boolean; ctrl: boolean; alt: boolean; shift: boolean } {
+): ModifierState {
   const mac = platform === 'mac'
   return {
     meta: parsed.meta || (parsed.mod && mac),
@@ -147,6 +195,15 @@ function resolveModifiers(
     alt: parsed.alt,
     shift: parsed.shift,
   }
+}
+
+/** The keys that are held for a single chord; null when it doesn't parse. */
+export function modifiersOf(
+  binding: string,
+  platform: Platform,
+): ModifierState | null {
+  const parsed = parseBinding(binding)
+  return parsed && resolveModifiers(parsed, platform)
 }
 
 export type KeyEventLike = Pick<
@@ -188,6 +245,13 @@ const SHIFTED_PUNCTUATION: Record<string, string> = {
   '/': '?',
 }
 
+/** The key a shifted character is printed on. */
+const UNSHIFTED = Object.fromEntries(
+  Object.entries(SHIFTED_PUNCTUATION).map(([key, shifted]) => [shifted, key]),
+)
+
+const BRACKETS = ['[', ']', '{', '}']
+
 export function bindingMatchesEvent(
   binding: string,
   event: KeyEventLike,
@@ -214,8 +278,10 @@ export function bindingMatchesEvent(
     // dead key), so an Alt chord falls back to the physical key. Only when
     // the layout produced no plain letter or digit: on AZERTY the key that
     // types `a` must stay A, whatever its position says.
+    // Digits do so under every modifier: AZERTY types `&` where 1 is printed,
+    // and Shift turns 1 into `!`.
     return (
-      wanted.alt &&
+      (wanted.alt || /^\d$/.test(parsed.key)) &&
       event.code !== undefined &&
       !/^[a-z0-9]$/i.test(event.key) &&
       event.code === (/^\d$/.test(parsed.key) ? 'Digit' : 'Key') + parsed.key
@@ -223,6 +289,11 @@ export function bindingMatchesEvent(
   }
   if (isNamedToken(parsed.key)) return event.key === NAMED_KEYS[parsed.key]
   if (event.key === parsed.key) return true
+  // A layout with the brackets elsewhere (JIS) says which one was typed. Its
+  // position would name the other one.
+  if (BRACKETS.includes(event.key) && BRACKETS.includes(parsed.key)) {
+    return parsed.shift && event.key === SHIFTED_PUNCTUATION[parsed.key]
+  }
   // A layout can produce the shifted character without reporting Shift.
   // Keep that character's shortcut: Alt+} must not fall back to Alt+].
   if (!parsed.shift && event.key === SHIFTED_PUNCTUATION[parsed.key]) {
@@ -288,11 +359,11 @@ export function conflictIdentity(binding: string, platform: Platform): string {
     resolved.meta ? 'meta' : '',
     resolved.ctrl ? 'ctrl' : '',
     resolved.alt ? 'alt' : '',
-    // Deliberately NOT the matching rule. `?` matches with or without shift,
-    // so it overlaps `Shift+?` even though the two match differently: register
-    // both and one keystroke fires both. They have to collide here.
-    resolved.shift && !isPunctuationToken(parsed.key) ? 'shift' : '',
-    parsed.key,
+    // Deliberately NOT the matching rule. `Ctrl+}` and `Ctrl+Shift+]` match
+    // differently, but one keystroke fires both, and so it is with `?`, which
+    // matches with or without Shift: they have to collide here.
+    resolved.shift || parsed.key in UNSHIFTED ? 'shift' : '',
+    UNSHIFTED[parsed.key] ?? parsed.key,
   ].join('+')
 }
 
@@ -354,7 +425,9 @@ export function isBrowserReserved(
 /** The digit a keystroke carries, for shortcuts that select by position. */
 export function digitFromEvent(event: KeyEventLike): string | null {
   if (/^[1-9]$/.test(event.key)) return event.key
-  // ⌥1 on a Mac reports `¡`; the digit row is still the digit row.
-  const physical = event.altKey ? /^Digit([1-9])$/.exec(event.code ?? '') : null
+  // ⌥1 on a Mac reports `¡`, ⇧1 `!` and AZERTY `&`; the digit row is still the
+  // digit row, for a chord.
+  const chord = event.altKey || event.ctrlKey || event.metaKey
+  const physical = chord ? /^Digit([1-9])$/.exec(event.code ?? '') : null
   return physical ? physical[1] : null
 }
