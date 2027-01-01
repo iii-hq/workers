@@ -142,6 +142,7 @@ mod tests {
                 function_id: "shell::run".into(),
                 outcome: crate::types::ResolvedOutcome::Allow,
                 reason: None,
+                decided_by: None,
                 session_metadata: None,
                 resolved_at: 1,
             })

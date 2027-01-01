@@ -19,6 +19,10 @@ pub enum ApprovalError {
     /// so the decision stays resolvable until turn/session cleanup.
     #[error("approval/harness_unavailable: {0}")]
     HarnessUnavailable(String),
+
+    /// The caller is not one the configuration's `deciders` names.
+    #[error("approval/not_a_decider: {0}")]
+    NotADecider(String),
 }
 
 impl ApprovalError {
@@ -28,6 +32,7 @@ impl ApprovalError {
             ApprovalError::InvalidPayload(_) => "approval/invalid_payload",
             ApprovalError::StateUnavailable(_) => "approval/state_unavailable",
             ApprovalError::HarnessUnavailable(_) => "approval/harness_unavailable",
+            ApprovalError::NotADecider(_) => "approval/not_a_decider",
         }
     }
 }

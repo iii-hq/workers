@@ -71,6 +71,17 @@
         "description": "Set by `approval::resolve` on an allowed `function` record while the harness resumes the call, so a later `approval::gate` binding lets the same function id and namespace pass. Absent (false) otherwise, a record stored before the mark existed included.",
         "type": "boolean"
       },
+      "arguments": {
+        "description": "`approval::get-pending` with `full_arguments: true`, to a caller in `deciders`, for a call the gate itself holds: the arguments whole, as the gate intercepted them, with values under credential-named keys hidden. Never stored, and never read from a stored record.",
+        "readOnly": true
+      },
+      "arguments_complete": {
+        "description": "Whether `arguments_excerpt` shows the call's arguments whole: `false` when a string was clipped, deep nesting collapsed or a credential value hidden. A person deciding on such a call can read the whole arguments with `approval::get-pending` and `full_arguments: true`. Absent from records written before it existed and from `filesystem_access` records.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "arguments_excerpt": {
         "default": null,
         "description": "Redacted — safe to forward to notification channels."
@@ -93,6 +104,21 @@
       },
       "function_id": {
         "type": "string"
+      },
+      "held_by": {
+        "description": "The worker that put the call in the inbox: the caller of the `approval::gate` invocation that held it, as the engine named it (`harness` for a harness turn). In the inbox it comes from the gate's own copy when `held_by_gate` is true.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "held_by_gate": {
+        "description": "In the inbox (`approval::list-pending`, `approval::get-pending`) for a `function` record: whether the gate itself holds the call, in which case the excerpt comes from its own memory, not from the stored record. Never stored, and never read from a stored record.",
+        "readOnly": true,
+        "type": [
+          "boolean",
+          "null"
+        ]
       },
       "implicit_namespace": {
         "description": "Where a call to `function_id` without `namespace` runs.",
@@ -233,6 +259,17 @@
         "description": "Set by `approval::resolve` on an allowed `function` record while the harness resumes the call, so a later `approval::gate` binding lets the same function id and namespace pass. Absent (false) otherwise, a record stored before the mark existed included.",
         "type": "boolean"
       },
+      "arguments": {
+        "description": "`approval::get-pending` with `full_arguments: true`, to a caller in `deciders`, for a call the gate itself holds: the arguments whole, as the gate intercepted them, with values under credential-named keys hidden. Never stored, and never read from a stored record.",
+        "readOnly": true
+      },
+      "arguments_complete": {
+        "description": "Whether `arguments_excerpt` shows the call's arguments whole: `false` when a string was clipped, deep nesting collapsed or a credential value hidden. A person deciding on such a call can read the whole arguments with `approval::get-pending` and `full_arguments: true`. Absent from records written before it existed and from `filesystem_access` records.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "arguments_excerpt": {
         "default": null,
         "description": "Redacted — safe to forward to notification channels."
@@ -255,6 +292,21 @@
       },
       "function_id": {
         "type": "string"
+      },
+      "held_by": {
+        "description": "The worker that put the call in the inbox: the caller of the `approval::gate` invocation that held it, as the engine named it (`harness` for a harness turn). In the inbox it comes from the gate's own copy when `held_by_gate` is true.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "held_by_gate": {
+        "description": "In the inbox (`approval::list-pending`, `approval::get-pending`) for a `function` record: whether the gate itself holds the call, in which case the excerpt comes from its own memory, not from the stored record. Never stored, and never read from a stored record.",
+        "readOnly": true,
+        "type": [
+          "boolean",
+          "null"
+        ]
       },
       "implicit_namespace": {
         "description": "Where a call to `function_id` without `namespace` runs.",

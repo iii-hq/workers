@@ -1,8 +1,8 @@
 //! `approval::on-session-deleted` — the target of this worker's observer of
-//! session-manager's `session::on-deleted`. Purges the session's settings record,
-//! every pending record, the filesystem-access-watch attempt counters, and the
-//! filesystem-access-watch denied-directory memory (the cascade the prior deployment
-//! lacked).
+//! session-manager's `session::on-deleted`. Purges the session's settings
+//! record, every pending record, its approval receipts, the
+//! filesystem-access-watch attempt counters, and the filesystem-access-watch
+//! denied-directory memory (the cascade the prior deployment lacked).
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -47,10 +47,13 @@ pub async fn handle(
     })
     .await;
     let purged = purge::purge_matching(deps, |r| r.session_id == event.session_id).await;
+    let purged_receipts = deps.receipts.purge(|r| r.session_id == event.session_id);
+    deps.held.purge(|session, _| session == event.session_id);
     tracing::info!(
         session_id = %event.session_id,
         purged,
         purged_attempts,
+        purged_receipts,
         "session deleted: approval records purged"
     );
     Ok(EventAck { ok: true })

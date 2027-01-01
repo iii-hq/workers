@@ -1,5 +1,5 @@
 {
-  "description": "Say that the session's own limits do the asking there: a call that never, always_ask, the mode, the rules and the policy all left undecided is not held, while the harness says the session has limits. Human/console-only.",
+  "description": "Say that the session's own limits do the asking there: a call that never, always_ask, the mode, the rules and the policy all left undecided is not held, while the harness says the session has limits. Only a caller the gate's `deciders` names (by default every caller but `harness`, `mcp-server`, `iii-engine` and those named `rbac-proxy:…`).",
   "function_id": "approval::let-through",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

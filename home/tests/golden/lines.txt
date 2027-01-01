@@ -37,6 +37,7 @@ approval::on-pending-created  never
 approval::on-pending-resolved  never
 approval::on-session-deleted  never
 approval::on-turn-completed  never
+approval::receipt::consume  never
 approval::remove-always-allow  never
 approval::resolve  never
 approval::set-mode  never

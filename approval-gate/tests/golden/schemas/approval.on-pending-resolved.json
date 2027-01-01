@@ -15,6 +15,13 @@
     },
     "description": "Event of `approval::on-pending-resolved` — a pending call left the inbox. Called exactly once per record (gated on the record delete).",
     "properties": {
+      "decided_by": {
+        "description": "The caller of the `approval::resolve` that settled the call, by the name the engine stamps (`caller.worker_name`): a connection, not a person. Absent when no decision settled it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "function_call_id": {
         "type": "string"
       },
@@ -76,6 +83,13 @@
     },
     "description": "Event of `approval::on-pending-resolved` — a pending call left the inbox. Called exactly once per record (gated on the record delete).",
     "properties": {
+      "decided_by": {
+        "description": "The caller of the `approval::resolve` that settled the call, by the name the engine stamps (`caller.worker_name`): a connection, not a person. Absent when no decision settled it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "function_call_id": {
         "type": "string"
       },
