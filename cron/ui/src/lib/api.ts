@@ -239,14 +239,15 @@ async function readSchedules(
 /** The ids of every harness-owned observer of `cron::on-tick`: every
     schedule an agent made with `harness::observe`, in whatever chat. The
     engine knows these exist but not who owns them (their target is the
-    harness's delivery hop), so the owner is found by the session scan below. */
-async function harnessScheduleIds(host: Host): Promise<Set<string>> {
+    harness's delivery hop), so the owner is found by the session scan below.
+    With `state`, only those in it. */
+async function harnessScheduleIds(host: Host, state?: string): Promise<Set<string>> {
   const response = await host.iii.call('engine::observers::list', {
     function_id: ON_TICK_FN,
   })
   const ids = new Set<string>()
   for (const row of rows(response, 'observers')) {
-    if (!isRecord(row) || row.function_id !== ON_TICK_FN) continue
+    if (!isRecord(row) || row.function_id !== ON_TICK_FN || (state && row.state !== state)) continue
     const id = stringValue(row.id)
     if (id && targetFunctionId(row.target) === HARNESS_DELIVER_FN) ids.add(id)
   }
@@ -436,6 +437,12 @@ function isAskedFor(held: Record<string, unknown>, asked: AskedSchedule): boolea
 /** The statuses of a turn that is over. */
 const ENDED: unknown[] = ['completed', 'cancelled', 'failed']
 
+/** How often, and for how long, a held removal looks for the new schedule: every half
+    second, 20 times. Both calls can be held at once, and the new schedule appears a
+    moment after its own call is released. */
+const LOOK_EVERY_MS = 500
+const LOOKS = 20
+
 /** Release the calls a schedule needs where the approval gate holds them, one by
     one, until the turn the button started has ended. Only that turn's: what else
     waits in the chat, or comes later, is for the person. No lasting grant either:
@@ -445,6 +452,10 @@ const ENDED: unknown[] = ['completed', 'cancelled', 'failed']
     target is given. Nor are they counted: every call of that turn that matches is
     released, so an agent can try again after a refused expression.
 
+    The removal of the replaced schedule is released only once the chat has an active
+    schedule it did not have at the start. Until then, or when that cannot be told, it
+    stays on its card: a replacement that was never made must not cost the old one.
+
     Without an approval gate nothing is held, and calling it anyway logs an engine
     error. Where the gate does not take the page's word, the call stays held and
     its card is in the chat. */
@@ -453,10 +464,16 @@ export async function releaseScheduleCalls(
   { sessionId, turnId }: Sent,
   asked: AskedSchedule,
 ): Promise<void> {
-  if (!turnId || !(await functionsRegistered(host, [LIST_PENDING_FN, RESOLVE_FN]))) return
+  if (!turnId) return
+  // Read before any call is released, so the new schedule is never among these.
+  const [gated, before] = await Promise.all([
+    functionsRegistered(host, [LIST_PENDING_FN, RESOLVE_FN]),
+    asked.replaces ? listSessionCronTasks(host, sessionId).catch(() => undefined) : undefined,
+  ])
+  if (!gated) return
   const session = { session_id: sessionId }
-  const release = (held: unknown) => {
-    if (!isRecord(held) || held.turn_id !== turnId || !isAskedFor(held, asked)) return
+  let over = false
+  const allow = (held: Record<string, unknown>) => {
     void host.iii
       .call(RESOLVE_FN, {
         ...session,
@@ -465,6 +482,30 @@ export async function releaseScheduleCalls(
         ...(typeof held.pending_at === 'number' ? { pending_at: held.pending_at } : {}),
       })
       .catch(() => {})
+  }
+  // The event and the list can both bring the same call.
+  const removals = new Set<unknown>()
+  // The harness lists a schedule before the cron worker has answered for its
+  // expression, and drops it when refused. The engine calls it active only once taken.
+  const replaced = async (had: SessionCronTask[]) => {
+    const [now, active] = await Promise.all([listSessionCronTasks(host, sessionId), harnessScheduleIds(host, 'active')])
+    return now.some(({ observerId }) => active.has(observerId) && !had.some((old) => old.observerId === observerId))
+  }
+  const allowOnceReplaced = async (held: Record<string, unknown>) => {
+    if (!before || removals.has(held.function_call_id)) return
+    removals.add(held.function_call_id)
+    for (let look = 0; look < LOOKS && !over; look += 1) {
+      if (await replaced(before).catch(() => false)) {
+        if (!over) allow(held)
+        return
+      }
+      await delay(LOOK_EVERY_MS)
+    }
+  }
+  const release = (held: unknown) => {
+    if (!isRecord(held) || held.turn_id !== turnId || !isAskedFor(held, asked)) return
+    if (held.function_id === UNOBSERVE_FN) void allowOnceReplaced(held)
+    else allow(held)
   }
   const inSession = (function_id: string): ObserveSource => ({
     function_id,
@@ -492,6 +533,7 @@ export async function releaseScheduleCalls(
       () => {},
     )
   })
+  over = true
   for (const off of offs) off()
 }
 

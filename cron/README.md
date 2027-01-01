@@ -507,8 +507,8 @@ each routine keeps its own transcript.
 
 Where the approval gate holds a call, pressing the button answers for the calls
 it asks for, in the turn it started and no later: the new schedule, with the
-function the form named, and the removal of the one it replaces. Every other
-call waits for an answer in the chat.
+function the form named, and, once that one is active, the removal of the one it
+replaces. Every other call waits for an answer in the chat.
 
 ## Console observer activity
 

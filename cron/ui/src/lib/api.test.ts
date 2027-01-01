@@ -1,5 +1,5 @@
 import type { Host } from '@iii-dev/console-ui'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createSchedule,
   listAllSchedules,
@@ -82,14 +82,29 @@ describe('releaseScheduleCalls', () => {
     (...ids: string[]) =>
     () => ({ functions: ids.map((function_id) => ({ function_id })) })
 
+  const removal = (id: string) => held(id, 'harness::unobserve', { id: 'sub_1' })
+
   /** A gate that already holds `waiting`, and a harness whose turn `turn_id` is
-      `status`. `hold` and `end` are the events the two send. */
+      `status`. `hold` and `end` are the events the two send. The chat has the
+      schedules named in `schedules`, which a test adds to; the engine reports each
+      as `active`, or as `states` says, and one of another chat. */
   function stack({ waiting = [] as Held[], turn_id = 't1', status = 'running' } = {}) {
+    const schedules = ['sub_1']
+    const states = new Map<string, string>()
     const { host, call } = fakeHost({
       'engine::functions::list': registered('approval::approve-always', 'approval::list-pending', 'approval::resolve'),
       'approval::list-pending': () => ({ pending: waiting }),
       'approval::resolve': () => ({ resolved: true }),
       'harness::status': () => ({ turn_id, status }),
+      'harness::observers::list': () => ({ observers: schedules.map((id) => tick(id)) }),
+      'engine::observers::list': () => ({
+        observers: ['sub_elsewhere', ...schedules].map((id) => ({
+          id,
+          function_id: 'cron::on-tick',
+          target: { function_id: 'harness::observer::deliver' },
+          state: states.get(id) ?? 'active',
+        })),
+      }),
     })
     const handlers = new Map<string, (event: unknown) => void>()
     const observed = new Map<string, string>()
@@ -110,6 +125,9 @@ describe('releaseScheduleCalls', () => {
       host,
       call,
       observed,
+      schedules,
+      states,
+      looks: () => call.mock.calls.filter(([id]) => id === 'harness::observers::list').length,
       hold: (row: Held) => send('approval::on-pending-created', { ...row, status: 'pending' }),
       end: (turn: string) =>
         send('harness::on-turn-completed', { session_id: 's1', turn_id: turn, status: 'completed', terminal: false }),
@@ -167,14 +185,15 @@ describe('releaseScheduleCalls', () => {
   })
 
   it('releases the asked target, and the observer that is replaced', async () => {
-    const { host, observed, hold, end, released } = stack()
+    const { host, observed, schedules, hold, end, released } = stack()
     const done = releaseScheduleCalls(host, sent, { target: 'state::set', replaces: 'sub_1' })
     await listening(observed)
     hold(held('new', 'harness::observe', { function_id: 'cron::on-tick', target: { function_id: 'state::set' } }))
-    hold(held('old', 'harness::unobserve', { id: 'sub_1' }))
+    schedules.push('sub_2')
+    hold(removal('old'))
+    await vi.waitFor(() => expect(released()).toEqual(['new', 'old']))
     end('t1')
     await done
-    expect(released()).toEqual(['new', 'old'])
   })
 
   it('leaves every call the person did not ask for to the person', async () => {
@@ -189,13 +208,143 @@ describe('releaseScheduleCalls', () => {
       held('unread', 'harness::observe'),
       schedule('turn', 't0'),
     ]
-    const { host, observed, hold, end, released } = stack({ waiting: others })
+    const { host, observed, schedules, hold, end, released } = stack({ waiting: others })
     const done = releaseScheduleCalls(host, sent, { replaces: 'sub_1' })
     await listening(observed)
+    // With the new schedule there, the asked removal goes, and it came last.
+    schedules.push('sub_2')
     others.forEach(hold)
+    hold(removal('asked'))
+    await vi.waitFor(() => expect(released()).toEqual(['asked']))
     end('t1')
     await done
-    expect(released()).toEqual([])
+  })
+
+  describe('the removal of the schedule that is replaced', () => {
+    beforeEach(() => void vi.useFakeTimers())
+    afterEach(() => void vi.useRealTimers())
+
+    /** More than the page looks for. */
+    const LONG = 60_000
+    const replacing = async (gate: ReturnType<typeof stack>) => {
+      const done = releaseScheduleCalls(gate.host, sent, { replaces: 'sub_1' })
+      await listening(gate.observed)
+      return async () => {
+        gate.end('t1')
+        await done
+      }
+    }
+
+    it('waits until the chat has a schedule it did not have, and not for one it had', async () => {
+      const gate = stack()
+      gate.schedules.push('sub_other')
+      const finish = await replacing(gate)
+      gate.hold(removal('old'))
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(gate.released()).toEqual([])
+      gate.schedules.push('sub_2')
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(gate.released()).toEqual(['old'])
+      await finish()
+    })
+
+    it('waits until the cron worker takes the new schedule, and stays when it refuses it', async () => {
+      const gate = stack()
+      const finish = await replacing(gate)
+      gate.hold(schedule('new'))
+      gate.hold(removal('old'))
+      // The harness lists a schedule before the cron worker has answered for it.
+      gate.states.set('sub_2', 'pending')
+      gate.schedules.push('sub_2')
+      await vi.advanceTimersByTimeAsync(1_000)
+      gate.states.set('sub_2', 'error')
+      await vi.advanceTimersByTimeAsync(1_000)
+      gate.schedules.pop()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(gate.released()).toEqual(['new'])
+      // The agent tries again, with an expression the worker takes.
+      gate.hold(schedule('again'))
+      gate.states.set('sub_3', 'pending')
+      gate.schedules.push('sub_3')
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(gate.released()).toEqual(['new', 'again'])
+      gate.states.set('sub_3', 'active')
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(gate.released()).toEqual(['new', 'again', 'old'])
+      await finish()
+    })
+
+    it('goes at once when the new schedule is there', async () => {
+      const gate = stack()
+      const finish = await replacing(gate)
+      gate.schedules.push('sub_2')
+      gate.hold(removal('old'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(gate.released()).toEqual(['old'])
+      // The one at the start, and one for the removal.
+      expect(gate.looks()).toBe(2)
+      await finish()
+    })
+
+    it('stays with the person when the schedules could not be read at the start', async () => {
+      const gate = stack()
+      const answer = gate.host.iii.call
+      let fails = true
+      gate.host.iii.call = (async (id: string, payload?: Record<string, unknown>) => {
+        const response = await answer(id, payload)
+        if (id === 'harness::observers::list' && fails) {
+          fails = false
+          throw new Error('timeout')
+        }
+        return response
+      }) as typeof answer
+      const finish = await replacing(gate)
+      gate.schedules.push('sub_2')
+      gate.hold(removal('old'))
+      gate.hold(schedule('new'))
+      await vi.advanceTimersByTimeAsync(LONG)
+      expect(gate.released()).toEqual(['new'])
+      await finish()
+    })
+
+    it('is answered once when the event and the list both bring it', async () => {
+      const gate = stack({ waiting: [removal('old')] })
+      const finish = await replacing(gate)
+      gate.hold(removal('old'))
+      await vi.advanceTimersByTimeAsync(1_000)
+      gate.schedules.push('sub_2')
+      await vi.advanceTimersByTimeAsync(LONG)
+      expect(gate.released()).toEqual(['old'])
+      await finish()
+    })
+
+    it('is looked at for a while, then left on its card', async () => {
+      const gate = stack()
+      const finish = await replacing(gate)
+      gate.hold(removal('old'))
+      await vi.advanceTimersByTimeAsync(LONG)
+      // The one at the start, and twenty for the removal.
+      expect(gate.looks()).toBe(21)
+      gate.schedules.push('sub_2')
+      await vi.advanceTimersByTimeAsync(LONG)
+      expect(gate.looks()).toBe(21)
+      expect(gate.released()).toEqual([])
+      await finish()
+    })
+
+    it('is not looked at once the turn has ended', async () => {
+      const gate = stack()
+      const finish = await replacing(gate)
+      gate.hold(removal('old'))
+      await vi.advanceTimersByTimeAsync(1_000)
+      const looks = gate.looks()
+      expect(looks).toBeGreaterThan(1)
+      await finish()
+      gate.schedules.push('sub_2')
+      await vi.advanceTimersByTimeAsync(LONG)
+      expect(gate.looks()).toBe(looks)
+      expect(gate.released()).toEqual([])
+    })
   })
 
   it("releases the form's schedule only as the form gave it", async () => {
