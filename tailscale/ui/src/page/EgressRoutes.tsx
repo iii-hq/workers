@@ -58,7 +58,7 @@ function standing(state: RouteSummary['state']) {
 
 /** One route: whether it is up, where its traffic leaves, and its first exit node to choose. */
 function RouteCard({ host, route, onChanged }: { host: Host; route: RouteSummary; onChanged: () => void }) {
-  const [seen, setSeen] = useState<SeenNodes | null>(null)
+  const [seen, setSeen] = useState<(SeenNodes & { route: RouteSummary }) | null>(null)
   const [choice, setChoice] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -68,13 +68,15 @@ function RouteCard({ host, route, onChanged }: { host: Host; route: RouteSummary
     if (route.locked) return
     let latest = true
     void readExitNodes(host.iii, route.route).then((next) => {
-      if (latest) setSeen(next)
+      if (latest) setSeen({ ...next, route })
     })
     return () => {
       latest = false
     }
   }, [host, route])
 
+  // listed_as belongs to the settings at the time of the read. Keep the picker visible while it catches up.
+  const fresh = seen?.route === route
   const nodes = seen?.nodes ?? []
   const first = nodes.find((node) => node.listed_as != null && node.listed_as === route.exit_nodes[0])
   const current = first ? nodeId(first) : undefined
@@ -83,10 +85,10 @@ function RouteCard({ host, route, onChanged }: { host: Host; route: RouteSummary
 
   // The choice is the route's setting now, whoever set it: nothing is left to apply or to report.
   useEffect(() => {
-    if (choice === null || choice !== current) return
+    if (!fresh || choice === null || choice !== current) return
     setChoice(null)
     setError(null)
-  }, [choice, current])
+  }, [fresh, choice, current])
 
   const apply = async (node: RouteExitNode) => {
     setSaving(true)
@@ -155,7 +157,7 @@ function RouteCard({ host, route, onChanged }: { host: Host; route: RouteSummary
             <div className="ts-actions">
               <Button
                 variant="primary"
-                disabled={saving || !chosen || choice === current}
+                disabled={saving || !fresh || !chosen || choice === current}
                 onClick={() => {
                   if (chosen) void apply(chosen)
                 }}

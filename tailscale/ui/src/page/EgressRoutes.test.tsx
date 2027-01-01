@@ -89,6 +89,7 @@ function worker(routes: RouteSummary[]) {
     routes,
     nodes: [node('router', { listed_as: 'router', in_use: true }), node('office', { online: false })] as RouteExitNode[],
     hangs: null as string | null,
+    waitForNodes: null as Promise<void> | null,
     /** When set, the routes are answered only once it resolves. */
     slow: null as Promise<void> | null,
     /** Why the routes cannot be read. */
@@ -105,7 +106,9 @@ function worker(routes: RouteSummary[]) {
     }
     if (id === 'tailscale::egress::exit-nodes::list') {
       if (payload?.route === now.hangs) return new Promise(() => {})
-      return { route: payload?.route, exit_nodes: now.nodes, reason: null }
+      const nodes = now.nodes
+      await now.waitForNodes
+      return { route: payload?.route, exit_nodes: nodes, reason: null }
     }
     if (now.refuses) throw new Error(now.refuses)
     // As the worker does it: nothing is written over a list other than the one expected.
@@ -257,6 +260,64 @@ describe('an egress route on the page', () => {
     expect(label()).toBe('office')
     expect(button().disabled).toBe(true)
     expect(page.textContent).not.toContain('The exit node was not changed')
+  })
+
+  it.each(['change', 'refusal'])('waits for the current node names after a %s', async (trigger) => {
+    const { host, now, call, changed } = worker([route('home')])
+    const dns = 'office.example.ts.net'
+    await show(host)
+    await choose(dns)
+    let finish = () => {}
+    now.waitForNodes = new Promise((resolve) => {
+      finish = resolve
+    })
+    now.routes[0].exit_nodes = [dns, 'router']
+    now.nodes = [node('office', { listed_as: dns }), node('router', { listed_as: 'router' })]
+    if (trigger === 'refusal') {
+      now.refuses = 'conflict: settings changed'
+      await apply()
+      now.refuses = null
+      expect(page.textContent).toContain('conflict: settings changed')
+    } else {
+      await changed()
+    }
+    const writes = () => call.mock.calls.filter(([id]) => id === 'tailscale::egress::routes::set')
+    const count = writes().length
+    expect(picker().value).toBe(dns)
+    expect(button().disabled).toBe(true)
+    await apply()
+    await settled(finish)
+    expect(writes()).toHaveLength(count)
+    expect(button().disabled).toBe(true)
+    expect(page.textContent).not.toContain('conflict: settings changed')
+
+    now.routes[0].exit_nodes = ['router', dns]
+    await changed()
+    await choose(dns)
+    expect(button().disabled).toBe(false)
+    await apply()
+    expect(writes().at(-1)?.[1]?.exit_nodes).toEqual([dns, 'router'])
+  })
+
+  it('discards a node answer overtaken by another route read', async () => {
+    const { host, now, changed } = worker([route('home')])
+    await show(host)
+    await choose('office.example.ts.net')
+    let finish = () => {}
+    now.waitForNodes = new Promise((resolve) => {
+      finish = resolve
+    })
+    now.nodes = [node('gone')]
+    await changed()
+    expect(button().disabled).toBe(true)
+    now.waitForNodes = null
+    now.nodes = [node('router', { listed_as: 'router' }), node('office', { listed_as: 'office' })]
+    now.routes[0].exit_nodes = ['router', 'office']
+    await changed()
+    expect(button().disabled).toBe(false)
+    await settled(finish)
+    expect(label()).toBe('office')
+    expect(button().disabled).toBe(false)
   })
 
   it('drops a choice whose device no longer offers itself', async () => {
