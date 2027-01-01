@@ -1,12 +1,13 @@
 //! The cron worker's native app for the iii app (the authoring SOP is
 //! `docs/sops/native-ui.md`): what runs next, every schedule on one time
 //! axis, the week by hour, a schedule with its runs, and a new one as a
-//! sentence, with five widgets for Home.
+//! sentence, with five widgets for Home; and what the Chat shows where a
+//! schedule was made or changed.
 //!
 //! Registers `cron::native-ui`: internal, with the `native_ui` descriptor in
-//! its metadata, serving `{path: "cron/native.js"}`. The bundle and the
-//! widgets' declarations are built from `native-ui/` by `build.rs` and
-//! embedded at compile time, as the console UI in `ui.rs` is.
+//! its metadata, serving `{path: "cron/native.js"}`. The bundle and its
+//! declarations are built from `native-ui/` by `build.rs` and embedded at
+//! compile time, as the console UI in `ui.rs` is.
 //!
 //! The app has no timezone data: every local time it writes comes from the
 //! `clock` of [`crate::schedules`]'s answers.
@@ -34,6 +35,12 @@ const WIDGETS: &str = include_str!(concat!(
     "/native-ui/dist/native.widgets.json"
 ));
 
+/// The message's declaration, from the same build.
+const MESSAGES: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/native-ui/dist/native.messages.json"
+));
+
 fn native_ui() -> NativeUi {
     NativeUi::new("cron")
         .app(
@@ -44,6 +51,7 @@ fn native_ui() -> NativeUi {
         .bundle(BUNDLE_PATH, BUNDLE)
         .catalog(CATALOG)
         .widgets(WIDGETS)
+        .messages(MESSAGES)
 }
 
 /// Registers the app. Call once, after the functions it calls; keep the
@@ -77,6 +85,12 @@ mod tests {
             .map(|widget| widget["id"].as_str().unwrap())
             .collect();
         assert_eq!(widgets, ["next", "today", "soon", "last", "day"]);
+        // An older iii app shows the pages, and the rows of the calls where
+        // the message would be.
+        let messages = app["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["id"], "schedule");
+        assert_eq!(messages[0]["catalog"], 10);
     }
 
     /// A function renamed here and not there would be a page that never
@@ -98,6 +112,7 @@ mod tests {
         for widget in serde_json::from_str::<Vec<Value>>(WIDGETS).unwrap() {
             called.extend(quoted(&widget.to_string()));
         }
+        called.extend(quoted(MESSAGES));
         assert!(called.len() > 10, "{called:?}");
         for id in called {
             assert!(served.contains(&id.as_str()), "{id} is not served");

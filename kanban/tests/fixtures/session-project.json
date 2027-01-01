@@ -1,0 +1,85 @@
+{
+  "params": {
+    "project": {
+      "id": "p-1",
+      "name": "Checkout in one page",
+      "counts": {
+        "done": 13,
+        "review": 0,
+        "doing": 1,
+        "todo": 8,
+        "total": 22
+      },
+      "due": "2026-12-18",
+      "parts": [
+        {
+          "id": "m-1",
+          "name": "Cart",
+          "done": 6,
+          "review": 0,
+          "doing": 0,
+          "todo": 0,
+          "total": 6
+        },
+        {
+          "id": "m-2",
+          "name": "Checkout",
+          "done": 7,
+          "review": 0,
+          "doing": 1,
+          "todo": 2,
+          "total": 10
+        },
+        {
+          "id": "m-3",
+          "name": "Launch",
+          "done": 0,
+          "review": 0,
+          "doing": 0,
+          "todo": 6,
+          "total": 6
+        }
+      ],
+      "ticket": {
+        "key": "ACME-14",
+        "title": "Gift cards at checkout",
+        "stage": "doing",
+        "part": 1,
+        "since": 1797428220000
+      },
+      "at": 1797428220000,
+      "changed": 1797428220000
+    },
+    "more": [
+      {
+        "id": "p-2",
+        "name": "Photos in Storage",
+        "counts": {
+          "done": 1,
+          "review": 0,
+          "doing": 1,
+          "todo": 0,
+          "total": 2
+        },
+        "lands": "2026-12-23",
+        "parts": [],
+        "ticket": {
+          "key": "ACME-31",
+          "title": "Ticket 31",
+          "stage": "doing",
+          "part": 0,
+          "since": 1796949720000
+        },
+        "at": 1797393720000,
+        "changed": 1797393720000
+      }
+    ],
+    "today": "2026-12-16"
+  },
+  "line": "Checkout in one page, 13 of 22",
+  "pip": {
+    "done": 13,
+    "all": 22,
+    "text": "13 of 22 tickets are done"
+  }
+}

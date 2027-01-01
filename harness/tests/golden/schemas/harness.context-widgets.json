@@ -1,0 +1,105 @@
+{
+  "function_id": "harness::context-widgets",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "ContextWidgetsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ContextWidget": {
+        "description": "One worker's widget with something to show.",
+        "properties": {
+          "line": {
+            "description": "The same in one line; with `quiet`, what follows the worker's name.",
+            "type": "string"
+          },
+          "ns": {
+            "description": "The worker's namespace, as in `<ns>::native-ui`.",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "description": "What the widget draws.",
+            "type": "object"
+          },
+          "pip": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Pip"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "quiet": {
+            "description": "There is nothing new to tell.",
+            "type": "boolean"
+          },
+          "widget": {
+            "description": "The widget's id in its native app.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "line",
+          "ns",
+          "params",
+          "quiet",
+          "widget"
+        ],
+        "type": "object"
+      },
+      "Pip": {
+        "description": "How far something is, for the squares in the conversation's header while its Context is closed.",
+        "properties": {
+          "all": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "done": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "The same as a sentence, one line of 120 characters at most.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "all",
+          "done"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "widgets": {
+        "items": {
+          "$ref": "#/definitions/ContextWidget"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "widgets"
+    ],
+    "title": "ContextWidgetsResponse",
+    "type": "object"
+  }
+}

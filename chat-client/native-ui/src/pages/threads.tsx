@@ -1,46 +1,30 @@
-import {
-  Avatar,
-  Badge,
-  createEffect,
-  createList,
-  EmptyState,
-  iii,
-  List,
-  ListRow,
-  Page,
-  Row,
-  Timestamp,
-} from '@iii-dev/native-ui'
-import { plain } from '../../../ui/src/plain'
+import { createEffect, createList, EmptyState, iii, List, ListRow, Page, Row, Timestamp } from '@iii-dev/native-ui'
 import type { Message, ThreadItem } from '../api'
-import { firstName, LEAD } from '../parts'
+import { lineOf } from '../names'
+import { Count, type Counted, counted, firstName, Lead, type Look, lookOfPerson } from '../parts'
 import { refresh, threads } from '../state'
 
-interface Line {
+interface Line extends Look, Counted {
   key: string
   conversation: string
-  /** Who began it. */
-  who: string
   title: string
   subtitle: string
   at: number
-  count: string
-  hasCount: boolean
 }
 
-const words = (m: Message) => (m.deleted ? 'Deleted message' : plain(m.text) || (m.files[0]?.name ?? ''))
+const words = (m: Message) => (m.deleted ? 'Deleted message' : lineOf(m))
 const who = (m: Message) => (m.mine ? 'You' : firstName(m.person.display_name))
 const unread = (t: ThreadItem) => t.message.replies?.unread ?? 0
 
 const line = (t: ThreadItem): Line => ({
   key: t.message.id,
   conversation: t.conversation,
-  who: t.message.person.display_name,
+  // Who began it.
+  ...lookOfPerson(t.message.person),
+  ...counted(unread(t), 'new'),
   title: words(t.message),
   subtitle: `${t.kind === 'direct' ? t.title : `#${t.title}`} · ${who(t.last)}: ${words(t.last)}`,
   at: t.message.replies?.last_at ?? t.last.at,
-  count: String(unread(t)),
-  hasCount: unread(t) > 0,
 })
 
 /** The threads the person began, answered in or is named in: the ones with something new first. */
@@ -63,14 +47,14 @@ export function ThreadsPage() {
               title={row.title}
               titleLines={2}
               subtitle={row.subtitle}
-              leading={<Avatar name={row.who} size={LEAD} />}
+              leading={<Lead row={row} />}
               onPress={(item: Line) =>
                 void iii.nav.push('thread', { conversation: item.conversation, message: item.key })
               }
               trailing={
                 <Row gap={8} align="center">
-                  <Badge visible={row.hasCount} text={row.count} />
-                  <Timestamp at={row.at} style="short" role="small" tone="faint" />
+                  <Timestamp at={row.at} style="short" role="codeSmall" tone="faint" />
+                  <Count row={row} />
                 </Row>
               }
             />

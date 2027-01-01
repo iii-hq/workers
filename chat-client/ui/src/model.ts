@@ -6,22 +6,39 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { errorCode } from '@iii-dev/console-ui/format'
 import { useCallback, useSyncExternalStore } from 'react'
+import type { Press } from './answers'
 import type {
   Ask,
   ChatEvent,
   Conversation,
+  DraftItem,
   FileInfo,
+  Level,
   Machine,
   Message,
   MessagePage,
   Person,
   PersonRef,
+  Prefs,
+  Scheduled,
+  Section,
+  Spoken,
   Status,
+  TeamEmoji,
+  Thing,
+  ThingKind,
   ThreadItem,
 } from './api'
-import { inside } from './api'
-import { merge, withEvent, withNewer } from './order'
+import { inside, inTheList, onlyLooks, touches } from './api'
+import type { Asking } from './ask'
+import { readingDrafts, saveDrafts, savesDrafts, takeDrafts } from './drafts'
+import { Errands } from './errands'
+import { paint } from './hue'
+import { lastSeq, merge, withEvent, withNewer } from './order'
+import { Leaving, takenOut } from './out'
 import { asMessage, drop, keep, later, load, type Outbound } from './outbox'
+import { lastWins, oneAtATime } from './reads'
+import { Recorder } from './recorder'
 import { say } from './say'
 import { uuid } from './uuid'
 
@@ -34,6 +51,9 @@ const TYPING_LATE = 1_500
 /** A connection that is back this soon was never away, for who looks. */
 const AWAY_AFTER = 1_500
 const SEND_AGAIN = 4_000
+/** Who uses the page is active for ten minutes; it is said again after one at the soonest. */
+const USED_EVERY = 60_000
+const USES = ['pointerdown', 'pointermove', 'keydown', 'wheel'] as const
 
 export interface Talk {
   messages: readonly Message[]
@@ -63,13 +83,32 @@ export interface State {
   /** This page reaches the engine of its machine. */
   connected: boolean
   conversations: readonly Conversation[] | null
+  /** The parts that the person made of their list. */
+  sections: readonly Section[]
+  /** Of what the person is told where they chose nothing else. */
+  level: Level
+  /** How much is new in Activity, up to 100, and how many reminders are due. */
+  activity: number
+  due: number
   people: readonly Person[]
+  /** What the person set for themselves. Null until it was read. */
+  prefs: Prefs | null
   machines: readonly Machine[]
   waiting: readonly Ask[]
   talks: Readonly<Record<string, Talk>>
   threads: Readonly<Record<string, Thread>>
   /** The threads this person is in, the last ones answered first. */
   mine: readonly ThreadItem[]
+  /** What the person began, on any of their machines, the last first. */
+  begun: readonly DraftItem[]
+  /** What goes out later: first what did not go, then the next. */
+  scheduled: readonly Scheduled[]
+  /** Where somebody took this person out, as it was before. */
+  out: readonly Conversation[]
+  /** What can be added to a message from the other workers on this engine. */
+  kinds: readonly ThingKind[]
+  /** The emoji that the team added. */
+  emoji: readonly TeamEmoji[]
   /** Who writes, by conversation or thread. */
   typing: Readonly<Record<string, readonly { person: PersonRef; until: number }[]>>
   /** Shown once, right after it was made. */
@@ -88,8 +127,6 @@ const EMPTY_TALK: Talk = {
   focus: null,
 }
 
-const lastSeq = (messages: readonly Message[]) => messages.reduce((most, m) => Math.max(most, m.seq), 0)
-
 /**
  * After which message the line "New" stands. What comes while somebody looks is not new to them, and who writes has
  * read what was there.
@@ -106,7 +143,7 @@ export function newFrom(
 }
 
 /** What a person is told of wherever they are. */
-export type News = Extract<ChatEvent, { type: 'arrived' | 'machine' }>
+export type News = Extract<ChatEvent, { type: 'arrived' | 'machine' | 'reminded' }>
 
 export class ChatModel {
   #state: State = {
@@ -114,21 +151,33 @@ export class ChatModel {
     problem: null,
     connected: true,
     conversations: null,
+    sections: [],
+    level: 'mentions',
+    activity: 0,
+    due: 0,
     people: [],
+    prefs: null,
     machines: [],
     waiting: [],
     talks: {},
     threads: {},
     mine: [],
+    begun: [],
+    scheduled: [],
+    out: [],
+    kinds: [],
+    emoji: [],
     typing: {},
     recovery: null,
     watched: [],
   }
   #listeners = new Set<() => void>()
   #news = new Set<(event: News) => void>()
+  #personal = new Set<(keys: readonly string[]) => void>()
+  #changed = new Set<(conversation: string) => void>()
+  #events = new Set<(event: ChatEvent) => void>()
+  #leaving = new Leaving()
   #stop: (() => void) | null = null
-  #lists: Promise<void> | null = null
-  #listsAgain = false
   #typed = new Map<string, number>()
   #focus = 0
   #watched = new Map<symbol, string>()
@@ -142,10 +191,32 @@ export class ChatModel {
   /** When each person's last message came, by where they wrote it. */
   #wrote = new Map<string, number>()
   #again: ReturnType<typeof setTimeout> | undefined
+  #used = 0
+  /** Another number for each change of the preferences: what was read before one is not shown after it. */
+  #chosen = 0
   /** The person said "later" to the recovery code; the list goes on reminding them. */
   #postponed = false
+  /** Where the person is and how they read the time: the worker says "tomorrow at 9:00". */
+  #clock = { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, hour12: false }
 
-  constructor(readonly iii: ExtensionIii) {}
+  /** What is said into this device for a message. */
+  readonly recorder = new Recorder(this)
+  /** What the person's agents were given. */
+  readonly errands = new Errands(this)
+
+  constructor(readonly iii: ExtensionIii) {
+    savesDrafts((draft) => this.call<{ text: string }>('draft::set', { ...draft }))
+  }
+
+  get clock() {
+    return this.#clock
+  }
+
+  set clock(clock: { zone: string; hour12: boolean }) {
+    if (clock.zone === this.#clock.zone && clock.hour12 === this.#clock.hour12) return
+    this.#clock = clock
+    if (inside(this.#state.status)) void this.#readScheduled()
+  }
 
   get state(): State {
     return this.#state
@@ -169,6 +240,24 @@ export class ChatModel {
   onNews(listener: (event: News) => void): () => void {
     this.#news.add(listener)
     return () => this.#news.delete(listener)
+  }
+
+  /** What the person keeps for themselves changed, by its keys: for a view that shows some of it. See `touches`. */
+  onPersonal(listener: (keys: readonly string[]) => void): () => void {
+    this.#personal.add(listener)
+    return () => this.#personal.delete(listener)
+  }
+
+  /** Messages of a conversation are new or changed: for a view that shows some of them. */
+  onMessages(listener: (conversation: string) => void): () => void {
+    this.#changed.add(listener)
+    return () => this.#changed.delete(listener)
+  }
+
+  /** All that the worker says: for a view that shows messages from everywhere. */
+  onEvent(listener: (event: ChatEvent) => void): () => void {
+    this.#events.add(listener)
+    return () => this.#events.delete(listener)
   }
 
   /** Says a pane shows this conversation; the return value says it no longer does. */
@@ -208,6 +297,8 @@ export class ChatModel {
     const unobserve = this.iii.observe('chat-client::on-event', `${target}::${this.iii.browserId}`)
     const again = () => {
       if (document.visibilityState === 'visible') void this.refresh()
+      // The page may be closed next.
+      else saveDrafts()
     }
     // What was said while the connection was away was not heard.
     let away: ReturnType<typeof setTimeout> | undefined
@@ -225,6 +316,8 @@ export class ChatModel {
     })
     for (const out of load()) this.#outbox.set(out.id, out)
     document.addEventListener('visibilitychange', again)
+    const heard = { capture: true, passive: true }
+    for (const use of USES) document.addEventListener(use, this.#use, heard)
     this.#stop = () => {
       off()
       unobserve()
@@ -232,6 +325,7 @@ export class ChatModel {
       clearTimeout(away)
       clearTimeout(this.#again)
       document.removeEventListener('visibilitychange', again)
+      for (const use of USES) document.removeEventListener(use, this.#use, heard)
     }
     void this.refresh()
   }
@@ -249,6 +343,12 @@ export class ChatModel {
   async #ready(): Promise<void> {
     void this.#askCode()
     void this.#send()
+    void this.readPrefs().catch(() => {})
+    if (document.hasFocus()) this.#use()
+    void this.#readDrafts().then(saveDrafts)
+    void this.#readScheduled()
+    void this.#readEmoji()
+    void this.readKinds()
     await this.#readLists()
     const { talks, threads } = this.#state
     await Promise.all([
@@ -271,10 +371,12 @@ export class ChatModel {
   }
 
   #hear(event: ChatEvent): void {
+    for (const listener of this.#events) listener(event)
     switch (event.type) {
       case 'status': {
         const before = this.#state.status
         if (!this.#stand(event.status)) break
+        if (before?.can.things !== event.status.can.things) void this.readKinds()
         const team = (status: Status | null) =>
           `${status?.team?.id} ${status?.team?.name} ${status?.stage} ${status?.locked}`
         if (team(before) === team(event.status)) break
@@ -285,13 +387,41 @@ export class ChatModel {
         void this.#readLists()
         break
       case 'messages':
+        this.#leaving.hear(event)
         this.#take(event)
+        for (const listener of this.#changed) listener(event.conversation)
         break
       case 'reload':
+        for (const listener of this.#changed) listener(event.conversation)
         void this.#reread(event.conversation)
         for (const [id, thread] of Object.entries(this.#state.threads)) {
           if (thread.root?.conversation === event.conversation) void this.openThread(id)
         }
+        break
+      case 'people':
+        this.#know(event.people)
+        break
+      case 'personal':
+        if (inTheList(event.keys)) void this.#readConversations()
+        if (touches(event.keys, 'prefs')) void this.readPrefs().catch(() => {})
+        if (touches(event.keys, 'draft:')) void this.#readDrafts()
+        if (touches(event.keys, 'later:')) void this.#readScheduled()
+        for (const listener of this.#personal) listener(event.keys)
+        break
+      case 'emoji':
+        void this.#readEmoji()
+        break
+      case 'reminded':
+        // It is due now, though nothing was changed.
+        void this.#readConversations()
+        for (const listener of this.#personal) listener([`remind:${event.item.id}`])
+        for (const listener of this.#news) listener(event)
+        break
+      case 'voice':
+        this.recorder.hear(event)
+        break
+      case 'held':
+        void this.errands.hear(event)
         break
       case 'typing':
         this.#typing(event.thread ?? event.conversation, event.person)
@@ -300,6 +430,49 @@ export class ChatModel {
       case 'machine':
         for (const listener of this.#news) listener(event)
         break
+    }
+  }
+
+  /** They stand where they stood: neither the lists are read again for it, nor does anybody come or go. */
+  #know(people: readonly Person[]): void {
+    const now = new Map(people.map((p) => [p.name, p]))
+    this.#set({ people: this.#state.people.map((p) => now.get(p.name) ?? p) })
+  }
+
+  /** The person is here: whoever moves, types or scrolls in this tab, where the chat tells them of messages. */
+  #use = (): void => {
+    const now = Date.now()
+    const { status } = this.#state
+    if (now - this.#used < USED_EVERY || !inside(status) || onlyLooks(status)) return
+    this.#used = now
+    const { timeZone: zone } = Intl.DateTimeFormat().resolvedOptions()
+    void this.call('presence::set', { zone }).catch(() => {})
+  }
+
+  readPrefs = async (): Promise<void> => {
+    const turn = this.#turn
+    const chosen = this.#chosen
+    const prefs = await this.call<Prefs>('prefs::get')
+    if (turn === this.#turn && chosen === this.#chosen) this.#set({ prefs })
+  }
+
+  /** Shown at once. What could not be kept goes back to what it was, and whoever changed it says why. */
+  async setPrefs(change: Partial<Prefs>): Promise<void> {
+    const turn = this.#turn
+    const chosen = ++this.#chosen
+    const { prefs } = this.#state
+    if (prefs) this.#set({ prefs: { ...prefs, ...change } })
+    const last = () => turn === this.#turn && chosen === this.#chosen
+    try {
+      const kept = await this.call<Prefs>('prefs::set', { ...change })
+      if (last()) this.#set({ prefs: kept })
+    } catch (error) {
+      if (last()) {
+        this.#set({ prefs })
+        // One before this may have been kept meanwhile.
+        void this.readPrefs().catch(() => {})
+      }
+      throw error
     }
   }
 
@@ -316,12 +489,21 @@ export class ChatModel {
     this.#postponed = false
     this.#set({
       conversations: null,
+      sections: [],
+      activity: 0,
+      due: 0,
       people: [],
+      prefs: null,
       machines: [],
       waiting: [],
       talks: {},
       threads: {},
       mine: [],
+      begun: [],
+      scheduled: [],
+      out: [],
+      kinds: [],
+      emoji: [],
       typing: {},
       recovery: null,
     })
@@ -331,32 +513,97 @@ export class ChatModel {
   onForget: (() => void) | null = null
 
   /** Conversations, people and machines, once for any number of changes in a row. */
-  #readLists(): Promise<void> {
-    if (this.#lists) {
-      this.#listsAgain = true
-      return this.#lists
+  #conversations = lastWins(() =>
+    this.call<Pick<State, 'sections' | 'level' | 'activity' | 'due'> & { conversations: Conversation[] }>(
+      'conversation::list',
+    ),
+  )
+
+  #readLists = oneAtATime(() =>
+    this.#show(async () => {
+      const [conversations, people, machines, { threads }] = await Promise.all([
+        this.#conversations(),
+        this.call<{ people: Person[] }>('person::list'),
+        this.call<{ machines: Machine[]; waiting: Ask[] }>('machine::list'),
+        this.call<{ threads: ThreadItem[] }>('thread::list'),
+      ])
+      paint(people.people)
+      return { ...conversations, ...people, ...machines, mine: threads }
+    }),
+  )
+
+  /** Only what the person changes of their own list: a star does not make every pane read everything. */
+  #readConversations = oneAtATime(() => this.#show(async () => ({ ...(await this.#conversations()) })))
+
+  #readDrafts = oneAtATime(() =>
+    this.#beside(async () => {
+      const since = readingDrafts()
+      const { drafts } = await this.call<{ drafts: DraftItem[] }>('draft::list')
+      return () => {
+        takeDrafts(drafts, since)
+        return { begun: drafts }
+      }
+    }),
+  )
+
+  #readScheduled = oneAtATime(() =>
+    this.#beside(async () => {
+      const { scheduled } = await this.call<{ scheduled: Scheduled[] }>('schedule::list', { ...this.#clock })
+      return () => ({ scheduled })
+    }),
+  )
+
+  #readEmoji = oneAtATime(() =>
+    this.#beside(async () => {
+      const { emoji } = await this.call<{ emoji: TeamEmoji[] }>('emoji::list')
+      return () => ({ emoji })
+    }),
+  )
+
+  /** The page asks when it knows of another worker, and when the person looks at what there is. */
+  readKinds = oneAtATime(() =>
+    this.#beside(async () => {
+      if (!this.#state.status?.can.things) return () => ({ kinds: [] })
+      const { kinds } = await this.call<{ kinds: ThingKind[] }>('thing::kinds')
+      return () => ({ kinds })
+    }),
+  )
+
+  /** Reads what the chat goes on without: when it fails, what was there stays, and the next event asks again. */
+  async #beside(read: () => Promise<() => Partial<State>>): Promise<void> {
+    const turn = this.#turn
+    try {
+      const found = await read()
+      if (turn === this.#turn) this.#set(found())
+    } catch {
+      // As said above.
     }
-    const read = async () => {
-      do {
-        this.#listsAgain = false
-        const turn = this.#turn
-        try {
-          const [conversations, people, machines, { threads }] = await Promise.all([
-            this.call<{ conversations: Conversation[] }>('conversation::list'),
-            this.call<{ people: Person[] }>('person::list'),
-            this.call<{ machines: Machine[]; waiting: Ask[] }>('machine::list'),
-            this.call<{ threads: ThreadItem[] }>('thread::list'),
-          ])
-          if (turn === this.#turn) this.#set({ ...conversations, ...people, ...machines, mine: threads })
-        } catch (error) {
-          if (turn === this.#turn && errorCode(error) !== 'NOT_READY') this.#set({ problem: say(error) })
-        }
-      } while (this.#listsAgain)
+  }
+
+  /** Shows what was read, unless the team is another by then. */
+  async #show(read: () => Promise<Partial<State>>): Promise<void> {
+    const turn = this.#turn
+    try {
+      const found = await read()
+      if (turn === this.#turn) this.#list(found)
+    } catch (error) {
+      if (turn === this.#turn && errorCode(error) !== 'NOT_READY') this.#set({ problem: say(error) })
     }
-    this.#lists = read().finally(() => {
-      this.#lists = null
-    })
-    return this.#lists
+  }
+
+  #list(found: Partial<State>): void {
+    const { conversations: before, out, begun } = this.#state
+    const now = found.conversations
+    this.#set(before && now ? { ...found, out: takenOut(out, before, now, this.#leaving) } : found)
+    // Whether a draft can still be sent changed with it, and nobody says so.
+    const here = new Set(now?.map((c) => c.id))
+    if (now && begun.some((d) => !!d.gone === here.has(d.conversation))) void this.#readDrafts()
+  }
+
+  /** They have seen that they are not in it any more. */
+  toldOut(id: string): void {
+    const { out } = this.#state
+    if (out.some((c) => c.id === id)) this.#set({ out: out.filter((c) => c.id !== id) })
   }
 
   #take(event: Extract<ChatEvent, { type: 'messages' }>): void {
@@ -436,7 +683,20 @@ export class ChatModel {
     await this.#read(id, {})
   }
 
-  async #read(id: string, where: Record<string, unknown>, focus: Talk['focus'] = null): Promise<void> {
+  /** From a day on: at the first message since then, or at the last one when nothing came after it. */
+  since = async (id: string, at: number): Promise<void> => {
+    this.#talk(id, { newAfter: this.conversation(id)?.seen ?? 0 })
+    await this.#read(id, { at }, ({ messages }) => {
+      const first = messages.find((m) => m.at >= at) ?? messages.at(-1)
+      return first ? { id: first.id, n: ++this.#focus } : null
+    })
+  }
+
+  async #read(
+    id: string,
+    where: Record<string, unknown>,
+    focus: Talk['focus'] | ((page: MessagePage) => Talk['focus']) = null,
+  ): Promise<void> {
     const shown = () => this.#state.talks[id]?.messages ?? []
     const before = shown()
     const turn = this.#turn
@@ -444,14 +704,17 @@ export class ChatModel {
       const page = await this.call<MessagePage>('message::list', { conversation: id, limit: PAGE, ...where })
       if (turn !== this.#turn) return
       const toEnd = () =>
-        this.#withOutbox(withNewer(page.messages, before, shown()), (o) => o.conversation === id && !o.thread)
+        this.#withOutbox(
+          withNewer(page.messages, before, shown()),
+          (o) => o.conversation === id && (!o.thread || !!o.also),
+        )
       this.#talk(id, {
         messages: page.more_after ? page.messages : toEnd(),
         moreBefore: page.more_before,
         moreAfter: page.more_after,
         loading: false,
         error: null,
-        focus,
+        focus: typeof focus === 'function' ? focus(page) : focus,
       })
     } catch (error) {
       if (turn === this.#turn) this.#talk(id, { loading: false, error: say(error) })
@@ -597,9 +860,29 @@ export class ChatModel {
   }
 
   /** Takes a message in at once, whatever the connection does; it leaves in the order it was written. */
-  send(content: { conversation: string; thread: string | null; text: string; files: FileInfo[] }): void {
+  send(content: {
+    conversation: string
+    thread: string | null
+    also?: boolean
+    text: string
+    files: FileInfo[]
+    ask?: Asking
+    things?: readonly Thing[]
+    voice?: Spoken
+  }): void {
     this.#put({ ...content, id: uuid(), as: this.#as(), at: Date.now() })
     void this.#send()
+  }
+
+  /** Chooses in a question, or takes it back. What came of it is on screen when this is done. */
+  async answer(m: Message, { option, on, number }: Press): Promise<void> {
+    const { message } = await this.call<{ message: Message | null }>('message::answer', {
+      message: m.id,
+      option,
+      on,
+      ...(on && number !== undefined ? { number } : {}),
+    })
+    if (message) this.#take({ type: 'messages', conversation: m.conversation, messages: [message], gone: [] })
   }
 
   #put(out: Outbound): void {
@@ -623,7 +906,7 @@ export class ChatModel {
     for (;;) {
       const out = [...this.#outbox.values()].find((o) => !o.error && o.as === this.#as())
       if (!out) break
-      const { id, conversation, thread, text } = out
+      const { id, conversation, thread, also, text, ask, things, voice } = out
       const files = out.files.map((f) => f.id)
       try {
         const { message } = await this.call<{ message: Message | null }>('message::send', {
@@ -632,6 +915,10 @@ export class ChatModel {
           text,
           files,
           ...(thread ? { thread } : {}),
+          ...(also ? { also } : {}),
+          ...(ask ? { ask } : {}),
+          ...(things?.length ? { things } : {}),
+          ...(voice ? { voice } : {}),
         })
         this.#taken(id)
         this.#take({ type: 'messages', conversation, messages: message ? [message] : [], gone: message ? [] : [id] })
@@ -707,6 +994,10 @@ export function waitingFor(state: State): number {
   )
   return talks + unreadThreads(state.mine)
 }
+
+/** The conversations with something new, as the view of them has them. */
+export const unreadTalks = (state: State): number =>
+  (state.conversations ?? []).filter((c) => c.member && !c.muted && c.unread > 0).length
 
 export const unreadThreads = (mine: readonly ThreadItem[]): number =>
   mine.reduce((sum, t) => sum + (t.muted ? 0 : (t.message.replies?.unread ?? 0)), 0)

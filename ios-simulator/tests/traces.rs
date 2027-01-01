@@ -178,6 +178,13 @@ async fn no_payload_goes_to_the_traces() {
         ("type", json!(TYPED)),
         ("key", json!(TYPED)),
         ("key", json!({ "udid": on, "keys": [TYPED] })),
+        // Not in the worker's list: only the switch for the whole worker keeps
+        // its address out of the traces.
+        (
+            "open-url",
+            json!({ "udid": "00000000-0000-4000-8000-0000000000BB",
+                "url": format!("https://example.test/?code={TYPED}") }),
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -198,8 +205,16 @@ async fn no_payload_goes_to_the_traces() {
         .await;
         refused.push(answer["error"]["message"].as_str().unwrap().to_string());
     }
-    let spans = ["execute ios-simulator::type", "execute ios-simulator::key"];
-    let all_ended = || spans.iter().all(|span| ended(&wire, span) >= 2);
+    let spans = [
+        ("execute ios-simulator::type", 2),
+        ("execute ios-simulator::key", 2),
+        ("execute ios-simulator::open-url", 1),
+    ];
+    let all_ended = || {
+        spans
+            .iter()
+            .all(|(span, calls)| ended(&wire, span) >= *calls)
+    };
     for _ in 0..1200 {
         if all_ended() {
             break;

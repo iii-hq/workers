@@ -192,9 +192,10 @@ export function BranchPage({
         </div>
       )}
       {form ? (
-        // Keys typed in the form stay out of the menu's typeahead.
+        // Keys typed in the form stay out of the menu's typeahead. Each form is a new
+        // one: what is typed or being written in one never moves into another.
         // biome-ignore lint/a11y/noStaticElementInteractions: only keeps typing inside the form
-        <div className="shui-wt-menu-create" onKeyDown={(event) => event.key !== 'Escape' && event.stopPropagation()}>
+        <div key={form} className="shui-wt-menu-create" onKeyDown={(event) => event.key !== 'Escape' && event.stopPropagation()}>
           {form === 'rename' ? (
             <BranchNameForm
               initial={name}

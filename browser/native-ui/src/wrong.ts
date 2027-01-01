@@ -6,7 +6,7 @@
 
 import { hostOf } from './address'
 import type { Wrong, WrongDetail } from './api'
-import { MOST_URL, quoted, short } from './format'
+import { addressOf, quoted } from './format'
 
 /** A file's name, for whoever made the page; the path whole where it ends in none. Empty: it is the site's first page. */
 const fileOf = (path = ''): string => {
@@ -120,5 +120,5 @@ export function toFix(url: string, tab: string, rows: readonly Wrong[], count: n
     return `- ${[title, sub, request, answer, at, quoted(w.text ?? '')].filter(Boolean).join(' · ')}`
   })
   if (count > lines.length) lines.push(`- and ${count - lines.length} more`)
-  return `${counted(count)} on ${short(url, MOST_URL)} (browser tab ${tab}):\n\n${lines.join('\n')}\n\nFind out why, and fix it.`
+  return `${counted(count)} on ${quoted(addressOf(url))} (browser tab ${tab}):\n\n${lines.join('\n')}\n\nFind out why, and fix it.`
 }
