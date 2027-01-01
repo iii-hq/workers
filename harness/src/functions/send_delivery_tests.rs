@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 
 #[path = "send_held_tests.rs"]
 mod held;
+#[path = "send_line_tests.rs"]
+mod line;
 #[path = "send_sender_tests.rs"]
 mod sender;
 #[path = "stop_stopper_tests.rs"]
@@ -69,6 +71,8 @@ struct Data {
     connection: Option<&'static str>,
     /// The titles `session::get` answers, by session.
     titles: BTreeMap<String, String>,
+    /// The person's own `system-prompts/default`; unset, the directory has none.
+    stored_prompt: Option<&'static str>,
     /// What happens elsewhere while the next call of this function is on its way.
     meanwhile: Option<(&'static str, Meanwhile)>,
 }
@@ -282,6 +286,11 @@ impl Data {
                 "worker": {"name": p["name"], "namespace": "default", "id": self.connection},
                 "functions": [{"function_id": crate::functions::SEND_ID, "namespace": "default"}]})),
             "engine::workers::register" => Ok(json!({"success":true})),
+            "engine::functions::list" if self.stored_prompt.is_some() => {
+                Ok(json!({"functions":[{"function_id": p["prefix"]}]}))
+            }
+            "directory::system-prompts::list" => Ok(json!({"prompts":[{"name":"default"}]})),
+            "directory::system-prompts::get" => Ok(json!({"body":self.stored_prompt})),
             "engine::functions::list" => Ok(json!({"functions":[]})),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
             // No approval-gate on this stack.

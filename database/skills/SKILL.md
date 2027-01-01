@@ -31,7 +31,10 @@ Each configured connection has a name; pass it as `db` on every call.
 3. `database::query {db, sql, params?, max_rows?}` — reads. Pass `max_rows`
    (e.g. 100) for exploratory queries: the result says `truncated: true` when
    more rows existed, and the SQL is never rewritten. `elapsed_ms` is the
-   statement's time.
+   statement's time. When the rows are what the person asked for, add
+   `show: { title: "Orders by country" }`: the conversation shows them as bars
+   (a name and a number, 8 rows at most) or as a small table (8 rows, 4
+   columns), so select for that. Leave it out for your own reading.
 4. `database::execute {db, sql, params?}` — writes.
 
 A chat may mention a connection as `@database(id="shop")`: that is the

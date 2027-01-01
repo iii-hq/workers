@@ -3,10 +3,11 @@ import * as Ui from '@iii-dev/native-ui'
 
 const { Column, createList, defineApp, Text } = Ui
 const rows = createList({ key: 'id', items: [{ id: 'a' }] })
-/** What the two that show a list can't be without. */
+/** What those that show a list can't be without. */
 const NEEDS: Record<string, object> = {
   List: { source: rows, children: () => <Text>One</Text> },
   DataGrid: { source: rows, columns: [{ id: 'id', title: 'Id' }] },
+  Mosaic: { source: rows, piece: () => <Text>One</Text> },
 }
 const Made = (props: { name: string }) => {
   const Component = (Ui as unknown as Record<string, typeof Column>)[props.name]
