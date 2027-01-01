@@ -4,6 +4,17 @@
 
 ### Added
 
+- **Speech presets, and one record for who reads and transcribes each language.**
+  A preset is a named voice with the ones to try after it. `voice::speak` reads
+  with the preset of the text's language, or the one named in `preset`; an
+  explicit `voice` bypasses presets. A preset can send text to a provider even
+  when a local voice reads by default: `local_only: true` refuses that. The
+  record has a configuration entry of its own. `voice::settings::get` / `set` and
+  `voice::presets::list` / `get` / `set` / `remove` read and change it, and
+  `voice::on-settings-changed` says when it did.
+- **The voice page has a Voices section** for that record: presets with a Preview,
+  the preset of each language, and the default speed. A Preview sends its sample
+  to the preset's providers, which may charge for it.
 - **`voice::cleanup`: the clean-up of a dictation, for a text an app already
   has.** It takes `text`, and `hints`, `agreed` and `cleanup` as
   `voice::dictation::stop` does, and answers `text`, `raw_text`, `cleanup_model`,
@@ -154,6 +165,16 @@
 - **Models are not downloaded or removed by a step** of `fp::pipe` or
   `fp::batch`: call `voice::models::download` and `voice::models::remove` by
   themselves.
+- **A missing or invalid `--config` file stops the start** while the speech
+  record does not exist yet. It was a warning, and the file was ignored. Fix the
+  file or remove the option before the first upgrade.
+- **Voice chat pins the router provider** shown when you turn it on.
+  For an empty or bare model ID, Voice asks `router::speech::target` who would read.
+  It checks the catalog itself only on older routers without that function.
+  An empty model keeps the provider's default. A bare ID needs a single
+  provider. If Voice cannot identify one, the button says why it is disabled.
+  Choose `provider::model` or read manually. Automatic presets need a worker
+  voice and qualified models for every reachable attempt, including fallbacks.
 
 ### Fixed
 

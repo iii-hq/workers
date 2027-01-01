@@ -289,7 +289,8 @@ Credentials stay with the workers that hold them. Refused are
 `storage::{test,save,delete,get}Bucket`, `voice::choices::{check,set,remove}`,
 `identity::*` but `identity::team::get` and `identity::servers::list`, `identity-*`,
 `mesh::join::*`, and the value of a worker's settings, which may hold a key as it is
-(`configuration::{get,set,register,ensure,migrate}`). Queries, objects, models and
+(`configuration::{get,set,register,ensure,migrate}`, `voice::settings::*` and
+`voice::presets::*`). Queries, objects, models and
 the settings' names and schemas (`configuration::{list,schema}`) are not.
 
 What calls a function it is given with its own worker's authority is refused

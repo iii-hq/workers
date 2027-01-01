@@ -403,6 +403,10 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "home::state::",
             // A call that is charged by the minute, and the person's yes to it.
             "voice::talk::",
+            // Voice's settings, which hold what goes to a provider as it is:
+            // who gets the text that is read aloud, and what is recorded.
+            "voice::settings::",
+            "voice::presets::",
             "provider-openai-codex::state::",
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.

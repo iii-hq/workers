@@ -277,6 +277,13 @@ impl Seen {
                     ("router::talk", Some(why)) => {
                         answer["error"] = json!({ "code": "invocation_failed", "message": why });
                     }
+                    ("configuration::get", _)
+                        if frame["data"]["id"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("voice-speech-")) =>
+                    {
+                        answer["result"] = json!({ "value": { "speech": {} } });
+                    }
                     _ => answer["result"] = self.answer(id),
                 }
                 frame["invocation_id"].is_string().then_some(answer)
@@ -385,6 +392,7 @@ async fn voice() -> (Engine, Worker, tempfile::TempDir) {
     let engine = Engine::start().await;
     let worker = Command::new(env!("CARGO_BIN_EXE_voice"))
         .env("III_URL", &engine.url)
+        .env_remove("III_CONFIG_NAME")
         .env("OTEL_ENABLED", "false")
         .env("NO_PROXY", "127.0.0.1")
         .env("HOME", dir.path())

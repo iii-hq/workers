@@ -52,6 +52,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "router::kinds",
             "router::embed",
             "router::embed::providers",
+            "router::speech::target",
             "router::transcribe",
             "router::transcribe_live",
             "router::talk",

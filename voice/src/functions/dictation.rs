@@ -63,6 +63,9 @@ pub struct StartRequest {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct StartResponse {
     pub session_id: String,
+    /// The live model and, after `+`, the second-pass model this session
+    /// asks for (`router` when the router picks). `stop` returns what the
+    /// router answered with.
     pub model: String,
     pub sample_rate: u32,
     /// `false`: no partial events, only a final one per sentence, once its
@@ -87,6 +90,7 @@ pub async fn start(state: &AppState, req: StartRequest) -> Result<StartResponse,
         .refuse_paid_step(START_ID, &cfg, Side::Listening)
         .await?;
     let agreed = Agreed::from(req.agreed);
+    let cfg = crate::session::listening_route(cfg, language.as_deref(), &agreed);
     let cfg = agreed_to(state, cfg, Side::Listening, &agreed).await?;
     let step = by_a_step(&state.steps);
     let output = req.output_function_id;
@@ -168,6 +172,10 @@ pub struct StopResponse {
     pub text: String,
     pub segments: Vec<Segment>,
     pub duration_secs: f32,
+    /// On the `router` backend, each `provider::model` the router reported
+    /// for this session's second passes. Absent when none answered with text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub final_models: Vec<String>,
     /// The recognizer's text before the clean-up pass; absent when the pass
     /// did not run or did not change anything.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -198,6 +206,7 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
     let reason = if req.discard { "discarded" } else { "stopped" };
     let Written {
         transcript,
+        final_models,
         error,
         problem,
         mut leave,
@@ -220,6 +229,7 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
         text: cleaned.text,
         segments: transcript.segments,
         duration_secs: transcript.duration_secs,
+        final_models,
         raw_text: cleaned.raw_text,
         cleanup_model: cleaned.cleanup_model,
         cleanup_error: cleaned.cleanup_error,

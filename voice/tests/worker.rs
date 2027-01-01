@@ -44,18 +44,20 @@ async fn soon(what: &str, it: impl Fn() -> bool) {
 
 impl Worker {
     async fn start(settings: Value) -> Self {
-        Self::start_by(None, settings).await
+        Self::start_by(None, settings, None).await
     }
 
     /// `stack`: the namespace of the Compose that starts it.
-    async fn start_by(stack: Option<&str>, mut settings: Value) -> Self {
+    async fn start_by(stack: Option<&str>, mut settings: Value, edit: Option<Value>) -> Self {
         let models = tempfile::tempdir().unwrap();
         settings["models_dir"] = json!(models.path());
         let (bus, url) = Bus::start(settings).await;
+        *bus.speech_at_activation.lock().unwrap() = edit;
         bus.answer("engine::workers::list", json!({ "workers": [] }));
         bus.answer("engine::functions::list", json!({ "functions": [] }));
         let process = Command::new(env!("CARGO_BIN_EXE_voice"))
             .env("III_URL", url)
+            .env_remove("III_CONFIG_NAME")
             .env("OTEL_ENABLED", "false")
             .env("NO_PROXY", "127.0.0.1")
             .env_remove("III_COMPOSE_NAMESPACE")
@@ -107,6 +109,25 @@ impl Worker {
     }
 }
 
+#[tokio::test]
+async fn a_speech_edit_before_observer_activation_is_read_without_an_event() {
+    let edit = json!({"version": 2, "speed": 1.5});
+    let worker = Worker::start_by(None, json!({}), Some(edit)).await;
+    for _ in 0..50 {
+        let reply = worker
+            .bus
+            .call_as(Value::Null, "voice::settings::get", json!({}))
+            .await;
+        assert!(reply["error"].is_null(), "{reply}");
+        if reply["result"]["version"] == 2 {
+            assert_eq!(reply["result"]["speed"], 1.5);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the edit made before observation never reached Voice");
+}
+
 /// An engine keeps the settings and not their schema, and refuses every change
 /// until the worker brings it again.
 #[tokio::test]
@@ -120,8 +141,8 @@ async fn the_settings_can_be_saved_after_the_engine_alone_started_again() {
     worker.bus.draws("voice::on-choice");
     worker.bus.start_again();
     worker.bus.configuration.lock().unwrap()["stt"] = json!({ "backend": "off" });
-    soon("the schema", || {
-        worker.bus.asked("configuration::ensure").len() == 2
+    soon("both schemas", || {
+        worker.bus.asked("configuration::ensure").len() == 4
     })
     .await;
     worker.is_up().await;
@@ -146,7 +167,17 @@ async fn the_settings_can_be_saved_after_the_engine_alone_started_again() {
     assert!(saved["error"].is_null(), "{saved}");
     // Once for each return.
     tokio::time::sleep(Duration::from_millis(1_200)).await;
-    assert_eq!(worker.bus.asked("configuration::ensure").len(), 2);
+    let schemas = worker.bus.asked("configuration::ensure");
+    assert_eq!(schemas.len(), 4);
+    assert_eq!(schemas[0]["id"], "voice");
+    assert!(
+        schemas[1]["id"]
+            .as_str()
+            .unwrap()
+            .starts_with("voice-speech-")
+    );
+    assert_eq!(schemas[0]["id"], schemas[2]["id"]);
+    assert_eq!(schemas[1]["id"], schemas[3]["id"]);
 }
 
 /// A step of fp may not spend or change anything here, and its connection may
@@ -261,7 +292,7 @@ async fn a_worker_that_comes_while_a_list_is_read_is_told_of() {
 async fn a_speech_worker_restarts(state: Option<&str>) {
     let reads = json!({ "backend": "router", "router": { "model": "elevenlabs::eleven_v3" } });
     let stack = state.map(|_| "stack");
-    let worker = Worker::start_by(stack, json!({ "tts": reads })).await;
+    let worker = Worker::start_by(stack, json!({ "tts": reads }), None).await;
     let bus = &worker.bus;
     let known = json!({ "id": "elevenlabs", "display_name": "ElevenLabs", "configured": true });
     bus.answer("router::provider::list", json!({ "providers": [known] }));

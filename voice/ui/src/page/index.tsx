@@ -1,6 +1,6 @@
 /**
  * The voice page (page `voice`): the standard page chrome with a section
- * sidebar (Setup, Overview, Dictate, Transcribe, Models, Read aloud) over one
+ * sidebar (Setup, Overview, Dictate, Transcribe, Models, Read aloud, Voices) over one
  * `voice::doctor` snapshot that every section reads. The header refreshes
  * the snapshot; notices and errors land as status panels above the section.
  * A `panelContext` (`{ action: 'dictate' | 'transcribe' }` of a palette
@@ -22,13 +22,25 @@ import {
   WorkerConfigurationDialog,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Activity, AudioLines, FileMusic, Layers, type LucideIcon, Mic, RefreshCw, Volume2 } from '@iii-workers/icons'
+import {
+  Activity,
+  AudioLines,
+  FileMusic,
+  Layers,
+  type LucideIcon,
+  Mic,
+  RefreshCw,
+  UserRound,
+  Volume2,
+} from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { optionOf, useChoices } from '../lib/choices'
+import { useChoices, whoSpeaks } from '../lib/choices'
 import { dictationList, doctor, modelsList } from '../lib/client'
 import type { DictationController } from '../lib/dictation'
 import { useDictation } from '../lib/dictation'
 import { useModelProgress } from '../lib/progress'
+import { readingRoute } from '../lib/reading-route'
+import { useSettingsChanged } from '../lib/settings-events'
 import type { DictationListEntry, DoctorResponse, ModelsListResponse } from '../lib/types'
 import { ChoiceSection } from './ChoiceSection'
 import { DictateSection } from './DictateSection'
@@ -39,8 +51,9 @@ import { SectionNav } from '../ui/section-nav'
 import { SetupSection } from './SetupSection'
 import { LoadingRows } from './shared'
 import { TranscribeSection } from './TranscribeSection'
+import { VoicesSection } from './VoicesSection'
 
-type SectionId = 'overview' | 'setup' | 'dictate' | 'transcribe' | 'models' | 'speak'
+type SectionId = 'overview' | 'setup' | 'dictate' | 'transcribe' | 'models' | 'speak' | 'voices'
 
 const SECTIONS: { id: SectionId; label: string; icon: LucideIcon }[] = [
   { id: 'setup', label: 'Setup', icon: AudioLines },
@@ -49,6 +62,7 @@ const SECTIONS: { id: SectionId; label: string; icon: LucideIcon }[] = [
   { id: 'transcribe', label: 'Transcribe', icon: FileMusic },
   { id: 'models', label: 'Models', icon: Layers },
   { id: 'speak', label: 'Read aloud', icon: Volume2 },
+  { id: 'voices', label: 'Voices', icon: UserRound },
 ]
 
 export function VoicePage({
@@ -67,6 +81,7 @@ export function VoicePage({
   const [notice, setNotice] = useState<Notice>(null)
   const [configuring, setConfiguring] = useState<'voice' | 'llm-router' | null>(null)
   const [focusTranscribe, setFocusTranscribe] = useState(0)
+  const [refreshSignal, setRefreshSignal] = useState(0)
   const [autoDictate, setAutoDictate] = useState(0)
   const appliedContextRef = useRef(0)
   const { state: dictation } = useDictation(controller)
@@ -80,19 +95,20 @@ export function VoicePage({
   const section = selectedSection ?? 'setup'
   const listening = dictation.status === 'listening' || dictation.status === 'starting'
 
+  const latestRefresh = useRef(0)
   const refresh = useCallback(async () => {
-    setRefreshing(true)
+    const request = ++latestRefresh.current
     try {
       const [nextReport, nextSessions] = await Promise.all([doctor(host.iii), dictationList(host.iii)])
+      if (request !== latestRefresh.current) return
       setReport(nextReport)
       setSessions(nextSessions.sessions)
       setReportError(null)
       // Dictation always uses a local live model, even with a remote final pass.
-      setModels(await modelsList(host.iii))
+      const nextModels = await modelsList(host.iii)
+      if (request === latestRefresh.current) setModels(nextModels)
     } catch (err) {
-      setReportError(errorMessage(err))
-    } finally {
-      setRefreshing(false)
+      if (request === latestRefresh.current) setReportError(errorMessage(err))
     }
   }, [host])
 
@@ -104,9 +120,23 @@ export function VoicePage({
     if (dictation.status === 'idle' || dictation.status === 'listening') void refresh()
   }, [dictation.status, refresh])
 
+  useSettingsChanged(host, (choice) => {
+    void refresh()
+    // The choices follow their own event; the rest, and a connection that came back, they do not hear of.
+    if (!choice) void refreshChoices(true)
+  }, true, report !== null && !readingRoute(report.tts).canSpeak)
+
   const choiceChanged = useCallback(async () => {
     await Promise.all([refresh(), refreshChoices()])
   }, [refresh, refreshChoices])
+
+  // A background recheck can start on pointerdown. Only the button's
+  // own click may disable it, or the click that follows can be lost.
+  const refreshPage = () => {
+    setRefreshSignal((n) => n + 1)
+    setRefreshing(true)
+    void choiceChanged().finally(() => setRefreshing(false))
+  }
 
   const onProgressDone = useCallback(() => {
     void refresh()
@@ -132,18 +162,7 @@ export function VoicePage({
     }
   }, [panelContext])
 
-  // Who listens and who reads aloud, by the names of the choices.
-  const description = useMemo(() => {
-    if (!choices) return 'Speech to text and text to speech'
-    const { listening: hears, reading } = choices
-    const listens = optionOf(hears, hears.chosen)
-    const reads = optionOf(reading, reading.chosen)
-    if (!listens && !reads) return 'Not set up yet'
-    return [
-      listens ? (listens.kind === 'off' ? 'Listening off' : `${listens.name} listens`) : 'Nobody listens yet',
-      reads ? (reads.kind === 'off' ? 'reading aloud off' : `${reads.name} reads aloud`) : 'nobody reads aloud yet',
-    ].join(' · ')
-  }, [choices])
+  const description = useMemo(() => whoSpeaks(choices, report), [choices, report])
 
   const sectionMeta = (id: SectionId) => {
     switch (id) {
@@ -159,13 +178,17 @@ export function VoicePage({
         return models ? (
           <span className="voice-nav-count">{models.models.filter((m) => m.installed).length}</span>
         ) : null
-      case 'speak':
-        return report && !report.tts.available && report.tts.backend !== 'off' ? (
+      case 'speak': {
+        const state = report ? readingRoute(report.tts).state : 'ready'
+        return state === 'blocked' || state === 'partial' ? (
           <>
             <StatusDot tone="warn" />
-            <span className="voice-sr-only">engine not ready</span>
+            <span className="voice-sr-only">
+              {state === 'blocked' ? 'engine not ready' : 'some playback routes are unavailable or unverified'}
+            </span>
           </>
         ) : null
+      }
       default:
         return null
     }
@@ -229,6 +252,8 @@ export function VoicePage({
         )
       case 'speak':
         return <ReadAloudSection host={host} report={report} />
+      case 'voices':
+        return <VoicesSection host={host} onNotice={setNotice} refreshSignal={refreshSignal} />
       default:
         return null
     }
@@ -241,7 +266,7 @@ export function VoicePage({
         title="Voice"
         description={description}
         actions={
-          <IconButton label="Refresh" variant="ghost" disabled={refreshing} onClick={() => void choiceChanged()}>
+          <IconButton label="Refresh" variant="ghost" disabled={refreshing} onClick={refreshPage}>
             <RefreshCw className={refreshing ? host.uiClasses.spin : undefined} />
           </IconButton>
         }

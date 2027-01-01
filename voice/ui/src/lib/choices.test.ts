@@ -14,9 +14,10 @@ import {
   takes,
   type SideChoices,
   voiceGroups,
+  whoSpeaks,
   withProgress,
 } from './choices'
-import type { ExtensionIii } from './types'
+import type { DoctorResponse, ExtensionIii } from './types'
 
 const live = {
   id: 'engine:live', name: 'On this engine', says: 'Shows English words as you speak.', ready: false, download_bytes: 44,
@@ -182,4 +183,29 @@ it("puts the person's own voices first", () => {
     { label: 'Your voices', options: [{ value: '2', label: 'Mira', description: 'Calm · Portuguese, English' }] },
     { label: 'Demo voices', options: [{ value: '1', label: 'Milo', description: 'male · English, not a tag' }] },
   ])
+})
+
+describe('what the speech settings put before a choice', () => {
+  const side = (option: Choice): SideChoices => ({ chosen: option.id, ready: true, options: [option] })
+  const piper: Choice = {
+    id: 'engine:piper', kind: 'engine', name: 'Piper', about: '', ready: true, needs: [],
+    goes_to: { place: 'engine', name: 'This engine', says: 'The text read aloud stays on your engine.' },
+  }
+  const choices = { listening: side(service), reading: side(piper), memory: { unload_after_minutes: 5, loaded: [] } }
+  const report = (stt: object, tts: object) => ({ stt, tts }) as unknown as DoctorResponse
+  const presets = { languages: 1, available: true }
+
+  it('names the presets ahead of the choice, and only while reading aloud is on', () => {
+    const local = { backend: 'local', model: 'a' }
+    expect(whoSpeaks(choices, report(local, { backend: 'piper' }))).toBe('Demo listens · Piper reads aloud')
+    expect(whoSpeaks(choices, report(local, { backend: 'piper', presets })))
+      .toBe('Demo listens · language presets read first, else Piper reads aloud')
+    expect(whoSpeaks(choices, report(local, { backend: 'off', presets }))).not.toContain('presets')
+  })
+
+  it('names the model a language listens with in place of the chosen one', () => {
+    const stt = { backend: 'router', model: 'demo::demo-1', dictation_model: 'other::pt-1' }
+    expect(whoSpeaks(choices, report(stt, { backend: 'piper' }))).toBe('other::pt-1 listens · Piper reads aloud')
+    expect(whoSpeaks(choices, report({ ...stt, dictation_model: stt.model }, { backend: 'piper' }))).toContain('Demo listens')
+  })
 })

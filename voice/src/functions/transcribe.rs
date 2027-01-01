@@ -51,7 +51,9 @@ pub struct Response {
 pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> {
     let cfg = state.cfg.read().await.clone();
     state.refuse_paid_step(ID, &cfg, Side::Listening).await?;
-    let cfg = agreed_to(state, cfg, Side::Listening, &req.agreed.into()).await?;
+    let agreed = req.agreed.into();
+    let cfg = crate::session::listening_route(cfg, req.language.as_deref(), &agreed);
+    let cfg = agreed_to(state, cfg, Side::Listening, &agreed).await?;
     let bytes = match (req.path.as_deref(), req.audio_base64.as_deref()) {
         (Some(_), Some(_)) => {
             return Err("pass either path or audio_base64, not both".to_string());

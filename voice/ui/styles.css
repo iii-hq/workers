@@ -676,6 +676,54 @@
   max-width: 28rem;
 }
 
+/* ── voices ──────────────────────────────────────────────────────────── */
+
+/* A preset's voices, one row each: model, voice, where it renders, then
+   the order and remove controls; one column in a narrow pane. */
+[data-iii-ui='voice'] .voice-chain-editor {
+  container: voice-chain / inline-size;
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+[data-iii-ui='voice'] .voice-chain {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-iii-ui='voice'] .voice-chain-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 12rem) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+[data-iii-ui='voice'] .voice-chain-entry .voice-select {
+  min-width: 0;
+  width: 100%;
+}
+
+[data-iii-ui='voice'] .voice-chain-note {
+  grid-column: 1 / -1;
+}
+
+@container voice-chain (max-width: 40rem) {
+  [data-iii-ui='voice'] .voice-chain-entry {
+    grid-template-columns: minmax(0, 1fr);
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--voice-line);
+  }
+}
+
+[data-iii-ui='voice'] .voice-tag-input {
+  max-width: 10rem;
+}
+
 /* ── dictate ─────────────────────────────────────────────────────────── */
 
 [data-iii-ui='voice'] .voice-hero {

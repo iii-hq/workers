@@ -4600,6 +4600,57 @@ fn register_embedder(iii: &IIIClient, id: &'static str, metadata: Value) -> Arc<
 }
 
 #[tokio::test]
+async fn speech_target_predicts_speak_without_calling_the_provider() {
+    let engine = engine_or_skip!();
+    let router = register_worker(&engine.url, test_init_options());
+    register_router(router.clone()).await.expect("router boots");
+    let provider = register_worker(&engine.url, test_init_options());
+    let calls = Arc::new(AtomicU64::new(0));
+    let counted = calls.clone();
+    provider.register_function(
+        "provider::reader::speak",
+        RegisterFunction::new(move |_: Value| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok::<Value, Error>(json!({ "model": "read", "audio_base64": "AAAA" }))
+        }),
+    );
+    call(
+        &provider,
+        "router::provider::register",
+        json!({ "id": "reader", "models": [
+            { "id": "read", "provider": "reader", "context_window": 0,
+              "max_output_tokens": 0, "speech": { "modality": "tts" } }
+        ] }),
+    )
+    .await
+    .expect("reader declares");
+    let target = call(
+        &router,
+        "router::speech::target",
+        json!({ "modality": "tts" }),
+    )
+    .await
+    .expect("default target");
+    assert_eq!(target, json!({ "provider": "reader" }));
+    let wrong = call(
+        &router,
+        "router::speech::target",
+        json!({ "modality": "stt", "model": "read" }),
+    )
+    .await
+    .expect_err("a tts model cannot transcribe");
+    assert_eq!(remote_code(&wrong), "router/invalid_request");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let said = call(&router, "router::speak", json!({ "text": "hello" }))
+        .await
+        .expect("speak");
+    assert_eq!(said["provider"], target["provider"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    provider.shutdown();
+    router.shutdown();
+}
+
+#[tokio::test]
 async fn a_local_only_embed_never_calls_a_remote_provider() {
     let engine = engine_or_skip!();
     let router_iii = register_worker(&engine.url, test_init_options());

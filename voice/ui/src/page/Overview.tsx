@@ -25,7 +25,8 @@ import { ModelDownload } from '../lib/ModelDownload'
 import { isTranscriptionModel, modelOptions, useModelConfig } from '../lib/models'
 import { PiperVoicePicker } from '../lib/PiperVoicePicker'
 import type { ProgressById } from '../lib/progress'
-import { routerModelOptions, useRouterSpeechModels } from '../lib/router'
+import { engineName, readingRoute, routeSummary } from '../lib/reading-route'
+import { dictationNotice, routerModelOptions, useRouterSpeechModels } from '../lib/router'
 import type { DictationListEntry, DoctorResponse, ModelInfo, ModelsListResponse } from '../lib/types'
 import { OptionSelect } from '../ui/option-select'
 import { StatusBadge } from '../ui/status'
@@ -71,7 +72,9 @@ export function Overview({
   const selected = stt.backend === 'local' ? stt.final_model || NONE : stt.backend === 'whisper_cpp' ? stt.model : REMOTE_MODEL
   const selectedModel = transcriptionModels.find((model) => model.id === selected)
   const transcriptionOptions = modelOptions(transcriptionModels, selected !== NONE && selected !== REMOTE_MODEL ? selected : '')
-  if (selected === REMOTE_MODEL) transcriptionOptions.unshift({ value: REMOTE_MODEL, label: stt.model, description: 'Configured provider' })
+  if (selected === REMOTE_MODEL) transcriptionOptions.unshift(stt.backend === 'off'
+    ? { value: REMOTE_MODEL, label: 'Off', description: 'Nothing listens' }
+    : { value: REMOTE_MODEL, label: stt.dictation_model ?? stt.model, description: 'New dictation sessions' })
   transcriptionOptions.push({ value: NONE, label: 'Live model only', description: 'English · fast · no punctuation' })
   const routerStt = useRouterSpeechModels(host.iii, 'stt', stt.backend === 'router')
   const routerTts = useRouterSpeechModels(host.iii, 'tts', tts.backend === 'router')
@@ -145,6 +148,10 @@ export function Overview({
 
   const providerOf = (model: string) => model.split('::')[0] ?? ''
 
+  // Hidden while a choice is being written: the report it comes from is about to change.
+  const route = readingRoute(tts)
+  const routeNote = busy === 'config' ? null : routeSummary(route, tts, engineName(tts.backend))
+
   const ttsAvailability = (() => {
     if (tts.backend !== 'host') return null
     if (tts.available) return <StatusBadge tone="ok">{tts.command}</StatusBadge>
@@ -203,10 +210,12 @@ export function Overview({
         {stt.backend === 'router' ? (
           <Facts>
             <Fact
-              label="Model"
+              label="Default model"
               hint={
                 <>
-                  Audio goes to the provider that serves this model; its key lives in the router's Settings.
+                  Language settings can override this default.{' '}
+                  {dictationNotice(stt)}{' '}
+                  The provider's key lives in the router's Settings. Open sessions keep their original route.
                 </>
               }
             >
@@ -219,7 +228,7 @@ export function Overview({
                     choose(
                       ['stt', 'router', 'model'],
                       next,
-                      next ? `Transcripts use ${next}.` : 'The router picks the model.',
+                      next ? `Default transcription model set to ${next}.` : 'The router chooses the default model.',
                     )
                   }
                   options={routerModelOptions(
@@ -228,7 +237,7 @@ export function Overview({
                   )}
                 />
                 {routerStt.models !== null && routerStt.models.length === 0 ? (
-                  <StatusBadge tone="warn">No speech provider registered</StatusBadge>
+                  <StatusBadge tone="warn">No speech models listed</StatusBadge>
                 ) : null}
               </span>
             </Fact>
@@ -253,7 +262,7 @@ export function Overview({
                 value={tts.backend}
                 disabled={busy !== null}
                 onChange={(next) =>
-                  choose(['tts', 'backend'], next, `Read aloud uses ${next === 'off' ? 'nothing' : next}.`)
+                  choose(['tts', 'backend'], next, next === 'off' ? 'Read aloud is off.' : `Default engine set to ${next}.${route.presetLanguages ? ' Language presets still take precedence.' : ''}`)
                 }
                 options={[
                   {
@@ -326,9 +335,16 @@ export function Overview({
                   options={routerModelOptions(routerTts.models, routerTtsModel)}
                 />
                 {routerTts.models !== null && routerTts.models.length === 0 ? (
-                  <StatusBadge tone="warn">No speech provider registered</StatusBadge>
+                  <StatusBadge tone="warn">No speech models listed</StatusBadge>
                 ) : null}
               </span>
+            </Fact>
+          ) : null}
+          {routeNote ? (
+            <Fact label="Language presets" hint={routeNote}>
+              <StatusBadge tone={route.state === 'ready' ? 'ok' : 'warn'}>
+                {route.presetsUnverified ? 'Unverified' : !route.presetsReady ? 'Cannot read' : route.deviceOnlyLanguages > 0 ? 'Partial' : 'Read first'}
+              </StatusBadge>
             </Fact>
           ) : null}
           <Fact label="Playback" hint="Audio is returned to the browser that asked for it.">

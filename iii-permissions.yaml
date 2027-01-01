@@ -1289,3 +1289,6 @@ rules:
   # iii cloud as a provider of the identity worker: who the person is, as a token. That worker's alone.
   - '!identity-iii-cloud::*'
   - 'iii-cloud::*'
+  # Speech records contain free-form provider settings. Like configuration
+  # reads, settings and preset reads and writes wait for approval by default.
+  - '!voice::on-settings-changed'

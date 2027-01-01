@@ -394,6 +394,7 @@ pub async fn sample(state: &AppState, req: SampleRequest) -> Result<SampleRespon
                 .filter(|_| own_voice || !matches!(pick, Pick::Engine(_))),
             speed: None,
             rate_wpm: None,
+            words: false,
         },
     )
     .await?;

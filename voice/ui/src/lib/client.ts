@@ -6,6 +6,7 @@
  */
 
 import type { ExtensionIii } from '@iii-dev/console-ui'
+import { readingRoute } from './reading-route'
 import type {
   CustomModelEntry,
   DictationListResponse,
@@ -56,8 +57,39 @@ export function transcribe(iii: ExtensionIii, req: TranscribeRequest): Promise<T
   return iii.call<TranscribeResponse>('voice::transcribe', req, { timeoutMs: TRANSCRIBE_TIMEOUT_MS })
 }
 
-export function speak(iii: ExtensionIii, req: SpeakRequest): Promise<SpeakResponse> {
-  return iii.call<SpeakResponse>('voice::speak', req, { timeoutMs: 90_000 })
+export function speak(iii: ExtensionIii, req: SpeakRequest, attempts = 1): Promise<SpeakResponse> {
+  // Each sequential attempt can use the full router timeout. Never silently
+  // truncate a deadline beyond the range of a browser timer.
+  const maxAttempts = Math.max(1, attempts)
+  const timeoutMs = maxAttempts * 120_000 + 10_000
+  if (!Number.isSafeInteger(maxAttempts) || timeoutMs > 2_147_483_647) {
+    return Promise.reject(new Error('Too many speech attempts for browser playback.'))
+  }
+  return iii.call<SpeakResponse>('voice::speak', { ...req, max_attempts: maxAttempts }, { timeoutMs })
+}
+
+/** Use the displayed snapshot, including for queued chat fragments. The
+ * worker rejects changed routes before synthesis. Never retry text silently. */
+export function speakFromReport(
+  iii: ExtensionIii,
+  req: SpeakRequest,
+  report: Pick<DoctorResponse, 'tts' | 'speech_version' | 'worker_instance' | 'tts_revision' | 'chat_router_provider'>,
+  playback: 'manual' | 'queued' = 'manual',
+): Promise<SpeakResponse> {
+  const route = readingRoute(report.tts)
+  const localOnly = route.engineIsLocal && route.presetLanguages === 0
+  // Queued sentences can follow speed edits if the worker can still
+  // enforce the original destination. Keep the version for older reports.
+  const pinned = report.worker_instance && (localOnly || report.tts_revision !== undefined)
+  return speak(iii, {
+    ...req,
+    local_only: localOnly,
+    require_provider: playback === 'queued' || undefined,
+    if_router_provider: playback === 'queued' ? report.chat_router_provider : undefined,
+    if_speech_version: playback === 'queued' && pinned ? undefined : report.speech_version,
+    if_instance: report.worker_instance,
+    if_tts_revision: localOnly ? undefined : report.tts_revision,
+  }, report.tts.presets?.max_attempts ?? 1)
 }
 
 export function speakStop(iii: ExtensionIii, req: SpeakStopRequest = {}): Promise<SpeakStopResponse> {

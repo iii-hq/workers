@@ -306,6 +306,9 @@ const EACH_TIME: &[&str] = &[
     "compose::*update",
     "compose::register",
     "ade::compose::*",
+    // Who gets the text that is read aloud, and what is recorded.
+    "voice::settings::set",
+    "voice::presets::set",
     // What other agents are told, or what a worker keeps there.
     "ade::context::save",
     "directory::agents::create",
@@ -336,6 +339,9 @@ const EACH_TIME: &[&str] = &[
     "router::provider::resolve",
     "router::provider::update_credential",
     "configuration::get",
+    "voice::settings::get",
+    "voice::presets::get",
+    "voice::presets::list",
     "secrets::*",
     "database::query",
     "database::execute*",
@@ -623,6 +629,12 @@ mod tests {
             ("storage::getObject", "ask"),
             ("voice::speak", "ask each time"),
             ("voice::speak::stop", "ask"),
+            ("voice::settings::get", "ask each time"),
+            ("voice::settings::set", "ask each time"),
+            ("voice::presets::list", "ask each time"),
+            ("voice::presets::get", "ask each time"),
+            ("voice::presets::set", "ask each time"),
+            ("voice::presets::remove", "ask each time"),
             ("whatsapp::messages", "ask each time"),
         ] {
             assert_eq!(verdict(&as_it_comes, id), is, "{id}");

@@ -387,6 +387,23 @@ jobs:
         if: matrix.worker == 'voice'
         run: sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
 
+      # Its tests of the speech settings (tests/speech_configuration.rs) start
+      # an iii 0.28 engine and fail without it under CI=true.
+      - name: Install pinned iii engine (Voice)
+        if: matrix.worker == 'voice'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          III_RELEASE_TAG: iii/v0.28.0
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
+          iii --version
+
       # image-resize compiles libjpeg-turbo, whose x86-64 SIMD is NASM assembly.
       - name: Provision libjpeg-turbo build tools (image-resize)
         if: matrix.worker == 'image-resize'
